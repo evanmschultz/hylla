@@ -12,7 +12,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hylla_sessions::modes::{Modes, PROMPT_RESET};
 use hylla_sessions::{
-    Client, ClientError, Event, Listed, Open, Owner, identify, list, rename, reset_modes, set_owner,
+    Client, ClientError, Event, Listed, Open, Owner, dismiss, identify, list, list_closed, rename,
+    reset_modes, set_owner,
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
@@ -271,6 +272,97 @@ fn control_is_kept_by_the_daemon_across_new_connections() {
     assert!(set_owner(&daemon.socket, "s", None, TIMEOUT).unwrap());
     assert_eq!(listed(&daemon.socket, "s").owner, None);
     assert!(!set_owner(&daemon.socket, "gone", Some(&desktop), TIMEOUT).unwrap());
+}
+
+/// A terminal a person closed, from any device and by either way of closing,
+/// is remembered by the daemon, so a relaunched app drops its saved tab and
+/// keeps every other tab whose shell is gone (DL-661). The record goes only
+/// with the daemon itself.
+#[test]
+fn a_closed_terminal_is_remembered_until_the_daemon_goes() {
+    let dir = socket_dir();
+    let work = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("s.sock");
+    let daemon = Daemon::start(&socket);
+    let mut clients = Vec::new();
+    for name in ["dismissed", "hung-up", "kept"] {
+        let mut client =
+            Client::open(&daemon.socket, &shell(name, work.path()), TIMEOUT).expect("open");
+        client.send(b"echo re$((2+2))dy\n").unwrap();
+        read_until(&mut client, "re4dy");
+        clients.push(client);
+    }
+    assert_eq!(list_closed(&socket, TIMEOUT).unwrap(), Vec::<String>::new());
+
+    // Settings, the phone, an agent and a pane closed by number all dismiss.
+    assert!(dismiss(&socket, "dismissed", CLOSE_GRACE, TIMEOUT).unwrap());
+    // A window still attached ends its own shell.
+    clients[1].close().unwrap();
+    listed_until(&socket, "kept", |_| {
+        list_closed(&socket, TIMEOUT).unwrap().len() == 2
+    });
+
+    // The app quitting and starting again: every connection is new.
+    drop(clients);
+    assert_eq!(
+        list_closed(&socket, TIMEOUT).unwrap(),
+        vec!["dismissed".to_owned(), "hung-up".to_owned()],
+        "a relaunch reads which terminals a person closed"
+    );
+
+    // A new terminal under a closed one's name, once the old one is gone, is
+    // not closed.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while list(&socket, TIMEOUT)
+        .unwrap()
+        .iter()
+        .any(|l| l.session == "dismissed")
+    {
+        assert!(Instant::now() < deadline, "the closed terminal never went");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let _again = Client::open(&socket, &shell("dismissed", work.path()), TIMEOUT).expect("reopen");
+    assert_eq!(
+        list_closed(&socket, TIMEOUT).unwrap(),
+        vec!["hung-up".to_owned()]
+    );
+
+    // The daemon going takes the record with it: the shells went too.
+    drop(daemon);
+    let _fresh = Daemon::start(&socket);
+    assert_eq!(list_closed(&socket, TIMEOUT).unwrap(), Vec::<String>::new());
+}
+
+/// A move to a newer daemon keeps the record of what a person closed, as it
+/// keeps the terminals.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_handover_keeps_which_terminals_were_closed() {
+    let dir = socket_dir();
+    let work = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(&dir.path().join("s.sock"));
+    let mut client = Client::open(&daemon.socket, &shell("s", work.path()), TIMEOUT).expect("open");
+    client.send(b"echo re$((2+2))dy\n").unwrap();
+    read_until(&mut client, "re4dy");
+    drop(client);
+    assert!(dismiss(&daemon.socket, "s", CLOSE_GRACE, TIMEOUT).unwrap());
+    let new = hylla_sessions::handover(
+        &daemon.socket,
+        &hylla_sessions::Handover {
+            exe: BIN.into(),
+            timeout_ms: 10_000,
+            client_write_timeout_ms: None,
+            open_timeout_ms: None,
+            input_timeout_ms: None,
+        },
+        Duration::from_secs(25),
+    )
+    .expect("the handover");
+    assert_ne!(new, daemon.child.id());
+    assert_eq!(
+        list_closed(&daemon.socket, TIMEOUT).unwrap(),
+        vec!["s".to_owned()]
+    );
 }
 
 fn owner(device: &str, label: &str) -> Owner {

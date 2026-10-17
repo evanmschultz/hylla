@@ -149,6 +149,14 @@ pub enum Tag {
     /// Client → daemon, the request after `Hello`: [`Own`]; the daemon
     /// answers [`Tag::Done`] or [`Tag::NoSession`] and closes.
     Own = 30,
+    /// Client → daemon, the request after `Hello`, no payload: the daemon
+    /// answers with [`Tag::ClosedListing`] and closes.
+    ListClosed = 31,
+    /// Daemon → client, the whole answer to [`Tag::ListClosed`]: a JSON array
+    /// of the session names a person closed in this daemon's life, sorted.
+    /// A saved tab on one of them is gone for good; a saved tab on a session
+    /// that is neither listed nor here lost its shell some other way.
+    ClosedListing = 32,
 }
 
 impl Tag {
@@ -164,6 +172,8 @@ impl Tag {
             28 => Self::ResetModes,
             29 => Self::Done,
             30 => Self::Own,
+            31 => Self::ListClosed,
+            32 => Self::ClosedListing,
             1 => Self::Open,
             2 => Self::Input,
             3 => Self::Resize,

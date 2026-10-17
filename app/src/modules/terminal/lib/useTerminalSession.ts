@@ -39,6 +39,7 @@ import {
   reattachPty,
   type SizeAt,
 } from "./pty-bridge";
+import type { EndedNotice } from "./reattach";
 import {
   attachRemote,
   type RemoteTarget,
@@ -960,6 +961,7 @@ async function openPtyWithRetry(
     // a second terminal on the computer.
     if (
       e instanceof ShellGone ||
+      e instanceof ShellNotHere ||
       e instanceof StartedOnDesktop ||
       e instanceof StartRefused
     )
@@ -983,6 +985,12 @@ function surfaceSpawnFailure(leafId: number, s: Session, e: unknown): void {
     s.shellExited = true;
     s.spawnFailed = true;
     nothingStarted(leafId, e.message);
+    return;
+  }
+  if (e instanceof ShellNotHere) {
+    // The pane's cover says why and offers a new shell; Enter does too.
+    s.shellExited = true;
+    s.spawnFailed = true;
     return;
   }
   if (e instanceof ShellGone) {
@@ -1318,6 +1326,47 @@ export function claimRestoredPty(leafId: number, ptyId: number): void {
   restoredPty.set(leafId, ptyId);
 }
 
+/**
+ * Restored leaves whose shell is gone with no person closing it, or could not
+ * be read, and what each says. Kept from the boot until the person starts a
+ * new shell or closes the pane (DL-661).
+ */
+const endedNotices = new Map<number, EndedNotice>();
+const endedListeners = new Set<() => void>();
+
+function setEndedNotice(leafId: number, notice: EndedNotice | null): void {
+  if (notice === null) {
+    if (!endedNotices.delete(leafId)) return;
+  } else endedNotices.set(leafId, notice);
+  for (const cb of endedListeners) cb();
+}
+
+/** The leaf's next open says `notice` instead of starting a shell. */
+export function claimEndedShell(leafId: number, notice: EndedNotice): void {
+  setEndedNotice(leafId, notice);
+}
+
+/** What the leaf says in place of a shell, or null while it has one to show. */
+export function endedNotice(leafId: number): EndedNotice | null {
+  return endedNotices.get(leafId) ?? null;
+}
+
+export function subscribeEndedNotices(cb: () => void): () => void {
+  endedListeners.add(cb);
+  return () => {
+    endedListeners.delete(cb);
+  };
+}
+
+/** A restored leaf whose shell is not here: never a failure, never retried. */
+class ShellNotHere extends Error {
+  constructor(readonly notice: EndedNotice) {
+    super(
+      notice.kind === "ended" ? `shell ended (${notice.why})` : notice.error,
+    );
+  }
+}
+
 /** Restored leaves' declared launch commands, not yet run. */
 const restoreLaunch = new Map<number, string>();
 
@@ -1421,6 +1470,8 @@ async function openPtyForSession(
     });
     throw new StartedOnDesktop(opened);
   }
+  const notHere = endedNotices.get(leafId);
+  if (notHere !== undefined) throw new ShellNotHere(notHere);
   const handlers = ownHandlers(leafId, s);
   const live = restoredPty.get(leafId);
   if (live !== undefined) {
@@ -1755,6 +1806,8 @@ export async function respawnSession(
 ): Promise<void> {
   const s = sessions.get(leafId);
   if (!s || s.disposed || s.remote) return;
+  // The person asked: the shell it named is let go of, and a new one starts.
+  setEndedNotice(leafId, null);
   s.pty?.close();
   s.pty = null;
   releaseOwnerWatch(s);
@@ -1837,6 +1890,7 @@ export function disposeSession(leafId: number): void {
     );
   }
   restoreLaunch.delete(leafId);
+  setEndedNotice(leafId, null);
   const s = sessions.get(leafId);
   if (!s) return;
   s.disposed = true;

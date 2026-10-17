@@ -1,7 +1,7 @@
 //! The daemon: owns every session's PTY, so a shell keeps running while no
 //! client is connected, and hands the next client what it missed.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Read, Write};
@@ -313,6 +313,11 @@ pub(crate) struct Core {
     /// get it.
     pub(crate) frozen: AtomicBool,
     pub(crate) host: Option<Host>,
+    /// Sessions a person closed in this daemon's life, so an app relaunched
+    /// after the session is gone can tell a closed terminal, whose saved tab
+    /// goes, from one whose shell ended some other way, whose tab stays and
+    /// says so (DL-661). Taken off again when a new session takes the name.
+    pub(crate) closed: Mutex<BTreeSet<String>>,
 }
 
 /// What a client asking for something a handover would miss is told.
@@ -332,6 +337,7 @@ impl Core {
             handing_over: AtomicBool::new(false),
             frozen: AtomicBool::new(false),
             host,
+            closed: Mutex::default(),
         }
     }
 
@@ -879,6 +885,7 @@ enum Request {
     Open(Open),
     Attach(AttachOnly),
     List,
+    ListClosed,
     Dismiss(Dismiss),
     Rename(Rename),
     ResetModes(String),
@@ -1011,6 +1018,7 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             .map(Request::Attach)
             .map(Some),
         Some((Tag::List, _)) => Ok(Some(Request::List)),
+        Some((Tag::ListClosed, _)) => Ok(Some(Request::ListClosed)),
         Some((Tag::Dismiss, body)) => proto::parse::<Dismiss>(Tag::Dismiss, &body)
             .map(Request::Dismiss)
             .map(Some),
@@ -1043,9 +1051,15 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
     stream.set_read_timeout(None)?;
     stream.set_write_timeout(Some(timeouts.client_write))?;
     let mut from = None;
+    // The session this connection attaches to, for a close sent over it.
+    let mut held_name = String::new();
     let found = match request {
         Request::List => {
             return proto::write_json(&mut stream, Tag::Listing, &listing(&core.sessions));
+        }
+        Request::ListClosed => {
+            let closed: Vec<String> = lock(&core.closed).iter().cloned().collect();
+            return proto::write_json(&mut stream, Tag::ClosedListing, &closed);
         }
         Request::Dismiss(Dismiss {
             session: name,
@@ -1055,6 +1069,9 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
                 let message = MOVING_WORDS.to_owned();
                 return proto::write_json(&mut stream, Tag::Refused, &Refused { message });
             }
+            // A person closed it, even where it was already gone: a saved tab
+            // on it must not come back.
+            lock(&core.closed).insert(name.clone());
             return if dismiss(&core.sessions, &name, grace_ms.map(Duration::from_millis)) {
                 proto::write_frame(&mut stream, Tag::Dismissed, &[])
             } else {
@@ -1152,9 +1169,13 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             drop(sink);
             return proto::write_frame(&mut stream, Tag::Done, &[]);
         }
-        Request::Open(open) => open_session(core, &open),
+        Request::Open(open) => {
+            held_name.clone_from(&open.session);
+            open_session(core, &open)
+        }
         Request::Attach(attach) => {
             from = attach.from;
+            held_name.clone_from(&attach.session);
             let held = lock(&core.sessions).get(&attach.session).cloned();
             match held {
                 Some(session) => Ok((session, false)),
@@ -1276,6 +1297,7 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
                 }
             }
             Ok(Some((Tag::Close, _))) => {
+                lock(&core.closed).insert(held_name.clone());
                 if let Err(e) = session.hang_up()
                     && terminal_failed(id, &session, "hanging up", &e)
                 {
@@ -1619,6 +1641,7 @@ fn open_session(core: &Arc<Core>, open: &Open) -> Result<(Arc<Session>, bool), S
         return Err(format!("cannot start the exit waiter: {e}"));
     }
     map.insert(open.session.clone(), session.clone());
+    lock(&core.closed).remove(&open.session);
     Ok((session, true))
 }
 

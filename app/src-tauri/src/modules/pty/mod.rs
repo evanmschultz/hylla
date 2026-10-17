@@ -156,7 +156,11 @@ pub(crate) async fn open<R: tauri::Runtime>(
     let told = app.clone();
     let (id, session) = tauri::async_runtime::spawn_blocking(move || {
         // Before an id is chosen: it must clear every id the daemon holds.
-        adopt_once(&app, &sessions, &next_id, &adopted);
+        // A failure is left for the open below to report: the daemon may
+        // simply not be reachable yet.
+        if let Err(e) = adopt_once(&app, &sessions, &next_id, &adopted) {
+            log::error!("terminal sessions: restoring the daemon's sessions: {e}");
+        }
         let id = ids::store().and_then(|store| ids::allocate(&next_id, store))?;
         session::spawn(
             id,
@@ -275,34 +279,29 @@ fn size_of(session: &Session) -> Option<(u16, u16)> {
 }
 
 /// Brings the daemon's sessions into this process once per launch, before
-/// the first id is handed out. A failure is logged and left for the next
-/// terminal to report: the daemon may simply not be reachable yet.
+/// the first id is handed out. A failure is tried again at the next call.
 fn adopt_once<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     sessions: &Sessions,
     next_id: &AtomicU32,
     adopted: &Mutex<bool>,
-) {
+) -> Result<(), String> {
     let mut done = adopted
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if *done {
-        return;
+        return Ok(());
     }
     #[cfg(unix)]
-    match daemon::link().and_then(|link| {
+    daemon::link().and_then(|link| {
         adopt_from(link, sessions, next_id, |found| {
             session::adopt(app, link, found)
         })
-    }) {
-        Ok(()) => *done = true,
-        Err(e) => log::error!("terminal sessions: restoring the daemon's sessions: {e}"),
-    }
+    })?;
     #[cfg(not(unix))]
-    {
-        let _ = (app, sessions, next_id);
-        *done = true;
-    }
+    let _ = (app, sessions, next_id);
+    *done = true;
+    Ok(())
 }
 
 /// Every session the daemon holds that this process does not, taken in,
@@ -921,10 +920,8 @@ fn keep_name(sessions: &Sessions, id: u32, name: Option<&str>) -> Result<(), Str
 
 /// Keeps who has control of terminal `id` with its session in the daemon:
 /// `key` is what the device is known by across links, `label` what a person
-/// reads for it. Blocking: it asks the daemon. A test build keeps what
-/// `share` hands over in memory instead, so it reaches the daemon through
-/// `keep_owner_in` with its own sessions.
-#[cfg(all(unix, not(test)))]
+/// reads for it. Blocking: it asks the daemon.
+#[cfg(unix)]
 pub(crate) fn keep_owner(id: u32, key: &str, label: &str) -> Result<(), String> {
     keep_owner_in(&LIVE, id, key, label)
 }
@@ -944,7 +941,7 @@ fn keep_owner_in(sessions: &Sessions, id: u32, key: &str, label: &str) -> Result
 }
 
 /// Without the daemon a terminal ends with the app, and its control with it.
-#[cfg(all(not(unix), not(test)))]
+#[cfg(not(unix))]
 pub(crate) fn keep_owner(_id: u32, _key: &str, _label: &str) -> Result<(), String> {
     Ok(())
 }
@@ -1115,21 +1112,35 @@ fn shell_has_children(shell_pid: u32) -> bool {
 /// the page that went away. Their shells keep running and their output keeps
 /// filling the replay ring until a tab reattaches; the page gives any that no
 /// saved tab claims a tab of its own, and closes none. On a fresh launch
-/// these are the sessions the daemon kept from the last one.
+/// these are the sessions the daemon kept from the last one. Fails when the
+/// daemon cannot say which shells live or which a person closed: the page
+/// then changes no saved tab (DL-661 item 3).
 #[tauri::command]
 pub async fn pty_detach_all(
     app: tauri::AppHandle,
     state: tauri::State<'_, PtyState>,
-) -> Result<Vec<u32>, String> {
+) -> Result<Detached, String> {
     let sessions = state.sessions.clone();
     let next_id = state.next_id.clone();
     let adopted = state.adopted.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        adopt_once(&app, &sessions, &next_id, &adopted);
-        detach_all(&sessions)
+        adopt_once(&app, &sessions, &next_id, &adopted)?;
+        let live = detach_all(&sessions);
+        #[cfg(unix)]
+        let (closed, ended) = {
+            let link = daemon::link()?;
+            (closed_ids(link)?, link.ended())
+        };
+        #[cfg(not(unix))]
+        let (closed, ended) = (Vec::new(), ShellsEnded::Stopped);
+        Ok(Detached {
+            live,
+            closed,
+            ended,
+        })
     })
     .await
-    .map_err(|e| format!("pty_detach_all: {e}"))
+    .map_err(|e| format!("pty_detach_all: {e}"))?
 }
 
 /// Plain words about the terminal service the person should read once, such
@@ -1144,6 +1155,42 @@ pub fn pty_service_notice() -> Option<String> {
     {
         None
     }
+}
+
+/// Why a saved terminal's shell is gone when no person closed it, in the
+/// words the page shows (DL-661 item 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShellsEnded {
+    /// The computer started again since the service holding it began.
+    Restart,
+    /// The service holding it stopped, or a launch cannot tell when.
+    Stopped,
+}
+
+/// What a loading page learns about the shells its saved tabs name. The FE
+/// reads these names; `detached_is_the_shape_the_page_reads` locks them.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Detached {
+    /// Every desktop session it may re-bind, ended or not.
+    pub live: Vec<u32>,
+    /// Terminals a person closed: their saved tabs go.
+    pub closed: Vec<u32>,
+    /// Why any other saved shell is gone.
+    pub ended: ShellsEnded,
+}
+
+/// The terminals a person closed while the running daemon has served.
+#[cfg(unix)]
+fn closed_ids(link: &daemon::Link) -> Result<Vec<u32>, String> {
+    let mut ids: Vec<u32> = link
+        .closed()?
+        .iter()
+        .filter_map(|name| daemon::parse_name(name))
+        .collect();
+    ids.sort_unstable();
+    Ok(ids)
 }
 
 fn detach_all(sessions: &Sessions) -> Vec<u32> {
@@ -2019,6 +2066,24 @@ mod tests {
     }
 
     #[test]
+    fn detached_is_the_shape_the_page_reads() {
+        let shape = |ended| {
+            serde_json::to_value(Detached {
+                live: vec![4, 7],
+                closed: vec![3],
+                ended,
+            })
+            .expect("serializes")
+        };
+        assert_eq!(
+            [ShellsEnded::Restart, ShellsEnded::Stopped].map(shape),
+            ["restart", "stopped"].map(|word| {
+                serde_json::json!({ "live": [4, 7], "closed": [3], "ended": word })
+            })
+        );
+    }
+
+    #[test]
     fn reattached_is_the_shape_the_page_reads() {
         let shape = |(replayed, exited, lost): (Replayed, Option<i32>, Option<&str>)| {
             serde_json::to_value(Reattached {
@@ -2575,6 +2640,44 @@ mod tests {
                 detach_all(&next),
                 Vec::<u32>::new(),
                 "a relaunch takes it back"
+            );
+        }
+
+        /// A shell that ended while no page held it, then closed by a person
+        /// (Settings, the phone): it will never end again, so nothing else
+        /// would ever let it go. Kept instead, it would sit in every list as
+        /// a terminal nobody can close (DL-661).
+        #[test]
+        fn a_terminal_that_ended_with_no_page_is_let_go_of_when_a_person_closes_it() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (page, data) = recording();
+            let (exits, exit) = exits();
+            let session = open_in(link, &map, 38, data, exit);
+            drop(session);
+            type_into(&map, 38, "echo re$((3+3))dy\n");
+            wait_for("the prompt", || has(&page, "re6dy"));
+            assert_eq!(detach_all(&map), vec![38]);
+
+            type_into(&map, 38, "exit 7\n");
+            wait_for("the session to be held as ended", || {
+                map.read().unwrap().get(&38).is_some_and(|s| {
+                    session::lock_sink(&s.sink).ended == Some(session::Gone::Exit(7))
+                })
+            });
+            assert!(exits.lock().unwrap().is_empty(), "a gone page heard it");
+            assert_eq!(names(link), ["desktop-38"], "the daemon forgot it");
+
+            end(&map, 38).expect("a person closes it");
+            assert!(
+                !map.read().unwrap().contains_key(&38),
+                "an ended terminal nobody heard was kept after a person closed it"
+            );
+            wait_for("the daemon to forget it", || names(link).is_empty());
+            assert_eq!(
+                detach_all(&map),
+                Vec::<u32>::new(),
+                "a reload takes it back"
             );
         }
 
@@ -3166,6 +3269,51 @@ mod tests {
             });
             assert!(live, "the phone never saw live output");
             map.read().unwrap()[&11].kill().expect("end the shell");
+        }
+
+        /// DL-661: a relaunch reads which terminals a person closed from the
+        /// daemon, so only their saved tabs go; a terminal still running is
+        /// not among them.
+        #[test]
+        fn a_relaunch_reads_which_terminals_a_person_closed() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (_, data) = recording();
+            let (_, exit) = quiet();
+            let closed = open_in(link, &map, 51, data, exit);
+            let (_, data) = recording();
+            let (_, exit) = quiet();
+            let kept = open_in(link, &map, 52, data, exit);
+            map.read().unwrap()[&51].kill().expect("close it");
+            drop(closed);
+            drop(kept);
+            quit(&map);
+
+            assert_eq!(closed_ids(link).expect("the closed record"), vec![51]);
+            let map = Sessions::default();
+            let next = AtomicU32::new(1);
+            adopt_from(link, &map, &next, |found| {
+                let id = found.id;
+                session::adopt_with(link, found, None, host(&map, id))
+            })
+            .expect("adoption");
+            assert!(map.read().unwrap().contains_key(&52));
+            map.read().unwrap()[&52].kill().expect("end the shell");
+        }
+
+        /// Why a saved terminal's shell is gone when no person closed it: a
+        /// service bound before the computer last started died with it.
+        #[test]
+        fn a_service_started_before_the_last_boot_ended_with_a_restart() {
+            let at = |s: u64| Some(std::time::UNIX_EPOCH + Duration::from_secs(s));
+            assert_eq!(daemon::ended_by(at(100), at(200)), ShellsEnded::Restart);
+            assert_eq!(daemon::ended_by(at(300), at(200)), ShellsEnded::Stopped);
+            assert_eq!(daemon::ended_by(None, at(200)), ShellsEnded::Stopped);
+            assert_eq!(daemon::ended_by(at(100), None), ShellsEnded::Stopped);
+            assert_eq!(
+                serde_json::to_value(ShellsEnded::Restart).unwrap(),
+                serde_json::json!("restart")
+            );
         }
 
         #[test]

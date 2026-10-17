@@ -7,12 +7,14 @@ import { sessionName } from "@/modules/tabs/lib/sessionName";
 import { DEFAULT_SPACE_ID } from "@/modules/tabs/lib/useTabs";
 import { isLeaf, type PaneNode } from "@/modules/terminal/lib/panes";
 import {
+  bootShells,
   claimLiveShells,
   liveAtBoot,
   restoredLaunches,
 } from "@/modules/terminal/lib/reattach";
 import { refreshTerminalNames } from "@/modules/terminal/lib/terminalNames";
 import {
+  claimEndedShell,
   claimRestoredPty,
   claimRestoreLaunch,
 } from "@/modules/terminal/lib/useTerminalSession";
@@ -186,11 +188,13 @@ export function useSpacesBoot({
           allocId,
           reattachDesktopSession,
         );
-        const { tabs: restored, claims } = claimLiveShells(
-          hydrated,
-          liveAtBoot(),
-        );
+        const {
+          tabs: restored,
+          claims,
+          ended,
+        } = claimLiveShells(hydrated, bootShells());
         for (const [leafId, ptyId] of claims) claimRestoredPty(leafId, ptyId);
+        for (const [leafId, notice] of ended) claimEndedShell(leafId, notice);
         for (const [leafId, cmd] of restoredLaunches(restored)) {
           claimRestoreLaunch(leafId, cmd);
         }

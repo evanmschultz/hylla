@@ -561,16 +561,25 @@ fn mark(
 fn keep(id: u32, holder: &Holder) {
     let owner = (id, holder.key.clone(), holder.device.clone());
     #[cfg(test)]
-    KEPT.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(owner.clone());
-    #[cfg(not(test))]
+    {
+        KEPT.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(owner.clone());
+        // Most tests name terminals no daemon holds; only one that opened
+        // its terminal in the daemon asks for the real keeper.
+        if !IN_DAEMON
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&id)
+        {
+            return;
+        }
+    }
     if let Err(e) = keeper().send(owner) {
         log::error!("remote: control of terminal {id} could not be kept: {e}");
     }
 }
 
-#[cfg(not(test))]
 fn keeper() -> MutexGuard<'static, std::sync::mpsc::Sender<(u32, String, String)>> {
     static KEEPER: LazyLock<Mutex<std::sync::mpsc::Sender<(u32, String, String)>>> =
         LazyLock::new(|| {
@@ -766,6 +775,10 @@ pub(crate) fn restore_owner(id: u32, key: &str, label: &str) {
 
 #[cfg(test)]
 static KEPT: Mutex<Vec<(u32, String, String)>> = Mutex::new(Vec::new());
+
+/// Terminals whose control a test has the real keeper hand to the daemon.
+#[cfg(test)]
+static IN_DAEMON: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
 /// What was handed to the daemon to keep for `id`, in order.
 #[cfg(test)]
@@ -990,6 +1003,58 @@ pub(crate) mod tests {
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
+    }
+
+    /// Control is kept by the daemon, which outlives every app and link
+    /// (DL-660): a take by the phone reaches it, and a later take by the
+    /// desktop reaches it after, so the daemon ends at the last change.
+    #[cfg(unix)]
+    #[test]
+    fn a_phone_take_then_a_desktop_take_both_reach_the_daemon_in_order() {
+        use crate::modules::pty::daemon;
+        let id = pty();
+        let link = daemon::link().expect("the test daemon");
+        let mut sh = portable_pty::CommandBuilder::new("/bin/sh");
+        sh.env("PS1", "$ ");
+        let open = daemon::open_request(daemon::session_name(id), &sh, 80, 24, 1 << 16)
+            .expect("the request");
+        let client = link.open(&open).expect("the terminal opens in the daemon");
+        IN_DAEMON
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(id);
+        let owner = || {
+            link.list()
+                .expect("the list")
+                .into_iter()
+                .find(|l| l.session == daemon::session_name(id))
+                .and_then(|l| l.owner)
+                .map(|o| (o.device, o.label))
+        };
+        let settles_at = |want: (&str, &str)| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while owner().as_ref().map(|(d, l)| (d.as_str(), l.as_str())) != Some(want) {
+                assert!(
+                    Instant::now() < deadline,
+                    "the daemon kept {:?}, not {want:?}",
+                    owner()
+                );
+                std::thread::sleep(ms(20));
+            }
+        };
+
+        claim(id, &enrolled(4, "phone-7f3a"), ms(0)).expect("the phone takes it");
+        settles_at(("phone-7f3a", "iPhone"));
+        take(id);
+        settles_at((DESKTOP_KEY, DESKTOP_DEVICE));
+
+        // Back to back, the later take is the one the daemon ends at.
+        claim(id, &enrolled(5, "phone-7f3a"), ms(0)).expect("the phone takes it back");
+        take(id);
+        std::thread::sleep(ms(200));
+        settles_at((DESKTOP_KEY, DESKTOP_DEVICE));
+        assert_eq!(link.dismiss(&daemon::session_name(id)), Ok(()));
+        drop(client);
     }
 
     /// Control is the terminal's, not the link's (DL-660). A phone whose link

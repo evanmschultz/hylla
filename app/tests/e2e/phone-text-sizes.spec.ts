@@ -157,6 +157,7 @@ async function openPairedSettings(page: Page): Promise<void> {
     "plugin:store|length": 0,
     "plugin:store|has": false,
   });
+  await sendFirstScreen(page);
   await page.route(/\/src\/mobile\/ipc\/routes\.ts(\?|$)/, async (route) => {
     const response = await route.fetch();
     await route.fulfill({
@@ -181,6 +182,45 @@ async function openPairedSettings(page: Page): Promise<void> {
   await expect(
     page.locator('[data-slot="sheet-content"]').getByRole("tablist"),
   ).toBeVisible({ timeout: 30_000 });
+}
+
+/** The terminal on the computer whose screen reaches the phone. */
+const DRAWN = 2;
+
+/**
+ * Sends terminal {@link DRAWN}'s first screen down its attach's channel, as the
+ * computer does once the attach is answered. Until a screen comes the phone
+ * rightly shows only "Connecting…" and no control (DL-661 item 4), so a read of
+ * the live terminal waits for it. Installed after `answerCommands`, so the
+ * attach's own answer still comes from that table.
+ */
+async function sendFirstScreen(page: Page): Promise<void> {
+  await page.addInitScript((drawn: number) => {
+    const internals = (
+      window as unknown as {
+        __TAURI_INTERNALS__: {
+          invoke: (cmd: string, args?: unknown) => Promise<unknown>;
+          runCallback: (id: number, data: unknown) => unknown;
+        };
+      }
+    ).__TAURI_INTERNALS__;
+    const inner = internals.invoke;
+    internals.invoke = async (cmd: string, args?: unknown) => {
+      const a = (args ?? {}) as Record<string, unknown>;
+      if (cmd !== "remote_pty_attach" || a.id !== drawn)
+        return inner(cmd, args);
+      const reply = await inner(cmd, args);
+      // `__CHANNEL__:<callback id>`, the id the page registered for this view.
+      const channel = Number(String(a.onData).split(":").pop());
+      setTimeout(() => {
+        internals.runCallback(channel, {
+          index: 0,
+          message: new TextEncoder().encode("% ").buffer,
+        });
+      }, 0);
+      return reply;
+    };
+  }, DRAWN);
 }
 
 /**
@@ -240,7 +280,7 @@ test("the phone draws its text at the sizes it had", async ({ page }, info) => {
   await expect(page.locator('[data-slot="sheet-content"]')).toHaveCount(0);
 
   // The phone owns no terminal, so it opens on the board (DL-645 item 1); its
-  // terminal screen is one it starts on the computer.
+  // terminal screen is one on the computer.
   const nav = page.getByRole("navigation", { name: "Main" });
   await nav.getByRole("button", { name: /^Terminals/ }).click();
   await page.getByRole("button", { name: "New terminal" }).click();
@@ -249,7 +289,18 @@ test("the phone draws its text at the sizes it had", async ({ page }, info) => {
   await expect(
     page.getByRole("toolbar", { name: "Terminal keys" }).first(),
   ).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByText("Desktop has control.")).toBeVisible();
+  // This page has no live link, so New starts nothing (no `pty_open` is sent)
+  // and the screen shown is the computer's terminal 2, mirrored. Control is
+  // drawn only over a live screen, so its words prove the first screen came and
+  // the cover went. Nobody has typed in it and the phone did not open it, so it
+  // is the computer's.
+  await expect(page.getByTestId("terminal-owner-blur").first()).toContainText(
+    "Desktop has control.",
+    { timeout: 30_000 },
+  );
+  await expect(page.getByText("Its first screen is on its way.")).toHaveCount(
+    0,
+  );
   read.app = await texts(page);
   await page.screenshot({ path: shot(info, "4-terminal") });
 

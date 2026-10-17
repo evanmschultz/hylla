@@ -102,6 +102,15 @@ body {
 }
 
 /*
+ * A sheet that is the whole screen pads itself clear of the status bar; held
+ * below it as well, it would sit a second status bar's height down, the page
+ * behind showing above it.
+ */
+[data-slot="sheet-content"][data-side="bottom"][data-whole-screen] {
+  max-height: none;
+}
+
+/*
  * The terminal's keys are pressed to see what they do in the terminal, so
  * their sheet never takes more than half the screen below the status bar,
  * and the open group's keys scroll inside it past that, as a zoomed phone's

@@ -1,8 +1,12 @@
-import { hydrateTabs, serializeTabs } from "@/modules/spaces/lib/serialize";
+import {
+  hydrateTabs,
+  type SerializedTab,
+  serializeTabs,
+} from "@/modules/spaces/lib/serialize";
 import type { TerminalTab } from "@/modules/tabs/lib/useTabs";
 import { describe, expect, it } from "vitest";
 import { findLeafLaunch, isLeaf, type PaneNode, setLeafLaunch } from "./panes";
-import { claimLiveShells, restoredLaunches } from "./reattach";
+import { type BootShells, claimLiveShells, restoredLaunches } from "./reattach";
 
 function tab(id: number, tree: PaneNode): TerminalTab {
   return {
@@ -53,7 +57,7 @@ describe("a reload's shells", () => {
     ]);
   });
 
-  it("claims only live shells, once each; a closed shell's pane goes with it", () => {
+  it("claims only live shells, once each; a shell a person closed takes its pane with it", () => {
     const tabs = [
       tab(1, {
         kind: "split",
@@ -66,30 +70,124 @@ describe("a reload's shells", () => {
       }),
       tab(7, { kind: "leaf", id: 8, pty: 5 }),
     ];
-    const { tabs: out, claims } = claimLiveShells(tabs, new Set([5]));
+    const {
+      tabs: out,
+      claims,
+      ended,
+    } = claimLiveShells(tabs, read({ live: [5], closed: [6] }));
     expect([...claims]).toEqual([[3, 5]]);
-    // 6 is closed, so its pane is gone, never a new shell (DL-660 item 2);
+    // 6 was closed, so its pane is gone, never a new shell (DL-660 item 2);
     // 8 lost only a duplicate claim on a shell that lives on.
     expect(out.flatMap((t) => leaves((t as TerminalTab).paneTree))).toEqual([
       { id: 3, pty: 5 },
       { id: 8, pty: undefined },
     ]);
     expect((out[0] as TerminalTab).activeLeafId).toBe(3);
+    expect(ended.size).toBe(0);
   });
 
-  it("a tab whose every shell was closed does not come back", () => {
+  it("a tab whose every shell a person closed does not come back", () => {
     const { tabs, claims } = claimLiveShells(
       [
         tab(1, { kind: "leaf", id: 3, pty: 1 }),
         tab(2, { kind: "leaf", id: 4 }),
       ],
-      new Set(),
+      read({ closed: [1] }),
     );
     expect(claims.size).toBe(0);
     // A pane saved before its shell started had none to close: it starts one.
     expect(tabs.map((t) => t.id)).toEqual([2]);
   });
+
+  // DL-661 item 2: nobody closed it, so it stays, says why, and starts nothing.
+  it("a tab whose shell ended with no person closing it stays, saying why", () => {
+    const saved = [
+      tab(1, {
+        kind: "split",
+        id: 2,
+        dir: "row",
+        children: [
+          { kind: "leaf", id: 3, pty: 5 },
+          { kind: "leaf", id: 4, pty: 6 },
+        ],
+      }),
+      tab(7, { kind: "leaf", id: 8, pty: 9 }),
+    ];
+    for (const why of ["restart", "stopped"] as const) {
+      const { tabs, claims, ended } = claimLiveShells(
+        saved,
+        read({ live: [5], closed: [], ended: why }),
+      );
+      expect(tabs.map((t) => t.id)).toEqual([1, 7]);
+      expect([...claims]).toEqual([[3, 5]]);
+      // Each keeps the shell it named, so a relaunch before the person acts
+      // still says it ended rather than starting one.
+      expect(tabs.flatMap((t) => leaves((t as TerminalTab).paneTree))).toEqual([
+        { id: 3, pty: 5 },
+        { id: 4, pty: 6 },
+        { id: 8, pty: 9 },
+      ]);
+      expect([...ended]).toEqual([
+        [4, { kind: "ended", why }],
+        [8, { kind: "ended", why }],
+      ]);
+    }
+  });
+
+  // DL-661 item 3: what cannot be read changes nothing.
+  it("a failed read changes no saved tab and claims no shell", () => {
+    const stored: SerializedTab[] = [
+      {
+        kind: "terminal",
+        tree: {
+          kind: "split",
+          dir: "row",
+          children: [
+            { kind: "leaf", cwd: "/w", active: true, pty: 5 },
+            { kind: "leaf", pty: 6, launch: "tmux new -A -s orch" },
+          ],
+        },
+        customTitle: "work",
+      },
+      // As the app saves them: each tab marks the pane last used.
+      { kind: "terminal", tree: { kind: "leaf", active: true, pty: 1 } },
+      { kind: "terminal", tree: { kind: "leaf", active: true } },
+    ];
+    let next = 100;
+    const restored = hydrateTabs(
+      JSON.parse(JSON.stringify(stored)),
+      "default",
+      () => next++,
+    );
+    const { tabs, claims, ended } = claimLiveShells(restored, {
+      kind: "failed",
+      error: "terminal sessions on /x: connection refused",
+    });
+    expect(claims.size).toBe(0);
+    // What the next save writes is byte for byte what was saved.
+    expect(JSON.stringify(serializeTabs(tabs, () => null))).toBe(
+      JSON.stringify(stored),
+    );
+    // Every pane that named a shell says it could not be read; none starts.
+    expect([...ended.values()]).toEqual([
+      { kind: "unread", error: "terminal sessions on /x: connection refused" },
+      { kind: "unread", error: "terminal sessions on /x: connection refused" },
+      { kind: "unread", error: "terminal sessions on /x: connection refused" },
+    ]);
+  });
 });
+
+function read({
+  live = [],
+  closed = [],
+  ended = "stopped",
+}: {
+  live?: number[];
+  closed?: number[];
+  ended?: "restart" | "stopped";
+}): BootShells {
+  return { kind: "read", live: new Set(live), closed: new Set(closed), ended };
+}
 
 describe("a declared launch command", () => {
   const split = (): PaneNode => ({

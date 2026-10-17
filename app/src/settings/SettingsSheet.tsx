@@ -45,6 +45,7 @@ export function SettingsSheet(): JSX.Element {
         side="bottom"
         aria-describedby={undefined}
         showCloseButton={false}
+        data-whole-screen=""
         // The whole screen, not a sheet rising part way: square to the
         // screen's own corners, and its page pads itself. Every inset is
         // said again after the zero: it reaches the status bar, and sideways

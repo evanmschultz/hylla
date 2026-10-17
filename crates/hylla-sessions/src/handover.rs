@@ -143,6 +143,9 @@ enum Step {
     Manifest {
         socket: PathBuf,
         sessions: Vec<Carried>,
+        /// The sessions a person closed. Absent from a daemon that kept none.
+        #[serde(default)]
+        closed: Vec<String>,
     },
     /// Old → new: the next message carries this many descriptors.
     Fds {
@@ -502,6 +505,7 @@ fn run_give(
         &Step::Manifest {
             socket: host.socket.clone(),
             sessions: carried,
+            closed: lock(&core.closed).iter().cloned().collect(),
         },
         deadline,
     )?;
@@ -985,7 +989,12 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
     )
     .map_err(fail)?;
     let manifest = read_step_raw(&channel, deadline).map_err(fail)?;
-    let Step::Manifest { socket, sessions } = manifest else {
+    let Step::Manifest {
+        socket,
+        sessions,
+        closed,
+    } = manifest
+    else {
         return Err(fail(unexpected("manifest", &manifest)));
     };
     let mut rings = Vec::with_capacity(sessions.len());
@@ -1046,6 +1055,7 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
     )
     .map_err(|e| fail(format!("the socket that arrived: {e}")))?;
     let core = Arc::new(Core::new(timeouts, Some(host)));
+    lock(&core.closed).extend(closed);
     let unwatched: HashMap<u32, i32> = failed.into_iter().collect();
     let mut built = Vec::with_capacity(sessions.len());
     for (carried, ring) in sessions.into_iter().zip(rings) {

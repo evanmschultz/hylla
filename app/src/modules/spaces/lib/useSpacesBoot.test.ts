@@ -130,8 +130,17 @@ function savedEntries(): [string, unknown][] {
 }
 
 /**
- * The native side: shells 5 and 9 are alive after the reload; the spaces file
- * holds `saved`; every other store is empty.
+ * What the desktop says of its shells as the page loads, or the failure it
+ * answers with instead.
+ */
+let detached:
+  | { live: number[]; closed: number[]; ended: "restart" | "stopped" }
+  | Error;
+
+/**
+ * The native side: shells 5 and 9 are alive after the reload, unless
+ * `detached` says otherwise; the spaces file holds `saved`; every other store
+ * is empty.
  */
 function answerNative(): void {
   const files = new Map<number, string>();
@@ -142,7 +151,8 @@ function answerNative(): void {
       calls.push({ cmd, args });
       switch (cmd) {
         case "pty_detach_all":
-          return [5, 9];
+          if (detached instanceof Error) throw detached.message;
+          return detached;
         case "pty_reattach":
           return {
             cols: 80,
@@ -228,7 +238,8 @@ let loaded: Loaded | null = null;
 
 async function boot(build: "desktop" | "mobile" = "desktop"): Promise<Tab[]> {
   loaded = await load(build);
-  await loaded.reattach.detachForReload();
+  // As the page's entry does: a failed read is the boot's to say.
+  await loaded.reattach.detachForReload().catch(() => {});
   let replaced: Tab[] = [];
   const booted = vi.fn();
   let next = 100;
@@ -302,6 +313,23 @@ async function start(
   };
 }
 
+/** Shows `leafId`'s pane, as its tab coming on screen does. */
+async function show(leafId: number): Promise<void> {
+  if (loaded === null) throw new Error("boot first");
+  const { session, pool } = loaded;
+  const el = document.createElement("div");
+  document.body.append(el);
+  hosts.push(el);
+  renderHook(() =>
+    session.useTerminalSession({
+      leafId,
+      container: { current: el },
+      visible: true,
+    }),
+  );
+  await waitFor(() => expect(pool.getSlotForLeaf(leafId)).not.toBeNull());
+}
+
 beforeEach(() => {
   Object.defineProperty(document, "fonts", {
     configurable: true,
@@ -319,6 +347,8 @@ beforeEach(() => {
   calls = [];
   typed = [];
   nextPty = 100;
+  // A person closed shell 3.
+  detached = { live: [5, 9], closed: [3], ended: "stopped" };
   saved = [
     {
       kind: "terminal",
@@ -421,6 +451,84 @@ describe("booting after a reload", { timeout: 30_000 }, () => {
     expect((await start(plain as number)).opened).not.toBeNull();
     await new Promise((r) => setTimeout(r, 50));
     expect(typed).toEqual(["zellij attach -c work\r"]);
+  });
+
+  // DL-661 item 2: nobody closed shell 3; it went with the computer's restart.
+  it("keeps a pane whose shell ended with nobody closing it, says why, and starts a shell only when asked", async () => {
+    detached = { live: [5, 9], closed: [], ended: "restart" };
+    const tabs = await boot();
+    const [kept, ended] = leavesOf(tabs[0] as Tab);
+    expect(ended).toBeDefined();
+    expect(await start(kept as number)).toEqual({
+      reattached: 5,
+      opened: null,
+    });
+
+    const before = calls.length;
+    await show(ended as number);
+    expect(loaded?.session.endedNotice(ended as number)).toEqual({
+      kind: "ended",
+      why: "restart",
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(
+      calls
+        .slice(before)
+        .map((c) => c.cmd)
+        .filter((c) => ["pty_open", "pty_reattach", "pty_close"].includes(c)),
+    ).toEqual([]);
+
+    // The person asks for one.
+    await loaded?.session.respawnSession(ended as number);
+    expect(calls.slice(before).map((c) => c.cmd)).toContain("pty_open");
+    expect(loaded?.session.endedNotice(ended as number)).toBeNull();
+  });
+
+  // DL-661 item 3: what cannot be read changes nothing, and starts nothing.
+  it("keeps every saved tab as it was when the desktop cannot say which shells live", async () => {
+    detached = new Error("terminal sessions on /x: connection refused");
+    // As the app saves it: the pane last used is marked.
+    saved = [
+      {
+        kind: "terminal",
+        tree: {
+          kind: "split",
+          dir: "row",
+          children: [
+            { kind: "leaf", active: true, pty: 5 },
+            { kind: "leaf", pty: 3 },
+          ],
+        },
+      },
+    ];
+    const tabs = await boot();
+    const { serializeTabs } = await import("./serialize");
+    expect(JSON.stringify(serializeTabs(tabs, () => null))).toBe(
+      JSON.stringify(saved),
+    );
+    expect(loaded?.reattach.bootShells()).toEqual({
+      kind: "failed",
+      error: "terminal sessions on /x: connection refused",
+    });
+    for (const leaf of leavesOf(tabs[0] as Tab)) await show(leaf);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(
+      calls
+        .map((c) => c.cmd)
+        .filter((c) => ["pty_open", "pty_reattach", "pty_close"].includes(c)),
+    ).toEqual([]);
+    expect(
+      leavesOf(tabs[0] as Tab).map((l) => loaded?.session.endedNotice(l)),
+    ).toEqual([
+      {
+        kind: "unread",
+        error: "terminal sessions on /x: connection refused",
+      },
+      {
+        kind: "unread",
+        error: "terminal sessions on /x: connection refused",
+      },
+    ]);
   });
 
   // DL-645 item 1: the phone never owns a terminal. What an earlier build

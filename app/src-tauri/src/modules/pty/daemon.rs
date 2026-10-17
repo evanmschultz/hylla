@@ -41,6 +41,9 @@ pub(crate) struct Link {
     /// Words for the person, once, when the terminals could not move to
     /// this version's terminal service.
     notice: Mutex<Option<String>>,
+    /// Why the service before the one this app last started is gone, so a
+    /// saved tab whose shell went with it can say so (DL-661 item 2).
+    ended: Mutex<Option<super::ShellsEnded>>,
 }
 
 static LINK: OnceLock<Result<Link, String>> = OnceLock::new();
@@ -151,6 +154,70 @@ pub(crate) fn session_name(id: u32) -> String {
     hylla_sessions::terminals::session_name(id)
 }
 
+/// Why a service is gone, from when its socket was bound and when the
+/// computer last started.
+pub(crate) fn ended_by(
+    bound: Option<std::time::SystemTime>,
+    booted: Option<std::time::SystemTime>,
+) -> super::ShellsEnded {
+    match (bound, booted) {
+        (Some(bound), Some(booted)) if bound < booted => super::ShellsEnded::Restart,
+        _ => super::ShellsEnded::Stopped,
+    }
+}
+
+/// When the computer last started; `None` where it cannot say, and the words
+/// then name only the stopped service, which is true either way.
+fn booted_at() -> Option<std::time::SystemTime> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut tv = libc::timeval {
+            tv_sec: 0,
+            tv_usec: 0,
+        };
+        let mut size = std::mem::size_of::<libc::timeval>();
+        let mut mib = [libc::CTL_KERN, libc::KERN_BOOTTIME];
+        // SAFETY: the buffer is a timeval and `size` says so; kern.boottime
+        // writes one timeval and nothing more.
+        let rc = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                2,
+                std::ptr::addr_of_mut!(tv).cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        let secs = u64::try_from(tv.tv_sec).ok().filter(|s| *s > 0);
+        let micros = u32::try_from(tv.tv_usec).ok()?;
+        (rc == 0)
+            .then_some(secs)
+            .flatten()
+            .map(|s| std::time::UNIX_EPOCH + Duration::new(s, micros.saturating_mul(1000)))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: clock_gettime writes one timespec into the one given.
+        if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts) } != 0 {
+            return None;
+        }
+        let up = Duration::new(
+            u64::try_from(ts.tv_sec).ok()?,
+            u32::try_from(ts.tv_nsec).ok()?,
+        );
+        std::time::SystemTime::now().checked_sub(up)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        None
+    }
+}
+
 /// The terminal number in a name this app gives, or one an older build gave
 /// a terminal a phone started; `None` for any other name. Whatever a launch
 /// finds in the daemon is a desktop terminal, usable from the desktop and any
@@ -210,7 +277,23 @@ impl Link {
             starting: Mutex::new(()),
             checked: Mutex::new(false),
             notice: Mutex::new(None),
+            ended: Mutex::new(None),
         })
+    }
+
+    /// Why a shell a saved tab names is gone, when no person closed it.
+    pub(crate) fn ended(&self) -> super::ShellsEnded {
+        self.ended
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .unwrap_or(super::ShellsEnded::Stopped)
+    }
+
+    /// The sessions a person closed while the running daemon has served,
+    /// starting it first if none is running: a new one has none.
+    pub(crate) fn closed(&self) -> Result<Vec<String>, String> {
+        self.ensure()?;
+        hylla_sessions::list_closed(&self.socket, self.timeout()).map_err(|e| self.say(e))
     }
 
     /// What the person should hear about the terminal service, once.
@@ -452,6 +535,13 @@ impl Link {
         if self.serving()? {
             return Ok(());
         }
+        // Before the new service binds the socket over the old one's: the old
+        // socket's time is when the service that is gone began.
+        let bound = std::fs::metadata(&self.socket)
+            .and_then(|m| m.modified())
+            .ok();
+        *self.ended.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(ended_by(bound, booted_at()));
         let mut child = self.start()?;
         let deadline = Instant::now() + Duration::from_millis(self.bounds.start_timeout_ms.get());
         let outcome = loop {

@@ -33,6 +33,7 @@ import {
   useTerminalSession,
 } from "./lib/useTerminalSession";
 import { LinkLiveCover, MirrorLiveCover } from "./MirrorNotLive";
+import { ShellEnded } from "./ShellEnded";
 import { CoverOnTouch, type CoverTouch } from "./TerminalCover";
 import { LeafOwnerCursor, TerminalOwnerCursor } from "./TerminalOwnerCursor";
 
@@ -262,6 +263,7 @@ export const TerminalPane = memo(
               onTap={() => focusLeafInput(leafId)}
               inStrip={visible && focused}
             />
+            <ShellEnded leafId={leafId} />
             <BlockWatermark
               leafId={leafId}
               subscribe={session.subscribeBlocks}
@@ -379,6 +381,7 @@ export const TerminalPane = memo(
             inStrip={visible && focused}
           />
         )}
+        <ShellEnded leafId={leafId} />
       </div>
     );
   }),

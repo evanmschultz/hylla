@@ -458,6 +458,104 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
+/**
+ * The screens the settings sheet's Close must clear, in points: what each
+ * edge of the glass gives to the status bar, the notch and the home bar.
+ * `captured` is the phone the proof shots were taken on, read off them: the
+ * notch and clock stand in a strip down its right side and nothing is taken
+ * at the top, which is where Close sat under the clock.
+ */
+const INSET_SCREENS = [
+  {
+    name: "375x667",
+    width: 375,
+    height: 667,
+    top: 20,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  },
+  {
+    name: "393x852",
+    width: 393,
+    height: 852,
+    top: 62,
+    right: 0,
+    bottom: 34,
+    left: 0,
+  },
+  {
+    name: "852x393",
+    width: 852,
+    height: 393,
+    top: 0,
+    right: 62,
+    bottom: 21,
+    left: 62,
+  },
+  {
+    name: "captured",
+    width: 466,
+    height: 678,
+    top: 0,
+    right: 84,
+    bottom: 21,
+    left: 0,
+  },
+] as const;
+
+test("phone settings sheet: Close stands clear of every inset, 44 points or more", async ({
+  page,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== "mobile-375x667",
+    "phone screens are judged at phone widths inside this one project",
+  );
+  await page.setViewportSize(INSET_SCREENS[0]);
+  await openPhoneSettings(page);
+  const close = page.locator(SHEET).getByRole("button", { name: "Close" });
+  for (const screen of INSET_SCREENS) {
+    await page.setViewportSize(screen);
+    await page.evaluate((s) => {
+      const root = document.documentElement.style;
+      root.setProperty("--safe-top", `${s.top}px`);
+      root.setProperty("--safe-right", `${s.right}px`);
+      root.setProperty("--safe-bottom", `${s.bottom}px`);
+      root.setProperty("--safe-left", `${s.left}px`);
+    }, screen);
+    await settled(page);
+    await page.screenshot({
+      path: testInfo.outputPath(`phone-settings-close-${screen.name}.png`),
+    });
+    const box = await close.boundingBox();
+    expect(box, `Close is drawn at ${screen.name}`).not.toBeNull();
+    if (box === null) return;
+    // Soft: one run names every screen Close fails on, not only the first.
+    const where = `${screen.name}: ${JSON.stringify(box)}`;
+    expect.soft(box.y, where).toBeGreaterThanOrEqual(screen.top);
+    // The sheet takes the whole screen: Close sits just below the status
+    // bar, never a second status bar's height further down with the page
+    // behind showing above the sheet.
+    expect.soft(box.y, where).toBeLessThanOrEqual(screen.top + 8);
+    expect.soft(box.x, where).toBeGreaterThanOrEqual(screen.left);
+    expect
+      .soft(box.x + box.width, where)
+      .toBeLessThanOrEqual(screen.width - screen.right);
+    expect
+      .soft(box.y + box.height, where)
+      .toBeLessThanOrEqual(screen.height - screen.bottom);
+    expect.soft(box.width, where).toBeGreaterThanOrEqual(44);
+    expect.soft(box.height, where).toBeGreaterThanOrEqual(44);
+    // What a finger presses there is Close itself, not what is drawn over it.
+    const hit = await page.evaluate(
+      ({ x, y }) =>
+        document.elementFromPoint(x, y)?.closest("button")?.textContent,
+      { x: box.x + box.width / 2, y: box.y + box.height / 2 },
+    );
+    expect.soft(hit, where).toBe("Close");
+  }
+});
+
 /** The folder the card's file is in on the desktop. */
 const MARKUP_FOLDER = "/Users/someone/project/.hylla/attachments";
 

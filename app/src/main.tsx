@@ -5,6 +5,7 @@ import { installPageMenuGuard } from "@/lib/pageMenuGuard";
 import { hearOpenedElsewhere } from "@/modules/terminal/lib/openedElsewhere";
 import {
   detachForReload,
+  sayShellsUnread,
   sayTerminalServiceNotice,
 } from "@/modules/terminal/lib/reattach";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -32,12 +33,14 @@ installPageMenuGuard(document);
 // is heard and given a tab, one started before it is counted with the rest.
 if (!isPhoneBuild()) await hearOpenedElsewhere();
 
-// Before any tab spawns: a reload's shells are detached here and claimed or
-// reaped once the workspace restores. On failure none are claimed, so the
-// restore reaps them all rather than leaving them running unseen.
-await detachForReload().catch((e: unknown) =>
-  console.error("[hylla] detaching shells on load failed:", e),
-);
+// Before any tab spawns: a reload's shells are detached here and claimed once
+// the workspace restores. On failure the restore changes no saved tab and
+// says so (DL-661 item 3). The phone holds no desktop shells to ask about.
+if (!isPhoneBuild()) {
+  await detachForReload().catch((e: unknown) =>
+    console.error("[hylla] reading the desktop's shells on load failed:", e),
+  );
+}
 
 // Seed before first paint so default tab mounts at target cwd (no flicker).
 await initLaunchDir();
@@ -53,6 +56,7 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
 // After the render, so the toast has somewhere to show. The phone holds no
 // desktop terminals.
 if (!isPhoneBuild()) {
+  sayShellsUnread();
   void sayTerminalServiceNotice().catch((e: unknown) =>
     console.error("[hylla] reading the terminal service notice failed:", e),
   );

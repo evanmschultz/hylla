@@ -18,7 +18,7 @@ await vi.hoisted(async () => {
       seen.menuBlockedAtDetach = !document.body.dispatchEvent(
         new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
       );
-      return [4, 7];
+      return { live: [4, 7], closed: [2], ended: "stopped" };
     }
     return null;
   });
@@ -45,12 +45,20 @@ it("a load detaches live shells for reattach and never kills them", async () => 
   document.body.append(root);
 
   await import("@/main");
-  const { liveAtBoot } = await import("@/modules/terminal/lib/reattach");
+  const { liveAtBoot, bootShells } = await import(
+    "@/modules/terminal/lib/reattach"
+  );
 
   expect(seen.calls).toContain("pty_detach_all");
   expect(seen.calls).not.toContain("pty_reap_unclaimed");
   expect(seen.calls).not.toContain("pty_close");
   expect([...liveAtBoot()]).toEqual([4, 7]);
+  expect(bootShells()).toEqual({
+    kind: "read",
+    live: new Set([4, 7]),
+    closed: new Set([2]),
+    ended: "stopped",
+  });
   expect(seen.menuBlockedAtDetach).toBe(true);
   const deep = document.createElement("span");
   root.append(deep);

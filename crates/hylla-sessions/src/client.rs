@@ -534,6 +534,20 @@ pub fn list(socket: &Path, timeout: Duration) -> Result<Vec<Listed>, ClientError
     }
 }
 
+/// The sessions a person closed while the daemon on `socket` has run: from
+/// any device, by number or from the window attached to it.
+pub fn list_closed(socket: &Path, timeout: Duration) -> Result<Vec<String>, ClientError> {
+    let mut conn = Conn::connect(socket, timeout)?;
+    conn.write(Tag::ListClosed, &[])?;
+    match conn.frame()? {
+        (Tag::ClosedListing, body) => {
+            proto::parse(Tag::ClosedListing, &body).map_err(ClientError::Proto)
+        }
+        (Tag::Refused, body) => Err(refused(&body)),
+        (got, _) => Err(unexpected(Tag::ClosedListing, got)),
+    }
+}
+
 /// Ends `session` without attaching to it, so no client that holds it is
 /// taken over: a running shell is hung up, and whatever is still running in
 /// its session `grace` later is killed; an ended session is forgotten.
