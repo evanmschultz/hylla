@@ -20009,3 +20009,26 @@ and plans and code match!"
 Broken if: a summary is reused without a confident still-valid verdict; a high confidence is read as
 need to regenerate; a failed or evidence-free check keeps a summary as fresh; the policy cannot
 choose regenerate versus escalate.
+
+## DL-669 · HOW DL-666 IS CARRIED OUT: BOUNDED DECLARED CONCURRENCY, EDGES CLOSE AND REOPEN, VECTORS FOLLOW THE ACTIVE CONFIG, A CONTAINER'S OWN CONTENT (orchestrator-ruled 2026-10-16 with the planner, card 812b0ade; reads DL-666, DL-217, DL-348 items 6 and 8, DL-640, HYLLA.md §3 and §8)
+
+1. "Limited only by the provider" (DL-666 item 4) is carried out as declared, bounded and
+   cancellable concurrency that backs off on real pressure from the provider, the system (file
+   handles, timeouts) or the language servers. No default number or back-off algorithm is ruled by
+   this entry; both are declarations.
+2. An edge whose endpoint re-versions closes and reopens (DL-217 as ruled). Byte positions leave a
+   node's identity but stay stored, with history, for GDD and the language servers.
+3. When the active embedding configuration changes, every node visible to a read that lacks a vector
+   for that configuration is re-embedded; historical vectors keep their real provenance ("unknown"
+   where it was never recorded) and stay readable by as-of and pinned reads.
+4. A container's change key is its own bytes with its children's spans left out, defined per language
+   unit rule; this is a key only, never a change to stored or reproducible content, and no fallback
+   hashes the whole span under the name "own content".
+5. DL-666 is the outcome of the DL-629 review for the change-key, vector-store, position and
+   embedding-scheduling work; slot anchors and interstitial ids stay held for that review. How a
+   kept summary is tied to changed dependency context, without falsifying history, is designed on
+   the summary card (DL-666 item 5) before the slices that touch it are built.
+
+Broken if: embedding work is unbounded or cannot be cancelled; an edge keeps pointing at a closed
+version; a config change leaves an open node without a searchable vector; a child's edit changes its
+container's key.
