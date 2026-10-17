@@ -63,10 +63,23 @@ export type SerializedTab =
       blocks?: boolean;
       customTitle?: string;
     }
-  /** `attachment`: the card's file it was read by, read by that id again. */
-  | { kind: "editor"; path: string; attachment?: KanbanAttachment }
+  /**
+   * `attachment`: the card's file it was read by, read by that id again.
+   * `cardId`: the card it was opened from, opened again under it.
+   */
+  | {
+      kind: "editor";
+      path: string;
+      attachment?: KanbanAttachment;
+      cardId?: string;
+    }
   | { kind: "preview"; url: string }
-  | { kind: "markdown"; path: string; attachment?: KanbanAttachment }
+  | {
+      kind: "markdown";
+      path: string;
+      attachment?: KanbanAttachment;
+      cardId?: string;
+    }
   | { kind: "feature"; feature: FeatureKind }
   /** The Welcome screen: a relaunch shows it again where it was, never a shell. */
   | { kind: "home" }
@@ -169,11 +182,14 @@ function serializeTab(tab: Tab, ptyOf: PtyOf): SerializedTab | null {
       };
     case "editor":
     case "markdown": {
-      const attachment = linkedFile(tab.path)?.attachment;
+      const link = linkedFile(tab.path);
+      const attachment = link?.attachment;
+      const cardId = link?.cardId;
       return {
         kind: tab.kind,
         path: tab.path,
         ...(attachment !== undefined && { attachment }),
+        ...(attachment !== undefined && cardId !== undefined && { cardId }),
       };
     }
     case "preview":
@@ -264,9 +280,10 @@ function collectLeaves(node: PaneNode): Array<{ id: number; cwd?: string }> {
  * A card's file is read again by the attachment id it was read by; a saved
  * record that is no attachment leaves the file to be read as any other.
  */
-function relink(path: string, saved: unknown): void {
+function relink(path: string, saved: unknown, cardId: unknown): void {
   const a = savedAttachment(saved);
-  if (a !== null) relinkCardFile(path, a);
+  if (a === null) return;
+  relinkCardFile(path, a, typeof cardId === "string" ? cardId : undefined);
 }
 
 function hydrateTab(
@@ -337,7 +354,7 @@ function hydrateTab(
       } satisfies TerminalTab;
     }
     case "editor":
-      relink(s.path, s.attachment);
+      relink(s.path, s.attachment, s.cardId);
       return {
         id: allocId(),
         kind: "editor",
@@ -358,7 +375,7 @@ function hydrateTab(
         url: s.url,
       } satisfies PreviewTab;
     case "markdown":
-      relink(s.path, s.attachment);
+      relink(s.path, s.attachment, s.cardId);
       return {
         id: allocId(),
         kind: "markdown",

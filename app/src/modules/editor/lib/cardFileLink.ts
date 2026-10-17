@@ -28,8 +28,15 @@ export function savedAttachment(v: unknown): KanbanAttachment | null {
     : null;
 }
 
-/** Links the file at `path` to be read by `a`'s id, as its card read it. */
-export function relinkCardFile(path: string, a: KanbanAttachment): void {
+/**
+ * Links the file at `path` to be read by `a`'s id, as its card read it, and
+ * names that card when it is known, so the card can be opened under it.
+ */
+export function relinkCardFile(
+  path: string,
+  a: KanbanAttachment,
+  cardId?: string,
+): void {
   linkFile(path, {
     mediaType: a.media_type,
     read: () => {
@@ -37,5 +44,6 @@ export function relinkCardFile(path: string, a: KanbanAttachment): void {
       return client.attachmentRead(a.attachment_id, a.size);
     },
     attachment: a,
+    ...(cardId !== undefined && { cardId }),
   });
 }

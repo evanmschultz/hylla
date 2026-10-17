@@ -272,6 +272,12 @@ class MarkupScreen: UIViewController, PKToolPickerObserver {
 
   @objc private func doneTapped() {
     guard !saving else { return }
+    // A tap made while "Keep drawing" still slides away reached the screen and did nothing,
+    // so a second tap was needed: the ask goes at once, and the tap then counts.
+    if let ask = presentedViewController as? UIAlertController {
+      ask.dismiss(animated: false) { [weak self] in self?.doneTapped() }
+      return
+    }
     guard hasMarks else {
       close(with: nil)
       return
@@ -323,12 +329,25 @@ class MarkupScreen: UIViewController, PKToolPickerObserver {
     let ask = UIAlertController(
       title: "Throw away your marks?", message: "The file on the card stays as it is.",
       preferredStyle: .alert)
-    ask.addAction(UIAlertAction(title: "Keep drawing", style: .cancel))
+    // Back to drawing as it was: the canvas takes the keyboard focus again, so the tool picker
+    // and the bars are settled before the next tap, not after it.
+    ask.addAction(
+      UIAlertAction(title: "Keep drawing", style: .cancel) { [weak self] _ in
+        self?.drawAgain()
+      })
     ask.addAction(
       UIAlertAction(title: "Throw away", style: .destructive) { [weak self] _ in
         self?.close(with: nil)
       })
     present(ask, animated: true)
+  }
+
+  /// The canvas drawn on last, or the first, takes first responder again, which brings the tool
+  /// picker back (PKToolPicker.h: it shows while a canvas it is set visible for is first
+  /// responder).
+  private func drawAgain() {
+    guard !canvases.contains(where: { $0.isFirstResponder }) else { return }
+    (canvases.first { !$0.drawing.strokes.isEmpty } ?? canvases.first)?.becomeFirstResponder()
   }
 
   private func close(with marked: Marked?) {
@@ -566,8 +585,25 @@ final class PDFMarkupScreen: MarkupScreen, PDFPageOverlayViewProvider {
 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
-    pdfView.frame = drawableArea
+    let area = drawableArea
+    guard pdfView.frame != area else { return }
+    // The view keeps its scroll offset when it is resized, as the bars and the tool picker come
+    // in, which left page 1's top hidden under the bar. Until it has a real size it opens at the
+    // top of page 1; after, the place the person is at stays at the top.
+    let place = shownOnce ? pdfView.currentDestination : nil
+    pdfView.frame = area
+    guard !area.isEmpty else { return }
+    if let place = place {
+      pdfView.go(to: place)
+    } else if let first = document.page(at: 0) {
+      let top = first.bounds(for: Self.box)
+      pdfView.go(to: PDFDestination(page: first, at: CGPoint(x: top.minX, y: top.maxY)))
+    }
+    shownOnce = true
   }
+
+  /// The view has been laid out at a real size once, so the person's place is theirs to keep.
+  private var shownOnce = false
 
   func pdfView(_ view: PDFView, overlayViewFor page: PDFPage) -> UIView? {
     if let kept = pageCanvases[page] { return kept }

@@ -90,6 +90,33 @@ describe("relaunch keeps a card's file readable (DL-456)", () => {
     expect(again?.card).toBeUndefined();
   });
 
+  // The card is opened again under the file, so back from it is the card.
+  it("saves the card a file was opened from, and links it again with that card", () => {
+    const CARD = "hylla.work@main/card/files";
+    linkFile(PATH, {
+      mediaType: PAPER.media_type,
+      read: async () => new ArrayBuffer(0),
+      attachment: PAPER,
+      cardId: CARD,
+    });
+    const saved = serializeTabs([
+      {
+        id: 1,
+        kind: "markdown",
+        spaceId: "s1",
+        title: "paper.pdf",
+        path: PATH,
+      } as Tab,
+    ]);
+    expect(saved).toEqual([
+      { kind: "markdown", path: PATH, attachment: PAPER, cardId: CARD },
+    ]);
+    forgetLinkedFiles();
+    hydrateTabs(saved, "s1", counter());
+    expect(linkedFile(PATH)?.cardId).toBe(CARD);
+    expect(linkedFile(PATH)?.attachment).toEqual(PAPER);
+  });
+
   it("a file read from disk is saved as its path alone", () => {
     const saved = serializeTabs([
       {

@@ -16,7 +16,12 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorStack } from "./EditorStack";
 import { CardFileHome } from "./lib/cardFileHome";
-import { type CardFiles, forgetLinkedFiles, linkFile } from "./lib/linkedFiles";
+import {
+  askedCard,
+  type CardFiles,
+  forgetLinkedFiles,
+  linkFile,
+} from "./lib/linkedFiles";
 
 // The editor stack, its views and the file viewer's controls run for real;
 // only the desktop answers, through Tauri's own IPC mock. Installed before
@@ -486,6 +491,52 @@ describe("a card's file, open on the phone (DL-662, DL-664)", () => {
     // The back swipe from the left edge goes the same way.
     expect(goBack()).toBe(true);
     expect(board).toHaveBeenCalledTimes(2);
+  });
+
+  // After a relaunch the card is not open: the file shown asks for it, so
+  // the board opens it underneath and links the file to it again (S9).
+  it("a card's file brought back by a relaunch asks for its card while shown", () => {
+    linkFile(path(FIRST), {
+      mediaType: "image/png",
+      read: async () => PNG.slice().buffer,
+      attachment: FIRST,
+      cardId: "card-1",
+    });
+    expect(askedCard()).toBeNull();
+    show(FIRST);
+    expect(askedCard()).toBe("card-1");
+  });
+
+  it("back from a card's file with nothing before it, as after a relaunch, goes to the board where its card is", () => {
+    linkFromCard(FIRST);
+    const board = vi.fn();
+    const tab: Tab = {
+      id: 1,
+      kind: "editor",
+      spaceId: "s",
+      title: FIRST.file_name,
+      path: path(FIRST),
+      dirty: false,
+      preview: false,
+    };
+    render(
+      <ThemeProvider>
+        <CardFileHome.Provider value={board}>
+          <EditorStack
+            tabs={[tab]}
+            activeId={1}
+            onDirtyChange={() => {}}
+            registerHandle={() => {}}
+            onCloseTab={() => {}}
+            onSetMarkdownView={() => {}}
+          />
+        </CardFileHome.Provider>
+      </ThemeProvider>,
+    );
+    fireEvent.click(
+      within(pager()).getAllByRole("button", { name: "Back" })[0],
+    );
+    expect(board).toHaveBeenCalledTimes(1);
   });
 
   it("a card's file whose card is gone marks itself shown only while it is, so the tab bar steps aside", () => {

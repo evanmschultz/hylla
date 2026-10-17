@@ -30,6 +30,10 @@ const BY_EXTENSION: Record<string, MediaKind> = {
   webp: "image",
   svg: "image",
   ico: "image",
+  // The phone's camera writes these; WebKit, the only engine on iOS and the
+  // desktop's on macOS, draws them.
+  heic: "image",
+  heif: "image",
   mp4: "video",
   webm: "video",
   ogg: "video",
@@ -46,6 +50,31 @@ const BY_EXTENSION: Record<string, MediaKind> = {
 export function mediaKind(path: string): MediaKind | null {
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
   return BY_EXTENSION[ext] ?? null;
+}
+
+const BY_MEDIA_TYPE: Record<string, MediaKind> = {
+  "image/png": "image",
+  "image/jpeg": "image",
+  "image/gif": "image",
+  "image/webp": "image",
+  "image/svg+xml": "image",
+  "image/heic": "image",
+  "image/heif": "image",
+  "application/pdf": "pdf",
+};
+
+/**
+ * What a file shows as. A card's file carries the type read off its bytes,
+ * which outranks its name: a name may have no extension, or the wrong one.
+ */
+export function mediaKindOf(
+  path: string,
+  linked: LinkedFile | undefined,
+): MediaKind | null {
+  const sniffed = linked?.mediaType.toLowerCase();
+  if (sniffed !== undefined && sniffed in BY_MEDIA_TYPE)
+    return BY_MEDIA_TYPE[sniffed] ?? null;
+  return mediaKind(path);
 }
 
 /** Said on the phone for a file it has no way to read. */

@@ -48,7 +48,11 @@ import {
   onLinkStatus,
 } from "@/lib/remote/linkStatus";
 import { VIEW_NAME } from "@/lib/viewNames";
-import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
+import {
+  type LinkedFile,
+  settleAskedCard,
+  useAskedCard,
+} from "@/modules/editor/lib/linkedFiles";
 import {
   dropAnsweredQuestions,
   dropOpenedQuestions,
@@ -748,6 +752,20 @@ export default function KanbanPage({
     setFocusQuestionId(holder.id === linked.id ? null : linked.id);
     showCard(holder.id, null, true);
   }, [linked, board, refresh, showCard]);
+
+  // A card's file shown without its card, as after a relaunch, asks for it:
+  // opened here, behind the file, it links the file to it again, and back
+  // from the file is this card. A card the person has open stays open.
+  const cardAsked = useAskedCard();
+  useEffect(() => {
+    if (cardAsked === null || board === null) return;
+    settleAskedCard(cardAsked);
+    if (openNow.current !== null) return;
+    const held =
+      board.cards.some((c) => c.id === cardAsked) ||
+      board.free_cards.some((c) => c.id === cardAsked);
+    if (held) showCard(cardAsked, null);
+  }, [cardAsked, board, showCard]);
 
   // Back on the board, it is no longer missing: the notice would be untrue.
   useEffect(() => {

@@ -2,10 +2,12 @@
 
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { KanbanAttachment, KanbanFreeCard } from "@/lib/hylla";
+import { relinkCardFile } from "@/modules/editor/lib/cardFileLink";
 import {
   forgetLinkedFiles,
   type LinkedFile,
   linkedFile,
+  linkFile,
 } from "@/modules/editor/lib/linkedFiles";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
@@ -220,6 +222,47 @@ describe("a card's picture or PDF on the phone (DL-664)", () => {
     const [, linked] = await tap("shot.heic", onOpenFile);
     expect(linked.card).toBeUndefined();
     expect(d.phone.sent).toEqual([]);
+  });
+});
+
+describe("a card's file brought back by a relaunch (S9)", () => {
+  it("is linked to its card again once the card opens: its pager and Mark up come back", async () => {
+    vi.stubEnv("MODE", "mobile");
+    // As the relaunch left it: read by its id, its card named, no card open.
+    relinkCardFile(pathOf(PAPER), PAPER, CARD);
+    expect(linkedFile(pathOf(PAPER))?.card).toBeUndefined();
+    open(desk());
+    await waitFor(() =>
+      expect(linkedFile(pathOf(PAPER))?.card?.files).toEqual(LISTED),
+    );
+    const linked = linkedFile(pathOf(PAPER));
+    expect(linked?.card?.attachment.attachment_id).toBe(PAPER.attachment_id);
+    expect(linked?.card?.turned).toBe(false);
+    expect(linked?.card?.markUp).toBeTypeOf("function");
+    expect(linked?.cardId).toBe(CARD);
+  });
+
+  it("a file of another card is left as it is", async () => {
+    vi.stubEnv("MODE", "mobile");
+    relinkCardFile(pathOf(PAPER), PAPER, "hylla.work@main/card/other");
+    open(desk());
+    await screen.findByTestId("kanban-card-detail");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(linkedFile(pathOf(PAPER))?.card).toBeUndefined();
+  });
+
+  it("a file the card opens keeps the card's id, so a relaunch can find it", async () => {
+    vi.stubEnv("MODE", "mobile");
+    const d = desk();
+    const { onOpenFile, view } = open(d);
+    const [path, linked] = await tap("paper.pdf", onOpenFile);
+    expect(linked.cardId).toBe(CARD);
+    // Linked where every file opens, as the app does with it.
+    linkFile(path, linked);
+    // Closed, the file keeps its card's id, though its card is gone.
+    view.unmount();
+    expect(linkedFile(path)?.card).toBeUndefined();
+    expect(linkedFile(path)?.cardId).toBe(CARD);
   });
 });
 

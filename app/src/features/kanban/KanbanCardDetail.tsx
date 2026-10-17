@@ -91,6 +91,7 @@ import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { KEYBOARD_BAR } from "@/mobile/KeyboardKeysBar";
 import {
   linkedFile as fileLinkedAt,
+  filesOfCard,
   type LinkedFile,
   linkFile,
 } from "@/modules/editor/lib/linkedFiles";
@@ -2903,12 +2904,19 @@ export function KanbanCardDetail({
             mediaType: l.mediaType,
             read: l.read,
             attachment: l.attachment,
+            cardId: l.cardId,
           });
         }
       }
       links.clear();
     };
   }, [client, cardId]);
+  // A file of this card shown without it, as after a relaunch, is linked to
+  // it again once it opens: the file turns through the card's files again,
+  // with Mark up, and back from it is this card (DL-662, DL-664).
+  const relinkRef = useRef<
+    ((path: string, a: KanbanAttachment) => void) | null
+  >(null);
 
   // What this reader sent from a card, by question (`QuestionItem`). Keyed by
   // card, as the message above is.
@@ -3186,6 +3194,22 @@ export function KanbanCardDetail({
   // Re-decided when the keyboard or a turn resizes the panel, and when the
   // card's header or answer box may have changed.
   const [panel, setPanel] = useState<HTMLElement | null>(null);
+  // After every render: the card lists its files only once they are drawn,
+  // and the order they are drawn in is the order the file turns through.
+  useEffect(() => {
+    if (card === null || panel === null || !isPhoneBuild()) return;
+    const waiting = filesOfCard(card.id).filter(
+      ([, l]) => l.card === undefined,
+    );
+    if (waiting.length === 0) return;
+    const listed = filesAsListed(panel, everyFile(card));
+    if (listed.length === 0) return;
+    for (const [path, l] of waiting) {
+      const id = l.attachment?.attachment_id;
+      const a = listed.find((f) => f.attachment_id === id);
+      if (a !== undefined) relinkRef.current?.(path, a);
+    }
+  });
   const [cardBody, setCardBody] = useState<HTMLDivElement | null>(null);
   // Said on the card's status line, as its other news is.
   const arriving = useArrivingComments(card, cardBody, (cardId, text) =>
@@ -3327,6 +3351,7 @@ export function KanbanCardDetail({
       mediaType: a.media_type,
       read,
       attachment: a,
+      cardId: card.id,
       card: {
         attachment: a,
         files,
@@ -3357,6 +3382,13 @@ export function KanbanCardDetail({
     };
     cardLinks.current.set(path, linked);
     return linked;
+  };
+  relinkRef.current = (path, a) => {
+    // A relink is no turn: a turn under way stays with the file it is for.
+    const turn = turning.current;
+    turning.current = null;
+    linkFile(path, linkedOf(path, a));
+    turning.current = turn;
   };
   // Today's file, where every file opens (DL-651 item 4): never the linked
   // version. The desktop only: the phone has no way to read today's file.

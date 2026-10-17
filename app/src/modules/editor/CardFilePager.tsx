@@ -32,7 +32,7 @@ import {
 } from "react";
 import { ImageFullScreenOffered } from "./ImageView";
 import { CardFileHome } from "./lib/cardFileHome";
-import { type CardFiles, useLinkedFile } from "./lib/linkedFiles";
+import { askForCard, type CardFiles, useLinkedFile } from "./lib/linkedFiles";
 
 /**
  * @param active the file is the one on show
@@ -56,7 +56,11 @@ export function CardFilePager({
   }
   if (linked?.attachment !== undefined) {
     return (
-      <CardGone name={linked.attachment.file_name} active={active}>
+      <CardGone
+        name={linked.attachment.file_name}
+        cardId={linked.cardId}
+        active={active}
+      >
         {children}
       </CardGone>
     );
@@ -65,22 +69,36 @@ export function CardFilePager({
 }
 
 /**
+ * Back from a card's file with nothing before it, as after a relaunch: the
+ * board, where its card is open again. Under every other step back, the tab
+ * trail's too, so back goes to the screen before when there is one.
+ */
+function useHomeBack(active: boolean): void {
+  const home = useContext(CardFileHome);
+  useBack(() => home?.(), active && home !== null, BELOW_EVERY_SCREEN - 1);
+}
+
+/**
  * A card's file whose card is closed, or not open since a relaunch: shown as
  * it is, with its name and a way back, and nothing to turn through.
  */
 function CardGone({
   name,
+  cardId,
   active,
   children,
 }: {
   name: string;
+  cardId: string | undefined;
   active: boolean;
   children: ReactNode;
 }): ReactElement {
-  const home = useContext(CardFileHome);
-  // Under every other step back, the tab trail's too: back goes to the
-  // screen before when there is one, and only then to the board.
-  useBack(() => home?.(), active && home !== null, BELOW_EVERY_SCREEN - 1);
+  useHomeBack(active);
+  // Its card, opened again by the board, links this file to it once more:
+  // the way through its files and Mark up come back, and back is the card.
+  useEffect(() => {
+    if (active && cardId !== undefined) askForCard(cardId);
+  }, [active, cardId]);
   return (
     <section
       aria-label={name}
@@ -111,6 +129,7 @@ function Pager({
   active: boolean;
   children: ReactNode;
 }): ReactElement {
+  useHomeBack(active);
   const [body, setBody] = useState<HTMLElement | null>(null);
   const nav = useRef<HTMLElement>(null);
   // The turn that opened this file brings focus here once, as it shows; a

@@ -60,11 +60,12 @@ import {
 } from "./lib/externalFormat";
 import { detectIndentUnit } from "./lib/indent";
 import { type LanguageResult, resolveLanguage } from "./lib/languageResolver";
+import { useLinkedFile } from "./lib/linkedFiles";
 import { useAutocompleteKey } from "./lib/useAutocompleteKey";
 import { FORCE_READ_LIMIT, useDocument } from "./lib/useDocument";
 import { useEditorThemeExt } from "./lib/useEditorThemeExt";
 import { initVimGlobals, vimHandlersExtension } from "./lib/vim";
-import { MediaView, mediaKind } from "./MediaView";
+import { MediaView, mediaKindOf } from "./MediaView";
 
 initVimGlobals();
 
@@ -602,9 +603,10 @@ export const EditorPane = memo(
       [autoSaveContainer, declareKeys],
     );
 
+    const media = mediaKindOf(path, useLinkedFile(path));
     // A PDF is shown as pages whatever its bytes read as: one written in
     // plain ASCII reads back as text, and its source is no use to a reader.
-    if (mediaKind(path) === "pdf") return <MediaView path={path} kind="pdf" />;
+    if (media === "pdf") return <MediaView path={path} kind="pdf" />;
     if (doc.status === "loading") {
       return (
         <div className="flex h-full items-center justify-center text-body text-muted-foreground">
@@ -637,7 +639,6 @@ export const EditorPane = memo(
       );
     }
     if (doc.status === "binary" || doc.status === "toolarge") {
-      const media = mediaKind(path);
       if (media !== null) return <MediaView path={path} kind={media} />;
 
       const canForce =
