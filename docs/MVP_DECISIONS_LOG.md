@@ -19885,3 +19885,17 @@ swipe left being like a browser back isn't working at all yet."
 
 Broken if: an open file cannot swipe to the card's other files; the back swipe does nothing on any
 phone screen that has a back arrow; a swipe meant to pan a zoomed file changes file.
+
+## DL-663 · A TEST APP'S DOCK TILE IS FINE WHILE IT WORKS; IT IS GONE THE MOMENT NOTHING NEEDS IT (dev-ruled 2026-10-16, card 0dccb2f2; keeps DL-630)
+
+His words: "the tiles don't matter, it is that they need to be cleaned up as soon as they aren't
+needed. That seems simpler than the less option. If it is, just do that, don't waste time chasing
+something when the simple use right there!"
+
+1. DL-630 stands: lane and test apps keep a Dock icon while they run, so their windows park on D.
+2. Every lane and test app quits as soon as nothing needs it: when its test ends (pass, fail,
+   timeout or crash), and when the agent or job that started it ends. Release is tied to its owner,
+   never to a timer.
+3. The simplest mechanism wins; no pooling of identities.
+
+Broken if: a lane or test app is still running after the test or agent that started it has ended.
