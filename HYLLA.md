@@ -186,8 +186,8 @@ it before touching its subsystem.**
     where a tool is truly removed, else fails loud; **deny-by-name is NOT a capability boundary**;
     the lagom seal plus pinned branch/snapshot args is.
   - Internal agents reach code only via gated GDD MCP, never a real-project `cwd`. GDD MCP and
-    `hylla_gdd_commit` are the DEFAULT surfaces, not mandatory (DL-160). Dirty-tree ingest rejects
-    unless `allow_dirty`. A RunDir is not confinement; the OS settings sandbox is.
+    `hylla_gdd_commit` are the DEFAULT surfaces, not mandatory (DL-160). Ingest refuses uncommitted
+    changes, except Hylla-ignored files; there is no `allow_dirty` (DL-673). A RunDir is not confinement; the OS settings sandbox is.
   - **SECRETS: a declared env VALUE is REFUSED, never stored** (DL-164): key names persist, values
     come from the env at spawn; every write path rejects before serialization naming variables only,
     under a never-ignored CI lock. `argv` is stored as declared (DL-289). Parse boundaries outside

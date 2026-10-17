@@ -323,7 +323,8 @@ Decided and load-bearing:
   RunDir-relative only; cwd-escape designed out). Default profile: GDD MCP = only file surface,
   `hylla_gdd_commit` = only commit surface — **the DEFAULT declaration, NOT mandatory policy:
   users MAY declare other file/git surfaces and Hylla enforces + audits exactly what they declared
-  (DL-160)**; dirty-git-tree ingest = typed reject default + explicit `allow_dirty`. ONLY the
+  (DL-160)**; ingest refuses uncommitted changes except Hylla-ignored files, before any write; `allow_dirty`
+  is retired on every surface (DL-673). ONLY the
   orchestrating consumer harness runs from project cwd — that is the CONSUMER's declaration, not
   Hylla policy. Enforcement-by-construction = the authority model. Real filesystem confinement
   requires the settings sandbox (`denyRead`/`denyWrite`, OS-enforced); a RunDir supplies a cwd and
