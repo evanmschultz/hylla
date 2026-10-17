@@ -327,6 +327,18 @@ export default function KanbanPage({
   const boardAtTap = useRef<{ seq: number; board: KanbanBoard | null } | null>(
     null,
   );
+  // What a link row names another card or its comments by.
+  const allCards = useMemo<readonly DetailCard[]>(
+    () =>
+      board === null
+        ? []
+        : [
+            ...board.cards,
+            ...board.free_cards,
+            ...(board.archived_cards ?? []),
+          ],
+    [board],
+  );
   const read: DetailCard | null =
     openCardId === null || board === null
       ? null
@@ -700,11 +712,17 @@ export default function KanbanPage({
       refresh();
     }
     if (board === null) return;
-    // A comment's push opens the card it is on, as a question's does.
+    // A comment's push opens the card it is on, as a question's does. A link
+    // in card text may also name a card itself, a reply or an outcome.
     const holder = [...board.cards, ...board.free_cards].find(
       (c) =>
-        c.questions.some((q) => q.id === linked.id) ||
-        c.comments.some((e) => e.id === linked.id),
+        c.id === linked.id ||
+        c.questions.some(
+          (q) =>
+            q.id === linked.id || q.answers.some((a) => a.id === linked.id),
+        ) ||
+        c.comments.some((e) => e.id === linked.id) ||
+        c.outcomes.some((e) => e.id === linked.id),
     );
     if (holder === undefined) {
       if (board === boardAtTap.current.board) return;
@@ -715,7 +733,8 @@ export default function KanbanPage({
     settleQuestion(linked);
     setLinkMissed(false);
     if (!isBoardCard(holder)) setSelectedRunId(holder.run_id);
-    setFocusQuestionId(linked.id);
+    // A card named itself opens as a card opened by hand: nothing in it to land on.
+    setFocusQuestionId(holder.id === linked.id ? null : linked.id);
     showCard(holder.id, null, true);
   }, [linked, board, refresh, showCard]);
 
@@ -1314,6 +1333,7 @@ export default function KanbanPage({
           recipientsDefault={board?.recipients_default}
           participants={board?.participants}
           aliases={board?.aliases}
+          boardCards={allCards}
           client={seam}
           focusQuestionId={focusQuestionId}
           onClose={back}

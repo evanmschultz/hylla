@@ -269,6 +269,30 @@ export function unreceived(item: Sent, aliases: Aliases = NO_ALIASES): boolean {
 }
 
 /**
+ * Whether `name` is on `card` (DL-643, C5.1): its maker, anyone who wrote on
+ * it, or anyone any of it was sent to, each by the name they go by now.
+ */
+export function onCard(
+  card: AnyCard,
+  aliases: Aliases = NO_ALIASES,
+): (name: string) => boolean {
+  const items: { author: string; to?: string[] }[] = [
+    card,
+    ...card.comments,
+    ...card.outcomes,
+    ...card.questions.flatMap((q) => [q, ...q.answers]),
+  ];
+  const names = new Set(
+    onceEach(
+      items.flatMap((i) => [i.author, ...(i.to ?? [])]),
+      null,
+      aliases,
+    ),
+  );
+  return (name) => names.has(currentName(name, { aliases }));
+}
+
+/**
  * Whether anything on `card` (the card itself, a comment, a question or a
  * reply) is still waiting on a recipient's receipt.
  */

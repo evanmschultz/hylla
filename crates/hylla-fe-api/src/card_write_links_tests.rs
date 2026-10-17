@@ -1114,3 +1114,60 @@ async fn a_refused_link_leaves_nothing_behind() {
     .await
     .expect("planner is on the card now");
 }
+
+/// A tag is stored by id only, so the screen can say who it is only if the
+/// read names them: by the name the board knows them by when it is read.
+#[tokio::test]
+async fn a_tag_reads_with_the_name_its_person_goes_by() {
+    let w = world().await;
+    w.comment("c1", &["planner"], Vec::new())
+        .await
+        .expect("a comment to planner");
+    w.comment(
+        "c2",
+        &["planner"],
+        vec![LinkRequest {
+            key: "p".to_owned(),
+            target: LinkRequestTarget::Person {
+                id: PLANNER.to_owned(),
+            },
+        }],
+    )
+    .await
+    .expect("planner is on the card");
+    let tagged = vec![KanbanLink {
+        key: "p".to_owned(),
+        target: KanbanLinkTarget::Person {
+            id: PLANNER.to_owned(),
+            name: Some("planner".to_owned()),
+        },
+    }];
+
+    let whole = crate::work_board::kanban_card_now(&w.work, &w.settings, &w.card_id)
+        .await
+        .expect("read")
+        .free_card
+        .expect("card");
+    assert_eq!(whole.comments[1].links, tagged, "the card read whole");
+
+    // The board's own list leaves thread texts out but keeps each item's
+    // links, named the same way, so no screen ever has only an id to show.
+    w.settings
+        .seed_default_board_sessions()
+        .await
+        .expect("sessions");
+    let changes = crate::board_sync::kanban_board_since(
+        &w.work,
+        &w.settings,
+        None,
+        &crate::dto::KanbanBoardSinceRequest::default(),
+    )
+    .await
+    .expect("changes");
+    let light = changes
+        .free_cards
+        .iter()
+        .find(|c| c.id == w.card_id)
+        .expect("the card on the board");
+    assert_eq!(light.comments[1].links, tagged, "the board's list");
+}

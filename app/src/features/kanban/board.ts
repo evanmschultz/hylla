@@ -9,6 +9,7 @@
  */
 
 import {
+  type KanbanAttachment,
   type KanbanBoard,
   type KanbanCard,
   type KanbanColumn,
@@ -132,16 +133,77 @@ export function layoutBoard(
 }
 
 /** Every file on a card: its own, and those on anything in its thread. */
-export function attachmentCount(card: KanbanCard | KanbanFreeCard): number {
-  const n = (x: { attachments?: unknown[] }): number =>
-    x.attachments?.length ?? 0;
-  let total = n(card);
-  for (const e of [...card.comments, ...card.outcomes]) total += n(e);
-  for (const q of card.questions) {
-    total += n(q);
-    for (const a of q.answers) total += n(a);
+export function cardAttachments(
+  card: KanbanCard | KanbanFreeCard,
+): KanbanAttachment[] {
+  const holders = [
+    card,
+    ...card.comments,
+    ...card.outcomes,
+    ...card.questions.flatMap((q) => [q, ...q.answers]),
+  ];
+  return holders.flatMap((h) => h.attachments ?? []);
+}
+
+/** A card as a reader names it: its title, or a run step's key. */
+function cardName(card: KanbanCard | KanbanFreeCard): string {
+  return isBoardCard(card) ? card.title : card.step_key;
+}
+
+/** What a thread item is called, by where it sits on its card. */
+function itemOn(
+  card: KanbanCard | KanbanFreeCard,
+  id: string,
+): { what: string; author: string } | null {
+  const of = (what: string, e: { author: string } | undefined) =>
+    e === undefined ? null : { what, author: e.author };
+  return (
+    of(
+      "Comment",
+      card.comments.find((e) => e.id === id),
+    ) ??
+    of(
+      "Question",
+      card.questions.find((q) => q.id === id),
+    ) ??
+    of(
+      "Reply",
+      card.questions.flatMap((q) => q.answers).find((a) => a.id === id),
+    ) ??
+    of(
+      "Outcome",
+      card.outcomes.find((e) => e.id === id),
+    )
+  );
+}
+
+/**
+ * The words a card or comment link is shown by in a link row: what the
+ * target is, from the board as read, so it names the target even where the
+ * linking text does not. `null` when the board holds no such target.
+ */
+export function linkTargetName(
+  target: { kind: "card" | "comment"; id: string },
+  here: KanbanCard | KanbanFreeCard,
+  board: readonly (KanbanCard | KanbanFreeCard)[],
+): string | null {
+  const cards = [here, ...board.filter((c) => c.id !== here.id)];
+  if (target.kind === "card") {
+    const card = cards.find((c) => c.id === target.id);
+    return card === undefined ? null : cardName(card);
   }
-  return total;
+  for (const card of cards) {
+    const item = itemOn(card, target.id);
+    if (item === null) continue;
+    const said = `${item.what} by ${item.author}`;
+    return card.id === here.id ? said : `${said} on ${cardName(card)}`;
+  }
+  return null;
+}
+
+/** How many files {@link cardAttachments} finds. */
+export function attachmentCount(card: KanbanCard | KanbanFreeCard): number {
+  return cardAttachments(card).length;
 }
 
 /** A question as the reader meets it: one line first, the rest on request. */

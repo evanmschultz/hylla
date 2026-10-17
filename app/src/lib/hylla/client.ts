@@ -66,6 +66,7 @@ import type {
   KanbanCardRead,
   KanbanCardVersion,
   KanbanColumn,
+  KanbanLinkStatus,
   MarkupCopySend,
   ModelSettingWire,
   NodeDetail,
@@ -338,6 +339,40 @@ export function attachmentTrustOf(raw: unknown): AttachmentTrust | undefined {
     return raw as AttachmentTrust;
   }
   return undefined;
+}
+
+/** Whether `raw` is one of the states {@link KanbanLinkStatus} can say. */
+function isLinkChanged(raw: unknown): boolean {
+  if (typeof raw !== "object" || raw === null) return false;
+  const c = raw as Record<string, unknown>;
+  switch (c.state) {
+    case "unchanged":
+    case "edited":
+    case "gone":
+    case "not_tracked":
+      return true;
+    case "unknown":
+      return c.reason === "branch_gone" || c.reason === "repo_unreadable";
+    default:
+      return false;
+  }
+}
+
+/** `raw` as a {@link KanbanLinkStatus}, or `undefined` when it is not one. */
+export function linkStatusOf(raw: unknown): KanbanLinkStatus | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const files = (raw as { files?: unknown }).files;
+  if (!Array.isArray(files)) return undefined;
+  const ok = files.every((f: unknown) => {
+    if (typeof f !== "object" || f === null) return false;
+    const r = f as Record<string, unknown>;
+    return (
+      typeof r.attachment_id === "string" &&
+      typeof r.trust_required === "boolean" &&
+      (r.changed === undefined || isLinkChanged(r.changed))
+    );
+  });
+  return ok ? (raw as KanbanLinkStatus) : undefined;
 }
 
 /** Narrows a raw trust-kind wire token to {@link TrustKind}, fail-loud on else. */
@@ -848,6 +883,12 @@ export interface HyllaClient {
     attachmentId: string,
     decision: "trusted" | "denied",
   ): Promise<AttachmentTrust>;
+  /**
+   * Whether each file linked on card `cardId` differs today from what its
+   * link pinned, computed on the desktop at this ask. One ask covers the
+   * whole card; a file not yet trusted is not read.
+   */
+  linkStatus(cardId: string): Promise<KanbanLinkStatus>;
   /** Every file decision the person has made, by path. */
   fileTrustList(): Promise<FileTrustRow[]>;
   /**
@@ -1752,6 +1793,24 @@ class HyllaTransportClient implements HyllaClient {
       throw new HyllaClientError(
         "decode",
         `the trust answer came back as ${JSON.stringify(trust)}`,
+      );
+    }
+    return parsed;
+  }
+
+  async linkStatus(cardId: string): Promise<KanbanLinkStatus> {
+    const t = this.transport;
+    const raw =
+      t.kind === "tauri"
+        ? await tauriInvoke<unknown>("hylla_link_status", { cardId })
+        : await httpRequest<unknown>(t.baseUrl, "/link_status", {
+            query: { card_id: cardId },
+          });
+    const parsed = linkStatusOf(raw);
+    if (parsed === undefined) {
+      throw new HyllaClientError(
+        "decode",
+        `the linked files' state came back as ${JSON.stringify(raw)}`,
       );
     }
     return parsed;

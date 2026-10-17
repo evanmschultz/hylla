@@ -1,0 +1,233 @@
+// @vitest-environment jsdom
+
+import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
+import type { KanbanBoard, KanbanFreeCard } from "@/lib/hylla";
+import { pendingQuestion, settleQuestion } from "@/lib/questionLink";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { desktop } from "./desktop.test-support";
+import KanbanPage from "./KanbanPage";
+import { openPinnedBox } from "./pinnedBox.test-support";
+
+// The page and Hylla's own client run for real; only the desktop answers,
+// through Tauri's own IPC mock (`desktop.test-support.ts`). Installed before
+// any module loads: some ask the desktop as they import.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  mocks.mockIPC((cmd) => {
+    throw `the test's desktop has no ${cmd}`;
+  });
+});
+
+beforeEach(() => stubDraftStorage());
+afterEach(() => {
+  cleanup();
+  clearMocks();
+  vi.unstubAllGlobals();
+  const left = pendingQuestion();
+  if (left !== null) settleQuestion(left);
+});
+
+/**
+ * A link in a card's text (DL-650) opens what its item's `links` say, the way
+ * a tapped push does: a card or a comment by the board's one linked jump, a
+ * file the way the card's own file list opens it. Every piece of text that
+ * carries links draws them: the card's body, a comment, a question, a reply,
+ * an outcome. A draft not sent yet has no links, so it draws only words.
+ */
+
+const HERE = "hylla.work@main/card/here";
+const THERE = "hylla.work@main/card/there";
+const THERE_COMMENT = "hylla.work@main/comment/there-1";
+const FILE_ID = "hylla.work@main/attachment/plan";
+
+function card(over: Partial<KanbanFreeCard>): KanbanFreeCard {
+  return {
+    id: HERE,
+    title: "Here",
+    column: "backlog",
+    branch: null,
+    body: "",
+    version: "v1",
+    author: "lead",
+    created_seq: 1,
+    topped_seq: 1,
+    updated_seq: 1,
+    comments: [],
+    questions: [],
+    outcomes: [],
+    writers: ["lead", "developer"],
+    ...over,
+  };
+}
+
+function board(): KanbanBoard {
+  return {
+    columns: [{ name: "backlog", position: 0 }],
+    runs: [],
+    cards: [],
+    free_cards: [
+      card({
+        body: "Read [the plan](./ref/f1) and [the other card](./ref/c1).",
+        attachments: [
+          {
+            attachment_id: FILE_ID,
+            file_name: "plan.md",
+            size: 2048,
+            sha256: "0".repeat(64),
+            media_type: "text/markdown",
+            author: "lead",
+          },
+        ],
+        links: [
+          {
+            key: "f1",
+            target: { kind: "file", attachment_id: FILE_ID },
+          },
+          { key: "c1", target: { kind: "card", id: THERE } },
+        ],
+        comments: [
+          {
+            id: "hylla.work@main/comment/here-1",
+            kind: "comment",
+            author: "lead",
+            body: "As [their reply](./ref/r1) says.",
+            links: [
+              { key: "r1", target: { kind: "comment", id: THERE_COMMENT } },
+            ],
+          },
+        ],
+        questions: [
+          {
+            id: "hylla.work@main/question/here-q",
+            author: "lead",
+            title: "Same as [that one](./ref/q1)?",
+            body: "",
+            caused_by: null,
+            answers: [
+              {
+                id: "hylla.work@main/answer/here-a",
+                kind: "answer",
+                author: "developer",
+                body: "See [the reply](./ref/a1).",
+                links: [
+                  { key: "a1", target: { kind: "comment", id: THERE_COMMENT } },
+                ],
+              },
+            ],
+            links: [
+              { key: "q1", target: { kind: "comment", id: THERE_COMMENT } },
+            ],
+          },
+        ],
+        outcomes: [
+          {
+            id: "hylla.work@main/outcome/here-o",
+            kind: "outcome",
+            author: "lead",
+            body: "Done, as [agreed](./ref/o1).",
+            links: [
+              { key: "o1", target: { kind: "comment", id: THERE_COMMENT } },
+            ],
+          },
+        ],
+      }),
+      card({
+        id: THERE,
+        title: "There",
+        comments: [
+          {
+            id: THERE_COMMENT,
+            kind: "comment",
+            author: "lead",
+            body: "The answer is here.",
+          },
+        ],
+      }),
+    ],
+    person: "developer",
+    recipients_default: ["lead"],
+  };
+}
+
+async function openHere() {
+  const { client } = desktop({ hylla_kanban_board: () => board() });
+  render(<KanbanPage client={client} />);
+  fireEvent.click(await screen.findByRole("button", { name: /^Open Here/ }));
+  return screen.findByRole("region", { name: "Here" });
+}
+
+/** Unfolds every fold on the open card, so each piece of text shows. */
+function unfoldAll(panel: HTMLElement): void {
+  for (const b of within(panel).queryAllByRole("button", { name: /^Show / })) {
+    if (b.getAttribute("aria-expanded") === "false") fireEvent.click(b);
+  }
+}
+
+describe("a link in card text", () => {
+  it("to a comment on another card opens that card on that comment", async () => {
+    const here = await openHere();
+    fireEvent.click(within(here).getByRole("link", { name: "their reply" }));
+    await screen.findByRole("region", { name: "There" });
+    await waitFor(() =>
+      expect(
+        (document.activeElement as HTMLElement | null)?.dataset.entryId,
+      ).toBe(THERE_COMMENT),
+    );
+    expect(pendingQuestion()).toBeNull();
+  });
+
+  it("to a card opens that card", async () => {
+    const here = await openHere();
+    unfoldAll(here);
+    fireEvent.click(within(here).getByRole("link", { name: "the other card" }));
+    await screen.findByRole("region", { name: "There" });
+    expect(pendingQuestion()).toBeNull();
+  });
+
+  it("is drawn in a question, its reply and an outcome, each from its own links", async () => {
+    const here = await openHere();
+    unfoldAll(here);
+    for (const name of ["that one", "the reply", "agreed"]) {
+      expect(within(here).getByRole("link", { name })).toBeTruthy();
+    }
+  });
+
+  it("to a file opens it the way the card's file list does", async () => {
+    const here = await openHere();
+    unfoldAll(here);
+    fireEvent.click(within(here).getByRole("link", { name: "the plan" }));
+    expect(await screen.findByTestId("card-file-open")).toBeTruthy();
+  });
+
+  it("in a draft's preview is only words: nothing to press until it is sent", async () => {
+    await openHere();
+    openPinnedBox();
+    const form = screen.getByTestId("kanban-comment-form");
+    const box = within(form).getByRole("textbox");
+    fireEvent.change(box, { target: { value: "[their reply](./ref/r1)" } });
+    const choice = within(form).getByRole("group", {
+      name: "Show your comment as",
+    });
+    act(() => {
+      fireEvent.click(within(choice).getByRole("button", { name: "Rendered" }));
+    });
+    const preview = screen.getByRole("region", {
+      name: "Preview of your comment",
+    });
+    expect(within(preview).getByText("their reply")).toBeTruthy();
+    expect(
+      preview.querySelectorAll("a, button, [role=link], [role=button]"),
+    ).toHaveLength(0);
+  });
+});

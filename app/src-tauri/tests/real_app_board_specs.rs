@@ -1,8 +1,9 @@
 //! The board's real-app specs, run against the REAL desktop app:
 //! `app/tests/real-app/board.test.ts` (the bell, a card in the board's place,
 //! Markdown, the finder, moves and archives, files from a card, a narrow
-//! window), `board-send.test.ts` (who a comment and a reply go to) and
-//! `compose.test.ts` (a new card and a comment, each with a file). An
+//! window), `board-send.test.ts` (who a comment and a reply go to),
+//! `compose.test.ts` (a new card and a comment, each with a file) and
+//! `links.test.ts` (links in card text, in the production bundle). An
 //! orchestrator changes the board beside the person through `hylla serve` on
 //! the app's own data dir, with the app binary as the CLI.
 //!
@@ -20,10 +21,11 @@ mod real_app;
 use real_app::Writer;
 
 /// Each spec, and who besides the person writes on the board it reads.
-const SPECS: [(&str, Writer); 3] = [
+const SPECS: [(&str, Writer); 4] = [
     ("tests/real-app/board.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-send.test.ts", Writer::Orchestrator),
     ("tests/real-app/compose.test.ts", Writer::None),
+    ("tests/real-app/links.test.ts", Writer::Orchestrator),
 ];
 
 #[tokio::test(flavor = "multi_thread")]

@@ -238,10 +238,66 @@ pub(crate) fn kanban_links(links: Vec<hylla_work::Link>) -> Vec<crate::dto::Kanb
                         end: l.end,
                     }),
                 },
-                T::Person { id } => KanbanLinkTarget::Person { id: id.to_string() },
+                T::Person { id } => KanbanLinkTarget::Person {
+                    id: id.to_string(),
+                    name: None,
+                },
             },
         })
         .collect()
+}
+
+/// Names each person a link tags by the name the board knows them by now:
+/// a link stores only the id, and a screen has no other way to say who.
+fn name_tagged(links: &mut [crate::dto::KanbanLink], names: &hylla_settings::BoardNames) {
+    for link in links {
+        if let crate::dto::KanbanLinkTarget::Person { id, name } = &mut link.target {
+            *name = names
+                .identities()
+                .find(|i| i.uuid.eq_ignore_ascii_case(id))
+                .map(|i| i.name.clone());
+        }
+    }
+}
+
+/// [`name_tagged`] over a thread: its comments, questions, replies and
+/// outcomes.
+fn name_tagged_thread(
+    comments: &mut [KanbanEntry],
+    questions: &mut [KanbanQuestion],
+    outcomes: &mut [KanbanEntry],
+    names: &hylla_settings::BoardNames,
+) {
+    for entry in comments.iter_mut().chain(outcomes.iter_mut()) {
+        name_tagged(&mut entry.links, names);
+    }
+    for question in questions {
+        name_tagged(&mut question.links, names);
+        for answer in &mut question.answers {
+            name_tagged(&mut answer.links, names);
+        }
+    }
+}
+
+/// [`name_tagged`] over a card tied to no run and its thread.
+pub(crate) fn name_tagged_free(card: &mut KanbanFreeCard, names: &hylla_settings::BoardNames) {
+    name_tagged(&mut card.links, names);
+    name_tagged_thread(
+        &mut card.comments,
+        &mut card.questions,
+        &mut card.outcomes,
+        names,
+    );
+}
+
+/// [`name_tagged`] over a run step card's thread.
+pub(crate) fn name_tagged_run(card: &mut KanbanCard, names: &hylla_settings::BoardNames) {
+    name_tagged_thread(
+        &mut card.comments,
+        &mut card.questions,
+        &mut card.outcomes,
+        names,
+    );
 }
 
 /// What a thread entry is, as the board names it (DL-582 item 1).
@@ -402,11 +458,14 @@ pub async fn kanban_card_now(
 ) -> Result<KanbanCardRead, KanbanBoardError> {
     let view = BoardView::read_now(work, settings).await?;
     let mut read = card_in(&view, card_id)?;
+    let names = settings.board_names().await?;
     if let Some(card) = read.card.as_mut() {
         settings_requests_now(work, settings, &mut card.questions).await?;
+        name_tagged_run(card, &names);
     }
     if let Some(card) = read.free_card.as_mut() {
         settings_requests_now(work, settings, &mut card.questions).await?;
+        name_tagged_free(card, &names);
     }
     Ok(read)
 }
@@ -1379,11 +1438,14 @@ pub async fn kanban_board(
     };
     archived_cards.sort_by_key(|card| archived_at(card));
 
+    let names = settings.board_names().await?;
     for card in &mut cards {
         settings_requests_now(work, settings, &mut card.questions).await?;
+        name_tagged_run(card, &names);
     }
     for card in free_cards.iter_mut().chain(archived_cards.iter_mut()) {
         settings_requests_now(work, settings, &mut card.questions).await?;
+        name_tagged_free(card, &names);
     }
 
     let mut runs: Vec<KanbanRun> = view.runs.into_values().map(|(_, run)| run).collect();
