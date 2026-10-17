@@ -1519,16 +1519,22 @@ def app_launch_parks_its_window():
         def keep(kjob, kroot, log=log):
             log.append(("keep", kjob, kroot))
             return 4242
+
+        def tie(tjob, pid, owner, troot, log=log):
+            log.append(("tie", tjob, pid, owner, troot))
+            return 4343
         try:
             got, err = attempt(lambda: lanes.launch_app(
                 job, "/x/App.app", conf, "/x/data", root=root, watch_s=0,
                 launch=lambda bundle, env, logf, args=(), app=app: app.pid, park=park,
-                sleep=lambda s: None, watch=lambda ids, log=log: FakeWatch(log), keep=keep))
-            want = ["watch", ("keep", job, root), ("park", app.pid, conf["identifier"]), "stop"]
+                sleep=lambda s: None, watch=lambda ids, log=log: FakeWatch(log), keep=keep,
+                owner=os.getpid(), tie=tie))
+            want = ["watch", ("tie", job, app.pid, os.getpid(), root), ("keep", job, root),
+                    ("park", app.pid, conf["identifier"]), "stop"]
             if not refuse and (err or not got[2].startswith("parked 1 window(s)")
                                or "watcher pid 4242" not in got[2] or log != want):
                 fail(f"launch did not start the watcher, then park its window: {got} {err} {log}")
-            if refuse and log[:3] != want[:3]:
+            if refuse and log[:4] != want[:4]:
                 fail(f"a launch whose window could not be parked had no watcher first: {log}")
             if refuse and not isinstance(err, lanes.focus.FocusError):
                 fail(f"a window that could not be parked did not fail the launch: {got} {err}")
@@ -1598,7 +1604,7 @@ def watches_fail_when_the_screen_moves():
                     "screen", "/x/App.app", conf, "/x/data", root=root, watch_s=0,
                     launch=lambda bundle, env, logf, args=(), app=app: app.pid,
                     park=lambda pid, bundle_id: "parked", sleep=lambda s: None,
-                    keep=lambda job, r: None,
+                    keep=lambda job, r: None, owner=os.getpid(), tie=lambda *a: None,
                     watch=lambda ids, spaces=spaces: lanes.focus.Watch(
                         ids, runner=FakeXcode(dev), environ=screen_hook(spaces))))
                 verdict = got[1] if got else None
@@ -1614,6 +1620,29 @@ def watches_fail_when_the_screen_moves():
                 lanetest.ensure("screen", root)
     finally:
         lanetest.release("screen", root, sim_runner=sims, lsof=unheld)
+
+
+def app_launch_names_its_owner():
+    """A lane app left for `release` outlived the agent that launched it (DL-663). A launch with
+    no owner process is refused before anything starts; the owner watch goes to the real spawn,
+    recorded under the lane as `owner`, so `release` stops it too."""
+    import lanetest
+    lanetest.LIBRARY = os.path.join(BOX, "Library")
+    _, root = fake_xcode_root("owned")
+    conf = {"identifier": "app.hylla.test.owned"}
+    launched = []
+    got, err = attempt(lambda: lanes.launch_app(
+        "owned", "/x/App.app", conf, "/x/data", root=root, watch_s=0,
+        launch=lambda *a, **kw: launched.append(a) or 1, sleep=lambda s: None,
+        watch=lambda ids: FakeWatch([]), keep=lambda *a: None, owner=None))
+    if not isinstance(err, lanes.LaneError) or launched:
+        fail(f"a launch with no owner was not refused before it ran: {got} {err!r} {launched}")
+    spawned = []
+    got, err = attempt(lambda: lanes.focus.spawn_owner_watch(
+        "owned", 4321, 99, root, spawn=lambda *a: spawned.append(a) or 7))
+    if got != 7 or not spawned or spawned[0][2] != "owner" \
+            or spawned[0][1][-5:] != ["quit-with-owner", "--app", "4321", "--owner", "99"]:
+        fail(f"the owner watch is not spawned as the lane's `owner` record: {got} {err} {spawned}")
 
 
 def app_launch_without_a_hook_starts_no_watcher():
@@ -1642,7 +1671,8 @@ def app_launch_without_a_hook_starts_no_watcher():
         got, err = attempt(lambda: lanes.launch_app(
             "nohook", "/x/App.app", conf, "/x/data", root=root, watch_s=0,
             launch=lambda bundle, env, logf, args=(): app.pid,
-            sleep=lambda s: None, watch=lambda ids: FakeWatch([])))
+            sleep=lambda s: None, watch=lambda ids: FakeWatch([]), owner=os.getpid(),
+            tie=lambda *a: None))
         if err or spawned:
             fail(f"a launch with no window hook declared started a watcher, or failed: "
                  f"{err!r} spawned={spawned}")
@@ -1689,7 +1719,7 @@ def app_launch_gets_a_lane_home():
             job, "/x/App.app", conf, "/x/data", root=root, env=env, watch_s=0, launch=launch,
             park=lambda pid, bundle_id: "parked", sleep=lambda s: None,
             watch=lambda ids: FakeWatch([]),
-            keep=lambda *a: 4242))
+            keep=lambda *a: 4242, owner=os.getpid(), tie=lambda *a: None))
     try:
         _, err = run("homed", {"TAURI_WEBDRIVER_PORT": "1"})
         home = os.path.join(lanetest.testdir("homed", root), "home")
@@ -1786,7 +1816,8 @@ def app_env_from_reaches_the_app_outside_argv():
         return attempt(lambda: lanes.launch_app(
             "envfrom", bundle, conf, os.path.join(root, "data"), root=root, env={},
             inherit=inherit, watch_s=0, launch=launch, park=lambda pid, bundle_id: "parked",
-            sleep=lambda s: None, watch=lambda ids: FakeWatch([])))
+            sleep=lambda s: None, watch=lambda ids: FakeWatch([]), owner=os.getpid(),
+            tie=lambda *a: None))
     try:
         _, err = run({ENV_FROM_NAME: ENV_FROM_VALUE})
         opens = [(a, e) for a, e in calls if a[0] == "open"]
@@ -2884,7 +2915,7 @@ def main():
         return 0
     for case in (app_env_from_reaches_the_app_outside_argv,
                  app_launch_gets_a_lane_home, app_launch_parks_its_window,
-                 app_launch_without_a_hook_starts_no_watcher,
+                 app_launch_without_a_hook_starts_no_watcher, app_launch_names_its_owner,
                  watches_fail_when_the_screen_moves,
                  sim_viewer_is_opt_in_reused_and_closed,
                  sim_device_type_comes_from_the_runtime,

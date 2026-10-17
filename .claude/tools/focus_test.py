@@ -805,6 +805,121 @@ got, err = attempt(lambda: focus.parker_argv("parkwin", "/r"))
 check("spawn_parker: the watcher serves the lane, under the lane's own scratch root",
       got[-5:] == ["keep-parked", "--job", "parkwin", "--root", "/r"], str(got))
 
+# ---------------------------------------------------------------- a test app quits with its owner
+import subprocess  # noqa: E402
+import threading  # noqa: E402
+
+
+def run_owned(pid, owner_for, app_for=10_000, apps=None):
+    """quit_with_owner over FakeApps on fake identities: the owner lives for `owner_for` checks,
+    the app for `app_for`. Returns (result, error, the pids it was asked to stop)."""
+    fake = FakeApps(None)
+    fake.apps.update(apps or {})
+    ticks, stopped = {"owner": 0, "app": 0}, []
+
+    def owner_alive():
+        ticks["owner"] += 1
+        return ticks["owner"] <= owner_for
+
+    def identity(p):
+        ticks["app"] += 1
+        return ("start", "exe") if ticks["app"] <= app_for else None
+
+    def stop(p, ident):
+        stopped.append(p)
+        return {"killed": [p], "gone": [], "kept": [], "failed": []}
+    got, err = attempt(lambda: focus.quit_with_owner(
+        pid, owner_alive, runner=fake, sleep=lambda s: None, identity=identity, stop=stop))
+    return got, err, stopped
+
+
+got, err, stopped = run_owned(LANE_PID, owner_for=3)
+check("owner FIRES: a test app whose owner ends is quit",
+      err is None and stopped == [LANE_PID] and "quit" in (got or ""), f"{got} {err} {stopped}")
+got, err, stopped = run_owned(LANE_PID, owner_for=10_000, app_for=4)
+check("owner HOLDS: a test app whose owner lives is never quit; the watch ends with the app",
+      err is None and not stopped and "ended" in (got or ""), f"{got} {err} {stopped}")
+got, err, stopped = run_owned(LANE_PID, owner_for=0)
+check("owner FIRES: an owner already gone when the watch starts quits the app at once",
+      err is None and stopped == [LANE_PID], f"{got} {err} {stopped}")
+for pid, ident in ((98446, "app.hylla"), (777, "app.hylla.dev"), (25500, "app.hylla.test"),
+                   (964, None)):
+    got, err, stopped = run_owned(pid, owner_for=0, apps={777: "app.hylla.dev"})
+    check(f"owner NEVER touches {ident or 'an app with no bundle id'}, even with its owner gone",
+          isinstance(err, focus.FocusError) and not stopped, f"{got} {err} {stopped}")
+
+
+def real_owned(bundle):
+    """quit_with_owner on two real processes: an `app` LaunchServices lists as `bundle`, and its
+    owner, ended mid-watch. Returns (app still alive, result, error)."""
+    app = subprocess.Popen(["/bin/sleep", "300"])
+    owner = subprocess.Popen(["/bin/sleep", "300"])
+    out = {}
+    lister = lambda argv: (0, app_record(1, bundle, app.pid), "")  # noqa: E731
+    try:
+        owner_alive = focus.same_process(owner.pid)
+        t = threading.Thread(target=lambda: out.update(zip(("got", "err"), attempt(
+            lambda: focus.quit_with_owner(app.pid, owner_alive, runner=lister, poll_s=0.05)))))
+        t.start()
+        time.sleep(0.3)
+        owner.kill()
+        owner.wait()
+        t.join(timeout=20)
+        try:
+            app.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        return app.poll() is None, out.get("got"), out.get("err")
+    finally:
+        for p in (app, owner):
+            p.kill()
+            p.wait()
+
+
+alive_after, got, err = real_owned(LANE_ID)
+check("owner FIRES on real processes: the owner killed, the test app is gone within seconds",
+      not alive_after and err is None, f"alive={alive_after} {got} {err}")
+alive_after, got, err = real_owned("app.hylla")
+check("owner NEVER on real processes: the developer's app.hylla is refused and keeps running",
+      alive_after and isinstance(err, focus.FocusError), f"alive={alive_after} {got} {err}")
+
+got = focus.owner_watch_argv(4321, 99)
+check("owner: the lane's watch names the app and its owner",
+      got[-5:] == ["quit-with-owner", "--app", "4321", "--owner", "99"], str(got))
+
+
+def keep_pid_cli(argv, ppid):
+    """`keep-parked --pid` through main with its watchers replaced: which owner it ties to, and
+    whether it left the caller's process group first."""
+    seen, saved = {}, (focus.quit_with_owner, focus.watch_parked, focus._own_session,
+                       focus.same_process, os.getppid)
+    focus.quit_with_owner = lambda pid, alive, **kw: seen.update(pid=pid, alive=alive()) or "q"
+    focus.watch_parked = lambda alive, served, **kw: "w"
+    focus._own_session = lambda: seen.update(session=True)
+    focus.same_process = lambda p: (lambda: p == 4242) if p in (4242, 5151) else None
+    os.getppid = lambda: ppid
+    try:
+        with open(os.devnull, "w") as null:
+            saved_out, sys.stdout = sys.stdout, null
+            try:
+                code = focus.main(argv)
+            finally:
+                sys.stdout = saved_out
+    finally:
+        (focus.quit_with_owner, focus.watch_parked, focus._own_session, focus.same_process,
+         os.getppid) = saved
+    return code, seen
+
+
+code, seen = keep_pid_cli(["keep-parked", "--pid", "4242"], ppid=5151)
+check("keep-parked --pid: owned by the process that started it, in a session of its own, so a "
+      "test runner's signal to its group never ends the watch",
+      code == 0 and seen.get("pid") == 4242 and seen.get("alive") is False
+      and seen.get("session"), f"{code} {seen}")
+code, seen = keep_pid_cli(["keep-parked", "--pid", "4242", "--owner", "4242"], ppid=5151)
+check("keep-parked --pid --owner: an explicit owner wins over the parent",
+      code == 0 and seen.get("alive") is True, f"{code} {seen}")
+
 # ---------------------------------------------------------------- the background launch
 
 argv = focus.open_argv("/x/Hylla Test a.app", {"HYLLA_DATA_DIR": "/d"}, "/l")

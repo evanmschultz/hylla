@@ -2,8 +2,9 @@
 
     python3 -B focus.py check [--bundle ID]... [--pid P]... [--seconds N]
     python3 -B focus.py open-binary <executable> --bundle-id ID --job J [--name N] [--log F]
-                                    [--env K=V]...
-    python3 -B focus.py keep-parked (--job J [--root R] | --pid P)
+                                    [--env K=V]... [--owner-pid P]
+    python3 -B focus.py keep-parked (--job J [--root R] | --pid P [--owner O])
+    python3 -B focus.py quit-with-owner --app P --owner O
 
 The developer keeps working while agents run apps. A lane window may be VISIBLE; it must never take
 the keyboard or jump in front of what he is using.
@@ -71,6 +72,15 @@ background launches alike), and logs what the hook did. Polling, not window even
 early event cannot leave a window behind. A lane runs one, started by its launch and stopped by
 `release`; it also exits when no app recorded for the lane runs. A Tauri suite's launch runs one for
 its own app pid.
+
+OWNER: A TEST APP QUITS WHEN WHAT STARTED IT ENDS (`quit_with_owner`). A test app nobody needs
+keeps its Dock tile and its windows, and a lane app left for `release` outlived the agent that
+launched it. Every app this tooling launches names an owner process; a watch started with the app quits it, TERM
+then KILL after lanetest's grace, the moment that process is gone, and ends by itself when the app
+ends first. Tied to a process, never a timer. A lane app's owner is the caller's `--owner-pid`, else
+the nearest `claude` process above it; a Tauri suite's (`keep-parked --pid`) is the test process
+that started the watch, which leaves the test's process group so the runner's TERM or KILL to that
+group on a timeout ends the test and not the watch.
 
 WHY NO ENV VALUE THAT LOOKS SECRET: `open --env` puts the value in argv, which every process can
 read. A secret goes through `launch(inherit=...)` instead: the environment of `open`, which the
@@ -937,6 +947,77 @@ def spawn_parker(job, root=None, spawn=None, stop=None, environ=None):
     return (spawn or lanetest.spawn)(job, parker_argv(job, root), "parker", root)
 
 
+def end_app(pid, ident):
+    """TERM `pid`, then KILL after lanetest's grace, each only while it is still the process
+    `ident` names (`lanetest._stop`). Returns lanetest's release-shaped report."""
+    report = {"killed": [], "gone": [], "kept": [], "failed": []}
+    lanetest._stop({"pid": pid, "start": ident[0], "comm": ident[1], "role": "app"}, report,
+                   False)
+    return report
+
+
+def quit_with_owner(app_pid, owner_alive, runner=None, sleep=time.sleep, poll_s=ALIVE_POLL_S,
+                    identity=None, stop=end_app):
+    """Quits test app `app_pid` once `owner_alive()` is false; returns, saying which, when the
+    app ends first or once it is quit (module docstring, OWNER).
+
+    Only a running TEST app is ever quit: one LaunchServices lists under TEST_APP_ID, asked when
+    the watch starts and again at the quit, and still the process `ps` named at the start. Any
+    other pid raises before anything is signalled: the developer's own Hylla never matches."""
+    identity = identity or lanetest.identity
+    bundle = running_test_apps(runner).get(app_pid)
+    if bundle is None:
+        raise FocusError(f"pid {app_pid} is no running test app ({TEST_APP_ID.pattern}); only a "
+                         "test app is ever quit, so nothing watches it")
+    ident = identity(app_pid)
+    if ident is None:
+        return f"{_stamp()} pid {app_pid} ({bundle}) had already ended"
+    while True:
+        if identity(app_pid) != ident:
+            return f"{_stamp()} pid {app_pid} ({bundle}) ended while its owner lived"
+        if not owner_alive():
+            if running_test_apps(runner).get(app_pid) != bundle or identity(app_pid) != ident:
+                return f"{_stamp()} pid {app_pid} ({bundle}) ended as its owner did"
+            report = stop(app_pid, ident)
+            if report["failed"] or report["kept"]:
+                raise FocusError(f"its owner ended, and pid {app_pid} ({bundle}) could not be "
+                                 f"quit: {report['failed'] or report['kept']}")
+            return f"{_stamp()} its owner ended; quit pid {app_pid} ({bundle})"
+        sleep(poll_s)
+
+
+def owner_watch_argv(app_pid, owner):
+    return [sys.executable, "-B", os.path.abspath(__file__), "quit-with-owner", "--app",
+            str(app_pid), "--owner", str(owner)]
+
+
+def spawn_owner_watch(job, app_pid, owner, root=None, spawn=None):
+    """Starts the watch that quits lane app `app_pid` when `owner` ends, detached in a session of
+    its own and recorded under `job`, so `release` stops it. Returns its pid."""
+    if isinstance(owner, bool) or not isinstance(owner, int) or owner <= 1:
+        raise FocusError(f"owner {owner!r} is not a single process; a test app needs one")
+    return (spawn or lanetest.spawn)(job, owner_watch_argv(app_pid, owner), "owner", root)
+
+
+def default_owner():
+    """The nearest `claude` process above this one, as a new lane is stamped (`lanes.owner_pid`)."""
+    import lanes
+    try:
+        return lanes.owner_pid()
+    except lanes.LaneError as e:
+        raise FocusError(f"{e} (here: --owner-pid)") from None
+
+
+def _own_session():
+    """Leaves the caller's process group: a test runner ends a test by signalling its whole group
+    (nextest: TERM, then KILL), and the watch that must outlive the test to quit its app would go
+    with it."""
+    try:
+        os.setsid()
+    except PermissionError:
+        pass  # already a group leader: nothing signals it with its parent's group
+
+
 def wrap_binary(exe, bundle_id, name=None, dest_dir=None):
     """A minimal `.app` around a bare executable, so `open -g` can launch it. Returns its path.
 
@@ -1009,22 +1090,41 @@ def main(argv):
     serves.add_argument("--job", help="serve while any app recorded for this lane runs")
     serves.add_argument("--pid", type=int, help="serve while this one app runs")
     k.add_argument("--root", help="the scratch root the lane's records live under")
+    k.add_argument("--owner", type=int,
+                   help="with --pid: quit the app when this process ends; default the process "
+                        "that started the watch")
+    q = sub.add_parser("quit-with-owner", help="quit a test app when the process that owns it "
+                                               "ends")
+    q.add_argument("--app", type=int, required=True)
+    q.add_argument("--owner", type=int, required=True)
+    o.add_argument("--owner-pid", type=int,
+                   help="the process the app lives as long as; default the nearest `claude` "
+                        "process above this one")
     args = ap.parse_args(argv)
+    if args.cmd == "quit-with-owner":
+        print(quit_with_owner(args.app, same_process(args.owner) or (lambda: False)), flush=True)
+        return 0
     if args.cmd == "keep-parked":
-        if args.job:
-            lanetest.check_job(args.job)
-            alive, served = lane_apps_alive(args.job, args.root), f"an app of lane {args.job}"
-        else:
-            alive, served = same_process(args.pid), f"pid {args.pid}"
-            if alive is None:
-                print(f"pid {args.pid} is not running: nothing to keep parked", flush=True)
-                return 0
-
         # `release` stops the watcher with SIGTERM; it holds nothing that needs closing.
         def stop(signum, frame):
             raise SystemExit(0)
+        if args.job:
+            lanetest.check_job(args.job)
+            alive, served = lane_apps_alive(args.job, args.root), f"an app of lane {args.job}"
+            signal.signal(signal.SIGTERM, stop)
+            print(watch_parked(alive, served), flush=True)
+            return 0
+        # Read before anything else: once the starter is gone, the parent is launchd.
+        owner = args.owner if args.owner is not None else os.getppid()
+        _own_session()
+        app = same_process(args.pid)
+        if app is None:
+            print(f"pid {args.pid} is not running: nothing to keep parked", flush=True)
+            return 0
+        owner_alive = same_process(owner) or (lambda: False)
         signal.signal(signal.SIGTERM, stop)
-        print(watch_parked(alive, served), flush=True)
+        print(watch_parked(lambda: app() and owner_alive(), f"pid {args.pid}"), flush=True)
+        print(quit_with_owner(args.pid, owner_alive), flush=True)
         return 0
     if args.cmd == "check":
         bundles = args.bundle + (list(SIM_VIEWERS) if args.sim else [])
@@ -1034,6 +1134,9 @@ def main(argv):
         print(describe(v))
         return 1 if failed(v) else 0
     env, launch_args = lane_env(args.job, _kv(args.env))
+    owner = args.owner_pid if args.owner_pid is not None else default_owner()
+    if owner <= 1 or not _alive(owner):
+        raise FocusError(f"--owner-pid {owner} is not a running process; refusing")
     app = wrap_binary(args.exe, args.bundle_id, args.name)
     w = Watch([args.bundle_id]).start()
     try:
@@ -1043,6 +1146,8 @@ def main(argv):
         # Recorded so the lane's watcher serves it and `release` stops it.
         lanetest.record(args.job, pid, "app")
         w.pids.add(pid)
+        print(f"owner pid {owner}; watch pid {spawn_owner_watch(args.job, pid, owner)}",
+              flush=True)
         # Before the park, so a window that appears after a park gave up is still moved.
         parker = spawn_parker(args.job)
         if parker is not None:
