@@ -885,14 +885,28 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
 
     await openCard(host.node_id);
     const reply = '[data-testid="kanban-answer-form"]';
-    const fold = await wd.find(`${reply} [data-testid="composer-fold"]`);
-    if (fold !== null) {
-      const folded = await wd.run<boolean>(
-        "return document.querySelector(arguments[0])?.hidden ?? false;",
-        `${reply} [data-composer-body]`,
-      );
-      if (folded) await wd.click(fold);
-    }
+    // The board's light read opens the card before its question is read, so
+    // the reply form comes a moment later, folded. Looked for at once, it was
+    // missing, never opened, and its hidden box could not take focus.
+    const fold = await wd.until(
+      "the reply's fold",
+      () => wd.find(`${reply} [data-testid="composer-fold"]`),
+      30_000,
+    );
+    const body = `${reply} [data-composer-body]`;
+    if (
+      await wd.run<boolean>(
+        "return document.querySelector(arguments[0]).hidden;",
+        body,
+      )
+    )
+      await wd.click(fold);
+    await wd.until("the reply box, open", () =>
+      wd.run<boolean | null>(
+        "return document.querySelector(arguments[0]).hidden ? null : true;",
+        body,
+      ),
+    );
     expect(await linkCard(reply, "That one: ", `Sent target ${stamp}`)).toBe(
       `That one: [Sent target ${stamp}](./ref/r1)`,
     );
