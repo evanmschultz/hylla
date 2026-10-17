@@ -369,6 +369,31 @@ test.describe("a linked file's preview and full view (live devserver)", () => {
       '[data-testid="link-preview"] [data-linked-code]',
     );
     await expect(region).toBeFocused();
+    // Scrolled to the range, every row it shows whole: none cut by the top
+    // edge, and the range's first line in view.
+    const rows = await region.evaluate((r) => {
+      const edge = r.getBoundingClientRect().top + r.clientTop;
+      const bottom = edge + r.clientHeight;
+      const all = [...r.querySelectorAll<HTMLElement>("[data-line]")].map(
+        (row) => {
+          const box = row.getBoundingClientRect();
+          return { line: row.dataset.line, top: box.top, bottom: box.bottom };
+        },
+      );
+      const start = r.querySelector<HTMLElement>("[data-linked-line]");
+      const at = start?.getBoundingClientRect();
+      return {
+        scrolled: r.scrollTop,
+        cut: all
+          .filter((row) => row.top < edge - 0.5 && row.bottom > edge + 0.5)
+          .map((row) => row.line),
+        startShown:
+          at !== undefined && at.top >= edge - 0.5 && at.bottom <= bottom + 0.5,
+      };
+    });
+    expect(rows.scrolled).toBeGreaterThan(0);
+    expect(rows.cut).toEqual([]);
+    expect(rows.startShown).toBe(true);
     const shown = await ring('[data-testid="link-preview"] [data-linked-code]');
     expect(shown?.style).not.toBe("none");
     expect(shown?.width ?? 0).toBeGreaterThanOrEqual(2);
@@ -399,6 +424,8 @@ test.describe("a linked file's preview and full view (live devserver)", () => {
     // Widened again: a window over the card.
     await page.setViewportSize({ width: 1280, height: 800 });
     await expect(view).not.toHaveAttribute("data-full-screen");
+    // and one row per line again, as a wide window opens it.
+    await expect(view.locator(".cm-lineWrapping")).toHaveCount(0);
     await expect
       .poll(async () => Math.round((await view.boundingBox())?.width ?? 0))
       .toBeLessThan(1280);

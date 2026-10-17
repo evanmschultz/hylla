@@ -18,15 +18,17 @@ import { OPEN_PALETTE, WebDriver } from "./webdriver";
  * tests run on source.
  *
  * Opt-in, as every test that opens a window is: it needs a desktop built
- * with the `wdio` feature, running in the background on a data dir and HOME
- * of its own (`lanes.py app <job> --wdio --env HOME=<dir>`). Without that it
+ * with the `wdio` feature, running in the background on a data dir of its
+ * own (`lanes.py app <job> --wdio`, no `--env HOME`). Its file list opens on
+ * the lane's test home, so HYLLA_REALAPP_HOME is
+ * `<lanetest>/home/workspace`, the folder that list shows. Without these it
  * reports SKIP.
  *
  *   HYLLA_REALAPP_WEBDRIVER  the app's WebDriver, http://127.0.0.1:<port>
  *   HYLLA_REALAPP_DATA_DIR   the app's HYLLA_DATA_DIR, which `hylla serve`
  *                            writes to as the orchestrator
  *   HYLLA_REALAPP_CLI        the `hylla` binary that serves it
- *   HYLLA_REALAPP_HOME       the app's HOME, which its file list opens on
+ *   HYLLA_REALAPP_HOME       the folder the app's file list opens on: <lanetest>/home/workspace
  *   HYLLA_REALAPP_SHOTS      where screenshots go (optional; read them)
  */
 
@@ -1642,6 +1644,13 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
     const LINK = `${DETAIL} [data-entry-id] a[data-hylla-ref="file"]`;
     /** Terminals this test opened: ended when it ends. */
     const terminals: number[] = [];
+    /**
+     * The scratch file's tab, and whether a space was typed in it: both are
+     * undone when the test ends, so a rerun on the same app finds no dirty
+     * editor of an earlier run.
+     */
+    let scratchTab: string | null = null;
+    let codeSpaced = false;
     const stored = await wd.run<string | null>(
       "return window.localStorage.getItem('hylla-ui-theme-shadow');",
     );
@@ -1999,16 +2008,27 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       await wd.click(
         await wd.until("the scratch file", () => wd.find(row(scratch)), 30_000),
       );
-      // Clicked into, as a person starts typing in it.
+      // Clicked into, as a person starts typing in it. An earlier run's
+      // editor can still be open, laid out and holding the same text, so
+      // this run's is found by its path and is the only one marked.
       const editorBox = await wd.until("its editor", async () =>
         (await wd.run<boolean>(
-          `const c = [...document.querySelectorAll(".cm-content")].find((c) => c.offsetParent !== null && c.textContent.includes("fn main"));
+          `document.querySelectorAll("[data-realapp-editor]").forEach((e) => e.removeAttribute("data-realapp-editor"));
+           const pane = [...document.querySelectorAll("[data-editor-path]")].find((e) => e.getAttribute("data-editor-path") === arguments[0]);
+           const c = pane?.querySelector(".cm-content");
            c?.setAttribute("data-realapp-editor", "");
-           return !!c && c.isContentEditable;`,
+           return !!c && c.isContentEditable && c.textContent.includes("fn main");`,
+          scratch,
         ))
           ? wd.find("[data-realapp-editor]")
           : null,
       );
+      scratchTab = await wd.run<string | null>(
+        `const t = [...document.querySelectorAll('[data-tab-active="true"][data-tab-kind="editor"]')]
+           .find((t) => t.querySelector("[data-tab-activation]")?.getAttribute("title")?.includes("space.rs"));
+         return t?.getAttribute("data-tab-id") ?? null;`,
+      );
+      expect(scratchTab).not.toBeNull();
       await wd.click(editorBox);
       // Opening a file can hand focus back to the file list a moment later:
       // focus is taken once it stays.
@@ -2023,6 +2043,7 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
         return got !== null && kept ? got : null;
       });
       const codeAfter = await afterSpace();
+      codeSpaced = true;
       expect(codeAfter).toMatchObject({ previews: 0, kept: true });
       expect(codeAfter.text.length).toBe((code?.text.length ?? 0) + 1);
 
@@ -2074,6 +2095,57 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       // The terminal ends with the test, so no later step types into it.
       for (const id of terminals)
         await wd.invoke("pty_end", { id }).catch(() => undefined);
+      if (scratchTab !== null) {
+        const tab = scratchTab;
+        await wd.run(
+          `document.querySelector('[data-tab-id="' + arguments[0] + '"] [data-tab-activation]')?.click();
+           return true;`,
+          tab,
+        );
+        if (codeSpaced) {
+          // The space is taken back where it was typed: the editor keeps
+          // its caret while another tab has focus.
+          await wd.until("the scratch editor focused", async () =>
+            (await wd.run<boolean>(
+              `const c = document.querySelector("[data-realapp-editor]");
+               c?.focus();
+               return !!c && document.activeElement === c;`,
+            ))
+              ? true
+              : null,
+          );
+          await wd.press(""); // Backspace
+          await wd.until("the space taken back", async () =>
+            (await wd.run<string | null>(
+              `return document.querySelector("[data-realapp-editor]")?.textContent ?? null;`,
+            )) === "fn main() {}"
+              ? true
+              : null,
+          );
+        }
+        // Undo can leave the tab marked unsaved; Revert drops nothing then.
+        await wd.run(
+          `document.querySelector('[data-tab-id="' + arguments[0] + '"] button[aria-label="Close tab"]')?.click();
+           return true;`,
+          tab,
+        );
+        await wd.until("the scratch tab closed", async () => {
+          const left = await wd.run<"asked" | "open" | "gone">(
+            `const ask = document.querySelector('[data-testid="close-unsaved-ask"]');
+             if (ask) {
+               [...ask.querySelectorAll("button")].find((b) => b.textContent.trim() === "Revert")?.click();
+               return "asked";
+             }
+             return document.querySelector('[data-tab-id="' + arguments[0] + '"]') ? "open" : "gone";`,
+            tab,
+          );
+          return left === "gone" ? true : null;
+        });
+        await wd.run(
+          `document.querySelectorAll("[data-realapp-editor]").forEach((e) => e.removeAttribute("data-realapp-editor"));
+           return true;`,
+        );
+      }
       await wd.invoke("plugin:event|emit", {
         event: "hylla://prefs-changed",
         payload: { key: "theme", value: stored ?? "system" },

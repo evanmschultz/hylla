@@ -347,7 +347,11 @@ function PreviewCode({
       `[data-line="${lines.start}"]`,
     );
     // The line before the range shows too, so the range reads in context.
-    if (row !== null) region.scrollTop = Math.max(0, row.offsetTop - 24);
+    // That line's own top is the scroll stop: a fixed offset lands inside a
+    // row and leaves half of it cut at the edge.
+    if (row === null) return;
+    const before = row.previousElementSibling;
+    region.scrollTop = before instanceof HTMLElement ? before.offsetTop : 0;
   }, [regionRef, lines]);
   const width = String(last).length;
   return (
