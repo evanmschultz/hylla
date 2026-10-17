@@ -6,6 +6,7 @@
  */
 
 import type { KanbanEntryKind, KanbanReceipt } from "@/lib/hylla/types";
+import { plainWords } from "@/modules/markdown/plainWords";
 import {
   type Aliases,
   DELIVERY_WORDS,
@@ -117,9 +118,8 @@ const GIST_WORDS = 6;
 
 /** An item's first words as plain text on one line, or "" when it has none. */
 function gist(text: string): string {
-  const words = text
-    .replace(/[*_`#>~[\]]/g, "")
-    .split(/\s+/)
+  const words = plainWords(text)
+    .split(" ")
     .filter((w) => w.length > 0);
   const said = words.slice(0, GIST_WORDS).join(" ");
   return words.length > GIST_WORDS ? `${said}…` : said;

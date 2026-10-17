@@ -23,6 +23,7 @@ pub mod cascade;
 pub mod components;
 pub mod data_dir;
 pub mod explorer;
+pub mod file_modes_test_env;
 pub mod git_identity;
 pub mod ingest;
 pub mod ingest_wait;

@@ -13,6 +13,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { NOT_THERE } from "@/lib/osRefusal";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { currentWorkspaceEnv } from "@/modules/workspace";
 import {
@@ -408,7 +409,7 @@ const REFUSALS: { said: string; when: RegExp }[] = [
   },
   {
     said: "it isn't there any more",
-    when: /^(no such file or directory|the system cannot find the (path|file) specified)\b/i,
+    when: NOT_THERE,
   },
   {
     said: "it isn't a folder",

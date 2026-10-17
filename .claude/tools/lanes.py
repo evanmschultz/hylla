@@ -285,6 +285,11 @@ JOBS_VAR = "CARGO_BUILD_JOBS"
 PDFIUM_DIR_VAR = "PDFIUM_TEST_LIB_DIR"
 PDFIUM_REQUIRED_VAR = "PDFIUM_TEST_REQUIRED"
 PDFIUM_VENDOR = ("vendor", "pdfium", "lib")
+# The flag that turns a test proving "nothing was read" by a mode-000 folder from a passing skip
+# into a failure (`hylla_test_support::file_modes`). A lane runs as the developer on a file system
+# that obeys permission bits, so such a test always means something there; under root it would
+# not, which is why an act container never gets it.
+FILE_MODES_REQUIRED_VAR = "FILE_MODES_TEST_REQUIRED"
 # A lane's share of the cores when CARGO_BUILD_JOBS is not exported: three lanes compiling at once
 # fill the machine, and a fourth queues on the CPU instead of multiplying the load.
 JOBS_SHARE = 3
@@ -417,6 +422,11 @@ def pdfium_dir(checkout=None):
 def pdfium_env(checkout=None):
     """Both pdfium variables: the library's dir, and the flag that makes its absence a failure."""
     return {PDFIUM_DIR_VAR: pdfium_dir(checkout), PDFIUM_REQUIRED_VAR: "1"}
+
+
+def file_modes_env():
+    """The flag that makes a mode-000 test's skip a failure on a lane, which runs as a user."""
+    return {FILE_MODES_REQUIRED_VAR: "1"}
 
 
 def cargo_env(target, extra=None):
@@ -1474,7 +1484,8 @@ def env_lines(job, root=None, repo=None, foreign=False):
                 f"{shared}",
                 "# cold build: no seed for another repository; the job bound keeps it a share",
                 "# " + lanegraph.query_line(_lane_path(repo, job))]
-    pdfium = " ".join(f"{k}={v}" for k, v in pdfium_env(repo or reap.REPO).items())
+    required = {**pdfium_env(repo or reap.REPO), **file_modes_env()}
+    pdfium = " ".join(f"{k}={v}" for k, v in required.items())
     lines = [f"export PATH={CARGO_BIN}:$PATH CARGO_TARGET_DIR={lane_target(root, job, 'workspace')} "
              f"{shared} {pdfium}"]
     for s in ("tauri", "mobile"):

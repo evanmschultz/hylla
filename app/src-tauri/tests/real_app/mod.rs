@@ -58,7 +58,45 @@ impl RealApp {
         Self::launch_with(bin, data_dir, Some(home)).await
     }
 
+    /// Starts `bin` again after `before` has exited by itself, on the same
+    /// data dir, home and bundle id. WebKit keeps a page's localStorage under
+    /// the bundle id, and each launch mints a new one, so only this relaunch
+    /// sees what the first launch's page stored.
+    #[cfg(target_os = "macos")]
+    pub async fn relaunch(bin: &str, data_dir: &Path, before: Reaped) -> Self {
+        let id = before
+            .bundle_id()
+            .expect("a background launch has a bundle id")
+            .to_owned();
+        let home = before.home().to_path_buf();
+        // Not dropped: the drop removes what macOS keeps under the id, the
+        // web view's store among it. Its claim on the id goes, so this
+        // launch can take it; this launch's drop clears the id's state.
+        before.abandon();
+        // LaunchServices lists a quit app under its id, pid and all, for a
+        // moment after the process is gone, and a launch under the id refuses
+        // while it does.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !background::app_pids(&id).is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "LaunchServices still lists {id} 30s after it quit"
+            );
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        Self::launch_inner(bin, data_dir, Some(&home), Some(&id)).await
+    }
+
     async fn launch_with(bin: &str, data_dir: &Path, home: Option<&Path>) -> Self {
+        Self::launch_inner(bin, data_dir, home, None).await
+    }
+
+    async fn launch_inner(
+        bin: &str,
+        data_dir: &Path,
+        home: Option<&Path>,
+        id: Option<&str>,
+    ) -> Self {
         let port = free_port();
         let base = format!("http://127.0.0.1:{port}");
         let mut env = vec![
@@ -68,7 +106,16 @@ impl RealApp {
         if let Some(home) = home {
             env.push(("HOME", home.display().to_string()));
         }
-        let mut app = background::launch(Path::new(bin), &env, None);
+        #[cfg(target_os = "macos")]
+        let mut app = match id {
+            Some(id) => background::launch_as(Path::new(bin), &env, None, id),
+            None => background::launch(Path::new(bin), &env, None),
+        };
+        #[cfg(not(target_os = "macos"))]
+        let mut app = {
+            assert!(id.is_none(), "only a macOS launch has a bundle id");
+            background::launch(Path::new(bin), &env, None)
+        };
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(120))
             .connect_timeout(Duration::from_secs(5))
@@ -366,22 +413,94 @@ async fn run_specs_in(
 ) {
     let bin = wdio_bin(test);
     let app = RealApp::launch(&bin, data).await;
-    let base = app.base().to_owned();
-    // The folder the app opens its file list on, inside its own home.
-    let workspace = app.app.home().join("workspace");
     // The specs open a session of their own.
+    let base = app.base().to_owned();
     let mut running = app.end().await;
-    // Kept until the run ends: the CLI the specs spawn lives in it.
-    let cli_dir = tempfile::tempdir().expect("cli dir");
-    let cli = cli_dir.path().join("hylla");
-    if writer == Writer::Orchestrator {
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&bin, &cli)
-            .unwrap_or_else(|e| panic!("link {} as {}: {e}", bin, cli.display()));
-        #[cfg(not(unix))]
-        panic!("NOT RUN {test}: the CLI-as-hylla link is unix-only");
+    let ran = Specs {
+        test,
+        specs,
+        bin: &bin,
+        data,
+        env,
+        writer,
     }
+    .run(&base, running.home())
+    .await;
+    // A spec that timed out on an app that had died would otherwise read as
+    // the page's fault.
+    let gone = (!running.alive()).then(|| running.exit_report());
+    running.stop();
+    if let Some(gone) = gone {
+        panic!("while the specs ran, {gone}");
+    }
+    ran.check();
+}
 
+/// One vitest run of real-app specs, against an app the caller launched.
+pub struct Specs<'a> {
+    pub test: &'a str,
+    /// Relative to `app/`.
+    pub specs: &'a [&'a str],
+    /// The wdio binary, which is also the orchestrator's CLI.
+    pub bin: &'a str,
+    /// The app's data dir; vitest's report is written in it.
+    pub data: &'a Path,
+    /// Set for the specs as well.
+    pub env: &'a [(&'a str, &'a Path)],
+    pub writer: Writer,
+}
+
+/// What a [`Specs`] run left, to check once the caller has seen the app.
+pub struct Ran {
+    test: String,
+    specs: Vec<String>,
+    status: std::process::ExitStatus,
+    report: std::path::PathBuf,
+}
+
+impl Specs<'_> {
+    /// Runs the specs against the app serving WebDriver at `base`, whose HOME
+    /// is `home`, and returns once vitest exits.
+    pub async fn run(&self, base: &str, home: &Path) -> Ran {
+        let Self {
+            test,
+            specs,
+            bin,
+            data,
+            env,
+            writer,
+        } = *self;
+        // The folder the app opens its file list on, inside its own home.
+        let workspace = home.join("workspace");
+        // Kept until the run ends: the CLI the specs spawn lives in it.
+        let cli_dir = tempfile::tempdir().expect("cli dir");
+        let cli = cli_dir.path().join("hylla");
+        if writer == Writer::Orchestrator {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(bin, &cli)
+                .unwrap_or_else(|e| panic!("link {} as {}: {e}", bin, cli.display()));
+            #[cfg(not(unix))]
+            panic!("NOT RUN {test}: the CLI-as-hylla link is unix-only");
+        }
+        let status = spawn_vitest(specs, base, &workspace, data, env, writer, &cli).await;
+        Ran {
+            test: test.to_owned(),
+            specs: specs.iter().map(|s| (*s).to_owned()).collect(),
+            status,
+            report: data.join("vitest.json"),
+        }
+    }
+}
+
+async fn spawn_vitest(
+    specs: &[&str],
+    base: &str,
+    workspace: &Path,
+    data: &Path,
+    env: &[(&str, &Path)],
+    writer: Writer,
+    cli: &Path,
+) -> std::process::ExitStatus {
     let app_dir = manifest_dir()
         .parent()
         .expect("app/src-tauri has a parent")
@@ -402,8 +521,8 @@ async fn run_specs_in(
         .arg("--allowOnly=false")
         .args(["--reporter=default", "--reporter=json"])
         .arg(format!("--outputFile.json={}", report.display()))
-        .env("HYLLA_REALAPP_WEBDRIVER", &base)
-        .env("HYLLA_REALAPP_HOME", &workspace)
+        .env("HYLLA_REALAPP_WEBDRIVER", base)
+        .env("HYLLA_REALAPP_HOME", workspace)
         .env_remove("HYLLA_REALAPP_DATA_DIR")
         .env_remove("HYLLA_REALAPP_CLI")
         .env_remove("HYLLA_REALAPP_SHOTS")
@@ -411,7 +530,7 @@ async fn run_specs_in(
     if writer == Writer::Orchestrator {
         command
             .env("HYLLA_REALAPP_DATA_DIR", data)
-            .env("HYLLA_REALAPP_CLI", &cli);
+            .env("HYLLA_REALAPP_CLI", cli);
     }
     if let Ok(shots) = std::env::var(SHOT_DIR_ENV) {
         command.env("HYLLA_REALAPP_SHOTS", shots);
@@ -419,11 +538,13 @@ async fn run_specs_in(
     for (name, value) in env {
         command.env(name, value);
     }
+    // A report left by an earlier run on this data dir would be read as this one's.
+    let _ = std::fs::remove_file(&report);
     let mut child = command.spawn().expect("start vitest");
     let deadline = Instant::now() + SPEC_RUN_LIMIT;
-    let status = loop {
+    loop {
         if let Some(status) = child.try_wait().expect("vitest status") {
-            break status;
+            return status;
         }
         if Instant::now() > deadline {
             // Best effort: the run has already failed, and the drop of the
@@ -432,37 +553,44 @@ async fn run_specs_in(
             panic!("vitest ran past {SPEC_RUN_LIMIT:?}; stopped");
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
-    };
-    // A spec that timed out on an app that had died would otherwise read as
-    // the page's fault.
-    let gone = (!running.alive()).then(|| running.exit_report());
-    running.stop();
-
-    let text = std::fs::read_to_string(&report)
-        .unwrap_or_else(|e| panic!("no vitest report at {}: {e}", report.display()));
-    let summary: serde_json::Value = serde_json::from_str(&text).expect("vitest report json");
-    let count = |key: &str| summary[key].as_u64().unwrap_or(u64::MAX);
-    let (total, passed) = (count("numTotalTests"), count("numPassedTests"));
-    println!(
-        "{test}: {passed} of {total} passed, {} failed, {} skipped",
-        count("numFailedTests"),
-        count("numPendingTests")
-    );
-    if let Some(gone) = gone {
-        panic!("while the specs ran, {gone}");
     }
-    assert!(status.success(), "vitest exited {status}");
-    assert!(
-        total > 0 && passed == total,
-        "{passed} of {total} passed; every one must run and pass"
-    );
-    for spec in specs {
-        assert!(
-            summary["testResults"].as_array().is_some_and(|files| files
-                .iter()
-                .any(|f| f["name"].as_str().is_some_and(|n| n.ends_with(spec)))),
-            "{spec} did not run"
+}
+
+impl Ran {
+    /// Panics unless every spec ran and every test in them passed: a spec's
+    /// own SKIP is a spec that saw no app, and proved nothing.
+    pub fn check(self) {
+        let Self {
+            test,
+            specs,
+            status,
+            report,
+        } = self;
+        let text = std::fs::read_to_string(&report)
+            .unwrap_or_else(|e| panic!("no vitest report at {}: {e}", report.display()));
+        let summary: serde_json::Value = serde_json::from_str(&text).expect("vitest report json");
+        let count = |key: &str| summary[key].as_u64().unwrap_or(u64::MAX);
+        let (total, passed) = (count("numTotalTests"), count("numPassedTests"));
+        println!(
+            "{test}: {passed} of {total} passed, {} failed, {} skipped",
+            count("numFailedTests"),
+            count("numPendingTests")
         );
+        assert!(status.success(), "vitest exited {status}");
+        assert!(
+            total > 0 && passed == total,
+            "{passed} of {total} passed; every one must run and pass"
+        );
+        for spec in &specs {
+            assert!(
+                summary["testResults"].as_array().is_some_and(|files| files
+                    .iter()
+                    .any(|f| f["name"]
+                        .as_str()
+                        .is_some_and(|n| n.ends_with(spec.as_str())))),
+                "{spec} did not run"
+            );
+        }
     }
 }
 

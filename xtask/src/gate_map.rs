@@ -463,6 +463,11 @@ pub const READS: &[(&str, &str)] = &[
         "crates/hylla-test-support/",
         "app/tests/e2e/fixtures/embedding-declaration.json",
     ),
+    // The app and the desktop say an item's Markdown as the same plain words.
+    (
+        "crates/hylla-work/",
+        "app/src/modules/markdown/plain-words-vectors.json",
+    ),
     // The desktop crate's tests hold its Rust to the front end's own copies. Nothing depends on
     // the desktop crate, so a compiled-in read selects everything it reaches as well.
     ("app/src-tauri/", ".claude/tools/focus.py"),
@@ -1345,6 +1350,21 @@ mod tests {
         for t in ["clippy", "tests", "lint"] {
             assert!(runs.contains(t), "{t}: {runs:?}");
         }
+    }
+
+    /// The app and `hylla-work` hold one set of plain-word vectors: a change to it alone runs the
+    /// Rust tests that read it, not only the app's.
+    #[test]
+    fn the_plain_words_vectors_alone_select_hylla_works_tests() {
+        let pkgs = real();
+        let p = of(
+            &pkgs,
+            &["app/src/modules/markdown/plain-words-vectors.json"],
+        );
+        assert!(p.everything.is_none(), "{:?}", p.everything);
+        let got = ws_names(&pkgs, &p);
+        assert!(got.contains("hylla-work"), "{got:?}");
+        assert!(run_set(&p).contains("tests"), "{:?}", run_set(&p));
     }
 
     #[test]

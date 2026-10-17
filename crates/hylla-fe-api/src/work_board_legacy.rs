@@ -16,8 +16,8 @@ use hylla_work::BoardOrder;
 
 use super::{
     BoardEntry, CardThread, KanbanBoardError, WORK_ARTIFACT_ID, WORK_BRANCH, attachment_read_back,
-    board_looks, card_writers, corrupt, default_recipients, entry_kind, step_of_card, unescape,
-    write_number,
+    board_looks, card_writers, corrupt, default_recipients, entry_kind, kanban_links, step_of_card,
+    unescape, write_number,
 };
 use crate::dto::{
     KanbanAttachment, KanbanBoard, KanbanCard, KanbanColumn, KanbanEntry, KanbanFreeCard,
@@ -71,6 +71,7 @@ async fn entry(work: &WorkGraph, node: WorkNode) -> Result<KanbanEntry, KanbanBo
         to: node.to,
         sent_at: node.sent_at,
         settings_decision: crate::work_board::settings_decision(node.settings_approval.as_ref()),
+        links: kanban_links(node.links),
     })
 }
 
@@ -160,6 +161,7 @@ async fn card_thread(
                     answers,
                     to: node.to,
                     sent_at: node.sent_at,
+                    links: kanban_links(node.links),
                 });
             }
             other => return Err(corrupt(&node.id, format!("{other:?} node is `on` a card"))),
@@ -279,6 +281,7 @@ async fn read_board_entry(
             let free = KanbanFreeCard {
                 touched_seq,
                 thread_held: true,
+                links: kanban_links(card.links),
                 position: if archived {
                     None
                 } else {

@@ -75,19 +75,26 @@ import {
   type CardDecision,
   type HyllaClient,
   HyllaClientError,
+  type KanbanAttachment,
   type KanbanCard,
   type KanbanColumn,
   type KanbanEntry,
   type KanbanFreeCard,
+  type KanbanLink,
   type KanbanQuestion,
   type SavedAttachment,
 } from "@/lib/hylla";
+import { requestQuestion } from "@/lib/questionLink";
 import { linkRemoved, onLinkRemoved } from "@/lib/remote/linkStatus";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { KEYBOARD_BAR } from "@/mobile/KeyboardKeysBar";
 import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
-import type { HeadingLevel } from "@/modules/markdown/MarkdownText";
+import {
+  AtNamesContext,
+  type HeadingLevel,
+} from "@/modules/markdown/MarkdownText";
+import { plainWords } from "@/modules/markdown/plainWords";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { useTap } from "@/modules/terminal/lib/useTap";
 import {
@@ -119,6 +126,7 @@ import {
 import { flushSync } from "react-dom";
 import {
   AttachmentContext,
+  type AttachmentHost,
   AttachmentList,
   type AttachmentStore,
   CardFileOpen,
@@ -126,10 +134,17 @@ import {
   LINK_NOTE,
   type Opening,
 } from "./Attachments";
-import { columnLabel, isBoardCard, questionText } from "./board";
+import {
+  cardAttachments,
+  columnLabel,
+  isBoardCard,
+  linkTargetWhat,
+  questionText,
+} from "./board";
 import { BoardNamesContext } from "./boardNames";
 import {
   CardText,
+  LinkOpenerContext,
   rendersDifferently,
   type ShownAs,
   ShownAsSwitch,
@@ -149,12 +164,20 @@ import { CopyText } from "./CopyText";
 import { DeliveryLine } from "./Delivery";
 import { EntryDetails } from "./EntryDetails";
 import { detailsWhat } from "./itemDetails";
+import { useKeptLinks } from "./keptLinks";
 import {
   answerToKey,
   commentToKey,
   keepRecipients,
   readKeptRecipients,
 } from "./keptRecipients";
+import { linksInText } from "./LinkPicker";
+import {
+  LinkRow,
+  LinkRowContext,
+  type LinkRowHost,
+  useLinkStatus,
+} from "./LinkRow";
 import { BOARD_DOWN, FEED_DOWN, LoadError } from "./LoadError";
 import {
   DesktopMarkupSheet,
@@ -173,6 +196,7 @@ import {
   currentName,
   defaultRecipients,
   nextAfterSend,
+  onCard,
   recipientChoices,
   replyRecipients,
   respondAllDiffers,
@@ -193,6 +217,7 @@ import { WritesOffNote } from "./WritesOff";
 export type DetailCard = KanbanCard | KanbanFreeCard;
 
 const NO_COLUMNS: readonly KanbanColumn[] = [];
+const NO_CARDS: readonly DetailCard[] = [];
 const NO_NAMES: readonly string[] = [];
 const NO_ALIASES: Aliases = {};
 const NONE_SENT: Readonly<Record<string, KanbanEntry>> = {};
@@ -390,7 +415,13 @@ function Entry({
         hidden={folded}
         className="flex flex-col gap-1.5 pr-2 pb-1.5"
       >
-        <CardText text={entry.body} shownAs={shownAs} under={under} />
+        <CardText
+          text={entry.body}
+          shownAs={shownAs}
+          under={under}
+          links={entry.links}
+        />
+        <LinkRow links={entry.links} of={kind} />
         <AttachmentList attachments={entry.attachments} />
         <DeliveryLine item={entry} />
       </div>
@@ -463,11 +494,23 @@ const QUESTION_LEVEL = 4;
  * A board card's own text, with the switch to its raw text under it where
  * its Markdown shows differently.
  */
-function CardBody({ text }: { text: string }): ReactElement {
+function CardBody({
+  text,
+  links,
+}: {
+  text: string;
+  links: KanbanLink[] | undefined;
+}): ReactElement {
   const [shownAs, setShownAs] = useState<ShownAs>("rendered");
   return (
     <div className="flex flex-col gap-1.5">
-      <CardText text={text} shownAs={shownAs} under={TITLE_LEVEL} />
+      <CardText
+        text={text}
+        shownAs={shownAs}
+        under={TITLE_LEVEL}
+        links={links}
+      />
+      <LinkRow links={links} of="card" />
       {rendersDifferently(text) && (
         <div className="flex justify-end">
           <ShownAsSwitch
@@ -707,6 +750,7 @@ function AnswerForm({
   const [state, setState] = useState<AnswerState>({ kind: "idle" });
   // Files saved on the desktop for this reply, sent with it.
   const [files, setFiles] = useState<SavedAttachment[]>([]);
+  const [links, setLinks] = useKeptLinks(answerDraftKey(cardId, question.id));
   // Whoever asked and the default recipients, until the person picks others;
   // what they pick is kept with the text.
   const toKey = answerToKey(cardId, question.id);
@@ -767,7 +811,7 @@ function AnswerForm({
               text,
               to,
             )
-          : files.length === 0
+          : files.length === 0 && linksInText(text, links).length === 0
             ? await client.kanbanCardAnswer(cardId, question.id, text, to)
             : await client.kanbanCardAnswer(
                 cardId,
@@ -775,6 +819,7 @@ function AnswerForm({
                 text,
                 to,
                 files.map((f) => f.path),
+                linksInText(text, links),
               );
       // Sent: the one moment the kept copy goes, and the text with it, so
       // the answered question never reads as still holding text to send.
@@ -782,6 +827,7 @@ function AnswerForm({
       keepRecipients(toKey, null);
       setText("");
       setFiles([]);
+      setLinks([]);
       setState({ kind: "answered" });
       if (decision !== undefined) {
         const shown = question.settings_request?.changes.length ?? 0;
@@ -998,6 +1044,8 @@ function AnswerForm({
       previewOf="your reply"
       previewUnder={QUESTION_LEVEL}
       maxLines={COMPOSER_MAX_LINES}
+      // A settings decision carries words only.
+      linking={asks ? undefined : { links, setLinks, cardId }}
       boxRef={boxRef}
       notices={notices}
       refused={refused}
@@ -1083,6 +1131,65 @@ function focusLinkedQuestion(
   else focusComposerBox(box);
   item.scrollIntoView?.({ block: "center" });
   return true;
+}
+
+/**
+ * What pressing a link in the card's text does. A card or a comment opens by
+ * the board's one linked jump, as a tapped push does, so the way back and the
+ * "not on the board" notice are the same. A file opens as the card's file
+ * list opens it, asking first where it must. A person is not a link, and a
+ * file not on the card opens nothing.
+ */
+function linkOpener(
+  card: DetailCard,
+  openFile: (attachment: KanbanAttachment, opener: HTMLElement) => void,
+): (link: KanbanLink) => ((from: HTMLElement) => void) | null {
+  return (link) => {
+    const target = link.target;
+    switch (target.kind) {
+      case "card":
+      case "comment":
+        return () => requestQuestion(target.id, linkTargetWhat(target));
+      case "file": {
+        const file = cardAttachments(card).find(
+          (a) => a.attachment_id === target.attachment_id,
+        );
+        return file === undefined ? null : (from) => openFile(file, from);
+      }
+      case "person":
+        return null;
+    }
+  };
+}
+
+/**
+ * What the open card gives everything in it: its files, how its links open,
+ * what its link rows name them by, and who is on it.
+ */
+function CardHost({
+  files,
+  openLink,
+  linkRows,
+  namesOnCard,
+  children,
+}: {
+  files: AttachmentHost;
+  openLink: ((link: KanbanLink) => ((from: HTMLElement) => void) | null) | null;
+  linkRows: LinkRowHost | null;
+  namesOnCard: ((name: string) => boolean) | null;
+  children: ReactNode;
+}): ReactElement {
+  return (
+    <AttachmentContext.Provider value={files}>
+      <LinkOpenerContext.Provider value={openLink}>
+        <LinkRowContext.Provider value={linkRows}>
+          <AtNamesContext.Provider value={namesOnCard}>
+            {children}
+          </AtNamesContext.Provider>
+        </LinkRowContext.Provider>
+      </LinkOpenerContext.Provider>
+    </AttachmentContext.Provider>
+  );
 }
 
 /** A field: a touch on one gives it focus, and the keyboard follows it. */
@@ -1339,6 +1446,7 @@ function QuestionItem({
     question.caused_by !== null ||
     detail !== null ||
     (question.attachments?.length ?? 0) > 0 ||
+    (question.links?.length ?? 0) > 0 ||
     !open ||
     sent !== null ||
     !replying;
@@ -1365,6 +1473,7 @@ function QuestionItem({
             text={headline}
             shownAs={shownAs}
             under={SECTION_LEVEL}
+            links={question.links}
           />
         </h3>
       ) : null}
@@ -1408,7 +1517,7 @@ function QuestionItem({
                   onClick={(e) => jumpTo(e, questionDomId(priorIndex))}
                   className="rounded-sm text-primary underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-ring"
                 >
-                  {questionText(questions[priorIndex]).headline}
+                  {plainWords(questionText(questions[priorIndex]).headline)}
                 </a>
               </>
             )}
@@ -1417,7 +1526,12 @@ function QuestionItem({
         {detail !== null && (
           <More title="Full question" ofId={headingId}>
             <div className="flex flex-col gap-1.5">
-              <CardText text={detail} shownAs={shownAs} under={SECTION_LEVEL} />
+              <CardText
+                text={detail}
+                shownAs={shownAs}
+                under={SECTION_LEVEL}
+                links={question.links}
+              />
               {switchToRaw !== null && (
                 <div className="flex justify-end">{switchToRaw}</div>
               )}
@@ -1431,6 +1545,7 @@ function QuestionItem({
             open={open}
           />
         )}
+        <LinkRow links={question.links} of="question" />
         <AttachmentList attachments={question.attachments} />
         <DeliveryLine item={question} />
         {!open && (
@@ -1579,6 +1694,7 @@ function CommentForm({
 }): ReactElement {
   const [text, setText, draftSent] = useFieldDraft(commentDraftKey(cardId));
   const [files, setFiles] = useState<SavedAttachment[]>([]);
+  const [links, setLinks] = useKeptLinks(commentDraftKey(cardId));
   // Kept until the comment is saved, so sending again never saves it twice.
   const [key, setKey] = useState(newKey);
   const [sending, setSending] = useState(false);
@@ -1600,10 +1716,13 @@ function CommentForm({
         text,
         sentTo,
         files.map((f) => f.path),
+        [],
+        linksInText(text, links),
       );
       draftSent();
       setText("");
       setFiles([]);
+      setLinks([]);
       setKey(newKey());
       onSaved(made.node_id, sentTo);
     } catch (err) {
@@ -1637,6 +1756,7 @@ function CommentForm({
       previewOf="your comment"
       previewUnder={SECTION_LEVEL}
       maxLines={COMPOSER_MAX_LINES}
+      linking={{ links, setLinks, cardId }}
       refused={
         failure !== null && (
           <SendRefused
@@ -2348,7 +2468,8 @@ export function keptOn(card: DetailCard): KeptText[] | null {
     )
       asked.push({
         questionId: question.id,
-        headline: questionText(question).headline,
+        // Shown as plain words, never rendered, so a link is its label.
+        headline: plainWords(questionText(question).headline),
         text,
       });
   }
@@ -2612,8 +2733,11 @@ export function KanbanCardDetail({
   recipientsDefault = NO_NAMES,
   participants = NO_NAMES,
   aliases = NO_ALIASES,
+  boardCards = NO_CARDS,
   barEnd,
 }: {
+  /** Every card the board holds, to name a link to another card by. */
+  boardCards?: readonly DetailCard[];
   /**
    * Why no change can be made now (the computer cannot be reached); null
    * when changes can be made. Said in the reply box's place, and every
@@ -2854,6 +2978,27 @@ export function KanbanCardDetail({
   };
 
   const cardFiles = card?.attachments ?? [];
+  const openLink = useMemo(
+    () =>
+      card === null
+        ? null
+        : linkOpener(card, (attachment, opener) =>
+            setOpening({ attachment, opener }),
+          ),
+    [card],
+  );
+  const linkStatus = useLinkStatus(client, card);
+  const linkRows = useMemo<LinkRowHost | null>(
+    () =>
+      card === null ? null : { card, board: boardCards, status: linkStatus },
+    [card, boardCards, linkStatus],
+  );
+  // Worked out from the card as it is now, so a name that joins later marks
+  // the words already written (C5.5).
+  const namesOnCard = useMemo(
+    () => (card === null ? null : onCard(card, aliases)),
+    [card, aliases],
+  );
   const workingFolder = useWorkingFolder((s) => s.folder);
   // The project files are said from: where new ones are saved, else the
   // folder being worked in.
@@ -3062,8 +3207,11 @@ export function KanbanCardDetail({
     onAnswered();
   };
   return (
-    <AttachmentContext.Provider
-      value={{
+    <CardHost
+      openLink={openLink}
+      linkRows={linkRows}
+      namesOnCard={namesOnCard}
+      files={{
         store,
         open: (attachment, opener) => setOpening({ attachment, opener }),
         answers,
@@ -3274,7 +3422,7 @@ export function KanbanCardDetail({
                 testId="kanban-card-details"
                 startsOpen={!startsFolded(openOn, "details")}
               >
-                <CardBody text={card.body} />
+                <CardBody text={card.body} links={card.links} />
               </More>
             )}
             {/* In the part that scrolls, so it never takes the thread's or the
@@ -3603,6 +3751,6 @@ export function KanbanCardDetail({
           />
         </section>
       </BoardNamesContext.Provider>
-    </AttachmentContext.Provider>
+    </CardHost>
   );
 }

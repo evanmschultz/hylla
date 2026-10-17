@@ -615,6 +615,7 @@ async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_wait
                     to: None,
                     attachments: Vec::new(),
                     decision: Some(CardDecision::Approve),
+                    links: Vec::new(),
                 })
                 .await
         })
@@ -1149,6 +1150,7 @@ async fn meaning_search_is_made_ready_by_the_yes_and_never_by_the_asking() {
             to: None,
             attachments: Vec::new(),
             decision: Some(CardDecision::Approve),
+            links: Vec::new(),
         })
         .await
         .expect("approve");
@@ -1242,6 +1244,7 @@ async fn a_meaning_search_approval_returns_at_once_under_a_held_work_db() {
                     to: None,
                     attachments: Vec::new(),
                     decision: Some(CardDecision::Approve),
+                    links: Vec::new(),
                 })
                 .await
         })
@@ -1653,6 +1656,7 @@ async fn a_pick_made_while_a_catch_up_is_mid_pass_reaches_its_pick() {
                     to,
                     attachments: Vec::new(),
                     decision: Some(CardDecision::Approve),
+                    links: Vec::new(),
                 })
                 .await
         }

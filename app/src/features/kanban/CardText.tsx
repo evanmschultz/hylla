@@ -6,16 +6,27 @@
  * nothing in it is fetched or run.
  */
 
+import type { KanbanLink } from "@/lib/hylla";
 import {
   type HeadingLevel,
+  type LinkScope,
+  LinksContext,
   MarkdownText,
 } from "@/modules/markdown/MarkdownText";
 import { MarkdownViewToggle } from "@/modules/markdown/MarkdownViewToggle";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
-import type { ReactElement } from "react";
+import { createContext, type ReactElement, useContext, useMemo } from "react";
 
 /** How one piece of card text is shown. */
 export type ShownAs = "rendered" | "raw";
+
+/**
+ * How a link on the open card opens, given by the card: the same for every
+ * piece of its text, which brings its own `links`.
+ */
+export const LinkOpenerContext = createContext<LinkScope["opener"] | null>(
+  null,
+);
 
 /**
  * The card's title stays the top heading: a heading inside card text goes
@@ -23,30 +34,45 @@ export type ShownAs = "rendered" | "raw";
  *
  * @param inline one line inside a heading: no paragraph box, no heading
  * @param under the level of the heading the text sits under
+ * @param links what this piece's text links to; absent for text that is no
+ *   item yet (a draft), whose links open nothing
  */
 export function CardText({
   text,
   shownAs,
   inline = false,
   under,
+  links,
 }: {
   text: string;
   shownAs: ShownAs;
   inline?: boolean;
   under: HeadingLevel;
+  links?: readonly KanbanLink[];
 }): ReactElement {
+  const opener = useContext(LinkOpenerContext);
+  // Always set, so text never takes the links of an item drawn around it.
+  const scope = useMemo(
+    () =>
+      links === undefined || links.length === 0 || opener === null
+        ? null
+        : { links, opener },
+    [links, opener],
+  );
   const Box = inline ? "span" : "div";
   return (
     <Box data-card-text={shownAs} className="[overflow-wrap:anywhere]">
       {shownAs === "raw" ? (
         <span className="whitespace-pre-wrap">{text}</span>
       ) : (
-        <MarkdownText
-          untrusted
-          inline={inline}
-          headingUnder={under}
-          text={text}
-        />
+        <LinksContext.Provider value={scope}>
+          <MarkdownText
+            untrusted
+            inline={inline}
+            headingUnder={under}
+            text={text}
+          />
+        </LinksContext.Provider>
       )}
     </Box>
   );

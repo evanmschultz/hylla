@@ -17,9 +17,9 @@ use hylla_work::{
 };
 
 use crate::dto::{
-    CardChangeOutcome, CardDeleteOutcome, KanbanAttachment, KanbanBoard, KanbanBoardMark,
-    KanbanCard, KanbanCardRead, KanbanColumn, KanbanCopyOf, KanbanEntry, KanbanFreeCard,
-    KanbanQuestion, KanbanReceipt, KanbanRun, KanbanTag,
+    CardChangeOutcome, CardDeleteOutcome, KanbanAttachment, KanbanAttachmentPin, KanbanBoard,
+    KanbanBoardMark, KanbanCard, KanbanCardRead, KanbanColumn, KanbanCopyOf, KanbanEntry,
+    KanbanFreeCard, KanbanQuestion, KanbanReceipt, KanbanRun, KanbanTag,
 };
 use hylla_work::BoardOrder;
 use hylla_work::settings_request::{DecidedAhead, DecisionsAhead};
@@ -182,6 +182,18 @@ pub(crate) fn attachment_of(
         added_at: file.added_at().map(str::to_owned),
         folder: file.folder().to_owned(),
         copy_of,
+        pin: pin_of(file),
+    })
+}
+
+/// The pin `file` carries, as the board shows it.
+fn pin_of(file: &hylla_work::AttachmentFile) -> Option<KanbanAttachmentPin> {
+    Some(match file.pinned()? {
+        hylla_work::LinkPin::Git { commit, branch, .. } => KanbanAttachmentPin::Commit {
+            commit: commit.clone(),
+            branch: branch.clone(),
+        },
+        hylla_work::LinkPin::Content { .. } => KanbanAttachmentPin::Content,
     })
 }
 
@@ -202,6 +214,104 @@ fn attachments(head: &WorkHead, on: &NodeId) -> Result<Vec<KanbanAttachment>, Ka
         .iter()
         .map(|node| attachment_of(node, head.copy_of(&node.id)?.as_ref()))
         .collect()
+}
+
+/// Which thread item `id` names, from the id alone: the board may not show
+/// it, and a screen must still say what it was.
+fn linked_entry(id: &NodeId) -> Option<crate::dto::KanbanLinkedEntry> {
+    use crate::dto::KanbanLinkedEntry as E;
+    match WorkNodeKind::of_id(id)? {
+        WorkNodeKind::Comment => Some(E::Comment),
+        WorkNodeKind::Question => Some(E::Question),
+        WorkNodeKind::Answer => Some(E::Answer),
+        WorkNodeKind::Outcome => Some(E::Outcome),
+        _ => None,
+    }
+}
+
+/// An item's links as the board shows them.
+pub(crate) fn kanban_links(links: Vec<hylla_work::Link>) -> Vec<crate::dto::KanbanLink> {
+    use crate::dto::{KanbanLink, KanbanLinkTarget, LinkLines};
+    use hylla_work::LinkTarget as T;
+    links
+        .into_iter()
+        .map(|link| KanbanLink {
+            key: link.key,
+            target: match link.target {
+                T::Card { id } => KanbanLinkTarget::Card {
+                    id: id.as_str().to_owned(),
+                },
+                T::Comment { id } => KanbanLinkTarget::Comment {
+                    entry: linked_entry(&id),
+                    id: id.as_str().to_owned(),
+                },
+                T::File { attachment, lines } => KanbanLinkTarget::File {
+                    attachment_id: attachment.as_str().to_owned(),
+                    lines: lines.map(|l| LinkLines {
+                        start: l.start,
+                        end: l.end,
+                    }),
+                },
+                T::Person { id } => KanbanLinkTarget::Person {
+                    id: id.to_string(),
+                    name: None,
+                },
+            },
+        })
+        .collect()
+}
+
+/// Names each person a link tags by the name the board knows them by now:
+/// a link stores only the id, and a screen has no other way to say who.
+fn name_tagged(links: &mut [crate::dto::KanbanLink], names: &hylla_settings::BoardNames) {
+    for link in links {
+        if let crate::dto::KanbanLinkTarget::Person { id, name } = &mut link.target {
+            *name = names
+                .identities()
+                .find(|i| i.uuid.eq_ignore_ascii_case(id))
+                .map(|i| i.name.clone());
+        }
+    }
+}
+
+/// [`name_tagged`] over a thread: its comments, questions, replies and
+/// outcomes.
+fn name_tagged_thread(
+    comments: &mut [KanbanEntry],
+    questions: &mut [KanbanQuestion],
+    outcomes: &mut [KanbanEntry],
+    names: &hylla_settings::BoardNames,
+) {
+    for entry in comments.iter_mut().chain(outcomes.iter_mut()) {
+        name_tagged(&mut entry.links, names);
+    }
+    for question in questions {
+        name_tagged(&mut question.links, names);
+        for answer in &mut question.answers {
+            name_tagged(&mut answer.links, names);
+        }
+    }
+}
+
+/// [`name_tagged`] over a card tied to no run and its thread.
+pub(crate) fn name_tagged_free(card: &mut KanbanFreeCard, names: &hylla_settings::BoardNames) {
+    name_tagged(&mut card.links, names);
+    name_tagged_thread(
+        &mut card.comments,
+        &mut card.questions,
+        &mut card.outcomes,
+        names,
+    );
+}
+
+/// [`name_tagged`] over a run step card's thread.
+pub(crate) fn name_tagged_run(card: &mut KanbanCard, names: &hylla_settings::BoardNames) {
+    name_tagged_thread(
+        &mut card.comments,
+        &mut card.questions,
+        &mut card.outcomes,
+        names,
+    );
 }
 
 /// What a thread entry is, as the board names it (DL-582 item 1).
@@ -237,6 +347,7 @@ fn entry(head: &WorkHead, node: WorkNode) -> Result<KanbanEntry, KanbanBoardErro
         to: node.to,
         sent_at: node.sent_at,
         settings_decision: settings_decision(node.settings_approval.as_ref()),
+        links: kanban_links(node.links),
     })
 }
 
@@ -361,11 +472,14 @@ pub async fn kanban_card_now(
 ) -> Result<KanbanCardRead, KanbanBoardError> {
     let view = BoardView::read_now(work, settings).await?;
     let mut read = card_in(&view, card_id)?;
+    let names = settings.board_names().await?;
     if let Some(card) = read.card.as_mut() {
         settings_requests_now(work, settings, &mut card.questions).await?;
+        name_tagged_run(card, &names);
     }
     if let Some(card) = read.free_card.as_mut() {
         settings_requests_now(work, settings, &mut card.questions).await?;
+        name_tagged_free(card, &names);
     }
     Ok(read)
 }
@@ -493,6 +607,11 @@ pub struct AttachmentTrust {
     /// no title or cannot be reached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_title: Option<String>,
+    /// For a file a link pinned to a commit, that commit: the file is
+    /// opened as the commit holds it, and `path`, `size` and `sha256` are
+    /// its bytes there. Absent for any other file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
 }
 
 fn trust_state(trust: FileTrust) -> &'static str {
@@ -579,6 +698,10 @@ async fn trust_facts_of(
         }
         .to_owned(),
         card_title,
+        commit: match file.pinned() {
+            Some(hylla_work::LinkPin::Git { commit, .. }) => Some(commit.clone()),
+            _ => None,
+        },
     })
 }
 
@@ -740,6 +863,124 @@ pub async fn attachment_read(
     Ok((attachment_read_back(work, &node).await?, bytes))
 }
 
+/// What a linked file reads as by its pin, without its bytes: those come in
+/// parts through [`attachment_read`], which reads the same pin, so a reader
+/// on the phone never needs more than one frame for this answer.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum LinkRead {
+    /// The pinned bytes can be shown.
+    Pinned {
+        /// The attachment, as the board shows it.
+        attachment: KanbanAttachment,
+        /// Whether today's file differs from the pinned one, and why that
+        /// cannot be told when it cannot.
+        changed: hylla_work::Changed,
+        /// How many lines the pinned bytes hold.
+        lines: u64,
+        /// The commit it is pinned to; absent for a file pinned by its bytes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit: Option<String>,
+        /// The branch "changed since" compares with; absent for a file
+        /// pinned by its bytes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+    },
+    /// The pinned commit cannot be read; nothing is shown in its place.
+    RevisionUnavailable {
+        /// The attachment, as the board shows it.
+        attachment: KanbanAttachment,
+        /// The pinned commit.
+        commit: String,
+        /// Why.
+        reason: hylla_work::RevisionReason,
+        /// The full reason, for "More".
+        detail: String,
+    },
+    /// A file pinned by its bytes changed; other lines are never shown in
+    /// their place.
+    ContentChanged {
+        /// The attachment, as the board shows it.
+        attachment: KanbanAttachment,
+    },
+    /// A file pinned by its bytes is gone.
+    ContentGone {
+        /// The attachment, as the board shows it.
+        attachment: KanbanAttachment,
+        /// Why it cannot be read.
+        reason: String,
+    },
+    /// The owner has not trusted the file: nothing was read, not the
+    /// repository and not the file.
+    TrustRequired {
+        /// What the "trust this file?" prompt shows.
+        trust: AttachmentTrust,
+    },
+}
+
+/// What the file linked through attachment `attachment_id` reads as by its
+/// pin. The owner's trust is checked first, from the record
+/// alone; only then is the repository or the file read.
+///
+/// # Errors
+/// An id that names no attachment, no declared limit, an attachment no link
+/// pinned, a pin that disagrees with its commit, or a storage failure.
+pub async fn link_read(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    attachment_id: &str,
+) -> Result<LinkRead, KanbanBoardError> {
+    let id = attachment_node_id(attachment_id)?;
+    let limits = settings
+        .attachment_limits()
+        .await?
+        .ok_or(KanbanBoardError::AttachmentLimitsUndeclared)?;
+    let record = work.attachment(&id).await?;
+    let trust = file_trust(settings, file_of(&record)?).await?;
+    let policy = hylla_work::AttachPolicy::new(limits.max_bytes);
+    let (node, read) = work.read_pinned_attachment(&id, &policy, trust).await?;
+    if let hylla_work::PinnedRead::TrustRequired { trust } = read {
+        return Ok(LinkRead::TrustRequired {
+            trust: trust_facts(work, &node, trust).await?,
+        });
+    }
+    let attachment = attachment_read_back(work, &node).await?;
+    Ok(match read {
+        hylla_work::PinnedRead::Pinned { bytes, changed } => {
+            let (commit, branch) = match file_of(&node)?.pinned() {
+                Some(hylla_work::LinkPin::Git { commit, branch, .. }) => {
+                    (Some(commit.clone()), Some(branch.clone()))
+                }
+                _ => (None, None),
+            };
+            LinkRead::Pinned {
+                attachment,
+                changed,
+                lines: hylla_work::line_count(&bytes),
+                commit,
+                branch,
+            }
+        }
+        hylla_work::PinnedRead::RevisionUnavailable {
+            commit,
+            reason,
+            detail,
+        } => LinkRead::RevisionUnavailable {
+            attachment,
+            commit,
+            reason,
+            detail,
+        },
+        hylla_work::PinnedRead::ContentChanged { .. } => LinkRead::ContentChanged { attachment },
+        hylla_work::PinnedRead::ContentGone { reason, .. } => {
+            LinkRead::ContentGone { attachment, reason }
+        }
+        hylla_work::PinnedRead::TrustRequired { trust } => LinkRead::TrustRequired {
+            trust: trust_facts(work, &node, trust).await?,
+        },
+    })
+}
+
 /// Why an attachment could not be read, for the person looking at it.
 /// `error` is short, starts with a capital and names the file by its name
 /// alone; `detail` is the full text, desktop path and reason included, shown
@@ -877,6 +1118,17 @@ pub fn attachment_refusal(e: &KanbanBoardError) -> AttachmentRefusal {
             )),
             format!("File: {path}\nWhy: {reason}"),
         ),
+        // A linked commit that is gone is said so; today's file is never
+        // shown in its place.
+        KanbanBoardError::Work(W::Link(hylla_work::LinkError::RevisionUnavailable {
+            path,
+            commit,
+            detail,
+            ..
+        })) => (
+            format!("Can't show the linked version of {}.", the_file(path)),
+            format!("File: {path}\nCommit: {commit}\nWhy: {detail}"),
+        ),
         // Already short, capitalised and path-free.
         KanbanBoardError::AttachmentLimitsUndeclared => {
             return AttachmentRefusal::plain(e.to_string());
@@ -927,6 +1179,7 @@ fn card_thread(head: &WorkHead, card: &NodeId) -> Result<CardThread, KanbanBoard
                     answers,
                     to: node.to,
                     sent_at: node.sent_at,
+                    links: kanban_links(node.links),
                 });
             }
             // The work graph admits `on` only from the three kinds above.
@@ -1088,6 +1341,7 @@ fn board_entry(
                 archived,
                 touched_seq,
                 thread_held: true,
+                links: kanban_links(card.links),
             };
             // Archived means off the board, into the Archived lane; the card
             // and its thread stay stored.
@@ -1198,11 +1452,14 @@ pub async fn kanban_board(
     };
     archived_cards.sort_by_key(|card| archived_at(card));
 
+    let names = settings.board_names().await?;
     for card in &mut cards {
         settings_requests_now(work, settings, &mut card.questions).await?;
+        name_tagged_run(card, &names);
     }
     for card in free_cards.iter_mut().chain(archived_cards.iter_mut()) {
         settings_requests_now(work, settings, &mut card.questions).await?;
+        name_tagged_free(card, &names);
     }
 
     let mut runs: Vec<KanbanRun> = view.runs.into_values().map(|(_, run)| run).collect();
@@ -1476,6 +1733,7 @@ fn decided_answer(decided: &DecidedAhead) -> KanbanEntry {
             comment: decided.decision.comment.clone(),
             changed: decided.decision.changed,
         }),
+        links: Vec::new(),
     }
 }
 
@@ -1839,6 +2097,9 @@ pub enum CardChangeError {
     /// A title or text refused by its declared limit or shape.
     #[error(transparent)]
     Refused(WorkError),
+    /// A link the new text makes was refused; nothing was changed.
+    #[error(transparent)]
+    Link(Box<crate::card_write::CardWriteError>),
     /// Reading the declared columns failed.
     #[error(transparent)]
     Board(KanbanBoardError),
@@ -1884,6 +2145,11 @@ impl CardChangeError {
         use hylla_work::BoardControlError as B;
         match e {
             B::Work(w) => match *w {
+                w @ (WorkError::Link(_)
+                | WorkError::UnknownRef { .. }
+                | WorkError::InvalidRef { .. }) => {
+                    Self::Link(Box::new(crate::card_write::CardWriteError::Work(w)))
+                }
                 w @ (WorkError::EmptyTitle
                 | WorkError::BadTitle { .. }
                 | WorkError::TooLong { .. }
@@ -2027,7 +2293,7 @@ async fn referrer_name(work: &WorkGraph, id: &NodeId) -> Result<Option<String>, 
         }
         (WorkNodeKind::Card, Some(title)) => format!("the card “{title}”"),
         (WorkNodeKind::Question, Some(line)) => format!("the question “{line}”"),
-        (kind, _) => format!("a {}", kind.as_str().trim_start_matches("work.")),
+        (kind, _) => item_word(kind),
     };
     if node.kind == WorkNodeKind::Card {
         return Ok(Some(what));
@@ -2051,11 +2317,27 @@ async fn referrer_name(work: &WorkGraph, id: &NodeId) -> Result<Option<String>, 
     }))
 }
 
+/// A node named by what it is, in the board's own word and the article that
+/// word takes: an answer is a reply on the board.
+fn item_word(kind: WorkNodeKind) -> String {
+    let word = match kind {
+        WorkNodeKind::Answer => "reply",
+        other => other.as_str().trim_start_matches("work."),
+    };
+    let an = word.starts_with(['a', 'e', 'i', 'o', 'u']);
+    format!("{} {word}", if an { "an" } else { "a" })
+}
+
+/// How the board shows a node's name: a card's title as written, since the
+/// board shows it raw; a thread item's first line as plain words, since a
+/// refusal cannot render its Markdown and a link in it is said by its label.
 fn headline(node: &WorkNode) -> Option<String> {
-    node.title
-        .clone()
-        .filter(|t| !t.trim().is_empty())
-        .or_else(|| node.body.lines().next().map(str::to_owned))
+    let title = node.title.as_deref().filter(|t| !t.trim().is_empty());
+    match (node.kind, title) {
+        (WorkNodeKind::Card, Some(title)) => Some(title.to_owned()),
+        (_, Some(title)) => Some(hylla_work::plain_words(title)),
+        (_, None) => node.body.lines().next().map(hylla_work::plain_words),
+    }
 }
 
 /// `id` at HEAD, or `None` when it has no open row.
@@ -2083,6 +2365,15 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    /// A refusal names an item in the board's word, with the article it takes.
+    #[test]
+    fn an_item_is_named_in_the_boards_word_with_its_article() {
+        assert_eq!(item_word(WorkNodeKind::Answer), "a reply");
+        assert_eq!(item_word(WorkNodeKind::Outcome), "an outcome");
+        assert_eq!(item_word(WorkNodeKind::Comment), "a comment");
+        assert_eq!(item_word(WorkNodeKind::Attachment), "an attachment");
+    }
 
     async fn work() -> WorkGraph {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
@@ -2433,6 +2724,7 @@ mod tests {
             sent_at: sent(id),
             receipts: Vec::new(),
             settings_decision: None,
+            links: Vec::new(),
         };
         let question = |id: &NodeId, body: &str, answers: Vec<KanbanEntry>| KanbanQuestion {
             id: id.as_str().to_owned(),
@@ -2448,6 +2740,7 @@ mod tests {
             sent_at: sent(id),
             receipts: Vec::new(),
             settings_request: None,
+            links: Vec::new(),
         };
         let alpha_card = &board.cards[0];
         assert_eq!(alpha_card.writers, ["board-test"]);
@@ -2667,12 +2960,14 @@ mod tests {
                         sent_at: a.sent_at.clone(),
                         receipts: Vec::new(),
                         settings_decision: None,
+                        links: Vec::new(),
                     }],
                     attachments: Vec::new(),
                     to: Vec::new(),
                     sent_at: q.sent_at.clone(),
                     receipts: Vec::new(),
                     settings_request: None,
+                    links: Vec::new(),
                 }],
                 outcomes: Vec::new(),
                 writers: vec!["orch".into(), "board-test".into()],
@@ -2686,6 +2981,7 @@ mod tests {
                 archived: false,
                 touched_seq: answered.value() / Snapshot::SCALE,
                 thread_held: true,
+                links: Vec::new(),
             }]
         );
     }
@@ -3027,6 +3323,7 @@ mod tests {
                 attached_by: "research-agent".into(),
                 attached_to: "card".into(),
                 card_title: Some("Read the paper".into()),
+                commit: None,
             }
         );
         let refusal = attachment_refusal(&KanbanBoardError::AttachmentUntrusted(Box::new(

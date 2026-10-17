@@ -1080,7 +1080,13 @@ mod tests {
             .collect();
         let distinct: BTreeSet<&BTreeSet<String>> = sets.iter().collect();
         let mut before_this = shipped.clone();
-        let added = ["hylla_board_search_retry"].map(|c| before_this.remove(c));
+        let added = [
+            "hylla_link_read",
+            "hylla_link_probe",
+            "hylla_link_candidates",
+            "hylla_link_status",
+        ]
+        .map(|c| before_this.remove(c));
         assert_eq!(
             (
                 sets.len(),
@@ -1089,7 +1095,7 @@ mod tests {
                 added,
                 sets.contains(&before_this),
             ),
-            (17, 17, true, [true; 1], true)
+            (18, 18, true, [true; 4], true)
         );
     }
 

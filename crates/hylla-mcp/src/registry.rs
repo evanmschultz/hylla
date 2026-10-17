@@ -713,7 +713,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // only the orchestrator's unpinned serve reads it.
     ToolSpec {
         wire_name: "hylla_card_get",
-        summary: "Reads one kanban card with its comments, questions (and answers) and outcomes. A card-pinned agent reads only its pinned card. The orchestrator reads any card, by its whole key or the start of exactly one key; a start several keys share is refused naming them.",
+        summary: "Reads one kanban card with its comments, questions (and answers) and outcomes. A card-pinned agent reads only its pinned card: the reply's card_id is your own card's key, the one a link to your card names. The orchestrator reads any card, by its whole key or the start of exactly one key; a start several keys share is refused naming them.",
         category: ToolCategory::Work,
         mutating: false,
         authority: AuthorityClass::O,
@@ -721,7 +721,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_comment",
-        summary: "Adds a comment to a kanban card and notifies the developer as a question does, unless he wrote it or the card is archived, when notify says archived. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author, and with escalate true sends it as an escalation, which also puts the card back on top of its column; an escalation on an archived card, or written as developer, is refused. The orchestrator may address it with to, e.g. [\"planner\"]: each named session gets it over its board channel, and the developer's phone is told only when to is omitted or names developer (notify says elsewhere). The body is Markdown, shown rendered.",
+        summary: "Adds a comment to a kanban card and notifies the developer as a question does, unless he wrote it or the card is archived, when notify says archived. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author, and with escalate true sends it as an escalation, which also puts the card back on top of its column; an escalation on an archived card, or written as developer, is refused. The orchestrator may address it with to, e.g. [\"planner\"]: each named session gets it over its board channel, and the developer's phone is told only when to is omitted or names developer (notify says elsewhere). The body is Markdown, shown rendered. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself, by the card_id hylla_card_get returns.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Wc,
@@ -729,7 +729,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_ask",
-        summary: "Raises a question on the pinned kanban card as the pinned agent. The body is Markdown, shown rendered.",
+        summary: "Raises a question on the pinned kanban card as the pinned agent. The body is Markdown, shown rendered. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself, by the card_id hylla_card_get returns.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Wc,
@@ -737,7 +737,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_outcome",
-        summary: "Records an outcome on a kanban card. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author. The body is Markdown, shown rendered.",
+        summary: "Records an outcome on a kanban card. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author. The body is Markdown, shown rendered. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself, by the card_id hylla_card_get returns.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Wc,
@@ -806,7 +806,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // the author is a free argument rather than a pin.
     ToolSpec {
         wire_name: "hylla_card_create",
-        summary: "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card. The text is Markdown, shown rendered. A column declared needs_human makes the card ask the developer: a question from its title and text, pushed like any question. to, e.g. [\"planner\"], sends the card to each named session over its board channel.",
+        summary: "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card. The text is Markdown, shown rendered. A column declared needs_human makes the card ask the developer: a question from its title and text, pushed like any question. to, e.g. [\"planner\"], sends the card to each named session over its board channel. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing, and no one is on a new card yet; a card may link itself only once it is made, by the card_id hylla_card_get returns.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -833,7 +833,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_edit",
-        summary: "Orch-only: changes a board card's title, its text, or both; the text is Markdown, shown rendered. The earlier text stays in the card's history, and a line in its thread says who changed what. A version from the caller's last read refuses a card changed since as drift.",
+        summary: "Orch-only: changes a board card's title, its text, or both; the text is Markdown, shown rendered. The earlier text stays in the card's history, and a line in its thread says who changed what. A version from the caller's last read refuses a card changed since as drift. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself, by the card_id hylla_card_get returns.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -905,7 +905,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_question_ask",
-        summary: "Orch-only: asks a question on a card, with a one-line title for notifications, a full explanation, and optional refs to corpus nodes and work nodes. Title and explanation are Markdown, shown rendered. Omitted to asks the developer and pushes to his phone; to, e.g. [\"planner\"], asks each named session over its board channel instead, pushing to his phone only when it names developer too.",
+        summary: "Orch-only: asks a question on a card, with a one-line title for notifications, a full explanation, and optional refs to corpus nodes and work nodes. Title and explanation are Markdown, shown rendered. Omitted to asks the developer and pushes to his phone; to, e.g. [\"planner\"], asks each named session over its board channel instead, pushing to his phone only when it names developer too. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself, by the card_id hylla_card_get returns.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -916,7 +916,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // batch writes only onto the pinned card as the pinned agent, so it is `Wc`.
     ToolSpec {
         wire_name: "hylla_board_batch",
-        summary: "Orch-only: applies many board writes in order (create, move, archive, unarchive, ask, comment, outcome, attach), each with its single tool's arguments and checks; a comment notifies the developer as a question does unless its card is archived or its to names other sessions and not him, and escalate true also puts its card back on top of its column. Every item is checked before any is written, so one bad item writes nothing. Each item gets its own audit row and outcome; a write that fails midway stops the batch and the error lists which items landed. Card text in every item is Markdown, shown rendered.",
+        summary: "Orch-only: applies many board writes in order (create, move, archive, unarchive, ask, comment, outcome, attach), each with its single tool's arguments and checks; a comment notifies the developer as a question does unless its card is archived or its to names other sessions and not him, and escalate true also puts its card back on top of its column. Every item is checked before any is written, so one bad item writes nothing. Each item gets its own audit row and outcome; a write that fails midway stops the batch and the error lists which items landed. Card text in every item is Markdown, shown rendered. Each item that writes text (create, ask, comment, outcome) takes links, which tie the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself, by the card_id hylla_card_get returns.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -924,7 +924,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_batch",
-        summary: "Adds many comments, questions and outcomes to the pinned kanban card as the pinned agent, in order. Every item is checked before any is written; each gets its own audit row and outcome, and a write that fails midway stops the batch and the error lists which items landed. Card text in every item is Markdown, shown rendered.",
+        summary: "Adds many comments, questions and outcomes to the pinned kanban card as the pinned agent, in order. Every item is checked before any is written; each gets its own audit row and outcome, and a write that fails midway stops the batch and the error lists which items landed. Card text in every item is Markdown, shown rendered. Each item takes links, which tie the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself, by the card_id hylla_card_get returns.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Wc,
@@ -932,7 +932,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_question_answer",
-        summary: "Orch-only: answers a question (one answer each), or with follow_up records a clarifying question linked to it by caused_by; the original stays open. The reply is Markdown, shown rendered.",
+        summary: "Orch-only: answers a question (one answer each), or with follow_up records a clarifying question linked to it by caused_by; the original stays open. The reply is Markdown, shown rendered. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself, by the card_id hylla_card_get returns.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -1983,6 +1983,131 @@ mod tests {
             silent,
             BTreeMap::new(),
             "these take card text and never say it is Markdown"
+        );
+    }
+
+    /// Whether a JSON schema names a property `links` anywhere in it.
+    fn names_links(schema: &serde_json::Value) -> bool {
+        match schema {
+            serde_json::Value::Object(map) => {
+                map.get("properties")
+                    .and_then(serde_json::Value::as_object)
+                    .is_some_and(|p| p.contains_key("links"))
+                    || map.values().any(names_links)
+            }
+            serde_json::Value::Array(items) => items.iter().any(names_links),
+            _ => false,
+        }
+    }
+
+    /// The description of every `links` argument anywhere in a JSON schema, batch items included;
+    /// an argument with none counts as an empty one, so it fails every check.
+    fn links_descriptions(schema: &serde_json::Value, out: &mut Vec<String>) {
+        match schema {
+            serde_json::Value::Object(map) => {
+                if let Some(links) = map
+                    .get("properties")
+                    .and_then(serde_json::Value::as_object)
+                    .and_then(|p| p.get("links"))
+                {
+                    out.push(links["description"].as_str().unwrap_or_default().to_owned());
+                }
+                for value in map.values() {
+                    links_descriptions(value, out);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    links_descriptions(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// What a tool that takes links must say, since an agent knows only its description: how to
+    /// write one in the text, that a file link attaches the file pinned to the commit HEAD is at
+    /// (never another), who is asked before a linked file is shown and what, that a tag sends
+    /// nothing, and that a card may link itself by the key `hylla_card_get` returns, which a
+    /// card-pinned agent could not guess: it has no `hylla_board_get`.
+    const LINK_DOC: [&str; 7] = [
+        "[label](./ref/<key>)",
+        "attaches the file",
+        "pinned to the commit HEAD is at",
+        "whoever opens it in Hylla is asked first whether they trust the file",
+        "sends nothing",
+        "a card may link itself",
+        "the card_id hylla_card_get returns",
+    ];
+
+    /// What `hylla_card_get` must say so a card-pinned agent learns its own card's key, the one
+    /// a link to its card names.
+    const CARD_GET_DOC: &str = "card_id is your own card's key";
+
+    /// `hylla_card_get`'s description and summary tell a card-pinned agent its reply's `card_id`
+    /// is its own card's key.
+    #[test]
+    fn card_get_says_its_card_id_is_your_own_cards_key() {
+        let router = crate::HyllaServer::combined_tool_router();
+        let tool = router
+            .list_all()
+            .into_iter()
+            .find(|t| t.name == "hylla_card_get")
+            .expect("hylla_card_get is routed");
+        let description = tool.description.as_deref().unwrap_or_default();
+        assert!(description.contains(CARD_GET_DOC), "{description}");
+        let spec = find("hylla_card_get").expect("registered");
+        assert!(spec.summary.contains(CARD_GET_DOC), "{}", spec.summary);
+    }
+
+    /// The tool descriptions explain linking (DL-644 item 8). Ranges over the router: a board
+    /// write that comes to take links is checked the moment it is routed, in its description and
+    /// in its catalogue summary.
+    #[test]
+    fn every_board_write_that_takes_links_says_how_to_link() {
+        let router = crate::HyllaServer::combined_tool_router();
+        let mut takes_links = BTreeSet::new();
+        let mut silent = BTreeMap::new();
+        for tool in router.list_all() {
+            let spec = find(&tool.name).unwrap_or_else(|| panic!("{} is routed", tool.name));
+            let schema = serde_json::Value::Object((*tool.input_schema).clone());
+            if !names_links(&schema) {
+                continue;
+            }
+            takes_links.insert(tool.name.to_string());
+            let description = tool.description.as_deref().unwrap_or_default();
+            let mut arguments = Vec::new();
+            links_descriptions(&schema, &mut arguments);
+            let missing: Vec<&str> = LINK_DOC
+                .into_iter()
+                .filter(|said| {
+                    !description.contains(said)
+                        || !spec.summary.contains(said)
+                        || arguments.iter().any(|arg| !arg.contains(said))
+                })
+                .collect();
+            if !missing.is_empty() {
+                silent.insert(tool.name.to_string(), missing);
+            }
+        }
+        // The population, so a range that matched nothing cannot pass.
+        for write in [
+            "hylla_card_comment",
+            "hylla_card_ask",
+            "hylla_card_outcome",
+            "hylla_card_create",
+            "hylla_card_edit",
+            "hylla_question_ask",
+            "hylla_question_answer",
+            "hylla_board_batch",
+            "hylla_card_batch",
+        ] {
+            assert!(takes_links.contains(write), "{write} takes links");
+        }
+        assert_eq!(
+            silent,
+            BTreeMap::new(),
+            "these take links and do not say how to link"
         );
     }
 
