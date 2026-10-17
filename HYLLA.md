@@ -42,7 +42,8 @@ Rule Zero supplements any rule that half-covers it and wins any conflict. Full t
   **NOTHING STALE IS KEPT (DL-540)**: no finished plan, snapshot, old evidence or archive folder in
   the tree; git history is the archive. Evidence lives only while a live card or open lane links it.
 - Read first: the board (the order of work, what is running, what waits on the developer) ·
-  `docs/PLATFORM_VISION.md` · `docs/DEFERRED.md`. `docs/MVP_EXECUTION_PLAN.md` holds unit specs
+  `docs/PLATFORM_VISION.md` · `docs/DEFERRED.md` by search (`rg`) for the subject at hand, never
+  whole: it is too large for one context. `docs/MVP_EXECUTION_PLAN.md` holds unit specs
   only, never order or status (DL-544 item 4). There is no handoff file (DL-447).
 - **DEPENDENCY STATE IS THE MANIFESTS AND NOTHING ELSE**: `Cargo.toml` + `Cargo.lock`;
   `app/package.json` + `app/pnpm-workspace.yaml` + `app/pnpm-lock.yaml`. A held-back FE pin goes in
@@ -495,7 +496,8 @@ Full text: `docs/constitution/process.md` §12.
 ## 13. Recovery after session restart
 
 1. `git status`, `git log --oneline -20`. 2. `git worktree list`. 3. Re-read HYLLA.md, the
-board (running and waiting columns, newest order card) and `docs/DEFERRED.md`; dependency state from
+board (running and waiting columns, newest order card) and `docs/DEFERRED.md` by search, never
+whole; dependency state from
 `Cargo.lock`.
 4. Refresh graphify; run the quiet-tree gate before pushing.
 5. `python3 -B .claude/tools/scheduled_runs.py`: a scheduled run that failed since the last check
