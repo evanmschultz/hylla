@@ -419,6 +419,57 @@ describe("the [[ picker", () => {
     expect(screen.getByRole("combobox", { name: "Link to" })).toBeTruthy();
   });
 
+  /** A card read the test answers when it chooses. */
+  function heldCard(): { card: Answer; land: () => void } {
+    let land = (): void => {};
+    const card: Answer = () =>
+      new Promise((r) => {
+        land = () => r({ card: null, free_card: { archived: false } });
+      });
+    return { card, land: () => land() };
+  }
+
+  it("Return twice on a card while it is read links it once, and shows the row busy meanwhile", async () => {
+    const held = heldCard();
+    const { box, d } = open({ card: held.card });
+    const input = await openPicker(box);
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    const row = screen.getByRole("option", {
+      name: /Attachments ride the board/,
+    });
+    await waitFor(() => expect(row.getAttribute("aria-busy")).toBe("true"));
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "Checking Attachments ride the board is still on the board…",
+    );
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(d.calls("hylla_kanban_card")).toHaveLength(1);
+    await act(async () => held.land());
+    await waitFor(() =>
+      expect(seen.text).toBe("See [Attachments ride the board](./ref/r1)"),
+    );
+    expect(seen.links).toHaveLength(1);
+  });
+
+  it("Esc while a card is read links nothing, even once the read lands", async () => {
+    const held = heldCard();
+    const { box } = open({ card: held.card });
+    const input = await openPicker(box);
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.keyDown(input, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByRole("combobox", { name: "Link to" })).toBeNull(),
+    );
+    await act(async () => {
+      held.land();
+      // Long enough for the answer to cross the IPC mock and the client.
+      await new Promise((r) => setTimeout(r, 100));
+    });
+    expect(seen.text).toBe("See [[");
+    expect(seen.links).toEqual([]);
+  });
+
   it("puts the whole link in with one insert over the [[, so one Undo takes it out", async () => {
     const { box } = open();
     const input = await openPicker(box);

@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { cliEnv, serveFolder, workWrite } from "../e2e/work-writes";
+import { cliEnv, serveFolder, workWrite, workWrites } from "../e2e/work-writes";
 import { WebDriver } from "./webdriver";
 
 /**
@@ -56,7 +56,11 @@ const NATIVE_REPORT = path.join(
 const DETAIL = '[data-testid="kanban-card-detail"]';
 const HYLLA_LINK = `${DETAIL} a[data-hylla-ref="card"]`;
 
-describe.skipIf(!declared)("links in card text on the real desktop app", () => {
+// The relaunch runs below take the app alone: this one's steps would leave
+// their own drafts and notices in its way.
+describe.skipIf(
+  !declared || process.env.HYLLA_REALAPP_LINKS_RELAUNCH !== undefined,
+)("links in card text on the real desktop app", () => {
   let wd: WebDriver;
   const stamp = Date.now().toString(36);
   let root = "";
@@ -127,8 +131,24 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
     throw new Error("Back never reached the board");
   }
 
+  /**
+   * Dismisses a notice an earlier step left, as a person would, so what is
+   * shot next shows only its own step.
+   */
+  async function dismissNotices(): Promise<void> {
+    const dismiss = await wd.find('[data-testid="kanban-link-missed"] button');
+    if (dismiss === null) return;
+    await wd.click(dismiss);
+    await wd.until("the notice dismissed", async () =>
+      (await wd.find('[data-testid="kanban-link-missed"]')) === null
+        ? true
+        : null,
+    );
+  }
+
   /** Opens a card from the board and unfolds its details. */
   async function openCard(cardId: string): Promise<void> {
+    await dismissNotices();
     await showBoard();
     await wd.click(
       await wd.until(
@@ -1168,4 +1188,529 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       });
     }
   }, 300_000);
+
+  const COMMENT = '[data-testid="kanban-comment-form"]';
+  const COMMENT_BOX = `${COMMENT} textarea`;
+  const COMMENT_QUERY = `${COMMENT} [data-link-picker] [role="combobox"]`;
+
+  /** Opens `cardId` with its comment box unfolded, as a person opens it. */
+  async function openComment(cardId: string): Promise<void> {
+    await openCard(cardId);
+    const fold = await wd.find(`${COMMENT} [data-testid="composer-fold"]`);
+    if (fold !== null) {
+      const folded = await wd.run<boolean>(
+        "return document.querySelector(arguments[0])?.hidden ?? false;",
+        `${COMMENT} [data-composer-body]`,
+      );
+      if (folded) await wd.click(fold);
+    }
+    await wd.until("the comment box", () => wd.find(COMMENT_BOX));
+  }
+
+  /** `[[` typed at the box's end, and the query holding `words`, its row chosen. */
+  async function askPicker(lead: string, words: string): Promise<void> {
+    await wd.type(await wd.until("the box", () => wd.find(COMMENT_BOX)), lead);
+    await typeBrackets();
+    await wd.type(
+      await wd.until(
+        "the picker's query",
+        () => wd.find(COMMENT_QUERY),
+        30_000,
+      ),
+      words,
+    );
+    await wd.until(
+      `${words}, chosen`,
+      () =>
+        wd.run<boolean | null>(
+          `const q = document.querySelector(arguments[0]);
+           const o = q && document.getElementById(q.getAttribute("aria-activedescendant") ?? "");
+           return (o && o.textContent.includes(arguments[1])) || null;`,
+          COMMENT_QUERY,
+          words,
+        ),
+      30_000,
+    );
+  }
+
+  /** The picker's rows whose text holds `words`. */
+  const rowsWith = (words: string) =>
+    wd.run<number>(
+      `return [...document.querySelectorAll(arguments[0] + ' [data-link-picker] [role="option"]')]
+         .filter((o) => o.textContent.includes(arguments[1])).length;`,
+      COMMENT,
+      words,
+    );
+
+  it("Show N more loads the next rows and adds them under the first", async () => {
+    const words = `Paged ${stamp}`;
+    workWrites(
+      Array.from(
+        { length: 55 },
+        (_, i) =>
+          [
+            "hylla_card_create",
+            {
+              card_id: `realapp-paged-${stamp}-${i}`,
+              author: ORCH,
+              column: "backlog",
+              title: `${words} ${String(i).padStart(2, "0")}`,
+              body: "One of many.",
+            },
+          ] as const,
+      ),
+    );
+    const host = workWrite("hylla_card_create", {
+      card_id: `realapp-paged-host-${stamp}`,
+      author: ORCH,
+      column: "backlog",
+      title: `Host of a long list ${stamp}`,
+      body: "Links from a long list.",
+    }) as { node_id: string };
+    await openComment(host.node_id);
+    await askPicker("See ", words);
+    const first = await wd.until(
+      "the first page and its count",
+      () =>
+        wd.run<{ shown: string; more: string } | null>(
+          `const p = document.querySelector('[data-link-picker]');
+           const said = p && [...p.querySelectorAll("p")].find((x) => x.textContent.startsWith("Showing "));
+           const b = p && [...p.querySelectorAll("button")].find((x) => x.textContent.startsWith("Show ") && x.textContent.endsWith(" more"));
+           return said && b ? { shown: said.textContent, more: b.textContent } : null;`,
+        ),
+      30_000,
+    );
+    expect(first).toEqual({ shown: "Showing 50 of 55", more: "Show 5 more" });
+    const rowTexts = () =>
+      wd.run<string[]>(
+        `return [...document.querySelectorAll('[data-link-picker] [role="option"]')]
+           .map((o) => o.textContent).filter((t) => t.includes(arguments[0]));`,
+        words,
+      );
+    const firstPage = await rowTexts();
+    expect(firstPage).toHaveLength(50);
+    await shot("more-1-first-page");
+    await wd.click(
+      await pick(
+        "Show 5 more",
+        `return [...document.querySelectorAll('[data-link-picker] button')].find((b) => b.textContent === "Show 5 more") ?? null;`,
+      ),
+    );
+    await wd.until(
+      "all 55 rows",
+      async () => ((await rowsWith(words)) === 55 ? true : null),
+      30_000,
+    );
+    // Added under the first page, which stays as it was, and nothing left
+    // to show.
+    const all = await rowTexts();
+    expect(all.slice(0, 50)).toEqual(firstPage);
+    expect(new Set(all).size).toBe(55);
+    expect(
+      await wd.run<boolean>(
+        `return [...document.querySelectorAll('[data-link-picker] p')].some((x) => x.textContent.startsWith("Showing "));`,
+      ),
+    ).toBe(false);
+    await shot("more-2-all-shown");
+    await wd.press(""); // Escape: closes, keeps the query as text
+  }, 240_000);
+
+  it("refuses a card archived while the picker is open, in plain words, and takes it off the list", async () => {
+    const title = `Archived meanwhile ${stamp}`;
+    const targetKey = `realapp-archived-${stamp}`;
+    workWrite("hylla_card_create", {
+      card_id: targetKey,
+      author: ORCH,
+      column: "backlog",
+      title,
+      body: "Archived while someone links it.",
+    });
+    const host = workWrite("hylla_card_create", {
+      card_id: `realapp-archived-host-${stamp}`,
+      author: ORCH,
+      column: "backlog",
+      title: `Host of an archived link ${stamp}`,
+      body: "Links a card that leaves.",
+    }) as { node_id: string };
+    await openComment(host.node_id);
+    await askPicker("See ", title);
+    workWrite("hylla_card_archive", { card_key: targetKey, author: ORCH });
+    await wd.press(""); // Return on the chosen row
+    const said = await wd.until(
+      "the refusal",
+      () =>
+        wd.run<{
+          words: string;
+          tone: string | null;
+          box: string;
+          rows: number;
+          open: boolean;
+        } | null>(
+          `const a = document.querySelector('[data-link-picker] [role="alert"]');
+           if (!a) return null;
+           return {
+             words: a.textContent,
+             tone: a.getAttribute("data-tone"),
+             box: document.querySelector(arguments[0]).value,
+             rows: [...document.querySelectorAll('[data-link-picker] [role="option"]')].filter((o) => o.textContent.includes(arguments[1])).length,
+             open: !!document.querySelector(arguments[2]),
+           };`,
+          COMMENT_BOX,
+          title,
+          COMMENT_QUERY,
+        ),
+      30_000,
+    );
+    expect(said).toEqual({
+      words: "That card is no longer on the board. Pick another.",
+      tone: "error",
+      box: "See [[",
+      rows: 0,
+      open: true,
+    });
+    await shot("archived-1-refused");
+    await wd.press(""); // Escape
+  }, 240_000);
+
+  it("puts a space before a link picked after a paste replaced the text", async () => {
+    const title = `After a paste ${stamp}`;
+    workWrite("hylla_card_create", {
+      card_id: `realapp-paste-target-${stamp}`,
+      author: ORCH,
+      column: "backlog",
+      title,
+      body: "Linked after a paste.",
+    });
+    const host = workWrite("hylla_card_create", {
+      card_id: `realapp-paste-host-${stamp}`,
+      author: ORCH,
+      column: "backlog",
+      title: `Host of a paste ${stamp}`,
+      body: "Text pasted over all.",
+    }) as { node_id: string };
+    await openComment(host.node_id);
+    await askPicker("See ", title);
+    // A paste over all the text, as the editor puts one in: one insert over
+    // the whole selection. Never the clipboard: it is the person's own.
+    await wd.run(
+      `const b = document.querySelector(arguments[0]);
+       b.focus();
+       b.select();
+       document.execCommand("insertText", false, "PASTED over all");
+       return true;`,
+      COMMENT_BOX,
+    );
+    expect(
+      await wd.run<string>(
+        "return document.querySelector(arguments[0]).value;",
+        COMMENT_BOX,
+      ),
+    ).toBe("PASTED over all");
+    // Back in the picker, still open on the row chosen, Return picks it.
+    await wd.run(
+      "document.querySelector(arguments[0]).focus(); return true;",
+      COMMENT_QUERY,
+    );
+    await wd.press(""); // Return
+    const box = await wd.until("the link in the box", () =>
+      wd.run<string | null>(
+        `const b = document.querySelector(arguments[0]);
+         return b.value.includes("](./ref/") && !document.querySelector("[data-link-picker]") ? b.value : null;`,
+        COMMENT_BOX,
+      ),
+    );
+    expect(box).toBe(`PASTED over all [${title}](./ref/r1)`);
+    await shot("paste-1-spaced");
+  }, 240_000);
+});
+
+/**
+ * A DRAFT WITH A PICKED LINK SURVIVES AN APP RELAUNCH (DL-576), on the real
+ * desktop app: its text and its link come back, and a new pick takes a new
+ * key, never the kept link's. Two runs on one data dir and HOME:
+ *
+ *   HYLLA_REALAPP_LINKS_RELAUNCH=before  picks a link into a comment's
+ *                                        draft, writes what it made to
+ *                                        HYLLA_REALAPP_LINKS_RELAUNCH_FILE,
+ *                                        then quits the app as it quits
+ *   HYLLA_REALAPP_LINKS_RELAUNCH=after   on the app launched again: the draft
+ *                                        is whole, a new pick is r2, and
+ *                                        Send carries both links
+ *
+ * Run `lanes.py app <job> --wdio` again between them, never `release`: that
+ * deletes the data the relaunch is to keep.
+ */
+const RELAUNCH = process.env.HYLLA_REALAPP_LINKS_RELAUNCH;
+const RELAUNCH_FILE = process.env.HYLLA_REALAPP_LINKS_RELAUNCH_FILE;
+
+describe.skipIf(
+  !declared ||
+    RELAUNCH_FILE === undefined ||
+    (RELAUNCH !== "before" && RELAUNCH !== "after"),
+)("a picked link in a draft, through an app relaunch", () => {
+  let wd: WebDriver;
+  const form = '[data-testid="kanban-comment-form"]';
+  const box = `${form} textarea`;
+  const query = `${form} [data-link-picker] [role="combobox"]`;
+  type Made = { host: string; first: string; second: string; stamp: string };
+
+  async function shot(name: string): Promise<void> {
+    if (!SHOTS) return;
+    mkdirSync(SHOTS, { recursive: true });
+    writeFileSync(
+      path.join(SHOTS, `relaunch-${RELAUNCH}-${name}.png`),
+      await wd.screenshot(),
+    );
+  }
+
+  beforeAll(async () => {
+    process.env.HYLLA_WORK_DB = path.join(DATA as string, "work.db");
+    process.env.HYLLA_E2E_HYLLA_BIN = CLI;
+    wd = await WebDriver.open(WEBDRIVER as string);
+    await wd.until("the IPC bridge in the page", async () =>
+      (await wd.run<boolean>(
+        "return typeof window.__TAURI_INTERNALS__?.invoke === 'function'",
+      ))
+        ? true
+        : null,
+    );
+  }, 60_000);
+
+  afterAll(async () => {
+    if (RELAUNCH === "after") await wd?.close();
+  });
+
+  /** Opens `cardId` from the board, its comment box unfolded. */
+  async function openComment(cardId: string): Promise<void> {
+    if (!(await wd.find("[data-board-page]"))) {
+      await wd.click(await wd.hyllaTab("Board"));
+    }
+    await wd.click(
+      await wd.until(
+        "the card on the board",
+        () => wd.find(`[data-board-card-id="${cardId}"]`),
+        30_000,
+      ),
+    );
+    await wd.until("the card open", async () =>
+      (await wd.run<string | null>(
+        `return document.querySelector(arguments[0])?.dataset.cardId ?? null;`,
+        DETAIL,
+      )) === cardId
+        ? true
+        : null,
+    );
+    const fold = await wd.until("the comment box's fold or box", () =>
+      wd.run<string | null>(
+        `const f = document.querySelector(arguments[0] + ' [data-testid="composer-fold"]');
+         const body = document.querySelector(arguments[0] + ' [data-composer-body]');
+         if (!f && !body) return null;
+         return f && body && body.hidden ? "folded" : "open";`,
+        form,
+      ),
+    );
+    if (fold === "folded") {
+      await wd.click(
+        (await wd.find(`${form} [data-testid="composer-fold"]`)) as string,
+      );
+    }
+    await wd.until("the comment box", () => wd.find(box));
+  }
+
+  /** `[[` at the box's end, `title` asked, and Return on its row. */
+  async function pickCard(title: string): Promise<void> {
+    await wd.run(
+      `const b = document.querySelector(arguments[0]);
+       b.focus();
+       b.setSelectionRange(b.value.length, b.value.length);
+       return true;`,
+      box,
+    );
+    for (let i = 0; i < 2; i++) {
+      await wd.nativeInput(NATIVE_REPORT, {
+        kind: "key",
+        chars: "[",
+        key_code: KVK_LEFT_BRACKET,
+        window: "main",
+      });
+    }
+    await wd.type(
+      await wd.until("the picker's query", () => wd.find(query), 30_000),
+      title,
+    );
+    await wd.until(
+      `${title}, chosen`,
+      () =>
+        wd.run<boolean | null>(
+          `const q = document.querySelector(arguments[0]);
+           const o = q && document.getElementById(q.getAttribute("aria-activedescendant") ?? "");
+           return (o && o.textContent.includes(arguments[1])) || null;`,
+          query,
+          title,
+        ),
+      30_000,
+    );
+    await wd.press(""); // Return
+    await wd.until("the picker closed", async () =>
+      (await wd.find("[data-link-picker]")) === null ? true : null,
+    );
+  }
+
+  /** The links kept on this device for `host`'s drafts, as `[key, card id]`. */
+  const keptLinks = (host: string) =>
+    wd.run<[string, string][]>(
+      `const out = [];
+       for (let i = 0; i < localStorage.length; i++) {
+         const k = localStorage.key(i);
+         if (!k.startsWith("hylla:field-draft:board-links:") || !k.includes(arguments[0])) continue;
+         const v = localStorage.getItem(k);
+         if (!v) continue;
+         for (const l of JSON.parse(v)) out.push([l.key, l.target.id ?? ""]);
+       }
+       return out;`,
+      // The card's own key: the storage key holds the id percent-encoded.
+      host.split("/").pop(),
+    );
+
+  it.runIf(RELAUNCH === "before")(
+    "picks a link into a comment's draft, then the app quits",
+    async () => {
+      const stamp = Date.now().toString(36);
+      const first = workWrite("hylla_card_create", {
+        card_id: `realapp-relaunch-first-${stamp}`,
+        author: ORCH,
+        column: "backlog",
+        title: `Kept through a relaunch ${stamp}`,
+        body: "Picked before the app quit.",
+      }) as { node_id: string };
+      const second = workWrite("hylla_card_create", {
+        card_id: `realapp-relaunch-second-${stamp}`,
+        author: ORCH,
+        column: "backlog",
+        title: `Picked after a relaunch ${stamp}`,
+        body: "Picked once the app was back.",
+      }) as { node_id: string };
+      const host = workWrite("hylla_card_create", {
+        card_id: `realapp-relaunch-host-${stamp}`,
+        author: ORCH,
+        column: "backlog",
+        title: `Host of a kept draft ${stamp}`,
+        body: "Its comment draft outlives the app.",
+      }) as { node_id: string };
+      await openComment(host.node_id);
+      await wd.type(await wd.until("the box", () => wd.find(box)), "Kept: ");
+      await pickCard(`Kept through a relaunch ${stamp}`);
+      expect(
+        await wd.run<string>(
+          "return document.querySelector(arguments[0]).value;",
+          box,
+        ),
+      ).toBe(`Kept: [Kept through a relaunch ${stamp}](./ref/r1)`);
+      await wd.until("the link kept on the device", async () =>
+        (await keptLinks(host.node_id)).some(
+          ([k, id]) => k === "r1" && id === first.node_id,
+        )
+          ? true
+          : null,
+      );
+      await shot("1-picked");
+      const made: Made = {
+        host: host.node_id,
+        first: first.node_id,
+        second: second.node_id,
+        stamp,
+      };
+      writeFileSync(RELAUNCH_FILE as string, JSON.stringify(made));
+      // Quit as the app quits, so the web view keeps what it stored. The
+      // answer never comes: the app is gone.
+      await wd
+        .runAsync(
+          `const done = arguments[arguments.length - 1];
+           setTimeout(() => window.__TAURI_INTERNALS__.invoke("plugin:process|exit", { code: 0 }), 300);
+           done(true);`,
+        )
+        .catch(() => null);
+    },
+    240_000,
+  );
+
+  it.runIf(RELAUNCH === "after")(
+    "the relaunched app has the draft and its link, and a new pick takes a new key",
+    async () => {
+      const made = JSON.parse(
+        readFileSync(RELAUNCH_FILE as string, "utf8"),
+      ) as Made;
+      await openComment(made.host);
+      const kept = await wd.until(
+        "the draft, back",
+        () =>
+          wd.run<string | null>(
+            `const b = document.querySelector(arguments[0]);
+             return b && b.value !== "" ? b.value : null;`,
+            box,
+          ),
+        30_000,
+      );
+      expect(kept).toBe(
+        `Kept: [Kept through a relaunch ${made.stamp}](./ref/r1)`,
+      );
+      expect(await keptLinks(made.host)).toEqual([["r1", made.first]]);
+      await shot("1-draft-back");
+      await wd.type((await wd.find(box)) as string, " and ");
+      await pickCard(`Picked after a relaunch ${made.stamp}`);
+      const both = await wd.run<string>(
+        "return document.querySelector(arguments[0]).value;",
+        box,
+      );
+      expect(both).toBe(
+        `Kept: [Kept through a relaunch ${made.stamp}](./ref/r1) and [Picked after a relaunch ${made.stamp}](./ref/r2)`,
+      );
+      await shot("2-new-key");
+      await wd.click(
+        await wd
+          .until("Send comment", () =>
+            wd.run<boolean | null>(
+              `for (const m of document.querySelectorAll("[data-realapp-send]")) m.removeAttribute("data-realapp-send");
+             const b = [...document.querySelectorAll(arguments[0] + ' button')].find((x) => x.textContent.trim() === "Send comment" || x.getAttribute("aria-label") === "Send comment");
+             if (!b) return null;
+             b.setAttribute("data-realapp-send", "");
+             return true;`,
+              form,
+            ),
+          )
+          .then(() => wd.find("[data-realapp-send]") as Promise<string>),
+      );
+      const sent = await wd.until(
+        "the comment, sent with both links",
+        async () => {
+          const read = await wd.invoke("hylla_kanban_card", {
+            cardId: made.host,
+          });
+          if (!("ok" in read)) return null;
+          const c = (
+            read.ok as {
+              free_card: {
+                comments: {
+                  body: string;
+                  links?: {
+                    key: string;
+                    target: { kind: string; id?: string };
+                  }[];
+                }[];
+              };
+            }
+          ).free_card.comments.find((x) => x.body.startsWith("Kept: "));
+          return c?.links ?? null;
+        },
+        30_000,
+      );
+      expect(sent).toEqual([
+        { key: "r1", target: { kind: "card", id: made.first } },
+        { key: "r2", target: { kind: "card", id: made.second } },
+      ]);
+      // Sent, the draft and its links are no longer kept.
+      expect(await keptLinks(made.host)).toEqual([]);
+    },
+    240_000,
+  );
 });

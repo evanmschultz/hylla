@@ -184,10 +184,12 @@ function Mark({ icon }: { icon: typeof File01Icon }): ReactElement {
 function Row({
   c,
   phone,
+  busy,
   onPick,
 }: {
   c: LinkCandidate;
   phone: boolean;
+  busy: boolean;
   onPick: (c: LinkCandidate) => void;
 }): ReactElement {
   const noId = c.kind === "person" && c.id === undefined;
@@ -218,7 +220,8 @@ function Row({
       value={rowValue(c)}
       disabled={noId}
       onSelect={() => onPick(c)}
-      className={phone ? "min-h-12" : "min-h-9 py-1"}
+      aria-busy={busy || undefined}
+      className={`${phone ? "min-h-12" : "min-h-9 py-1"} aria-busy:cursor-progress`}
     >
       <Mark icon={icon} />
       <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
@@ -565,7 +568,21 @@ export function LinkPicker({
 
   // What the pick refused, said where the list's own failure is.
   const [refused, setRefused] = useState<string | null>(null);
+  // The card being read before it is linked. The ref answers a second
+  // Return in the same tick, before the state has drawn.
+  const [checking, setChecking] = useState<LinkCandidate | null>(null);
+  const reading = useRef(false);
+  // A read that lands after the picker closed must link nothing: the person
+  // left, and the box's caret may be anywhere now.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const pick = (c: LinkCandidate): void => {
+    if (reading.current) return;
     setRefused(null);
     if (c.kind === "file") {
       setFile(c);
@@ -582,17 +599,28 @@ export function LinkPicker({
     }
     // Read now: the list was asked before, and a card archived since would
     // be linked to a place the reader cannot go.
-    client.kanbanCard(c.id).then(
-      (read) => {
-        if (read.card !== null || read.free_card?.archived === false) {
-          onPick(labelOf(c), { kind: "card", id: c.id });
-          return;
-        }
-        setGone((was) => new Set(was).add(rowValue(c)));
-        setRefused("That card is no longer on the board. Pick another.");
-      },
-      (e: unknown) => setRefused(wordsOf(e)),
-    );
+    reading.current = true;
+    setChecking(c);
+    client
+      .kanbanCard(c.id)
+      .then(
+        (read) => {
+          if (!mounted.current) return;
+          if (read.card !== null || read.free_card?.archived === false) {
+            onPick(labelOf(c), { kind: "card", id: c.id });
+            return;
+          }
+          setGone((was) => new Set(was).add(rowValue(c)));
+          setRefused("That card is no longer on the board. Pick another.");
+        },
+        (e: unknown) => {
+          if (mounted.current) setRefused(wordsOf(e));
+        },
+      )
+      .finally(() => {
+        reading.current = false;
+        if (mounted.current) setChecking(null);
+      });
   };
 
   // Escape goes back from the line chooser to the list, and closes the list.
@@ -684,7 +712,15 @@ export function LinkPicker({
             return of.length === 0 ? null : (
               <CommandGroup key={kind} heading={heading}>
                 {of.map((c) => (
-                  <Row key={rowValue(c)} c={c} phone={phone} onPick={pick} />
+                  <Row
+                    key={rowValue(c)}
+                    c={c}
+                    phone={phone}
+                    busy={
+                      checking !== null && rowValue(checking) === rowValue(c)
+                    }
+                    onPick={pick}
+                  />
                 ))}
               </CommandGroup>
             );
@@ -700,6 +736,14 @@ export function LinkPicker({
           {failed ?? refused}
         </p>
       )}
+      {/* Always drawn, so a reader hears the words as they arrive. */}
+      <div role="status">
+        {file === null && checking !== null && (
+          <p className="px-3 py-2 text-body text-muted-foreground">
+            Checking {labelOf(checking)} is still on the board…
+          </p>
+        )}
+      </div>
       {/* Outside cmdk, whose root takes Return for the chosen row. */}
       {file === null && page !== null && total > items.length && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 pb-2">
