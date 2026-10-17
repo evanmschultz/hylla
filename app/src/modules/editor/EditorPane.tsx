@@ -19,7 +19,7 @@ import {
   SearchQuery,
   setSearchQuery,
 } from "@codemirror/search";
-import { Prec } from "@codemirror/state";
+import { Compartment, EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap, type ViewUpdate } from "@codemirror/view";
 import { FloppyDiskIcon, RedoIcon, UndoIcon } from "@hugeicons/core-free-icons";
 import { vim } from "@replit/codemirror-vim";
@@ -45,6 +45,7 @@ import {
   clampTextZoom,
   type FileFinder,
   useCardFileFull,
+  useOfferEdit,
   useOfferFinder,
 } from "./lib/cardFileView";
 import { diagnosticsReporter } from "./lib/diagnosticsReporter";
@@ -53,6 +54,7 @@ import { useEditorDraft } from "./lib/drafts";
 import {
   buildSharedExtensions,
   DEFAULT_INDENT,
+  EDITOR_ZOOM_VAR,
   indentCompartment,
   indentExtension,
   languageCompartment,
@@ -116,6 +118,23 @@ type Props = {
 // Above this, syntax highlighting and LSP are disabled: a multi-MB lezer
 // parse tree and a didOpen of that size cost far more than they give.
 const SYNTAX_MAX_BYTES = 4 * 1024 * 1024;
+
+/** Whether the text takes typing; a card's file on the phone opens without. */
+const editCompartment = new Compartment();
+
+/**
+ * Typing on or off. Off, the text is no field at all (no caret, no
+ * keyboard), so a tap is the viewer's; its words can still be selected.
+ */
+function editable(on: boolean) {
+  return on
+    ? [EditorView.editable.of(true), EditorState.readOnly.of(false)]
+    : [EditorView.editable.of(false), EditorState.readOnly.of(true), NO_CARET];
+}
+
+// A caret drawn where nothing can be typed reads as a field that ignores the
+// keyboard; a tap that focused the words would otherwise leave one blinking.
+const NO_CARET = EditorView.theme({ ".cm-cursorLayer": { display: "none" } });
 
 function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -393,8 +412,14 @@ export const EditorPane = memo(
       if (doc.status === "ready") applyPendingGoto();
     }, [doc.status, applyPendingGoto]);
 
+    // A card's file on the phone, or `null` (`cardFileView.ts`).
+    const full = useCardFileFull();
+    // Read once, as the extensions are built once: a card's file is built
+    // to be read, every other editor to be edited; Edit changes it after.
+    const startsEditable = useRef(full === null).current;
     const extensions = useMemo(
       () => [
+        editCompartment.of(editable(startsEditable)),
         // basicSetup is added before user extensions by @uiw/react-codemirror,
         // so we must elevate vim's precedence to win the keymap.
         vimCompartment.of(
@@ -474,8 +499,8 @@ export const EditorPane = memo(
           tabindex: "0",
         })),
       ],
-      // A ref object never changes identity, so this still builds once.
-      [apiKeyRef],
+      // A ref object, and a value read once, never change: this builds once.
+      [apiKeyRef, startsEditable],
     );
 
     useEffect(() => {
@@ -679,7 +704,7 @@ export const EditorPane = memo(
 
     // A card's file on the phone: its words zoom by pinch and it can be
     // searched from the controls a tap shows (DL-677 items 2 and 5).
-    const full = useCardFileFull();
+    const inCardFile = full !== null;
     const [zoomHost, setZoomHost] = useState<HTMLElement | null>(null);
     // Stable, so React hands it the editor once rather than on every render.
     const attachEditor = useCallback((r: ReactCodeMirrorRef | null) => {
@@ -687,28 +712,45 @@ export const EditorPane = memo(
       setZoomHost(r?.editor ?? null);
     }, []);
     const { level: textZoom, gestures: textGestures } = useViewZoom(
-      full === null ? null : zoomHost,
+      inCardFile ? zoomHost : null,
       clampTextZoom,
     );
+    // The pinch alone; the code draws at the size the settings give times
+    // it (`EDITOR_ZOOM_VAR`), so a new setting shows at once. Only in a
+    // card's file: every other editor draws at the setting itself.
     useEffect(() => {
       if (zoomHost === null) return;
-      // The size the settings give, read afresh, then scaled: a pinch never
-      // compounds on its own last size. A phone shows code no smaller than
-      // its floor (`phoneInputs.css`, 1rem), so the pinch scales from there.
-      zoomHost.style.removeProperty("--editor-font-size");
-      const base =
-        getComputedStyle(zoomHost)
-          .getPropertyValue("--editor-font-size")
-          .trim() || "var(--fs-body, 0.75rem)";
-      zoomHost.style.setProperty(
-        "--editor-font-size",
-        `calc(max(1rem, ${base}) * ${textZoom})`,
-      );
+      if (!inCardFile) {
+        zoomHost.style.removeProperty(EDITOR_ZOOM_VAR);
+        return;
+      }
+      zoomHost.style.setProperty(EDITOR_ZOOM_VAR, String(textZoom));
       cmRef.current?.view?.requestMeasure();
-    }, [zoomHost, textZoom]);
+    }, [zoomHost, textZoom, inCardFile]);
     const finder = useMemo(() => codeFinder(() => cmRef.current?.view), []);
 
     const media = mediaKindOf(path, useLinkedFile(path));
+    // A card's file opens to be read; Edit in its controls makes it editable.
+    const editing = useOfferEdit(
+      inCardFile && media !== "pdf" && doc.status === "ready",
+    );
+    const wasEditing = useRef(editing);
+    useEffect(() => {
+      const view = cmRef.current?.view;
+      if (!view) return;
+      view.dispatch({
+        effects: editCompartment.reconfigure(editable(editing)),
+      });
+      // Edit is pressed to type: the caret and the keyboard come with it.
+      // Focus a tap left on the words is moved off and back, so the bar over
+      // the keyboard sees a field take focus. Done puts the keyboard away.
+      if (editing && !wasEditing.current && inCardFile) {
+        view.contentDOM.blur();
+        view.focus();
+      }
+      if (!editing && wasEditing.current) view.contentDOM.blur();
+      wasEditing.current = editing;
+    }, [editing, inCardFile, zoomHost]);
     // Only words shown in the editor are searched here; a picture or a PDF
     // shown in its place offers its own search, or none.
     useOfferFinder(
@@ -781,6 +823,11 @@ export const EditorPane = memo(
       <div
         className="flex h-full min-h-0 flex-col"
         ref={attachContainer}
+        // A card's file opened to be read is no field: the phone's 16 px floor
+        // for fields (`phoneInputs.css`) is not for it.
+        data-card-file-reading={inCardFile && !editing ? "" : undefined}
+        // Its gutter stays over the code as a pinch widens it (`globals.css`).
+        data-card-file-text={inCardFile ? "" : undefined}
         style={
           full === null
             ? undefined

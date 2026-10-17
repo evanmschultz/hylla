@@ -427,6 +427,30 @@ async function find(
   return box;
 }
 
+/**
+ * Where the current Find mark starts and ends across PDF page `n`, in the
+ * page's own points from its left edge, as drawn on screen.
+ */
+async function currentMarkInPoints(
+  page: Page,
+  n: number,
+): Promise<{ left: number; right: number }> {
+  return page.evaluate((n) => {
+    const reg = (CSS as unknown as { highlights: Map<string, Iterable<Range>> })
+      .highlights;
+    const [range] = [...(reg.get("hylla-find-current") ?? [])];
+    const canvas = document.querySelector(`[data-pdf-page="${n}"] canvas`);
+    if (range === undefined || canvas === null) {
+      throw new Error("no current mark, or no page drawn");
+    }
+    const r = range.getBoundingClientRect();
+    const c = canvas.getBoundingClientRect();
+    // A US Letter page, 612 pt across (the fixture's MediaBox).
+    const k = 612 / c.width;
+    return { left: (r.left - c.left) * k, right: (r.right - c.left) * k };
+  }, n);
+}
+
 /** How many hits the page marks, and how many as the current one. */
 async function marked(page: Page): Promise<[number, number]> {
   return page.evaluate(() => {
@@ -515,8 +539,26 @@ test("DL-677: a picture, a PDF, a Markdown file and a code file each fill the sc
   await page.waitForTimeout(350);
   await pdf.dblclick();
   await expect(pdf).toHaveAttribute("data-zoom", "100");
+  // A General weight other than normal, as the phone's is: the page's words
+  // must not take it, or every letter after the first moves.
+  await page.evaluate(() =>
+    document.documentElement.style.setProperty("--weight-normal", "300"),
+  );
   const pdfBox = await find(page, view, "fixture page");
   await found(view, "1 of 12");
+  // The mark is on the words where the page draws them, not letters off.
+  // Page 1's title is one run, "Hylla PDF fixture page 1 of 12", Helvetica
+  // 30 pt from x = 72 pt; its letters' widths are Helvetica's own (AFM), so
+  // "fixture page" runs from 215.34 pt to 372.09 pt. Within a fifth of its
+  // narrowest letter, "i" (6.66 pt).
+  const mark = await currentMarkInPoints(page, 1);
+  expect(Math.abs(mark.left - 215.34), `left ${mark.left}`).toBeLessThan(1.3);
+  expect(Math.abs(mark.right - 372.09), `right ${mark.right}`).toBeLessThan(
+    1.3,
+  );
+  await page.evaluate(() =>
+    document.documentElement.style.removeProperty("--weight-normal"),
+  );
   await tap(page, view.getByRole("button", { name: "Next match" }));
   await found(view, "2 of 12");
   await expect.poll(() => marked(page)).toEqual([expect.any(Number), 1]);
@@ -576,6 +618,15 @@ test("DL-677: a picture, a PDF, a Markdown file and a code file each fill the sc
   await picture(page, info, "dl677-4-code-2-controls");
   await tapFile(page, view);
   await expect(view).toHaveAttribute("data-controls", "hidden");
+  // Opened to be read: the taps on its words were the viewer's. What they
+  // reached is no field, so no caret and no keyboard (seen on the simulator).
+  const code = view.locator(".cm-content");
+  await expect(code).toHaveAttribute("contenteditable", "false");
+  expect(
+    await page.evaluate(
+      () => (document.activeElement as HTMLElement | null)?.isContentEditable,
+    ),
+  ).not.toBe(true);
   const editor = view.locator("[data-text-zoom]");
   const ebox = await editor.boundingBox();
   if (!ebox) throw new Error("no editor");
@@ -598,11 +649,46 @@ test("DL-677: a picture, a PDF, a Markdown file and a code file each fill the sc
       .locator(".cm-scroller")
       .evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize)),
   ).toBeGreaterThan(sizeBefore * 1.4);
+  // Wider than the screen, the code scrolls under its line numbers: they
+  // are drawn on the page's background, never see-through over the code.
+  expect(
+    await view
+      .locator(".cm-gutters")
+      .evaluate((el) => getComputedStyle(el).backgroundColor),
+  ).toBe(
+    await page.evaluate(() => getComputedStyle(document.body).backgroundColor),
+  );
+  // The pinch scales the size the settings give: a new size shows at once,
+  // still pinched, with no floor of the viewer's own.
+  const zoom = Number(await editor.getAttribute("data-text-zoom")) / 100;
+  const scrollerSize = () =>
+    view
+      .locator(".cm-scroller")
+      .evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize));
+  for (const setting of [10, 20]) {
+    await page.evaluate(
+      (px) =>
+        document.documentElement.style.setProperty(
+          "--editor-font-size",
+          `${px}px`,
+        ),
+      setting,
+    );
+    await expect.poll(scrollerSize).toBeCloseTo(setting * zoom, 0);
+  }
+  await page.evaluate(() =>
+    document.documentElement.style.removeProperty("--editor-font-size"),
+  );
   await picture(page, info, "dl677-4-code-3-pinched");
   await find(page, view, "viewer");
   await found(view, "1 of 3");
   await tap(page, view.getByRole("button", { name: "Next match" }));
   await found(view, "2 of 3");
+  // Previous steps back, and from the first wraps to the last.
+  await tap(page, view.getByRole("button", { name: "Previous match" }));
+  await found(view, "1 of 3");
+  await tap(page, view.getByRole("button", { name: "Previous match" }));
+  await found(view, "3 of 3");
   // The current hit is the editor's selection, and the keyboard stayed down.
   expect(
     await view
@@ -624,9 +710,74 @@ test("DL-677: a picture, a PDF, a Markdown file and a code file each fill the sc
     ),
   ).toEqual([]);
   await tap(page, view.getByRole("button", { name: "Close find" }));
-  // The last file: a swipe on has nowhere to go, and back walks home.
+  // Edit, from the controls, makes the code a field with the caret in it;
+  // Done makes it a page to read again.
+  await reveal(page, view);
+  await tap(page, view.getByRole("button", { name: "Edit viewer.ts" }));
+  await expect(code).toHaveAttribute("contenteditable", "true");
+  await expect(code).toBeFocused();
+  await picture(page, info, "dl677-4-code-5-editing");
+  await tap(page, view.getByRole("button", { name: "Done editing viewer.ts" }));
+  await expect(code).toHaveAttribute("contenteditable", "false");
+  await expect(code).not.toBeFocused();
+  // The last file: a swipe on has nowhere to go.
   await swipe(page, view, "next");
   await showing(page, "viewer.ts", "4 of 4");
+  // Still zoomed, a swipe in from the left edge is back, to the card.
+  expect(Number(await editor.getAttribute("data-text-zoom"))).toBeGreaterThan(
+    150,
+  );
+  const edge = await view.getByTestId("card-file-body").boundingBox();
+  if (!edge) throw new Error("no file view");
+  await drag(
+    page,
+    { x: 4, y: edge.y + edge.height / 2 },
+    { x: 200, y: edge.y + edge.height / 2 },
+  );
+  await expect(card(page)).toBeVisible();
+});
+
+test("an editor not opened from a card draws its code at exactly the size set, and follows a new one", async ({
+  page,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop-1280x800",
+    "the desktop's editor, judged at the desktop's size",
+  );
+  // The desktop's own editor stack and styles, with none of the phone's.
+  await installTauriStub(page);
+  await page.goto("/kanban.html", { waitUntil: "load" });
+  await page.addScriptTag({
+    type: "module",
+    content:
+      'import { mountPlainEditor } from "/tests/e2e/mount/plainEditor.tsx"; mountPlainEditor();',
+  });
+  const pane = page.locator('[data-editor-path="/project/plain.ts"]');
+  await expect(pane.locator(".cm-content")).toContainText("export function");
+  await expect(pane.getByTestId("card-file-pager")).toHaveCount(0);
+  const size = () =>
+    pane
+      .locator(".cm-scroller")
+      .evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize));
+  // The setting as the app writes it on the root (`applyFonts`).
+  for (const setting of [12, 18, 12]) {
+    await page.evaluate(
+      (px) =>
+        document.documentElement.style.setProperty(
+          "--editor-font-size",
+          `${px}px`,
+        ),
+      setting,
+    );
+    await expect.poll(size).toBe(setting);
+  }
+  // Typed in as ever, with no Edit to press first.
+  await expect(pane.locator(".cm-content")).toHaveAttribute(
+    "contenteditable",
+    "true",
+  );
+  await expect(page.getByRole("button", { name: /^Edit / })).toHaveCount(0);
+  await picture(page, info, "desktop-plain-editor");
 });
 
 test("while a turn waits on the desktop, each swipe turns exactly one file, from the edge of a zoomed picture too", async ({

@@ -13,7 +13,9 @@
  *   the first file all return to the card, which kept its place;
  * - "Mark up" opens Apple's markup on a picture or a PDF (DL-577), and the
  *   person is back on this file after;
- * - Find searches the file's words, where it has any (DL-677 item 5).
+ * - Find searches the file's words, where it has any (DL-677 item 5);
+ * - a code or text file opens to be read, so taps and swipes are the
+ *   viewer's; Edit makes it a field to type in, and Done ends that.
  *
  * Hidden controls stay in the page for a screen reader and the keyboard:
  * focus on one shows them all.
@@ -138,7 +140,12 @@ function FullScreenFile({
   const [finder, setFinder] = useState<FileFinder | null>(null);
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   const [body, setBody] = useState<HTMLElement | null>(null);
-  const view = useMemo<CardFileView>(() => ({ slot, setFinder }), [slot]);
+  const [editable, setEditable] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const view = useMemo<CardFileView>(
+    () => ({ slot, setFinder, editing: editable && editing, setEditable }),
+    [slot, editable, editing],
+  );
   const findButton = useRef<HTMLButtonElement>(null);
   // Stable, so the element is handed over once, not on every render.
   const told = useRef(onBody);
@@ -152,15 +159,23 @@ function FullScreenFile({
     if (body === null) return;
     return trackTap(body, () => setShown((was) => !was));
   }, [body]);
-  // Leaving the file closes Find, and its marks go with it.
+  // Leaving the file closes Find, and its marks go with it; the file comes
+  // back to be read, never still open for typing.
   useEffect(() => {
-    if (!active) setFinding(false);
+    if (active) return;
+    setFinding(false);
+    setEditing(false);
   }, [active]);
+  // Another file shown here opens to be read too.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs for each file named, which is what changes the file
+  useEffect(() => setEditing(false), [title]);
 
   // Find takes the bottom bar's place, as Find on a page does in Safari, and
   // the top bar steps aside: a hit near the top of the file is never under
-  // the controls, and the count stays in view.
-  const visible = shown || finding;
+  // the controls, and the count stays in view. While editing, a tap places
+  // the caret: the controls stay, so Done is always in reach.
+  const editingNow = editable && editing;
+  const visible = shown || finding || editingNow;
   const bar = (on: boolean) =>
     cn(
       "absolute inset-x-0 z-10 bg-background/90 backdrop-blur-sm motion-safe:transition-opacity motion-safe:duration-150",
@@ -204,7 +219,7 @@ function FullScreenFile({
       <div
         data-testid="card-file-controls"
         className={cn(
-          bar(shown && !finding),
+          bar((shown || editingNow) && !finding),
           "top-0 border-b border-border/60",
         )}
         style={{ paddingTop: "var(--safe-top, 0px)" }}
@@ -213,6 +228,21 @@ function FullScreenFile({
           <BackArrow onBack={() => goBack()} className="ml-0" />
           <h2 className="min-w-0 flex-1 truncate text-section">{title}</h2>
           {actions}
+          {/* Edit, then Done, as on an iPhone's own screens: one press each
+              way, named for what it does now. */}
+          {editable && (
+            <Button
+              type="button"
+              variant={editingNow ? "default" : "outline"}
+              size="touch"
+              aria-label={
+                editingNow ? `Done editing ${title}` : `Edit ${title}`
+              }
+              onClick={() => setEditing((was) => !was)}
+            >
+              {editingNow ? "Done" : "Edit"}
+            </Button>
+          )}
           {finder !== null && (
             <Button
               ref={findButton}

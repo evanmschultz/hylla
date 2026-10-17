@@ -729,3 +729,13 @@ html *::-webkit-scrollbar {
   color: transparent;
   background-color: rgb(249 115 22 / 0.5);
 }
+
+/*
+ * A card's code on the phone, pinched wider than the screen, scrolls sideways
+ * under its line numbers, which stay put: see-through, as the editor draws
+ * them elsewhere, the numbers would print over the code. The file fills the
+ * screen on the page's own background, so the numbers take that.
+ */
+[data-card-file-text] .cm-editor .cm-gutters {
+  background-color: var(--background) !important;
+}

@@ -44,6 +44,15 @@ export interface CardFileView {
   slot: HTMLElement | null;
   /** The file says how it is searched; `null` when it no longer can be. */
   setFinder: (finder: FileFinder | null) => void;
+  /**
+   * Whether the person turned on editing. A file opens to be read: an
+   * editable text takes every tap as a place to type and raises the
+   * keyboard, so the tap that shows the controls and the swipe to the next
+   * file would never reach the viewer.
+   */
+  editing: boolean;
+  /** The file says whether it can be edited at all, so Edit is offered. */
+  setEditable: (editable: boolean) => void;
 }
 
 export const CardFileFull = createContext<CardFileView | null>(null);
@@ -161,4 +170,20 @@ export function useOfferFinder(finder: FileFinder | null): void {
     setFinder(finder);
     return () => setFinder(null);
   }, [setFinder, finder]);
+}
+
+/**
+ * Offers Edit in the full-screen card file around this view while it is
+ * mounted and `editable`; returns whether the person turned editing on.
+ * Anywhere else a view is edited as it always is, so `true`.
+ */
+export function useOfferEdit(editable: boolean): boolean {
+  const full = useCardFileFull();
+  const setEditable = full?.setEditable;
+  useEffect(() => {
+    if (setEditable === undefined || !editable) return;
+    setEditable(true);
+    return () => setEditable(false);
+  }, [setEditable, editable]);
+  return full === null || full.editing;
 }
