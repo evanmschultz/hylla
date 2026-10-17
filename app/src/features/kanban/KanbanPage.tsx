@@ -36,6 +36,7 @@ import {
 import { MEANING_SETTING_PLACE } from "@/lib/hylla/boardSearchWords";
 import {
   forgetLinkedReturn,
+  type LinkedWhat,
   leaveLinkedQuestion,
   settleQuestion,
   useLinkedQuestion,
@@ -309,7 +310,8 @@ export default function KanbanPage({
   const opener = useRef<HTMLButtonElement | null>(null);
   // The question a tapped push named: its card opens on it.
   const [focusQuestionId, setFocusQuestionId] = useState<string | null>(null);
-  const [linkMissed, setLinkMissed] = useState(false);
+  // What a tap or a link asked for that the board does not show.
+  const [linkMissed, setLinkMissed] = useState<LinkedWhat | null>(null);
   // What the board last did at the developer's hand, said where focus lands.
   const [notice, setNotice] = useState<string | null>(null);
   const noticeRef = useRef<HTMLParagraphElement | null>(null);
@@ -727,11 +729,11 @@ export default function KanbanPage({
     if (holder === undefined) {
       if (board === boardAtTap.current.board) return;
       settleQuestion(linked);
-      setLinkMissed(true);
+      setLinkMissed(linked.what);
       return;
     }
     settleQuestion(linked);
-    setLinkMissed(false);
+    setLinkMissed(null);
     if (!isBoardCard(holder)) setSelectedRunId(holder.run_id);
     // A card named itself opens as a card opened by hand: nothing in it to land on.
     setFocusQuestionId(holder.id === linked.id ? null : linked.id);
@@ -1123,7 +1125,7 @@ export default function KanbanPage({
           />
         )}
 
-        {linkMissed && (
+        {linkMissed !== null && (
           <Alert
             variant="destructive"
             data-tone="error"
@@ -1131,12 +1133,12 @@ export default function KanbanPage({
             className="flex items-center gap-2"
           >
             <AlertTitle className="flex-1">
-              That question isn't on the board.
+              That {linkMissed} isn't on the board.
             </AlertTitle>
             <Button
               size="sm"
               variant="outline"
-              onClick={() => setLinkMissed(false)}
+              onClick={() => setLinkMissed(null)}
             >
               Dismiss
             </Button>

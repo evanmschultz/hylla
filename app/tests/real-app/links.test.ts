@@ -507,4 +507,204 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       });
     }
   }, 240_000);
+
+  /** The element `script` returns, as WebDriver knows it, once there is one. */
+  async function pick(
+    what: string,
+    script: string,
+    ...args: unknown[]
+  ): Promise<string> {
+    await wd.until(
+      what,
+      () =>
+        wd.run<boolean | null>(
+          `for (const m of document.querySelectorAll("[data-realapp-pick]")) m.removeAttribute("data-realapp-pick");
+           const el = (() => { ${script} })();
+           if (!el) return null;
+           el.setAttribute("data-realapp-pick", "");
+           return true;`,
+          ...args,
+        ),
+      30_000,
+    );
+    const found = await wd.find("[data-realapp-pick]");
+    if (found === null) throw new Error(`${what} went away`);
+    return found;
+  }
+
+  it("says a link by its words, never its address, and says plainly what is gone", async () => {
+    const project = path.join(root, "gone-project");
+    mkdirSync(project, { recursive: true });
+    const notes = path.join(project, "notes.txt");
+    writeFileSync(notes, "first\nsecond\n");
+    git(project, "init", "-q", "-b", "main");
+    git(project, "add", "-A");
+    git(project, "commit", "-q", "-m", "first");
+
+    const targetKey = `realapp-gone-target-${stamp}`;
+    const target = workWrite("hylla_card_create", {
+      card_id: targetKey,
+      author: ORCH,
+      column: "backlog",
+      title: `Gone target ${stamp}`,
+      body: "Archived soon.",
+    }) as { node_id: string };
+    const sourceKey = `realapp-gone-source-${stamp}`;
+    const source = workWrite("hylla_card_create", {
+      card_id: sourceKey,
+      author: ORCH,
+      column: "backlog",
+      title: `Gone source ${stamp}`,
+      body: "Go to [the target](./ref/c1) or read [the notes](./ref/f1).",
+      links: [
+        { key: "c1", target: { kind: "card", card_id: targetKey } },
+        { key: "f1", target: { kind: "file", path: notes } },
+      ],
+    }) as { node_id: string };
+    workWrite("hylla_question_ask", {
+      card_id: sourceKey,
+      author: ORCH,
+      title: "Same rule as [the target](./ref/c1)?",
+      body: "Asked once.",
+      links: [{ key: "c1", target: { kind: "card", card_id: targetKey } }],
+    });
+
+    // (1) The question's details are named by the link's label.
+    await openCard(source.node_id);
+    const names = await wd.until(
+      "the question's details",
+      () =>
+        wd.run<string[] | null>(
+          `const b = [...document.querySelectorAll(arguments[0] + ' [aria-label^="Details of question"]')];
+           return b.length > 0 ? b.map((x) => x.getAttribute("aria-label")) : null;`,
+          DETAIL,
+        ),
+      30_000,
+    );
+    expect(names).toEqual([
+      `Details of question by ${ORCH}: Same rule as the target?`,
+    ]);
+
+    // (3) The refusal to delete a linked card says the question in plain words.
+    await openCard(target.node_id);
+    // The list, opened from the keyboard: the in-app driver's click is the
+    // element's own, which a menu opened on a press never sees.
+    await wd.until("Card actions", () =>
+      wd.run<boolean | null>(
+        `const b = document.querySelector(arguments[0]);
+         if (!b) return null;
+         b.focus();
+         return true;`,
+        `${DETAIL} button[aria-label="Card actions"]`,
+      ),
+    );
+    await wd.press("");
+    await wd.click(
+      await pick(
+        "Delete…",
+        `return [...document.querySelectorAll('[role="menuitem"]')].find((m) => m.textContent.trim() === "Delete…") ?? null;`,
+      ),
+    );
+    await wd.click(
+      await pick(
+        "Delete card",
+        `return [...document.querySelectorAll('[role="alertdialog"] button')].find((b) => b.textContent.trim() === "Delete card") ?? null;`,
+      ),
+    );
+    const refusal = await wd.until(
+      "the refusal",
+      () =>
+        wd.run<string | null>(
+          `const a = [...document.querySelectorAll('[role="alert"]')].find((x) => x.textContent.includes("Still linked"));
+           return a ? a.textContent : null;`,
+        ),
+      30_000,
+    );
+    expect(refusal).toContain(
+      `the question “Same rule as the target?” on the card “Gone source ${stamp}”`,
+    );
+    expect(refusal).not.toContain("./ref/");
+    await shot("fix-3-delete-refused");
+
+    // (4) and (2): archived, the target is plain words in the row, and the
+    // link in the text says which kind of thing is not on the board.
+    workWrite("hylla_card_archive", { card_key: targetKey, author: ORCH });
+    await openCard(source.node_id);
+    const row = `${DETAIL} ul[aria-label="Links in this card"]`;
+    const drawn = await wd.until(
+      "the row without the target",
+      () =>
+        wd.run<{ words: string; pressable: number } | null>(
+          `const row = document.querySelector(arguments[0]);
+           const li = row && [...row.querySelectorAll("li")].find((l) => l.textContent.includes("not on the board"));
+           return li ? { words: li.textContent, pressable: li.querySelectorAll("a, button, [tabindex]").length } : null;`,
+          row,
+        ),
+      30_000,
+    );
+    expect(drawn).toEqual({ words: "A card not on the board", pressable: 0 });
+    await wd.run(
+      "document.querySelector(arguments[0]).scrollIntoView({ block: 'center' }); return true;",
+      row,
+    );
+    await shot("fix-4-row-not-on-board");
+    await wd.click(
+      await wd.until("the link in the text", () =>
+        wd.find(`${DETAIL} a[data-hylla-ref="card"]`),
+      ),
+    );
+    const notice = await wd.until(
+      "the notice",
+      () =>
+        wd.run<string | null>(
+          `return document.querySelector('[data-testid="kanban-link-missed"]')?.textContent ?? null;`,
+        ),
+      30_000,
+    );
+    expect(notice).toContain("That card isn't on the board.");
+    await shot("fix-2-notice");
+
+    // (5) A linked file deleted from disk: plain words, the system's behind More.
+    const read = await wd.invoke("hylla_kanban_card", {
+      cardId: source.node_id,
+    });
+    if (!("ok" in read)) throw new Error(`card read: ${read.err}`);
+    const fileId = (
+      read.ok as {
+        free_card: {
+          links?: { target: { kind: string; attachment_id?: string } }[];
+        };
+      }
+    ).free_card.links?.find((l) => l.target.kind === "file")?.target
+      .attachment_id;
+    if (fileId === undefined) throw new Error("the card linked no file");
+    const trusted = await wd.invoke("hylla_attachment_trust_set", {
+      attachmentId: fileId,
+      decision: "trusted",
+    });
+    if (!("ok" in trusted)) throw new Error(`trust: ${trusted.err}`);
+    rmSync(notes);
+    await openCard(source.node_id);
+    await wd.click(
+      await pick(
+        "the file in the row",
+        `const row = document.querySelector(arguments[0]);
+         return row ? [...row.querySelectorAll("a")].find((a) => a.textContent.includes("notes.txt")) ?? null : null;`,
+        row,
+      ),
+    );
+    const gone = await wd.until(
+      "the editor's refusal",
+      () =>
+        wd.run<{ said: boolean; hidden: boolean } | null>(
+          `const a = [...document.querySelectorAll('[role="alert"]')].find((x) => x.textContent.includes("This file is gone or was moved."));
+           if (!a) return null;
+           const os = [...a.querySelectorAll("*")].find((x) => x.children.length === 0 && x.textContent.includes("os error"));
+           return { said: true, hidden: os ? os.closest("[hidden]") !== null : true };`,
+        ),
+      30_000,
+    );
+    expect(gone).toEqual({ said: true, hidden: true });
+    await shot("fix-5-file-gone");
+  }, 240_000);
 });

@@ -41,7 +41,7 @@ pub use link::{
     Changed, FilePlace, ItemLinks, LINK_KEY_MAX_CHARS, LineRange, Link, LinkError, LinkPin,
     LinkTarget, NewLink, NewLinkTarget, PinnedFile, PinnedRead, RevisionReason, UnknownReason,
     carries_links, changes_since, check_link_keys, line_count, people_on, pin_file,
-    pin_file_reusing, probe_link,
+    pin_file_reusing, plain_words, probe_link,
 };
 pub use notice::{NewNotice, Notice, NoticeKind, NoticeRecord, NoticeSource};
 pub use search::{
@@ -166,6 +166,25 @@ impl WorkNodeKind {
 
     fn from_token(token: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|k| k.as_str() == token)
+    }
+
+    /// The kind of the node `id` names, read from the id itself: every work
+    /// id is built as `<artifact>@<branch>/<kind>/<key>` ([`WorkGraph::id_for`]),
+    /// so a link can say what it names when the node is not to hand. `None`
+    /// for an id not built that way.
+    #[must_use]
+    pub fn of_id(id: &NodeId) -> Option<Self> {
+        let rest = id
+            .as_str()
+            .strip_prefix(WORK_ARTIFACT_ID)?
+            .strip_prefix('@')?
+            .strip_prefix(WORK_BRANCH)?
+            .strip_prefix('/')?;
+        let (segment, key) = rest.split_once('/')?;
+        if key.is_empty() || key.contains('/') {
+            return None;
+        }
+        Self::ALL.into_iter().find(|k| k.segment() == segment)
     }
 }
 

@@ -94,6 +94,7 @@ import {
   AtNamesContext,
   type HeadingLevel,
 } from "@/modules/markdown/MarkdownText";
+import { plainWords } from "@/modules/markdown/plainWords";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { useTap } from "@/modules/terminal/lib/useTap";
 import {
@@ -137,6 +138,7 @@ import {
   cardAttachments,
   columnLabel,
   isBoardCard,
+  linkTargetWhat,
   questionText,
 } from "./board";
 import { BoardNamesContext } from "./boardNames";
@@ -1140,7 +1142,7 @@ function linkOpener(
     switch (target.kind) {
       case "card":
       case "comment":
-        return () => requestQuestion(target.id);
+        return () => requestQuestion(target.id, linkTargetWhat(target));
       case "file": {
         const file = cardAttachments(card).find(
           (a) => a.attachment_id === target.attachment_id,
@@ -1508,7 +1510,7 @@ function QuestionItem({
                   onClick={(e) => jumpTo(e, questionDomId(priorIndex))}
                   className="rounded-sm text-primary underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-ring"
                 >
-                  {questionText(questions[priorIndex]).headline}
+                  {plainWords(questionText(questions[priorIndex]).headline)}
                 </a>
               </>
             )}
@@ -2454,7 +2456,8 @@ export function keptOn(card: DetailCard): KeptText[] | null {
     )
       asked.push({
         questionId: question.id,
-        headline: questionText(question).headline,
+        // Shown as plain words, never rendered, so a link is its label.
+        headline: plainWords(questionText(question).headline),
         text,
       });
   }

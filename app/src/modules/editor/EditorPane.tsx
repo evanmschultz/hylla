@@ -1,4 +1,6 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { More } from "@/components/ui/fold-more";
+import { NOT_THERE } from "@/lib/osRefusal";
 import { useKeyboardKeys } from "@/mobile/KeyboardKeysBar";
 import { endpointIdFromCompatModel } from "@/modules/ai/config";
 import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
@@ -6,7 +8,6 @@ import { lspFormatDocument, useLspExtension } from "@/modules/lsp";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { acceptCompletion, startCompletion } from "@codemirror/autocomplete";
-import { FloppyDiskIcon, RedoIcon, UndoIcon } from "@hugeicons/core-free-icons";
 import { redo, redoDepth, undo, undoDepth } from "@codemirror/commands";
 import {
   findNext,
@@ -18,6 +19,7 @@ import {
 } from "@codemirror/search";
 import { Prec } from "@codemirror/state";
 import { EditorView, keymap, type ViewUpdate } from "@codemirror/view";
+import { FloppyDiskIcon, RedoIcon, UndoIcon } from "@hugeicons/core-free-icons";
 import { vim } from "@replit/codemirror-vim";
 import CodeMirror, { type ReactCodeMirrorRef } from "@uiw/react-codemirror";
 import {
@@ -31,6 +33,7 @@ import {
   useState,
 } from "react";
 import { toast } from "sonner";
+import { DraftOffer } from "./DraftOffer";
 import {
   inlineCompletion,
   triggerInlineCompletion,
@@ -61,7 +64,6 @@ import { useAutocompleteKey } from "./lib/useAutocompleteKey";
 import { FORCE_READ_LIMIT, useDocument } from "./lib/useDocument";
 import { useEditorThemeExt } from "./lib/useEditorThemeExt";
 import { initVimGlobals, vimHandlersExtension } from "./lib/vim";
-import { DraftOffer } from "./DraftOffer";
 import { MediaView, mediaKind } from "./MediaView";
 
 initVimGlobals();
@@ -109,6 +111,21 @@ function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/**
+ * Why a file did not open. A file that is not there is said in plain words,
+ * the system's own words kept behind More; any other refusal is said as the
+ * system said it, since there are no plainer words for it here.
+ */
+function ReadRefusal({ message }: { message: string }) {
+  if (!NOT_THERE.test(message.trim())) return <>{message}</>;
+  return (
+    <>
+      <div>This file is gone or was moved.</div>
+      <More title="More">{message}</More>
+    </>
+  );
 }
 
 // memo: EditorStack passes identity-stable props, so background editors
@@ -606,7 +623,9 @@ export const EditorPane = memo(
           <div className="flex flex-1 items-center justify-center p-4">
             <Alert variant="destructive" data-tone="error" className="max-w-md">
               <AlertTitle>Can't open this file</AlertTitle>
-              <AlertDescription>{doc.message}</AlertDescription>
+              <AlertDescription>
+                <ReadRefusal message={doc.message} />
+              </AlertDescription>
             </Alert>
           </div>
         </div>

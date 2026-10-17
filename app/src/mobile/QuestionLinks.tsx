@@ -1,5 +1,6 @@
 import { Button } from "@/components/ui/button";
 import {
+  type LinkedWhat,
   requestQuestion,
   settleQuestion,
   useLinkedQuestion,
@@ -33,7 +34,10 @@ function isOpenedLink(v: unknown): v is OpenedLink {
 }
 
 export const UNKNOWN_LINK = "That link doesn't open anything in Hylla.";
-export const OPENING = "Opening the question when your computer connects.";
+/** What the band says while `what` waits for the computer. */
+export const openingWords = (what: LinkedWhat): string =>
+  `Opening the ${what} when your computer connects.`;
+export const OPENING = openingWords("question");
 export const OPENING_TERMINAL =
   "Opening the terminal when your computer connects.";
 
@@ -91,7 +95,7 @@ export function QuestionLinks(): React.ReactElement | null {
     return (
       <Band
         role="status"
-        text={OPENING}
+        text={openingWords(linked.what)}
         onDismiss={() => settleQuestion(linked)}
       />
     );

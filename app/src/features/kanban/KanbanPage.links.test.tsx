@@ -50,6 +50,9 @@ const HERE = "hylla.work@main/card/here";
 const THERE = "hylla.work@main/card/there";
 const THERE_COMMENT = "hylla.work@main/comment/there-1";
 const FILE_ID = "hylla.work@main/attachment/plan";
+/** An item of `kind` the board does not show: archived, or on a card that is. */
+const GONE = (kind: string) => `hylla.work@main/${kind}/gone`;
+const ASKS = "hylla.work@main/card/asks";
 
 function card(over: Partial<KanbanFreeCard>): KanbanFreeCard {
   return {
@@ -154,18 +157,91 @@ function board(): KanbanBoard {
           },
         ],
       }),
+      card({
+        id: ASKS,
+        title: "Asks",
+        comments: [
+          {
+            id: "hylla.work@main/comment/asks-1",
+            kind: "comment",
+            author: "lead",
+            body: "Was [gone card](./ref/g1), [gone comment](./ref/g2), [gone question](./ref/g3), [gone reply](./ref/g4) and [gone outcome](./ref/g5).",
+            links: [
+              { key: "g1", target: { kind: "card", id: GONE("card") } },
+              {
+                key: "g2",
+                target: {
+                  kind: "comment",
+                  id: GONE("comment"),
+                  entry: "comment",
+                },
+              },
+              {
+                key: "g3",
+                target: {
+                  kind: "comment",
+                  id: GONE("question"),
+                  entry: "question",
+                },
+              },
+              {
+                key: "g4",
+                target: {
+                  kind: "comment",
+                  id: GONE("answer"),
+                  entry: "answer",
+                },
+              },
+              {
+                key: "g5",
+                target: {
+                  kind: "comment",
+                  id: GONE("outcome"),
+                  entry: "outcome",
+                },
+              },
+            ],
+          },
+        ],
+        questions: [
+          {
+            id: "hylla.work@main/question/asks-q",
+            author: "lead",
+            title: "Same as [that one](./ref/q1)?",
+            body: "",
+            caused_by: null,
+            answers: [],
+            links: [
+              { key: "q1", target: { kind: "comment", id: THERE_COMMENT } },
+            ],
+          },
+          {
+            id: "hylla.work@main/question/asks-q2",
+            author: "lead",
+            title: "Still the same?",
+            body: "",
+            caused_by: "hylla.work@main/question/asks-q",
+            answers: [],
+          },
+        ],
+      }),
     ],
     person: "developer",
     recipients_default: ["lead"],
   };
 }
 
-async function openHere() {
+async function openCard(title: string) {
   const { client } = desktop({ hylla_kanban_board: () => board() });
   render(<KanbanPage client={client} />);
-  fireEvent.click(await screen.findByRole("button", { name: /^Open Here/ }));
-  return screen.findByRole("region", { name: "Here" });
+  fireEvent.click(
+    await screen.findByRole("button", { name: new RegExp(`^Open ${title}`) }),
+  );
+  return screen.findByRole("region", { name: title });
 }
+
+const openHere = () => openCard("Here");
+const openAsks = () => openCard("Asks");
 
 /** Unfolds every fold on the open card, so each piece of text shows. */
 function unfoldAll(panel: HTMLElement): void {
@@ -208,6 +284,61 @@ describe("a link in card text", () => {
     unfoldAll(here);
     fireEvent.click(within(here).getByRole("link", { name: "the plan" }));
     expect(await screen.findByTestId("card-file-open")).toBeTruthy();
+  });
+
+  it.each([
+    ["gone card", "That card isn't on the board."],
+    ["gone comment", "That comment isn't on the board."],
+    ["gone question", "That question isn't on the board."],
+    ["gone reply", "That reply isn't on the board."],
+    ["gone outcome", "That outcome isn't on the board."],
+  ])("to %s says what it is that is not on the board", async (name, said) => {
+    const asks = await openAsks();
+    unfoldAll(asks);
+    fireEvent.click(within(asks).getByRole("link", { name }));
+    const notice = await screen.findByTestId("kanban-link-missed");
+    expect(notice.textContent).toContain(said);
+  });
+
+  it("names its item by the link's label, never its address", async () => {
+    const here = await openAsks();
+    unfoldAll(here);
+    expect(
+      within(here).getByRole("button", {
+        name: "Details of question by lead: Same as that one?",
+      }),
+    ).toBeTruthy();
+    // A follow-up names its original the same way.
+    expect(
+      within(here).getByRole("link", { name: "Same as that one?" }),
+    ).toBeTruthy();
+    const names = [...here.querySelectorAll("[aria-label]")].map((el) =>
+      el.getAttribute("aria-label"),
+    );
+    expect(names.filter((n) => n?.includes("./ref/"))).toEqual([]);
+  });
+
+  it("not on the board is drawn in the row as plain words, with nothing to press", async () => {
+    const here = await openAsks();
+    unfoldAll(here);
+    const row = within(here)
+      .getAllByRole("list", { name: "Links in this comment" })
+      .find((l) => l.textContent?.includes("not on the board"));
+    if (row === undefined) throw new Error("no row lists the gone links");
+    expect(
+      within(row)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual([
+      "A card not on the board",
+      "A comment not on the board",
+      "A question not on the board",
+      "A reply not on the board",
+      "An outcome not on the board",
+    ]);
+    expect(
+      row.querySelectorAll("a, button, [role=link], [tabindex]"),
+    ).toHaveLength(0);
   });
 
   it("in a draft's preview is only words: nothing to press until it is sent", async () => {

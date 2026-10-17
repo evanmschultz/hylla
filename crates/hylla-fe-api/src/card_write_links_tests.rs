@@ -657,6 +657,111 @@ async fn the_board_reads_a_questions_links() {
     );
 }
 
+/// A link to a thread item says which kind it is, so a screen can name one
+/// the board does not show; and the refusal to delete a card names what links
+/// it in plain words, a link in its text by the link's label.
+#[tokio::test]
+async fn a_link_says_its_items_kind_and_a_refusal_says_a_link_by_its_label() {
+    let w = world().await;
+    let card = crate::parse_node_id(&w.card_id).expect("card id");
+    let other = card_create(
+        &w.work,
+        &w.settings,
+        &person(),
+        CardCreateRequest {
+            key: "held".to_owned(),
+            title: "Held".to_owned(),
+            body: String::new(),
+            column: "todo".to_owned(),
+            to: Some(vec!["builder".to_owned()]),
+            attachments: Vec::new(),
+            links: Vec::new(),
+        },
+    )
+    .await
+    .expect("other card");
+    let asked = w
+        .work
+        .ask_with_links(
+            &card,
+            hylla_work::NewQuestion {
+                key: "q-rule".to_owned(),
+                author: Author::new("builder").expect("author"),
+                title: "Same rule as [the other card](./ref/c1)?".to_owned(),
+                body: "As before.".to_owned(),
+                refs: Vec::new(),
+                to: vec!["developer".to_owned()],
+                terminal: None,
+            },
+            &limits(),
+            &[],
+            ItemLinks {
+                links: vec![NewLink {
+                    key: "c1".to_owned(),
+                    target: NewLinkTarget::Card(crate::parse_node_id(&other.card_id).expect("id")),
+                }],
+                names: w.settings.board_names().await.expect("names"),
+            },
+        )
+        .await
+        .expect("a question linking the other card");
+    let first = w
+        .comment("c1", &["planner"], Vec::new())
+        .await
+        .expect("a comment");
+    let entry = |key: &str, id: &str| LinkRequest {
+        key: key.to_owned(),
+        target: LinkRequestTarget::Comment { id: id.to_owned() },
+    };
+    let made = w
+        .comment(
+            "c2",
+            &["planner"],
+            vec![entry("q", asked.id.as_str()), entry("m", &first.node_id)],
+        )
+        .await
+        .expect("a comment linking a question and a comment");
+    let comments = w.comments().await;
+    let linking = comments
+        .iter()
+        .find(|c| c.id == made.node_id)
+        .expect("the linking comment");
+    assert_eq!(
+        linking.links,
+        vec![
+            KanbanLink {
+                key: "q".to_owned(),
+                target: KanbanLinkTarget::Comment {
+                    id: asked.id.as_str().to_owned(),
+                    entry: Some(crate::dto::KanbanLinkedEntry::Question),
+                },
+            },
+            KanbanLink {
+                key: "m".to_owned(),
+                target: KanbanLinkTarget::Comment {
+                    id: first.node_id.clone(),
+                    entry: Some(crate::dto::KanbanLinkedEntry::Comment),
+                },
+            },
+        ]
+    );
+
+    let version = kanban_card(&w.work, &other.card_id)
+        .await
+        .expect("read")
+        .free_card
+        .expect("card")
+        .version;
+    let held = crate::work_board::kanban_card_delete(&w.work, &other.card_id, &version, &[])
+        .await
+        .expect_err("a question links it");
+    assert_eq!(
+        held.to_string(),
+        "Still linked from the question “Same rule as the other card?” on the card “Links”. \
+         Delete those first."
+    );
+}
+
 /// A link made while the folder's `HEAD` is on no branch records the branch
 /// the request names; naming none is refused in words that say what to do
 /// now and name no control the person cannot find.

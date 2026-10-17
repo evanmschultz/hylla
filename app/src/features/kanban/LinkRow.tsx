@@ -17,6 +17,7 @@ import type {
   KanbanLink,
   KanbanLinkFileStatus,
 } from "@/lib/hylla";
+import type { LinkedWhat } from "@/lib/questionLink";
 import {
   Alert02Icon,
   Comment01Icon,
@@ -34,7 +35,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { cardAttachments, linkTargetName } from "./board";
+import { cardAttachments, linkTargetName, linkTargetWhat } from "./board";
 import { LinkOpenerContext } from "./CardText";
 
 type AnyCard = KanbanCard | KanbanFreeCard;
@@ -294,6 +295,11 @@ export function LinkRow({
   );
 }
 
+/** "A question not on the board": a link's target the board does not show. */
+function notOnBoard(what: LinkedWhat): string {
+  return `${what === "outcome" ? "An" : "A"} ${what} not on the board`;
+}
+
 /** One link in the row, as its target says it is drawn. */
 function LinkEntry({
   link,
@@ -320,25 +326,25 @@ function LinkEntry({
       );
     case "card":
     case "comment": {
-      const named =
-        linkTargetName(target, host.card, host.board) ??
-        (target.kind === "card"
-          ? "A card not on the board"
-          : "A comment not on the board");
+      const named = linkTargetName(target, host.card, host.board);
+      // Not on the board: nothing to go to, so nothing to press (C5.6).
+      const shown = named === null ? null : open;
       const words = (
         <>
           <Mark icon={target.kind === "card" ? Note01Icon : Comment01Icon} />
-          <span className={open === null ? WORDS : UNDERLINED}>{named}</span>
+          <span className={shown === null ? WORDS : UNDERLINED}>
+            {named ?? notOnBoard(linkTargetWhat(target))}
+          </span>
         </>
       );
       return (
         <li className="flex min-w-0">
-          {open === null ? (
+          {shown === null ? (
             <span className="flex min-w-0 items-center gap-2 text-label">
               {words}
             </span>
           ) : (
-            <RowLink open={open} linkKey={link.key}>
+            <RowLink open={shown} linkKey={link.key}>
               {words}
             </RowLink>
           )}

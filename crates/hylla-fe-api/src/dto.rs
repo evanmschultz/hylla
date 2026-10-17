@@ -2063,6 +2063,10 @@ pub enum KanbanLinkTarget {
     Comment {
         /// The entry's work-graph id.
         id: String,
+        /// Which of them, so a screen can name one the board does not show;
+        /// absent when its id does not say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry: Option<KanbanLinkedEntry>,
     },
     /// A file, through the attachment that pins it; it is in the card's
     /// files.
@@ -2083,6 +2087,20 @@ pub enum KanbanLinkTarget {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
+}
+
+/// Which thread item a link names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KanbanLinkedEntry {
+    /// A comment.
+    Comment,
+    /// A question.
+    Question,
+    /// A reply to a question.
+    Answer,
+    /// An outcome.
+    Outcome,
 }
 
 /// The desktop path of every file `links` names.

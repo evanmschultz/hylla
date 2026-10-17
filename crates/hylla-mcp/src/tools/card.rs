@@ -2189,16 +2189,18 @@ pub enum NotifyStatus {
 struct BoardPush<'a> {
     heading: crate::notify::NotifyHeading,
     /// The one line under the heading.
-    title: &'a str,
+    title: std::borrow::Cow<'a, str>,
     /// The node a tap opens on the phone's board.
     opens: &'a NodeId,
 }
 
 impl<'a> BoardPush<'a> {
+    /// A push cannot render Markdown, so the question's title goes as plain
+    /// words: a link in it by its label.
     fn question(question: &'a WorkNode) -> Self {
         Self {
             heading: crate::notify::NotifyHeading::Question,
-            title: question.title.as_deref().unwrap_or_default(),
+            title: hylla_work::plain_words(question.title.as_deref().unwrap_or_default()).into(),
             opens: &question.id,
         }
     }
@@ -2226,7 +2228,7 @@ async fn push_board(
         Ok(url) => url,
         Err(e) => return failed(e),
     };
-    let summary = match crate::notify::QuestionSummary::new(push.title, url) {
+    let summary = match crate::notify::QuestionSummary::new(push.title.into_owned(), url) {
         Ok(s) => s,
         Err(e) => return failed(e),
     };
@@ -4738,7 +4740,7 @@ impl HyllaServer {
                     notify,
                     BoardPush {
                         heading: crate::notify::NotifyHeading::Comment,
-                        title: &push_title,
+                        title: push_title.as_str().into(),
                         opens: &node.id,
                     },
                 )
@@ -8055,6 +8057,60 @@ mod tests {
                 .map(|(_, v)| v.into_owned()),
             Some(asked.node_id.clone()),
             "the tap opens the asked question"
+        );
+    }
+
+    /// A push cannot render Markdown, so a question's link is said by its
+    /// label, never its `./ref/` address. Apple push carries fixed words
+    /// only; the line is what every sink that carries text is handed.
+    #[tokio::test]
+    async fn a_pushed_question_says_a_link_by_its_label() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let orch = board_server(&dir).await;
+        orch.run_card_create(CardCreateParams {
+            card_id: Some("ship".into()),
+            author: "orchestrator".into(),
+            column: "backlog".into(),
+            title: "ship".into(),
+            body: "b".into(),
+            refs: Vec::new(),
+            work_refs: Vec::new(),
+            parent_card_id: None,
+            attachments: Vec::new(),
+            to: Vec::new(),
+            links: Vec::new(),
+        })
+        .await
+        .expect("card");
+
+        let asked = orch
+            .run_question_ask(QuestionAskParams {
+                card_id: "ship".into(),
+                author: "orchestrator".into(),
+                title: "Same rule as [the other card](./ref/c1)?".into(),
+                body: "b".into(),
+                refs: Vec::new(),
+                work_refs: Vec::new(),
+                attachments: Vec::new(),
+                to: Vec::new(),
+                links: vec![LinkWire {
+                    key: "c1".into(),
+                    target: LinkTargetWire::Card {
+                        card_id: "ship".into(),
+                    },
+                }],
+            })
+            .await
+            .expect("ask");
+
+        let work = work_graph_reopen(&dir).await;
+        let question = work
+            .node(&super::super::search::parse_node_id(asked.node_id.clone()))
+            .await
+            .expect("the question");
+        assert_eq!(
+            BoardPush::question(&question).title,
+            "Same rule as the other card?"
         );
     }
 

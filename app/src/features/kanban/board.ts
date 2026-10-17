@@ -14,11 +14,13 @@ import {
   type KanbanCard,
   type KanbanColumn,
   type KanbanFreeCard,
+  type KanbanLinkedEntry,
   type KanbanQuestion,
   SEEDED_WORKFLOW_EVENT_NAMES,
   type WorkflowEvent,
   type WorkflowEventName,
 } from "@/lib/hylla/types";
+import type { LinkedWhat } from "@/lib/questionLink";
 
 /** The cards one column holds: the selected run's steps, and every board card. */
 interface ColumnCards {
@@ -199,6 +201,25 @@ export function linkTargetName(
     return card.id === here.id ? said : `${said} on ${cardName(card)}`;
   }
   return null;
+}
+
+const ENTRY_WHAT: Readonly<Record<KanbanLinkedEntry, LinkedWhat>> = {
+  comment: "comment",
+  question: "question",
+  answer: "reply",
+  outcome: "outcome",
+};
+
+/**
+ * What a card or comment link names, in a word, from the link alone: the
+ * board may not show it. A thread item whose kind the desktop could not say
+ * is called a comment, the word for any of them.
+ */
+export function linkTargetWhat(
+  target: { kind: "card" } | { kind: "comment"; entry?: KanbanLinkedEntry },
+): LinkedWhat {
+  if (target.kind === "card") return "card";
+  return target.entry === undefined ? "comment" : ENTRY_WHAT[target.entry];
 }
 
 /** How many files {@link cardAttachments} finds. */

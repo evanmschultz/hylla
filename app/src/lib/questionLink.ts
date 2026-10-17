@@ -7,11 +7,19 @@
 
 import * as React from "react";
 
+/** What a tap or a link asked to open, in the words the reader is told. */
+export type LinkedWhat = "card" | "comment" | "question" | "reply" | "outcome";
+
 export type LinkedQuestion = {
   /** Work-graph node id of the question. */
   id: string;
   /** Distinguishes two taps on the same question, so the second still lands. */
   seq: number;
+  /**
+   * What `id` is, for the words said while it opens or when it is not on
+   * the board. A push names a question; a link in a card may name any item.
+   */
+  what: LinkedWhat;
 };
 
 let pending: LinkedQuestion | null = null;
@@ -22,10 +30,13 @@ function changed(): void {
   for (const l of listeners) l();
 }
 
-/** Asks the app to open question `id` on the board. */
-export function requestQuestion(id: string): void {
+/** Asks the app to open `id`, a `what`, on the board. */
+export function requestQuestion(
+  id: string,
+  what: LinkedWhat = "question",
+): void {
   seq += 1;
-  pending = { id, seq };
+  pending = { id, seq, what };
   changed();
 }
 

@@ -216,6 +216,19 @@ fn attachments(head: &WorkHead, on: &NodeId) -> Result<Vec<KanbanAttachment>, Ka
         .collect()
 }
 
+/// Which thread item `id` names, from the id alone: the board may not show
+/// it, and a screen must still say what it was.
+fn linked_entry(id: &NodeId) -> Option<crate::dto::KanbanLinkedEntry> {
+    use crate::dto::KanbanLinkedEntry as E;
+    match WorkNodeKind::of_id(id)? {
+        WorkNodeKind::Comment => Some(E::Comment),
+        WorkNodeKind::Question => Some(E::Question),
+        WorkNodeKind::Answer => Some(E::Answer),
+        WorkNodeKind::Outcome => Some(E::Outcome),
+        _ => None,
+    }
+}
+
 /// An item's links as the board shows them.
 pub(crate) fn kanban_links(links: Vec<hylla_work::Link>) -> Vec<crate::dto::KanbanLink> {
     use crate::dto::{KanbanLink, KanbanLinkTarget, LinkLines};
@@ -229,6 +242,7 @@ pub(crate) fn kanban_links(links: Vec<hylla_work::Link>) -> Vec<crate::dto::Kanb
                     id: id.as_str().to_owned(),
                 },
                 T::Comment { id } => KanbanLinkTarget::Comment {
+                    entry: linked_entry(&id),
                     id: id.as_str().to_owned(),
                 },
                 T::File { attachment, lines } => KanbanLinkTarget::File {
@@ -2303,11 +2317,14 @@ async fn referrer_name(work: &WorkGraph, id: &NodeId) -> Result<Option<String>, 
     }))
 }
 
+/// A node's title, or its first line, as plain words: a refusal cannot
+/// render Markdown, so a link in it is said by its label.
 fn headline(node: &WorkNode) -> Option<String> {
     node.title
-        .clone()
+        .as_deref()
         .filter(|t| !t.trim().is_empty())
-        .or_else(|| node.body.lines().next().map(str::to_owned))
+        .or_else(|| node.body.lines().next())
+        .map(hylla_work::plain_words)
 }
 
 /// `id` at HEAD, or `None` when it has no open row.

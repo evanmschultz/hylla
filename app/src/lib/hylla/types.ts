@@ -1007,8 +1007,12 @@ export interface KanbanLink {
 /** What a link points at — mirror of `hylla_fe_api::KanbanLinkTarget`. */
 export type KanbanLinkTarget =
   | { kind: "card"; id: string }
-  /** A comment, question, answer or outcome. */
-  | { kind: "comment"; id: string }
+  /**
+   * A comment, question, answer or outcome; `entry` says which, so a link to
+   * one the board does not show can still name it. Absent when its id does
+   * not say.
+   */
+  | { kind: "comment"; id: string; entry?: KanbanLinkedEntry }
   /** A file in the card's files; `lines` absent for the whole file. */
   | {
       kind: "file";
@@ -1020,6 +1024,9 @@ export type KanbanLinkTarget =
    * them by at this read; no name when no identity holds the id.
    */
   | { kind: "person"; id: string; name?: string };
+
+/** Which thread item a link names — mirror of `hylla_fe_api::KanbanLinkedEntry`. */
+export type KanbanLinkedEntry = "comment" | "question" | "answer" | "outcome";
 
 /**
  * Whether a linked file differs today from the bytes its link pinned —

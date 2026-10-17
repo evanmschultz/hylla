@@ -48,4 +48,19 @@ describe("a Markdown file's preview", () => {
     expect(open).not.toHaveBeenCalled();
     expect(window.location.href).toBe(before);
   });
+
+  // In a narrow pane a switch laid over the corner covered the first line.
+  it("puts its Rendered / Raw switch on a line of its own, above the text", async () => {
+    const { container } = render(
+      <MarkdownPreviewPane path="/p/notes.md" visible onSetView={vi.fn()} />,
+    );
+    await screen.findByText("The end.");
+    const choice = screen.getByRole("group", { name: "Show Markdown as" });
+    const text = container.querySelector(".select-text") as HTMLElement;
+    expect(choice.className.split(/\s+/)).not.toContain("absolute");
+    expect(
+      choice.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(choice.closest(".overflow-auto")).toBeNull();
+  });
 });

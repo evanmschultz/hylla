@@ -433,6 +433,34 @@ describe("a card open while somebody else changes the board", () => {
     expect(screen.getByRole("region", { name: "Release name" })).toBe(panel);
   }, 15_000);
 
+  it("names kept text by its question's words, a link by its label", async () => {
+    const { change } = await openAndType();
+    change((c) => ({
+      ...c,
+      questions: [
+        {
+          ...c.questions[0],
+          title: "Which [name](./ref/n1)?",
+          links: [{ key: "n1", target: { kind: "card", id: CARD } }],
+        },
+      ],
+    }));
+    await waitFor(
+      () => expect(screen.getByRole("link", { name: "name" })).toBeTruthy(),
+      NEXT_READ,
+    );
+    change(() => null);
+    const ask = await screen.findByRole(
+      "alertdialog",
+      { name: "This card is no longer on the board" },
+      NEXT_READ,
+    );
+    expect(
+      within(ask).getByLabelText("Your text for: Which name?"),
+    ).toBeTruthy();
+    expect(ask.textContent).not.toContain("./ref/");
+  }, 15_000);
+
   it("shows text stranded on a question someone closed, when the card then leaves the board", async () => {
     const { change } = await openAndType();
     change((c) => ({

@@ -158,6 +158,101 @@ pub fn check_link_keys<'a>(keys: impl IntoIterator<Item = &'a str>) -> Result<()
     Ok(())
 }
 
+/// An item's Markdown as the words a reader sees it render to, on one line:
+/// for what cannot render it, such as a refusal or a push. A link or a
+/// picture is its own words; its address is never said, because a link's
+/// `./ref/<key>` means nothing to a person. The app says text the same way
+/// (`app/src/modules/markdown/plainWords.ts`).
+#[must_use]
+pub fn plain_words(text: &str) -> String {
+    let linked = links_as_labels(text);
+    let unmarked: String = linked
+        .lines()
+        .map(without_line_mark)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let unstyled: String = unmarked
+        .chars()
+        .filter(|c| !matches!(c, '*' | '`' | '~'))
+        .collect();
+    without_emphasis_underscores(&unstyled)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `[words](address)` and `![words](address)` as `words`; brackets that make
+/// no link, or one broken across lines, stay as written.
+fn links_as_labels(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let after = &rest[open + 1..];
+        let link = after.find(']').and_then(|close| {
+            let label = &after[..close];
+            let tail = after[close + 1..].strip_prefix('(')?;
+            let end = tail.find(')')?;
+            let address = &tail[..end];
+            (!label.contains('\n') && !address.contains('\n'))
+                .then(|| (label, open + 1 + close + 2 + end + 1))
+        });
+        match link {
+            Some((label, used)) => {
+                let before = &rest[..open];
+                out.push_str(before.strip_suffix('!').unwrap_or(before));
+                out.push_str(label);
+                rest = &rest[used..];
+            }
+            None => {
+                out.push_str(&rest[..=open]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A line without the heading or quote mark that starts it.
+fn without_line_mark(line: &str) -> &str {
+    let body = line.trim_start_matches([' ', '\t']);
+    let hashes = body.len() - body.trim_start_matches('#').len();
+    let rest = if hashes > 0 {
+        &body[hashes.min(6)..]
+    } else if body.starts_with('>') {
+        body.trim_start_matches('>')
+    } else {
+        return line;
+    };
+    rest.trim_start_matches([' ', '\t'])
+}
+
+/// Underscores that mark emphasis dropped; one inside a word, as `file_name`
+/// holds, kept.
+fn without_emphasis_underscores(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '_' {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && chars[i] == '_' {
+            i += 1;
+        }
+        let inside = start > 0
+            && chars[start - 1].is_alphanumeric()
+            && chars.get(i).is_some_and(|c| c.is_alphanumeric());
+        if inside {
+            out.extend(&chars[start..i]);
+        }
+    }
+    out
+}
+
 /// Whether a node of `kind` carries links: a card and every thread entry.
 #[must_use]
 pub fn carries_links(kind: WorkNodeKind) -> bool {
@@ -999,6 +1094,58 @@ impl WorkGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A refusal or a push says an item's words as a reader sees them
+    /// rendered: a link by its label, never its address.
+    #[test]
+    fn plain_words_keep_a_links_label_and_drop_its_address() {
+        assert_eq!(
+            plain_words("Same rule as [the other card](./ref/c1)?"),
+            "Same rule as the other card?"
+        );
+        assert_eq!(
+            plain_words("Look: ![the chart](./c.png) and [docs](https://x.org/a_b)."),
+            "Look: the chart and docs."
+        );
+        assert_eq!(
+            plain_words("**One** `two` ~~three~~ _four_"),
+            "One two three four"
+        );
+        assert_eq!(plain_words("# Heading\n> quoted"), "Heading quoted");
+        assert_eq!(
+            plain_words("Set file_name in max_bytes"),
+            "Set file_name in max_bytes"
+        );
+        assert_eq!(plain_words("  first\n\n  second  "), "first second");
+        assert_eq!(plain_words("Pick [a] or (b)"), "Pick [a] or (b)");
+        assert_eq!(plain_words("ends [open"), "ends [open");
+        assert_eq!(plain_words("[x](no close"), "[x](no close");
+    }
+
+    /// An id says which kind of node it names, for every kind, because ids
+    /// are built from the kind; an id built some other way says nothing.
+    #[tokio::test]
+    async fn an_id_says_its_nodes_kind() {
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .expect("open");
+        let work = WorkGraph::from_storage(std::sync::Arc::new(storage))
+            .await
+            .expect("schema");
+        for kind in WorkNodeKind::ALL {
+            let id = work.id_for(kind, "k1").expect("id");
+            assert_eq!(WorkNodeKind::of_id(&id), Some(kind), "{id}");
+        }
+        for odd in [
+            "hylla.work@main/question",
+            "hylla.work@main/nothing/k1",
+            "other@main/question/k1",
+            "hylla.work@main/question/k1/more",
+        ] {
+            let id: NodeId = serde_json::from_value(serde_json::Value::from(odd)).expect("an id");
+            assert_eq!(WorkNodeKind::of_id(&id), None, "{odd}");
+        }
+    }
 
     /// `HEAD`'s commit and branch come from one open, so a `HEAD` moving in
     /// between cannot pair a commit with another commit's branch. The other
