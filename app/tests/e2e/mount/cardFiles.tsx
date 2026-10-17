@@ -172,10 +172,12 @@ function Phone() {
   };
 
   // As the card does: each file carries the card's files, in the order the
-  // card lists them, and the card's own way to open another.
+  // card lists them, the control a turn to it was made with, and the card's
+  // own way to open another.
   const show = (
     a: KanbanAttachment,
-    turn: KanbanAttachment[] | null = null,
+    turn: readonly KanbanAttachment[] | null = null,
+    focus?: string,
   ): void => {
     const path = `${ROOT}/${a.file_name}`;
     const files =
@@ -197,7 +199,8 @@ function Phone() {
         attachment: a,
         files,
         turned: turn !== null,
-        open: (next) => show(next, files),
+        focus,
+        open: (next, _from, turnedWith) => show(next, files, turnedWith),
         markUp: a.media_type.startsWith("text/")
           ? undefined
           : () => window.__cardFiles.push(`mark up ${a.file_name}`),

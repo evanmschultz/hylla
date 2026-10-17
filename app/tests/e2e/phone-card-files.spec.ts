@@ -184,6 +184,11 @@ test("a card's files open where every file opens and turn with a finger, at 375 
   await expect(
     view.getByRole("button", { name: "Mark up tall-picture.png" }),
   ).toBeVisible();
+  // Already the whole screen: the picture offers no Full screen of its own.
+  await expect(view.getByRole("button", { name: "Zoom in" })).toBeVisible();
+  await expect(view.getByRole("button", { name: "Full screen" })).toHaveCount(
+    0,
+  );
   await picture(page, info, "look-375-2-picture");
   expect(
     (await scan(page, '[data-testid="phone-file"]')).map(

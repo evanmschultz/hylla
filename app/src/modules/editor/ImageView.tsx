@@ -23,14 +23,22 @@ import { useViewZoom } from "@/lib/useViewZoom";
 import { Cancel01Icon, FullScreenIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
+  createContext,
   type KeyboardEvent,
   type MouseEvent,
   type ReactElement,
   type ReactNode,
+  useContext,
   useEffect,
   useRef,
   useState,
 } from "react";
+
+/**
+ * Whether a picture offers its own Full screen: not where the view around it
+ * already gives the file the whole screen, as a card's file on the phone.
+ */
+export const ImageFullScreenOffered = createContext(true);
 
 interface Size {
   width: number;
@@ -249,6 +257,9 @@ export function ImageView({
 }): ReactElement {
   const [full, setFull] = useState(false);
   const opener = useRef<HTMLButtonElement>(null);
+  if (!useContext(ImageFullScreenOffered)) {
+    return <ZoomableImage url={url} name={name} />;
+  }
   return (
     <>
       <ZoomableImage

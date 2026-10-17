@@ -56,6 +56,7 @@ export function trackFileSwipe(
   root: HTMLElement,
   onStep: (step: 1 | -1) => void,
 ): () => void {
+  const opts = { passive: true } as const;
   let start: {
     at: Point;
     next: boolean;
@@ -68,7 +69,23 @@ export function trackFileSwipe(
     const s = document.getSelection();
     return s === null || s.isCollapsed ? "" : s.toString();
   };
+  // The browser sends the rest of a touch to where it landed, even once that
+  // node has left the page (a file's "Loading…" replaced by the file); the
+  // end then never bubbles up to `root`, so it is caught on the node itself.
+  let landed: Element | null = null;
+  const onLanded = (e: Event) => {
+    if (landed === null || landed.isConnected) return;
+    if (e.type === "touchend") up(e);
+    else cancel();
+  };
+  const release = () => {
+    if (landed === null) return;
+    landed.removeEventListener("touchend", onLanded);
+    landed.removeEventListener("touchcancel", onLanded);
+    landed = null;
+  };
   const down = (e: Event) => {
+    release();
     const t = (e as TouchEvent).touches;
     if (t.length !== 1 || !(e.target instanceof Element)) {
       start = null;
@@ -80,8 +97,14 @@ export function trackFileSwipe(
       previous: atEdge(e.target, root, -1),
       selected: selected(),
     };
+    if (e.target !== root) {
+      landed = e.target;
+      landed.addEventListener("touchend", onLanded, opts);
+      landed.addEventListener("touchcancel", onLanded, opts);
+    }
   };
   const up = (e: Event) => {
+    release();
     const from = start;
     start = null;
     const t = (e as TouchEvent).changedTouches;
@@ -93,13 +116,14 @@ export function trackFileSwipe(
     else if (step === -1 && from.previous) onStep(-1);
   };
   const cancel = () => {
+    release();
     start = null;
   };
-  const opts = { passive: true } as const;
   root.addEventListener("touchstart", down, opts);
   root.addEventListener("touchend", up, opts);
   root.addEventListener("touchcancel", cancel, opts);
   return () => {
+    release();
     root.removeEventListener("touchstart", down);
     root.removeEventListener("touchend", up);
     root.removeEventListener("touchcancel", cancel);

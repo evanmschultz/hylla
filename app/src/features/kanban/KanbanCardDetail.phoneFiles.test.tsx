@@ -223,16 +223,18 @@ describe("turning to the card's next file (DL-662)", () => {
     const [, first] = await tap("shot.heic", onOpenFile);
     const from = document.createElement("button");
     document.body.append(from);
-    act(() => first.card?.open(NOTES, from));
+    act(() => first.card?.open(NOTES, from, "Next file"));
     await waitFor(() => expect(onOpenFile).toHaveBeenCalledTimes(2));
     const [path, turned] = onOpenFile.mock.calls[1];
     expect(path).toBe(pathOf(NOTES));
     expect(turned.card?.turned).toBe(true);
     expect(turned.card?.files).toBe(first.card?.files);
+    expect(turned.card?.focus).toBe("Next file");
 
     // A tap on the card after is a tap again, not a turn.
     const [, tapped] = await tap("paper.pdf", onOpenFile);
     expect(tapped.card?.turned).toBe(false);
+    expect(tapped.card?.focus).toBeUndefined();
   });
 
   it("asks first about a file not yet trusted, and a turn declined leaves the next tap a tap", async () => {
@@ -242,7 +244,7 @@ describe("turning to the card's next file (DL-662)", () => {
     const [, first] = await tap("shot.heic", onOpenFile);
     const from = document.createElement("button");
     document.body.append(from);
-    act(() => first.card?.open(NOTES, from));
+    act(() => first.card?.open(NOTES, from, "Next file"));
     const question = await screen.findByTestId("card-file-open");
     expect(question.dataset.step).toBe("ask");
     fireEvent.click(screen.getByTestId("file-trust-deny"));
@@ -252,6 +254,8 @@ describe("turning to the card's next file (DL-662)", () => {
     expect(onOpenFile).toHaveBeenCalledTimes(1);
     const [, tapped] = await tap("paper.pdf", onOpenFile);
     expect(tapped.card?.turned).toBe(false);
+    // The declined turn's control is never owed focus by a file opened after.
+    expect(tapped.card?.focus).toBeUndefined();
   });
 
   it("a card that closes leaves its files open, with no way through files of a card gone", async () => {

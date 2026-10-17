@@ -28,8 +28,16 @@ export interface CardFiles {
    * it takes that file's place, and back from it is the card.
    */
   turned: boolean;
-  /** Opens another of the card's files as a tap on it does. */
-  open: (a: KanbanAttachment, from: HTMLElement) => void;
+  /**
+   * The name of the control the turn here was made with, which takes focus
+   * as this file shows: the file turned from is hidden, and focus with it.
+   */
+  focus?: string;
+  /**
+   * Opens another of the card's files as a tap on it does; `focus` names the
+   * control the turn was made with, carried to that file only if it opens.
+   */
+  open: (a: KanbanAttachment, from: HTMLElement, focus?: string) => void;
   /** Opens Apple's markup on this file; absent where it cannot be marked up. */
   markUp?: () => void;
   /** What the card says about a markup under way, shown with the file. */

@@ -8,7 +8,8 @@
  * - the back arrow, the back swipe from the left edge, and a swipe back from
  *   the first file all return to the card, which kept its place;
  * - "Mark up" opens Apple's markup on a picture or a PDF (DL-577), and the
- *   person is back on this file after.
+ *   person is back on this file after;
+ * - a picture offers no Full screen of its own: it already has the screen.
  *
  * Drawn only for a file its card opened on the phone (`LinkedFile.card`);
  * any other file is shown as it is.
@@ -27,13 +28,8 @@ import {
   useRef,
   useState,
 } from "react";
+import { ImageFullScreenOffered } from "./ImageView";
 import { type CardFiles, useLinkedFile } from "./lib/linkedFiles";
-
-/**
- * The control a keyboard turned the page with, so the file turned to takes
- * focus there: the file before is hidden, and focus with it.
- */
-let turnedBy: string | null = null;
 
 /**
  * @param active the file is the one on show
@@ -67,14 +63,18 @@ function Pager({
 }): ReactElement {
   const [body, setBody] = useState<HTMLElement | null>(null);
   const nav = useRef<HTMLElement>(null);
+  // The turn that opened this file brings focus here once, as it shows; a
+  // turn that never opened a file carried nothing anywhere. Each open links
+  // the file afresh, so a later turn here is owed focus again.
+  const focused = useRef<CardFiles | null>(null);
   useEffect(() => {
-    if (!active || turnedBy === null) return;
-    const label = turnedBy;
-    turnedBy = null;
+    const label = card.focus;
+    if (!active || label === undefined || focused.current === card) return;
+    focused.current = card;
     nav.current
       ?.querySelector<HTMLElement>(`[aria-label="${label}"]`)
       ?.focus({ preventScroll: true });
-  }, [active]);
+  }, [active, card]);
   const { attachment, markUp, status } = card;
   const listed = card.files.findIndex(
     (f) => f.attachment_id === attachment.attachment_id,
@@ -87,10 +87,12 @@ function Pager({
 
   // Back from the first file is back to the card: every file turned to took
   // the place of the one before, so the step back is the card's.
-  const go = (step: 1 | -1, from: HTMLElement): void => {
+  const go = (step: 1 | -1, from: HTMLElement, focus?: string): void => {
     const to = files[at + step];
-    if (to !== undefined) card.open(to, from);
-    else if (step === -1) goBack();
+    if (to === undefined) {
+      if (step === -1) goBack();
+    } else if (focus === undefined) card.open(to, from);
+    else card.open(to, from, focus);
   };
   // The latest, so the swipe is installed once per view.
   const latest = useRef(go);
@@ -128,7 +130,10 @@ function Pager({
         data-testid="card-file-body"
         className="relative min-h-0 flex-1"
       >
-        {children}
+        {/* The file already has the whole screen here. */}
+        <ImageFullScreenOffered.Provider value={false}>
+          {children}
+        </ImageFullScreenOffered.Provider>
       </div>
       <nav
         ref={nav}
@@ -145,9 +150,7 @@ function Pager({
           aria-disabled={first || undefined}
           className={control}
           onClick={(e) => {
-            if (first) return;
-            turnedBy = "Previous file";
-            go(-1, e.currentTarget);
+            if (!first) go(-1, e.currentTarget, "Previous file");
           }}
         >
           <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={2} />
@@ -170,9 +173,7 @@ function Pager({
           aria-disabled={last || undefined}
           className={control}
           onClick={(e) => {
-            if (last) return;
-            turnedBy = "Next file";
-            go(1, e.currentTarget);
+            if (!last) go(1, e.currentTarget, "Next file");
           }}
         >
           Next

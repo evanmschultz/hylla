@@ -160,10 +160,36 @@ describe("a card's file, open on the phone (DL-662, DL-664)", () => {
     );
     const next = screen.getByRole("button", { name: "Next file" });
     fireEvent.click(next);
-    expect(card.open).toHaveBeenCalledWith(NOTES, next);
+    expect(card.open).toHaveBeenCalledWith(NOTES, next, "Next file");
     const previous = screen.getByRole("button", { name: "Previous file" });
     fireEvent.click(previous);
-    expect(card.open).toHaveBeenLastCalledWith(FIRST, previous);
+    expect(card.open).toHaveBeenLastCalledWith(
+      FIRST,
+      previous,
+      "Previous file",
+    );
+  });
+
+  it("a file turned to by Next takes focus on Next, as the hidden file had it", () => {
+    linkFromCard(SECOND, { turned: true, focus: "Next file" });
+    show(SECOND);
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Next file" }),
+    );
+  });
+
+  it("a turn declined or refused leaves the next file opened from the card where focus is", () => {
+    linkFromCard(SECOND);
+    show(SECOND);
+    // The card's open is asked and nothing opens: the person declined to
+    // trust the file, or its read was refused.
+    fireEvent.click(screen.getByRole("button", { name: "Next file" }));
+    fireEvent.click(screen.getByRole("button", { name: "Previous file" }));
+    cleanup();
+    linkFromCard(FIRST);
+    show(FIRST);
+    const nav = screen.getByRole("navigation", { name: "Card files" });
+    expect(nav.contains(document.activeElement)).toBe(false);
   });
 
   it("goes nowhere past either end, saying so on the control", () => {
@@ -224,6 +250,14 @@ describe("a card's file, open on the phone (DL-662, DL-664)", () => {
     back.stop();
   });
 
+  it("a picture, already the whole screen, offers no Full screen of its own", async () => {
+    linkFromCard(FIRST);
+    show(FIRST);
+    await screen.findByRole("img", { name: "first.png" }, { timeout: 5000 });
+    expect(screen.getByRole("button", { name: "Zoom in" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Full screen" })).toBeNull();
+  });
+
   it("Mark up is offered where the card can mark the file up", () => {
     const markUp = vi.fn();
     linkFromCard(FIRST, { markUp });
@@ -246,7 +280,7 @@ describe("a card's file, open on the phone (DL-662, DL-664)", () => {
     );
   });
 
-  it("shows any other file as it is", () => {
+  it("shows any other file as it is, a picture with its Full screen", async () => {
     linkFile(path(FIRST), {
       mediaType: "image/png",
       read: async () => PNG.slice().buffer,
@@ -254,5 +288,12 @@ describe("a card's file, open on the phone (DL-662, DL-664)", () => {
     show(FIRST);
     expect(screen.queryByTestId("card-file-pager")).toBeNull();
     expect(screen.queryByRole("button", { name: "Next file" })).toBeNull();
+    expect(
+      await screen.findByRole(
+        "button",
+        { name: "Full screen" },
+        { timeout: 5000 },
+      ),
+    ).toBeTruthy();
   });
 });

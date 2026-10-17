@@ -2677,8 +2677,12 @@ export function KanbanCardDetail({
   const [store, setStore] = useState<AttachmentStore | null>(null);
   const [opening, setOpening] = useState<Opening | null>(null);
   // On the phone: the card's files as listed when the person turned from one
-  // of them, while the file turned to opens (DL-662).
-  const turning = useRef<KanbanAttachment[] | null>(null);
+  // of them, and the control turned with, while the file turned to opens
+  // (DL-662).
+  const turning = useRef<{
+    files: readonly KanbanAttachment[];
+    focus: string | undefined;
+  } | null>(null);
   // The files this card opened on the phone, each with its card. Unlinked
   // from the card when it closes: a way through the files of a card no
   // longer open would lead nowhere.
@@ -3084,7 +3088,7 @@ export function KanbanCardDetail({
     if (!isPhoneBuild()) return { mediaType: a.media_type, read };
     const turned = turning.current;
     turning.current = null;
-    const files = turned ?? filesAsListed(panel, everyFile(card));
+    const files = turned?.files ?? filesAsListed(panel, everyFile(card));
     const linked: LinkedFile = {
       mediaType: a.media_type,
       read,
@@ -3092,8 +3096,9 @@ export function KanbanCardDetail({
         attachment: a,
         files,
         turned: turned !== null,
-        open: (next, from) => {
-          turning.current = files;
+        focus: turned?.focus,
+        open: (next, from, focus) => {
+          turning.current = { files, focus };
           setOpening({ attachment: next, opener: from });
         },
         markUp: canMarkUp(a.media_type)
