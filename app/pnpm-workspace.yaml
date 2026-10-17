@@ -42,6 +42,11 @@ overrides:
   # draws math and diagrams only through plugins the app does not install, so
   # MarkdownText.math-mermaid.test.tsx is what breaks if that changes.
   "katex@^0.16": 0.18.10
+  # WHY: GHSA-4mjr-xmp4-gh2g, GHSA-q8mj-m7cp-5q26 and GHSA-x5fp-wj9c-mxmx are
+  # fixed by 6.16.0; typed-rest-client 2.3.1 (via @stryker-mutator/core, dev
+  # only) pins qs 6.15.1 exactly, so only an override reaches the fix. 6.16.0
+  # is outside that pin and past minimumReleaseAge; express already uses it.
+  "qs@6.15.1": 6.16.0
   react-grab: 0.1.48
   react-doctor: 0.8.1
   deslop-js: 0.8.1
