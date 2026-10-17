@@ -1645,7 +1645,7 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
     /** Terminals this test opened: ended when it ends. */
     const terminals: number[] = [];
     /**
-     * The scratch file's tab, and whether a space was typed in it: both are
+     * The test file's editor tab, and whether a space was typed in it: both are
      * undone when the test ends, so a rerun on the same app finds no dirty
      * editor of an earlier run.
      */
