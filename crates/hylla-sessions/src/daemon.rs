@@ -147,6 +147,10 @@ pub(crate) type Sessions = Mutex<HashMap<String, Arc<Session>>>;
 /// descriptors) costs a log line per pause, not a busy core.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
 
+/// The test fault under which a debug daemon cannot read a request for the
+/// closed terminals, as a daemon from before that request could not.
+pub const NO_LIST_CLOSED_FAULT: &str = "no-list-closed";
+
 /// A worker thread's gate: paused or held, it parks between units of work,
 /// where nothing it has taken is half done; stopped, it ends there.
 pub(crate) struct Gate {
@@ -1018,6 +1022,11 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             .map(Request::Attach)
             .map(Some),
         Some((Tag::List, _)) => Ok(Some(Request::List)),
+        // A test fault: answered as a daemon from before the closed record
+        // reads it, so the app's tests meet that daemon for real.
+        Some((Tag::ListClosed, _)) if crate::handover::fault(NO_LIST_CLOSED_FAULT) => {
+            Err(ProtoError::UnknownTag(Tag::ListClosed as u8))
+        }
         Some((Tag::ListClosed, _)) => Ok(Some(Request::ListClosed)),
         Some((Tag::Dismiss, body)) => proto::parse::<Dismiss>(Tag::Dismiss, &body)
             .map(Request::Dismiss)

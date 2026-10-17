@@ -1,4 +1,5 @@
 import { VIEW_NAME } from "@/lib/viewNames";
+import { labelFor } from "@/modules/tabs/lib/tabLabel";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import type { PaneNode } from "@/modules/terminal/lib/panes";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
@@ -280,6 +281,20 @@ describe("serializeTabs", () => {
 });
 
 describe("hydrateTabs", () => {
+  // Proof 4 (d24): a tab whose shell ended while the app was away came back
+  // as "workspace", where it had read "workspace · zsh". The service no longer
+  // names a shell that is gone, so the tab keeps the name it was last shown by.
+  it("keeps the name a terminal tab was last shown by, for a shell that is gone", () => {
+    const saved = serializeTabs([
+      term({ cwd: "/u/workspace", sessionTitle: "workspace · zsh" }),
+    ]);
+    const [back] = hydrateTabs(saved, "s1", counter());
+    expect(back.kind === "terminal" && back.sessionTitle).toBe(
+      "workspace · zsh",
+    );
+    expect(labelFor(back)).toBe("workspace · zsh");
+  });
+
   it("round-trips structure, cwd, blocks and active leaf", () => {
     const tree: PaneNode = {
       kind: "split",

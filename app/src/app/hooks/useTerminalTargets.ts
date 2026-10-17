@@ -22,6 +22,7 @@ import { useSpaces } from "@/modules/spaces/lib/useSpaces";
 import type { Tab } from "@/modules/tabs";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
 import { useTerminalNames } from "@/modules/terminal/lib/terminalNames";
+import { setKeptOnDesktop } from "@/modules/terminal/lib/useTerminalSession";
 import { type RefObject, useCallback, useEffect, useRef } from "react";
 
 /**
@@ -88,7 +89,13 @@ export function usePhoneLaunchMirror(
       syncing.current = true;
       again = false;
       syncDesktopTabs({
-        list: listDesktopSessions,
+        // Each listing also tells the open tabs which terminals the desktop
+        // keeps with their shell ended, so they say so as its tabs do.
+        list: () =>
+          listDesktopSessions().then((listed) => {
+            setKeptOnDesktop(listed);
+            return listed;
+          }),
         tabs: () => desktopTabsOf(tabsRef.current),
         launch,
         mayMirrorNewest: () =>

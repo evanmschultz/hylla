@@ -645,6 +645,7 @@ mod tests {
             "secrets_get",
             "secrets_get_all",
             "pty_detach_all",
+            "pty_shells_read",
             "pty_reap_unclaimed",
             "pty_reattach",
             "open_settings_window",

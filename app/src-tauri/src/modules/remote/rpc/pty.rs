@@ -115,9 +115,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>, limits
     });
 
     table.add("remote_sessions", |_, _| async {
-        serde_json::to_value(desktop::desktop_sessions())
-            .map(Reply::Json)
-            .map_err(|e| e.to_string())
+        Ok(Reply::Json(desktop::phone_sessions()))
     });
 
     // The same list, names and closing the desktop's own Settings and MCP
@@ -277,6 +275,7 @@ async fn open<R: Runtime>(app: AppHandle<R>, args: Args) -> Result<Reply, String
         // desktop tab that binds it replays.
         replay_ring_bytes: Some(arg(CMD, &args, "replayRingBytes")?),
         page: None,
+        replaces: arg(CMD, &args, "replaces")?,
     };
     let state = managed::<PtyState, _>(&app)?;
     let registry = managed::<WorkspaceRegistry, _>(&app)?;

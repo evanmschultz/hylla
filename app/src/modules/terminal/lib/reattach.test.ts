@@ -6,7 +6,12 @@ import {
 import type { TerminalTab } from "@/modules/tabs/lib/useTabs";
 import { describe, expect, it } from "vitest";
 import { findLeafLaunch, isLeaf, type PaneNode, setLeafLaunch } from "./panes";
-import { type BootShells, claimLiveShells, restoredLaunches } from "./reattach";
+import {
+  type BootShells,
+  claimLiveShells,
+  restoredLaunches,
+  settleUnreadShells,
+} from "./reattach";
 
 function tab(id: number, tree: PaneNode): TerminalTab {
   return {
@@ -174,6 +179,63 @@ describe("a reload's shells", () => {
       { kind: "unread", error: "terminal sessions on /x: connection refused" },
       { kind: "unread", error: "terminal sessions on /x: connection refused" },
     ]);
+  });
+});
+
+// DL-661 item 3, then "Try again": the panes whose shells could not be read
+// are read again, and only they change. An old shell may still be running, so
+// a live one is taken back rather than replaced by a new shell.
+describe("reading the shells again for panes the first read could not", () => {
+  const tabs = [
+    tab(1, {
+      kind: "split",
+      id: 2,
+      dir: "row",
+      children: [
+        { kind: "leaf", id: 3, pty: 5 },
+        { kind: "leaf", id: 4, pty: 6 },
+      ],
+    }),
+    tab(7, { kind: "leaf", id: 8, pty: 9 }),
+    // Opened after the failed read: it holds shell 20 and was never unread.
+    tab(10, { kind: "leaf", id: 11 }),
+  ];
+  const unread = new Set([3, 4, 8]);
+  const held = (leafId: number) => (leafId === 11 ? 20 : null);
+
+  it("takes back a live shell, closes a closed one, says why another ended, and gives an untabbed live shell a tab", () => {
+    const plan = settleUnreadShells(
+      tabs,
+      read({ live: [5, 20, 30], closed: [6], ended: "restart" }),
+      (leafId) => unread.has(leafId),
+      held,
+    );
+    expect(plan).toEqual({
+      claims: new Map([[3, 5]]),
+      closed: [4],
+      ended: new Map([[8, { kind: "ended", why: "restart" }]]),
+      untabbed: [30],
+    });
+  });
+
+  it("a read that fails again changes nothing but the words", () => {
+    const plan = settleUnreadShells(
+      tabs,
+      { kind: "failed", error: "terminal sessions on /x: refused" },
+      (leafId) => unread.has(leafId),
+      held,
+    );
+    const still = { kind: "unread", error: "terminal sessions on /x: refused" };
+    expect(plan).toEqual({
+      claims: new Map(),
+      closed: [],
+      ended: new Map([
+        [3, still],
+        [4, still],
+        [8, still],
+      ]),
+      untabbed: [],
+    });
   });
 });
 

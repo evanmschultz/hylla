@@ -180,6 +180,43 @@ export function onLinkNotices(fn: () => void): () => void {
   };
 }
 
+/**
+ * What the reader did, reported back where the link is: a terminal they
+ * closed, for one. It is no fault, so it is never said beside the notices of
+ * what went wrong, nor taken down with them. One line per source, as there.
+ */
+const infos = new Map<string, string>();
+let infoLines: readonly string[] = [];
+const infoListeners = new Set<() => void>();
+
+function infosChanged(): void {
+  infoLines = [...new Set(infos.values())];
+  for (const fn of [...infoListeners]) fn();
+}
+
+export function linkInfos(): readonly string[] {
+  return infoLines;
+}
+
+export function sayLinkInfo(source: string, text: string): void {
+  infos.delete(source);
+  infos.set(source, text);
+  infosChanged();
+}
+
+export function clearLinkInfos(): void {
+  if (infos.size === 0) return;
+  infos.clear();
+  infosChanged();
+}
+
+export function onLinkInfos(fn: () => void): () => void {
+  infoListeners.add(fn);
+  return () => {
+    infoListeners.delete(fn);
+  };
+}
+
 const pairingEndListeners = new Set<() => void>();
 
 /**
@@ -193,6 +230,7 @@ const pairingEndListeners = new Set<() => void>();
 export function endPairing(): void {
   for (const fn of [...pairingEndListeners]) fn();
   clearLinkNotices();
+  clearLinkInfos();
 }
 
 export function onPairingEnd(fn: () => void): () => void {

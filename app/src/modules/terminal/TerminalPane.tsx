@@ -33,7 +33,7 @@ import {
   useTerminalSession,
 } from "./lib/useTerminalSession";
 import { LinkLiveCover, MirrorLiveCover } from "./MirrorNotLive";
-import { ShellEnded } from "./ShellEnded";
+import { ShellEnded, UnlessEnded, useShellEnded } from "./ShellEnded";
 import { CoverOnTouch, type CoverTouch } from "./TerminalCover";
 import { LeafOwnerCursor, TerminalOwnerCursor } from "./TerminalOwnerCursor";
 
@@ -48,6 +48,13 @@ function BarClearance({ height }: { height: number }): ReactElement {
     />
   );
 }
+
+/**
+ * A desktop pane with no shell has an empty grid, and its cursor box read as a
+ * place to type under the words saying the shell ended. Unseen rather than
+ * hidden, so the grid keeps its focus and Enter still starts a new shell.
+ */
+const NO_SHELL_GRID = { opacity: 0 } as const;
 
 export type TerminalPaneHandle = {
   write: (data: string) => void;
@@ -237,6 +244,7 @@ export const TerminalPane = memo(
     };
 
     const promptReady = session.blockMode === "prompt";
+    const ended = useShellEnded(leafId);
 
     if (blocks) {
       return (
@@ -246,6 +254,7 @@ export const TerminalPane = memo(
             <div
               ref={containerRef}
               className="absolute inset-0 z-0"
+              style={ended ? NO_SHELL_GRID : undefined}
               onMouseDown={(e) => {
                 downYRef.current = e.clientY;
               }}
@@ -319,15 +328,20 @@ export const TerminalPane = memo(
           {/* Who has control is said only of a live screen: one that is not
               the terminal as it is now has no control to take. */}
           <CoverOnTouch.Provider value={coverTouch}>
-            <MirrorLiveCover connection={remote.connection}>
-              <TerminalOwnerCursor
-                pty={remote.sessionId}
-                onTap={() => session.focus()}
-                onLose={letGo}
-                inStrip={visible}
-              />
-            </MirrorLiveCover>
+            <UnlessEnded leafId={leafId}>
+              <MirrorLiveCover connection={remote.connection}>
+                <TerminalOwnerCursor
+                  pty={remote.sessionId}
+                  onTap={() => session.focus()}
+                  onLose={letGo}
+                  inStrip={visible}
+                />
+              </MirrorLiveCover>
+            </UnlessEnded>
           </CoverOnTouch.Provider>
+          {/* The desktop keeps this tab with its shell ended (DL-661): the
+              phone says what the desktop's tab says. */}
+          <ShellEnded leafId={leafId} />
         </div>
       );
     }
@@ -360,12 +374,16 @@ export const TerminalPane = memo(
         ) : (
           // The phone has no right-click; its long-press selects as iOS does.
           <TerminalClipboardMenu leafId={leafId}>
-            <div ref={containerRef} className="h-full w-full" />
+            <div
+              ref={containerRef}
+              className="h-full w-full"
+              style={ended ? NO_SHELL_GRID : undefined}
+            />
           </TerminalClipboardMenu>
         )}
         {isPhoneBuild() ? (
           <CoverOnTouch.Provider value={coverTouch}>
-            <LinkLiveCover>
+            <LinkLiveCover leafId={leafId}>
               <LeafOwnerCursor
                 leafId={leafId}
                 onTap={() => session.focus()}

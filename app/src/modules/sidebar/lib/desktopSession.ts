@@ -76,7 +76,27 @@ export type DesktopSessionInfo = {
   cols: number;
   rows: number;
   shell_pid: number;
+  /**
+   * Set for a desktop tab whose shell ended with nobody closing it (DL-661):
+   * no shell runs, so there is nothing to attach, and the phone shows the
+   * desktop's tab as it is. `KeptTab` in `src-tauri/src/modules/pty/mod.rs`.
+   */
+  kept?: KeptOnDesktop;
 };
+
+/** Why a kept tab's shell is gone, as the desktop says it. */
+export type KeptWhy = "restart" | "stopped" | "unread";
+
+export type KeptOnDesktop = { name: string; why: KeptWhy };
+
+function isKept(kept: unknown): kept is KeptOnDesktop {
+  if (typeof kept !== "object" || kept === null) return false;
+  const k = kept as Record<string, unknown>;
+  return (
+    typeof k.name === "string" &&
+    (k.why === "restart" || k.why === "stopped" || k.why === "unread")
+  );
+}
 
 /**
  * What the screen says for {@link DesktopSessionsMalformed}. The computer did
@@ -97,8 +117,11 @@ export class DesktopSessionsMalformed extends Error {
 function isSessionInfo(entry: unknown): entry is DesktopSessionInfo {
   if (typeof entry !== "object" || entry === null) return false;
   const e = entry as Record<string, unknown>;
-  return ["id", "cols", "rows", "shell_pid"].every((k) =>
-    Number.isSafeInteger(e[k]),
+  return (
+    ["id", "cols", "rows", "shell_pid"].every((k) =>
+      Number.isSafeInteger(e[k]),
+    ) &&
+    (e.kept === undefined || isKept(e.kept))
   );
 }
 

@@ -1,6 +1,7 @@
 import { Button } from "@/components/ui/button";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import * as React from "react";
-import type { EndedNotice } from "./lib/reattach";
+import { askShellsAgain, type EndedNotice } from "./lib/reattach";
 import {
   endedNotice,
   respawnSession,
@@ -21,10 +22,20 @@ const WHY: Record<"restart" | "stopped", string> = {
 export function ShellEndedCover({
   notice,
   onStart,
+  onTryAgain,
+  reading = false,
 }: {
   notice: EndedNotice;
   onStart: () => void;
+  /**
+   * Reads the shells again. Offered in place of a new shell where they could
+   * not be read: the old shell may still be running.
+   */
+  onTryAgain?: () => void;
+  /** A read asked for here is under way. */
+  reading?: boolean;
 }): React.ReactElement {
+  const readAgain = notice.kind === "unread" && onTryAgain !== undefined;
   return (
     <TerminalCover
       testId="shell-ended"
@@ -32,9 +43,15 @@ export function ShellEndedCover({
       wash="bg-background/60"
       attrs={{ "data-ended": notice.kind }}
       action={
-        <Button variant="outline" onClick={onStart}>
-          Start a new shell
-        </Button>
+        readAgain ? (
+          <Button variant="outline" onClick={onTryAgain} disabled={reading}>
+            {reading ? "Reading…" : "Try again"}
+          </Button>
+        ) : (
+          <Button variant="outline" onClick={onStart}>
+            Start a new shell
+          </Button>
+        )
       }
     >
       {/* One idea per line: what happened, what it means, the way on. */}
@@ -65,6 +82,29 @@ export function ShellEndedCover({
   );
 }
 
+/** Whether `leafId` is a pane with no shell, under the cover that says so. */
+export function useShellEnded(leafId: number): boolean {
+  return React.useSyncExternalStore(
+    subscribeEndedNotices,
+    () => endedNotice(leafId) !== null,
+  );
+}
+
+/**
+ * `children` only while `leafId` has a shell: a pane with none is neither
+ * connecting nor anyone's to control, and words saying so would contradict
+ * the cover that says its shell ended.
+ */
+export function UnlessEnded({
+  leafId,
+  children,
+}: {
+  leafId: number;
+  children: React.ReactNode;
+}): React.ReactNode {
+  return useShellEnded(leafId) ? null : children;
+}
+
 /** The cover for `leafId`, while its shell is not here. */
 export function ShellEnded({
   leafId,
@@ -74,11 +114,23 @@ export function ShellEnded({
   const notice = React.useSyncExternalStore(subscribeEndedNotices, () =>
     endedNotice(leafId),
   );
+  const [reading, setReading] = React.useState(false);
   if (notice === null) return null;
   return (
     <ShellEndedCover
       notice={notice}
       onStart={() => void respawnSession(leafId)}
+      // Only the computer can read its own shells; the phone keeps its one
+      // way on, a new shell started there in this tab's place.
+      onTryAgain={
+        isPhoneBuild()
+          ? undefined
+          : () => {
+              setReading(true);
+              void askShellsAgain().finally(() => setReading(false));
+            }
+      }
+      reading={reading}
     />
   );
 }

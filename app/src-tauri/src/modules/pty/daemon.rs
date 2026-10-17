@@ -290,10 +290,34 @@ impl Link {
     }
 
     /// The sessions a person closed while the running daemon has served,
-    /// starting it first if none is running: a new one has none.
+    /// starting it first if none is running: a new one has none. A daemon
+    /// that answers for its live shells but not for the closed ones, as one
+    /// from before that record does, names none: every saved tab stays and
+    /// the live shells come back, rather than none of them until it stops,
+    /// and the person is told what could not be checked.
     pub(crate) fn closed(&self) -> Result<Vec<String>, String> {
         self.ensure()?;
-        hylla_sessions::list_closed(&self.socket, self.timeout()).map_err(|e| self.say(e))
+        let unread = match hylla_sessions::list_closed(&self.socket, self.timeout()) {
+            Ok(closed) => return Ok(closed),
+            // How a daemon answers a request it cannot read.
+            Err(e @ ClientError::Refused(_)) => e,
+            Err(e) => return Err(self.say(e)),
+        };
+        if let Err(listing) = hylla_sessions::list(&self.socket, self.timeout()) {
+            return Err(self.say(listing));
+        }
+        log::warn!("terminal sessions: the closed terminals could not be read: {unread}");
+        let mut notice = self.notice.lock().unwrap_or_else(PoisonError::into_inner);
+        let words = closed_unread_words();
+        match notice.as_mut() {
+            Some(said) if said.contains(&words) => {}
+            Some(said) => {
+                said.push(' ');
+                said.push_str(&words);
+            }
+            None => *notice = Some(words),
+        }
+        Ok(Vec::new())
     }
 
     /// What the person should hear about the terminal service, once.
@@ -759,6 +783,15 @@ fn after_new_service(before: Option<Vec<String>>, kept: &[String]) -> Option<Str
         .filter(|name| !kept.contains(name))
         .collect();
     (!ended.is_empty()).then(|| ended_words(Some(&ended)))
+}
+
+/// Read by the person whose terminal service is older than this app: their
+/// running terminals are back, and the tabs of any they closed may be too.
+fn closed_unread_words() -> String {
+    "Hylla could not check which terminals were closed: the terminal service running now is \
+     older than this app. Every saved tab is kept, and a tab whose terminal is not running \
+     says so; close any you no longer want."
+        .to_owned()
 }
 
 /// When nothing can be learned of what survived the move, said as that.
@@ -1352,6 +1385,61 @@ mod tests {
         );
         assert!(alive(shell.pid), "the shell died in the move");
         reap.0.push(shell.pid);
+    }
+
+    /// A service from before the closed record cannot say which terminals a
+    /// person closed. Its live shells still come back, none is said to be
+    /// closed, so no saved tab goes, and the person is told closed terminals
+    /// could not be checked. Run against a REAL daemon that cannot read the
+    /// request, the same install's program, so nothing moves it.
+    #[test]
+    fn a_service_that_cannot_list_closed_terminals_still_gives_back_its_shells() {
+        let current = sessions_program(None);
+        let dir = tempfile::Builder::new().prefix("hl").tempdir().unwrap();
+        let program = dir.path().join(hylla_sessions::serve::PROGRAM);
+        std::fs::copy(&current, &program).expect("the install's program");
+        let bounds = hylla_settings::shipped_terminal_sessions().expect("the shipped bounds");
+        let link = test_support::starting(
+            dir.path(),
+            bounds,
+            dir.path().join("Hylla"),
+            program.clone(),
+        );
+        let mut reap = Reap(Vec::new());
+        let fault = [(
+            hylla_config::sessions_env::SESSIONS_TEST_FAULT_VAR,
+            hylla_sessions::daemon::NO_LIST_CLOSED_FAULT,
+        )];
+        let old = serve_real(&program, link.socket(), &fault, &mut reap);
+        let shell = open_shell(link.socket(), old.protocol, "desktop-5");
+        reap.0.push(shell.pid);
+        assert!(
+            matches!(
+                hylla_sessions::list_closed(link.socket(), link.timeout()),
+                Err(ClientError::Refused(_))
+            ),
+            "the daemon read the closed record it was built not to"
+        );
+
+        let closed = link.closed();
+        let listed = link.list().expect("the live shells");
+        let now = hylla_sessions::identify(link.socket(), link.timeout()).expect("the service");
+        let notice = link.take_notice().unwrap_or_default();
+        assert_eq!(
+            (
+                closed,
+                now.pid == old.pid,
+                listed
+                    .iter()
+                    .map(|l| (l.session.as_str(), l.pid, l.exited.is_none()))
+                    .collect::<Vec<_>>(),
+            ),
+            (Ok(Vec::new()), true, vec![("desktop-5", shell.pid, true)]),
+        );
+        assert!(
+            notice.contains("could not check which terminals were closed"),
+            "{notice:?}"
+        );
     }
 
     /// An installed older build, a real daemon of this tree started from the

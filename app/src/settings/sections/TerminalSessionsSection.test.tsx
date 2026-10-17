@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { takeClosedHere } from "@/modules/terminal/lib/closedHere";
 import {
   refreshTerminalNames,
   type TerminalSession,
@@ -188,16 +189,46 @@ describe("Settings › Terminal sessions", () => {
     });
   });
 
-  it("says the tab closes before a terminal is closed", async () => {
+  // DL-660 item 2: a terminal a person closes is closed on every device, and
+  // the confirm says that, not a tab that may stay.
+  it("says the terminal closes on every device before it is closed", async () => {
     render(<TerminalSessionsSection />);
     await rows();
     fireEvent.click(screen.getByRole("button", { name: "Close hylla · zsh" }));
     const dialog = await screen.findByRole("alertdialog");
-    expect(
-      within(dialog).getByText(
-        /Its tab closes, or says the shell ended if it is not showing\./,
-      ),
-    ).toBeTruthy();
+    const said = within(dialog).getByText(/everything running in it/);
+    expect(said.textContent).toBe(
+      "Its shell ends, and so does everything running in it. Unsaved work in it is lost. It closes on every device.",
+    );
+  });
+
+  // The phone's tab of it then says it was closed, not that it went missing.
+  it("marks a terminal it closed as closed here, and only once it closed", async () => {
+    render(<TerminalSessionsSection />);
+    await rows();
+    refuse = "pty_end: refused";
+    fireEvent.click(screen.getByRole("button", { name: "Close hylla · zsh" }));
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Close terminal",
+      }),
+    );
+    await screen.findByRole("alert");
+    expect(takeClosedHere(3, 503)).toBe(false);
+
+    refuse = null;
+    fireEvent.click(
+      screen.getByRole("button", { name: "Close hylla · claude" }),
+    );
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Close terminal",
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getAllByTestId("terminal-session-row")).toHaveLength(1),
+    );
+    expect(takeClosedHere(7, 507)).toBe(true);
   });
 
   it("shows a long name on one line, whole on hover, with every action still there", async () => {
@@ -375,6 +406,37 @@ describe("Settings › Terminal sessions", () => {
       });
       expect(said()).toBe("");
     });
+  });
+
+  // A finger needs 44 pt; the desktop's pointer keeps the small buttons.
+  it("on the phone every button here is the touch size, and on the desktop none is", async () => {
+    const touchSized = (b: HTMLElement) =>
+      (b.getAttribute("class") ?? "")
+        .split(/\s+/)
+        .includes("h-(--touch-target)");
+    const sizes = async () => {
+      render(<TerminalSessionsSection />);
+      const [first] = await rows();
+      const inRow = within(first).getAllByRole("button");
+      fireEvent.click(within(first).getByRole("button", { name: /^Rename/ }));
+      const inForm = within(first).getAllByRole("button");
+      const refresh = screen.getByRole("button", { name: "Refresh" });
+      const all = [...inRow, ...inForm, refresh].map(touchSized);
+      cleanup();
+      return all;
+    };
+    const desktop = await sizes();
+    vi.stubEnv("MODE", "mobile");
+    try {
+      const phone = await sizes();
+      expect({
+        desktop: desktop.every((t) => !t),
+        phone: phone.every((t) => t),
+        count: phone.length,
+      }).toEqual({ desktop: true, phone: true, count: 6 });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("an ended terminal says so, and cannot be reset", async () => {

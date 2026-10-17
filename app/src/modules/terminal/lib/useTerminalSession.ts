@@ -5,6 +5,7 @@ import { isPtyGone } from "@/lib/remote/ptyGone";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
+import type { DesktopSessionInfo } from "@/modules/sidebar/lib/desktopSession";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { SearchAddon } from "@xterm/addon-search";
@@ -18,8 +19,10 @@ import {
 import type { BlockMode } from "../block/lib/modeMachine";
 import { clockMark, commandForgotten } from "./commandClock";
 import { DormantRing } from "./dormantRing";
+import { keptNoticeOf } from "./keptTabs";
 import { applyTypedModifiers } from "./keyBar";
 import { launchCommandFault } from "./launchCommand";
+import { forgetLeafScreen, markLeafScreen } from "./leafScreen";
 import { TYPING_NOT_SENT } from "./linkAwayWords";
 import type { OpenedElsewhere } from "./openedElsewhere";
 import {
@@ -39,7 +42,7 @@ import {
   reattachPty,
   type SizeAt,
 } from "./pty-bridge";
-import type { EndedNotice } from "./reattach";
+import { askShellsAgain, type EndedNotice } from "./reattach";
 import {
   attachRemote,
   type RemoteTarget,
@@ -609,9 +612,11 @@ ensureAgentActivityListener((ptyId) => {
  * bridge below and xterm's disabled stdin both drop typing without a word, so
  * a paste asks first and is never shown as done when it went nowhere.
  */
-function typingRefusal(s: Session): string | null {
+function typingRefusal(leafId: number, s: Session): string | null {
   if (s.replyMute > 0)
     return "it is redrawing its screen; try again in a moment";
+  if (s.spawnFailed && endedNotices.get(leafId)?.kind === "unread")
+    return "Hylla could not read whether its shell runs; press Enter in it to read again";
   if (s.spawnFailed)
     return "its shell is not running; press Enter in it for a new shell";
   if (s.shellExited) return "its shell has ended";
@@ -629,14 +634,19 @@ configureRendererPool({
         if (s.replyMute > 0) return;
         // Shell spawn failed (bad cwd, missing binary): Enter retries.
         if (s.spawnFailed) {
-          if (typed.includes("\r")) void respawnSession(leafId);
+          if (!typed.includes("\r")) return;
+          // Unread is not ended: its old shell may still run, so Enter does
+          // what the cover's button does and reads the shells again.
+          if (!s.remote && endedNotices.get(leafId)?.kind === "unread")
+            void askShellsAgain();
+          else void respawnSession(leafId);
           return;
         }
         const data = applyTypedModifiers(typed);
         if (s.pty) writePty(leafId, s, s.pty, data);
         else queuePendingInput(s, data);
       },
-      inputRefusal: () => typingRefusal(s),
+      inputRefusal: () => typingRefusal(leafId, s),
       resizePty: (cols, rows) => {
         // The desktop owns a remote session's size; only its Size frames set
         // it. A terminal another device took is theirs on the same terms, and
@@ -809,6 +819,7 @@ function sayScreen(leafId: number, s: Session): void {
 function deliverPtyBytes(leafId: number, bytes: Uint8Array): void {
   const s = sessions.get(leafId);
   if (!s) return;
+  if (bytes.length > 0) markLeafScreen(leafId);
   if (s.remoteReplaying && s.remoteSizes) {
     // A part is parsed at its size only once it is whole, and the link
     // splits parts across chunks wherever its frames end.
@@ -1358,6 +1369,78 @@ export function subscribeEndedNotices(cb: () => void): () => void {
   };
 }
 
+/**
+ * A kept pane takes shell `pty`, started in its place from a phone: shown,
+ * it binds it now; out of sight, it binds it when first shown, as a restored
+ * shell is.
+ */
+export function fillKeptLeaf(leafId: number, pty: number): void {
+  claimRestoredPty(leafId, pty);
+  setEndedNotice(leafId, null);
+  if (sessions.has(leafId)) void respawnSession(leafId);
+}
+
+/**
+ * On the phone: the desktop's terminals that are kept tabs with no shell
+ * (DL-661), by number, and what each says. Read from each listing.
+ */
+const keptRemote = new Map<number, EndedNotice>();
+
+/**
+ * Takes the computer's latest listing: every phone tab on a terminal the
+ * desktop keeps ended says so at once, as the desktop's tab does, and none
+ * attaches to it.
+ */
+export function setKeptOnDesktop(listed: readonly DesktopSessionInfo[]): void {
+  keptRemote.clear();
+  for (const entry of listed) {
+    const notice = keptNoticeOf(entry);
+    if (notice !== null) keptRemote.set(entry.id, notice);
+  }
+  for (const [leafId, s] of sessions) {
+    if (s.disposed || !s.remote) continue;
+    const notice = keptRemote.get(s.remote.sessionId);
+    if (notice === undefined) continue;
+    // Every listing repeats it; only a change is news to the cover.
+    if (JSON.stringify(endedNotices.get(leafId)) === JSON.stringify(notice))
+      continue;
+    setEndedNotice(leafId, notice);
+  }
+}
+
+/**
+ * The phone's "Start a new shell" on a kept tab: the computer starts one in
+ * that tab's place, and this tab becomes its mirror. The desktop's own tab
+ * takes the same shell, so both show one terminal.
+ */
+export async function startKeptOnDesktop(leafId: number): Promise<void> {
+  const s = sessions.get(leafId);
+  if (!s || s.disposed || !s.remote) return;
+  let opened: OpenedElsewhere;
+  try {
+    opened = await startOnDesktop({
+      cols: s.cols > 0 ? s.cols : 80,
+      rows: s.rows > 0 ? s.rows : 24,
+      cwd: undefined,
+      blocks: s.blocks,
+      shell: usePreferencesStore.getState().terminalShell || undefined,
+      replayRingBytes: usePreferencesStore.getState().terminalReplayRingBytes,
+      replaces: s.remote.sessionId,
+    });
+  } catch (e) {
+    // Said where the link is; the tab stays as it was, still kept.
+    if (e instanceof StartRefused) sayNothingStarted(e.message);
+    else {
+      console.error("[hylla] starting a shell in a kept tab's place:", e);
+      sayNothingStarted("No new shell started. Try again.");
+    }
+    return;
+  }
+  if (s.disposed) return;
+  setEndedNotice(leafId, null);
+  startedOnDesktop(leafId, s, opened);
+}
+
 /** A restored leaf whose shell is not here: never a failure, never retried. */
 class ShellNotHere extends Error {
   constructor(readonly notice: EndedNotice) {
@@ -1436,6 +1519,12 @@ async function openPtyForSession(
   cwd: string | undefined,
 ): Promise<PtySession> {
   if (s.remote) {
+    // The desktop keeps this tab with no shell: nothing to attach to.
+    const kept = keptRemote.get(s.remote.sessionId);
+    if (kept !== undefined) {
+      setEndedNotice(leafId, kept);
+      throw new ShellNotHere(kept);
+    }
     return attachRemote(s.remote, {
       onData: (bytes) => deliverPtyBytes(leafId, bytes),
       onSize: (cols, rows) => applyRemoteSize(leafId, s, cols, rows),
@@ -1786,7 +1875,8 @@ function attachSession(
           if (e instanceof ShellGone) void e.session.close();
           return;
         }
-        if (s.remote) surfaceAttachFailure(leafId, s, e);
+        if (s.remote && !(e instanceof ShellNotHere))
+          surfaceAttachFailure(leafId, s, e);
         else surfaceSpawnFailure(leafId, s, e);
       });
   }
@@ -1805,7 +1895,12 @@ export async function respawnSession(
   cwd?: string,
 ): Promise<void> {
   const s = sessions.get(leafId);
-  if (!s || s.disposed || s.remote) return;
+  if (!s || s.disposed) return;
+  // A phone's kept tab starts its new shell on the computer, in its place.
+  if (s.remote) {
+    if (endedNotices.has(leafId)) await startKeptOnDesktop(leafId);
+    return;
+  }
   // The person asked: the shell it named is let go of, and a new one starts.
   setEndedNotice(leafId, null);
   s.pty?.close();
@@ -1891,6 +1986,7 @@ export function disposeSession(leafId: number): void {
   }
   restoreLaunch.delete(leafId);
   setEndedNotice(leafId, null);
+  forgetLeafScreen(leafId);
   const s = sessions.get(leafId);
   if (!s) return;
   s.disposed = true;

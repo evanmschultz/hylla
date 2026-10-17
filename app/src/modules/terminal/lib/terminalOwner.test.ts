@@ -143,7 +143,7 @@ describe("the ownership cursor", () => {
     const { seen, stop } = await watching();
     await vi.waitFor(() => expect(seen).toHaveLength(1));
 
-    expect(seen).toEqual([{ held: "them", device: "iPhone" }]);
+    expect(seen).toEqual([{ held: "them", device: "iPhone", connection: 3 }]);
     stop();
   });
 
@@ -171,7 +171,11 @@ describe("the ownership cursor", () => {
 
     await vi.advanceTimersByTimeAsync(HOLD * 50);
 
-    expect(drawn(seen)).toEqual({ held: "them", device: "iPhone" });
+    expect(drawn(seen)).toEqual({
+      held: "them",
+      device: "iPhone",
+      connection: 3,
+    });
     stop();
   });
 
@@ -184,7 +188,11 @@ describe("the ownership cursor", () => {
     const stop = owner.watchTerminalOwner(PTY, (s) => seen.push(s));
     emit({ payload: word(null) });
 
-    expect(drawn(seen)).toEqual({ held: "them", device: "Desktop" });
+    expect(drawn(seen)).toEqual({
+      held: "them",
+      device: "Desktop",
+      connection: 0,
+    });
     stop();
   });
 
@@ -205,7 +213,10 @@ describe("the ownership cursor", () => {
     emit({ payload: word(7) });
     emit({ payload: word(0, "this Mac") });
 
-    expect(seen).toEqual([{ held: "me" }, { held: "them", device: "Desktop" }]);
+    expect(seen).toEqual([
+      { held: "me" },
+      { held: "them", device: "Desktop", connection: 0 },
+    ]);
     stop();
   });
 
@@ -222,7 +233,7 @@ describe("the ownership cursor", () => {
     owner.rememberMyConnection(7);
 
     expect([before, drawn(seen)]).toEqual([
-      { held: "them", device: "iPhone" },
+      { held: "them", device: "iPhone", connection: 7 },
       { held: "me" },
     ]);
     stop();
@@ -391,7 +402,11 @@ describe("the ownership cursor", () => {
 
     await vi.waitFor(() => expect(reads()).toBe(3));
     await vi.waitFor(() => expect(drawn(seen)).toEqual({ held: "me" }));
-    expect(seen).not.toContainEqual({ held: "them", device: "Desktop" });
+    expect(seen).not.toContainEqual({
+      held: "them",
+      device: "Desktop",
+      connection: 0,
+    });
     stop();
   });
 });

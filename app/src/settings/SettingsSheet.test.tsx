@@ -84,5 +84,12 @@ describe("the settings sheet", () => {
     }
     // A finger's target: 44 pt on the glass (`--touch-target`).
     expect(close.className.split(/\s+/)).toContain("size-(--touch-target)");
+    // The insets are the page's own edge: in the sheet's popover colour they
+    // read as a band laid over the page's last row.
+    const page = sheet?.querySelector(".bg-background");
+    expect({
+      sheet: classes.filter((c) => /^bg-(?!clip)/.test(c)),
+      page: page !== null && page !== undefined,
+    }).toEqual({ sheet: ["bg-background"], page: true });
   });
 });

@@ -44,6 +44,7 @@ describe("a saved terminal whose shell is gone", () => {
       <ShellEndedCover
         notice={{ kind: "unread", error: "terminal sessions on /x: refused" }}
         onStart={() => {}}
+        onTryAgain={() => {}}
       />,
     );
     const status = screen.getByRole("status");
@@ -55,6 +56,52 @@ describe("a saved terminal whose shell is gone", () => {
     expect(detail.closest("details")?.open).toBe(false);
     fireEvent.click(screen.getByText("Show the detail"));
     expect(detail.closest("details")?.open).toBe(true);
+  });
+
+  // Unread is not ended: its old shell may still be running, so the way on
+  // is to read again, never a new shell beside one that may live.
+  it("offers to read the shells again, never a new shell", () => {
+    const onStart = vi.fn();
+    const onTryAgain = vi.fn();
+    render(
+      <ShellEndedCover
+        notice={{ kind: "unread", error: "refused" }}
+        onStart={onStart}
+        onTryAgain={onTryAgain}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Start a new shell" })).toBe(
+      null,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect([onTryAgain.mock.calls.length, onStart.mock.calls.length]).toEqual([
+      1, 0,
+    ]);
+  });
+
+  it("says it is reading while a read is under way, and takes no second press", () => {
+    const onTryAgain = vi.fn();
+    render(
+      <ShellEndedCover
+        notice={{ kind: "unread", error: "refused" }}
+        onStart={() => {}}
+        onTryAgain={onTryAgain}
+        reading
+      />,
+    );
+    const button = screen.getByRole("button", { name: "Reading…" });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  // The phone cannot ask the computer to read again; its tab keeps the one
+  // way on it has.
+  it("with no way to read again, still offers a new shell", () => {
+    render(
+      <ShellEndedCover
+        notice={{ kind: "unread", error: "refused" }}
+        onStart={() => {}}
+      />,
+    );
     expect(
       screen.getByRole("button", { name: "Start a new shell" }),
     ).toBeTruthy();

@@ -53,7 +53,12 @@ export type Ownership = {
 export type OwnerState =
   | { held: "nobody" }
   | { held: "me" }
-  | { held: "them"; device: string };
+  | {
+      held: "them";
+      device: string;
+      /** Its connection, so a view can tell whether that device is on the link. */
+      connection: number;
+    };
 
 export const FREE: OwnerState = { held: "nobody" };
 
@@ -107,6 +112,7 @@ function stateOf(word: Ownership | null): OwnerState {
       ownerId === DESKTOP_CONNECTION
         ? DESKTOP_NAME
         : (owner?.device ?? DESKTOP_NAME),
+    connection: ownerId,
   };
 }
 

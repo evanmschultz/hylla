@@ -9,7 +9,6 @@ import { createHyllaClient } from "@/lib/hylla";
 import { getLaunchDir } from "@/lib/launchDir";
 import { useOpenProjectSync } from "@/lib/openProject";
 import { useOpenBoardOnLinkedQuestion } from "@/lib/questionLink";
-import { sayLinkNotice } from "@/lib/remote/linkStatus";
 import { quoteShellArg } from "@/lib/shellQuote";
 import { mirrorTabs, useOpenLinkedTerminal } from "@/lib/terminalLink";
 import { UpdatingNotice } from "@/lib/updating/UpdatingNotice";
@@ -126,6 +125,7 @@ import {
   useTerminalFileDrop,
   writeToSession,
 } from "@/modules/terminal";
+import { sayTabGone } from "@/modules/terminal/lib/closedHere";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
 import {
   desktopPtyForLeaf,
@@ -196,6 +196,8 @@ import {
 } from "./hooks/useTerminalNames";
 import {
   usePhoneStartsOnDesktop,
+  usePublishKeptTabs,
+  useShellsReadAgain,
   useTerminalsOpenedElsewhere,
 } from "./hooks/useTerminalsElsewhere";
 import {
@@ -297,7 +299,14 @@ export default function App() {
   // Every terminal is the desktop's, wherever it was started (DL-645 item 1,
   // DL-653 item 1): one a phone starts is a tab here at once, and on the
   // phone the tab that started it mirrors it.
-  useTerminalsOpenedElsewhere(!isPhoneBuild() && booted, adoptShellTab);
+  useTerminalsOpenedElsewhere(
+    !isPhoneBuild() && booted,
+    adoptShellTab,
+    tabsRef,
+  );
+  // A tab here whose shell ended with nobody closing it is listed on every
+  // paired phone too, as this desktop shows it (DL-661).
+  usePublishKeptTabs(!isPhoneBuild() && booted, tabs);
   usePhoneStartsOnDesktop(isPhoneBuild(), mirrorLeafTab);
 
   const activeTerminalTab = useMemo(() => {
@@ -401,9 +410,11 @@ export default function App() {
         openFeatureTab("kanban");
       }
       closeTab(gone.tabId);
-      sayLinkNotice(
+      sayTabGone(
         `gone:${gone.tabId}`,
-        `Closed “${gone.name}”: the computer no longer has that terminal.`,
+        gone.name,
+        gone.sessionId,
+        gone.shellPid,
       );
     },
   );
@@ -427,35 +438,37 @@ export default function App() {
       // Read before the pane closes, and said by the name the terminal list
       // gave it: a line naming it by its folder names nothing the reader saw
       // in that list.
-      const name = shownName(tab, desktopPtyForLeaf(leafId));
+      const pty = desktopPtyForLeaf(leafId);
+      const name = shownName(tab, pty);
       closePaneByLeaf(leafId);
-      sayLinkNotice(
-        `gone-leaf:${leafId}`,
-        `Closed “${name}”: the computer no longer has that terminal.`,
-      );
+      sayTabGone(`gone-leaf:${leafId}`, name, pty);
     });
   }, [closePaneByLeaf, openFeatureTab]);
 
+  // A pane whose terminal a person closed, wherever: it goes (DL-660 item 2).
+  const closeClosedLeaf = useCallback(
+    (leafId: number) => {
+      const now = tabsRef.current;
+      const tab = now.find(
+        (t) => t.kind === "terminal" && hasLeaf(t.paneTree, leafId),
+      );
+      if (tab?.kind !== "terminal") return;
+      // A space is never left empty, and the board needs no terminal.
+      const lastInSpace =
+        leafIds(tab.paneTree).length === 1 &&
+        !now.some((t) => t.id !== tab.id && t.spaceId === tab.spaceId);
+      if (lastInSpace) openFeatureTab("kanban");
+      closePaneByLeaf(leafId);
+    },
+    [closePaneByLeaf, openFeatureTab],
+  );
   // The phone's tabs mirror desktop terminals and follow its listing above.
-  useCloseUnlistedTerminals(
-    !isPhoneBuild(),
+  useCloseUnlistedTerminals(!isPhoneBuild(), tabsRef, closeClosedLeaf);
+  useShellsReadAgain(
+    !isPhoneBuild() && booted,
     tabsRef,
-    useCallback(
-      (leafId: number) => {
-        const now = tabsRef.current;
-        const tab = now.find(
-          (t) => t.kind === "terminal" && hasLeaf(t.paneTree, leafId),
-        );
-        if (tab?.kind !== "terminal") return;
-        // A space is never left empty, and the board needs no terminal.
-        const lastInSpace =
-          leafIds(tab.paneTree).length === 1 &&
-          !now.some((t) => t.id !== tab.id && t.spaceId === tab.spaceId);
-        if (lastInSpace) openFeatureTab("kanban");
-        closePaneByLeaf(leafId);
-      },
-      [closePaneByLeaf, openFeatureTab],
-    ),
+    closeClosedLeaf,
+    adoptShellTab,
   );
 
   const prevSpaceRef = useRef(activeSpaceId);

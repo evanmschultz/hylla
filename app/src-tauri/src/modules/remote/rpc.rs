@@ -3320,6 +3320,7 @@ mod tests {
                 tauri::ipc::Channel::new(|_| Ok(())),
                 tauri::ipc::Channel::new(|_| Ok(())),
             )),
+            replaces: None,
         };
         crate::modules::pty::open(
             app.handle().clone(),

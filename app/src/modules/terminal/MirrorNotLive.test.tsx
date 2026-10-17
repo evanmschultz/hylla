@@ -26,6 +26,7 @@ const desktopName = (cmd: string) =>
 ipc.answer = desktopName;
 
 const { forgetDesktopName } = await import("./lib/desktopName");
+const { markLeafScreen } = await import("./lib/leafScreen");
 const { LinkLiveCover, MirrorLiveCover, NOT_LIVE_AFTER_MS } = await import(
   "./MirrorNotLive"
 );
@@ -93,8 +94,8 @@ describe("a mirrored terminal whose stream is away", () => {
         <span>who has control</span>
       </MirrorLiveCover>,
     );
-    expect([cover(), owner() !== null]).toEqual([null, true]);
     await v.draw();
+    expect([cover(), owner() !== null]).toEqual([null, true]);
 
     // The stream goes: the link dropped, or its attach has not answered yet.
     await v.stream(false);
@@ -195,11 +196,18 @@ describe("a mirrored terminal whose stream is away", () => {
    */
   it("says it is connecting while an answered view has drawn no screen, and goes when one comes", async () => {
     const v = await view();
-    render(<MirrorLiveCover connection={v.connection} />);
+    render(
+      <MirrorLiveCover connection={v.connection}>
+        <span>who has control</span>
+      </MirrorLiveCover>,
+    );
+    // From the first paint: an empty grid is no screen a moment old, and a
+    // wait here is a blank pane with nothing said over it (DL-661 item 4).
+    expect([cover()?.getAttribute("data-connecting"), owner()]).toEqual([
+      "true",
+      null,
+    ]);
     await v.stream(true);
-    await pass(NOT_LIVE_AFTER_MS - 1);
-    expect(cover()).toBeNull();
-    await pass(2);
     expect(lines()).toEqual([
       "Connecting to Evans-MacBook-Pro…",
       "Its first screen is on its way.",
@@ -293,11 +301,36 @@ describe("the cover under the phone's lost-link band", () => {
 });
 
 describe("a terminal this phone started, which rides the link itself", () => {
+  /**
+   * Seen on a simulator (proof 4, p32): a terminal the phone had just opened
+   * was a blank pane with nothing over it. The link was live, which the cover
+   * took for a screen having come, but the grid had nothing in it yet.
+   */
+  it("says it is connecting from the moment it opens until its first screen comes", async () => {
+    setLinkStatus("live");
+    render(
+      <LinkLiveCover leafId={401}>
+        <span>who has control</span>
+      </LinkLiveCover>,
+    );
+    // At once: a wait here is the blank pane the person saw.
+    expect([cover() !== null, owner()]).toEqual([true, null]);
+    expect(cover()?.getAttribute("data-connecting")).toBe("true");
+    await pass(0);
+    expect(lines()).toEqual([
+      "Connecting to Evans-MacBook-Pro…",
+      "Its first screen is on its way.",
+    ]);
+    act(() => markLeafScreen(401));
+    expect([cover(), owner() !== null]).toEqual([null, true]);
+  });
+
   it("is covered while the link is away and uncovered when it is back", async () => {
     setLinkStatus("connecting");
     setLinkStatus("live");
+    markLeafScreen(402);
     render(
-      <LinkLiveCover>
+      <LinkLiveCover leafId={402}>
         <span>who has control</span>
       </LinkLiveCover>,
     );
@@ -313,7 +346,8 @@ describe("a terminal this phone started, which rides the link itself", () => {
   // terminal says "not sent". The cover must say the same, never "waits".
   it("says what its terminal says: typing is not sent, type it again", async () => {
     setLinkStatus("live");
-    render(<LinkLiveCover />);
+    markLeafScreen(403);
+    render(<LinkLiveCover leafId={403} />);
     act(() => setLinkStatus("lost"));
     await pass(NOT_LIVE_AFTER_MS + 1);
     const lines = [...(cover() as HTMLElement).querySelectorAll("span")].map(
@@ -329,7 +363,7 @@ describe("a terminal this phone started, which rides the link itself", () => {
   // is empty: it is on its way, and only a link that is lost is Not live.
   it("says it is connecting during the first dial, and never calls an empty grid the last screen", async () => {
     setLinkStatus("connecting");
-    render(<LinkLiveCover />);
+    render(<LinkLiveCover leafId={404} />);
     await pass(NOT_LIVE_AFTER_MS + 1);
     expect(lines()).toEqual([
       "Connecting to Evans-MacBook-Pro…",
@@ -341,8 +375,11 @@ describe("a terminal this phone started, which rides the link itself", () => {
       "Nothing has come from Evans-MacBook-Pro yet.",
       "Typing is not sent. Type it again once it is back.",
     ]);
-    // Once the link has been live, its screen did come.
+    // A live link with nothing in the grid yet is still on its way.
     act(() => setLinkStatus("live"));
+    expect(lines()[0]).toBe("Connecting to Evans-MacBook-Pro…");
+    // Once a screen has come, a lost link leaves it as the last one.
+    act(() => markLeafScreen(404));
     expect(cover()).toBeNull();
     act(() => setLinkStatus("lost"));
     await pass(NOT_LIVE_AFTER_MS + 1);

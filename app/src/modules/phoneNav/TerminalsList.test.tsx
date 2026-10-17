@@ -18,7 +18,13 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TerminalsList } from "./TerminalsList";
 
-type Session = { id: number; cols: number; rows: number; shell_pid: number };
+type Session = {
+  id: number;
+  cols: number;
+  rows: number;
+  shell_pid: number;
+  kept?: { name: string; why: "restart" | "stopped" | "unread" };
+};
 
 /** What the computer answers each command with; an Error is a refusal. */
 const computer = {
@@ -74,6 +80,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   invoke.mockClear();
+  setLinkStatus("connecting");
 });
 
 const session = (id: number, shell_pid: number): Session => ({
@@ -202,6 +209,7 @@ describe("the phone's terminal list", () => {
   it("gives each running terminal one row, named by its number and its computer", async () => {
     computer.sessions = [session(1, 100), session(2, 200), session(3, 300)];
     bound.set(10, 4);
+    setLinkStatus("live");
     render(
       <TerminalsList
         terminals={[started(1), showing(2, 2, 200)]}
@@ -243,6 +251,7 @@ describe("the phone's terminal list", () => {
   // it, four rows for three terminals, through every relaunch.
   it("lists no row for a tab whose shell never started, and lists it once it has", async () => {
     computer.sessions = [session(1, 100), session(2, 200), session(3, 300)];
+    setLinkStatus("live");
     const props = {
       terminals: [started(11), showing(2, 2, 200)],
       activeId: 11,
@@ -401,6 +410,90 @@ describe("the phone's terminal list", () => {
     await waitFor(() =>
       expect(allLines().map((l) => l[0])).toEqual(["workspace · sleep"]),
     );
+  });
+
+  // DL-661: the terminal service restarted and nobody closed anything. The
+  // desktop keeps each tab whose shell ended, so the phone lists the same
+  // tabs, by the desktop's names, each marked that its shell ended. A tab the
+  // phone shows stays its row; one it does not show is a row that opens it.
+  it("lists the desktop's kept tabs as the desktop names them, marked ended", async () => {
+    setLinkStatus("live");
+    computer.sessions = [
+      {
+        id: 2,
+        cols: 0,
+        rows: 0,
+        shell_pid: 0,
+        kept: { name: "workspace", why: "stopped" },
+      },
+      {
+        id: 5,
+        cols: 0,
+        rows: 0,
+        shell_pid: 0,
+        kept: { name: "notes", why: "restart" },
+      },
+    ];
+    render(
+      <TerminalsList
+        terminals={[showing(2, 2, 200)]}
+        activeId={2}
+        onPick={vi.fn()}
+        onNew={vi.fn()}
+        desktop={DESKTOP}
+        shells={SHELLS}
+      />,
+    );
+    await waitFor(() =>
+      expect(allLines()).toEqual([
+        ["workspace", "on Evans-MacBook-Pro", "On screen", "Shell ended"],
+        ["notes", "on Evans-MacBook-Pro", "Shell ended"],
+      ]),
+    );
+    expect(screen.queryByText(/No terminals yet/)).toBeNull();
+  });
+
+  // The pane it shows says "Not live" while the link is away: a row that
+  // still said "On screen" then claimed a live terminal the phone could not
+  // show. It says what the pane says, and "On screen" once the link is live.
+  it("never says a terminal is on screen while the link is not live", async () => {
+    computer.sessions = [session(2, 200)];
+    for (const status of ["lost", "connecting"] as const) {
+      setLinkStatus(status);
+      try {
+        render(
+          <TerminalsList
+            terminals={[showing(2, 2, 200)]}
+            activeId={2}
+            onPick={vi.fn()}
+            onNew={vi.fn()}
+            desktop={DESKTOP}
+            shells={SHELLS}
+          />,
+        );
+        await waitFor(() => expect(allLines()).toHaveLength(1));
+        expect({ status, row: allLines()[0] }).toEqual({
+          status,
+          row: ["Terminal 2", "on Evans-MacBook-Pro", "Not live"],
+        });
+        expect(screen.queryByTestId("on-screen")).toBeNull();
+        // Still the one this phone shows, for a screen reader too.
+        expect(
+          screen
+            .getByRole("button", { name: /^Terminal 2/ })
+            .getAttribute("aria-current"),
+        ).toBe("page");
+        act(() => setLinkStatus("live"));
+        expect(allLines()[0]).toEqual([
+          "Terminal 2",
+          "on Evans-MacBook-Pro",
+          "On screen",
+        ]);
+      } finally {
+        setLinkStatus("connecting");
+        cleanup();
+      }
+    }
   });
 
   it("names no computer it was not told, and still lists what the phone shows", async () => {

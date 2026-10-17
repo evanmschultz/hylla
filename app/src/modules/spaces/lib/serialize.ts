@@ -56,6 +56,11 @@ export type SerializedTab =
       tree: SerializedNode;
       blocks?: boolean;
       customTitle?: string;
+      /**
+       * The terminal service's name for it when last shown. A shell gone by
+       * the next launch is named by nothing else, and its tab stays (DL-661).
+       */
+      sessionTitle?: string;
     }
   | { kind: "editor"; path: string }
   | { kind: "preview"; url: string }
@@ -159,6 +164,7 @@ function serializeTab(tab: Tab, ptyOf: PtyOf): SerializedTab | null {
         tree: serializeNode(tab.paneTree, tab.activeLeafId, ptyOf),
         ...(tab.blocks && { blocks: true }),
         ...(tab.customTitle !== undefined && { customTitle: tab.customTitle }),
+        ...(tab.sessionTitle && { sessionTitle: tab.sessionTitle }),
       };
     case "editor":
       return { kind: "editor", path: tab.path };
@@ -361,6 +367,9 @@ function hydrateTab(
         activeLeafId,
         ...(s.blocks && { blocks: true }),
         ...(s.customTitle !== undefined && { customTitle: s.customTitle }),
+        // The service's name for a live shell replaces it once listed.
+        ...(typeof s.sessionTitle === "string" &&
+          s.sessionTitle !== "" && { sessionTitle: s.sessionTitle }),
       } satisfies TerminalTab;
     }
     case "editor":

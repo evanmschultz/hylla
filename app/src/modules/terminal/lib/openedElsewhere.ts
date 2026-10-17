@@ -11,8 +11,15 @@ export const OPENED_EVENT = "hylla:pty-opened";
  */
 const ADOPTING_WINDOW = "main";
 
-/** A terminal the desktop opened that no window asked for, and its shell. */
-export type OpenedElsewhere = { id: number; shellPid: number };
+/**
+ * A terminal the desktop opened that no window asked for, and its shell.
+ * `replaces`: the kept tab a phone started it in place of (DL-661).
+ */
+export type OpenedElsewhere = {
+  id: number;
+  shellPid: number;
+  replaces?: number;
+};
 
 const heard: OpenedElsewhere[] = [];
 const takers = new Set<(opened: OpenedElsewhere) => void>();

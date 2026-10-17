@@ -2,34 +2,133 @@ import {
   desktopSession,
   thisDevice,
 } from "@/modules/sidebar/lib/desktopSession";
+import type { Tab } from "@/modules/tabs";
+import { keptLeafFor, keptTabsOf } from "@/modules/terminal/lib/keptTabs";
 import {
   type OpenedElsewhere,
   takeOpenedElsewhere,
 } from "@/modules/terminal/lib/openedElsewhere";
+import {
+  onShellsAgain,
+  readShellsAgain,
+  settleUnreadShells,
+} from "@/modules/terminal/lib/reattach";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
 import { refreshTerminalNames } from "@/modules/terminal/lib/terminalNames";
-import { subscribeStartedOnDesktop } from "@/modules/terminal/lib/useTerminalSession";
-import { useEffect, useRef } from "react";
+import {
+  claimEndedShell,
+  endedNotice,
+  fillKeptLeaf,
+  ptyIdForLeaf,
+  subscribeEndedNotices,
+  subscribeStartedOnDesktop,
+} from "@/modules/terminal/lib/useTerminalSession";
+import { invoke } from "@tauri-apps/api/core";
+import { type RefObject, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 
 /**
  * On the desktop, once its tabs are restored: a tab for every terminal that
  * opens with no window asking, as one a phone starts, at once (DL-653 item
- * 1). `adopt` adds it without taking the screen.
+ * 1). `adopt` adds it without taking the screen. One a phone started in a
+ * kept tab's place goes into that tab instead, so both devices show one tab.
  */
 export function useTerminalsOpenedElsewhere(
   enabled: boolean,
   adopt: (pty: number) => void,
+  tabsRef: RefObject<Tab[]>,
 ): void {
   const adoptRef = useRef(adopt);
   adoptRef.current = adopt;
   useEffect(() => {
     if (!enabled) return;
     return takeOpenedElsewhere((opened: OpenedElsewhere) => {
-      adoptRef.current(opened.id);
+      const kept =
+        opened.replaces === undefined
+          ? null
+          : keptLeafFor(tabsRef.current, opened.replaces, endedNotice);
+      if (kept !== null) {
+        fillKeptLeaf(kept, opened.id);
+      } else {
+        adoptRef.current(opened.id);
+      }
       // Its name is the service's, the same the phone shows.
       void refreshTerminalNames();
     });
-  }, [enabled]);
+  }, [enabled, tabsRef]);
+}
+
+/**
+ * On the desktop: hands the computer every tab whose shell ended with nobody
+ * closing it (DL-661), whenever that changes, so every paired phone lists
+ * the same tabs, named and marked as they are here.
+ */
+export function usePublishKeptTabs(enabled: boolean, tabs: Tab[]): void {
+  const [changes, setChanges] = useState(0);
+  useEffect(() => subscribeEndedNotices(() => setChanges((n) => n + 1)), []);
+  const handed = useRef<string | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `changes` re-reads every pane's notice
+  useEffect(() => {
+    if (!enabled) return;
+    const kept = keptTabsOf(tabs, endedNotice);
+    const key = JSON.stringify(kept);
+    if (key === handed.current) return;
+    handed.current = key;
+    invoke("pty_kept_set", { tabs: kept }).catch((e: unknown) => {
+      // Handed again at the next change: nothing here may retry on a timer.
+      handed.current = null;
+      console.error("[hylla] handing the kept tabs to the phone list:", e);
+      toast.error("Your phone may not list this computer's ended tabs", {
+        id: "kept-tabs",
+        description: String(e),
+      });
+    });
+  }, [enabled, tabs, changes]);
+}
+
+/**
+ * On the desktop: a pane's "Try again" where the shells could not be read
+ * (DL-661 item 3) reads them again for every such pane. A live shell is taken
+ * back, a closed one's pane goes, another says why it ended, and a live shell
+ * no pane names gets a tab, as at a launch. A read that fails again keeps
+ * every pane as it is, with the new detail, and says so.
+ */
+export function useShellsReadAgain(
+  enabled: boolean,
+  tabsRef: RefObject<Tab[]>,
+  closePaneByLeaf: (leafId: number) => void,
+  adopt: (pty: number) => void,
+): void {
+  const closeRef = useRef(closePaneByLeaf);
+  closeRef.current = closePaneByLeaf;
+  const adoptRef = useRef(adopt);
+  adoptRef.current = adopt;
+  useEffect(() => {
+    if (!enabled) return;
+    return onShellsAgain(async () => {
+      const shells = await readShellsAgain();
+      const plan = settleUnreadShells(
+        tabsRef.current,
+        shells,
+        (leafId) => endedNotice(leafId)?.kind === "unread",
+        ptyIdForLeaf,
+      );
+      for (const [leafId, notice] of plan.ended)
+        claimEndedShell(leafId, notice);
+      for (const [leafId, pty] of plan.claims) fillKeptLeaf(leafId, pty);
+      for (const leafId of plan.closed) closeRef.current(leafId);
+      for (const pty of plan.untabbed) adoptRef.current(pty);
+      if (plan.untabbed.length > 0 || plan.claims.size > 0)
+        void refreshTerminalNames();
+      if (shells.kind === "failed") {
+        toast.error("Still could not read which terminals are running", {
+          id: "terminal-read",
+          description:
+            "Every saved tab is kept as it was. Each one shows the detail.",
+        });
+      }
+    });
+  }, [enabled, tabsRef]);
 }
 
 /**

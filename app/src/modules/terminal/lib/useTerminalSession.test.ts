@@ -243,6 +243,90 @@ describe("a terminal coming on screen", () => {
   });
 });
 
+// DL-661 item 3: the shells could not be read, so the old one may still run.
+// Enter in the pane does what its cover's button does: reads them again,
+// never a new shell beside one that may live.
+describe("a desktop pane whose shells could not be read", () => {
+  it("reads them again on Enter, and starts no shell", async () => {
+    const { onShellsAgain } = await import("./reattach");
+    const asked = vi.fn(async () => {});
+    const off = onShellsAgain(asked);
+    try {
+      const leafId = nextLeaf;
+      session.claimEndedShell(leafId, { kind: "unread", error: "refused" });
+      await mount();
+      termOf(leafId).type("\r");
+      await waitFor(() => expect(asked).toHaveBeenCalledTimes(1));
+      expect(ipc.commands()).not.toContain("pty_open");
+    } finally {
+      off();
+    }
+  });
+});
+
+// DL-661 on the phone: the terminal service restarted, and the desktop keeps
+// its tab on the ended shell. The phone's tab on it is that same tab: it
+// shows the ended state the desktop shows, attaches to nothing, and its
+// "Start a new shell" starts one on the computer in that tab's place.
+describe("a phone tab on a terminal the desktop keeps ended", () => {
+  const kept = {
+    id: 3,
+    cols: 0,
+    rows: 0,
+    shell_pid: 0,
+    kept: { name: "workspace", why: "stopped" as const },
+  };
+
+  afterEach(() => session.setKeptOnDesktop([]));
+
+  it("opens on the ended state and attaches nothing", async () => {
+    session.setKeptOnDesktop([kept]);
+    const desktop = new DesktopMirror(ipc, local);
+    const connection = await desktop.connection();
+    const { leafId } = await mount({ connection, sessionId: 3 });
+    await waitFor(() =>
+      expect(session.endedNotice(leafId)).toEqual({
+        kind: "ended",
+        why: "stopped",
+      }),
+    );
+    expect(ipc.commands()).not.toContain("remote_pty_attach");
+  });
+
+  it("an open tab learns its terminal is kept the moment the list says so", async () => {
+    const { leafId } = await mountRemote();
+    expect(session.endedNotice(leafId)).toBe(null);
+    session.setKeptOnDesktop([kept]);
+    expect(session.endedNotice(leafId)).toEqual({
+      kind: "ended",
+      why: "stopped",
+    });
+  });
+
+  it("Start a new shell starts one on the computer in the kept tab's place", async () => {
+    session.setKeptOnDesktop([kept]);
+    const desktop = new DesktopMirror(ipc, local);
+    const connection = await desktop.connection();
+    ipc.answer = (cmd, args) =>
+      cmd === "pty_open" ? { id: 12, shellPid: 1200 } : local(cmd, args);
+    const { leafId } = await mount({ connection, sessionId: 3 });
+    await waitFor(() => expect(session.endedNotice(leafId)).not.toBe(null));
+    const started: unknown[] = [];
+    const off = session.subscribeStartedOnDesktop((leaf, opened) =>
+      started.push([leaf, opened]),
+    );
+    try {
+      await session.startKeptOnDesktop(leafId);
+      expect([
+        (ipc.argsOf("pty_open")[0] as { replaces?: number }).replaces,
+        started,
+      ]).toEqual([3, [[leafId, { id: 12, shellPid: 1200 }]]]);
+    } finally {
+      off();
+    }
+  });
+});
+
 describe("useTerminalSession remote leaf", () => {
   it("close() sends no kill: disposing a remote leaf detaches the socket only", async () => {
     const { mod, leafId, connection } = await mountRemote();

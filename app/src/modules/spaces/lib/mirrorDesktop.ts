@@ -8,12 +8,18 @@ import type { Tab } from "@/modules/tabs/lib/useTabs";
  * that opens a second shell on the same Mac mirrors nothing.
  */
 
-/** Ids are handed out in order, so the highest is the session opened last. */
+/**
+ * Ids are handed out in order, so the highest is the session opened last. A
+ * kept tab has no shell to mirror, so it is never the one launch opens.
+ */
 export function newestDesktopSession(
   sessions: DesktopSessionInfo[],
 ): DesktopSessionInfo | null {
   let newest: DesktopSessionInfo | null = null;
-  for (const s of sessions) if (newest === null || s.id > newest.id) newest = s;
+  for (const s of sessions) {
+    if (s.kept !== undefined) continue;
+    if (newest === null || s.id > newest.id) newest = s;
+  }
   return newest;
 }
 
@@ -45,17 +51,20 @@ export function desktopTabsOf(tabs: Tab[]): DesktopTab[] {
 /**
  * Tabs the desktop no longer has: their number is not listed, or is listed
  * for another shell. The desktop numbers its terminals afresh each launch, so
- * a number alone would reattach a saved tab to a stranger's shell.
+ * a number alone would reattach a saved tab to a stranger's shell. A number
+ * the desktop keeps as an ended tab is that tab: its shell is gone, but the
+ * tab is not (DL-661), and a number is never handed out again.
  */
 export function goneDesktopTabs(
   tabs: DesktopTab[],
   sessions: DesktopSessionInfo[],
 ): DesktopTab[] {
   return tabs.filter((t) => {
-    const live = sessions.find((s) => s.id === t.sessionId);
+    const listed = sessions.find((s) => s.id === t.sessionId);
+    if (listed?.kept !== undefined) return false;
     return (
-      live === undefined ||
-      (t.shellPid !== undefined && live.shell_pid !== t.shellPid)
+      listed === undefined ||
+      (t.shellPid !== undefined && listed.shell_pid !== t.shellPid)
     );
   });
 }

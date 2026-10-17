@@ -1597,12 +1597,60 @@ describe("phone boot", () => {
     await waitFor(
       () =>
         expect(document.body.textContent).toContain(
-          "Closed “Terminal 5”: the computer no longer has that terminal.",
+          "“Terminal 5” is no longer on your computer.",
         ),
       { timeout: 20_000 },
     );
     const lists = socket.calls.filter((c) => c.cmd === "remote_sessions");
     expect(lists.length).toBeGreaterThanOrEqual(2);
+  }, 90_000);
+
+  // DL-660, DL-661 (proof 4 H7): the terminal service restarted and nobody
+  // closed anything. The desktop keeps its tab, shell ended, and lists it.
+  // The phone stays on that same tab, says what the desktop's tab says, and
+  // lists it by the desktop's name: no "Closed", no board, no empty list.
+  it("stays on a tab the desktop keeps ended, says so, and lists it by the desktop's name", async () => {
+    desktop = new FakeDesktop();
+    desktop.sessions = [{ id: 5, cols: 80, rows: 24, shell_pid: 200 }];
+    const socket = await bootPaired();
+    await waitFor(() => expect(attached(socket)).toEqual([5]), {
+      timeout: 20_000,
+    });
+
+    desktop.sessions = [
+      {
+        id: 5,
+        cols: 0,
+        rows: 0,
+        shell_pid: 0,
+        kept: { name: "workspace", why: "stopped" },
+      } as (typeof desktop.sessions)[number],
+    ];
+    act(() =>
+      socket.link.end({ kind: "error", message: "terminal service restarted" }),
+    );
+
+    await waitFor(
+      () =>
+        expect(document.body.textContent).toContain(
+          "This terminal's shell ended when the terminal service stopped.",
+        ),
+      { timeout: 20_000 },
+    );
+    const said = document.body.textContent ?? "";
+    const bar = await screen.findByRole("navigation", { name: "Main" });
+    fireEvent.click(within(bar).getByRole("button", { name: /^Terminals/ }));
+    const drawer = await screen.findByRole("dialog", { name: "Sidebar" });
+    const rows = await within(drawer).findAllByRole("listitem");
+    expect({
+      closed: said.includes("Closed"),
+      gone: said.includes("no longer on your computer"),
+      rows: rows.map((r) => r.textContent ?? ""),
+    }).toEqual({
+      closed: false,
+      gone: false,
+      rows: [expect.stringMatching(/^workspace.*On screen.*Shell ended$/)],
+    });
   }, 90_000);
 
   // DL-645 item 1, DL-653 item 1: the phone never owns a terminal. Launch
@@ -1643,7 +1691,7 @@ describe("phone boot", () => {
       rows: rows.length,
       opens: socket.calls.filter((c) => c.cmd === "pty_open").length,
       closed: document.body.textContent?.includes(
-        "no longer has that terminal",
+        "is no longer on your computer",
       ),
     }).toEqual({ rows: 1, opens: 1, closed: false });
   }, 120_000);

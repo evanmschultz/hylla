@@ -70,6 +70,11 @@ export type StartRequest = {
   blocks: boolean;
   shell: string | undefined;
   replayRingBytes: number;
+  /**
+   * The kept tab this shell starts in place of (DL-661): the computer puts it
+   * in that tab rather than a new one.
+   */
+  replaces?: number;
 };
 
 /**
@@ -90,6 +95,7 @@ export async function startOnDesktop(
       blocks: request.blocks,
       shell: request.shell ?? null,
       replayRingBytes: request.replayRingBytes,
+      replaces: request.replaces ?? null,
     });
   } catch (e) {
     throw refusal(e);

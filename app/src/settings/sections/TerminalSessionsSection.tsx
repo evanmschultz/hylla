@@ -18,6 +18,11 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
+import {
+  markClosedHere,
+  unmarkClosedHere,
+} from "@/modules/terminal/lib/closedHere";
 import {
   folderName,
   refreshTerminalNames,
@@ -115,15 +120,20 @@ export function TerminalSessionsSection() {
   }, []);
 
   const nameOf = (s: TerminalSession) => names.get(s.id) ?? `Terminal ${s.id}`;
+  // A finger needs 44 pt; a pointer keeps the row compact.
+  const size = isPhoneBuild() ? "touch" : "sm";
 
   const close = async (s: TerminalSession) => {
     setBusy(true);
     forget();
+    // Before the call: the computer's list can drop it before the call returns.
+    markClosedHere(s.id, s.shellPid);
     try {
       // Ended, not let go: the tab showing it hears the exit and closes.
       await invoke("pty_end", { id: s.id });
       await refreshTerminalNames();
     } catch (err) {
+      unmarkClosedHere(s.id, s.shellPid);
       setActionError({
         id: s.id,
         text: `Could not close “${nameOf(s)}”: ${message(err)}`,
@@ -251,12 +261,12 @@ export function TerminalSessionsSection() {
                     placeholder="Leave empty to use its folder and program"
                     className="min-w-0 flex-1"
                   />
-                  <Button type="submit" size="sm" disabled={busy}>
+                  <Button type="submit" size={size} disabled={busy}>
                     Save
                   </Button>
                   <Button
                     type="button"
-                    size="sm"
+                    size={size}
                     variant="ghost"
                     onClick={() => {
                       setRenaming(null);
@@ -289,7 +299,7 @@ export function TerminalSessionsSection() {
                   <div className="flex shrink-0 gap-2">
                     <Button
                       variant="outline"
-                      size="sm"
+                      size={size}
                       disabled={busy}
                       aria-label={`Rename ${nameOf(s)}`}
                       onClick={() => {
@@ -301,7 +311,7 @@ export function TerminalSessionsSection() {
                     </Button>
                     <Button
                       variant="outline"
-                      size="sm"
+                      size={size}
                       disabled={busy || s.ended !== null}
                       aria-label={`Reset ${nameOf(s)}`}
                       title="Turns off mouse reporting and the full-screen mode a killed program left on"
@@ -311,7 +321,7 @@ export function TerminalSessionsSection() {
                     </Button>
                     <Button
                       variant="outline"
-                      size="sm"
+                      size={size}
                       disabled={busy}
                       aria-label={`Close ${nameOf(s)}`}
                       onClick={() => {
@@ -332,7 +342,7 @@ export function TerminalSessionsSection() {
       <div>
         <Button
           variant="outline"
-          size="sm"
+          size={size}
           disabled={busy}
           onClick={() => {
             forget();
@@ -356,8 +366,7 @@ export function TerminalSessionsSection() {
             </AlertDialogTitle>
             <AlertDialogDescription>
               Its shell ends, and so does everything running in it. Unsaved work
-              in it is lost. Its tab closes, or says the shell ended if it is
-              not showing.
+              in it is lost. It closes on every device.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -128,6 +128,120 @@ export function claimLiveShells(tabs: Tab[], shells: BootShells): Claimed {
 }
 
 /**
+ * Reads which shells live again, as a loading page does, for panes the first
+ * read could not. Unlike that read it cuts no shown tab off its shell.
+ */
+export async function readShellsAgain(): Promise<BootShells> {
+  try {
+    const got = await invoke<{
+      live: number[];
+      closed: number[];
+      ended: ShellsEnded;
+    }>("pty_shells_read");
+    return {
+      kind: "read",
+      live: new Set(got.live),
+      closed: new Set(got.closed),
+      ended: got.ended,
+    };
+  } catch (e) {
+    return { kind: "failed", error: String(e) };
+  }
+}
+
+/** Who reads the shells again: the window, which holds the tabs. */
+let readAgain: (() => Promise<void>) | null = null;
+
+/** The window takes "Try again" from every pane; one at a time. */
+export function onShellsAgain(fn: () => Promise<void>): () => void {
+  readAgain = fn;
+  return () => {
+    if (readAgain === fn) readAgain = null;
+  };
+}
+
+/** A pane's "Try again": every pane the first read could not, read again. */
+export async function askShellsAgain(): Promise<void> {
+  if (readAgain === null) {
+    // Nothing is there to read them: said, never a button that does nothing.
+    console.error("[hylla] Try again on a terminal: no window reads shells");
+    toast.error("Could not read which terminals are running", {
+      id: "terminal-read",
+      description: "This window cannot read them. Restart Hylla to try again.",
+    });
+    return;
+  }
+  await readAgain();
+}
+
+/** What a second read means for the panes the first could not read. */
+export type UnreadSettled = {
+  /** Leaf id to the live shell it takes back. */
+  claims: Map<number, number>;
+  /** Panes whose shell a person closed: they go (DL-660 item 2). */
+  closed: number[];
+  /** Leaf id to what it says now in place of a shell. */
+  ended: Map<number, EndedNotice>;
+  /** Live shells no pane names, each owed a tab of its own, as at a launch. */
+  untabbed: number[];
+};
+
+/**
+ * The same rules as {@link claimLiveShells}, for only the panes `unread`
+ * names; every other pane is as it is. `held` is the shell a pane shows now.
+ * A read that fails again changes nothing but the words each pane says.
+ */
+export function settleUnreadShells(
+  tabs: readonly Tab[],
+  shells: BootShells,
+  unread: (leafId: number) => boolean,
+  held: (leafId: number) => number | null,
+): UnreadSettled {
+  const out: UnreadSettled = {
+    claims: new Map(),
+    closed: [],
+    ended: new Map(),
+    untabbed: [],
+  };
+  const named = new Set<number>();
+  const asked: [number, number][] = [];
+  for (const t of tabs) {
+    if (t.kind !== "terminal" || t.remote) continue;
+    const saved = new Map<number, number>();
+    const walk = (node: PaneNode) => {
+      if (isLeaf(node)) {
+        if (node.pty !== undefined) saved.set(node.id, node.pty);
+      } else for (const c of node.children) walk(c);
+    };
+    walk(t.paneTree);
+    for (const leafId of leafIds(t.paneTree)) {
+      const pty = held(leafId) ?? saved.get(leafId);
+      if (pty === undefined) continue;
+      named.add(pty);
+      if (unread(leafId)) asked.push([leafId, pty]);
+    }
+  }
+  if (shells.kind === "unasked") return out;
+  if (shells.kind === "failed") {
+    for (const [leafId] of asked)
+      out.ended.set(leafId, { kind: "unread", error: shells.error });
+    return out;
+  }
+  const taken = new Set<number>();
+  for (const [leafId, pty] of asked) {
+    if (shells.live.has(pty) && !taken.has(pty)) {
+      taken.add(pty);
+      out.claims.set(leafId, pty);
+    } else if (shells.closed.has(pty)) out.closed.push(leafId);
+    else out.ended.set(leafId, { kind: "ended", why: shells.ended });
+  }
+  out.untabbed = [...shells.live]
+    .filter((pty) => !named.has(pty))
+    .sort((a, b) => a - b);
+  return out;
+}
+
+/**
  * Tells the person, once, that the desktop could not say which shells are
  * running, so every saved tab was kept as it was. The detail is on each pane.
  */
@@ -136,7 +250,7 @@ export function sayShellsUnread(): void {
   toast.error("Could not read which terminals are running", {
     id: "terminal-read",
     description:
-      "Every saved tab is kept as it was. Each one shows the detail and can start a new shell.",
+      "Every saved tab is kept as it was. Each one shows the detail and can read them again.",
   });
 }
 

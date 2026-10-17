@@ -13,6 +13,7 @@ import * as React from "react";
 import { createPortal } from "react-dom";
 import { useTerminalOwnerSlot } from "./lib/keysSlot";
 import {
+  DESKTOP_CONNECTION,
   DESKTOP_DEVICE,
   DESKTOP_NAME,
   type OwnerState,
@@ -50,8 +51,16 @@ export function TerminalOwnerCursor({
   onTap,
   onLose,
   inStrip = true,
+  live,
 }: {
   pty: number | null;
+  /**
+   * Who is on the link now, where this app can read it (the desktop). A
+   * device with control that is not on it still has control (DL-660), and is
+   * said to be away. With nobody on it, this app's own control is no question
+   * worth a mark.
+   */
+  live?: readonly LiveConnection[];
   /**
    * Runs when another device takes control from this one. A phone puts its
    * keyboard away there: what it types no longer goes in.
@@ -94,6 +103,7 @@ export function TerminalOwnerCursor({
   if (pty === null || state.held === "nobody") return null;
 
   if (state.held === "me") {
+    if (live !== undefined && !sharedWithAnotherDevice(live)) return null;
     const dot = (
       <span
         aria-hidden="true"
@@ -139,6 +149,10 @@ export function TerminalOwnerCursor({
     touch || isPhoneBuild()
       ? "Tap to take control."
       : "Click or type to take control.";
+  const away =
+    live !== undefined &&
+    state.connection !== DESKTOP_CONNECTION &&
+    !live.some((c) => c.connection === state.connection);
 
   return (
     // Keyboard focus stays in the terminal beneath, where typing takes
@@ -160,7 +174,7 @@ export function TerminalOwnerCursor({
     >
       {/* One idea per line: who has it, then what to do. */}
       <span className="text-body text-foreground">
-        {whoHasIt(state.device)} has control.
+        {whoHasIt(state.device)} has control{away ? " · not connected" : ""}.
       </span>
       <span className="text-small text-muted-foreground">{how}</span>
       {refused !== null && (
@@ -199,16 +213,20 @@ export function focusAfresh(focus: (() => void) | undefined): void {
  * Whether the question "who holds this terminal?" has a second answer. Enrolment
  * says who MAY connect, so the LIVE list is what this reads.
  */
-export function sharedWithAnotherDevice(live: LiveConnection[]): boolean {
+export function sharedWithAnotherDevice(
+  live: readonly LiveConnection[],
+): boolean {
   return live.length > 0;
 }
 
 /**
  * The cursor for a terminal THIS desktop owns, whose session id arrives late.
  *
- * Drawn only while a device is actually on the link. Who holds a terminal
- * nobody else can reach is not a question, and answering it would put a mark on
- * every terminal of every user who has never paired a phone.
+ * Its own control is marked only while a device is on the link: who holds a
+ * terminal nobody else can reach is not a question, and answering it would put
+ * a mark on every terminal of every user who has never paired a phone. A phone
+ * with control is drawn whether or not it is on the link, because control
+ * outlives the link (DL-660).
  */
 export function LeafOwnerCursor({
   leafId,
@@ -227,13 +245,15 @@ export function LeafOwnerCursor({
     () => null,
   );
   const { live } = usePhoneLink(tauriPhoneLinkClient);
-  if (!sharedWithAnotherDevice(live)) return null;
+  // A phone reads no link list of its own: only the desktop knows who is on it.
+  if (isPhoneBuild() && !sharedWithAnotherDevice(live)) return null;
   return (
     <TerminalOwnerCursor
       pty={pty}
       onTap={onTap}
       onLose={onLose}
       inStrip={inStrip}
+      live={live}
     />
   );
 }

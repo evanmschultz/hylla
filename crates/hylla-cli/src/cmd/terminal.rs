@@ -53,8 +53,8 @@ pub enum TerminalReport {
     List {
         /// The terminal service's socket: one per data root.
         service: String,
-        /// False when no service runs there: no terminal has run on this data
-        /// root since the machine started.
+        /// False when no service runs there: none ever ran, or the one that
+        /// ran stopped and its terminals ended with it.
         service_running: bool,
         terminals: Vec<TerminalEntry>,
         /// Sessions the service holds that the desktop app did not name.
@@ -75,8 +75,14 @@ impl TerminalReport {
                 service_running: false,
                 ..
             } => format!(
-                "0 terminals: no terminal service is running on {service}, so no terminal has \
-                 run on this data folder since the machine started"
+                "0 terminals: no terminal service is running on {service}. If one ran, it has \
+                 stopped, and any terminals it held ended with it. The desktop app starts it \
+                 again when a terminal opens"
+            ),
+            Self::List {
+                service, terminals, ..
+            } if terminals.is_empty() => format!(
+                "0 terminals: the terminal service on {service} is running and holds no terminals"
             ),
             Self::List {
                 service,
@@ -387,6 +393,33 @@ mod tests {
         )
         .expect_err("nothing to close");
         assert!(none.to_string().contains("no terminal 4"), "{none}");
+    }
+
+    /// A service that was killed leaves its socket behind and holds nothing;
+    /// a service started again holds no terminal. Neither is told that no
+    /// terminal ever ran.
+    #[test]
+    fn a_killed_or_restarted_service_is_never_said_to_have_run_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("killed.sock");
+        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        let killed = act(&socket, TIMEOUT, GRACE, TerminalAction::List)
+            .unwrap()
+            .human();
+        assert!(
+            !killed.contains("since the machine started")
+                && killed.contains("has stopped, and any terminals it held ended with it"),
+            "{killed}"
+        );
+
+        let (_dir, socket) = daemon();
+        let restarted = act(&socket, TIMEOUT, GRACE, TerminalAction::List)
+            .unwrap()
+            .human();
+        assert!(
+            restarted.contains("is running and holds no terminals"),
+            "{restarted}"
+        );
     }
 
     #[test]

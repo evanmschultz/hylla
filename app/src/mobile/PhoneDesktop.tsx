@@ -6,8 +6,11 @@ import { ConnectionError, type LinkRoute } from "@/lib/remote/connection";
 import type { CloseInfo } from "@/lib/remote/frames";
 import { LinkDot, type LinkTone } from "@/lib/remote/LinkDot";
 import {
+  clearLinkInfos,
   clearLinkNotices,
+  linkInfos,
   linkNotices,
+  onLinkInfos,
   onLinkNotices,
   onRedialRequest,
   setLinkBandShown,
@@ -38,7 +41,7 @@ import {
 } from "./lastFault";
 import { localNetworkFix } from "./localNetwork";
 import { useFollowSystemTheme } from "./mobileTheme";
-import { loadLinkDeclaration } from "./phoneStore";
+import { loadLinkDeclaration, phoneStore } from "./phoneStore";
 import { type PushNotice, registerPush } from "./push";
 import {
   answersWithin,
@@ -162,24 +165,72 @@ class AppCrash extends React.Component<
 }
 
 /**
- * The notification notice the person put away, for the life of this launch.
- * Every link registers again, and a pairing again mounts a new screen, so a
+ * The notification notice the person put away. Every link registers again, a
+ * pairing again mounts a new screen, and every launch registers again, so a
  * notice kept only in the screen's state came back on each: the same words,
- * already dismissed. A different notice is new news and shows.
+ * already answered. It is kept in the phone's own store; a different notice
+ * is new news and shows.
  */
-let pushPutAway: string | null = null;
+const PUSH_PUT_AWAY_KEY = "notifications.put_away";
+
+/** This launch's copy of the stored one; `undefined` until it is read. */
+let pushPutAway: string | null | undefined;
 
 function pushKey(notice: PushNotice): string {
   return notice.kind === "denied" ? "denied" : `failed\n${notice.why}`;
 }
 
-function dismissedPush(notice: PushNotice | null): boolean {
-  return notice !== null && pushKey(notice) === pushPutAway;
+async function putAwayPushKey(): Promise<string | null> {
+  if (pushPutAway !== undefined) return pushPutAway;
+  try {
+    const held = await phoneStore().get<unknown>(PUSH_PUT_AWAY_KEY);
+    pushPutAway = typeof held === "string" ? held : null;
+  } catch (e) {
+    // The notice then shows again, which says nothing false.
+    console.error(
+      "hylla: the dismissed notification notice could not be read:",
+      e,
+    );
+    pushPutAway = null;
+  }
+  return pushPutAway;
 }
 
-/** Test seam: a fresh launch, with nothing put away. */
+/** Keeps `key` (or, with null, forgets the one kept) past this launch. */
+async function keepPushPutAway(key: string | null): Promise<void> {
+  if (pushPutAway === key) return;
+  pushPutAway = key;
+  try {
+    const s = phoneStore();
+    if (key === null) await s.delete(PUSH_PUT_AWAY_KEY);
+    else await s.set(PUSH_PUT_AWAY_KEY, key);
+    await s.save();
+  } catch (e) {
+    // It still stays away for this launch.
+    console.error(
+      "hylla: the dismissed notification notice could not be kept:",
+      e,
+    );
+  }
+}
+
+/**
+ * The notice to show for what registering said. A registration that works
+ * forgets the one put away, so a later "no" is news again.
+ */
+async function pushToShow(
+  notice: PushNotice | null,
+): Promise<PushNotice | null> {
+  if (notice === null) {
+    await keepPushPutAway(null);
+    return null;
+  }
+  return pushKey(notice) === (await putAwayPushKey()) ? null : notice;
+}
+
+/** Test seam: a fresh launch, which reads what was put away from the store. */
 export function resetPushDismissal(): void {
-  pushPutAway = null;
+  pushPutAway = undefined;
 }
 
 /** A run of failed dials: how many, and how many of them the desktop refused. */
@@ -370,7 +421,7 @@ export function PhoneDesktop({
   const [push, setPush] = React.useState<PushNotice | null>(null);
   const pushDenied = push?.kind === "denied";
   const putPushAway = React.useCallback(() => {
-    if (push !== null) pushPutAway = pushKey(push);
+    if (push !== null) void keepPushPutAway(pushKey(push));
     setPush(null);
   }, [push]);
   const [appLabel, setAppLabel] = React.useState("Hylla");
@@ -592,9 +643,11 @@ export function PhoneDesktop({
       const link = dialled;
       installRpcLink(link);
       client.current = link;
-      void registerPush(link).then((notice) => {
-        if (live) setPush(dismissedPush(notice) ? null : notice);
-      });
+      void registerPush(link)
+        .then(pushToShow)
+        .then((notice) => {
+          if (live) setPush(notice);
+        });
       link.onClose((reason) => down(reason.message, reason.close));
       if (!mountedRef.current) {
         const DesktopApp = await appLoader.current();
@@ -881,6 +934,7 @@ export function PhoneDesktop({
   const offerReconnect = aliveOff !== null;
   const body = bodyOf(state);
   const lost = React.useSyncExternalStore(onLinkNotices, linkNotices);
+  const done = React.useSyncExternalStore(onLinkInfos, linkInfos);
 
   const routeLine =
     state.kind === "live" && state.route !== null
@@ -1046,6 +1100,24 @@ export function PhoneDesktop({
             ))}
           </div>
           <Button variant="outline" size="touch" onClick={clearLinkNotices}>
+            Dismiss
+          </Button>
+        </div>
+      ) : null}
+      {/* What the person did, reported: no fault, so not red and not under
+          the errors' Dismiss. */}
+      {done.length > 0 ? (
+        <div
+          role="status"
+          data-tone="info"
+          className="flex shrink-0 items-center gap-2 border-t bg-muted px-3 py-1 text-body"
+        >
+          <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+            {done.map((line) => (
+              <p key={line}>{line}</p>
+            ))}
+          </div>
+          <Button variant="outline" size="touch" onClick={clearLinkInfos}>
             Dismiss
           </Button>
         </div>

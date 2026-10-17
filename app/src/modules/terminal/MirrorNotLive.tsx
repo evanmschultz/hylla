@@ -12,6 +12,7 @@ import {
 } from "@/lib/remote/linkStatus";
 import * as React from "react";
 import { useDesktopName } from "./lib/desktopName";
+import { leafHasScreen, subscribeLeafScreen } from "./lib/leafScreen";
 import { TYPING_NOT_SENT } from "./lib/linkAwayWords";
 import { TerminalCover } from "./TerminalCover";
 
@@ -38,6 +39,18 @@ function notLive(came: boolean): MirrorShown {
 }
 
 /**
+ * No screen has come to a view that is still open over a link up or dialling.
+ * Its grid is empty, so nothing on it can be stale and there is no moment to
+ * wait out: it is on its way.
+ */
+function onItsWay(
+  came: boolean,
+  connection?: Pick<RemoteConnection, "state">,
+): boolean {
+  return !came && connection?.state !== "closed" && linkStatus() !== "lost";
+}
+
+/**
  * What a mirrored terminal's screen is, and whether the desktop has answered
  * its attach. The answer declares how long the desktop holds typing, so only
  * an answered view holds what is typed while the link is away.
@@ -46,7 +59,11 @@ export function useMirrorShown(connection: RemoteConnection): {
   shown: MirrorShown;
   answered: boolean;
 } {
-  const [shown, setShown] = React.useState<MirrorShown>("live");
+  // Said from the first paint: an empty grid is not a screen a moment old,
+  // and the wait would be a blank pane with nothing said over it.
+  const [shown, setShown] = React.useState<MirrorShown>(() =>
+    onItsWay(connection.drawn === true, connection) ? "connecting" : "live",
+  );
   const [answered, setAnswered] = React.useState(false);
   React.useEffect(() => {
     if (connection.onStreaming === undefined) return;
@@ -75,6 +92,11 @@ export function useMirrorShown(connection: RemoteConnection): {
       if ((streaming && came) || connection.state === "closed") {
         waited = false;
         setShown("live");
+        return;
+      }
+      if (onItsWay(came, connection)) {
+        waited = true;
+        setShown("connecting");
         return;
       }
       timer = setTimeout(() => {
@@ -165,22 +187,31 @@ const FIRST_SCREEN_ON_ITS_WAY = "Its first screen is on its way.";
  * to lose: its output rides the link, so it is live exactly while the link is.
  */
 export function LinkLiveCover({
+  leafId,
   children,
 }: {
+  leafId: number;
   children?: React.ReactNode;
 }): React.ReactNode {
-  const [shown, setShown] = React.useState<MirrorShown>("live");
+  const [shown, setShown] = React.useState<MirrorShown>(() =>
+    onItsWay(leafHasScreen(leafId)) ? "connecting" : "live",
+  );
+  const status = React.useSyncExternalStore(onLinkStatus, linkStatus);
   React.useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
-    // Its screen comes over the link, so one has come once the link has been
-    // live; before the first dial lands the grid is empty.
-    let came = false;
+    // A live link is not a screen: a terminal just opened has an empty grid
+    // until its first bytes come.
+    let came = leafHasScreen(leafId);
     let waited = false;
     const read = (status: LinkStatus) => {
       if (timer !== null) clearTimeout(timer);
       timer = null;
+      if (onItsWay(came)) {
+        waited = true;
+        setShown("connecting");
+        return;
+      }
       if (status === "live") {
-        came = true;
         waited = false;
         setShown("live");
         return;
@@ -200,19 +231,29 @@ export function LinkLiveCover({
       }, NOT_LIVE_AFTER_MS);
     };
     const off = onLinkStatus(read);
+    const offScreen = subscribeLeafScreen(() => {
+      const now = leafHasScreen(leafId);
+      if (now === came) return;
+      came = now;
+      read(linkStatus());
+    });
     read(linkStatus());
     return () => {
       if (timer !== null) clearTimeout(timer);
       off();
+      offScreen();
     };
-  }, []);
+  }, [leafId]);
   if (shown === "live") return children;
   // Its writes go over the link and fail while it is away: nothing holds them.
   return (
     <NotLiveCover
       shown={shown}
       typing={TYPING_NOT_SENT}
-      waiting={TYPING_NOT_SENT_YET}
+      // Over a live link only the screen is still to come.
+      waiting={
+        status === "live" ? FIRST_SCREEN_ON_ITS_WAY : TYPING_NOT_SENT_YET
+      }
     />
   );
 }

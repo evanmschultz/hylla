@@ -73,6 +73,8 @@ pub(crate) struct OpenRequest {
     /// when no window asked, as for a terminal a phone starts: every window
     /// hears [`OPENED_EVENT`], and the main window alone binds it.
     pub page: Option<session::Page>,
+    /// The kept tab this shell is started in place of; see [`Opened::replaces`].
+    pub replaces: Option<u32>,
 }
 
 /// What every window, and every paired phone, hears of an agent in a
@@ -93,6 +95,110 @@ pub(crate) const OPENED_EVENT: &str = "hylla:pty-opened";
 pub(crate) struct Opened {
     pub id: u32,
     pub shell_pid: u32,
+    /// The kept tab this shell was started in place of, from a phone's "Start
+    /// a new shell": the desktop window puts it in that tab, not a new one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<u32>,
+}
+
+/// Why a kept tab's shell is gone, in the words the desktop window uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeptWhy {
+    /// The computer restarted.
+    Restart,
+    /// The terminal service stopped.
+    Stopped,
+    /// The window could not read which shells are running.
+    Unread,
+}
+
+/// A desktop tab whose shell is gone though nobody closed it (DL-661). Only
+/// the window knows its tabs, so it hands them here, and every paired phone
+/// lists them as the desktop shows them: one truth on both devices.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct KeptTab {
+    /// The terminal's number, which is never handed out again.
+    pub id: u32,
+    /// The tab's name on the desktop.
+    pub name: String,
+    pub why: KeptWhy,
+}
+
+static KEPT: LazyLock<Mutex<Vec<KeptTab>>> = LazyLock::new(Mutex::default);
+
+fn kept_tabs() -> Vec<KeptTab> {
+    KEPT.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// The tabs as a phone may show them: each named, the name one plain line.
+fn checked_kept(tabs: Vec<KeptTab>) -> Result<Vec<KeptTab>, String> {
+    tabs.into_iter()
+        .map(|tab| {
+            // Window text a phone draws: control bytes go, so none can drive
+            // a terminal's grid or break the row's one line.
+            let name: String = tab
+                .name
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
+            let name = name.trim().to_owned();
+            if name.is_empty() {
+                return Err(format!("pty_kept_set: tab {} has no name", tab.id));
+            }
+            Ok(KeptTab { name, ..tab })
+        })
+        .collect()
+}
+
+/// The desktop window's kept tabs, replacing the last it gave. Every list on
+/// every device hears of a change at once.
+#[tauri::command]
+pub fn pty_kept_set(app: tauri::AppHandle, tabs: Vec<KeptTab>) -> Result<(), String> {
+    let tabs = checked_kept(tabs)?;
+    let changed = {
+        let mut kept = KEPT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let changed = *kept != tabs;
+        *kept = tabs;
+        changed
+    };
+    if changed {
+        tell_kept(&app);
+    }
+    Ok(())
+}
+
+/// What `remote_sessions` answers: every live terminal a phone can attach, then
+/// each kept tab no live terminal holds the number of, ended, with its name.
+pub(crate) fn phone_listing(live: &[RemoteSessionInfo], kept: &[KeptTab]) -> serde_json::Value {
+    let mut out: Vec<serde_json::Value> = live
+        .iter()
+        .map(|s| {
+            serde_json::json!({
+                "id": s.id, "cols": s.cols, "rows": s.rows, "shell_pid": s.shell_pid,
+            })
+        })
+        .collect();
+    for tab in kept {
+        if live.iter().any(|s| s.id == tab.id) {
+            continue;
+        }
+        // No shell, so no size and no pid: the phone attaches nothing to it.
+        out.push(serde_json::json!({
+            "id": tab.id, "cols": 0, "rows": 0, "shell_pid": 0,
+            "kept": { "name": tab.name, "why": tab.why },
+        }));
+    }
+    serde_json::Value::Array(out)
+}
+
+/// [`phone_listing`] as this desktop stands now.
+pub(crate) fn phone_sessions() -> serde_json::Value {
+    phone_listing(&desktop_sessions(), &kept_tabs())
 }
 
 /// The desktop preference `pty_open`'s `replayRingBytes` carries.
@@ -123,6 +229,7 @@ pub async fn pty_open(
         shell,
         replay_ring_bytes: Some(replay_ring_bytes),
         page: Some((on_data, on_exit)),
+        replaces: None,
     };
     open(app, &state, &registry, request)
         .await
@@ -145,6 +252,7 @@ pub(crate) async fn open<R: tauri::Runtime>(
         shell,
         replay_ring_bytes,
         page,
+        replaces,
     } = request;
     let asked_by_a_window = page.is_some();
     let workspace = WorkspaceEnv::from_option(workspace);
@@ -188,6 +296,7 @@ pub(crate) async fn open<R: tauri::Runtime>(
     let opened = Opened {
         id,
         shell_pid: session.shell_pid,
+        replaces,
     };
     state.sessions.write().unwrap().insert(id, session);
     // The shell can exit before this insert (instant failure, `exit` in an rc
@@ -867,6 +976,15 @@ fn tell_listed<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: u32) {
     }
 }
 
+/// The kept tabs changed: every list reads them again. No one number moved,
+/// so the word names none.
+fn tell_kept<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    use tauri::Emitter;
+    if let Err(e) = app.emit(SESSIONS_EVENT, serde_json::Value::Null) {
+        log::warn!("kept tabs: telling the windows and phones the list changed: {e}");
+    }
+}
+
 /// What every window, and every phone listening, hears when a terminal is
 /// renamed.
 pub(crate) const RENAMED_EVENT: &str = "hylla:pty-renamed";
@@ -1113,8 +1231,9 @@ fn shell_has_children(shell_pid: u32) -> bool {
 /// filling the replay ring until a tab reattaches; the page gives any that no
 /// saved tab claims a tab of its own, and closes none. On a fresh launch
 /// these are the sessions the daemon kept from the last one. Fails when the
-/// daemon cannot say which shells live or which a person closed: the page
-/// then changes no saved tab (DL-661 item 3).
+/// daemon cannot say which shells live: the page then changes no saved tab
+/// (DL-661 item 3). A daemon too old to say which a person closed names none,
+/// so no saved tab goes.
 #[tauri::command]
 pub async fn pty_detach_all(
     app: tauri::AppHandle,
@@ -1126,13 +1245,7 @@ pub async fn pty_detach_all(
     tauri::async_runtime::spawn_blocking(move || {
         adopt_once(&app, &sessions, &next_id, &adopted)?;
         let live = detach_all(&sessions);
-        #[cfg(unix)]
-        let (closed, ended) = {
-            let link = daemon::link()?;
-            (closed_ids(link)?, link.ended())
-        };
-        #[cfg(not(unix))]
-        let (closed, ended) = (Vec::new(), ShellsEnded::Stopped);
+        let (closed, ended) = closed_and_ended()?;
         Ok(Detached {
             live,
             closed,
@@ -1141,6 +1254,49 @@ pub async fn pty_detach_all(
     })
     .await
     .map_err(|e| format!("pty_detach_all: {e}"))?
+}
+
+/// The same answer as [`pty_detach_all`], asked again by a page whose first
+/// read failed (DL-661 item 3), while other tabs show their shells: it cuts
+/// none of them off. A shell an old tab names may still be running.
+#[tauri::command]
+pub async fn pty_shells_read(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, PtyState>,
+) -> Result<Detached, String> {
+    let sessions = state.sessions.clone();
+    let next_id = state.next_id.clone();
+    let adopted = state.adopted.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        adopt_once(&app, &sessions, &next_id, &adopted)?;
+        let live = held_ids(&sessions);
+        let (closed, ended) = closed_and_ended()?;
+        Ok(Detached {
+            live,
+            closed,
+            ended,
+        })
+    })
+    .await
+    .map_err(|e| format!("pty_shells_read: {e}"))?
+}
+
+/// The terminals a person closed, and why any other saved shell is gone.
+fn closed_and_ended() -> Result<(Vec<u32>, ShellsEnded), String> {
+    #[cfg(unix)]
+    {
+        let link = daemon::link()?;
+        Ok((closed_ids(link)?, link.ended()))
+    }
+    #[cfg(not(unix))]
+    Ok((Vec::new(), ShellsEnded::Stopped))
+}
+
+/// Every session this process holds, ended or not, left bound as it is.
+fn held_ids(sessions: &Sessions) -> Vec<u32> {
+    let mut ids: Vec<u32> = sessions.read().unwrap().keys().copied().collect();
+    ids.sort_unstable();
+    ids
 }
 
 /// Plain words about the terminal service the person should read once, such
@@ -1639,6 +1795,88 @@ mod tests {
     use super::test_support::{spawn_in, spawn_rings};
     use super::*;
 
+    fn kept(id: u32, name: &str, why: KeptWhy) -> KeptTab {
+        KeptTab {
+            id,
+            name: name.to_owned(),
+            why,
+        }
+    }
+
+    /// A desktop tab whose shell ended with nobody closing it is still one of
+    /// the desktop's terminals (DL-661), so a phone lists it, ended, under the
+    /// tab's own name. A live terminal holding the number is that terminal.
+    #[test]
+    fn a_phone_lists_the_desktops_kept_tabs_beside_its_live_terminals() {
+        let live = vec![RemoteSessionInfo {
+            id: 4,
+            cols: 80,
+            rows: 24,
+            shell_pid: 900,
+        }];
+        let listed = phone_listing(
+            &live,
+            &[
+                kept(7, "workspace", KeptWhy::Stopped),
+                kept(4, "stale", KeptWhy::Restart),
+            ],
+        );
+        assert_eq!(
+            listed,
+            serde_json::json!([
+                { "id": 4, "cols": 80, "rows": 24, "shell_pid": 900 },
+                {
+                    "id": 7, "cols": 0, "rows": 0, "shell_pid": 0,
+                    "kept": { "name": "workspace", "why": "stopped" }
+                },
+            ])
+        );
+    }
+
+    /// The window says why each tab's shell ended in words this side knows;
+    /// anything else is refused whole, so no list carries a reason nobody can
+    /// say, and a nameless tab would be a row nobody can find.
+    #[test]
+    fn a_kept_tab_names_itself_and_gives_a_known_reason() {
+        let unknown = serde_json::from_value::<KeptTab>(
+            serde_json::json!({ "id": 7, "name": "workspace", "why": "later" }),
+        );
+        assert!(unknown.is_err(), "{unknown:?}");
+        assert_eq!(
+            checked_kept(vec![kept(7, " \u{7}", KeptWhy::Unread)]),
+            Err("pty_kept_set: tab 7 has no name".to_owned())
+        );
+        assert_eq!(
+            checked_kept(vec![kept(7, "a\u{1b}[2Jb", KeptWhy::Restart)]),
+            Ok(vec![kept(7, "a [2Jb", KeptWhy::Restart)])
+        );
+    }
+
+    /// A shell started in a kept tab's place says which tab it fills, so the
+    /// desktop puts it there instead of in a new tab.
+    #[test]
+    fn an_opened_terminal_names_the_kept_tab_it_replaces() {
+        let fills = Opened {
+            id: 9,
+            shell_pid: 1,
+            replaces: Some(7),
+        };
+        let fresh = Opened {
+            replaces: None,
+            ..fills
+        };
+        assert_eq!(
+            [
+                serde_json::to_value(fills).expect("json"),
+                serde_json::to_value(fresh).expect("json"),
+            ],
+            [
+                serde_json::json!({ "id": 9, "shellPid": 1, "replaces": 7 }),
+                serde_json::json!({ "id": 9, "shellPid": 1 }),
+            ]
+        );
+    }
+
     /// A process's folder is read from the system, by its real path; a pid
     /// with no process reads as unknown, never as some other folder.
     #[test]
@@ -1773,6 +2011,25 @@ mod tests {
             old_exits.lock().unwrap().is_empty(),
             "the exit reaches only the new page"
         );
+    }
+
+    /// "Try again" on a tab whose shells could not be read asks again while
+    /// other tabs show their shells: the read must cut none of them off.
+    #[test]
+    fn reading_the_shells_again_names_every_one_and_cuts_no_page_off() {
+        let map = Sessions::default();
+        let (page, data) = recording();
+        let (_, exit) = exits();
+        let shell = spawn_in(map.clone(), 12, cat(), data, exit);
+        type_into(&map, 12, "before-read\n");
+        wait_for("the page's echo", || has(&page, "before-read"));
+
+        assert_eq!(held_ids(&map), vec![12]);
+        type_into(&map, 12, "after-read\n");
+        wait_for("the page still hears its shell", || {
+            has(&page, "after-read")
+        });
+        assert!(shell.alive(), "a read kills nothing");
     }
 
     type Messages = Arc<std::sync::Mutex<Vec<Vec<u8>>>>;

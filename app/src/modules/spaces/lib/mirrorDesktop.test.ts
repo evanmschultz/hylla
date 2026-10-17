@@ -140,6 +140,45 @@ describe("desktop tabs the desktop no longer has", () => {
     expect([out, attach.mock.calls.length]).toEqual([null, 0]);
   });
 
+  /**
+   * The terminal service restarted: the desktop keeps the tab whose shell
+   * ended (DL-661) and lists it, ended. The phone's tab on it is that same
+   * tab, so it stays, and the phone stays on it rather than landing on the
+   * board or on another terminal.
+   */
+  it("keeps a tab the desktop keeps ended, and mirrors nothing in its place", async () => {
+    const kept: DesktopSessionInfo = {
+      id: 2,
+      cols: 0,
+      rows: 0,
+      shell_pid: 0,
+      kept: { name: "workspace", why: "stopped" },
+    };
+    const attach = vi.fn();
+    const drop = vi.fn();
+    const out = await syncDesktopTabs({
+      list: () => Promise.resolve([kept, session(5)]),
+      tabs: () => [tab(1, 2, 102)],
+      attach,
+      drop,
+    });
+    expect({
+      gone: goneDesktopTabs([tab(1, 2, 102)], [kept]),
+      newest: newestDesktopSession([session(5), kept])?.id,
+      onlyKept: newestDesktopSession([kept]),
+      out,
+      attached: attach.mock.calls.length,
+      dropped: drop.mock.calls.length,
+    }).toEqual({
+      gone: [],
+      newest: 5,
+      onlyKept: null,
+      out: null,
+      attached: 0,
+      dropped: 0,
+    });
+  });
+
   it("reads the tabs after the listing, not before it", async () => {
     let tabs: DesktopTab[] = [];
     const drop = vi.fn();

@@ -1,10 +1,12 @@
 import { CountBubble } from "@/components/ui/count-bubble";
+import { linkStatus, onLinkStatus } from "@/lib/remote/linkStatus";
 import { cn } from "@/lib/utils";
 import { givenTitle, sessionName } from "@/modules/tabs/lib/sessionName";
 import { mirrorsShell } from "@/modules/tabs/lib/shellTabs";
 import { labelFor } from "@/modules/tabs/lib/tabLabel";
 import type { Tab, TerminalTab } from "@/modules/tabs/lib/useTabs";
 import { runsOn } from "@/modules/terminal/lib/desktopName";
+import { useSyncExternalStore } from "react";
 import type { DesktopSessionInfo } from "./lib/desktopSession";
 import { SessionWord } from "./SessionWord";
 
@@ -27,6 +29,11 @@ export type TerminalRow = {
    * is that folder, so the row carries it too and the two are matched by eye.
    */
   folder: string | null;
+  /**
+   * A desktop tab whose shell ended with nobody closing it (DL-661): listed
+   * as the desktop shows it, under its name there, and said to have ended.
+   */
+  ended: boolean;
 };
 
 /**
@@ -60,23 +67,30 @@ export function terminalRows(
   for (const t of terminals) {
     if (t.kind !== "terminal") continue;
     if (t.remote !== undefined) {
+      const sessionId = t.remote.sessionId;
+      // A kept tab has no shell, so it is matched by its number alone, which
+      // is never handed out again.
       const listed = sessions?.find(
         (s) =>
           !shown.has(s) &&
-          mirrorsShell(t, { sessionId: s.id, shellPid: s.shell_pid }),
+          (s.kept !== undefined
+            ? s.id === sessionId
+            : mirrorsShell(t, { sessionId: s.id, shellPid: s.shell_pid })),
       );
       if (listed) shown.add(listed);
       else if (sessions !== null) continue;
       rows.push({
         key: `tab-${t.id}`,
         name: named(
-          givenTitle(t.customTitle, t.remote.sessionId) ??
-            nameOf(t.remote.sessionId),
+          listed?.kept?.name ??
+            givenTitle(t.customTitle, sessionId) ??
+            nameOf(sessionId),
         ),
-        sessionId: t.remote.sessionId,
+        sessionId,
         tabId: t.id,
         session: null,
         folder: null,
+        ended: listed?.kept !== undefined,
       });
       continue;
     }
@@ -91,17 +105,19 @@ export function terminalRows(
       tabId: t.id,
       session: null,
       folder: t.customTitle || !t.cwd ? null : labelFor(t),
+      ended: false,
     });
   }
   for (const s of sessions ?? []) {
     if (shown.has(s)) continue;
     rows.push({
       key: `session-${s.id}-${s.shell_pid}`,
-      name: named(nameOf(s.id)),
+      name: named(s.kept?.name ?? nameOf(s.id)),
       sessionId: s.id,
       tabId: null,
       session: s,
       folder: null,
+      ended: s.kept !== undefined,
     });
   }
   // Stable, so two rows carrying one number keep the order they were found in.
@@ -143,6 +159,10 @@ export function PhoneDrawerSection({
   onOpen,
   counts = NO_COUNTS,
 }: Props) {
+  const live = useSyncExternalStore(
+    onLinkStatus,
+    () => linkStatus() === "live",
+  );
   return (
     <ul data-testid="terminal-rows">
       {rows.map((row) => {
@@ -184,12 +204,23 @@ export function PhoneDrawerSection({
                 {row.folder !== null ? (
                   <span className="min-w-0 break-words">in {row.folder}</span>
                 ) : null}
+                {/* Away from the link the pane shows its last screen and says
+                    "Not live"; the row says the same, never "On screen". */}
                 {onScreen ? (
-                  <span data-testid="on-screen" className="text-foreground">
-                    On screen
-                  </span>
+                  live ? (
+                    <span data-testid="on-screen" className="text-foreground">
+                      On screen
+                    </span>
+                  ) : (
+                    <span data-testid="shown-not-live">Not live</span>
+                  )
                 ) : null}
-                <SessionWord pty={row.sessionId} computer={computer} />
+                {/* No shell runs in it, so nobody is in it either. */}
+                {row.ended ? (
+                  <span data-testid="shell-ended-mark">Shell ended</span>
+                ) : (
+                  <SessionWord pty={row.sessionId} computer={computer} />
+                )}
               </span>
             </button>
             <CountBubble

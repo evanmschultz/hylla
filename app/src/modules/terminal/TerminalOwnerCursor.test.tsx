@@ -290,6 +290,53 @@ describe("the terminal ownership cursor", () => {
     ]).toEqual([false, true]);
   });
 
+  /**
+   * Control is the terminal's, kept by the daemon (DL-660): a phone that was
+   * killed still has it until a person here types or clicks. The desktop says
+   * so, and says the phone is away, rather than drawing no holder at all.
+   */
+  it("keeps saying an away phone has control, and that it is not connected", async () => {
+    const mod = await import("./TerminalOwnerCursor");
+    const { rerender } = render(
+      <mod.TerminalOwnerCursor
+        pty={PTY}
+        live={[{ connection: 3, deviceId: "d", label: "iPhone" }]}
+      />,
+    );
+    await vi.waitFor(() =>
+      expect(ipc.listening(OWNER_EVENT)).toBeGreaterThan(0),
+    );
+    emit({ payload: word(3) });
+    const onLink = (await screen.findByTestId("terminal-owner-blur"))
+      .textContent;
+
+    rerender(<mod.TerminalOwnerCursor pty={PTY} live={[]} />);
+    const away = screen.getByTestId("terminal-owner-blur").textContent;
+
+    expect([onLink, away]).toEqual([
+      "iPhone has control.Click or type to take control.",
+      "iPhone has control · not connected.Click or type to take control.",
+    ]);
+  });
+
+  /** A terminal no other device has used, with none on the link, is unmarked. */
+  it("marks nothing of its own control while no device is on the link", async () => {
+    const mod = await import("./TerminalOwnerCursor");
+    render(<mod.TerminalOwnerCursor pty={PTY} live={[]} />);
+    await vi.waitFor(() =>
+      expect(ipc.listening(OWNER_EVENT)).toBeGreaterThan(0),
+    );
+    emit({ payload: word(0, "this Mac") });
+    // The same word with a device on the link draws the dot, so a read too
+    // early to see it would prove nothing.
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect([
+      screen.queryByTestId("terminal-owner-dot"),
+      screen.queryByTestId("terminal-owner-blur"),
+    ]).toEqual([null, null]);
+  });
+
   it("draws nothing before a session is bound", async () => {
     const mod = await import("./TerminalOwnerCursor");
     render(<mod.TerminalOwnerCursor pty={null} />);
