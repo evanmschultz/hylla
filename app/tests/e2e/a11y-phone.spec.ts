@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { boardDigest } from "../../src/lib/boardSync";
 import {
   answerCommands,
@@ -480,8 +480,8 @@ const MARKUP_REFUSALS = {
  * The phone build's board over a link, every command answered in the page:
  * the desktop's with a card holding one picture, whose marked copy's save is
  * refused with `refusal` in the shape `attachment_save.rs` sends; the phone's
- * own markup commands as `mobile/src-tauri/src/markup.rs` answers, Apple's
- * viewer having saved one marked copy. A command nobody answers is recorded
+ * own markup commands as `mobile/src-tauri/src/markup.rs` answers, the native
+ * drawing screen having kept one marked copy. A command nobody answers is recorded
  * and refused, and the caller fails on the list.
  */
 async function openPhoneMarkup(
@@ -531,7 +531,17 @@ async function openPhoneMarkup(
           },
         ],
       };
-      let staged: Record<string, unknown> | null = null;
+      // Kept on the phone as the drawing screen leaves it after Done: the
+      // sheet is the phone's from there on, and the native screen is not.
+      let staged: Record<string, unknown> | null = {
+        id: "shots-markup",
+        card_id: cardId,
+        attachment_id: shotId,
+        file_name: "shot.png",
+        media_type: "image/png",
+        folder,
+        copies: [{ name: "shot-markup.png", size: inked.byteLength }],
+      };
       const unanswered: string[] = [];
       const w = window as unknown as Record<string, unknown>;
       w.__unanswered = unanswered;
@@ -643,6 +653,7 @@ async function openPhoneMarkup(
               };
             case "hylla_attachment_read":
               return png.slice(Number(a.offset ?? 0)).buffer;
+            case "hylla_attachment_place":
             case "hylla_attachment_save":
               throw JSON.stringify(refused);
             case "markup_stage": {
@@ -707,32 +718,48 @@ for (const scheme of ["light", "dark"] as const) {
       for (const phone of PHONES) {
         await page.setViewportSize(phone);
         const unanswered = await openPhoneMarkup(page, refusal);
-        await page.locator("[data-board-card-id]").first().click();
+        // Mark up is native: drawing comes first, and this sheet only after
+        // Done, with the copy kept on the phone. The board offers that copy.
         await page
-          .getByRole("button", { name: "Open linked file shot.png" })
+          .getByTestId("unsent-markup")
+          .getByRole("button", { name: "Send", exact: true })
           .click();
         const sheet = page.getByTestId("markup-sheet");
         await expect(sheet).toBeVisible({ timeout: 30_000 });
         await sheet
           .getByRole("textbox", { name: "Comment" })
           .fill("The title is cut off here.");
-        await sheet.getByRole("button", { name: "Send", exact: true }).click();
-        const alert = sheet.locator('[data-tone="error"]');
-        await expect(alert).toContainText("Comment not saved");
-        await expect(alert).toContainText(
-          reason === "not-open"
-            ? `Hylla on your Mac can't save this copy. The folder ${MARKUP_FOLDER} isn't open there. On your Mac, open it in Hylla, then press Send again.`
-            : "Hylla on your Mac can't save this copy. Files from /Users/someone/notes need a folder inside its .hylla folder. On your Mac, add a file to a card and choose one there when Hylla asks, then press Send again.",
-        );
-        await expect(alert).toContainText("Your drawing and text are kept.");
-        await expect(alert).not.toContainText("outside the folders");
-        await expect(alert).not.toContainText("Choose a folder for");
+        const send = sheet.getByRole("button", { name: "Send", exact: true });
+        let said: Locator;
+        if (reason === "not-open") {
+          // Asked of the Mac before any press: Send is held, its reason read
+          // with it, and a press sends nothing.
+          said = sheet.getByTestId("composer-held");
+          await expect(said).toHaveText(
+            `Hylla on your Mac can't save this copy. The folder ${MARKUP_FOLDER} isn't open there. On your Mac, open it in Hylla, then come back here.`,
+          );
+          await expect(send).toHaveAttribute("aria-disabled", "true");
+          await expect(send).toHaveAttribute(
+            "aria-describedby",
+            (await said.getAttribute("id")) ?? "",
+          );
+        } else {
+          await send.click();
+          said = sheet.locator('[data-tone="error"]');
+          await expect(said).toContainText("Comment not saved");
+          await expect(said).toContainText(
+            "Hylla on your Mac can't save this copy. Files from /Users/someone/notes need a folder inside its .hylla folder. On your Mac, add a file to a card and choose one there when Hylla asks, then press Send again.",
+          );
+          await expect(said).toContainText("Your drawing and text are kept.");
+        }
+        await expect(said).not.toContainText("outside the folders");
+        await expect(said).not.toContainText("Choose a folder for");
         await expect(
           sheet.getByRole("textbox", { name: "Comment" }),
         ).toHaveValue("The title is cut off here.");
         await expect(sheet.getByText("shot-markup.png")).toBeVisible();
-        // The alert is on screen, not below the phone's fold.
-        await alert.scrollIntoViewIfNeeded();
+        // What it says is on screen, not below the phone's fold.
+        await said.scrollIntoViewIfNeeded();
         await settled(page);
         const name = `phone-markup-${reason}-${phone.name}-${scheme}`;
         await page.screenshot({
