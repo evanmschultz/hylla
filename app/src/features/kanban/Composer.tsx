@@ -1656,11 +1656,16 @@ export function Composer({
   const pickLink = (label: string, target: LinkRequestTarget): void => {
     const b = box.current;
     if (b === null || linking === undefined || linkAt === null) return;
-    const key = nextKey(linking.links);
+    const key = nextKey(linking.links, b.value);
     const [from, to] = linkSpan(b, linkAt);
+    // Where the `[[` went, the link starts a word of its own: run on to the
+    // text before it, its label read as part of that word.
+    const apart = from > 0 && from === to && !/\s/.test(b.value[from - 1]);
     setLinkAt(null);
     b.focus();
-    setText(putInBox(b, from, to, linkMarkdown(label, key)));
+    setText(
+      putInBox(b, from, to, `${apart ? " " : ""}${linkMarkdown(label, key)}`),
+    );
     linking.setLinks((was) => [...was, { key, target }]);
   };
   const closeLinks = (query: string): void => {

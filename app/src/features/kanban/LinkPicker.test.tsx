@@ -15,7 +15,7 @@ import { type ReactElement, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Composer } from "./Composer";
 import { type Answer, desktop } from "./desktop.test-support";
-import { linksInText } from "./LinkPicker";
+import { linksInText, nextKey } from "./LinkPicker";
 
 // The composer, the picker and Hylla's own client run for real; only the
 // desktop answers, through Tauri's own IPC mock.
@@ -121,18 +121,24 @@ function Harness({
   );
 }
 
+/** A card read now, still on the board. */
+const ON_BOARD: Answer = () => ({ card: null, free_card: { archived: false } });
+
 function open({
   page = PAGE,
   probe = () => COMMITTED,
+  card = ON_BOARD,
   initial = "See ",
 }: {
   page?: LinkCandidates | Answer;
   probe?: Answer;
+  card?: Answer;
   initial?: string;
 } = {}) {
   const d = desktop({
     hylla_link_candidates: typeof page === "function" ? page : () => page,
     hylla_link_probe: probe,
+    hylla_kanban_card: card,
   });
   render(<Harness client={d.client} initial={initial} />);
   const box = screen.getByRole("textbox", {
@@ -328,6 +334,91 @@ describe("the [[ picker", () => {
     expect(await screen.findByText("Showing 50 of 812")).toBeTruthy();
   });
 
+  it("shows the next page on asking, after the ones shown", async () => {
+    const card = (i: number) => ({
+      kind: "card" as const,
+      id: `card-${i}`,
+      title: `Card ${i}`,
+      column: "backlog",
+    });
+    const { box, d } = open({
+      page: ({ request }) => {
+        const start = (request as { cursor?: number }).cursor ?? 0;
+        return {
+          items: Array.from({ length: 50 }, (_, i) => card(start + i)),
+          start,
+          total: 120,
+          next: start + 50,
+        };
+      },
+    });
+    box.focus();
+    typeInBox(box, "[[");
+    await screen.findByText("Showing 50 of 120");
+    fireEvent.click(screen.getByRole("button", { name: "Show 50 more" }));
+    expect(await screen.findByText("Showing 100 of 120")).toBeTruthy();
+    expect(
+      last(d.calls("hylla_link_candidates"))?.request as { cursor: number },
+    ).toMatchObject({ cursor: 50, query: "" });
+    // A row's name runs its title into its column.
+    expect(screen.getByRole("option", { name: "Card 0backlog" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "Card 99backlog" })).toBeTruthy();
+  });
+
+  it("never reuses a key the text still holds, though the links were lost", async () => {
+    const { box } = open({ initial: "Kept [a](./ref/r1) " });
+    const input = await openPicker(box);
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() =>
+      expect(seen.text).toBe(
+        "Kept [a](./ref/r1) [Attachments ride the board](./ref/r2)",
+      ),
+    );
+    expect(nextKey([], "[a](./ref/r1) [b](./ref/r2)")).toBe("r3");
+    expect(
+      nextKey(
+        [{ key: "r1", target: { kind: "card", id: "x" } }],
+        "[b](./ref/r2)",
+      ),
+    ).toBe("r3");
+  });
+
+  it("puts a space before a link picked after the text was pasted over", async () => {
+    const { box } = open();
+    const input = await openPicker(box);
+    fireEvent.change(box, {
+      target: { value: "PASTED over all", selectionStart: 15 },
+    });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() =>
+      expect(seen.text).toBe(
+        "PASTED over all [Attachments ride the board](./ref/r1)",
+      ),
+    );
+  });
+
+  it("refuses a card archived while the list was open, says so, and takes it off the list", async () => {
+    const { box } = open({
+      card: () => ({ card: null, free_card: { archived: true } }),
+    });
+    const input = await openPicker(box);
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    const said = await screen.findByRole("alert");
+    expect(said.getAttribute("data-tone")).toBe("error");
+    expect(said.textContent).toBe(
+      "That card is no longer on the board. Pick another.",
+    );
+    expect(seen.links).toEqual([]);
+    expect(seen.text).toBe("See [[");
+    expect(
+      screen.queryByRole("option", { name: /Attachments ride the board/ }),
+    ).toBeNull();
+    expect(screen.getByRole("combobox", { name: "Link to" })).toBeTruthy();
+  });
+
   it("puts the whole link in with one insert over the [[, so one Undo takes it out", async () => {
     const { box } = open();
     const input = await openPicker(box);
@@ -452,6 +543,42 @@ describe("the line chooser", () => {
     expect(seen.links).toEqual([]);
   });
 
+  it("refuses a line before the first, in words, and links nothing", async () => {
+    await chooseFile();
+    fireEvent.change(screen.getByRole("spinbutton", { name: "First line" }), {
+      target: { value: "0" },
+    });
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Last line" }), {
+      target: { value: "5" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Link these lines" }));
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "This file has lines 1 to 600.",
+    );
+    expect(seen.links).toEqual([]);
+    expect(seen.text).toBe("See [[");
+  });
+
+  it("Esc goes back to the list on the file, so Return opens it again", async () => {
+    await chooseFile();
+    fireEvent.keyDown(screen.getByRole("spinbutton", { name: "First line" }), {
+      key: "Escape",
+    });
+    const input = await screen.findByRole("combobox", { name: "Link to" });
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    await waitFor(() =>
+      expect(
+        document.getElementById(
+          input.getAttribute("aria-activedescendant") ?? "",
+        )?.textContent,
+      ).toContain("attachment.rs"),
+    );
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(
+      await screen.findByRole("group", { name: "Lines of attachment.rs" }),
+    ).toBeTruthy();
+  });
+
   it("Return in a line field links, and never sends the comment", async () => {
     await chooseFile();
     const first = screen.getByRole("spinbutton", { name: "First line" });
@@ -527,8 +654,8 @@ describe("on the phone", () => {
       name: "Close, keep [[ as text",
     });
     expect(close.textContent).toContain("Close");
-    expect(close.className).toMatch(/\bmin-h-11\b/);
-    expect(close.className).toMatch(/\bmin-w-11\b/);
+    // The shared finger size, `--touch-target`, which the real app measures.
+    expect(close.getAttribute("data-size")).toBe("touch");
     fireEvent.click(close);
     await waitFor(() =>
       expect(screen.queryByRole("combobox", { name: "Link to" })).toBeNull(),

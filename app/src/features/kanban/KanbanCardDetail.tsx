@@ -82,7 +82,6 @@ import {
   type KanbanFreeCard,
   type KanbanLink,
   type KanbanQuestion,
-  type LinkRequest,
   type SavedAttachment,
 } from "@/lib/hylla";
 import { requestQuestion } from "@/lib/questionLink";
@@ -165,6 +164,7 @@ import { CopyText } from "./CopyText";
 import { DeliveryLine } from "./Delivery";
 import { EntryDetails } from "./EntryDetails";
 import { detailsWhat } from "./itemDetails";
+import { useKeptLinks } from "./keptLinks";
 import {
   answerToKey,
   commentToKey,
@@ -750,7 +750,7 @@ function AnswerForm({
   const [state, setState] = useState<AnswerState>({ kind: "idle" });
   // Files saved on the desktop for this reply, sent with it.
   const [files, setFiles] = useState<SavedAttachment[]>([]);
-  const [links, setLinks] = useState<LinkRequest[]>([]);
+  const [links, setLinks] = useKeptLinks(answerDraftKey(cardId, question.id));
   // Whoever asked and the default recipients, until the person picks others;
   // what they pick is kept with the text.
   const toKey = answerToKey(cardId, question.id);
@@ -1694,7 +1694,7 @@ function CommentForm({
 }): ReactElement {
   const [text, setText, draftSent] = useFieldDraft(commentDraftKey(cardId));
   const [files, setFiles] = useState<SavedAttachment[]>([]);
-  const [links, setLinks] = useState<LinkRequest[]>([]);
+  const [links, setLinks] = useKeptLinks(commentDraftKey(cardId));
   // Kept until the comment is saved, so sending again never saves it twice.
   const [key, setKey] = useState(newKey);
   const [sending, setSending] = useState(false);

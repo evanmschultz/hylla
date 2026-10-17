@@ -38,6 +38,7 @@ import {
   type KeyboardEvent,
   type ReactElement,
   type SetStateAction,
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -87,11 +88,14 @@ export function linksInText(
   return links.filter((l) => text.includes(`](./ref/${l.key})`));
 }
 
-/** The first `r<n>` no link in `links` holds. */
-export function nextKey(links: readonly LinkRequest[]): string {
+/**
+ * The first `r<n>` neither a link in `links` nor the text holds: a key the
+ * text still names, its link lost, would send its label to the new target.
+ */
+export function nextKey(links: readonly LinkRequest[], text: string): string {
   const taken = new Set(links.map((l) => l.key));
   let n = 1;
-  while (taken.has(`r${n}`)) n++;
+  while (taken.has(`r${n}`) || text.includes(`](./ref/r${n})`)) n++;
   return `r${n}`;
 }
 
@@ -214,7 +218,7 @@ function Row({
       value={rowValue(c)}
       disabled={noId}
       onSelect={() => onPick(c)}
-      className={phone ? "min-h-12" : "min-h-[34px] py-1"}
+      className={phone ? "min-h-12" : "min-h-9 py-1"}
     >
       <Mark icon={icon} />
       <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
@@ -477,36 +481,64 @@ export function LinkPicker({
     LinkCandidate,
     { kind: "file" }
   > | null>(null);
+  // Rows refused at the pick, as a card archived since the list was asked.
+  const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
   const input = useRef<HTMLInputElement | null>(null);
   const { cardId, column } = linking;
+  const ask = useCallback(
+    (q: string, cursor?: number) =>
+      client.linkCandidates({
+        ...(cardId === undefined ? {} : { card_id: cardId }),
+        ...(cardId === undefined && column !== undefined ? { column } : {}),
+        query: q,
+        ...(cursor === undefined ? {} : { cursor }),
+        limit: PAGE_LIMIT,
+      }),
+    [client, cardId, column],
+  );
   // Only the newest ask's answer is shown.
   const asked = useRef(0);
   useEffect(() => {
     const n = ++asked.current;
-    client
-      .linkCandidates({
-        ...(cardId === undefined ? {} : { card_id: cardId }),
-        ...(cardId === undefined && column !== undefined ? { column } : {}),
-        query,
-        limit: PAGE_LIMIT,
-      })
-      .then(
-        (p) => {
-          if (n !== asked.current) return;
-          setPage({ n, page: p });
-          setFailed(null);
-        },
-        (e: unknown) => {
-          if (n !== asked.current) return;
-          setFailed(wordsOf(e));
-        },
-      );
-  }, [client, cardId, column, query]);
+    ask(query).then(
+      (p) => {
+        if (n !== asked.current) return;
+        setPage({ n, page: p });
+        setFailed(null);
+      },
+      (e: unknown) => {
+        if (n !== asked.current) return;
+        setFailed(wordsOf(e));
+      },
+    );
+  }, [ask, query]);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const showMore = (): void => {
+    const from = shown;
+    if (from === null || from.page.next === undefined || loadingMore) return;
+    setLoadingMore(true);
+    ask(query, from.page.next).then(
+      (p) => {
+        setLoadingMore(false);
+        // Only onto the list it follows: a new query asked meanwhile wins.
+        setPage((s) =>
+          s === null || s.n !== from.n || from.n !== asked.current
+            ? s
+            : { n: s.n, page: { ...p, items: [...s.page.items, ...p.items] } },
+        );
+      },
+      (e: unknown) => {
+        setLoadingMore(false);
+        setFailed(wordsOf(e));
+      },
+    );
+  };
 
   // cmdk chooses its first row as the query changes, before the page for
   // that query lands; once it has, a choice no longer on the list is moved
   // to the first row, by cmdk's own Home key, so Return picks what is seen
-  // and the combobox names it.
+  // and the combobox names it. A row refused at the pick leaves the list too.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs as the rows shown change.
   useLayoutEffect(() => {
     const field = input.current;
     if (shown === null || field === null) return;
@@ -519,9 +551,22 @@ export function LinkPicker({
     field.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Home", bubbles: true }),
     );
-  }, [shown]);
+  }, [shown, gone]);
 
+  // Back from the line chooser, focus is the list's again, on the row that
+  // opened it. The list stays drawn, hidden, while the chooser shows: drawn
+  // anew, cmdk chose a row without naming it in `aria-activedescendant`, and
+  // Return did nothing.
+  const wasChoosing = useRef(false);
+  useLayoutEffect(() => {
+    if (file === null && wasChoosing.current) input.current?.focus();
+    wasChoosing.current = file !== null;
+  }, [file]);
+
+  // What the pick refused, said where the list's own failure is.
+  const [refused, setRefused] = useState<string | null>(null);
   const pick = (c: LinkCandidate): void => {
+    setRefused(null);
     if (c.kind === "file") {
       setFile(c);
       return;
@@ -531,20 +576,36 @@ export function LinkPicker({
       onPick(labelOf(c), { kind: "person", id: c.id });
       return;
     }
-    onPick(labelOf(c), { kind: c.kind, id: c.id });
+    if (c.kind === "comment") {
+      onPick(labelOf(c), { kind: "comment", id: c.id });
+      return;
+    }
+    // Read now: the list was asked before, and a card archived since would
+    // be linked to a place the reader cannot go.
+    client.kanbanCard(c.id).then(
+      (read) => {
+        if (read.card !== null || read.free_card?.archived === false) {
+          onPick(labelOf(c), { kind: "card", id: c.id });
+          return;
+        }
+        setGone((was) => new Set(was).add(rowValue(c)));
+        setRefused("That card is no longer on the board. Pick another.");
+      },
+      (e: unknown) => setRefused(wordsOf(e)),
+    );
   };
 
+  // Escape goes back from the line chooser to the list, and closes the list.
+  // The card under the box closes on Escape too; this one is the picker's.
+  const onEscape = (e: KeyboardEvent<HTMLDivElement>): void => {
+    if (e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (file !== null) setFile(null);
+    else onClose(query);
+  };
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
-    if (e.key === "Escape") {
-      // The card under the box closes on Escape too; this one is the picker's.
-      e.preventDefault();
-      e.stopPropagation();
-      onClose(query);
-    } else if (
-      e.key === "Backspace" &&
-      query === "" &&
-      e.target === input.current
-    ) {
+    if (e.key === "Backspace" && query === "" && e.target === input.current) {
       e.preventDefault();
       onClose("");
     }
@@ -557,31 +618,27 @@ export function LinkPicker({
       size={phone ? "touch" : "icon-sm"}
       aria-label="Close, keep [[ as text"
       onClick={() => onClose(query)}
-      className={`shrink-0 ${phone ? "min-h-11 min-w-11" : ""}`}
+      className="shrink-0"
     >
       <span aria-hidden="true">×</span>
       {phone && <span aria-hidden="true">Close</span>}
     </Button>
   );
-  const items = page?.items ?? [];
+  const items = (page?.items ?? []).filter((c) => !gone.has(rowValue(c)));
+  const total =
+    page === null ? 0 : page.total - (page.items.length - items.length);
+  const more = Math.min(PAGE_LIMIT, total - items.length);
   return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: Escape is the picker's from anywhere in it.
     <div
       data-link-picker=""
       className="rounded-2xl border bg-popover text-popover-foreground"
+      onKeyDown={onEscape}
     >
       {file !== null ? (
         // Outside cmdk: its root takes the arrow keys, Home and End, which a
         // number field needs for itself.
-        // biome-ignore lint/a11y/noStaticElementInteractions: Escape goes back to the list from anywhere in the chooser.
-        <div
-          className="flex items-start gap-1 p-1"
-          onKeyDown={(e) => {
-            if (e.key !== "Escape") return;
-            e.preventDefault();
-            e.stopPropagation();
-            setFile(null);
-          }}
-        >
+        <div className="flex items-start gap-1 p-1">
           <div className="min-w-0 flex-1">
             <LineChooser
               client={client}
@@ -593,58 +650,75 @@ export function LinkPicker({
           </div>
           {close}
         </div>
-      ) : (
-        <Command
-          label="Link to"
-          shouldFilter={false}
-          onKeyDown={onKeyDown}
-          className="rounded-2xl"
-        >
-          <div className="flex items-center gap-1">
-            <div className="min-w-0 flex-1">
-              <CommandInput
-                ref={input}
-                autoFocus
-                value={query}
-                onValueChange={setQuery}
-                placeholder="Find a file, card, comment or person"
-                className={RING}
-              />
-            </div>
-            {close}
+      ) : null}
+      <Command
+        label="Link to"
+        shouldFilter={false}
+        hidden={file !== null}
+        onKeyDown={onKeyDown}
+        className="rounded-2xl"
+      >
+        <div className="flex items-center gap-1">
+          <div className="min-w-0 flex-1">
+            <CommandInput
+              ref={input}
+              autoFocus
+              value={query}
+              onValueChange={(q) => {
+                setQuery(q);
+                // A new query is a new list to pick from.
+                setRefused(null);
+              }}
+              placeholder="Search to link"
+              className={RING}
+            />
           </div>
-          <CommandList label="What you can link">
-            <CommandEmpty>
-              {page === null && failed === null
-                ? "Looking…"
-                : "Nothing matches."}
-            </CommandEmpty>
-            {GROUPS.map(({ kind, heading }) => {
-              const of = items.filter((c) => c.kind === kind);
-              return of.length === 0 ? null : (
-                <CommandGroup key={kind} heading={heading}>
-                  {of.map((c) => (
-                    <Row key={rowValue(c)} c={c} phone={phone} onPick={pick} />
-                  ))}
-                </CommandGroup>
-              );
-            })}
-          </CommandList>
-          {failed !== null && (
-            <p
-              role="alert"
-              data-tone="error"
-              className="px-3 py-2 text-body text-destructive"
+          {close}
+        </div>
+        <CommandList label="What you can link">
+          <CommandEmpty>
+            {page === null && failed === null ? "Looking…" : "Nothing matches."}
+          </CommandEmpty>
+          {GROUPS.map(({ kind, heading }) => {
+            const of = items.filter((c) => c.kind === kind);
+            return of.length === 0 ? null : (
+              <CommandGroup key={kind} heading={heading}>
+                {of.map((c) => (
+                  <Row key={rowValue(c)} c={c} phone={phone} onPick={pick} />
+                ))}
+              </CommandGroup>
+            );
+          })}
+        </CommandList>
+      </Command>
+      {file === null && (failed ?? refused) !== null && (
+        <p
+          role="alert"
+          data-tone="error"
+          className="px-3 py-2 text-body text-destructive"
+        >
+          {failed ?? refused}
+        </p>
+      )}
+      {/* Outside cmdk, whose root takes Return for the chosen row. */}
+      {file === null && page !== null && total > items.length && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 pb-2">
+          <p className="text-small text-muted-foreground">
+            Showing {items.length} of {total}
+          </p>
+          {page.next !== undefined && (
+            <Button
+              type="button"
+              variant="outline"
+              size={phone ? "touch" : "sm"}
+              // Not `disabled`: that would drop focus from under the press.
+              aria-disabled={loadingMore || undefined}
+              onClick={showMore}
             >
-              {failed}
-            </p>
+              {loadingMore ? "Showing more…" : `Show ${more} more`}
+            </Button>
           )}
-          {page !== null && page.total > items.length && (
-            <p className="px-3 pb-2 text-small text-muted-foreground">
-              Showing {items.length} of {page.total}
-            </p>
-          )}
-        </Command>
+        </div>
       )}
     </div>
   );

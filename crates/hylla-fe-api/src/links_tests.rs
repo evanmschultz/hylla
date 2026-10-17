@@ -294,7 +294,9 @@ async fn the_picker_offers_cards_entries_and_people_by_the_rules() {
         .await
         .expect("private");
     let open = w.card("open", "Open plan", "todo", &["planner"]).await;
+    w.card("open2", "Open plan two", "todo", &["planner"]).await;
     let secret = w.card("secret", "Secret plan", "ideas", &[]).await;
+    w.card("secret2", "Secret plan two", "ideas", &[]).await;
     card_comment(
         &w.work,
         &w.settings,
@@ -340,9 +342,18 @@ async fn the_picker_offers_cards_entries_and_people_by_the_rules() {
             .collect()
     };
     let on_open = w.page(Some(&open), "plan", None, 50).await.expect("page");
-    assert_eq!(cards(&on_open), ["Open plan"], "no private title");
+    // Never the card being written on: a link to itself goes nowhere.
+    assert_eq!(cards(&on_open), ["Open plan two"], "no private title");
     let on_secret = w.page(Some(&secret), "plan", None, 50).await.expect("page");
-    assert_eq!(cards(&on_secret), ["Open plan", "Secret plan"]);
+    assert_eq!(
+        cards(&on_secret),
+        ["Open plan", "Open plan two", "Secret plan two"]
+    );
+    assert_eq!(
+        on_secret.total,
+        on_secret.items.len() as u64,
+        "the total leaves it out too"
+    );
     let new_private = link_candidates(
         &w.work,
         &w.settings,
@@ -356,7 +367,15 @@ async fn the_picker_offers_cards_entries_and_people_by_the_rules() {
     )
     .await
     .expect("page");
-    assert_eq!(cards(&new_private), ["Open plan", "Secret plan"]);
+    assert_eq!(
+        cards(&new_private),
+        [
+            "Open plan",
+            "Open plan two",
+            "Secret plan",
+            "Secret plan two"
+        ]
+    );
 
     assert!(on_open.items.iter().any(|c| matches!(c,
         LinkCandidate::Comment { entry, first_line, author, .. }

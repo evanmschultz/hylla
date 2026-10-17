@@ -755,6 +755,173 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
     );
   }
 
+  /**
+   * `[[` typed as a person types it, one trusted key each through AppKit:
+   * WebDriver's Send Keys puts a whole string in with one input event, which
+   * no keyboard does.
+   */
+  async function typeBrackets(): Promise<void> {
+    for (let i = 0; i < 2; i++) {
+      await wd.nativeInput(NATIVE_REPORT, {
+        kind: "key",
+        chars: "[",
+        key_code: KVK_LEFT_BRACKET,
+        window: "main",
+      });
+    }
+  }
+
+  /**
+   * In the box `form` writes with: types `lead`, then `[[`, asks for
+   * `title`, and picks the card shown with Return. Returns the box's text.
+   */
+  async function linkCard(
+    form: string,
+    lead: string,
+    title: string,
+  ): Promise<string> {
+    const box = `${form} textarea`;
+    const query = `${form} [data-link-picker] [role="combobox"]`;
+    await wd.type(await wd.until("the box", () => wd.find(box)), lead);
+    await typeBrackets();
+    await wd.type(
+      await wd.until("the picker's query", () => wd.find(query), 30_000),
+      title,
+    );
+    await wd.until(
+      `${title}, chosen`,
+      () =>
+        wd.run<boolean | null>(
+          `const q = document.querySelector(arguments[0]);
+           const o = q && document.getElementById(q.getAttribute("aria-activedescendant") ?? "");
+           return (o && o.textContent.includes(arguments[1])) || null;`,
+          query,
+          title,
+        ),
+      30_000,
+    );
+    await wd.press(""); // Return
+    return wd.until("the link in the box", () =>
+      wd.run<string | null>(
+        `const b = document.querySelector(arguments[0]);
+         return b && b.value.includes("](./ref/") && !document.querySelector("[data-link-picker]") ? b.value : null;`,
+        box,
+      ),
+    );
+  }
+
+  /** The board as the desktop reads it now. */
+  async function board(): Promise<{
+    free_cards: {
+      id: string;
+      title: string;
+      links?: { key: string; target: { kind: string; id?: string } }[];
+      questions: {
+        answers: {
+          body: string;
+          links?: { key: string; target: { kind: string; id?: string } }[];
+        }[];
+      }[];
+    }[];
+  }> {
+    const read = await wd.invoke("hylla_kanban_board", {});
+    if (!("ok" in read)) throw new Error(`board: ${read.err}`);
+    return read.ok as Awaited<ReturnType<typeof board>>;
+  }
+
+  it("a reply and a new card each send the card link they picked", async () => {
+    const targetKey = `realapp-sent-target-${stamp}`;
+    const target = workWrite("hylla_card_create", {
+      card_id: targetKey,
+      author: ORCH,
+      column: "backlog",
+      title: `Sent target ${stamp}`,
+      body: "Linked from a reply and a new card.",
+    }) as { node_id: string };
+    const hostKey = `realapp-sent-host-${stamp}`;
+    const host = workWrite("hylla_card_create", {
+      card_id: hostKey,
+      author: ORCH,
+      column: "backlog",
+      title: `Sent host ${stamp}`,
+      body: "Asks a question.",
+    }) as { node_id: string };
+    workWrite("hylla_question_ask", {
+      card_id: hostKey,
+      author: ORCH,
+      title: "Which card?",
+      body: "Link it.",
+    });
+    const card = [{ key: "r1", target: { kind: "card", id: target.node_id } }];
+
+    await openCard(host.node_id);
+    const reply = '[data-testid="kanban-answer-form"]';
+    const fold = await wd.find(`${reply} [data-testid="composer-fold"]`);
+    if (fold !== null) {
+      const folded = await wd.run<boolean>(
+        "return document.querySelector(arguments[0])?.hidden ?? false;",
+        `${reply} [data-composer-body]`,
+      );
+      if (folded) await wd.click(fold);
+    }
+    expect(await linkCard(reply, "That one: ", `Sent target ${stamp}`)).toBe(
+      `That one: [Sent target ${stamp}](./ref/r1)`,
+    );
+    await wd.click(
+      await pick(
+        "Send reply",
+        `return [...document.querySelectorAll(arguments[0] + ' button')].find((b) => b.textContent.trim() === "Send reply" || b.getAttribute("aria-label") === "Send reply") ?? null;`,
+        reply,
+      ),
+    );
+    const answered = await wd.until(
+      "the reply, saved with its link",
+      async () =>
+        (await board()).free_cards
+          .find((c) => c.id === host.node_id)
+          ?.questions[0]?.answers.find((a) => a.body.startsWith("That one"))
+          ?.links ?? null,
+      30_000,
+    );
+    expect(answered).toEqual(card);
+    await shot("sent-1-reply");
+
+    await showBoard();
+    await wd.click(
+      await wd.until("New card", () =>
+        wd.find('[data-testid="kanban-new-card-open"]'),
+      ),
+    );
+    const newForm = '[data-testid="kanban-new-card-form"]';
+    const title = `Made with a link ${stamp}`;
+    await wd.type(
+      await pick(
+        "the Title box",
+        `const label = [...document.querySelectorAll(arguments[0] + ' label')].find((l) => l.textContent === "Title");
+         return label ? document.getElementById(label.htmlFor) : null;`,
+        newForm,
+      ),
+      title,
+    );
+    expect(await linkCard(newForm, "After ", `Sent target ${stamp}`)).toBe(
+      `After [Sent target ${stamp}](./ref/r1)`,
+    );
+    await shot("sent-2-new-card");
+    await wd.click(
+      await wd.until("Create card", () =>
+        wd.find(`${newForm} button[type="submit"]`),
+      ),
+    );
+    const made = await wd.until(
+      "the new card, saved with its link",
+      async () =>
+        (await board()).free_cards.find((c) => c.title === title)?.links ??
+        null,
+      30_000,
+    );
+    expect(made).toEqual(card);
+  }, 240_000);
+
   it("links a file's lines from a comment through the [[ picker, and ArrowDown then Return picks a card", async () => {
     const project = path.join(root, "pick-project");
     mkdirSync(path.join(project, "src"), { recursive: true });
@@ -798,21 +965,6 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       { name: "wide", width: 1280, height: 800 },
       { name: "narrow", width: 420, height: 860 },
     ] as const;
-    /**
-     * `[[` typed as a person types it, one trusted key each through AppKit:
-     * WebDriver's Send Keys puts a whole string in with one input event,
-     * which no keyboard does.
-     */
-    async function typeBrackets(): Promise<void> {
-      for (let i = 0; i < 2; i++) {
-        await wd.nativeInput(NATIVE_REPORT, {
-          kind: "key",
-          chars: "[",
-          key_code: KVK_LEFT_BRACKET,
-          window: "main",
-        });
-      }
-    }
     /** Every size and theme, shot as `look-<state>-<size>-<mode>`. */
     async function looks(state: string, keep: string): Promise<void> {
       for (const size of sizes) {
@@ -910,6 +1062,23 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       expect(chooser).toContain("Lines of attachment.rs");
       expect(chooser).toContain("on main.");
       expect(chooser).toContain("Adds to this card's files.");
+      // Escape goes back to the list on the file, and Return opens it again.
+      await wd.press("");
+      const back = await wd.until("the list, the file chosen", () =>
+        wd.run<string | null>(
+          `const q = document.querySelector(arguments[0]);
+           if (!q || document.activeElement !== q) return null;
+           return document.getElementById(q.getAttribute("aria-activedescendant") ?? "")?.textContent ?? null;`,
+          query,
+        ),
+      );
+      expect(back).toContain("attachment.rs");
+      await wd.press("");
+      await wd.until("the line chooser again", () =>
+        wd.run<boolean | null>(
+          `return !!document.querySelector('[data-link-picker] fieldset') || null;`,
+        ),
+      );
       const field = (name: string) =>
         wd
           .until(name, () =>

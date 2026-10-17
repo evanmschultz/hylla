@@ -229,6 +229,8 @@ pub async fn link_candidates(
         .await?
         .into_iter()
         .filter(|c| !c.archived)
+        // A link from a card to itself goes nowhere it is not already.
+        .filter(|c| here.as_ref().is_none_or(|h| h.id != c.id.as_str()))
         .filter_map(|c| {
             let column = c.column?;
             Some((

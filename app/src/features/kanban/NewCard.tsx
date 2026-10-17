@@ -19,12 +19,7 @@ import {
 } from "@/components/ui/select";
 import { useBack } from "@/lib/back";
 import { fieldDraftKey, useFieldDraft } from "@/lib/fieldDraft";
-import type {
-  HyllaClient,
-  KanbanColumn,
-  LinkRequest,
-  SavedAttachment,
-} from "@/lib/hylla";
+import type { HyllaClient, KanbanColumn, SavedAttachment } from "@/lib/hylla";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { type ReactElement, useEffect, useId, useRef, useState } from "react";
 import { columnLabel } from "./board";
@@ -36,6 +31,7 @@ import {
   SendRefused,
   sendFailure,
 } from "./Composer";
+import { useKeptLinks } from "./keptLinks";
 import { keepRecipients, readKeptRecipients } from "./keptRecipients";
 import { linksInText } from "./LinkPicker";
 import {
@@ -49,6 +45,8 @@ import {
 const NEW_CARD_SURFACE = "board-new-card";
 /** Where the new card's recipients are kept, beside its title and details. */
 const NEW_CARD_TO = fieldDraftKey(NEW_CARD_SURFACE, "to");
+/** Where its details are kept, and the links picked into them beside. */
+const NEW_CARD_DETAILS = fieldDraftKey(NEW_CARD_SURFACE, "details");
 
 const NO_NAMES: readonly string[] = [];
 const NO_ALIASES: Aliases = {};
@@ -97,12 +95,10 @@ export function NewCardPanel({
   const [title, setTitle, titleSent] = useFieldDraft(
     fieldDraftKey(NEW_CARD_SURFACE, "title"),
   );
-  const [details, setDetails, detailsSent] = useFieldDraft(
-    fieldDraftKey(NEW_CARD_SURFACE, "details"),
-  );
+  const [details, setDetails, detailsSent] = useFieldDraft(NEW_CARD_DETAILS);
   const [column, setColumn] = useState(declared[0]?.name ?? "");
   const [files, setFiles] = useState<SavedAttachment[]>([]);
-  const [links, setLinks] = useState<LinkRequest[]>([]);
+  const [links, setLinks] = useKeptLinks(NEW_CARD_DETAILS);
   const names = { defaults: recipientsDefault, participants, aliases };
   // Anyone the board knows may be picked; only the defaults start picked.
   const choices = recipientChoices(names, [], person);
@@ -152,6 +148,7 @@ export function NewCardPanel({
       });
       titleSent();
       detailsSent();
+      setLinks([]);
       keepRecipients(NEW_CARD_TO, null);
       onCreated(title.trim(), made.card_id);
     } catch (err) {
