@@ -5,29 +5,8 @@
 > S/Sk/Em/Hs/V/Q/G): what each unit must do. It carries no status; derive state from git and the
 > board before acting on any row.
 
-> Integrates `docs/PLATFORM_VISION.md` (items 1–8 = MVP scope; 9–13 roadmap-excluded). Method:
-> `HYLLA.md` (sole authority; `CLAUDE.md` is a pointer).
-
-## 0. Rulings ledger
-
-RESOLVED this session: React-19 terax hard-fork (SolidJS dropped) · tillsyn merges as harness
-layer (SPEC §1.1.20 amended: provider purity = CORE-crate invariant) · settings.db relational ·
-omp = omp.sh (example harness; generic tuple; after MVP, DL-417) · fusion BOTH paths user-selectable ·
-**R1 (biggest lever) RESOLVED**: thinking/summary = external harnesses headless; embeddings = own
-openai-compat adapter, user-configured (terax has zero embeddings — verified). **Amended
-(DL-478, DL-491 item 5):** summaries default to the direct OpenAI-compatible API route; Claude Code
-stays available and is the GDD route.
-
-ALSO RATIFIED 2026-07-12 (same session): workflow format = hybrid DAG + rquickjs JS hooks
-(RUSTSEC sweep before pin) · terax = vendor snapshot into `app/` w/ LICENSE+attribution, local
-upstream remote for cherry-picks; **current `app/` deletion APPROVED** · weighted graph = layers
-1+3 in MVP, TrustRank propagation eval-gated · D data-dir rec · C 10-field tuple · R8 fence
-⟪HYLLA_DATA⟫ · R9 defer stands · R6 → settings.db · R7 → workflow engine.
-
-Pre-wave rulings resolved (R1–R9, e4615f2). RATIFIED 2026-07-12/13: versioning/GDD rulings
-R-A–R-K (snapshot/version split, scaled GDD working snapshots, hylla_gdd_commit, typed query
-predicates, branch model, lagom pinning, enforcement, crash recovery, roadmap adds, CLI
-timestamp-default killed) — specified as Track V units below.
+> Integrates `docs/PLATFORM_VISION.md` (what is out of MVP: its `## roadmap` heading). Method:
+> `HYLLA.md` (sole authority). Rulings live in `docs/MVP_DECISIONS_LOG.md`.
 
 ## 1. Workflow definition format (RATIFIED)
 
@@ -54,7 +33,8 @@ exactly `KNOWN_RED.txt`, and that list only shrinks (DL-348 item 10). Only the d
 drops a unit's scope (DL-348 item 11). Each unit meets its DL clause, never a narrower one:
 edges from the language server, a missing server refusing that language (item 1); level =
 dependency level, artifact always the top, container rule OPEN (item 2); every dependant
-re-summarised up to the artifact (item 3); artifact-root-relative ids (item 4); one declared branch
+re-summarised up to the artifact (item 3; interim until the summary checker design (DL-666 item 5,
+DL-667, DL-668) is ruled and built); artifact-root-relative ids (item 4); one declared branch
 (item 5); per-language embedding units — functions embed content, containers only a summary
 (item 6); content stored once and reproducible (item 7); exact search by default (item 8);
 benchmarks against known-good baselines including graphify (item 9). U-DOC's check is
@@ -194,8 +174,8 @@ g_units[3]{id,unit,wave,detail}:
 
 ## 4. Not in MVP
 
-Roadmap 9–13 (drill-down, sharding — indexing redesign documented as future cross-cutting,
-nebula adapter, concept refinement loop, mobile). Nebula seam = one guard only (no
+`docs/PLATFORM_VISION.md` `## roadmap` (drill-down, sharding — indexing redesign documented as
+future cross-cutting, nebula adapter, concept refinement loop). Mobile is MVP (DL-340). Nebula seam = one guard only (no
 SQLite-FTS5/transaction assumptions in callers). Ratified roadmap adds (DEFERRED.md RM14–16):
 fuller semver-ordering algorithm (community input invited) · back-in-time ingest of older
 versions writ large · optional `hylla gdd install-hooks`

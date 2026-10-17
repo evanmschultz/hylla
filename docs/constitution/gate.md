@@ -55,6 +55,20 @@ target dir — they write no artefacts, and the guard lets them through. Machine
   browser tier, because that tier's server sits on storage.
 - A docs-only change runs no test tier. A front-end-only change runs no cargo tests (DL-431 item 3).
 
+**A LOAD FLAKE IS RE-RUN, NEVER HIDDEN (DL-600 items 2-3, DL-602 items 1-2).**
+
+- A test that times out while the machine is loaded is re-run alone, by its exact id, twice. It
+  counts only if both re-runs pass.
+- Only a timeout is re-run. A wrong value is a real failure and is never re-run.
+- The first failure's log is kept. The gate result names every re-run test ("PASS, 2 flakes
+  re-run").
+- Every flake becomes a card at once and is fixed: made fast and deterministic. Never raise a
+  timeout to hide it.
+- A lane's gate runs only the e2e specs its change maps to, at desktop width. The full browser
+  matrix runs once, in the push gate. A change the map cannot place runs everything.
+- Whether the recipe does the re-run and the narrowing itself is state: read `xtask/src/gate_map.rs`
+  and the recipe below. Until it does, whoever runs the gate does both and names them in the result.
+
 **THE MAP IS `cargo xtask gate-plan` (`xtask/src/gate_map.rs`).** The recipe below asks it once
 and runs only what it selects.
 - **What it compares:** the tree, untracked files included, against the merge-base of

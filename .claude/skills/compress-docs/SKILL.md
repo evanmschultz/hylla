@@ -1,52 +1,56 @@
 ---
 name: compress-docs
-description: Compress the prose of a governance/instruction/memory markdown file (CLAUDE.md, MEMORY.md, persona defs, handoff docs) into telegraphic, information-dense register — cutting its per-session token load ~30-50% while preserving EVERY rule and all technical content byte-exact. Use whenever the user asks to compress, caveman, shrink, densify, or reduce token bloat of an instruction/memory/doc file, or when a governance doc has grown prose-heavy.
+description: Shorten the prose of a governance, instruction or memory markdown file (CLAUDE.md, HYLLA.md, docs/constitution/*.md, MEMORY.md) into our writing style — about 80% ASD-STE100 (DL-623 item 3, DL-672) — without losing any rule or technical content. Use when the user asks to shorten, tighten or reduce the token load of an instruction or doc file, or when a governance doc has grown long.
 ---
 
 # compress-docs
 
-Rewrite a markdown file's PROSE into maximum-density telegraphic register. The
-file's meaning budget stays 100%; its token budget shrinks. These files are
-loaded into context every session (often by the orchestrator AND every spawned
-agent), so savings multiply across the whole fan-out.
+Rewrite a markdown file's prose in our style: about 80% ASD-STE100 (DL-623 item 3, DL-672). The
+file keeps all of its meaning. It gets shorter and easier to act on.
 
-## Why this works
-Instruction files are read by models, not humans-at-leisure. Models don't need
-articles, connective filler, or restated context — they need the rules, the
-exact commands, and the why. Compress the packaging, never the payload.
+## Why
+
+These files load into every session, often for the orchestrator and every spawned agent. Shorter
+text saves tokens across the whole fan-out. Plain text is also what Rule Zero asks for: a dyslexic
+reader must be able to act on it (HYLLA.md Rule Zero item 1).
+
+## Style
+
+- Short sentences. One idea in each sentence.
+- Common words. Use the same word for the same thing every time.
+- Active voice. Say who does the action.
+- Plain verbs: "check", not "perform a check of".
+- Keep articles and verbs. Telegraphic shorthand is NOT our style: it is harder to read.
+- Keep the WHY of each rule when it is load-bearing. A rule without its reason gets broken.
+- Say WHY, never history: no dates, rounds or "previously" narrative (HYLLA.md §8).
 
 ## Procedure
-1. Read the ENTIRE target file first. No partial passes.
-2. Rollback path = git, not backup copies. If the target is git-tracked, note
-   its state (`git status <file>`) so the user can `git diff`/`git checkout`
-   the change. If NOT git-tracked (e.g. `~/.claude` memory files), say so and
-   get an explicit OK before overwriting — there is no undo.
-3. Rewrite prose sentences telegraphically: drop articles/copulas/filler
-   ("in order to"→"to", "make sure that you"→delete), merge redundant
-   sentences, convert narrative paragraphs to compact bullets. Keep the WHY of
-   each rule when it's load-bearing (a rule without its reason gets violated).
-4. BYTE-PRESERVE (never rewrite, never reflow): code blocks, inline code,
-   commands, file paths, URLs, wire/tool names, version pins, identifiers,
-   tables' data cells, YAML frontmatter, `[[wiki-links]]`, and anything inside
-   backticks. If unsure whether a token is technical — preserve it.
-5. PRESERVE STRUCTURE: keep every heading (they're anchors other docs cite),
-   every rule, every list item's distinct content. Compression = shorter
-   sentences, NOT fewer facts. Deleting a rule, example, or edge case is a
-   failure, not a win.
-6. Report: old/new word counts + % saved, the git-diff (or no-undo) note, and
-   any passage intentionally left verbose (with reason).
 
-## Register examples
-- Before: "The orchestrator is the only actor that is allowed to run any
-  history-mutating git command, and subagents must never do so."
-  After: "Git mutation = orchestrator-only. Subagents: read-only git."
-- Before: "Before dispatching any wave, you should first confirm that the
-  graph is fresh, because agents must ground in the current tree."
-  After: "Pre-wave: confirm graph fresh — agents ground in CURRENT tree."
+1. Read the WHOLE target file first.
+2. Rollback is git, not a backup copy. If the file is tracked, note `git status <file>` so the user
+   can diff or restore it. If it is not tracked (for example a `~/.claude` memory file), say so and
+   get an explicit OK first: there is no undo.
+3. Rewrite the prose in the style above. Merge sentences that repeat. Turn long paragraphs into
+   short bullets.
+4. Never change these bytes: code blocks, inline code, commands, file paths, URLs, tool and wire
+   names, version pins, identifiers, table data cells, YAML frontmatter, DL numbers and anything in
+   backticks. If you are not sure a token is technical, keep it.
+5. Keep the structure: every heading (other docs cite headings), every rule, every distinct list
+   item. Shorter sentences, never fewer facts. A dropped rule, example or edge case is a failure.
+6. Report: old and new word counts, the git-diff (or no-undo) note, and any passage you left long,
+   with the reason.
 
-## Hard limits
-- Never compress: README/user-facing docs, specs under active external review
-  (e.g. SPEC.md unless explicitly asked), source code, licenses.
-- One file per invocation unless the user lists several.
-- If the target is already telegraphic (<10% estimated savings), say so and
-  stop — a no-op beats churn.
+## Examples
+
+- Before: "The orchestrator is the only actor that is allowed to run any history-mutating git
+  command, and subagents must never do so."
+  After: "Only the orchestrator changes git history. Subagents run read-only git."
+- Before: "Before dispatching any wave, you should first confirm that the graph is fresh, because
+  agents must ground in the current tree."
+  After: "Before a dispatch, check that the graph is fresh. Agents must read the current tree."
+
+## Limits
+
+- Do not use this skill on source code, licences, or the decisions log (it is append-only).
+- One file per use, unless the user lists several.
+- If the file is already short and plain, say so and stop. No change is better than churn.

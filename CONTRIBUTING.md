@@ -16,6 +16,8 @@ doesn't fit the roadmap.
 ## Ground rules
 
 - **One PR = one logical change.** Only change what's needed; no drive-by refactors.
+- **Writing style: ASD-STE100, about 80% (DL-623 item 3, DL-672).** Short sentences, one idea
+  each, common words, active voice. Formal compliance is not claimed.
 - **Core-subsystem changes must add an invariant-locking test.** The most common way a PR breaks
   Hylla is a local fix with global blast radius — storage `apply()`/versioning, GDD region
   anchors, MCP tool contract, enrichment gates, slug registry. Review alone does not catch
@@ -23,7 +25,8 @@ doesn't fit the roadmap.
 - **No behavioral mocks.** Storage paths test against real embedded SQLite; parsing against real
   bage; fixtures are real data. Fakes only as real-data providers or observation-only spies.
 - **Docstrings are mandatory and dense.** Every public item gets rustdoc (TSDoc in `app/`):
-  telegraphic, why > what, zero filler. Missing or padded docstrings both fail review.
+  short sentences in our about-80% ASD-STE100 style (DL-672), why > what, zero filler. Missing or
+  padded docstrings both fail review.
 - **DEPENDENCIES ARE THE MAINTAINER'S. A contributor never adds, updates, downgrades or removes
   one.**
   - Want a change? Open a **Dependency request** issue and wait for a yes there.
@@ -251,10 +254,12 @@ that fails when it did not.
 
 ## Help wanted: cheaper re-summarising
 
-- When a node's dependency changes, the node gets a new summary even if its own bytes did not
-  change, and so does everything above it, up to the artifact.
-- That is the rule, and it costs model calls.
-- We want help making it cheaper without breaking it.
+- Today, when a node's dependency changes, the node gets a new summary even if its own bytes did
+  not change, and so does everything above it, up to the artifact. This costs model calls.
+- This is interim until the summary checker design (DL-666 item 5, DL-667, DL-668) is ruled and
+  built. A declared checker will judge whether a summary is still valid. It returns a verdict, a
+  confidence and evidence. A summary is reused only on a confident "still valid".
+- We want help with the checker's design: how to test it for false "still valid" verdicts.
 
 ## Security issues
 

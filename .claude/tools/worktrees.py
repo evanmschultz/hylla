@@ -1,8 +1,7 @@
 """Per-job git worktrees for builders: create, remove, and recover after a crash.
 
 A builder works on its OWN branch in its OWN worktree, never in `main/` (HYLLA §6: each unit of work
-gets its own branch and worktree, merged then deleted). Lenses keep their no-`.git` clones (`copies.py`): they
-need no branch, and a clone has no git reach at all.
+gets its own branch and worktree, merged then deleted).
 
 WHY THESE FLAGS, each measured or documented (docs/evidence/AGENT_ISOLATION_RESEARCH_2026-09-17.md):
 - `--no-track` from a SHA: tracking writes `.git/config`, and concurrent adds then collide on its lock.
@@ -39,6 +38,8 @@ Report mode is read-only.
     python3 -B worktrees.py stale [--delete] [--delete-remote] [--repo PATH] [--base BRANCH]
                                   [--remote NAME]
     python3 -B worktrees.py recover [--remove] [--repo PATH]
+    python3 -B worktrees.py unlanded [--repo PATH] [--hook session-start|stop]
+    python3 -B worktrees.py lease --checkout DIR
 """
 
 import contextlib

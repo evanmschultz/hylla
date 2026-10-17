@@ -279,7 +279,7 @@ Two sinks. Declare one or both; every alert goes to each one you declare.
   link that opens the question, so Apple never sees your text. Tap it: the phone opens the card
   and reads it over the link.
 - **`ntfy` — Deprecated.** It still works, and stays on beside `apns` until Apple push is proven
-  on the phone. Then it is removed. Do not set it up anew.
+  on the phone. Then it is removed (DL-549). Do not set it up.
 
 Setup, step by step: [`docs/BOARD_SETUP.md`](docs/BOARD_SETUP.md).
 
@@ -340,8 +340,8 @@ failing never stops the other, and the error says which one got through.
 
 **Do not ingest untrusted code.** Hylla's design uses language servers during ingest, and language
 servers can run build scripts, macros and plugins. Ingest assumes you trust what you point it at;
-there is no ingest-side trust gate. (The current ingest path resolves references statically;
-language-server-assisted ingest is still being built.)
+there is no ingest-side trust gate. Cross-file code edges come from the language server; a code
+language whose server is not installed is refused, and the error names the server.
 
 | Mode | What it does today |
 | --- | --- |
