@@ -415,16 +415,24 @@ fn read_arguments(tool: &Value, skills: &[String]) -> Result<Value, String> {
 
 /// What an agent must read wherever a board write takes links: how to write one, that a file link
 /// attaches the file pinned to the commit HEAD is at, who is asked before it is shown, that a tag
-/// sends nothing, and that a card may link itself by the key `hylla_card_get` returns, since a
-/// card-pinned agent has no `hylla_board_get`.
-const LINK_DOC: [&str; 7] = [
+/// sends nothing, and that a card may link itself. Which read gives that key is [`SELF_LINK_READ`]'s
+/// to say, per ceiling.
+const LINK_DOC: [&str; 6] = [
     "[label](./ref/<key>)",
     "attaches the file",
     "pinned to the commit HEAD is at",
     "whoever opens it in Hylla is asked first whether they trust the file",
     "sends nothing",
     "a card may link itself",
-    "the card_id hylla_card_get returns",
+];
+
+/// The read a ceiling keeps that gives a card's key, and the phrase its link text must use to
+/// name it, in order of preference: a card-pinned agent has no `hylla_board_get`, and the
+/// orchestrator has no `hylla_card_get`, so naming a read the ceiling drops sends an agent to a
+/// tool it cannot call.
+const SELF_LINK_READ: [(&str, &str); 2] = [
+    ("hylla_card_get", "the card_id hylla_card_get returns"),
+    ("hylla_board_get", "the card_id hylla_board_get returns"),
 ];
 
 /// What the listed `hylla_card_get` must say, so a card-pinned agent learns the key a link to its
@@ -505,10 +513,14 @@ async fn check_pinned_refusals(
             "precondition: two cards, the pinned one and another: {nodes_before:?}"
         ));
     }
+    // `to` names developer, a recipient the server always knows, so only the orchestrator-only
+    // recipients guard can refuse it; a session name nobody binds would be refused as unknown.
+    // The `hylla_card_ask` cases are refused by deserialization alone: its input declares neither
+    // `card_key` nor `to`, so no guard of the server's own is reached by them.
     let calls = [
         (
             "hylla_card_comment",
-            json!({ "body": "x", "to": ["planner"] }),
+            json!({ "body": "x", "to": ["developer"] }),
         ),
         (
             "hylla_card_comment",
@@ -526,7 +538,10 @@ async fn check_pinned_refusals(
             "hylla_card_ask",
             json!({ "body": "x", "card_key": OTHER_CARD }),
         ),
-        ("hylla_card_ask", json!({ "body": "x", "to": ["planner"] })),
+        (
+            "hylla_card_ask",
+            json!({ "body": "x", "to": ["developer"] }),
+        ),
     ];
     for (tool, arguments) in calls {
         match session.call(tool, arguments.clone()) {
@@ -576,8 +591,9 @@ fn links_descriptions(schema: &Value, out: &mut Vec<String>) {
 }
 
 /// Each kept tool the server's own schema says takes `links`, checked as the gate lists it: its
-/// description and every `links` argument's description teach linking. Each tool checked is
-/// noted in `checked` as `(ceiling, tool)`.
+/// description and every `links` argument's description teach linking, naming the key of a card
+/// by a read the ceiling keeps, and the description, which the ceiling writes, names no card read
+/// it drops. Each tool checked is noted in `checked` as `(ceiling, tool)`.
 fn check_link_docs(
     name: &str,
     tools: &[ToolDef],
@@ -585,6 +601,9 @@ fn check_link_docs(
     checked: &mut BTreeSet<(String, String)>,
     fail: &mut impl FnMut(String),
 ) {
+    let self_link = SELF_LINK_READ
+        .into_iter()
+        .find(|(read, _)| offered.contains_key(*read));
     for tool in tools {
         let mut served = Vec::new();
         links_descriptions(&tool.input_schema, &mut served);
@@ -604,7 +623,22 @@ fn check_link_docs(
                 tool.name
             ));
         }
-        for said in LINK_DOC {
+        let Some((_, by_read)) = self_link else {
+            fail(format!(
+                "{} takes links but the ceiling keeps no read giving a card's key",
+                tool.name
+            ));
+            continue;
+        };
+        for (read, _) in SELF_LINK_READ {
+            if !offered.contains_key(read) && description.contains(read) {
+                fail(format!(
+                    "{}'s description names {read}, which the ceiling drops: {description}",
+                    tool.name
+                ));
+            }
+        }
+        for said in LINK_DOC.into_iter().chain([by_read]) {
             if !description.contains(said) {
                 fail(format!(
                     "{}'s description does not say {said:?}: {description}",

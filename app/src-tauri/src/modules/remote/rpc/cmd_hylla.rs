@@ -2837,6 +2837,235 @@ mod tests {
         );
     }
 
+    /// Every commit pin anywhere in a board read, as `(commit, branch)`.
+    fn commit_pins(read: &Value, out: &mut Vec<(String, String)>) {
+        match read {
+            Value::Object(map) => {
+                if let Some(pin) = map.get("pin").filter(|p| p["kind"] == "commit") {
+                    out.push((
+                        pin["commit"].as_str().unwrap_or_default().to_owned(),
+                        pin["branch"].as_str().unwrap_or_default().to_owned(),
+                    ));
+                }
+                for value in map.values() {
+                    commit_pins(value, out);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    commit_pins(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// DL-628 on the attachment pin, which every board read carries for each linked file: a
+    /// card whose comments each link several committed files, at a working card's size and a
+    /// long agent thread's, reaches the phone in the card read and the whole board equal to
+    /// the desktop's own answer, with every pin, in parts past one part's size and inside the
+    /// frame bound. Nothing is refused for its size and nothing is cut.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_card_of_pinned_file_links_reaches_the_phone_whole_with_every_pin() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+
+        // A repository with source files at paths as deep as a real crate's, on a branch named
+        // as a lane's is.
+        let project = std::fs::canonicalize(root.path())
+            .expect("canonical")
+            .join("repo");
+        let branch = "work/links-attachment-pins";
+        std::fs::create_dir_all(project.join("crates/hylla-work/src")).expect("repo");
+        git(&project, &["init", "-q", "-b", branch]);
+        // Each comment links this many files of its own: a card holds one attachment per file
+        // it links, however many comments link it, so only distinct files add pins.
+        const FILES: usize = 5;
+        // Comments on the card at each read: a working card's thread, then a long agent
+        // thread of 120 reports, 600 distinct files in all.
+        const STAGES: [usize; 2] = [40, 120];
+        const POOL: usize = STAGES[1] * FILES;
+        let paths: Vec<std::path::PathBuf> = (0..POOL)
+            .map(|i| {
+                project.join(format!(
+                    "crates/hylla-work/src/attachment_pin_module_{i}.rs"
+                ))
+            })
+            .collect();
+        for (i, path) in paths.iter().enumerate() {
+            std::fs::write(path, format!("fn line_{i}() -> u32 {{ 1 }}\n").repeat(400))
+                .expect("source file");
+        }
+        git(&project, &["add", "."]);
+        git(&project, &["commit", "-q", "-m", "sources"]);
+
+        let state = st();
+        let work = state.work();
+        let card = work
+            .create_card(
+                hylla_fe_api::NewCard {
+                    key: "pins".into(),
+                    author: hylla_fe_api::Author::new("orchestrator").expect("author"),
+                    title: "Pinned links".into(),
+                    column: "todo".into(),
+                    body: "b".into(),
+                    to: Vec::new(),
+                },
+                &hylla_fe_api::DeclaredColumns::new(["todo"]).expect("columns"),
+            )
+            .await
+            .expect("card");
+        let server = testing::serve(
+            &declaration("hylla_kanban_card,hylla_kanban_board"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+        let accepted = p.call("rpc_split_accept", json!({})).await;
+        let part_bytes = accepted
+            .as_ref()
+            .ok()
+            .and_then(|v| v["part_bytes"].as_u64())
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or_else(|| panic!("the link splits answers: {accepted:?}"));
+
+        let bound = super::super::frames::shipped_max_frame();
+        // A comment's text the length of an agent's report that cites its files.
+        let text = |n: usize| {
+            let refs: String = (0..FILES)
+                .map(|f| format!("[file {f}](./ref/r{f}) "))
+                .collect();
+            format!(
+                "Report {n}: {refs}{}",
+                "the change and why it holds. ".repeat(20)
+            )
+        };
+        let mut comments = 0usize;
+        let mut sizes = Vec::new();
+        // A working card's thread, then a long agent thread.
+        for target in [STAGES[0], STAGES[1]] {
+            let started = std::time::Instant::now();
+            while comments < target {
+                let mut links = Vec::with_capacity(FILES);
+                for f in 0..FILES {
+                    let file = hylla_work::pin_file(
+                        work,
+                        state.settings(),
+                        project.to_str().expect("utf8"),
+                        paths[comments * FILES + f].to_str().expect("utf8"),
+                        None,
+                        None,
+                    )
+                    .await
+                    .expect("pinned to the commit");
+                    assert_eq!(file.place, hylla_work::FilePlace::Committed);
+                    let start = u32::try_from(1 + (comments + f) % 300).expect("fits");
+                    links.push(hylla_work::NewLink {
+                        key: format!("r{f}"),
+                        target: hylla_work::NewLinkTarget::File {
+                            pinned: Box::new(file),
+                            lines: Some(
+                                hylla_work::LineRange::new(start, start + 40).expect("lines"),
+                            ),
+                        },
+                    });
+                }
+                work.entry_with_links(
+                    hylla_fe_api::NewWorkNode {
+                        kind: hylla_fe_api::WorkNodeKind::Comment,
+                        key: format!("pins-{comments}"),
+                        author: hylla_fe_api::Author::new("orchestrator").expect("author"),
+                        body: text(comments),
+                        to: Vec::new(),
+                    },
+                    &card.id,
+                    Vec::new(),
+                    hylla_work::EntryMeta::default(),
+                    hylla_work::ItemLinks {
+                        links,
+                        names: hylla_settings::BoardNames::default(),
+                    },
+                )
+                .await
+                .expect("a comment linking every file");
+                comments += 1;
+            }
+            let written = started.elapsed();
+            let id = card.id.as_str().to_owned();
+            let on_phone = p.call("hylla_kanban_card", json!({"cardId": id})).await;
+            let on_desktop = seen(settings_cmds::hylla_kanban_card(st(), id.clone()).await);
+            assert!(on_phone.is_ok(), "{comments} comments: {on_phone:?}");
+            assert_eq!(
+                on_phone, on_desktop,
+                "{comments} comments: the card arrives as is"
+            );
+            let read = on_phone.expect("checked");
+            let mut pins = Vec::new();
+            commit_pins(&read, &mut pins);
+            assert_eq!(
+                pins.len(),
+                comments * FILES,
+                "{comments} comments: every linked file carries its pin"
+            );
+            assert!(
+                pins.iter()
+                    .all(|(commit, at)| commit.len() == 40 && at == branch),
+                "every pin names its 40-digit commit and the branch: {:?}",
+                pins.first()
+            );
+            let card_bytes = serde_json::to_vec(&read).expect("prints").len();
+            // What the pins alone add: each `"pin":{...},` in the printed answer.
+            let pin_bytes: usize = pins
+                .iter()
+                .map(|(commit, at)| {
+                    let pin = json!({"kind": "commit", "commit": commit, "branch": at});
+                    serde_json::to_vec(&pin).expect("prints").len() + r#""pin":,"#.len()
+                })
+                .sum();
+
+            let whole = p.call("hylla_kanban_board", json!({})).await;
+            let d = seen(settings_cmds::hylla_kanban_board(st()).await);
+            assert!(whole.is_ok(), "{comments} comments: {whole:?}");
+            assert_eq!(whole, d, "{comments} comments: the board arrives as is");
+            let board_bytes = serde_json::to_vec(&whole.expect("checked"))
+                .expect("prints")
+                .len();
+            sizes.push((
+                comments,
+                pins.len(),
+                card_bytes,
+                pin_bytes,
+                board_bytes,
+                written.as_secs(),
+            ));
+        }
+        let (_, _, card_bytes, _, board_bytes, _) = *sizes.last().expect("sizes");
+        // The long thread is past one part, so it crossed in parts, and far inside the frame
+        // bound a phone that reads no parts can take whole.
+        assert!(
+            card_bytes > part_bytes && board_bytes > part_bytes,
+            "the long thread crossed in parts: {sizes:?}"
+        );
+        assert!(
+            card_bytes < bound && board_bytes < bound,
+            "a long thread of pinned links fits one frame whole: {sizes:?}"
+        );
+        println!(
+            "pinned-link card over the link (part {part_bytes} B, frame {bound} B; comments, \
+             pins, card B, of it pins B, board B, write s): {sizes:?}"
+        );
+    }
+
     /// The phone answers a board card's question through the desktop's own
     /// command: the answer lands, names no run, and a second answer from the
     /// desktop meets the same refusal the phone would.
