@@ -20072,3 +20072,15 @@ suggested by Andrej Karpathy on October 2, 2026" and that it "does not claim for
 
 Broken if: a CLAUDE.md, HYLLA.md or CONTRIBUTING.md that agents or contributors load does not state
 the style; the style is claimed as formal ASD-STE100 compliance.
+
+## DL-673 · INGEST REFUSES A REPO WITH UNCOMMITTED CHANGES, EXCEPT HYLLA-IGNORED FILES (dev-ruled 2026-10-16, card 625c2d17, answer "B"; supersedes DL-611 item 2, confirms DL-666 item 2)
+
+1. Ingest refuses, loudly and before any write, while files it would include have uncommitted
+   changes. Files Hylla ignores or temporarily ignores do not count.
+2. The ingest `allow_dirty` escape hatch is retired on every ingest surface (CLI, MCP, app). A GDD
+   permission with a similar name is judged on its own surface, never removed by name.
+3. Committed-object reads (DL-611) stay the mechanism; if every ingest input, language servers
+   included, is later proven tied to the declared commit, the developer may revisit this.
+
+Broken if: an ingest of a repo with uncommitted included changes proceeds; an ingest surface still
+accepts `allow_dirty`.
