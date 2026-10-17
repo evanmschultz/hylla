@@ -352,6 +352,12 @@ what hosted CI does and does not run.
   its changed paths need; it merges only when green. Until that flow is built, the DL-436 item 2
   route stands (`git push --no-verify` to main), each push named on card da64e06f. The pre-push
   hook's container run is retired (DL-440 item 3); hosted CI is the second check, watched.
+- **THE LOCAL GATE IS LIGHT; THE PULL REQUEST'S CI RUNS THE HEAVY TIERS (DL-676)**: one change map
+  for both. Locally: format, clippy and unit tests of changed crates, the changed area's front-end
+  unit tests, typecheck. On the pull request: the same plus the macOS Tauri suites, the e2e matrix,
+  foundation and security. Tests a lane's check already ran on its tree are not re-run. A lock
+  change selects only crates whose resolved dependencies changed. Until it is built, today's gate
+  stands.
 - Quiet tree only: no agent building, no other Cargo process.
 - `GATE_TARGET` is ONE standing path, reused, never `mktemp -d` (DL-167), exported to every Cargo
   step including `xtask`; `PATH` starts with `$HOME/.cargo/bin`.

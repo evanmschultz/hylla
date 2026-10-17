@@ -20124,3 +20124,30 @@ be best practices?" Asked on card 00c02a05, he answered "Yes".
 Broken if: a commit reaches main without a pull request after the flow is built; main's protection
 is bypassed; CI on a pull request runs a job its changed paths cannot affect; a red pull request
 merges.
+
+## DL-676 · THE LOCAL GATE IS LIGHT AND CHANGE-ONLY; THE PULL REQUEST'S CI RUNS THE HEAVY TIERS; REVIEWS 0; A BUILD-ONLY CACHE WARM ON MAIN (dev-ruled 2026-10-17, card ab854c2b, answer "Yes to all"; amends DL-440 and DL-602 item 1; carries out DL-675; card da64e06f builds it)
+
+His words: "should we lower the prepush gate stuff so it doesn't over load my system and we rely more
+on gh… I would want the repo to expect contributors and even myself to do it locally before
+remote… I just want the race to mvp to speed up."
+
+1. Local and hosted checks select their work from ONE change map (`xtask/src/gate_map.rs`). The
+   second map in `xtask/src/ci_job.rs` goes. An unknown path still selects everything.
+2. The local gate, run before a pull request, is light: format, clippy and unit tests of the changed
+   crates, the changed area's front-end unit tests, and the typecheck. Contributors and the
+   maintainer run it before anything goes remote.
+3. The pull request's CI runs the same, plus the heavy tiers: the macOS Tauri suites, the e2e matrix,
+   the foundation tests and the security scans. The full e2e matrix of DL-602 item 1 moves there.
+4. A lane's independent check has already run its tests on its tree; the local gate does not run them
+   again on the same tree.
+5. A root `Cargo.toml` or `Cargo.lock` change selects only the crates whose resolved dependencies
+   changed, from the resolve graph; toolchain, profile, lint, member and patch changes still select
+   everything.
+6. The ruleset on main requires 0 approving reviews (GitHub forbids self-approval and he is the
+   only code owner). The required checks stay, plus one roll-up check, `ci-result`, so a skipped
+   job never blocks a merge.
+7. A merge into main runs one build-only job that warms the shared cache; it runs no tests.
+
+Broken if: the local gate and CI select from different maps; the local gate runs a heavy tier that
+the pull request's CI owns; a lock change selects every crate when the resolve graph shows fewer;
+a skipped job blocks a merge; a merge into main runs tests.
