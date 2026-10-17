@@ -17,6 +17,13 @@ export interface TabTrail {
    * open, as a step back, and does nothing otherwise.
    */
   returnHere(): () => void;
+  /**
+   * The next tab shown, if `target` names it, takes the place of the tab on
+   * show now, as a card's next file takes the place of the one before:
+   * back from it goes where back from this one went. Any other tab shown
+   * next is a step as usual, and the wish is dropped.
+   */
+  inPlace(target: (id: number) => boolean): void;
 }
 
 export function useTabTrail(
@@ -28,6 +35,8 @@ export function useTabTrail(
   const shown = useRef(activeId);
   // The tab a step back is going to, so arriving there is not a new step.
   const returning = useRef<number | null>(null);
+  // The tab that may take the place of the one on show, by `inPlace`.
+  const replacing = useRef<((id: number) => boolean) | null>(null);
   const [steps, setSteps] = useState(0);
   const open = useRef(isOpen);
   open.current = isOpen;
@@ -39,12 +48,14 @@ export function useTabTrail(
     if (from === activeId) return;
     shown.current = activeId;
     const t = trail.current;
+    const replaces = replacing.current?.(activeId) === true;
     if (returning.current === activeId) {
       if (t[t.length - 1] === activeId) t.pop();
-    } else if (t[t.length - 1] !== from) {
+    } else if (!replaces && t[t.length - 1] !== from) {
       t.push(from);
     }
     returning.current = null;
+    replacing.current = null;
     setSteps(t.length);
   }, [activeId]);
 
@@ -73,5 +84,9 @@ export function useTabTrail(
     };
   }, [stepBackTo]);
 
-  return { returnHere };
+  const inPlace = useCallback((target: (id: number) => boolean) => {
+    replacing.current = target;
+  }, []);
+
+  return { returnHere, inPlace };
 }

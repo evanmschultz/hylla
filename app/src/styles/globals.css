@@ -9,6 +9,12 @@
 @custom-variant dark (&:is(.dark *));
 
 /*
+ * A phone on its side: too short for a bar above a view and another below
+ * it, so a view's own bars fold into one there and the file keeps the height.
+ */
+@custom-variant short (@media (orientation: landscape) and (max-height: 31.25rem));
+
+/*
  * THE GENERAL FONT SIZE SCALES THE ROOT (`useApplyFonts`), and every spacing,
  * width and corner here is rem, so the room around text grows with it and
  * with zoom together (DL-550). A hard pixel is only for what a device pixel is

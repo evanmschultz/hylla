@@ -17,6 +17,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { openPdf, type PdfEngine } from "@/features/kanban/pdf/pdfEngine";
 import { useFieldDraft } from "@/lib/fieldDraft";
 import type { HyllaClient, MarkupCopySend, SavedAttachment } from "@/lib/hylla";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
@@ -66,6 +67,10 @@ export interface MarkupSheetProps {
   notice?: ReactNode;
   /** Whether Send may be pressed for the copies themselves. */
   ready?: boolean;
+  /** Why Send cannot save the copies now, said with it and read with it. */
+  heldWhy?: string;
+  /** What draws a PDF copy's first page; a test passes its own. */
+  engine?: PdfEngine;
   /** What Send attaches: each copy on the desktop and its original. */
   upload: () => Promise<MarkupCopySend[]>;
   onSent: (nodeId: string) => void;
@@ -79,9 +84,73 @@ export function markupDraftKey(markupId: string): string {
   return `board-markup:${markupId}`;
 }
 
-function CopyPicture({ copy }: { copy: SheetCopy }): ReactElement {
+/** The side of the square a copy is shown in, in CSS px (`h-20 w-20`). */
+const COPY_SIDE = 80;
+
+/** A PDF copy's first page, drawn from its bytes on the phone. */
+function PdfCopyPage({
+  copy,
+  read,
+  engine,
+  onFailed,
+}: {
+  copy: SheetCopy;
+  read: () => Promise<Blob>;
+  engine: PdfEngine;
+  onFailed: (why: string) => void;
+}): ReactElement {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const failed = useRef(onFailed);
+  failed.current = onFailed;
+  useEffect(() => {
+    let live = true;
+    let close = () => {};
+    let cancel = () => {};
+    (async () => {
+      const doc = await engine(await (await read()).arrayBuffer());
+      close = () => doc.close();
+      if (!live) return close();
+      const page = await doc.page(1);
+      const target = canvas.current;
+      if (!live || target === null) return;
+      // Its words are not wanted here: the page is a picture of the copy.
+      const drawing = page.draw(
+        target,
+        document.createElement("div"),
+        COPY_SIDE / Math.max(page.width, page.height, 1),
+      );
+      cancel = () => drawing.cancel();
+      await drawing.done;
+    })().catch(
+      (e: unknown) =>
+        live && failed.current(e instanceof Error ? e.message : String(e)),
+    );
+    return () => {
+      live = false;
+      cancel();
+      close();
+    };
+  }, [engine, read]);
+  return (
+    <canvas
+      ref={canvas}
+      role="img"
+      aria-label={`Marked copy ${copy.name}, page 1`}
+      className="max-h-full max-w-full object-contain"
+    />
+  );
+}
+
+function CopyPicture({
+  copy,
+  engine,
+}: {
+  copy: SheetCopy;
+  engine: PdfEngine;
+}): ReactElement {
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
+  const pdf = copy.mediaType === "application/pdf";
   useEffect(() => {
     const read = copy.read;
     if (read === undefined || !copy.mediaType.startsWith("image/")) return;
@@ -113,15 +182,20 @@ function CopyPicture({ copy }: { copy: SheetCopy }): ReactElement {
             alt={`Marked copy ${copy.name}`}
             className="h-full w-full object-contain"
           />
+        ) : pdf && copy.read !== undefined && failed === null ? (
+          <PdfCopyPage
+            copy={copy}
+            read={copy.read}
+            engine={engine}
+            onFailed={setFailed}
+          />
         ) : (
           <span className="px-1 text-center text-small text-muted-foreground">
             {copy.read === undefined
               ? "In Preview"
               : failed !== null
                 ? "Can't show"
-                : copy.mediaType === "application/pdf"
-                  ? "PDF"
-                  : "…"}
+                : "…"}
           </span>
         )}
       </span>
@@ -148,6 +222,8 @@ export function MarkupSheet({
   markupId,
   notice,
   ready = true,
+  heldWhy,
+  engine = openPdf,
   upload,
   onSent,
   onDiscard,
@@ -162,7 +238,8 @@ export function MarkupSheet({
   const inFlight = useRef(false);
   // Uploaded once per open sheet, so a send tried again sends no second copy.
   const uploaded = useRef<MarkupCopySend[] | null>(null);
-  const sendable = ready && text.trim() !== "" && !sending;
+  const sendable =
+    ready && heldWhy === undefined && text.trim() !== "" && !sending;
   const phone = isPhoneBuild();
 
   const send = async (): Promise<void> => {
@@ -228,7 +305,7 @@ export function MarkupSheet({
           {notice}
           <ul aria-label="Marked copies" className="flex flex-col gap-2">
             {copies.map((c) => (
-              <CopyPicture key={c.name} copy={c} />
+              <CopyPicture key={c.name} copy={c} engine={engine} />
             ))}
           </ul>
           <Composer
@@ -245,6 +322,7 @@ export function MarkupSheet({
             sending={sending}
             sendable={sendable}
             sendLabel={sending ? "Sending…" : "Send"}
+            heldWhy={heldWhy}
             onSend={() => void send()}
             previewOf="your comment"
             previewUnder={3}

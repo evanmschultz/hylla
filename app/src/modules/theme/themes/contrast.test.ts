@@ -4,13 +4,14 @@ import { fileURLToPath } from "node:url";
 import { buttonVariants } from "@/components/ui/button";
 import { CHECKBOX } from "@/components/ui/checkbox";
 import { COUNT_BUBBLE } from "@/components/ui/count-bubble";
-import { tabsTriggerClasses } from "@/components/ui/tabs";
-import { cn } from "@/lib/utils";
 import { NEW_DOT } from "@/components/ui/new-dot";
+import { tabsTriggerClasses } from "@/components/ui/tabs";
 import {
   ARCHIVED_EMPTY_TEXT,
   ARCHIVED_LANE_FILL,
 } from "@/features/kanban/archivedLaneTone";
+import { HELD_SEND } from "@/features/kanban/heldSend";
+import { cn } from "@/lib/utils";
 import { afterAll, describe, expect, it } from "vitest";
 import { newDotFill, readableAccent } from "../readableAccent";
 import type { ThemeColors } from "../types";
@@ -456,6 +457,35 @@ describe("shipped theme contrast", () => {
           ? [`${state} on ${s}: ${fg} on ${bg} ${r.toFixed(2)}:1`]
           : [];
       });
+    });
+    expect(failures).toEqual([]);
+  });
+
+  /**
+   * Send while it cannot send yet (nothing typed, or held with its reason):
+   * still read, so its words clear AA, and never faded to half.
+   */
+  it.each(cases)("$id: a held Send's label clears AA, unfaded", ({
+    mode,
+    colors,
+  }) => {
+    const classes = cn(
+      buttonVariants({ variant: "default", className: HELD_SEND }),
+    ).split(/\s+/);
+    expect(classes).toContain("aria-disabled:opacity-100");
+    expect(classes).not.toContain("aria-disabled:opacity-50");
+    const on = new Set([...modeVariants(mode), "aria-disabled"]);
+    const { text, bg: fill } = resolveColours(classes, on, colors);
+    if (text === undefined || fill === undefined) {
+      throw new Error("a held Send needs its own fill and label colours");
+    }
+    const fg = paint(text, colors);
+    const failures = SURFACES.flatMap((s) => {
+      const surface = colors[s];
+      if (!surface) return [];
+      const bg = paint(fill, colors, surface);
+      const r = contrast(fg, bg);
+      return r < AA_BODY ? [`on ${s}: ${fg} on ${bg} ${r.toFixed(2)}:1`] : [];
     });
     expect(failures).toEqual([]);
   });

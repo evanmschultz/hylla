@@ -80,6 +80,62 @@ async function uploadCopies(
   return sent;
 }
 
+/** Said while nothing says where a copy is saved, before any Send. */
+const NO_FOLDER_YET =
+  "Hylla does not know where to save the marked copy. Choose a project with the + below.";
+
+/**
+ * Why Send cannot save the copy now, asked of the desktop before any press:
+ * no folder to save it in, or one not open in Hylla on the Mac. `undefined`
+ * while the answer is yes or not known yet; a press then is answered as any
+ * send is. Asked again each time the app comes back to the front, as after
+ * the person opened the folder on the Mac.
+ */
+function useSendHeld(
+  client: HyllaClient,
+  folder: string | null,
+): string | undefined {
+  const [held, setHeld] = useState<string | undefined>(undefined);
+  const [asked, setAsked] = useState(0);
+  useEffect(() => {
+    const again = () => setAsked((n) => n + 1);
+    const onShown = () => {
+      if (document.visibilityState === "visible") again();
+    };
+    window.addEventListener("focus", again);
+    document.addEventListener("visibilitychange", onShown);
+    return () => {
+      window.removeEventListener("focus", again);
+      document.removeEventListener("visibilitychange", onShown);
+    };
+  }, []);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `asked` is the trigger to ask again.
+  useEffect(() => {
+    if (folder === null) {
+      setHeld(NO_FOLDER_YET);
+      return;
+    }
+    let live = true;
+    client.attachmentPlace(folder).then(
+      () => live && setHeld(undefined),
+      (e: unknown) => {
+        if (!live) return;
+        const open =
+          e instanceof HyllaClientError ? e.body?.open_folder : undefined;
+        setHeld(
+          typeof open === "string"
+            ? `Hylla on your Mac can't save this copy. The folder ${open} isn't open there. On your Mac, open it in Hylla, then come back here.`
+            : undefined,
+        );
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [client, folder, asked]);
+  return held;
+}
+
 /**
  * The sheet for the copy being sent, when it was made on card `cardId`.
  *
@@ -118,6 +174,13 @@ export function PhoneMarkupSheet({
           })),
     [markup],
   );
+  const folder =
+    markup === null
+      ? null
+      : markup.folder !== ""
+        ? markup.folder
+        : workingFolder;
+  const held = useSendHeld(client, folder);
   if (markup === null || markup.card_id !== cardId) return null;
   return (
     <MarkupSheet
@@ -129,6 +192,7 @@ export function PhoneMarkupSheet({
       choices={choices}
       defaultTo={defaultTo}
       markupId={markup.id}
+      heldWhy={held}
       upload={() => uploadCopies(client, markup, workingFolder)}
       onSent={(nodeId) => {
         // Sent: the phone's copy is no longer needed. A forget that fails

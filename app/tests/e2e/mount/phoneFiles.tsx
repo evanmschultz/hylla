@@ -224,7 +224,7 @@ function Editor() {
 }
 
 /** A tracked fixture file, read as a card's link reads it. */
-function fixture(name: string): () => Promise<ArrayBuffer> {
+export function fixture(name: string): () => Promise<ArrayBuffer> {
   return () =>
     fetch(`/tests/e2e/fixtures/${name}`).then((r) => {
       if (!r.ok) throw new Error(`fixture: ${r.status}`);
@@ -237,7 +237,7 @@ function fixture(name: string): () => Promise<ArrayBuffer> {
  * the page at test time: a screenshot is never committed. Numbered bands, so
  * a picture of a zoom or a pan shows where it landed.
  */
-async function tallPicture(): Promise<ArrayBuffer> {
+export async function tallPicture(): Promise<ArrayBuffer> {
   const canvas = document.createElement("canvas");
   canvas.width = 1170;
   canvas.height = 3174;

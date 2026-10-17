@@ -1,0 +1,82 @@
+// @vitest-environment jsdom
+
+import type { PdfEngine } from "@/features/kanban/pdf/pdfEngine";
+import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { cleanup, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { desktop } from "../desktop.test-support";
+import { MarkupSheet } from "./MarkupSheet";
+
+// The sheet and Hylla's own client run for real; the desktop answers through
+// Tauri's IPC mock, and pdf.js, which jsdom cannot draw with, is stood in for
+// at its one seam (`pdfEngine.ts`). The real engine draws on the device.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  mocks.mockIPC(() => null);
+});
+
+beforeEach(stubDraftStorage);
+afterEach(() => {
+  cleanup();
+  clearMocks();
+});
+
+describe("the marked copy in the sheet", () => {
+  it("shows a PDF copy's first page, read from the phone, not a word for its kind", async () => {
+    const drawn: string[] = [];
+    const engine: PdfEngine = async (data) => {
+      drawn.push(`open ${data.byteLength}`);
+      return {
+        pageCount: 3,
+        async page(n) {
+          drawn.push(`page ${n}`);
+          return {
+            width: 600,
+            height: 800,
+            draw(canvas, _text, scale) {
+              drawn.push(`draw at ${scale}`);
+              canvas.width = 60;
+              canvas.height = 80;
+              return { done: Promise.resolve(), cancel: () => {} };
+            },
+          };
+        },
+        close: () => drawn.push("close"),
+      };
+    };
+    const d = desktop({});
+    render(
+      <MarkupSheet
+        client={d.client}
+        cardId="hylla.work@main/card/c"
+        originalName="paper.pdf"
+        copies={[
+          {
+            name: "paper-markup.pdf",
+            size: 4,
+            mediaType: "application/pdf",
+            read: async () => new Blob([new Uint8Array([37, 80, 68, 70])]),
+          },
+        ]}
+        choices={["lead"]}
+        defaultTo={["lead"]}
+        markupId="m1"
+        engine={engine}
+        upload={async () => []}
+        onSent={() => {}}
+        onDiscard={async () => {}}
+        onLater={() => {}}
+      />,
+    );
+    const copies = screen.getByRole("list", { name: "Marked copies" });
+    const page = await within(copies).findByRole("img", {
+      name: "Marked copy paper-markup.pdf, page 1",
+    });
+    expect(page.tagName).toBe("CANVAS");
+    expect(within(copies).queryByText("PDF")).toBeNull();
+    // Fitted to the 80 px square: the longer side, 800, at a tenth.
+    expect(drawn).toEqual(["open 4", "page 1", "draw at 0.1"]);
+  });
+});

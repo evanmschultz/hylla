@@ -1183,6 +1183,9 @@ fn sniff(path: &Path, bytes: &[u8]) -> &'static str {
     if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         return "image/webp";
     }
+    if let Some(t) = sniff_heif(bytes) {
+        return t;
+    }
     if std::str::from_utf8(bytes).is_ok() {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         return if ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown") {
@@ -1192,6 +1195,36 @@ fn sniff(path: &Path, bytes: &[u8]) -> &'static str {
         };
     }
     "application/octet-stream"
+}
+
+/// HEIC and HEIF photos, from the ISO-BMFF `ftyp` box that opens them (ISO/IEC
+/// 23008-12). The MAJOR brand decides: AVIF lists `mif1` among its compatible
+/// brands too, so reading any `mif1` as HEIF would mislabel it. Only under a
+/// plain HEIF major brand do the compatible brands say whether the images
+/// inside are HEVC, which is what makes the file HEIC.
+fn sniff_heif(bytes: &[u8]) -> Option<&'static str> {
+    const HEVC: [&[u8]; 4] = [b"heic", b"heix", b"hevc", b"hevx"];
+    if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
+        return None;
+    }
+    let major = &bytes[8..12];
+    if HEVC.contains(&major) {
+        return Some("image/heic");
+    }
+    if major != b"mif1" && major != b"msf1" {
+        return None;
+    }
+    // Compatible brands start after the minor version and end with the box;
+    // bytes past its declared size belong to the next box.
+    let declared = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let end = usize::try_from(declared).map_or(bytes.len(), |d| d.min(bytes.len()));
+    let compatible = bytes.get(16..end).unwrap_or_default();
+    let (brands, _) = compatible.as_chunks::<4>();
+    if brands.iter().any(|b| HEVC.contains(&b.as_slice())) {
+        Some("image/heic")
+    } else {
+        Some("image/heif")
+    }
 }
 
 /// Paths the caller named, probed off the async runtime.
@@ -1927,5 +1960,79 @@ mod tests {
         std::fs::remove_file(&path).expect("remove");
         let gone = file.read_verified(&policy()).unwrap_err();
         assert!(matches!(gone, WorkError::AttachmentGone { .. }), "{gone:?}");
+    }
+
+    /// The first 48 bytes of a real 8x8 HEIC that `sips -s format heic` wrote
+    /// on macOS: the same `ftyp` layout an iPhone photo carries.
+    const SIPS_HEIC: &[u8] = b"\x00\x00\x00\x28ftypheic\x00\x00\x00\x00\
+        mif1MiHEMiPrmiafMiHBheic\x00\x00\x02\xb2meta";
+
+    /// The first 40 bytes of a real AVIF from `sips -s format avif`. It lists
+    /// `mif1` too, so a sniff that read any `mif1` as HEIF would mislabel it.
+    const SIPS_AVIF: &[u8] = b"\x00\x00\x00\x20ftypavif\x00\x00\x00\x00\
+        MiPravifmiafmif1\x00\x00\x01\xe8meta";
+
+    fn ftyp(major: &[u8; 4], compatible: &[&[u8; 4]]) -> Vec<u8> {
+        let size = u32::try_from(16 + 4 * compatible.len()).expect("small box");
+        let mut b = size.to_be_bytes().to_vec();
+        b.extend_from_slice(b"ftyp");
+        b.extend_from_slice(major);
+        b.extend_from_slice(&[0; 4]);
+        for c in compatible {
+            b.extend_from_slice(*c);
+        }
+        b.extend_from_slice(b"\x00\x00\x00\x08meta");
+        b
+    }
+
+    #[test]
+    fn a_heic_photo_is_sniffed_as_heic_by_its_ftyp_brand() {
+        let p = Path::new("IMG_0001");
+        assert_eq!(sniff(p, SIPS_HEIC), "image/heic");
+        for major in [b"heic", b"heix", b"hevc", b"hevx"] {
+            assert_eq!(
+                sniff(p, &ftyp(major, &[b"mif1"])),
+                "image/heic",
+                "{major:?}"
+            );
+        }
+        // A plain HEIF major brand that lists an HEVC brand holds HEVC images.
+        assert_eq!(sniff(p, &ftyp(b"mif1", &[b"mif1", b"heic"])), "image/heic");
+        assert_eq!(sniff(p, &ftyp(b"msf1", &[b"hevc"])), "image/heic");
+    }
+
+    #[test]
+    fn a_webp_is_sniffed_only_with_both_its_riff_and_webp_marks() {
+        let p = Path::new("x");
+        assert_eq!(sniff(p, b"RIFF\x24\x00\x00\x00WEBPVP8 "), "image/webp");
+        assert_ne!(sniff(p, b"RIFX\x24\x00\x00\x00WEBPVP8 "), "image/webp");
+        assert_ne!(sniff(p, b"RIFF\x24\x00\x00\x00WAVEfmt "), "image/webp");
+    }
+
+    #[test]
+    fn a_plain_heif_is_sniffed_as_heif_and_other_iso_bmff_files_are_not() {
+        let p = Path::new("still");
+        assert_eq!(sniff(p, &ftyp(b"mif1", &[b"mif1", b"miaf"])), "image/heif");
+        assert_eq!(sniff(p, &ftyp(b"msf1", &[b"msf1"])), "image/heif");
+        // AVIF and MP4 share the box layout and are neither. An all-ASCII
+        // header falls through to the text rule, so only "not HEIF" is asserted.
+        let not_heif = |b: &[u8]| !sniff(p, b).starts_with("image/hei");
+        assert_eq!(sniff(p, SIPS_AVIF), "application/octet-stream");
+        assert!(not_heif(&ftyp(b"isom", &[b"isom", b"mp41"])));
+        assert!(not_heif(&ftyp(b"avif", &[b"mif1", b"heic"])));
+        // A brand past the box's own size belongs to the next box, not this one.
+        let mut short = ftyp(b"mif1", &[b"mif1"]);
+        short.splice(20..20, *b"heic");
+        short[3] = 20;
+        assert_eq!(sniff(p, &short[..24]), "image/heif");
+        // A box that claims more bytes than the file holds reads what is there.
+        assert_eq!(sniff(p, &SIPS_HEIC[..20]), "image/heic");
+        // Exactly long enough for the major brand, then one byte short of it,
+        // or `ftyp` in the wrong place.
+        assert_eq!(sniff(p, &SIPS_HEIC[..12]), "image/heic");
+        assert!(not_heif(&SIPS_HEIC[..11]));
+        let mut moved = SIPS_HEIC.to_vec();
+        moved.insert(0, 0);
+        assert!(not_heif(&moved));
     }
 }

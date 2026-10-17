@@ -1,0 +1,401 @@
+import {
+  type CDPSession,
+  expect,
+  type Locator,
+  type Page,
+  type TestInfo,
+  test,
+} from "@playwright/test";
+import { picture } from "./picture";
+import { installTauriStub } from "./tauri-stub";
+
+/**
+ * A CARD'S FILES ON THE PHONE, USED CARELESSLY (DL-576, DL-662, DL-664): fast
+ * swipes both ways, swipes while zoomed, a card with one file and a card with
+ * ten of mixed kinds, Mark up then a swipe, and back from deep in a run of
+ * turned files. Each ends with the view telling the truth: one file on show,
+ * its "N of M" right, and back landing on the card where it was.
+ *
+ * Same phone as `phone-card-files.spec.ts` (`mount/cardFiles.tsx`); Apple's
+ * markup itself is native and is seen on the simulator.
+ */
+
+test.use({ hasTouch: true });
+test.describe.configure({ timeout: 180_000 });
+
+function chromiumPhoneOnly(info: TestInfo): void {
+  test.skip(
+    info.project.name !== "mobile-375x667",
+    "a finger needs Chromium's touch input; judged once, at the phone's sizes",
+  );
+}
+
+/** `turnMs`: how long each turn waits on the desktop before its file opens. */
+async function mount(
+  page: Page,
+  set: "three" | "one" | "ten",
+  turnMs = 0,
+): Promise<void> {
+  await installTauriStub(page);
+  await page.goto("/kanban.html", { waitUntil: "load" });
+  await page.addScriptTag({
+    type: "module",
+    content: `import { mountCardFiles } from "/tests/e2e/mount/cardFiles.tsx"; mountCardFiles(false, ${JSON.stringify(set)}, ${turnMs});`,
+  });
+  await expect(page.getByTestId("phone-card")).toBeVisible({ timeout: 30_000 });
+  await page.evaluate(() => document.fonts.ready);
+}
+
+type Point = { x: number; y: number };
+
+async function drag(
+  page: Page,
+  from: Point,
+  to: Point,
+  steps = 12,
+): Promise<void> {
+  const cdp: CDPSession = await page.context().newCDPSession(page);
+  const at = (p: Point) => [{ x: p.x, y: p.y, id: 1 }];
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: at(from),
+  });
+  for (let i = 1; i <= steps; i += 1) {
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: at({
+        x: from.x + ((to.x - from.x) * i) / steps,
+        y: from.y + ((to.y - from.y) * i) / steps,
+      }),
+    });
+  }
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  await cdp.detach();
+}
+
+async function tap(page: Page, target: Locator): Promise<void> {
+  await page.waitForTimeout(350);
+  await target.tap();
+}
+
+const shown = (page: Page) =>
+  page.locator(
+    '[data-testid="phone-file"] [data-testid="card-file-pager"]:visible',
+  );
+const card = (page: Page) => page.getByTestId("phone-card");
+const cardBody = (page: Page) => page.getByTestId("phone-card-body");
+
+/** Exactly one file on show, and it says `label`. */
+async function showing(page: Page, label: string): Promise<Locator> {
+  await expect(shown(page)).toHaveCount(1);
+  const view = shown(page).first();
+  await expect(view.getByTestId("card-file-position")).toHaveText(label);
+  return view;
+}
+
+async function swipe(
+  page: Page,
+  view: Locator,
+  way: "next" | "previous",
+  steps = 12,
+): Promise<void> {
+  const box = await view.getByTestId("card-file-body").boundingBox();
+  if (!box) throw new Error("no file view");
+  const y = box.y + box.height / 2;
+  const left = box.x + box.width * 0.2;
+  const right = box.x + box.width * 0.8;
+  if (way === "next") await drag(page, { x: right, y }, { x: left, y }, steps);
+  else await drag(page, { x: left, y }, { x: right, y }, steps);
+}
+
+async function atRest(page: Page): Promise<number> {
+  let top = -1;
+  for (let i = 0; i < 40; i += 1) {
+    const now = await cardBody(page).evaluate((el) => el.scrollTop);
+    if (now === top) break;
+    top = now;
+    await page.waitForTimeout(150);
+  }
+  return top;
+}
+
+async function scrollCard(page: Page): Promise<number> {
+  // Every thumbnail drawn first, so the card's height is final.
+  await expect
+    .poll(() =>
+      cardBody(page).evaluate((el) =>
+        [...el.querySelectorAll("img")].every((i) => i.complete),
+      ),
+    )
+    .toBe(true);
+  await page.waitForTimeout(500);
+  // Scrolled so the first picture sits in view: a tap never scrolls it.
+  await page
+    .getByRole("button", { name: "Open linked file tall-picture.png" })
+    .evaluate((el) => el.scrollIntoView({ block: "center" }));
+  const top = await atRest(page);
+  expect(top, "the card scrolled").toBeGreaterThan(0);
+  return top;
+}
+
+test("fast swipes both ways leave one file on show, its place true, and back is the card", async ({
+  page,
+}, info) => {
+  chromiumPhoneOnly(info);
+  await mount(page, "three");
+  const scrolled = await scrollCard(page);
+  await tap(
+    page,
+    page.getByRole("button", { name: "Open linked file tall-picture.png" }),
+  );
+  let view = await showing(page, "tall-picture.png, 1 of 3");
+  // A flurry, with no pause for the view to settle between swipes.
+  const ways: ("next" | "previous")[] = [
+    "next",
+    "next",
+    "previous",
+    "next",
+    "next",
+    "next",
+    "previous",
+    "previous",
+    "next",
+    "previous",
+  ];
+  for (const way of ways) {
+    const now = shown(page).first();
+    await swipe(page, now, way, 3);
+  }
+  await page.waitForTimeout(800);
+  await expect(shown(page)).toHaveCount(1);
+  view = shown(page).first();
+  const label = await view.getByTestId("card-file-position").textContent();
+  expect(label, "a real place").toMatch(/^.+, [123] of 3$/);
+  // Its heading names the file its place names.
+  const name = (label ?? "").split(",")[0];
+  await expect(view.getByRole("heading", { level: 2 })).toHaveText(name);
+  // Each file opened once: three tabs at most, however often it was turned to.
+  await expect(
+    page.locator('[data-testid="phone-file"] [data-testid="card-file-pager"]'),
+  ).toHaveCount(3);
+  await picture(page, info, "look-entropy-1-after-flurry");
+  await tap(page, view.getByRole("button", { name: "Back" }));
+  await expect(card(page)).toBeVisible();
+  expect(await cardBody(page).evaluate((el) => el.scrollTop)).toBe(scrolled);
+});
+
+test("ten files of mixed kinds turn in order end to end, and back from deep in the run is the card", async ({
+  page,
+}, info) => {
+  chromiumPhoneOnly(info);
+  await mount(page, "ten");
+  // The card lists its pictures first, then the rest as added.
+  const order = [
+    "tall-picture.png",
+    "shot-b.png",
+    "shot-c.png",
+    "twelve-pages.pdf",
+    "notes.txt",
+    "todo.txt",
+    "spec-b.pdf",
+    "log.txt",
+    "spec-c.pdf",
+    "readme.txt",
+  ];
+  const scrolled = await scrollCard(page);
+  await tap(
+    page,
+    page.getByRole("button", { name: "Open linked file tall-picture.png" }),
+  );
+  let view = await showing(page, "tall-picture.png, 1 of 10");
+  // Swiped on as soon as each file is on show, while it may still be
+  // loading: a person flicking through does not wait for the picture.
+  for (let i = 1; i < order.length; i += 1) {
+    await swipe(page, view, "next");
+    view = await showing(page, `${order[i]}, ${i + 1} of 10`);
+    const markUp = view.getByRole("button", { name: /^Mark up/ });
+    await expect(markUp).toHaveCount(order[i].endsWith(".txt") ? 0 : 1);
+  }
+  await picture(page, info, "look-entropy-2-ten-last");
+  // Next pressed again and again at the end does nothing: it is
+  // aria-disabled, so the press is forced past Playwright's own wait.
+  for (let i = 0; i < 4; i += 1) {
+    await view
+      .getByRole("button", { name: "Next file" })
+      .click({ force: true });
+  }
+  view = await showing(page, "readme.txt, 10 of 10");
+  // Deep in the run, the back swipe from the left edge is the card.
+  const body = await view.getByTestId("card-file-body").boundingBox();
+  if (!body) throw new Error("no file view");
+  await drag(
+    page,
+    { x: 4, y: body.y + body.height / 2 },
+    { x: 220, y: body.y + body.height / 2 },
+  );
+  await expect(card(page)).toBeVisible();
+  expect(await cardBody(page).evaluate((el) => el.scrollTop)).toBe(scrolled);
+
+  // From a file in the middle: Previous walks back to the first, and one
+  // more Previous is the card.
+  const notes = page.getByRole("button", {
+    name: /^Open linked file notes\.txt/,
+  });
+  await notes.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  const there = await atRest(page);
+  await tap(page, notes);
+  view = await showing(page, "notes.txt, 5 of 10");
+  for (let i = 4; i >= 1; i -= 1) {
+    await tap(page, view.getByRole("button", { name: "Previous file" }));
+    view = await showing(page, `${order[i - 1]}, ${i} of 10`);
+  }
+  await swipe(page, view, "previous");
+  await expect(card(page)).toBeVisible();
+  expect(await cardBody(page).evaluate((el) => el.scrollTop)).toBe(there);
+  // And back on the card itself goes nowhere odd: the card stays.
+  await drag(page, { x: 4, y: 300 }, { x: 220, y: 300 });
+  await expect(card(page)).toBeVisible();
+});
+
+test("a card with one file: 1 of 1, no turn either way but back to the card", async ({
+  page,
+}, info) => {
+  chromiumPhoneOnly(info);
+  await mount(page, "one");
+  await tap(
+    page,
+    page.getByRole("button", { name: "Open linked file tall-picture.png" }),
+  );
+  let view = await showing(page, "tall-picture.png, 1 of 1");
+  for (const name of ["Previous file", "Next file"]) {
+    await expect(view.getByRole("button", { name })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+  }
+  await swipe(page, view, "next");
+  view = await showing(page, "tall-picture.png, 1 of 1");
+  await picture(page, info, "look-entropy-3-one-file");
+  await swipe(page, view, "previous");
+  await expect(card(page)).toBeVisible();
+});
+
+/** How long a turn waits here: long enough to press Back inside it. */
+const SLOW_TURN_MS = 1500;
+
+for (const [way, size] of [
+  ["upright", { width: 375, height: 667 }],
+  ["on its side", { width: 667, height: 375 }],
+] as const) {
+  test(`${way}: back while a turn waits is the card, the late answer opens nothing, and a tap after opens the file tapped`, async ({
+    page,
+  }, info) => {
+    chromiumPhoneOnly(info);
+    await page.setViewportSize(size);
+    await mount(page, "ten", SLOW_TURN_MS);
+    await tap(
+      page,
+      page.getByRole("button", { name: "Open linked file tall-picture.png" }),
+    );
+    let view = await showing(page, "tall-picture.png, 1 of 10");
+    await swipe(page, view, "next");
+    // The turn waits on the desktop: its file is named, not yet shown.
+    await expect(view.getByTestId("card-file-opening")).toBeVisible();
+    await expect(view.getByTestId("card-file-position")).toHaveText(
+      "shot-b.png, 2 of 10",
+    );
+    await view.getByRole("button", { name: "Back" }).tap();
+    await expect(card(page)).toBeVisible();
+    await picture(page, info, `look-back-midturn-${size.width}x${size.height}`);
+    // Past the time the desktop answers: still the card, nothing opened.
+    await page.waitForTimeout(SLOW_TURN_MS + 1000);
+    await expect(card(page)).toBeVisible();
+    await expect(shown(page)).toHaveCount(0);
+    expect(await page.evaluate(() => window.__cardFiles)).toEqual([
+      "open tall-picture.png",
+    ]);
+
+    // A tap after opens the file tapped, and it stays: no stale turn lands.
+    const notes = page.getByRole("button", {
+      name: /^Open linked file notes\.txt/,
+    });
+    await notes.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await tap(page, notes);
+    view = await showing(page, "notes.txt, 5 of 10");
+    await page.waitForTimeout(SLOW_TURN_MS + 1000);
+    view = await showing(page, "notes.txt, 5 of 10");
+    await expect(view.getByTestId("card-file-opening")).toHaveCount(0);
+  });
+}
+
+test("zoomed, a diagonal drag and swipes against the edge pan; Mark up then a swipe still turns", async ({
+  page,
+}, info) => {
+  chromiumPhoneOnly(info);
+  await mount(page, "three");
+  await tap(
+    page,
+    page.getByRole("button", { name: "Open linked file tall-picture.png" }),
+  );
+  let view = await showing(page, "tall-picture.png, 1 of 3");
+  const stage = view.getByTestId("image-stage");
+  const controls = view.getByRole("toolbar", { name: "Picture controls" });
+  for (let i = 0; i < 5; i += 1) {
+    await tap(page, controls.getByRole("button", { name: "Zoom in" }));
+  }
+  await expect(stage).toHaveAttribute("data-zoom", "305");
+  // Mostly up and down: a pan, never a turn, wherever it lands.
+  const box = await view.getByTestId("card-file-body").boundingBox();
+  if (!box) throw new Error("no file view");
+  await drag(
+    page,
+    { x: box.x + box.width * 0.7, y: box.y + box.height * 0.8 },
+    { x: box.x + box.width * 0.5, y: box.y + box.height * 0.2 },
+  );
+  view = await showing(page, "tall-picture.png, 1 of 3");
+  // Quick swipes next, many in a row, never skip a file: each turn waits on
+  // the edge, so at most one turn lands, to the PDF.
+  for (let i = 0; i < 10; i += 1) {
+    await swipe(page, shown(page).first(), "next", 3);
+  }
+  await page.waitForTimeout(800);
+  view = shown(page).first();
+  await expect(view.getByTestId("card-file-position")).toHaveText(
+    /^(tall-picture\.png, 1|twelve-pages\.pdf, 2|notes\.txt, 3) of 3$/,
+  );
+  // Back to the picture, then Mark up, then a swipe: the swipe still turns.
+  while (
+    (await shown(page)
+      .first()
+      .getByTestId("card-file-position")
+      .textContent()) !== "tall-picture.png, 1 of 3"
+  ) {
+    await tap(
+      page,
+      shown(page).first().getByRole("button", { name: "Previous file" }),
+    );
+  }
+  view = await showing(page, "tall-picture.png, 1 of 3");
+  const fit = view
+    .getByRole("toolbar", { name: "Picture controls" })
+    .getByRole("button", { name: "Fit" });
+  if (
+    (await view.getByTestId("image-stage").getAttribute("data-zoom")) !== "100"
+  ) {
+    await tap(page, fit);
+  }
+  await tap(
+    page,
+    view.getByRole("button", { name: "Mark up tall-picture.png" }),
+  );
+  view = await showing(page, "tall-picture.png, 1 of 3");
+  await swipe(page, view, "next");
+  view = await showing(page, "twelve-pages.pdf, 2 of 3");
+  await picture(page, info, "look-entropy-4-after-markup-swipe");
+  expect(await page.evaluate(() => window.__cardFiles)).toContain(
+    "mark up tall-picture.png",
+  );
+});

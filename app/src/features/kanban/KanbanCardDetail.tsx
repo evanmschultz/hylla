@@ -89,7 +89,12 @@ import { linkRemoved, onLinkRemoved } from "@/lib/remote/linkStatus";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { KEYBOARD_BAR } from "@/mobile/KeyboardKeysBar";
-import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
+import {
+  linkedFile as fileLinkedAt,
+  filesOfCard,
+  type LinkedFile,
+  linkFile,
+} from "@/modules/editor/lib/linkedFiles";
 import type { LinkPreview as LinkPreviewOpen } from "@/modules/markdown/linkSpace";
 import {
   AtNamesContext,
@@ -164,6 +169,7 @@ import {
   typesAName,
 } from "./Composer";
 import { CopyText } from "./CopyText";
+import { everyFile, filesAsListed } from "./cardFiles";
 import { DeliveryLine } from "./Delivery";
 import { EntryDetails } from "./EntryDetails";
 import { detailsWhat } from "./itemDetails";
@@ -2729,6 +2735,18 @@ function replyTarget(
   return card.questions.find(open) ?? null;
 }
 
+/** A turn on the phone from one of the card's files to another (DL-662). */
+interface Turn {
+  /** The card's files as listed when the person turned. */
+  files: readonly KanbanAttachment[];
+  /** The control turned with, owed focus once the file opens. */
+  focus: string | undefined;
+  /** Tells the file turned from that this turn is over. */
+  over: () => void;
+  /** The open this turn asked for, so ending it ends only that open. */
+  opening: Opening;
+}
+
 /**
  * Fills the box it is placed in: the board's own area, which the board gives
  * up while a card is shown. Renders nothing while no card is.
@@ -2843,6 +2861,19 @@ export function KanbanCardDetail({
   // One store per open card: its blobs are released when the card closes.
   const [store, setStore] = useState<AttachmentStore | null>(null);
   const [opening, setOpening] = useState<Opening | null>(null);
+  // On the phone: the card's files as listed when the person turned from one
+  // of them, and the control turned with, while the file turned to opens
+  // (DL-662).
+  const turning = useRef<Turn | null>(null);
+  const endTurn = (): void => {
+    const turn = turning.current;
+    turning.current = null;
+    turn?.over();
+  };
+  // The files this card opened on the phone, each with its card. Unlinked
+  // from the card when it closes: a way through the files of a card no
+  // longer open would lead nowhere.
+  const cardLinks = useRef(new Map<string, LinkedFile>());
   // A linked file's pinned lines, previewed or full size.
   const [linked, setLinked] = useState<{
     opening: LinkedFileOpening;
@@ -2853,14 +2884,39 @@ export function KanbanCardDetail({
   useEffect(() => {
     setOpening(null);
     setLinked(null);
+    // A turn on another card, or none: over either way.
+    const ended = turning.current;
+    turning.current = null;
+    ended?.over();
     if (cardId === null) return;
     const opened = createAttachmentStore(client);
     setStore(opened);
+    const links = cardLinks.current;
     return () => {
+      const left = turning.current;
+      turning.current = null;
+      left?.over();
       opened.dispose();
       setStore((s) => (s === opened ? null : s));
+      for (const [path, l] of links) {
+        if (fileLinkedAt(path) === l) {
+          linkFile(path, {
+            mediaType: l.mediaType,
+            read: l.read,
+            attachment: l.attachment,
+            cardId: l.cardId,
+          });
+        }
+      }
+      links.clear();
     };
   }, [client, cardId]);
+  // A file of this card shown without it, as after a relaunch, is linked to
+  // it again once it opens: the file turns through the card's files again,
+  // with Mark up, and back from it is this card (DL-662, DL-664).
+  const relinkRef = useRef<
+    ((path: string, a: KanbanAttachment) => void) | null
+  >(null);
 
   // What this reader sent from a card, by question (`QuestionItem`). Keyed by
   // card, as the message above is.
@@ -3138,6 +3194,22 @@ export function KanbanCardDetail({
   // Re-decided when the keyboard or a turn resizes the panel, and when the
   // card's header or answer box may have changed.
   const [panel, setPanel] = useState<HTMLElement | null>(null);
+  // After every render: the card lists its files only once they are drawn,
+  // and the order they are drawn in is the order the file turns through.
+  useEffect(() => {
+    if (card === null || panel === null || !isPhoneBuild()) return;
+    const waiting = filesOfCard(card.id).filter(
+      ([, l]) => l.card === undefined,
+    );
+    if (waiting.length === 0) return;
+    const listed = filesAsListed(panel, everyFile(card));
+    if (listed.length === 0) return;
+    for (const [path, l] of waiting) {
+      const id = l.attachment?.attachment_id;
+      const a = listed.find((f) => f.attachment_id === id);
+      if (a !== undefined) relinkRef.current?.(path, a);
+    }
+  });
   const [cardBody, setCardBody] = useState<HTMLDivElement | null>(null);
   // Said on the card's status line, as its other news is.
   const arriving = useArrivingComments(card, cardBody, (cardId, text) =>
@@ -3262,6 +3334,62 @@ export function KanbanCardDetail({
           cardWords,
           titleId,
         );
+  // A card file is read by id, over this card's client: the phone has no path
+  // to a desktop file, and both devices then read it the same way. On the
+  // phone it carries the card, whose files its view turns through, with
+  // Apple's markup a button there (DL-662, DL-664).
+  const linkedOf = (path: string, a: KanbanAttachment): LinkedFile => {
+    const read = () => client.attachmentRead(a.attachment_id, a.size);
+    if (!isPhoneBuild()) return { mediaType: a.media_type, read };
+    const turned = turning.current;
+    turning.current = null;
+    turned?.over();
+    const files = turned?.files ?? filesAsListed(panel, everyFile(card));
+    // The turn made from this file, so leaving it ends only that one.
+    let mine: Turn | null = null;
+    const linked: LinkedFile = {
+      mediaType: a.media_type,
+      read,
+      attachment: a,
+      cardId: card.id,
+      card: {
+        attachment: a,
+        files,
+        turned: turned !== null,
+        focus: turned?.focus,
+        // One open at a time: a turn made while another is under way takes
+        // its place, and that one is over.
+        open: (next, from, focus) =>
+          new Promise<void>((over) => {
+            const before = turning.current;
+            const opening = { attachment: next, opener: from };
+            mine = { files, focus, over, opening };
+            turning.current = mine;
+            before?.over();
+            setOpening(opening);
+          }),
+        stop: () => {
+          const left = mine;
+          if (left === null || turning.current !== left) return;
+          setOpening((now) => (now === left.opening ? null : now));
+          endTurn();
+        },
+        markUp: canMarkUp(a.media_type)
+          ? () => void useMarkupStore.getState().begin(client, card.id, a)
+          : undefined,
+        status: () => <MarkupStatus cardId={card.id} />,
+      },
+    };
+    cardLinks.current.set(path, linked);
+    return linked;
+  };
+  relinkRef.current = (path, a) => {
+    // A relink is no turn: a turn under way stays with the file it is for.
+    const turn = turning.current;
+    turning.current = null;
+    linkFile(path, linkedOf(path, a));
+    turning.current = turn;
+  };
   // Today's file, where every file opens (DL-651 item 4): never the linked
   // version. The desktop only: the phone has no way to read today's file.
   const openCurrent = (a: KanbanAttachment): (() => void) | undefined =>
@@ -3302,7 +3430,7 @@ export function KanbanCardDetail({
         answered: () => setAnswers((n) => n + 1),
         project,
         // Off the phone a copy is marked up in Preview (DL-585 item 3); on
-        // the phone a file is marked up as it opens.
+        // the phone, from the file's own viewer (DL-664).
         markUp: isPhoneBuild()
           ? undefined
           : (a) => void useDesktopMarkup.getState().begin(client, card.id, a),
@@ -3791,27 +3919,13 @@ export function KanbanCardDetail({
           <CardFileOpen
             opening={opening}
             onOpenFile={
-              onOpenFile &&
-              ((path, a) =>
-                // By id, over this card's client: the phone has no path to a
-                // desktop file, and both devices then read it the same way.
-                onOpenFile(path, {
-                  mediaType: a.media_type,
-                  read: () => client.attachmentRead(a.attachment_id, a.size),
-                }))
+              onOpenFile && ((path, a) => onOpenFile(path, linkedOf(path, a)))
             }
-            // On the phone a picture or PDF opens full screen in Apple's
-            // viewer, with its markup tools on a copy (DL-577, DL-585).
-            onMarkup={
-              isPhoneBuild()
-                ? {
-                    takes: canMarkUp,
-                    open: (a) =>
-                      void useMarkupStore.getState().begin(client, card.id, a),
-                  }
-                : undefined
-            }
-            onDone={() => setOpening(null)}
+            onDone={() => {
+              setOpening(null);
+              // A turn the person declined, or that failed, is over.
+              endTurn();
+            }}
           />
           {linked !== null &&
             (linked.view === "preview" ? (

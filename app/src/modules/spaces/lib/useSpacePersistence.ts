@@ -5,7 +5,7 @@ import {
 } from "@/modules/terminal/lib/useTerminalSession";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isSerializableTab, serializeTabs } from "./serialize";
-import { saveState } from "./store";
+import { saveSpacesNow, saveState } from "./store";
 import { useSpaces } from "./useSpaces";
 
 const DEBOUNCE_MS = 3000;
@@ -43,7 +43,8 @@ export function useSpacePersistence({
     }
   }
 
-  const flush = useCallback((snap: Snapshot) => {
+  const flush = useCallback((snap: Snapshot): Promise<unknown> => {
+    const writes: Promise<void>[] = [];
     const groups = new Map<string, Tab[]>();
     for (const t of snap.tabs) {
       const arr = groups.get(t.spaceId);
@@ -70,7 +71,7 @@ export function useSpacePersistence({
         continue;
       }
       last.current.set(spaceId, { json, activeTabIndex });
-      void saveState(spaceId, { tabs: serialized, activeTabIndex });
+      writes.push(saveState(spaceId, { tabs: serialized, activeTabIndex }));
     }
 
     // A space left with no tab at all is saved as empty. Its saved tabs would
@@ -79,8 +80,9 @@ export function useSpacePersistence({
     for (const [spaceId, prev] of last.current) {
       if (groups.has(spaceId) || prev.json === "[]") continue;
       last.current.set(spaceId, { json: "[]", activeTabIndex: 0 });
-      void saveState(spaceId, { tabs: [], activeTabIndex: 0 });
+      writes.push(saveState(spaceId, { tabs: [], activeTabIndex: 0 }));
     }
+    return Promise.all(writes);
   }, []);
 
   // A leaf binding a shell changes no tab, yet a reload needs it saved.
@@ -94,7 +96,7 @@ export function useSpacePersistence({
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => {
       timer.current = null;
-      flush(snap);
+      void flush(snap);
     }, DEBOUNCE_MS);
     return () => {
       if (timer.current) clearTimeout(timer.current);
@@ -103,10 +105,17 @@ export function useSpacePersistence({
 
   useEffect(() => {
     if (!enabled) return;
+    // Leaving writes to disk at once: a suspended app runs no timer, so the
+    // store's own delayed save would never come, and a kill loses the tab
+    // last shown. A failed write says so, and the next leave tries again.
+    const durably = () =>
+      flush(latest.current)
+        .then(saveSpacesNow)
+        .catch((e: unknown) => console.error("couldn't save the tabs:", e));
     const onHidden = () => {
-      if (document.visibilityState === "hidden") flush(latest.current);
+      if (document.visibilityState === "hidden") void durably();
     };
-    const onLeave = () => flush(latest.current);
+    const onLeave = () => void durably();
     document.addEventListener("visibilitychange", onHidden);
     window.addEventListener("blur", onLeave);
     window.addEventListener("beforeunload", onLeave);
@@ -114,7 +123,7 @@ export function useSpacePersistence({
       document.removeEventListener("visibilitychange", onHidden);
       window.removeEventListener("blur", onLeave);
       window.removeEventListener("beforeunload", onLeave);
-      flush(latest.current);
+      void flush(latest.current);
     };
   }, [enabled, flush]);
 }

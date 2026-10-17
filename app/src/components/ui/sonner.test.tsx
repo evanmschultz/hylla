@@ -44,10 +44,42 @@ afterEach(async () => {
   await new Promise((r) => setTimeout(r, 0));
   clearMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 afterAll(settleToasts);
 
 describe("Toaster", () => {
+  it("on the phone, adds no empty landmark, and still says each toast", async () => {
+    vi.stubEnv("MODE", "mobile");
+    render(
+      <ThemeProvider>
+        <Toaster />
+      </ThemeProvider>,
+    );
+    // No keyboard shortcut to name, and nothing to land on while empty.
+    expect(screen.queryByRole("region")).toBeNull();
+    expect(
+      document.querySelector("section[aria-live]")?.getAttribute("aria-live"),
+    ).toBe("polite");
+    act(() => {
+      toast("Saved");
+    });
+    expect(await screen.findByText("Saved")).toBeTruthy();
+    // Drawn again with the toast, it is still no landmark.
+    expect(screen.queryByRole("region")).toBeNull();
+  });
+
+  it("on the desktop, names the region with its shortcut", () => {
+    render(
+      <ThemeProvider>
+        <Toaster />
+      </ThemeProvider>,
+    );
+    expect(
+      screen.getByRole("region", { name: "Notifications alt+T" }),
+    ).toBeTruthy();
+  });
+
   it("draws the toast description in the theme's muted text colour", async () => {
     render(
       <ThemeProvider>
