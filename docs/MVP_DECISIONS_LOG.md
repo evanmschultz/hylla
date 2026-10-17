@@ -19977,8 +19977,11 @@ agent, or them directly, or both!"
 2. The whole policy ships configurable in MVP: the person sets the confidence threshold, and when
    to regenerate versus escalate, and where escalation goes: a configured agent, the person, or
    both.
-3. The shipped default (a user-editable definition, never compiled in) regenerates; nothing is
-   marked fresh on low confidence, failure or missing evidence unless the declared policy says so.
+3. The shipped default (a user-editable definition, never compiled in) is, in his words,
+   "regenerate above threshold, configurable". No number is chosen. What the score measures and
+   which side of the threshold regenerates are defined in the design before anything is built,
+   never assumed. Nothing is marked fresh on failure or missing evidence unless the declared policy
+   says so.
 4. Hylla builds the infrastructure and enforces the declaration; it chooses no model or number.
 
 Broken if: any part of the policy is compiled in or missing from MVP; an uncertain or failed check
