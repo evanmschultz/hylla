@@ -214,7 +214,7 @@ describe("Settings › Terminal sessions", () => {
       }),
     );
     await screen.findByRole("alert");
-    expect(takeClosedHere(3, 503)).toBe(false);
+    expect(takeClosedHere(3)).toBe(false);
 
     refuse = null;
     fireEvent.click(
@@ -228,7 +228,7 @@ describe("Settings › Terminal sessions", () => {
     await waitFor(() =>
       expect(screen.getAllByTestId("terminal-session-row")).toHaveLength(1),
     );
-    expect(takeClosedHere(7, 507)).toBe(true);
+    expect(takeClosedHere(7)).toBe(true);
   });
 
   it("shows a long name on one line, whole on hover, with every action still there", async () => {

@@ -552,9 +552,13 @@ pub(crate) fn tell_agents(mut tell: impl FnMut(AgentNowSignal)) {
 /// second consumer to serve a viewer from, so it is withheld and the missing
 /// declaration named in the log.
 pub(crate) fn desktop_sessions() -> Vec<RemoteSessionInfo> {
+    desktop_sessions_in(&LIVE)
+}
+
+fn desktop_sessions_in(map: &Sessions) -> Vec<RemoteSessionInfo> {
     let mut out: Vec<RemoteSessionInfo> = Vec::new();
     let mut unshared = 0usize;
-    for (&id, session) in LIVE.read().unwrap().iter() {
+    for (&id, session) in map.read().unwrap().iter() {
         if session.fanout.is_none() {
             unshared += 1;
             continue;
@@ -2720,10 +2724,49 @@ mod tests {
             page: Option<session::Page>,
             lost: Lost,
         ) -> Result<Arc<Session>, String> {
+            try_open_with(
+                link,
+                map,
+                id,
+                cmd,
+                page,
+                lost,
+                &hylla_config::Cascade::new(),
+            )
+        }
+
+        /// A phone can list it only with a declared fanout to serve from.
+        fn shared() -> hylla_config::Cascade {
+            let mut cascade = hylla_config::Cascade::new();
+            cascade.push(hylla_config::Layer::from_pairs(
+                [
+                    (
+                        "HYLLA_REMOTE_TERMINAL__REPLAY_RING_BYTES".to_owned(),
+                        "65536".to_owned(),
+                    ),
+                    (
+                        "HYLLA_REMOTE_TERMINAL__BROADCAST_CHUNKS".to_owned(),
+                        "16".to_owned(),
+                    ),
+                ]
+                .into_iter(),
+            ));
+            cascade
+        }
+
+        fn try_open_with(
+            link: &'static Link,
+            map: &Sessions,
+            id: u32,
+            cmd: &CommandBuilder,
+            page: Option<session::Page>,
+            lost: Lost,
+            cascade: &hylla_config::Cascade,
+        ) -> Result<Arc<Session>, String> {
             let session = session::spawn_daemon(
                 link,
                 id,
-                &hylla_config::Cascade::new(),
+                cascade,
                 cmd,
                 portable_pty::PtySize {
                     rows: 24,
@@ -3929,6 +3972,7 @@ mod tests {
                 [session::Lost {
                     words: "The terminal service stopped, so this shell has ended.".into(),
                     stopped: true,
+                    unchecked: false,
                 }],
                 "{told:?}"
             );
@@ -3962,6 +4006,78 @@ mod tests {
             assert!(later_exits.lock().unwrap().is_empty());
             let closed = map.write().unwrap().remove(&16).expect("held until closed");
             close_session(16, closed);
+        }
+
+        /// A paused service (SIGSTOP) still holds every shell: it answers
+        /// nothing, so whether a shell runs is unknown, never "ended". Only no
+        /// service listening at all says the shell is gone.
+        #[test]
+        fn a_paused_service_cannot_say_a_shell_ended() {
+            use std::os::unix::net::UnixListener;
+            let dir = tempfile::Builder::new()
+                .prefix("hl")
+                .tempdir()
+                .expect("a socket dir");
+            let bounds = hylla_settings::shipped_terminal_sessions().expect("the shipped bounds");
+            let link = crate::modules::pty::daemon::test_support::starting(
+                dir.path(),
+                bounds,
+                "/nonexistent".into(),
+                "/nonexistent".into(),
+            );
+            assert_eq!(link.running("desktop-1"), Ok(false), "no service listening");
+            // Bound and never served: a connection lands and hears nothing.
+            let _paused = UnixListener::bind(link.socket()).expect("bind");
+            let said = link.running("desktop-1");
+            assert!(said.is_err(), "a paused service was read as {said:?}");
+        }
+
+        /// A stopped service under a terminal no page shows yet, as a tab
+        /// restored and never opened: the window is still told, so it keeps
+        /// the tab ended, and no phone lists the gone shell as one to show.
+        #[test]
+        fn a_stopped_service_under_an_unshown_terminal_is_told_and_unlisted() {
+            let (link, _dir, die, serving) = dying_daemon();
+            let map = Sessions::default();
+            let lost = Lost::default();
+            let (_, data) = recording();
+            let (_, exit) = exits();
+            let session = try_open_with(
+                link,
+                &map,
+                18,
+                &sh(),
+                Some((data, exit)),
+                lost.clone(),
+                &shared(),
+            )
+            .expect("the daemon starts the shell");
+            // Listed while its shell lives: the check below reads the list.
+            assert_eq!(
+                desktop_sessions_in(&map)
+                    .iter()
+                    .map(|s| s.id)
+                    .collect::<Vec<_>>(),
+                vec![18]
+            );
+            // The page goes, as at a reload: no page is bound when it stops.
+            assert_eq!(detach_all(&map), vec![18]);
+            die.send(()).expect("kill the daemon");
+            serving.join().expect("the stand-in daemon");
+            wait_for("the window to be told", || !lost.lock().unwrap().is_empty());
+            let told = lost.lock().unwrap().clone();
+            assert!(
+                told.len() == 1 && told[0].stopped,
+                "an unshown terminal's stopped service went untold: {told:?}"
+            );
+            assert!(session::is_lost(&session));
+            assert!(
+                desktop_sessions_in(&map).is_empty(),
+                "a phone lists a shell whose service stopped as one to show"
+            );
+            drop(session);
+            let closed = map.write().unwrap().remove(&18).expect("held until closed");
+            close_session(18, closed);
         }
 
         /// A connection dropped while the daemon still runs the shell is not

@@ -124,7 +124,7 @@ import {
   useTerminalFileDrop,
   writeToSession,
 } from "@/modules/terminal";
-import { closedWords, sayTabGone } from "@/modules/terminal/lib/closedHere";
+import { sayTabGone } from "@/modules/terminal/lib/closedHere";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
 import {
   desktopPtyForLeaf,
@@ -167,7 +167,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { toast } from "sonner";
 import {
   type BoardPlace,
   focusBeforePush,
@@ -189,6 +188,7 @@ import { useAppCloseGuard } from "./hooks/useAppCloseGuard";
 import { usePhoneNewTerminal } from "./hooks/usePhoneNewTerminal";
 import { useTabCloseGuards } from "./hooks/useTabCloseGuards";
 import {
+  closeClosedTerminal,
   resetTabTerminal,
   useCloseUnlistedTerminals,
   useRenameTerminalTab,
@@ -411,12 +411,7 @@ export default function App() {
         openFeatureTab("kanban");
       }
       closeTab(gone.tabId);
-      sayTabGone(
-        `gone:${gone.tabId}`,
-        gone.name,
-        gone.sessionId,
-        gone.shellPid,
-      );
+      sayTabGone(`gone:${gone.tabId}`, gone.name, gone.sessionId);
     },
     mirrorLeafTab,
   );
@@ -449,23 +444,10 @@ export default function App() {
 
   // A pane whose terminal a person closed, wherever: it goes (DL-660 item 2).
   const closeClosedLeaf = useCallback(
-    (leafId: number) => {
-      const now = tabsRef.current;
-      const tab = now.find(
-        (t) => t.kind === "terminal" && hasLeaf(t.paneTree, leafId),
-      );
-      if (tab?.kind !== "terminal") return;
-      // A space is never left empty, and the board needs no terminal.
-      const lastInSpace =
-        leafIds(tab.paneTree).length === 1 &&
-        !now.some((t) => t.id !== tab.id && t.spaceId === tab.spaceId);
-      if (lastInSpace) openFeatureTab("kanban");
-      // Read before the pane closes. A person closed it, here or on a phone:
-      // said as plain information, the same words the phone shows.
-      const name = shownName(tab, desktopPtyForLeaf(leafId));
-      closePaneByLeaf(leafId);
-      toast.info(closedWords(name), { id: `closed-leaf:${leafId}` });
-    },
+    (leafId: number) =>
+      closeClosedTerminal(tabsRef.current, leafId, closePaneByLeaf, () =>
+        openFeatureTab("kanban"),
+      ),
     [closePaneByLeaf, openFeatureTab],
   );
   // The phone's tabs mirror desktop terminals and follow its listing above.

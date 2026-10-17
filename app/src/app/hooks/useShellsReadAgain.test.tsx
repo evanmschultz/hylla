@@ -138,6 +138,22 @@ describe("Try again on tabs whose shells could not be read", () => {
     });
   });
 
+  // Proof 5 (K2): after a paused service came back, the pink "could not
+  // read" banner stayed, saying what was no longer true.
+  it("clears the could-not-read banner once a read works", async () => {
+    const { toast } = await import("sonner");
+    const dismiss = vi.spyOn(toast, "dismiss");
+    desktop.refuse = "terminal sessions: the service did not answer";
+    mounted();
+    await askShellsAgain();
+    expect(dismiss).not.toHaveBeenCalledWith("terminal-read");
+    desktop.refuse = null;
+    desktop.read = { live: [7, 8, 9], closed: [], ended: "stopped" };
+    await askShellsAgain();
+    expect(dismiss).toHaveBeenCalledWith("terminal-read");
+    dismiss.mockRestore();
+  });
+
   // The read says the shell ended with the restart: the pane is now a kept
   // tab like any other, so its new shell names the saved terminal it takes
   // the place of, and every phone showing that tab follows it there.

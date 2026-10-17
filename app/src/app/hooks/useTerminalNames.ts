@@ -1,8 +1,14 @@
 import { isLinkFailure } from "@/mobile/ipc/routes";
 import type { Tab, TerminalTab } from "@/modules/tabs";
-import { givenTitle, sessionName } from "@/modules/tabs/lib/sessionName";
+import {
+  givenTitle,
+  sessionName,
+  shownName,
+} from "@/modules/tabs/lib/sessionName";
 import type { ShellFolders } from "@/modules/tabs/lib/useWorkspaceCwd";
-import { leafIds, leafPtys } from "@/modules/terminal/lib/panes";
+import { closedWords } from "@/modules/terminal/lib/closedHere";
+import { hasLeaf, leafIds, leafPtys } from "@/modules/terminal/lib/panes";
+import { readShellsAgain } from "@/modules/terminal/lib/reattach";
 import {
   refreshTerminalNames,
   renameTerminal,
@@ -150,10 +156,14 @@ export function useTerminalNameSync(
 }
 
 /**
- * Closes every pane whose terminal the service stops listing: it was closed,
- * from this window, another or a phone, and a closed terminal is closed
- * everywhere, shown or not (DL-660 item 2). Only a terminal once listed and
- * then not is closed: one opened since a read began is not in it yet.
+ * Closes the pane of every terminal a person closed, from this window,
+ * another or a phone: a closed terminal is closed everywhere, shown or not
+ * (DL-660 item 2). The list only says a terminal is gone, never who ended
+ * it, so a terminal that leaves it is checked against the service's record
+ * of closes. One no person closed stays, ended, saying why (DL-661): a list
+ * read just after the service died, before the window hears of it, would
+ * otherwise close the tab and call it closed. Only a terminal once listed
+ * and then not is checked: one opened since a read began is not in it yet.
  */
 export function useCloseUnlistedTerminals(
   enabled: boolean,
@@ -167,10 +177,11 @@ export function useCloseUnlistedTerminals(
     return useTerminalNames.subscribe((now, before) => {
       if (now.sessions === before.sessions || !before.loaded) return;
       const listed = new Set(now.sessions.map((s) => s.id));
-      const closed = new Set(
+      const gone = new Set(
         before.sessions.map((s) => s.id).filter((id) => !listed.has(id)),
       );
-      if (closed.size === 0) return;
+      if (gone.size === 0) return;
+      const asked: [number, number][] = [];
       for (const t of tabsRef.current) {
         if (t.kind !== "terminal" || t.remote !== undefined) continue;
         for (const [leafId, saved] of leafShells(t)) {
@@ -178,16 +189,68 @@ export function useCloseUnlistedTerminals(
           // why, whatever a new service lists (DL-661).
           if (endedNotice(leafId) !== null) continue;
           const pty = ptyIdForLeaf(leafId) ?? saved;
-          if (pty === undefined || !closed.has(pty)) continue;
-          // Its service stopped and a new one lists none of the old: the tab
-          // is kept ended, as at a launch, never closed.
+          if (pty === undefined || !gone.has(pty)) continue;
+          // The window heard its service stop: kept ended, never closed.
           if (stoppedUnder(pty))
             claimEndedShell(leafId, { kind: "ended", why: "stopped" }, pty);
-          else closeRef.current(leafId);
+          else asked.push([leafId, pty]);
         }
       }
+      if (asked.length > 0)
+        void settleGone(asked, (leafId) => closeRef.current(leafId));
     });
   }, [enabled, tabsRef]);
+}
+
+/**
+ * Each pane in `asked` closes only where the service recorded a person's
+ * close of its terminal. Any other is kept ended with the service's reason;
+ * a service that cannot say keeps it as "could not be checked", with Try
+ * again, never as ended: a service that is only paused still holds it.
+ */
+async function settleGone(
+  asked: readonly [number, number][],
+  close: (leafId: number) => void,
+): Promise<void> {
+  const shells = await readShellsAgain();
+  for (const [leafId, pty] of asked) {
+    // Its shell was lost meanwhile, and the window already says why.
+    if (endedNotice(leafId) !== null) continue;
+    if (shells.kind === "failed") {
+      claimEndedShell(leafId, { kind: "unread", error: shells.error }, pty);
+      continue;
+    }
+    if (shells.kind !== "read") continue;
+    if (shells.closed.has(pty)) close(leafId);
+    // Still held here: the window hears what became of it, if anything did.
+    else if (shells.live.has(pty)) continue;
+    else claimEndedShell(leafId, { kind: "ended", why: shells.ended }, pty);
+  }
+}
+
+/**
+ * Closes pane `leafId`, whose terminal a person closed, here or on a phone,
+ * and says so as plain information, in the words the phone shows. A space is
+ * never left empty: closing its last pane opens the board.
+ */
+export function closeClosedTerminal(
+  tabs: readonly Tab[],
+  leafId: number,
+  closePaneByLeaf: (leafId: number) => void,
+  openBoard: () => void,
+): void {
+  const tab = tabs.find(
+    (t) => t.kind === "terminal" && hasLeaf(t.paneTree, leafId),
+  );
+  if (tab?.kind !== "terminal") return;
+  const lastInSpace =
+    leafIds(tab.paneTree).length === 1 &&
+    !tabs.some((t) => t.id !== tab.id && t.spaceId === tab.spaceId);
+  if (lastInSpace) openBoard();
+  // Read before the pane closes, while its terminal is still known.
+  const name = shownName(tab, desktopPtyForLeaf(leafId));
+  closePaneByLeaf(leafId);
+  toast.info(closedWords(name), { id: `closed-leaf:${leafId}` });
 }
 
 /** Each leaf of `tab`, with the shell it was restored with, if any. */

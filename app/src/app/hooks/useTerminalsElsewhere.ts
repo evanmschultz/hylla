@@ -152,6 +152,8 @@ export function useShellsReadAgain(
       for (const pty of plan.untabbed) adoptRef.current(pty);
       if (plan.untabbed.length > 0 || plan.claims.size > 0)
         void refreshTerminalNames();
+      // Read at last: the standing "could not read" banner is no longer true.
+      if (shells.kind === "read") toast.dismiss("terminal-read");
       if (shells.kind === "failed") {
         toast.error("Still could not read which terminals are running", {
           id: "terminal-read",

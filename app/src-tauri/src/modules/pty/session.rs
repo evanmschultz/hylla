@@ -151,20 +151,32 @@ pub(crate) enum Gone {
 /// the shell.
 #[cfg(unix)]
 fn lost_words(e: &hylla_sessions::ClientError, link: &daemon::Link, name: &str) -> Lost {
-    if link.running(name) {
-        Lost {
+    let plain = |s: String| s.replace(|c: char| c.is_control(), " ");
+    match link.running(name) {
+        Ok(true) => Lost {
             words: format!(
                 "This terminal lost its connection to its shell ({}). The shell is still \
                  running, and comes back as its own tab when Hylla next starts.",
-                e.to_string().replace(|c: char| c.is_control(), " ")
+                plain(e.to_string())
             ),
             stopped: false,
-        }
-    } else {
-        Lost {
+            unchecked: false,
+        },
+        Ok(false) => Lost {
             words: STOPPED_WORDS.to_owned(),
             stopped: true,
-        }
+            unchecked: false,
+        },
+        // A paused service still holds the shell: never said to be ended.
+        Err(why) => Lost {
+            words: format!(
+                "This terminal lost its connection to its shell, and the terminal service \
+                 did not answer whether the shell still runs ({}).",
+                plain(why)
+            ),
+            stopped: false,
+            unchecked: true,
+        },
     }
 }
 
@@ -179,6 +191,9 @@ pub(crate) const STOPPED_WORDS: &str = "The terminal service stopped, so this sh
 pub(crate) struct Lost {
     pub words: String,
     pub stopped: bool,
+    /// The service could not say whether the shell runs: the window keeps
+    /// the tab as "could not be checked", with Try again, never as ended.
+    pub unchecked: bool,
 }
 
 /// Whether `session`'s shell was lost without an exit: nothing typed reaches
@@ -499,6 +514,9 @@ pub(crate) struct LostShell {
     pub message: String,
     /// The terminal service stopped: the window marks the tab ended at once.
     pub stopped: bool,
+    /// The service could not say whether the shell runs: the window keeps
+    /// the tab as "could not be checked", never ended.
+    pub unchecked: bool,
 }
 
 type Pending = (Mutex<Vec<u8>>, Condvar);
@@ -678,6 +696,7 @@ fn app_host<R: Runtime>(app: AppHandle<R>, id: u32) -> SessionHost {
                 id,
                 message: lost.words,
                 stopped: lost.stopped,
+                unchecked: lost.unchecked,
             };
             if let Err(e) = app_lost.emit(LOST_EVENT, shell) {
                 log::warn!("pty id={id}: telling the page its terminal service stopped: {e}");
@@ -1250,7 +1269,7 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
                         sink.ended = Some(Gone::Lost(lost.words.clone()));
                         // A stopped service is told even with no page bound:
                         // a tab restored and not yet shown must be kept too.
-                        let tell = bound || lost.stopped;
+                        let tell = bound || lost.stopped || lost.unchecked;
                         (false, tell.then_some(lost), false)
                     }
                     Ended::Exit(_) | Ended::Closed(_) if sink.dismissed && sink.exit.is_none() => {

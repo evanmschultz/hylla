@@ -11,14 +11,39 @@ import {
 
 vi.mock("@xterm/addon-webgl", () => import("./terminalBoundary.test-support"));
 
+/** Who the desktop says has each terminal now; none until a test says. */
+let owner: unknown = null;
 // The desktop's own answers: a new shell is pty 41.
-const desktop: IpcAnswer = (cmd) => (cmd === "pty_open" ? 41 : null);
+const desktop: IpcAnswer = (cmd) => {
+  if (cmd === "pty_open") return 41;
+  if (cmd === "terminal_owner") return owner;
+  return null;
+};
 const ipc = new DesktopIpc().install();
 ipc.reset(desktop);
 installTerminalHost();
 
 const pool = await import("./lib/rendererPool");
 const session = await import("./lib/useTerminalSession");
+const { TERMINAL_OWNER_EVENT } = await import("./lib/terminalOwner");
+
+/** The desktop saying a phone has terminal `pty`. */
+function phoneHolds(pty: number) {
+  owner = {
+    pty,
+    holder: null,
+    holdMs: 400,
+    owner: { device: "Evan's iPhone", connection: 3 },
+  };
+  act(() => {
+    ipc.emit(TERMINAL_OWNER_EVENT, owner);
+  });
+}
+const ownerMark = (pane: HTMLElement) =>
+  pane.querySelector('[data-testid="terminal-owner-blur"]');
+const ownsSize = (leafId: number) =>
+  session.terminalDebugStats().sessions.find((s) => s.leafId === leafId)
+    ?.ownsSize;
 
 let nextLeaf = 7000;
 
@@ -54,6 +79,32 @@ describe("a desktop pane whose shell ended with nobody closing it", () => {
     await act(() => session.respawnSession(leafId));
     expect(screen.queryByTestId("shell-ended")).toBeNull();
     expect(gridUnseen(leafId)).toBe(false);
+  });
+
+  // A gone shell has no control for anyone to hold: the pane neither says a
+  // phone has it nor keeps following that phone's size.
+  it("drops who has control when its service stops under it", async () => {
+    const leafId = nextLeaf++;
+    const { container } = await renderPane({ leafId });
+    await waitFor(() => expect(session.ptyIdForLeaf(leafId)).toBe(41));
+    const pane = container.firstElementChild as HTMLElement;
+    phoneHolds(41);
+    await waitFor(() => expect(ownerMark(pane)).not.toBeNull());
+    expect(ownsSize(leafId)).toBe(false);
+
+    act(() =>
+      session.markPtyLost(
+        41,
+        "The terminal service stopped, so this shell has ended.",
+        true,
+      ),
+    );
+    await waitFor(() => expect(screen.getByTestId("shell-ended")).toBeTruthy());
+    expect(ownerMark(pane)).toBeNull();
+    expect(ownsSize(leafId)).toBe(true);
+    // A late word about the gone shell takes nothing back.
+    phoneHolds(41);
+    expect(ownsSize(leafId)).toBe(true);
   });
 
   // Control: a pane with its shell is seen.

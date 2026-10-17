@@ -19,7 +19,7 @@ afterEach(() => {
 describe("a phone tab whose terminal went", () => {
   it("says one this person closed as closed, in an information line", () => {
     markClosedHere(4, 400);
-    sayTabGone("gone:2", "workspace · zsh 1", 4, 400);
+    sayTabGone("gone:2", "workspace · zsh 1", 4);
     expect([linkInfos(), linkNotices()]).toEqual([
       ["Closed “workspace · zsh 1”."],
       [],
@@ -27,7 +27,7 @@ describe("a phone tab whose terminal went", () => {
   });
 
   it("never says closed of one nobody here closed", () => {
-    sayTabGone("gone:2", "workspace · zsh 1", 4, 400);
+    sayTabGone("gone:2", "workspace · zsh 1", 4);
     expect([linkInfos(), linkNotices()]).toEqual([
       [],
       [goneWords("workspace · zsh 1")],
@@ -40,21 +40,21 @@ describe("a phone tab whose terminal went", () => {
   // person's close must never read as a loss (proof 5, p42).
   it("says closed by number even where the tab saved another shell pid", () => {
     markClosedHere(4, 400);
-    sayTabGone("gone:2", "a", 4, 999);
+    sayTabGone("gone:2", "a", 4);
     expect([linkInfos(), linkNotices()]).toEqual([[closedWords("a")], []]);
   });
 
   it("says a close once: a later end under that number is not it", () => {
     markClosedHere(5, 500);
-    sayTabGone("gone:2", "a", 5, 500);
-    sayTabGone("gone:3", "a", 5, 500);
+    sayTabGone("gone:2", "a", 5);
+    sayTabGone("gone:3", "a", 5);
     expect(linkNotices()).toEqual([goneWords("a")]);
   });
 
   // A pane whose shell the phone opened knows its number, not its shell.
   it("matches by number alone where the tab does not know its shell", () => {
     markClosedHere(6, 600);
-    sayTabGone("gone-leaf:9", "c", 6, undefined);
+    sayTabGone("gone-leaf:9", "c", 6);
     expect(linkInfos()).toEqual(["Closed “c”."]);
   });
 });

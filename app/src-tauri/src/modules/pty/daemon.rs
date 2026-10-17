@@ -511,15 +511,19 @@ impl Link {
         }
     }
 
-    /// Whether a daemon answers and still runs `name`'s shell. Asks the one
-    /// already running and never starts one: a daemon started now would hold
-    /// nothing.
-    pub(crate) fn running(&self, name: &str) -> bool {
-        hylla_sessions::list(&self.socket, self.timeout()).is_ok_and(|listed| {
-            listed
+    /// Whether the daemon still runs `name`'s shell: `Err` with the reason
+    /// when it cannot say. Only a daemon that answers, or none listening at
+    /// all, settles it; one that is paused or slow says nothing, and a shell
+    /// it still holds must never be called ended. Asks the one already
+    /// running and never starts one: a daemon started now would hold nothing.
+    pub(crate) fn running(&self, name: &str) -> Result<bool, String> {
+        match hylla_sessions::list(&self.socket, self.timeout()) {
+            Ok(listed) => Ok(listed
                 .iter()
-                .any(|l| l.session == name && l.exited.is_none())
-        })
+                .any(|l| l.session == name && l.exited.is_none())),
+            Err(ClientError::DaemonNotRunning { .. }) => Ok(false),
+            Err(e) => Err(self.say(e)),
+        }
     }
 
     /// Ends `name` in the daemon without attaching to it: its shell is hung

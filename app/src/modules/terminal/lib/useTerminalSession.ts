@@ -960,10 +960,18 @@ export function stoppedUnder(pty: number): boolean {
 function ensureLostListener(): void {
   if (lostListening || typeof window === "undefined") return;
   lostListening = true;
-  void listen<{ id: number; message: string; stopped?: boolean }>(
-    PTY_LOST_EVENT,
-    (e) =>
-      markPtyLost(e.payload.id, e.payload.message, e.payload.stopped === true),
+  void listen<{
+    id: number;
+    message: string;
+    stopped?: boolean;
+    unchecked?: boolean;
+  }>(PTY_LOST_EVENT, (e) =>
+    markPtyLost(
+      e.payload.id,
+      e.payload.message,
+      e.payload.stopped === true,
+      e.payload.unchecked === true,
+    ),
   );
 }
 
@@ -978,6 +986,7 @@ export function markPtyLost(
   ptyId: number,
   message: string,
   stopped = false,
+  unchecked = false,
 ): void {
   // Kept for a pane not bound to it yet, as a tab restored and never shown:
   // the new service's list must not read its going as a person's close.
@@ -990,6 +999,14 @@ export function markPtyLost(
   releaseOwnerWatch(s);
   if (stopped)
     claimEndedShell(leafId, { kind: "ended", why: "stopped" }, ptyId);
+  // A paused service may still hold the shell: said as unchecked, with Try
+  // again, never as ended.
+  else if (unchecked)
+    claimEndedShell(
+      leafId,
+      { kind: "unread", error: message.replace(/[\x00-\x1f\x7f]/g, " ") },
+      ptyId,
+    );
   // Desktop-supplied text: control bytes stripped so it cannot drive the grid.
   sayGone(leafId, s, message.replace(/[\x00-\x1f\x7f]/g, " "));
 }
@@ -2465,6 +2482,8 @@ export function terminalDebugStats() {
     shellExited: s.shellExited,
     cols: s.cols,
     rows: s.rows,
+    // False while another device holds the terminal and its size is theirs.
+    ownsSize: s.remote === null && s.takenElsewhere === null,
   }));
   const ringTotal = liveSessions.reduce((n, s) => n + s.ringBytes, 0);
   const snapshotTotal = liveSessions.reduce((n, s) => n + s.snapshotLen, 0);

@@ -32,7 +32,7 @@ export function unmarkClosedHere(id: number, shellPid: number): void {
  * saved need not be the one the list read, and a close must never be said
  * as a loss.
  */
-export function takeClosedHere(id: number, _shellPid?: number): boolean {
+export function takeClosedHere(id: number): boolean {
   if (!closed.has(id)) return false;
   closed.delete(id);
   return true;
@@ -47,9 +47,8 @@ export function sayTabGone(
   source: string,
   name: string,
   id: number | null,
-  shellPid?: number,
 ): void {
-  if (id !== null && takeClosedHere(id, shellPid)) {
+  if (id !== null && takeClosedHere(id)) {
     sayLinkInfo(source, closedWords(name));
     return;
   }
