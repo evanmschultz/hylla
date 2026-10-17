@@ -19930,3 +19930,37 @@ reachable from an open picture or PDF.
 Broken if: a sub-card is shown only as its own board card with no way to see it inside its parent;
 a parent shows no count of its children's status; moving a parent moves a child; a looser outer
 rule overrides a narrower one silently; running an applet grants edit access to its source.
+
+## DL-666 · ONLY WHAT CHANGED IS REDONE: A CONTENT EMBEDDING FOLLOWS ITS OWN BYTES; STRUCTURAL IS FAST; EMBEDDINGS RUN AT API SPEED; SUMMARY PROPAGATION IS REDESIGNED (dev-ruled 2026-10-16, card 2adbf359; answers the DL-629 review's question a; amends DL-348 item 3 for summaries, design owed)
+
+His words, in part: "What you are describing is for summaries, NOT embeddings. Embeddings don't
+change for the content … ONLY the nodes that had their specific code get changed get updated … we
+can't redo things that didn't change!!! And those steps NEED to be FAST AND CHEAP!!! Structural needs
+to be STUPID fast, and the ONLY thing slowing embeddings is api speed … It is ONLY summaries that
+gets the limitations because they need the context from below."
+
+1. **A content embedding depends on its node's own content and nothing else.** A node gets a new
+   version (its window closes, a new node with new edges opens) and a new content vector ONLY when
+   its own content changed. A node whose content did not change is not re-versioned and not
+   re-embedded, whatever changed around it.
+2. **What changed is decided by git for git-tracked files and by byte comparison otherwise.** A
+   dirty git tree is still refused (DL-234 family), except files Hylla ignores or temporarily
+   ignores.
+3. **Structural ingest must be very fast**, and only changed files and what links into them are
+   asked of the language servers (DL-640 item 2).
+4. **Content embeddings need no context and start as soon as structural ingest succeeds**, all of
+   them at once, limited only by the provider; back off only when a response says to. No embedding
+   or summary runs if structural ingest failed.
+5. **Summaries:** the blanket rule "a change re-summarises everything above it" (DL-348 item 3) is
+   wasteful and will be replaced by a declared decision step: a user-chosen, small, fast model
+   judges, with a confidence score and declared escalation (to a configured agent or the person),
+   whether a node's summary is still accurate after a change below it or in an external dependency
+   it uses; and which children or files feed a container's summary at all (e.g. a Makefile need
+   not). Where no new summary is needed, no new version is made and nothing above is touched. The
+   design is owed by the planner and the developer on its own card; until it is ruled, the
+   current summary behaviour stays and this lane does not change it.
+6. Non-code and non-git sources follow later; git-tracked code comes first.
+
+Broken if: an update re-embeds or re-versions a node whose own content did not change; embeddings
+wait on anything but a successful structural ingest and the provider; a change outside git is
+missed by the byte comparison.
