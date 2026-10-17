@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cliEnv, serveFolder, workWrite, workWrites } from "../e2e/work-writes";
-import { WebDriver } from "./webdriver";
+import { OPEN_PALETTE, WebDriver } from "./webdriver";
 
 /**
  * LINKS IN CARD TEXT ON THE REAL DESKTOP APP, in the production bundle: a
@@ -1527,14 +1527,22 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
        return a.getAttribute("data-testid") ?? a.getAttribute("aria-label") ?? a.tagName;`,
     );
 
-  /** Every size and theme of what is on screen, shot as `look-<state>-…`. */
-  async function looks(state: string, keep: string): Promise<void> {
+  /**
+   * Every size and theme of what is on screen, shot as `look-<state>-…`;
+   * `check` runs at each size before its shots.
+   */
+  async function looks(
+    state: string,
+    keep: string,
+    check?: (size: "wide" | "narrow") => Promise<void>,
+  ): Promise<void> {
     const before = await wd.size();
     for (const size of [
       { name: "wide", width: 1280, height: 800 },
       { name: "narrow", width: 420, height: 860 },
-    ]) {
+    ] as const) {
       await wd.setSize(size.width, size.height);
+      await check?.(size.name);
       for (const mode of ["light", "dark"] as const) {
         await theme(mode);
         await wd.until(`${keep} in view`, () =>
@@ -1548,6 +1556,28 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
     }
     await wd.setSize(before.width, before.height);
   }
+
+  /** AppKit's virtual key for Tab. */
+  const KVK_TAB = 48;
+
+  /**
+   * Space held: the repeats a held key sends, each `repeat: true`, to what
+   * holds focus. The native input sends one press and its release only, so
+   * the repeats are the page's own events; whether the preview is open is
+   * read after each one.
+   */
+  const heldSpace = (repeats: number) =>
+    wd.run<boolean[]>(
+      `const open = [];
+       for (let i = 0; i < arguments[1]; i++) {
+         const at = document.activeElement ?? document.body;
+         at.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", keyCode: 32, repeat: true, bubbles: true, cancelable: true }));
+         open.push(document.querySelector(arguments[0]) !== null);
+       }
+       return open;`,
+      PREVIEW,
+      repeats,
+    );
 
   /** Axe, every rule, on `selector`, the code's own palette left out. */
   async function axeView(selector: string): Promise<unknown[]> {
@@ -1610,6 +1640,8 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       ],
     });
     const LINK = `${DETAIL} [data-entry-id] a[data-hylla-ref="file"]`;
+    /** Terminals this test opened: ended when it ends. */
+    const terminals: number[] = [];
     const stored = await wd.run<string | null>(
       "return window.localStorage.getItem('hylla-ui-theme-shadow');",
     );
@@ -1726,6 +1758,32 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
           LINK,
         ),
       ).toBe(scrolled);
+      // P2: the opening Space's release pressed nothing: no full view, the
+      // preview still open.
+      expect(await wd.find(FULL)).toBeNull();
+      expect(await wd.find(PREVIEW)).not.toBeNull();
+      // The focus ring is not read here: this app runs in the background,
+      // and WebKit matches no `:focus` in a window that is not active, so no
+      // ring draws. `board-link-view.spec.ts` reads it, in WebKit too.
+      // P3: Space held after the press that opened it: open after every
+      // repeat, never flickering shut.
+      expect(await heldSpace(8)).toEqual(Array(8).fill(true));
+      // Tab: the code, then Close, then Open full size, then the code again.
+      const focusName = () =>
+        wd.run<string>(
+          `const a = document.activeElement;
+           return a?.getAttribute("aria-label") ?? a?.textContent?.trim() ?? "";`,
+        );
+      const tabbed: string[] = [];
+      for (let i = 0; i < 3; i++) {
+        await key("\t", KVK_TAB);
+        tabbed.push(await focusName());
+      }
+      expect(tabbed).toEqual([
+        "Close",
+        "Open full size",
+        "Lines 540 to 585 of attachment.rs, highlighted",
+      ]);
       await key(" ", KVK_SPACE);
       await wd.until("the preview closed, focus on the link", () =>
         wd.run<boolean | null>(
@@ -1747,6 +1805,8 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       expect(await focusIs()).toBe("body");
       await key(" ", KVK_SPACE);
       expect(await wd.find(PREVIEW)).toBeNull();
+      // P10: a held Space after closing opens nothing either.
+      expect(await heldSpace(8)).toEqual(Array(8).fill(false));
 
       // Return on the link: the full view, read-only, of the pinned bytes.
       expect(await focusLink()).toBe(true);
@@ -1766,8 +1826,33 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       expect(full.marked).toBeGreaterThan(0);
       expect(full.readOnly).toBe(true);
       expect(await wd.find(PREVIEW)).toBeNull();
+      // Focus on the code, as a person's keys need it.
+      await wd.until("the code focused", async () =>
+        (await wd.run<boolean>(
+          "return document.activeElement?.matches(arguments[0]) ?? false;",
+          `${FULL} .cm-content`,
+        ))
+          ? true
+          : null,
+      );
       expect(await axeView(FULL)).toEqual([]);
-      await looks("full-view", FULL);
+      // Resized while open, it takes the layout of the window it is in now:
+      // full screen and wrapped when narrow, a window over the card when wide.
+      await looks("full-view", FULL, async (size) => {
+        const laid = await wd.until(`the ${size} layout`, () =>
+          wd.run<{ full: boolean; wrapped: boolean; width: number } | null>(
+            `const v = document.querySelector(arguments[0]);
+             if (!v) return null;
+             const full = v.hasAttribute("data-full-screen");
+             if (full !== (arguments[1] === "narrow")) return null;
+             return { full, wrapped: !!v.querySelector(".cm-lineWrapping"), width: window.innerWidth };`,
+            FULL,
+            size,
+          ),
+        );
+        expect(laid.wrapped).toBe(size === "narrow");
+        if (size === "narrow") expect(laid.width).toBeLessThan(640);
+      });
       await key("\u001b", KVK_ESCAPE);
       await wd.until("the full view closed, focus on the link", () =>
         wd.run<boolean | null>(
@@ -1776,11 +1861,223 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
           LINK,
         ),
       );
+
+      // T8-T11: the pointer over the link and focus in something of its
+      // own: Space is that thing's, and no preview opens.
+      const SPACED = "[data-realapp-space]";
+      /**
+       * Marks what `pick` returns, puts the pointer over the link and focus
+       * in the mark; returns the mark's text, or null when there is none.
+       */
+      const focusUnderHover = async (pick: string) => {
+        const got = await wd.run<
+          | { text: string; expanded: string | null }
+          | { missing: string; at?: string }
+        >(
+          `document.querySelectorAll(arguments[1]).forEach((e) => e.removeAttribute("data-realapp-space"));
+           const link = document.querySelector(arguments[0]);
+           if (!link) return { missing: "the link" };
+           const el = (() => { ${pick} })();
+           if (!el) return { missing: "the element" };
+           el.setAttribute("data-realapp-space", "");
+           link.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+           el.focus();
+           if (document.activeElement !== el)
+             return { missing: "focus", at: document.activeElement?.outerHTML.slice(0, 120), inert: !!el.closest("[inert]"), editable: el.isContentEditable };
+           return { text: el.value ?? el.textContent ?? "", expanded: el.getAttribute("aria-expanded") };`,
+          LINK,
+          SPACED,
+        );
+        if ("missing" in got)
+          throw new Error(`no focus under hover: ${JSON.stringify(got)}`);
+        return got;
+      };
+      /** What Space did there, once the page has had time to answer it. */
+      const afterSpace = async () => {
+        await key(" ", KVK_SPACE);
+        await new Promise((r) => setTimeout(r, 500));
+        return wd.run<{
+          previews: number;
+          text: string;
+          expanded: string | null;
+          kept: boolean;
+        }>(
+          `const el = document.querySelector(arguments[1]);
+           return {
+             previews: document.querySelectorAll(arguments[0]).length,
+             text: el?.value ?? el?.textContent ?? "",
+             expanded: el?.getAttribute("aria-expanded") ?? null,
+             kept: !!el && (document.activeElement === el || el.contains(document.activeElement)),
+           };`,
+          PREVIEW,
+          SPACED,
+        );
+      };
+      /** Takes back the one space typed, so the drafts are as they were. */
+      const untype = () =>
+        wd.run(
+          `const el = document.querySelector(arguments[0]);
+           el.focus();
+           if ("value" in el) el.setSelectionRange(el.value.length - 1, el.value.length);
+           document.execCommand("delete");
+           return true;`,
+          SPACED,
+        );
+      const visible = (css: string) =>
+        `return [...document.querySelectorAll(${JSON.stringify(css)})].find((e) => e.offsetParent !== null && !e.closest('[role="dialog"]')) ?? null;`;
+
+      // T8: the comment box types the space. Unfolded first, as a person
+      // opens it to write.
+      const fold = await wd.find(`${COMMENT} [data-testid="composer-fold"]`);
+      if (
+        fold !== null &&
+        (await wd.run<boolean>(
+          "return document.querySelector(arguments[0])?.hidden ?? false;",
+          `${COMMENT} [data-composer-body]`,
+        ))
+      )
+        await wd.click(fold);
+      await wd.until("the comment box", () => wd.find(COMMENT_BOX));
+      const box = await focusUnderHover(visible(COMMENT_BOX));
+      const boxAfter = await afterSpace();
+      expect(boxAfter).toMatchObject({ previews: 0, kept: true });
+      expect(boxAfter.text).toBe(`${box?.text} `);
+      await untype();
+
+      // An input, the `[[` picker's query (a cmdk combobox), types the space.
+      await wd.run(
+        "document.querySelector(arguments[0]).focus(); return true;",
+        COMMENT_BOX,
+      );
+      await typeBrackets();
+      await wd.until(
+        "the picker's query",
+        () => wd.find(COMMENT_QUERY),
+        30_000,
+      );
+      const field = await focusUnderHover(visible(COMMENT_QUERY));
+      const fieldAfter = await afterSpace();
+      expect(fieldAfter).toMatchObject({ previews: 0, kept: true });
+      expect(fieldAfter.text).toBe(`${field?.text} `);
+      // Esc closes the picker; the box's `[[` is taken back.
+      await key("\u001b", KVK_ESCAPE);
+      await wd.until("the picker closed", async () =>
+        (await wd.find(COMMENT_QUERY)) === null ? true : null,
+      );
+      await focusUnderHover(visible(COMMENT_BOX));
+      await untype();
+      await untype();
+
+      // T11 and T16: a focused button presses, here the details arrow.
+      const arrow = await focusUnderHover(
+        visible(
+          `${DETAIL} button[aria-label="Show details"], ${DETAIL} button[aria-label="Hide details"]`,
+        ),
+      );
+      expect(arrow?.expanded).toMatch(/^(true|false)$/);
+      const arrowAfter = await afterSpace();
+      expect(arrowAfter).toMatchObject({ previews: 0, kept: true });
+      expect(arrowAfter.expanded).toBe(
+        arrow?.expanded === "true" ? "false" : "true",
+      );
+      // Pressed back, so the card is as it was.
+      await afterSpace();
+
+      // T9: the code editor types the space. A file of its own, opened from
+      // the file list, so no file the links name is touched.
+      const scratch = path.join(project, "space.rs");
+      writeFileSync(scratch, "fn main() {}\n");
+      const row = (p: string) => `[role="tree"] [data-fs-path="${p}"]`;
+      for (const dir of [root, project]) {
+        const folded = await wd.run<boolean>(
+          `const r = document.querySelector(arguments[0]);
+           return !!r && r.getAttribute("aria-expanded") === "false";`,
+          row(dir),
+        );
+        if (folded) await wd.click((await wd.find(row(dir))) as string);
+      }
+      await wd.click(
+        await wd.until("the scratch file", () => wd.find(row(scratch)), 30_000),
+      );
+      // Clicked into, as a person starts typing in it.
+      const editorBox = await wd.until("its editor", async () =>
+        (await wd.run<boolean>(
+          `const c = [...document.querySelectorAll(".cm-content")].find((c) => c.offsetParent !== null && c.textContent.includes("fn main"));
+           c?.setAttribute("data-realapp-editor", "");
+           return !!c && c.isContentEditable;`,
+        ))
+          ? wd.find("[data-realapp-editor]")
+          : null,
+      );
+      await wd.click(editorBox);
+      // Opening a file can hand focus back to the file list a moment later:
+      // focus is taken once it stays.
+      const code = await wd.until("focus kept in the editor", async () => {
+        const got = await focusUnderHover(
+          `return document.querySelector("[data-realapp-editor]");`,
+        ).catch(() => null);
+        await new Promise((r) => setTimeout(r, 300));
+        const kept = await wd.run<boolean>(
+          `return document.activeElement === document.querySelector("[data-realapp-editor]");`,
+        );
+        return got !== null && kept ? got : null;
+      });
+      const codeAfter = await afterSpace();
+      expect(codeAfter).toMatchObject({ previews: 0, kept: true });
+      expect(codeAfter.text.length).toBe((code?.text.length ?? 0) + 1);
+
+      // T10: the terminal keeps the key: no preview, focus still in it.
+      await wd.click(
+        await wd.until("the palette button", async () =>
+          (await wd.run<boolean>(
+            `const b = [...document.querySelectorAll("button")].find((b) =>
+               (b.getAttribute("aria-label") || b.title || b.textContent.trim()) === "Command palette");
+             b?.setAttribute("data-realapp-palette", "");
+             return b !== undefined;`,
+          ))
+            ? wd.find("[data-realapp-palette]")
+            : null,
+        ),
+      );
+      const palette = await wd.until("the palette", () =>
+        wd.find(OPEN_PALETTE),
+      );
+      await wd.type(palette, "New terminal");
+      await wd.until('"New terminal" offered', async () =>
+        (await wd.run<boolean>(
+          `return [...document.querySelectorAll('[role="option"]')].some((o) => (o.textContent ?? "").includes("New terminal"));`,
+        ))
+          ? true
+          : null,
+      );
+      const sessions = async () => {
+        const said = await wd.invoke("pty_sessions", {});
+        if (!("ok" in said)) throw new Error(`pty_sessions: ${said.err}`);
+        return (said.ok as { id: number }[]).map((s) => s.id);
+      };
+      const before = new Set(await sessions());
+      await wd.press(RETURN);
+      await wd.until(
+        "the terminal",
+        () =>
+          wd.run<boolean | null>(
+            `return [...document.querySelectorAll(".xterm-helper-textarea")].some((t) => t.closest(".xterm")?.offsetParent !== null) || null;`,
+          ),
+        30_000,
+      );
+      terminals.push(...(await sessions()).filter((id) => !before.has(id)));
+      await focusUnderHover(
+        `return [...document.querySelectorAll(".xterm-helper-textarea")].find((t) => t.closest(".xterm")?.offsetParent !== null) ?? null;`,
+      );
+      expect(await afterSpace()).toMatchObject({ previews: 0, kept: true });
     } finally {
+      // The terminal ends with the test, so no later step types into it.
+      for (const id of terminals)
+        await wd.invoke("pty_end", { id }).catch(() => undefined);
       await wd.invoke("plugin:event|emit", {
         event: "hylla://prefs-changed",
         payload: { key: "theme", value: stored ?? "system" },
       });
     }
-  }, 300_000);
+  }, 420_000);
 });

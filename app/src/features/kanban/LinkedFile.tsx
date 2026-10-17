@@ -366,7 +366,9 @@ function PreviewCode({
             onReturn();
           }
         }}
-        className="relative min-h-0 flex-1 overflow-auto rounded-md border bg-card py-2 font-mono text-body outline-none focus:outline-2 focus:-outline-offset-2 focus:outline-ring"
+        // No `outline-none` here: in Tailwind 4 it pins the outline's style
+        // to `none`, and the ring would never draw.
+        className="relative min-h-0 flex-1 overflow-auto rounded-md border bg-card py-2 font-mono text-body focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
       >
         <pre className="min-w-max">
           {drawn.map((line, i) => {
@@ -408,13 +410,30 @@ function PreviewCode({
   );
 }
 
-/** The phone build, or a window below the layout's first breakpoint. */
-function narrowScreen(): boolean {
-  if (isPhoneBuild()) return true;
-  return (
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(width < 40rem)").matches
+/** A window below the layout's first breakpoint. */
+const NARROW = "(width < 40rem)";
+
+/**
+ * The phone build, or a window below the layout's first breakpoint, kept
+ * true as the window is resized: a view opened wide and then narrowed must
+ * not keep a layout that no longer fits.
+ */
+function useNarrowScreen(): boolean {
+  const [narrow, setNarrow] = useState(
+    () =>
+      isPhoneBuild() ||
+      (typeof window.matchMedia === "function" &&
+        window.matchMedia(NARROW).matches),
   );
+  useEffect(() => {
+    if (isPhoneBuild() || typeof window.matchMedia !== "function") return;
+    const query = window.matchMedia(NARROW);
+    const follow = (): void => setNarrow(query.matches);
+    follow();
+    query.addEventListener("change", follow);
+    return () => query.removeEventListener("change", follow);
+  }, []);
+  return narrow;
 }
 
 /** Where focus goes when a view of a linked file closes. */
@@ -602,8 +621,11 @@ export function LinkFullView({
   const { attachment, lines } = opening;
   // A phone, or a window as narrow as one: the view takes the whole screen,
   // and long lines wrap, so the linked lines read without scrolling sideways.
-  const [phone] = useState(narrowScreen);
+  const phone = useNarrowScreen();
   const [wrap, setWrap] = useState(phone);
+  // A change of layout brings its own wrapping: wrapped where the screen is
+  // narrow, one row per line where it is wide.
+  useEffect(() => setWrap(phone), [phone]);
   const { shown, answer, reconsider, busy, problem } = useLinkedRead(
     client,
     attachment,

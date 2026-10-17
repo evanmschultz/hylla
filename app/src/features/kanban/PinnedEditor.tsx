@@ -101,7 +101,9 @@ export function PinnedEditor({
   return (
     <div
       data-pinned-editor=""
-      className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border bg-card"
+      // The ring sits on the box: the shared editor theme turns CodeMirror's
+      // own focus outline off, so without it focus in the code is unseen.
+      className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border bg-card focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-ring"
     >
       <CodeMirror
         value={text}

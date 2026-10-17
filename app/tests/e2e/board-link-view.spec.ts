@@ -15,7 +15,8 @@ import { serveFolder, workWrite } from "./work-writes";
  * at the same place, focus on the link. Against the LIVE devserver, which
  * reads the file by its pin (`/link_read`, `/attachment`).
  *
- * Phone widths only: a desktop opens the same view in a window.
+ * On a desktop width: the focused code shows its ring, in the preview and
+ * the full view, and the full view relays itself out as the window resizes.
  */
 
 const KANBAN_URL = "/kanban.html";
@@ -107,7 +108,9 @@ async function seed(page: Page, project: string): Promise<Seeded> {
 
 /**
  * Wrapped rows that start left of their own line's first character
- * (`outdent`), and lines numbered on more than their first row.
+ * (`outdent`), rows split inside a word that would have fit whole on a
+ * continuation row (`midword`), words too wide for any row (`forced`), and
+ * lines numbered on more than their first row.
  */
 function measureWrap(page: Page) {
   return page.evaluate(() => {
@@ -118,6 +121,10 @@ function measureWrap(page: Page) {
     ];
     let outdent = 0;
     let wrapped = 0;
+    let midword = 0;
+    let forced = 0;
+    /** The first words split that would have fit, for the failure's message. */
+    const split: Record<string, unknown>[] = [];
     /** The first rows that start too far left, for the failure's message. */
     const bad: Record<string, unknown>[] = [];
     for (const line of lines) {
@@ -148,6 +155,34 @@ function measureWrap(page: Page) {
           Math.min(rows.get(top) ?? Number.POSITIVE_INFINITY, r.left),
         );
       }
+      // A row break between two characters that are both part of one word
+      // split that word. It may, only when the word is wider than the room a
+      // continuation row has: the line's width less its hanging indent.
+      const css = getComputedStyle(line);
+      const charWidth = rect(first).width;
+      const room = Math.floor(
+        (line.clientWidth -
+          Number.parseFloat(css.paddingLeft) -
+          Number.parseFloat(css.paddingRight)) /
+          charWidth,
+      );
+      const text = chars.map((c) => c.node.data[c.at] ?? "").join("");
+      const tops = chars.map((c) => Math.round(rect(c).top));
+      for (let i = 0; i + 1 < chars.length; i++) {
+        if (tops[i + 1] === tops[i]) continue;
+        if (/\s/.test(text[i] ?? " ") || /\s/.test(text[i + 1] ?? " "))
+          continue;
+        let from = i;
+        while (from > 0 && !/\s/.test(text[from - 1] ?? " ")) from -= 1;
+        let to = i + 1;
+        while (to + 1 < text.length && !/\s/.test(text[to + 1] ?? " ")) to += 1;
+        const word = text.slice(from, to + 1);
+        if (word.length > room) forced += 1;
+        else {
+          midword += 1;
+          if (split.length < 3) split.push({ word, room });
+        }
+      }
       for (const [top, left] of rows) {
         if (top <= Math.round(firstTop)) continue;
         wrapped += 1;
@@ -177,18 +212,21 @@ function measureWrap(page: Page) {
       wrapped,
       outdent,
       bad,
+      midword,
+      forced,
+      split,
       numbered: numbers.length,
       distinct: new Set(numbers).size,
     };
   });
 }
 
-test.describe("a linked file on a phone (live devserver)", () => {
+test.describe("a linked file's preview and full view (live devserver)", () => {
   test("a tap opens it full screen, wrapped under its own indent, and Back returns to the same place", async ({
     page,
   }, testInfo) => {
     test.skip(
-      !testInfo.project.name.startsWith("mobile"),
+      !testInfo.project.name.endsWith("375x667"),
       "a phone width opens the view full screen; a desktop opens it in a window",
     );
     test.setTimeout(120_000);
@@ -234,7 +272,18 @@ test.describe("a linked file on a phone (live devserver)", () => {
       const wrap = await measureWrap(page);
       expect(wrap.wrapped, JSON.stringify(wrap)).toBeGreaterThan(0);
       expect(wrap.outdent, JSON.stringify(wrap)).toBe(0);
+      expect(wrap.midword, JSON.stringify(wrap)).toBe(0);
       expect(wrap.numbered).toBe(wrap.distinct);
+      // The instrument's own control: breaking anywhere splits words that
+      // would fit, and `midword` must see it.
+      const anywhere = await page.addStyleTag({
+        content:
+          '[data-testid="link-full-view"] .cm-line { word-break: break-all !important; }',
+      });
+      const control = await measureWrap(page);
+      expect(control.midword, JSON.stringify(control)).toBeGreaterThan(0);
+      await anywhere.evaluate((s) => (s as HTMLStyleElement).remove());
+      expect((await measureWrap(page)).midword).toBe(0);
       const unwrap = view.getByRole("button", { name: "Don't wrap" });
       const unwrapBox = await unwrap.boundingBox();
       expect(unwrapBox?.height ?? 0).toBeGreaterThanOrEqual(44);
@@ -275,6 +324,85 @@ test.describe("a linked file on a phone (live devserver)", () => {
       expect(Math.abs(after - before)).toBeLessThanOrEqual(1);
     }
     await expect(page.locator('[role="alert"]')).toHaveCount(0);
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("the focused code shows its ring, and the full view takes the layout of the window it is in now", async ({
+    page,
+  }, testInfo) => {
+    // In WebKit too: the desktop app draws with it, and its own window runs
+    // in the background in the real-app tests, where WebKit matches no
+    // `:focus`, so only here can the ring be read.
+    test.skip(
+      !testInfo.project.name.endsWith("1280x800"),
+      "Space and a resizable window are the desktop's",
+    );
+    const shots = process.env.HYLLA_E2E_LOOK_DIR;
+    test.setTimeout(120_000);
+    const errors = collectBrowserErrors(page);
+    const seeded = await seed(page, testInfo.project.name);
+    await page.goto(KANBAN_URL);
+    const opener = page.locator(`[data-board-card-id="${seeded.cardId}"]`);
+    await expect(opener).toBeAttached({ timeout: 30_000 });
+    await opener.scrollIntoViewIfNeeded();
+    await opener.click();
+    const detail = page.getByTestId("kanban-card-detail");
+    const link = detail.locator('a[data-hylla-ref="file"]');
+    await expect(link).toHaveText("attachment.rs L3–10");
+
+    /** The outline a focused element draws: what a person sees as its ring. */
+    const ring = (selector: string) =>
+      page.evaluate((s) => {
+        const el = document.querySelector<HTMLElement>(s);
+        if (el === null) return null;
+        const style = getComputedStyle(el);
+        return {
+          style: style.outlineStyle,
+          width: Number.parseFloat(style.outlineWidth),
+        };
+      }, selector);
+
+    // The preview's code region, focused by the Space that opened it.
+    await link.focus();
+    await page.keyboard.press("Space");
+    const region = page.locator(
+      '[data-testid="link-preview"] [data-linked-code]',
+    );
+    await expect(region).toBeFocused();
+    const shown = await ring('[data-testid="link-preview"] [data-linked-code]');
+    expect(shown?.style).not.toBe("none");
+    expect(shown?.width ?? 0).toBeGreaterThanOrEqual(2);
+    await page.screenshot({
+      path: shots
+        ? path.join(shots, `look-preview-ring-${testInfo.project.name}.png`)
+        : testInfo.outputPath("link-preview-ring.png"),
+    });
+
+    // Return: the full view, its focused code ringed the same way.
+    await page.keyboard.press("Enter");
+    const view = page.getByTestId("link-full-view");
+    await expect(view.locator(".cm-content")).toBeFocused();
+    const editor = await ring(
+      '[data-testid="link-full-view"] [data-pinned-editor]',
+    );
+    expect(editor?.style).not.toBe("none");
+    expect(editor?.width ?? 0).toBeGreaterThanOrEqual(2);
+    await expect(view).not.toHaveAttribute("data-full-screen");
+
+    // Narrowed to a phone's width while open: full screen, lines wrapped.
+    await page.setViewportSize({ width: 375, height: 667 });
+    await expect(view).toHaveAttribute("data-full-screen", "");
+    await expect(view.locator(".cm-lineWrapping")).toHaveCount(1);
+    await expect
+      .poll(async () => (await view.boundingBox())?.width ?? 0)
+      .toBe(375);
+    // Widened again: a window over the card.
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect(view).not.toHaveAttribute("data-full-screen");
+    await expect
+      .poll(async () => Math.round((await view.boundingBox())?.width ?? 0))
+      .toBeLessThan(1280);
+    await expect(view.getByRole("button", { name: "Close" })).toBeVisible();
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 });
