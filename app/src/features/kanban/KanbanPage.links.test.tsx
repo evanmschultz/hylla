@@ -282,11 +282,13 @@ describe("a link in card text", () => {
     }
   });
 
-  it("to a file opens it the way the card's file list does", async () => {
+  it("to a file opens its linked version full size, never the file list's open of today's file", async () => {
     const here = await openHere();
     unfoldAll(here);
     fireEvent.click(within(here).getByRole("link", { name: "the plan" }));
-    expect(await screen.findByTestId("card-file-open")).toBeTruthy();
+    const view = await screen.findByTestId("link-full-view");
+    expect(view.getAttribute("data-attachment-id")).toBe(FILE_ID);
+    expect(screen.queryByTestId("card-file-open")).toBeNull();
   });
 
   it.each([

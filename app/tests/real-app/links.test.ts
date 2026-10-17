@@ -749,20 +749,22 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
         row,
       ),
     );
-    const gone = await wd.until(
-      "the editor's refusal",
+    // A link reads the version it pinned, never today's file: deleted from
+    // disk, the linked version still shows, with nothing refused.
+    const pinned = await wd.until(
+      "the linked version, full size",
       () =>
-        wd.run<{ said: boolean; kept: boolean; hidden: boolean } | null>(
-          `const a = [...document.querySelectorAll('[role="alert"]')].find((x) => x.textContent.includes("This file is gone or was moved."));
-           if (!a) return null;
-           const os = [...a.querySelectorAll("*")].find((x) => x.children.length === 0 && x.textContent.includes("os error"));
-           return { said: true, kept: os !== undefined, hidden: os !== undefined && os.closest("[hidden]") !== null };`,
+        wd.run<{ text: string; alerts: number } | null>(
+          `const v = document.querySelector('[data-testid="link-full-view"]');
+           const c = v?.querySelector(".cm-content");
+           if (!c || !c.textContent.includes("second")) return null;
+           return { text: c.textContent, alerts: v.querySelectorAll('[role="alert"]').length };`,
         ),
       30_000,
     );
-    // The system's own words are kept behind More: there, and folded away.
-    expect(gone).toEqual({ said: true, kept: true, hidden: true });
+    expect(pinned).toEqual({ text: "firstsecond", alerts: 0 });
     await shot("fix-5-file-gone");
+    await wd.press(""); // Escape
   }, 240_000);
 
   /** Axe in the real page, every rule, on `selector`. */
@@ -1500,4 +1502,285 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
     expect(box).toBe(`Q [${title}](./ref/r1)`);
     await shot("quick-1-right-card");
   }, 240_000);
+
+  /** AppKit's virtual keys for Space and Escape. */
+  const KVK_SPACE = 49;
+  const KVK_ESCAPE = 53;
+  const PREVIEW = '[data-testid="link-preview"]';
+  const FULL = '[data-testid="link-full-view"]';
+
+  /** One trusted key through AppKit, as a person presses it. */
+  async function key(chars: string, keyCode: number): Promise<void> {
+    await wd.nativeInput(NATIVE_REPORT, {
+      kind: "key",
+      chars,
+      key_code: keyCode,
+      window: "main",
+    });
+  }
+
+  /** Where focus is: a test id, a tag, or `body`. */
+  const focusIs = () =>
+    wd.run<string>(
+      `const a = document.activeElement;
+       if (!a || a === document.body) return "body";
+       return a.getAttribute("data-testid") ?? a.getAttribute("aria-label") ?? a.tagName;`,
+    );
+
+  /** Every size and theme of what is on screen, shot as `look-<state>-…`. */
+  async function looks(state: string, keep: string): Promise<void> {
+    const before = await wd.size();
+    for (const size of [
+      { name: "wide", width: 1280, height: 800 },
+      { name: "narrow", width: 420, height: 860 },
+    ]) {
+      await wd.setSize(size.width, size.height);
+      for (const mode of ["light", "dark"] as const) {
+        await theme(mode);
+        await wd.until(`${keep} in view`, () =>
+          wd.run<boolean | null>(
+            "return document.querySelector(arguments[0]) ? true : null;",
+            keep,
+          ),
+        );
+        await shot(`look-${state}-${size.name}-${mode}`);
+      }
+    }
+    await wd.setSize(before.width, before.height);
+  }
+
+  /** Axe, every rule, on `selector`, the code's own palette left out. */
+  async function axeView(selector: string): Promise<unknown[]> {
+    const require = createRequire(import.meta.url);
+    const source = readFileSync(require.resolve("axe-core/axe.min.js"), "utf8");
+    await wd.run(`${source}; return true;`);
+    return wd.runAsync<unknown[]>(
+      `const done = arguments[arguments.length - 1];
+       window.axe.run({ include: [arguments[0]], exclude: [arguments[0] + " .cm-line > span"] })
+         .then((r) => done(r.violations.map((v) => ({ id: v.id, nodes: v.nodes.map((n) => n.html) }))))
+         .catch((e) => done([{ id: "axe failed", nodes: [String(e)] }]));`,
+      selector,
+    );
+  }
+
+  it("Space previews a linked file's pinned lines, asking trust first, focused or hovered; Return opens it full size", async () => {
+    const project = path.join(root, "preview-project");
+    mkdirSync(path.join(project, "src"), { recursive: true });
+    const source = path.join(project, "src", "attachment.rs");
+    writeFileSync(
+      source,
+      Array.from({ length: 600 }, (_, i) =>
+        i === 539
+          ? "    pub fn read_verified(&self, policy: &AttachPolicy) -> Result<Vec<u8>, WorkError> {"
+          : `    // line ${i + 1}`,
+      ).join("\n"),
+    );
+    git(project, "init", "-q", "-b", "main");
+    git(project, "add", "-A");
+    git(project, "commit", "-q", "-m", "first");
+    // The project being worked in, so the file is pinned to its commit
+    // where it lies, not copied in from outside another open project.
+    const opened = await wd.invoke("hylla_open_project_set", {
+      dir: project,
+      chosen: true,
+    });
+    if (!("ok" in opened)) throw new Error(`open project: ${opened.err}`);
+    const cardKey = `realapp-preview-${stamp}`;
+    const card = workWrite("hylla_card_create", {
+      card_id: cardKey,
+      author: ORCH,
+      column: "backlog",
+      title: `Links: Space preview ${stamp}`,
+      body: "Preview the lines.",
+    }) as { node_id: string };
+    // Linked by an agent: not trusted until the person says so (DL-420).
+    workWrite("hylla_card_comment", {
+      card_key: cardKey,
+      author: ORCH,
+      body: "See [attachment.rs L540–585](./ref/r1) here.",
+      links: [
+        {
+          key: "r1",
+          target: {
+            kind: "file",
+            path: source,
+            lines: { start: 540, end: 585 },
+          },
+        },
+      ],
+    });
+    const LINK = `${DETAIL} [data-entry-id] a[data-hylla-ref="file"]`;
+    const stored = await wd.run<string | null>(
+      "return window.localStorage.getItem('hylla-ui-theme-shadow');",
+    );
+    try {
+      await openCard(card.node_id);
+      await wd.until("the file link", () => wd.find(LINK), 30_000);
+      const focusLink = () =>
+        wd.run<boolean>(
+          `const a = document.querySelector(arguments[0]);
+           a.scrollIntoView({ block: "center" });
+           a.focus();
+           return document.activeElement === a;`,
+          LINK,
+        );
+      expect(await focusLink()).toBe(true);
+      const scrolled = await wd.run<number>(
+        `return document.querySelector(arguments[0]).getBoundingClientRect().top;`,
+        LINK,
+      );
+
+      // T7: Space on the focused link asks first; no code is drawn.
+      await key(" ", KVK_SPACE);
+      const asked = await wd.until(
+        "the trust question in the preview",
+        () =>
+          wd.run<{ code: boolean; words: string } | null>(
+            `const p = document.querySelector(arguments[0]);
+             if (!p || !p.textContent.includes("Trust this file?")) return null;
+             return { code: !!p.querySelector("[data-linked-code], .cm-content"), words: p.textContent };`,
+            PREVIEW,
+          ),
+        30_000,
+      );
+      expect(asked.code).toBe(false);
+      expect(asked.words).toContain("Commit");
+      await wd.until("Don't open focused", async () =>
+        (await focusIs()) === "file-trust-deny" ? true : null,
+      );
+      // The opening Space's keyup pressed nothing: still asking.
+      expect(await wd.find(PREVIEW)).not.toBeNull();
+      expect(await axeView(PREVIEW)).toEqual([]);
+      await looks("trust-prompt", PREVIEW);
+      await key("\u001b", KVK_ESCAPE);
+      await wd.until("the question closed", async () =>
+        (await wd.find(PREVIEW)) === null ? true : null,
+      );
+
+      // T7 by hover: the pointer over the link, focus on nothing. WebDriver
+      // has no native pointer move here, so the page's own pointer event is
+      // sent; the Space is AppKit's.
+      const hover = () =>
+        wd.run<boolean>(
+          `const a = document.querySelector(arguments[0]);
+           a.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+           document.activeElement?.blur();
+           return document.activeElement === document.body;`,
+          LINK,
+        );
+      expect(await hover()).toBe(true);
+      await key(" ", KVK_SPACE);
+      await wd.until("the trust question by hover", () =>
+        wd.run<boolean | null>(
+          `const p = document.querySelector(arguments[0]);
+           return p && p.textContent.includes("Trust this file?") && !p.querySelector("[data-linked-code]") ? true : null;`,
+          PREVIEW,
+        ),
+      );
+      // Trusted from the question itself: the pinned lines, focus on them.
+      await wd.click(
+        await wd.until("Trust and open", () =>
+          wd.find('[data-testid="file-trust-allow"]'),
+        ),
+      );
+      const region = await wd.until(
+        "the pinned lines",
+        () =>
+          wd.run<{ marked: number; label: string } | null>(
+            `const r = document.querySelector(arguments[0] + " [data-linked-code]");
+             if (!r) return null;
+             return { marked: r.querySelectorAll("[data-linked-line]").length, label: r.getAttribute("aria-label") };`,
+            PREVIEW,
+          ),
+        30_000,
+      );
+      expect(region).toEqual({
+        marked: 46,
+        label: "Lines 540 to 585 of attachment.rs, highlighted",
+      });
+      expect(await axeView(PREVIEW)).toEqual([]);
+      await looks("preview", PREVIEW);
+      await key(" ", KVK_SPACE);
+      await wd.until("the preview closed by Space", async () =>
+        (await wd.find(PREVIEW)) === null ? true : null,
+      );
+
+      // T6: Space on the focused link: one preview, focus on the code, the
+      // page not scrolled; Space closes it, focus back on the link.
+      expect(await focusLink()).toBe(true);
+      await key(" ", KVK_SPACE);
+      await wd.until("focus on the code", async () =>
+        (await focusIs()) === "Lines 540 to 585 of attachment.rs, highlighted"
+          ? true
+          : null,
+      );
+      expect(
+        await wd.run<number>(
+          "return document.querySelectorAll(arguments[0]).length;",
+          PREVIEW,
+        ),
+      ).toBe(1);
+      expect(
+        await wd.run<number>(
+          `return document.querySelector(arguments[0]).getBoundingClientRect().top;`,
+          LINK,
+        ),
+      ).toBe(scrolled);
+      await key(" ", KVK_SPACE);
+      await wd.until("the preview closed, focus on the link", () =>
+        wd.run<boolean | null>(
+          `return !document.querySelector(arguments[0]) && document.activeElement === document.querySelector(arguments[1]) ? true : null;`,
+          PREVIEW,
+          LINK,
+        ),
+      );
+
+      // T12 and P9: by hover, Space opens it and Space closes it, and the
+      // next Space opens nothing: the closed preview forgot the pointer.
+      expect(await hover()).toBe(true);
+      await key(" ", KVK_SPACE);
+      await wd.until("the preview by hover", () => wd.find(PREVIEW));
+      await key(" ", KVK_SPACE);
+      await wd.until("the hover preview closed", async () =>
+        (await wd.find(PREVIEW)) === null ? true : null,
+      );
+      expect(await focusIs()).toBe("body");
+      await key(" ", KVK_SPACE);
+      expect(await wd.find(PREVIEW)).toBeNull();
+
+      // Return on the link: the full view, read-only, of the pinned bytes.
+      expect(await focusLink()).toBe(true);
+      await key("\r", KVK_RETURN);
+      const full = await wd.until(
+        "the full view",
+        () =>
+          wd.run<{ marked: number; readOnly: boolean } | null>(
+            `const v = document.querySelector(arguments[0]);
+             const c = v?.querySelector(".cm-content");
+             if (!c) return null;
+             return { marked: v.querySelectorAll(".cm-linked-line").length, readOnly: c.getAttribute("aria-readonly") === "true" };`,
+            FULL,
+          ),
+        30_000,
+      );
+      expect(full.marked).toBeGreaterThan(0);
+      expect(full.readOnly).toBe(true);
+      expect(await wd.find(PREVIEW)).toBeNull();
+      expect(await axeView(FULL)).toEqual([]);
+      await looks("full-view", FULL);
+      await key("\u001b", KVK_ESCAPE);
+      await wd.until("the full view closed, focus on the link", () =>
+        wd.run<boolean | null>(
+          `return !document.querySelector(arguments[0]) && document.activeElement === document.querySelector(arguments[1]) ? true : null;`,
+          FULL,
+          LINK,
+        ),
+      );
+    } finally {
+      await wd.invoke("plugin:event|emit", {
+        event: "hylla://prefs-changed",
+        payload: { key: "theme", value: stored ?? "system" },
+      });
+    }
+  }, 300_000);
 });

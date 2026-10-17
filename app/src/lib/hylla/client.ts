@@ -66,6 +66,7 @@ import type {
   KanbanCardRead,
   KanbanCardVersion,
   KanbanColumn,
+  KanbanLinkRead,
   KanbanLinkStatus,
   LinkCandidates,
   LinkCandidatesRequest,
@@ -338,7 +339,8 @@ export function attachmentTrustOf(raw: unknown): AttachmentTrust | undefined {
       "attached_to",
     ].every(text) &&
     typeof t.size === "number" &&
-    (t.card_title === undefined || typeof t.card_title === "string")
+    (t.card_title === undefined || typeof t.card_title === "string") &&
+    (t.commit === undefined || typeof t.commit === "string")
   ) {
     return raw as AttachmentTrust;
   }
@@ -377,6 +379,67 @@ export function linkStatusOf(raw: unknown): KanbanLinkStatus | undefined {
     );
   });
   return ok ? (raw as KanbanLinkStatus) : undefined;
+}
+
+const REVISION_REASONS = new Set([
+  "not_in_repo",
+  "repo_missing",
+  "not_a_git_repo",
+  "shallow",
+  "lfs_pointer",
+  "unreadable",
+]);
+
+/** Whether `raw` carries the attachment fields a link's read names its file by. */
+function isAttachmentShape(raw: unknown): boolean {
+  if (typeof raw !== "object" || raw === null) return false;
+  const a = raw as Record<string, unknown>;
+  return (
+    typeof a.attachment_id === "string" &&
+    typeof a.file_name === "string" &&
+    typeof a.size === "number" &&
+    typeof a.media_type === "string"
+  );
+}
+
+/** `raw` as a {@link KanbanLinkRead}, or `undefined` when it is not one. */
+export function linkReadOf(raw: unknown): KanbanLinkRead | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const r = raw as Record<string, unknown>;
+  const optionalText = (k: string) =>
+    r[k] === undefined || typeof r[k] === "string";
+  switch (r.outcome) {
+    case "pinned":
+      return isAttachmentShape(r.attachment) &&
+        isLinkChanged(r.changed) &&
+        typeof r.lines === "number" &&
+        optionalText("commit") &&
+        optionalText("branch")
+        ? (raw as KanbanLinkRead)
+        : undefined;
+    case "revision_unavailable":
+      return isAttachmentShape(r.attachment) &&
+        typeof r.commit === "string" &&
+        typeof r.reason === "string" &&
+        REVISION_REASONS.has(r.reason) &&
+        typeof r.detail === "string"
+        ? (raw as KanbanLinkRead)
+        : undefined;
+    case "content_changed":
+      return isAttachmentShape(r.attachment)
+        ? (raw as KanbanLinkRead)
+        : undefined;
+    case "content_gone":
+      return isAttachmentShape(r.attachment) && typeof r.reason === "string"
+        ? (raw as KanbanLinkRead)
+        : undefined;
+    case "trust_required":
+      return attachmentTrustOf(r.trust) === undefined
+        ? undefined
+        : (raw as KanbanLinkRead);
+    default:
+      return undefined;
+  }
 }
 
 /** Narrows a raw trust-kind wire token to {@link TrustKind}, fail-loud on else. */
@@ -893,6 +956,13 @@ export interface HyllaClient {
    * whole card; a file not yet trusted is not read.
    */
   linkStatus(cardId: string): Promise<KanbanLinkStatus>;
+  /**
+   * What the file linked through attachment `attachmentId` reads as by its
+   * pin: the commit or bytes it was pinned to, never today's file. Asks the
+   * owner's trust first, and reads nothing until it is given. The bytes of a
+   * pinned file then come through {@link attachmentRead}.
+   */
+  linkRead(attachmentId: string): Promise<KanbanLinkRead>;
   /**
    * One page of what the `[[` picker may offer, saying how many match in
    * all, so a page that holds fewer is never taken for all of them.
@@ -1832,6 +1902,24 @@ class HyllaTransportClient implements HyllaClient {
       throw new HyllaClientError(
         "decode",
         `the linked files' state came back as ${JSON.stringify(raw)}`,
+      );
+    }
+    return parsed;
+  }
+
+  async linkRead(attachmentId: string): Promise<KanbanLinkRead> {
+    const t = this.transport;
+    const raw =
+      t.kind === "tauri"
+        ? await tauriInvoke<unknown>("hylla_link_read", { attachmentId })
+        : await httpRequest<unknown>(t.baseUrl, "/link_read", {
+            query: { id: attachmentId },
+          });
+    const parsed = linkReadOf(raw);
+    if (parsed === undefined) {
+      throw new HyllaClientError(
+        "decode",
+        `the linked file's read came back as ${JSON.stringify(raw)}`,
       );
     }
     return parsed;

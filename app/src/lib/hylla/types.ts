@@ -1049,6 +1049,44 @@ export interface KanbanLinkFileStatus {
   trust_required: boolean;
 }
 
+/** Why a pinned commit cannot be shown — mirror of `hylla_work::RevisionReason`. */
+export type KanbanRevisionReason =
+  | "not_in_repo"
+  | "repo_missing"
+  | "not_a_git_repo"
+  | "shallow"
+  | "lfs_pointer"
+  | "unreadable";
+
+/**
+ * What a linked file reads as by its pin, without its bytes — mirror of
+ * `hylla_fe_api::work_board::LinkRead`. The bytes of a `pinned` file come
+ * through `attachmentRead`, which reads the same pin.
+ */
+export type KanbanLinkRead =
+  | {
+      outcome: "pinned";
+      attachment: KanbanAttachment;
+      changed: KanbanLinkChanged;
+      /** How many lines the pinned bytes hold. */
+      lines: number;
+      /** Absent for a file pinned by its bytes. */
+      commit?: string;
+      /** The branch "changed since" compares with; absent with `commit`. */
+      branch?: string;
+    }
+  | {
+      outcome: "revision_unavailable";
+      attachment: KanbanAttachment;
+      commit: string;
+      reason: KanbanRevisionReason;
+      detail: string;
+    }
+  | { outcome: "content_changed"; attachment: KanbanAttachment }
+  | { outcome: "content_gone"; attachment: KanbanAttachment; reason: string }
+  /** Nothing was read, not the repository and not the file. */
+  | { outcome: "trust_required"; trust: AttachmentTrust };
+
 /** Every linked file on a card — `hylla_fe_api::links::LinkStatus`. */
 export interface KanbanLinkStatus {
   files: KanbanLinkFileStatus[];
@@ -1262,6 +1300,11 @@ export interface AttachmentTrust {
   attached_to: string;
   /** The card that belongs to; absent when it has no title. */
   card_title?: string;
+  /**
+   * The commit a linked file is pinned to: its bytes, path and size are that
+   * commit's, not today's file. Absent for a file not pinned to a commit.
+   */
+  commit?: string;
 }
 
 /** One stored file decision — mirror of `hylla_fe_api::work_board::FileTrustRow`. */

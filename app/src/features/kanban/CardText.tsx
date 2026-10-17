@@ -29,6 +29,14 @@ export const LinkOpenerContext = createContext<LinkScope["opener"] | null>(
 );
 
 /**
+ * What Space on a link of the open card previews, given by the card; absent
+ * where nothing previews (the phone, which opens by a tap).
+ */
+export const LinkPreviewerContext = createContext<NonNullable<
+  LinkScope["previewer"]
+> | null>(null);
+
+/**
  * The card's title stays the top heading: a heading inside card text goes
  * below the heading the text sits under, so it never competes with it.
  *
@@ -51,13 +59,14 @@ export function CardText({
   links?: readonly KanbanLink[];
 }): ReactElement {
   const opener = useContext(LinkOpenerContext);
+  const previewer = useContext(LinkPreviewerContext);
   // Always set, so text never takes the links of an item drawn around it.
   const scope = useMemo(
     () =>
       links === undefined || links.length === 0 || opener === null
         ? null
-        : { links, opener },
-    [links, opener],
+        : { links, opener, ...(previewer === null ? {} : { previewer }) },
+    [links, opener, previewer],
   );
   const Box = inline ? "span" : "div";
   return (
