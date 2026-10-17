@@ -19911,3 +19911,22 @@ Broken if: a lane or test app is still running after the test or agent that star
 
 Broken if: a tap on a card picture or PDF on a phone opens Apple's viewer; markup is no longer
 reachable from an open picture or PDF.
+
+## DL-665 · SUB-CARDS SHOW INSIDE THEIR PARENT WITH A STATUS BUBBLE; THE NARROWER RULE WINS; A RUNNING APPLET IS SEPARATE FROM ITS SOURCE (dev-ruled 2026-10-16, card dd6e5d83, "Yes to both! Go!"; carries out DL-642; orchestrator and planner agreed on the card)
+
+1. Cards are cards all the way down, joined by pointers; only the view changes. By default a
+   sub-card shows inside its parent, and the parent carries a status bubble counting its children
+   by column. Showing sub-cards as their own board cards (with a chip naming the parent) is a view
+   the person can turn on. Attach and detach change the relationship, never the child's identity,
+   from the screen and from MCP alike.
+2. Moving a parent never moves its children: each child keeps its own column, and the bubble counts
+   them.
+3. When rules at two levels disagree, the narrower place's rule wins, and a conflict errors loudly
+   and clearly. An agent may only make a rule stricter; loosening one needs the developer's yes.
+4. A running applet is modelled separately from the code project that made it, with an explicit link
+   between them. Running it, or attaching its card, grants no access to that source; an applet agent
+   edits the source only under a declared authority naming that project and branch (DL-340, DL-343).
+
+Broken if: a sub-card is shown only as its own board card with no way to see it inside its parent;
+a parent shows no count of its children's status; moving a parent moves a child; a looser outer
+rule overrides a narrower one silently; running an applet grants edit access to its source.
