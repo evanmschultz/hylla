@@ -19986,3 +19986,26 @@ agent, or them directly, or both!"
 
 Broken if: any part of the policy is compiled in or missing from MVP; an uncertain or failed check
 marks a summary fresh by default; escalation cannot reach both an agent and the person.
+
+## DL-668 · THE SUMMARY CHECKER RETURNS A VERDICT AND A CONFIDENCE IN THAT VERDICT; REUSE NEEDS A CONFIDENT "STILL VALID" (dev-ruled 2026-10-16, card 75960cc4, option B; supersedes DL-667 item 3's "regenerate above threshold" wording)
+
+His words: "I would rather update what I said and make sure we update everything, so we stay
+consistent with best practices and established norms than fit something based off of my sloppy
+telling of my idea … The point is we do what is common, established, best practices for this kind of
+thing so no human or agent needs to rethink things to understand it, and we make sure all our docs
+and plans and code match!"
+
+1. The checker returns a verdict (still valid, update needed or uncertain), a confidence in that
+   stated verdict, and its evidence. Higher confidence means more certainty, never "more need".
+2. A summary is reused only when the verdict is still valid, the evidence is sufficient and the
+   confidence meets the user-declared reuse threshold.
+3. Otherwise the user-editable policy decides: regenerate, or escalate to a configured agent, the
+   person, or both; it may act on verdict and confidence together. The shipped default regenerates
+   whenever reuse is not justified. A failed check or missing evidence never certifies freshness.
+4. No number is chosen. A model's self-reported confidence is not a calibrated guarantee; decisions
+   are tested on fixtures for false "still valid" before any threshold is called reliable.
+5. DL-667 stands otherwise: the whole policy is configurable in MVP and nothing is compiled in.
+
+Broken if: a summary is reused without a confident still-valid verdict; a high confidence is read as
+need to regenerate; a failed or evidence-free check keeps a summary as fresh; the policy cannot
+choose regenerate versus escalate.
