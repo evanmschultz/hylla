@@ -174,10 +174,22 @@ hooks `lanes.py new` installs, `lanes.py hooks check`). `lanes.py new <job> --ca
 while any lane holds unmerged commits with no standing lease or keep, and names each way out.
 
 **LAND THROUGH A PULL REQUEST (DL-675).** After `GATE_RESULT: PASS`, push the batch branch, open one
-pull request into main, pin CI to that exact SHA, and merge only when it is green. Until that flow
+pull request into main, pin CI to that exact SHA, and merge only when it is green. Work never lands
+by a direct push once this flow is built. CI on the pull request runs only the jobs its changed
+paths need. Until that flow
 is built, push with `git push --no-verify` to main (DL-436 item 2) and name the push on card
 da64e06f. The container run in the pre-push hook is retired (DL-440 item 3). Hosted
 CI is the second check, and it is watched.
+
+**THE LOCAL GATE IS LIGHT; THE PULL REQUEST'S CI RUNS THE HEAVY TIERS (DL-676).** One change map
+serves both.
+- Locally: format, clippy and unit tests of the changed crates, the changed area's front-end unit
+  tests, and typecheck.
+- On the pull request: the same, plus the macOS Tauri suites, the e2e matrix, foundation and
+  security.
+- Tests a lane's check already ran on its tree are not re-run.
+- A lock change selects only the crates whose resolved dependencies changed.
+- Until it is built, today's gate stands.
 
 Run the recipe on a quiet tree: no agent building and no other Cargo process.
 
