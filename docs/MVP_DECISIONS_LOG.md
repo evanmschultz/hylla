@@ -20056,3 +20056,19 @@ work."
 
 Broken if: remote development hosts are dropped from MVP without that planning-session decision; the
 phone-copy lane is held for them.
+
+## DL-672 · OUR STYLE IS ABOUT 80% ASD-STE100, THE KARPATHY WAY, STATED BRIEFLY IN BOTH PROJECTS' CLAUDE.MD (dev-ruled, card ebbf625e; recorded 2026-10-16 from the docs audit, card 48944c51; carries out DL-623 item 3)
+
+His words on card ebbf625e: "karpathy art-ste 100 (80%) … clear and briefly said in the claude md's
+for both projects". The two writing guides in `.hylla/attachments` say "about 80% ASD-STE100, as
+suggested by Andrej Karpathy on October 2, 2026" and that it "does not claim formal compliance".
+
+1. DL-623 item 3's ASD-STE100 default means about 80% of it: short sentences, one idea each, common
+   words, active voice, plain verbs; full formal compliance is not claimed.
+2. It is stated briefly in `main/CLAUDE.md` and in valv's `CLAUDE.md`, and in HYLLA.md and
+   CONTRIBUTING.md where contributors and agents load it.
+3. DL-623 item 3's scope stands: users may change or remove it in their own prompts, and Hylla never
+   overrides a user's CLAUDE.md, AGENTS.md or agent files.
+
+Broken if: a CLAUDE.md, HYLLA.md or CONTRIBUTING.md that agents or contributors load does not state
+the style; the style is claimed as formal ASD-STE100 compliance.
