@@ -916,13 +916,16 @@ export function PhoneDesktop({
 
   // A stopped link is said once, by its band, which carries the way back;
   // the dot's row and the terminal's own Reconnect stay quiet meanwhile.
+  // Said in the band's own commit, before paint: a passive effect runs in a
+  // later task, so a busy phone would paint the band and the terminal's
+  // Reconnect together, saying the drop twice.
   const band = state.kind === "lost";
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     setLinkBandShown(band);
     return () => setLinkBandShown(false);
   }, [band]);
   const removed = state.kind === "lost" && state.stopped === "removed";
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     setLinkRemoved(removed);
     return () => setLinkRemoved(false);
   }, [removed]);

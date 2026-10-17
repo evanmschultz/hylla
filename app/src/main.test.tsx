@@ -44,6 +44,10 @@ it("a load detaches live shells for reattach and never kills them", async () => 
   root.id = "root";
   document.body.append(root);
 
+  // The entry shows the window on timers. Left real, they outlive this file's
+  // page on a loaded worker and fire against a torn-down jsdom; held here,
+  // they run now, while the page still exists.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   await import("@/main");
   const { liveAtBoot } = await import("@/modules/terminal/lib/reattach");
 
@@ -59,4 +63,9 @@ it("a load detaches live shells for reattach and never kills them", async () => 
       new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
     ),
   ).toBe(false);
+
+  await vi.runOnlyPendingTimersAsync();
+  expect(vi.getTimerCount()).toBe(0);
+  vi.useRealTimers();
+  expect(seen.calls).toContain("plugin:window|show");
 });
