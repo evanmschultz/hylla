@@ -106,7 +106,13 @@ const DESKTOP_LINK_SPECS = ["src/**/*.desktop-link.test.ts"];
  * names in `HYLLA_PHONE_MARKUP_BRIDGE`; gated as the desktop-link project is.
  */
 const PHONE_MARKUP_SPECS = ["src/**/*.phone-markup.test.ts"];
-const SPEC_EXCLUDE = [...configDefaults.exclude, "**/tests/e2e/**"];
+// `.stryker/` holds Stryker's backup copy of every spec while a mutation run
+// works in place; run from there, a spec's relative paths point nowhere.
+const SPEC_EXCLUDE = [
+  ...configDefaults.exclude,
+  "**/tests/e2e/**",
+  "**/.stryker/**",
+];
 
 const PDFJS_ROOT = path.dirname(require.resolve("pdfjs-dist/package.json"));
 
