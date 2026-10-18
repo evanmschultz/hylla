@@ -314,6 +314,18 @@ export function sayTerminalNotice(
   sayLinkNotice(source, text);
 }
 
+/**
+ * Takes down `source`'s notice once what it says stops being true, but only
+ * while it still says `text`: a later line from the same source is another
+ * fact, and not this one's to take down.
+ */
+export function unsayTerminalNotice(source: string, text: string): void {
+  if (notices.get(source) !== text) return;
+  notices.delete(source);
+  if (!infos.has(source)) aboutTerminal.delete(source);
+  noticesChanged();
+}
+
 /** {@link sayTerminalNotice} for what the person did: no fault. */
 export function sayTerminalInfo(
   source: string,

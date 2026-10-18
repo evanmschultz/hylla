@@ -260,6 +260,48 @@ describe("the terminal ownership cursor", () => {
   });
 
   /**
+   * A refusal is true only while its hold lasts: once the desktop's
+   * `retry_after_ms` has passed, the same tap or keystroke goes through, so a
+   * line still saying "Try again." over a free terminal is false. It goes when
+   * the hold does, from a tap and from a keystroke alike.
+   */
+  it("takes a refusal down when the hold it names is over", async () => {
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "terminal_take") {
+        throw `session_held: pty ${PTY} was just opened by "iPhone" (connection 3); held_for=opened; retry_after_ms=150`;
+      }
+      return null;
+    });
+    await shown();
+    emit({ payload: word(3) });
+    const blur = await screen.findByTestId("terminal-owner-blur");
+
+    fireEvent.click(blur);
+    const during = (await screen.findByTestId("terminal-owner-refused"))
+      .textContent;
+    await vi.waitFor(
+      () => expect(screen.queryByTestId("terminal-owner-refused")).toBeNull(),
+      { timeout: 2_000 },
+    );
+    const { sayTypingRefused } = await import("./lib/terminalOwner");
+    sayTypingRefused(
+      PTY,
+      `session_held: pty ${PTY} is being typed on by "iPhone" (connection 3); held_for=typing; retry_after_ms=150`,
+    );
+    const typed = (await screen.findByTestId("terminal-owner-refused"))
+      .textContent;
+    await vi.waitFor(
+      () => expect(screen.queryByTestId("terminal-owner-refused")).toBeNull(),
+      { timeout: 2_000 },
+    );
+
+    expect([during, typed]).toEqual([
+      "iPhone just opened this terminal. Try again.",
+      "iPhone is typing. Try again.",
+    ]);
+  });
+
+  /**
    * DL-685 item 4: the computer has one name on every line a person reads —
    * the list, the cover and a refusal — its own name once it has said it.
    */

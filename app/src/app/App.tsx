@@ -9,7 +9,6 @@ import { createHyllaClient } from "@/lib/hylla";
 import { getLaunchDir } from "@/lib/launchDir";
 import { useOpenProjectSync } from "@/lib/openProject";
 import { useOpenBoardOnLinkedQuestion } from "@/lib/questionLink";
-import { setTerminalOnScreen } from "@/lib/remote/linkStatus";
 import { quoteShellArg } from "@/lib/shellQuote";
 import { mirrorTabs, useOpenLinkedTerminal } from "@/lib/terminalLink";
 import { UpdatingNotice } from "@/lib/updating/UpdatingNotice";
@@ -211,6 +210,7 @@ import {
 import { useWorkspaceSwitcher } from "./hooks/useWorkspaceSwitcher";
 import { openCardFile as openCardFileIn } from "./openCardFile";
 import { useTabTrail } from "./tabTrail";
+import { PhoneTerminalName, useTerminalOnScreen } from "./terminalOnScreen";
 import {
   type DockedSidebar,
   useBothSidebarsFit,
@@ -231,12 +231,6 @@ function focusedMainView(): string | null {
     active?.closest?.("[data-main-view]")?.getAttribute("data-main-view") ??
     null
   );
-}
-
-/** The desktop terminal a tab's first pane shows, or null. */
-function firstPty(leaves: readonly number[]): number | null {
-  const first = leaves[0];
-  return first === undefined ? null : desktopPtyForLeaf(first);
 }
 
 /** Which shell each pane runs, as the sidebar's terminal list reads it. */
@@ -772,18 +766,7 @@ export default function App() {
   // A line about one terminal goes when the person moves to another one
   // (DL-685 item 5): the phone's lines sit over whatever tab is on screen,
   // and a close line names the tab it lands on (DL-686 item 2).
-  const activeName =
-    activeTab === undefined
-      ? null
-      : shownName(
-          activeTab,
-          activeTab.kind === "terminal"
-            ? firstPty(leafIds(activeTab.paneTree))
-            : null,
-        );
-  useEffect(() => {
-    if (isPhoneBuild()) setTerminalOnScreen(activeId, activeName);
-  }, [activeId, activeName]);
+  const activeName = useTerminalOnScreen(activeId, activeTab);
   const boardNews = useBoardNews(isPhoneBuild(), activeTab?.kind === "kanban");
   const isBlockTab = activeTerminalTab?.blocks === true;
   const isEditorTab = activeTab?.kind === "editor";
@@ -2097,6 +2080,9 @@ export default function App() {
               }
               workspace={withMainViews(
                 <div className="flex h-full min-h-0 flex-col">
+                  {isPhoneBuild() && isTerminalTab ? (
+                    <PhoneTerminalName name={activeName} />
+                  ) : null}
                   <div className="relative min-h-0 flex-1">
                     <CardFileHome.Provider value={showBoard}>
                       <WorkspaceSurface

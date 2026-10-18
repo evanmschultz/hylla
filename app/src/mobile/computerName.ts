@@ -4,6 +4,7 @@ import {
   knownDesktopName,
 } from "@/modules/terminal/lib/desktopName";
 import { phoneStore } from "./phoneStore";
+import { ALIVE_KEY, type AliveDeclaration, SETTING_WORDS } from "./reconnect";
 
 /**
  * The paired computer's own name, kept on this device by its fingerprint
@@ -44,8 +45,41 @@ export async function loadKeptComputerName(
 }
 
 /**
+ * {@link learnComputerName}, waited for before the app first draws, so the
+ * first screen names the computer, but only within `wait`: the declared time
+ * a link check may take (`link.alive_check_ms`), the bound on any round trip
+ * the phone waits on. Past it, or with no usable bound, the phone says so in
+ * its log and draws; the name, once it comes, is learned and kept anyway,
+ * and every line showing the computer takes it up then. True when the name
+ * was asked and answered in time.
+ */
+export async function learnComputerNameWithin(
+  fingerprint: string,
+  wait: AliveDeclaration,
+): Promise<boolean> {
+  const learning = learnComputerName(fingerprint).then(() => true);
+  if (!wait.ok) {
+    console.error(
+      `hylla: the app draws before the computer says its name, since ${wait.problem}; the name shows once it comes.`,
+    );
+    return false;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<false>((done) => {
+    timer = setTimeout(() => done(false), wait.ms);
+  });
+  const answered = await Promise.race([learning, late]);
+  clearTimeout(timer);
+  if (!answered) {
+    console.error(
+      `hylla: the computer did not say its name within ${wait.ms} ms (${SETTING_WORDS[ALIVE_KEY]}); the app draws without it, and the name shows once it comes.`,
+    );
+  }
+  return answered;
+}
+
+/**
  * Asks the computer on the link that is up now for its name and keeps it.
- * Awaited before the app first draws, so the first screen names the computer.
  * A computer that does not answer is asked again on the next link.
  */
 export async function learnComputerName(fingerprint: string): Promise<void> {

@@ -11,6 +11,7 @@ import {
   onLinkStatus,
   onPairingEnd,
   sayTerminalNotice,
+  unsayTerminalNotice,
 } from "@/lib/remote/linkStatus";
 import { sessionName } from "@/modules/tabs/lib/sessionName";
 import { computerWord } from "@/modules/terminal/lib/desktopName";
@@ -380,6 +381,7 @@ export function desktopSession(device: string): {
     if (state === "closed") return;
     state = "closed";
     setStreaming(false);
+    takeDownHoldBand();
     if (resend !== null) clearTimeout(resend);
     resend = null;
     if (offline !== null) clearTimeout(offline);
@@ -429,16 +431,45 @@ export function desktopSession(device: string): {
    * one (DL-685 item 5).
    */
   const dropWaiting = (why: string) => {
+    sayDropped(`${notSent()}: ${why}.`);
+  };
+
+  const notSent = () =>
+    `Typing in ${ptyId === null ? "the terminal" : sessionName(ptyId)} was not sent`;
+
+  /** Empties the queue and says `text` for it; false when nothing was held. */
+  const sayDropped = (text: string): boolean => {
     const dropped = waiting.length;
     waiting.length = 0;
     waitedMs = 0;
     forgetWaitForLink();
-    if (dropped === 0) return;
-    sayTerminalNotice(
-      `pty:${ptyId}`,
-      `Typing in ${ptyId === null ? "the terminal" : sessionName(ptyId)} was not sent: ${why}.`,
-      null,
-    );
+    if (dropped === 0) return false;
+    sayTerminalNotice(`pty:${ptyId}`, text, null);
+    return true;
+  };
+
+  /**
+   * The band line for typing another device's hold outlasted. It is true only
+   * while that hold is: once its `retry_after_ms` is up, or the computer that
+   * held it went away (a quit, a relaunch), the same keystroke goes through,
+   * and a line saying otherwise is false.
+   */
+  let holdBand: {
+    text: string;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
+  const takeDownHoldBand = () => {
+    if (holdBand === null) return;
+    clearTimeout(holdBand.timer);
+    unsayTerminalNotice(`pty:${ptyId}`, holdBand.text);
+    holdBand = null;
+  };
+  const sayHoldBand = (refusal: string, holdMs: number) => {
+    takeDownHoldBand();
+    // The cover's own words for the same refusal: one fact, said one way.
+    const text = `${notSent()}. ${refusalText(refusal)}`;
+    if (!sayDropped(text)) return;
+    holdBand = { text, timer: setTimeout(takeDownHoldBand, holdMs) };
   };
 
   /**
@@ -519,6 +550,8 @@ export function desktopSession(device: string): {
         sending = false;
         waiting.shift();
         waitedMs = 0;
+        // Typing went in, so no hold stands between this device and the shell.
+        takeDownHoldBand();
         // The link may have gone away under this write, arming the clock over
         // a queue this shift just emptied. Nothing is held now, so the window
         // ends here rather than charging its remainder to the next keystroke.
@@ -556,14 +589,8 @@ export function desktopSession(device: string): {
           }, wait);
           return;
         }
-        const waited = waitedMs;
         if (wait !== null) {
-          const who = holderWord(refusal) ?? "someone else";
-          dropWaiting(
-            parseHeld(refusal)?.heldFor === "opened"
-              ? `${who} just opened this terminal and has held it for ${Math.round(waited / 1000)}s`
-              : `${who} has been typing for ${Math.round(waited / 1000)}s`,
-          );
+          sayHoldBand(refusal, wait);
           return;
         }
         waiting.length = 0;
@@ -674,6 +701,9 @@ export function desktopSession(device: string): {
         if (status !== "live") {
           linkLive = false;
           setStreaming(false);
+          // The holder's computer went away with the link: a quit or a
+          // relaunch ends every hold it kept.
+          takeDownHoldBand();
           // The clock is the head keystroke's, so it starts where `flush`
           // starts it: when something is queued into an away link. An absence
           // with an empty queue held nothing, and charging it would spend the

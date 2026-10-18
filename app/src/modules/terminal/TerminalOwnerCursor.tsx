@@ -4,7 +4,11 @@ import {
   usePhoneLink,
 } from "@/lib/remote/phoneLink";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
-import { refusalText, whoHasIt } from "@/modules/sidebar/lib/desktopSession";
+import {
+  refusalText,
+  retryAfterMs,
+  whoHasIt,
+} from "@/modules/sidebar/lib/desktopSession";
 import * as React from "react";
 import { createPortal } from "react-dom";
 import { computerWord, useDesktopName } from "./lib/desktopName";
@@ -61,7 +65,32 @@ export function TerminalOwnerCursor({
   const strip = useTerminalOwnerSlot();
   const touch = React.useContext(CoverOnTouch) !== null;
   const [state, setState] = React.useState<OwnerState>({ held: "nobody" });
-  const [refused, setRefused] = React.useState<string | null>(null);
+  const [refused, setRefusedNow] = React.useState<string | null>(null);
+  // A refusal is true only while its hold lasts: past the desktop's
+  // `retry_after_ms` the same tap goes through, so the line goes with it.
+  const holdOver = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const setRefused = React.useCallback((refusal: unknown) => {
+    if (holdOver.current !== null) clearTimeout(holdOver.current);
+    holdOver.current = null;
+    if (refusal === null) {
+      setRefusedNow(null);
+      return;
+    }
+    setRefusedNow(refusalText(refusal));
+    const wait = retryAfterMs(String(refusal));
+    if (wait !== null) {
+      holdOver.current = setTimeout(() => {
+        holdOver.current = null;
+        setRefusedNow(null);
+      }, wait);
+    }
+  }, []);
+  React.useEffect(
+    () => () => {
+      if (holdOver.current !== null) clearTimeout(holdOver.current);
+    },
+    [],
+  );
   const computer = useDesktopName();
   // Heard without watching again: a new function each render is no new pty.
   const onLoseRef = React.useRef(onLose);
@@ -74,10 +103,10 @@ export function TerminalOwnerCursor({
     if (pty === null || !covered) return;
     return onTypingRefused((about, refusal) => {
       if (about !== pty) return false;
-      setRefused(refusalText(refusal));
+      setRefused(refusal);
       return true;
     });
-  }, [pty, covered]);
+  }, [pty, covered, setRefused]);
 
   React.useEffect(() => {
     if (pty === null) return;
@@ -94,7 +123,7 @@ export function TerminalOwnerCursor({
       setState(next);
       setRefused(null);
     });
-  }, [pty]);
+  }, [pty, setRefused]);
 
   if (pty === null || state.held === "nobody") return null;
 
@@ -168,9 +197,7 @@ export function TerminalOwnerCursor({
       onClick={() => {
         setRefused(null);
         focusAfresh(onTap);
-        takeTerminal(pty).catch((refusal: unknown) =>
-          setRefused(refusalText(refusal)),
-        );
+        takeTerminal(pty).catch((refusal: unknown) => setRefused(refusal));
       }}
     >
       {/* One idea per line: who has it, then what to do. */}

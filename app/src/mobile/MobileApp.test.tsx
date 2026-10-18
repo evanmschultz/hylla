@@ -1299,6 +1299,35 @@ describe("phone boot", () => {
   }, 90_000);
 
   /**
+   * The name is waited for only within the declared time a link check may
+   * take: a computer slow to say it never keeps the app from drawing. Past
+   * the bound the phone says so in its log and draws, and the name, once it
+   * comes, is learned and kept as on time.
+   */
+  it("draws without the computer's name past the declared bound, and learns it when it comes", async () => {
+    desktop.name = "Mac-104";
+    desktop.holdName = true;
+    const started = Date.now();
+    await bootPaired({ "link.alive_check_ms": 300 });
+    const drewIn = Date.now() - started;
+    const { knownDesktopName } = await import(
+      "@/modules/terminal/lib/desktopName"
+    );
+    const before = knownDesktopName();
+    const said = refusals.mock.calls.map((c) => c.map(String).join(" "));
+
+    desktop.sayName();
+
+    await waitFor(() => expect(knownDesktopName()).toBe("Mac-104"));
+    expect([
+      before,
+      said.some((s) => s.includes("did not say its name within 300 ms")),
+    ]).toEqual([null, true]);
+    // Drawn on the bound, not on the test's own 60 s wait for the first mount.
+    expect(drewIn).toBeLessThan(55_000);
+  }, 90_000);
+
+  /**
    * End to end only: the mode `applyMobileTheme` painted is still on the
    * document once the desktop App and its terminal have mounted over it.
    *

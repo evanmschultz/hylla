@@ -170,7 +170,12 @@ pub fn forget_kept_frames() {
 /// At exit, after the window-state store wrote what it saw: an answered quit
 /// leaves the frames from before its question.
 pub fn put_kept_frames_back() {
-    if !QUITTING.load(Ordering::SeqCst) {
+    put_back(QUITTING.load(Ordering::SeqCst));
+}
+
+/// [`put_kept_frames_back`] for an exit that is, or is not, an answered quit.
+fn put_back(quitting: bool) {
+    if !quitting {
         return;
     }
     let Some((path, bytes)) = kept_frames().take() else {
@@ -400,6 +405,34 @@ mod tests {
         ] {
             assert_eq!(Reason::of_code(code(four)), reason, "{four:?}");
         }
+    }
+
+    /// Cancel keeps the app open, so the window as it is now is the person's:
+    /// the frames kept as the question came up must not be written back over
+    /// it at a later quit. The control: the same frames, not forgotten, are
+    /// written back, so the file read below can see a write.
+    #[test]
+    fn cancel_forgets_the_frames_kept_before_the_question() {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let path = dir.path().join("window-state.json");
+        let keep = || {
+            *kept_frames() = Some((path.clone(), b"before the question".to_vec()));
+            std::fs::write(&path, b"moved after cancel").expect("the store's file");
+        };
+
+        keep();
+        put_back(true);
+        let not_forgotten = std::fs::read(&path).expect("read back");
+
+        keep();
+        crate::app_quit_cancelled();
+        put_back(true);
+        let cancelled = std::fs::read(&path).expect("read back");
+
+        assert_eq!(
+            [not_forgotten.as_slice(), cancelled.as_slice()],
+            [&b"before the question"[..], &b"moved after cancel"[..]]
+        );
     }
 
     /// The page tells a shutdown from a quit only by these words, so each

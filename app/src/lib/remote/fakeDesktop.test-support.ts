@@ -77,6 +77,20 @@ export class FakeDesktop {
   routes: string[] = [];
   /** The computer's own name, as `desktop_name` answers it. */
   name: string | null = null;
+  /**
+   * When set, `desktop_name` is not answered until {@link sayName}: a computer
+   * slow to say its name, as one busy at launch is.
+   */
+  holdName = false;
+  private heldName: (() => void) | null = null;
+
+  /** Answers the `desktop_name` held by {@link holdName}. */
+  sayName(): void {
+    const answer = this.heldName;
+    this.heldName = null;
+    this.holdName = false;
+    answer?.();
+  }
 
   constructor() {
     this.link.onSend = (frame) => {
@@ -84,6 +98,13 @@ export class FakeDesktop {
       const own = call.cmd === "rpc_split_accept" || call.cmd === "rpc_routes";
       (own ? this.linkCalls : this.calls).push(call);
       if (this.silent) return;
+      if (call.cmd === "desktop_name" && this.holdName) {
+        const reply = encodeDesktopFrame(this.answer(call), this.link.maxFrame);
+        this.heldName = () => {
+          if (this.link.live) this.link.deliver(reply);
+        };
+        return;
+      }
       // `register_parts` and `register_routes` in
       // `src-tauri/src/modules/remote/rpc.rs`. This fake's answers are all
       // small, so none is ever split.

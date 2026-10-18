@@ -601,13 +601,86 @@ describe("desktop session over the phone's link", () => {
     await settle();
 
     connection.sendInput("x");
-    await vi.advanceTimersByTimeAsync(30_000);
+    // Past the 10 s limit, inside the last 1 s hold: the band goes with it.
+    await vi.advanceTimersByTimeAsync(10_500);
     await settle();
 
     // Said in the band, where it can be read, never in the covered grid.
     expect([painted.join(""), linkNotice()]).toEqual([
       "",
-      `Typing in Terminal ${PTY} was not sent: Your computer has been typing for 10s.`,
+      `Typing in Terminal ${PTY} was not sent. Your computer is typing. Try again.`,
+    ]);
+    vi.useRealTimers();
+  });
+
+  /**
+   * The band says what the cover says for the same refusal, never a count of
+   * seconds nobody waited: a first refusal whose hold is already past the
+   * limit was waited out for no time at all, and "typing for 0s" says the
+   * holder stopped. It goes once that refusal stops being true: the hold is
+   * over, or the holder's computer went away (quit, relaunch).
+   */
+  it("says the cover's words in the band, and takes the band down when the hold is over", async () => {
+    vi.useFakeTimers();
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.reject(held(30_000)),
+    );
+    const { refusalText } = await import("./desktopSession");
+    const { connection } = session();
+    connection.attach(PTY);
+    await settle();
+
+    connection.sendInput("x");
+    await settle();
+    const said = linkNotice();
+    await vi.advanceTimersByTimeAsync(29_999);
+    const during = linkNotice();
+    await vi.advanceTimersByTimeAsync(2);
+    const after = linkNotice();
+
+    expect([said, during, after]).toEqual([
+      `Typing in Terminal ${PTY} was not sent. ${refusalText(held(30_000))}`,
+      said,
+      null,
+    ]);
+    expect(said).not.toMatch(/\d+s\b/);
+    vi.useRealTimers();
+  });
+
+  it("takes the band down when the holder's computer goes away, and keeps a later line", async () => {
+    vi.useFakeTimers();
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.reject(held(30_000)),
+    );
+    const { connection } = session();
+    connection.attach(PTY);
+    await settle();
+
+    connection.sendInput("x");
+    await settle();
+    const said = linkNotice();
+    // The computer quits: the link drops, and its hold went with it.
+    setLinkStatus("lost");
+    const gone = linkNotice();
+    // A later line about the same terminal is not the hold's to take down.
+    setLinkStatus("live");
+    await settle();
+    connection.sendInput("y");
+    await settle();
+    const again = linkNotice();
+    const { sayTerminalNotice } = await import("@/lib/remote/linkStatus");
+    sayTerminalNotice(`pty:${PTY}`, "a later line", null);
+    await vi.advanceTimersByTimeAsync(31_000);
+
+    expect([said !== null, gone, again !== null, linkNotice()]).toEqual([
+      true,
+      null,
+      true,
+      "a later line",
     ]);
     vi.useRealTimers();
   });
@@ -634,7 +707,8 @@ describe("desktop session over the phone's link", () => {
     await settle();
 
     connection.sendInput("x");
-    await vi.advanceTimersByTimeAsync(30_000);
+    // Past the 10 s limit, inside the last 1 s hold: the band goes with it.
+    await vi.advanceTimersByTimeAsync(10_500);
     await settle();
 
     const shown = linkNotice() ?? "";
@@ -673,12 +747,13 @@ describe("desktop session over the phone's link", () => {
     await settle();
 
     connection.sendInput("x");
-    await vi.advanceTimersByTimeAsync(30_000);
+    // Past the 10 s limit, inside the last 1 s hold: the band goes with it.
+    await vi.advanceTimersByTimeAsync(10_500);
     await settle();
 
     const shown = linkNotice() ?? "";
     expect([
-      shown.includes("Your computer has been typing for"),
+      shown.includes("Your computer is typing."),
       shown.includes("this Mac"),
       holderWord(held(1000)),
       painted.join(""),
@@ -744,7 +819,7 @@ describe("desktop session over the phone's link", () => {
 
     const shown = linkNotice() ?? "";
     expect([
-      shown.includes("someone else has been typing"),
+      shown.includes("Someone else is typing."),
       shown.includes(own),
       painted.join(""),
     ]).toEqual([true, false, ""]);
@@ -816,7 +891,7 @@ describe("desktop session over the phone's link", () => {
     // 5 000 away + a 5 001 ms burst hold passes the declared 10 000.
     expect([painted.join(""), linkNotice()]).toEqual([
       "",
-      expect.stringContaining(`Typing in Terminal ${PTY} was not sent:`),
+      expect.stringContaining(`Typing in Terminal ${PTY} was not sent.`),
     ]);
     vi.useRealTimers();
   });
@@ -993,7 +1068,7 @@ describe("desktop session over the phone's link", () => {
     expect([atLimit[0], atLimit[1], linkNotice(), painted.join("")]).toEqual([
       null,
       2,
-      expect.stringContaining(`Typing in Terminal ${PTY} was not sent:`),
+      expect.stringContaining(`Typing in Terminal ${PTY} was not sent.`),
       "",
     ]);
     vi.useRealTimers();

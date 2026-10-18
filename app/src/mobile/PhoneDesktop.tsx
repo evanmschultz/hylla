@@ -22,7 +22,7 @@ import type { PhoneLinkError } from "@/lib/remote/nativeLink";
 import type { RpcClient } from "@/lib/remote/rpcClient";
 import { getName } from "@tauri-apps/api/app";
 import * as React from "react";
-import { learnComputerName } from "./computerName";
+import { learnComputerName, learnComputerNameWithin } from "./computerName";
 import {
   type DesktopClient,
   type DialOptions,
@@ -652,7 +652,13 @@ export function PhoneDesktop({
       link.onClose((reason) => down(reason.message, reason.close));
       // Before the app first draws: its first screen names the computer as
       // the computer names itself, never "your computer" (DL-686 item 3).
-      if (!mountedRef.current) await learnComputerName(desktop.fingerprint);
+      // Waited for only within the declared bound on a round trip: a slow
+      // computer never keeps the app from drawing.
+      if (!mountedRef.current) {
+        const { alive } = await decl;
+        if (!live) return;
+        await learnComputerNameWithin(desktop.fingerprint, alive);
+      }
       if (!live) return;
       if (!mountedRef.current) {
         const DesktopApp = await appLoader.current();
