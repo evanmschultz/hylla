@@ -20474,3 +20474,14 @@ without the one access check; a test of that check is missing.
 
 Broken if: handwriting is wired to cards only; the iPhone offers it; Scribble is the input path; raw
 ink is kept without the option set; converted text is sent without a chance to check it.
+
+## DL-693 · EVERY iOS CHANGE IS RUN AND CHECKED ON AN iPAD TOO (dev-ruled 2026-10-18, card a1577d54, comment "We are ALWAYS supposed to be running and checking iPad when doing iOS work!")
+
+1. **The iOS app is one universal build** (iPhone and iPad, `TARGETED_DEVICE_FAMILY = "1,2"`). Every lane
+   that touches the iOS app proves its change on an iPad simulator as well as an iPhone simulator:
+   run, used as a person would, screenshots read (Rule Zero item 3).
+2. A lane's proof and its independent check both name the iPad run. A missing iPad run makes the check
+   NOT READY.
+3. iPad-only abilities (DL-692) are proven on the iPad; shared screens are proven on both.
+
+Broken if: an iOS lane lands with only iPhone evidence; a check passes with no iPad run named.
