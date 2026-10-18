@@ -20347,3 +20347,22 @@ made per lane instead of per batch.
 Broken if: two racing re-parents make a loop; a private parent's title or id reaches an agent; a
 nested sub-card hides an open question; a column's count leaves out a nested card in it; a
 sub-card disappears because its parent is not shown.
+
+## DL-685 · THE OPENER'S HOLD BINDS EVERY DEVICE ALIKE; "EXIT" IS A CLOSE; A TERMINAL'S NAME NEVER SHIFTS; A DEVICE IS NAMED ONE WAY EVERYWHERE (orchestrator-ruled 2026-10-18 under DL-337 item 10, card 8e951b6c; reads DL-657, DL-660, DL-661, DL-662)
+
+1. **The opener's hold binds every device alike.** Inside the short hold after a terminal opens, a
+   tap, click or keystroke from any other device is refused with the same true words ("… just opened
+   this terminal. Try again."). After the hold, a tap, click or keystroke takes control as DL-660
+   says. A desktop click was exempt; it no longer is.
+2. **A shell the person ends with `exit` counts as closed.** Its tab goes everywhere, with one plain
+   notice, and it never comes back (DL-661 keeps tabs whose shell ended without the person closing
+   it).
+3. **A terminal's name never changes because another one closed.** Numbers are given once and kept.
+4. **A device is named the same way in every place a person reads it**: lists, covers, refusals and
+   notices.
+5. **A notice about one terminal never stays over another.** A notice says which terminal it is
+   about, and it goes when the person moves to another terminal.
+
+Broken if: a click inside another device's opener hold takes control; an `exit`ed shell's tab stays or
+returns; closing a terminal renames others; a device has two names on screen; a notice about one
+terminal shows over another.
