@@ -20566,3 +20566,25 @@ Broken if: math recognition is built into the board for MVP; the math add-on is 
 
 Broken if: a batch writes one answer for several questions; the fill sends; a failed row is silent; the
 card's own question stays open after all its questions are answered.
+
+## DL-700 · AGENTS' BOARD TOOLS ARE LIMITED THROUGH LAGOM NOW; PER-ROLE VISIBILITY AND ACCESS REQUESTS COME WITH THE LEVELS PUSH; ROLE CONSTITUTIONS ARE A COLUMN (dev-ruled 2026-10-18, card de1e1084, answers "Yes lagom", "Per role, yes. Also, if an agent gets access to a card, it has access to all contained in it, nested below … if it is read only, then it is read only there and so on!", "Access request yes you have it right.", "Yes", "Yes")
+
+1. **Each agent's board tools are limited through lagom now**: `hylla policy mint` carries the session's
+   board name and accepts a board-only ceiling; ceilings for builder, planner and board-agent are seeded as
+   editable settings; agents launch through them, and the long `--disallowedTools` list shrinks to the
+   built-in tools lagom cannot reach. One copy of the tool (lagom), not a second serve-native tool set.
+2. **Per-role card visibility is built inside the levels push** (DL-438 item 6, DL-643): an agent sees,
+   edits and comments only on cards and columns tagged for its name or role, plus what is addressed to it,
+   through the single reader-keyed access check (DL-691). **Access to a card covers everything nested under
+   it; read-only access is read-only all the way down.**
+3. **Access requests**: an agent may ask for read or write access to a card or a group of cards; the
+   orchestrator or the person answers allow once, allow, or deny, each recorded. Part of the same design.
+4. **Board limits are policy for MVP.** A probe card (3ab52572) decides whether the OS sandbox can wall each
+   agent off the data folder before anyone builds that. The desktop install ships no CLI (DL-399), so a
+   user's agent has no `hylla` command; direct file reads remain the gap.
+5. **Role constitutions are a board column** (added 2026-10-18), and go in the shipped default board with
+   Memory, Planning and Deferred (DL-696).
+
+Broken if: an agent's tool list is narrowed only by a deny list after this is built; access to a card does
+not reach its nested cards; read-only access allows a write anywhere below; visibility ships as a flat
+interim before levels.
