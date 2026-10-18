@@ -82,6 +82,7 @@
         "colour": null,
         "order": [
           "hylla.work@main/card/v-run:step%3A0",
+          "hylla.work@main/card/v-child",
           "hylla.work@main/card/v-first"
         ]
       },
@@ -112,9 +113,9 @@
         "column": "todo",
         "attachments": [],
         "author": "orch",
-        "created_seq": 11,
-        "topped_seq": 11,
-        "updated_seq": 11,
+        "created_seq": 14,
+        "topped_seq": 14,
+        "updated_seq": 14,
         "comments": [],
         "questions": [],
         "outcomes": [],
@@ -122,11 +123,59 @@
           "orch"
         ],
         "position": 0,
-        "touched_seq": 11,
+        "touched_seq": 14,
         "thread_held": true
       }
     ],
     "free_cards": [
+      {
+        "id": "hylla.work@main/card/v-child",
+        "title": "v-child",
+        "column": "todo",
+        "branch": null,
+        "body": "v-child body",
+        "attachments": [],
+        "version": "uuid-0",
+        "author": "orch",
+        "created_seq": 8,
+        "topped_seq": 8,
+        "updated_seq": 10,
+        "comments": [
+          {
+            "id": "hylla.work@main/comment/uuid-1",
+            "kind": "board_change",
+            "label": null,
+            "notify": false,
+            "change": {
+              "action": "reparented",
+              "to": "hylla.work@main/card/v-first"
+            },
+            "author": "evan",
+            "body": "Put under “v-first”.",
+            "attachments": [],
+            "to": [],
+            "sent_at": "time-2",
+            "receipts": []
+          }
+        ],
+        "questions": [],
+        "outcomes": [],
+        "writers": [
+          "orch",
+          "evan"
+        ],
+        "to": [],
+        "sent_at": "time-3",
+        "receipts": [],
+        "pinned": false,
+        "kind": null,
+        "colour": null,
+        "position": 1,
+        "archived": false,
+        "touched_seq": 10,
+        "thread_held": true,
+        "parent": "hylla.work@main/card/v-first"
+      },
       {
         "id": "hylla.work@main/card/v-first",
         "title": "v-first",
@@ -134,7 +183,7 @@
         "branch": null,
         "body": "v-first body",
         "attachments": [],
-        "version": "uuid-0",
+        "version": "uuid-4",
         "author": "orch",
         "created_seq": 1,
         "topped_seq": 1,
@@ -150,7 +199,7 @@
             "body": "a comment",
             "attachments": [],
             "to": [],
-            "sent_at": "time-1",
+            "sent_at": "time-5",
             "receipts": []
           }
         ],
@@ -176,13 +225,13 @@
                 "to": [
                   "orch"
                 ],
-                "sent_at": "time-2",
+                "sent_at": "time-6",
                 "receipts": []
               }
             ],
             "attachments": [],
             "to": [],
-            "sent_at": "time-3",
+            "sent_at": "time-7",
             "receipts": []
           }
         ],
@@ -206,12 +255,12 @@
           "evan"
         ],
         "to": [],
-        "sent_at": "time-4",
+        "sent_at": "time-8",
         "receipts": [],
         "pinned": false,
         "kind": null,
         "colour": null,
-        "position": 1,
+        "position": 2,
         "archived": false,
         "touched_seq": 5,
         "thread_held": true
@@ -223,7 +272,7 @@
         "branch": null,
         "body": "v-moved body",
         "attachments": [],
-        "version": "uuid-5",
+        "version": "uuid-9",
         "author": "orch",
         "created_seq": 6,
         "topped_seq": 6,
@@ -235,7 +284,7 @@
           "orch"
         ],
         "to": [],
-        "sent_at": "time-6",
+        "sent_at": "time-10",
         "receipts": [],
         "pinned": false,
         "kind": null,
@@ -256,6 +305,7 @@
     "archived_cards": [],
     "archived_count": 1,
     "archived_lane_shown": false,
+    "sub_cards_separate": false,
     "card_kinds": [
       {
         "name": "question",
@@ -308,11 +358,11 @@
     ]
   },
   "changes": {
-    "at": 11,
+    "at": 14,
     "since": 0,
-    "store_id": "uuid-0",
-    "ids_digest": "206559b0d847c53b",
-    "open_count": 3,
+    "store_id": "uuid-4",
+    "ids_digest": "b16a3c6c763d0772",
+    "open_count": 4,
     "person": null,
     "cards": [
       {
@@ -322,9 +372,9 @@
         "column": "todo",
         "attachments": [],
         "author": "orch",
-        "created_seq": 11,
-        "topped_seq": 11,
-        "updated_seq": 11,
+        "created_seq": 14,
+        "topped_seq": 14,
+        "updated_seq": 14,
         "comments": [],
         "questions": [],
         "outcomes": [],
@@ -332,11 +382,59 @@
           "orch"
         ],
         "position": 0,
-        "touched_seq": 11,
+        "touched_seq": 14,
         "thread_held": false
       }
     ],
     "free_cards": [
+      {
+        "id": "hylla.work@main/card/v-child",
+        "title": "v-child",
+        "column": "todo",
+        "branch": null,
+        "body": "v-child body",
+        "attachments": [],
+        "version": "uuid-0",
+        "author": "orch",
+        "created_seq": 8,
+        "topped_seq": 8,
+        "updated_seq": 10,
+        "comments": [
+          {
+            "id": "hylla.work@main/comment/uuid-1",
+            "kind": "board_change",
+            "label": null,
+            "notify": false,
+            "change": {
+              "action": "reparented",
+              "to": "hylla.work@main/card/v-first"
+            },
+            "author": "evan",
+            "body": "",
+            "attachments": [],
+            "to": [],
+            "sent_at": "time-2",
+            "receipts": []
+          }
+        ],
+        "questions": [],
+        "outcomes": [],
+        "writers": [
+          "orch",
+          "evan"
+        ],
+        "to": [],
+        "sent_at": "time-3",
+        "receipts": [],
+        "pinned": false,
+        "kind": null,
+        "colour": null,
+        "position": 1,
+        "archived": false,
+        "touched_seq": 10,
+        "thread_held": false,
+        "parent": "hylla.work@main/card/v-first"
+      },
       {
         "id": "hylla.work@main/card/v-first",
         "title": "v-first",
@@ -344,7 +442,7 @@
         "branch": null,
         "body": "v-first body",
         "attachments": [],
-        "version": "uuid-0",
+        "version": "uuid-4",
         "author": "orch",
         "created_seq": 1,
         "topped_seq": 1,
@@ -360,7 +458,7 @@
             "body": "",
             "attachments": [],
             "to": [],
-            "sent_at": "time-1",
+            "sent_at": "time-5",
             "receipts": []
           }
         ],
@@ -386,13 +484,13 @@
                 "to": [
                   "orch"
                 ],
-                "sent_at": "time-2",
+                "sent_at": "time-6",
                 "receipts": []
               }
             ],
             "attachments": [],
             "to": [],
-            "sent_at": "time-3",
+            "sent_at": "time-7",
             "receipts": []
           }
         ],
@@ -416,12 +514,12 @@
           "evan"
         ],
         "to": [],
-        "sent_at": "time-4",
+        "sent_at": "time-8",
         "receipts": [],
         "pinned": false,
         "kind": null,
         "colour": null,
-        "position": 1,
+        "position": 2,
         "archived": false,
         "touched_seq": 5,
         "thread_held": false
@@ -433,7 +531,7 @@
         "branch": null,
         "body": "v-moved body",
         "attachments": [],
-        "version": "uuid-5",
+        "version": "uuid-9",
         "author": "orch",
         "created_seq": 6,
         "topped_seq": 6,
@@ -445,7 +543,7 @@
           "orch"
         ],
         "to": [],
-        "sent_at": "time-6",
+        "sent_at": "time-10",
         "receipts": [],
         "pinned": false,
         "kind": null,
@@ -564,6 +662,7 @@
       "skipped": [],
       "todo": [
         "hylla.work@main/card/v-run:step%3A0",
+        "hylla.work@main/card/v-child",
         "hylla.work@main/card/v-first"
       ],
       "waiting_on_human": []
@@ -578,6 +677,7 @@
     "recipients_default": [],
     "looks": {
       "archived_lane_shown": false,
+      "sub_cards_separate": false,
       "card_kinds": [
         {
           "name": "question",
@@ -647,7 +747,7 @@
         "ready": "cbf29ce484222325",
         "running": "cbf29ce484222325",
         "skipped": "cbf29ce484222325",
-        "todo": "db1fd0b4bb463757",
+        "todo": "6d22ee761e3d18a4",
         "waiting_on_human": "cbf29ce484222325"
       },
       "runs": "82f0b7228e55421c",

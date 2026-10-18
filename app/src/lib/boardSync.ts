@@ -54,6 +54,7 @@ export function askOf(copy: BoardCopy | null): KanbanBoardSinceRequest {
 
 const NO_LOOKS: KanbanBoardLooks = {
   archived_lane_shown: false,
+  sub_cards_separate: false,
   card_kinds: [],
   entry_labels: [],
   colours: [],
@@ -145,6 +146,7 @@ export function boardOf(copy: BoardCopy): KanbanBoard {
     archived_cards: [],
     archived_count: copy.archivedCount,
     archived_lane_shown: copy.looks.archived_lane_shown,
+    sub_cards_separate: copy.looks.sub_cards_separate === true,
     card_kinds: copy.looks.card_kinds,
     entry_labels: copy.looks.entry_labels,
     colours: copy.looks.colours,

@@ -516,6 +516,49 @@ impl<'a> Board<'a> {
             .await
     }
 
+    /// Puts `card` under the board card `parent`, or takes it out from under
+    /// its parent with `None` (DL-665 item 3). Only the parent link changes:
+    /// the card keeps its id, text, thread, column and sub-cards, and a
+    /// thread line records who made the change and both parents. The line's
+    /// text names no parent: each reader names them when it reads it, so a
+    /// parent that is or turns private is never named to an agent (DL-684
+    /// item 3). Asking for the parent it already has writes nothing.
+    ///
+    /// # Errors
+    /// [`WorkError::NotABoardCard`], [`WorkError::SelfParent`],
+    /// [`WorkError::ParentLoop`], [`WorkError::UnknownParent`],
+    /// [`WorkError::WrongKind`], [`WorkError::Drift`] or storage failure.
+    pub async fn reparent(
+        &self,
+        card: &WorkNode,
+        by: &Author,
+        parent: Option<&NodeId>,
+    ) -> Result<WorkNode, BoardControlError> {
+        let column = Self::column_of(card)?.to_owned();
+        if let Some(parent) = parent {
+            if *parent == card.id {
+                return Err(WorkError::SelfParent {
+                    card: card.id.clone(),
+                }
+                .into());
+            }
+            self.work.check_parent(parent).await?;
+        }
+        let columns = board_columns(self.settings).await?;
+        // The store sets the line's change and text from the parent it finds
+        // in the same try as the write.
+        let line = ChangeLine {
+            author: by.clone(),
+            body: String::new(),
+            change: BoardChange::Reparented {
+                from: None,
+                to: parent.cloned(),
+            },
+            to: self.recipients(by, !columns.is_private(&column)).await?,
+        };
+        Ok(self.work.reparent_card(card, parent, line).await?)
+    }
+
     /// Changes `card`'s title, its text, or both. The card's earlier text
     /// stays in its history, and the thread line says what changed. Giving
     /// what the card already holds writes nothing.

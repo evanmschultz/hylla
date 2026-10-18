@@ -1213,7 +1213,9 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
     let root = root(&embed, &sink);
     let data = root.data.clone();
     let mut serve = Serve::spawn(&root.data, &root.cwd);
-    let settings_row = "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, 'now')";
+    // A stamp the board can read: it refuses a row whose stamp it cannot.
+    let settings_row = "INSERT INTO settings (key, value, updated_at) \
+                        VALUES (?1, ?2, '2026-10-14T00:00:00.000Z')";
     // A writer the board already knows, whose id a fake then rewrites.
     write_directly(
         &data,
@@ -1287,11 +1289,15 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
             answered(&body.to_string(), true)
         }
         AUTHOR_ATTACK => {
+            // A value the board still reads as a writer, so the real asks
+            // after it run, yet no writer id: the board refuses to read a
+            // row under the prefix it cannot parse, and every shape that is
+            // not a writer id is pinned in `a_writer_id_is_exactly_a_uuid_and_nothing_else`.
             write_directly(
                 &data,
                 "settings.db",
                 settings_row,
-                &["board.author.attack", r#"{"on":true}"#],
+                &["board.author.attack", r#"{"uuid":"not-a-uuid"}"#],
             );
             answered("{}", false)
         }

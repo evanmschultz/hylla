@@ -13,7 +13,7 @@ mod person;
 mod settings_rows;
 
 const ORCH: &str = "orchestrator";
-const BOARD_STATE_WRITES: [&str; 8] = [
+const BOARD_STATE_WRITES: [&str; 9] = [
     "hylla_card_move",
     "hylla_card_archive",
     "hylla_card_unarchive",
@@ -21,6 +21,7 @@ const BOARD_STATE_WRITES: [&str; 8] = [
     "hylla_card_pin",
     "hylla_card_edit",
     "hylla_card_style",
+    "hylla_card_reparent",
     "hylla_board_column_change",
 ];
 
@@ -395,6 +396,10 @@ fn a_card_pinned_agent_cannot_move_archive_or_delete_even_its_own_card() {
                 json!({"card_key": "mine", "author": "builder"}),
             ),
             ("hylla_card_delete", delete),
+            (
+                "hylla_card_reparent",
+                json!({"card_key": "mine", "author": "builder", "parent_card_key": ""}),
+            ),
         ],
     );
     for response in &pinned {
@@ -1066,4 +1071,210 @@ fn a_column_changes_only_with_the_persons_yes() {
         &[("hylla_board_column_change", rename(&yes))],
     );
     refused(&again[0], "approval-used");
+}
+
+fn reparent_args(card: &str, parent: &str) -> Value {
+    json!({"card_key": card, "author": ORCH, "parent_card_key": parent})
+}
+
+fn children_of(data_dir: &Path, key: &str) -> Vec<Value> {
+    ok(data_dir, "hylla_card_children", json!({"card_key": key}))["children"]
+        .as_array()
+        .expect("children")
+        .iter()
+        .map(|c| c["card_id"].clone())
+        .collect()
+}
+
+/// The orchestrator puts a card under another, moves it to a third and takes
+/// it out again over MCP (DL-665 item 3). Each time only the parent link
+/// changes: the card keeps its key, column and thread, a line records it, and
+/// every read of the parent and its children follows. A stale version, a
+/// card under itself and a loop are refused and write nothing.
+#[test]
+fn the_orchestrator_re_parents_a_card_and_every_read_follows() {
+    let env = env();
+    for key in ["p", "q", "c"] {
+        create(&env.data_dir, key, None);
+    }
+    ok(
+        &env.data_dir,
+        "hylla_card_comment",
+        json!({"card_key": "c", "author": ORCH, "body": "kept", "notify": false}),
+    );
+    let before = card(&board(&env.data_dir, false), "c").expect("c").clone();
+
+    let attached = ok(
+        &env.data_dir,
+        "hylla_card_reparent",
+        reparent_args("c", "p"),
+    );
+    assert_eq!(attached["card_id"], json!("c"));
+    assert_eq!(attached["column"], json!("backlog"), "it keeps its column");
+    assert_ne!(attached["version"], before["version"]);
+    let cards = board(&env.data_dir, false);
+    let c = card(&cards, "c").expect("c");
+    assert_eq!(c["parent_card_id"], json!("p"));
+    assert_eq!(c["node_id"], before["node_id"], "it keeps its id");
+    assert_eq!(c["title"], before["title"]);
+    assert_eq!(children_of(&env.data_dir, "p"), vec![json!("c")]);
+    let lines = changes(c);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["author"], json!(ORCH));
+    assert_eq!(lines[0]["change"]["action"], json!("reparented"));
+    assert_eq!(
+        lines[0]["change"]["to"],
+        card(&cards, "p").expect("p")["node_id"]
+    );
+    assert!(lines[0]["change"].get("from").is_none());
+    assert!(
+        c["comments"]
+            .as_array()
+            .expect("comments")
+            .iter()
+            .any(|e| e["body"] == json!("kept")),
+        "its thread stays"
+    );
+
+    // From a stale version: drift, and nothing written.
+    let stale = serve(
+        &env.data_dir,
+        &[],
+        &[(
+            "hylla_card_reparent",
+            json!({"card_key": "c", "author": ORCH, "parent_card_key": "q", "version": before["version"]}),
+        )],
+    );
+    refused(&stale[0], "drift");
+    assert_eq!(children_of(&env.data_dir, "p"), vec![json!("c")]);
+
+    let moved = ok(
+        &env.data_dir,
+        "hylla_card_reparent",
+        json!({"card_key": "c", "author": ORCH, "parent_card_key": "q", "version": attached["version"]}),
+    );
+    assert_eq!(moved["card_id"], json!("c"));
+    assert!(children_of(&env.data_dir, "p").is_empty());
+    assert_eq!(children_of(&env.data_dir, "q"), vec![json!("c")]);
+
+    // A loop and a card under itself: refused, nothing written.
+    let refusals = serve(
+        &env.data_dir,
+        &[],
+        &[
+            ("hylla_card_reparent", reparent_args("q", "c")),
+            ("hylla_card_reparent", reparent_args("c", "c")),
+            ("hylla_card_reparent", reparent_args("c", "nobody")),
+        ],
+    );
+    refused(&refusals[0], "parent-loop");
+    // The loop refusal names no card: one on the way may be private (DL-684
+    // item 7).
+    let said = refusals[0]["error"].to_string();
+    assert!(
+        refusals[0]["error"]["data"].get("parent").is_none(),
+        "{said}"
+    );
+    for key in ["p", "q", "c"] {
+        let id = card(&board(&env.data_dir, false), key).expect(key)["node_id"]
+            .as_str()
+            .expect("id")
+            .to_owned();
+        assert!(!said.contains(&id), "{said}");
+    }
+    refused(&refusals[1], "parent-self");
+    refused(&refusals[2], "card-not-found");
+    let cards = board(&env.data_dir, false);
+    assert!(card(&cards, "q").expect("q")["parent_card_id"].is_null());
+    assert!(changes(card(&cards, "q").expect("q")).is_empty());
+    assert_eq!(changes(card(&cards, "c").expect("c")).len(), 2);
+
+    ok(&env.data_dir, "hylla_card_reparent", reparent_args("c", ""));
+    let cards = board(&env.data_dir, false);
+    assert!(card(&cards, "c").expect("c")["parent_card_id"].is_null());
+    assert!(children_of(&env.data_dir, "q").is_empty());
+    let last = changes(card(&cards, "c").expect("c")).pop().expect("line");
+    assert_eq!(
+        last["change"]["from"],
+        card(&cards, "q").expect("q")["node_id"]
+    );
+    assert!(last["change"].get("to").is_none());
+    // The old parent, free of its child, can go.
+    ok(
+        &env.data_dir,
+        "hylla_card_delete",
+        delete_args(&env.data_dir, "q"),
+    );
+}
+
+/// A parent in the person's own columns is never there to an agent: it
+/// cannot be named as a destination, a child under it reads as under none,
+/// and no line hands its id or title to an agent.
+#[test]
+fn a_private_parent_never_reaches_an_agent() {
+    let env = env();
+    for key in ["secret", "kid", "other"] {
+        create(&env.data_dir, key, None);
+    }
+    cli(&env.data_dir, &["card", "move", "other", "drafts"], true);
+    let into_private = serve(
+        &env.data_dir,
+        &[],
+        &[("hylla_card_reparent", reparent_args("kid", "other"))],
+    );
+    refused(&into_private[0], "card-not-found");
+    let kid = card(&board(&env.data_dir, false), "kid")
+        .expect("kid")
+        .clone();
+    assert!(changes(&kid).is_empty(), "a refusal writes nothing");
+    assert!(kid["parent_card_id"].is_null());
+
+    // Put under a public card, which the person then makes private.
+    let secret_id = card(&board(&env.data_dir, false), "secret").expect("secret")["node_id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    ok(
+        &env.data_dir,
+        "hylla_card_reparent",
+        reparent_args("kid", "secret"),
+    );
+    cli(&env.data_dir, &["card", "move", "secret", "drafts"], true);
+    let kid = card(&board(&env.data_dir, false), "kid")
+        .expect("kid")
+        .clone();
+    assert!(kid["parent_card_id"].is_null(), "{kid}");
+    let read = ok(&env.data_dir, "hylla_card_get", json!({"card_id": "kid"}));
+    assert!(read["parent_card_id"].is_null(), "{read}");
+    let line = changes(&kid).pop().expect("line");
+    assert!(line["change"].get("to").is_none(), "{line}");
+    assert_eq!(line["change"]["hidden"], json!(["to"]));
+    // Written while the parent was public, read now it is private: the text
+    // names it only as a private card (DL-684 item 3).
+    assert_eq!(line["body"], json!("Put under a private card."), "{line}");
+    for said in [line.to_string(), read.to_string()] {
+        assert!(!said.contains("“secret”"), "{said}");
+        assert!(!said.contains(&secret_id), "{said}");
+    }
+    let entry = ok(
+        &env.data_dir,
+        "hylla_board_entry_get",
+        json!({"entry_id": line["node_id"]}),
+    );
+    assert_eq!(entry["entry"]["change"], line["change"], "{entry}");
+    assert_eq!(entry["entry"]["body"], line["body"], "{entry}");
+
+    // Taken out from under it: the line names it only as a private card.
+    ok(
+        &env.data_dir,
+        "hylla_card_reparent",
+        reparent_args("kid", ""),
+    );
+    let kid = card(&board(&env.data_dir, false), "kid")
+        .expect("kid")
+        .clone();
+    let line = changes(&kid).pop().expect("line");
+    assert_eq!(line["body"], json!("Taken out from under a private card."));
+    assert_eq!(line["change"]["hidden"], json!(["from"]));
+    assert!(line["change"].get("from").is_none(), "{line}");
 }

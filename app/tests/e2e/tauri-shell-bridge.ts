@@ -82,6 +82,8 @@ export const KANBAN_ROUTES: Record<string, string> = {
   hylla_kanban_archived: "POST /kanban_archived",
   hylla_board_sync_settings: "GET /board_sync_settings",
   hylla_board_archived_lane: "POST /board_archived_lane",
+  hylla_board_sub_cards: "POST /board_sub_cards",
+  hylla_card_reparent: "POST /card_reparent",
   hylla_card_restore: "POST /card_restore",
   hylla_workflow_events: "GET /workflow_events",
   hylla_card_answer: "POST /card_answer",

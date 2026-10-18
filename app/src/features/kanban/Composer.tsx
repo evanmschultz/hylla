@@ -102,6 +102,13 @@ export const COMPOSER = "[data-composer]";
 export const COMPOSER_MAX_LINES = 6;
 
 /**
+ * The least the `[[` picker's list is cut to in a pinned area, px: about two
+ * of a phone's rows, so a list squeezed by a short strip still shows that it
+ * holds rows and scrolls.
+ */
+const LINK_LIST_LEAST = 96;
+
+/**
  * What is held at the top of a pinned box's area covers the box scrolled
  * under it, its focus ring too: the ring is drawn outside the box, and a
  * cover only as wide as the box left its sides showing beside the held
@@ -1634,6 +1641,7 @@ export function Composer({
   };
   // Where the `[[` that opened the picker starts, while it is open.
   const [linkAt, setLinkAt] = useState<number | null>(null);
+  const linkOpen = linkAt !== null;
   // An input method's text is never a typed `[`: held until the input that
   // commits it has passed, which WebKit sends after `compositionend`.
   const composing = useRef(false);
@@ -2105,6 +2113,56 @@ export function Composer({
     observer?.observe(area);
     return () => observer?.disconnect();
   }, [pinned, previewing, refusing, top, sendRow, held, heldHeight]);
+  // The `[[` picker in the pinned area: its list no taller than the room
+  // under what is held, with its search field and Close over it, and the
+  // whole picker in that room. Taller, or running on past the area's foot, as
+  // over a phone's keyboard, the area itself scrolled as the list was walked
+  // or scrolled past its end, and the search field and Close went under the
+  // held label line.
+  const [linkListMax, setLinkListMax] = useState<number | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: fitted again as what is held changes, which moves the room under it.
+  useLayoutEffect(() => {
+    const form = top?.parentElement;
+    const area = form?.parentElement;
+    const shown = form?.querySelector<HTMLElement>("[data-link-picker]");
+    if (
+      !pinned ||
+      !linkOpen ||
+      form == null ||
+      area == null ||
+      shown == null ||
+      typeof ResizeObserver === "undefined"
+    ) {
+      setLinkListMax(null);
+      return;
+    }
+    const fitList = () => {
+      const list = shown.querySelector<HTMLElement>("[cmdk-list]");
+      if (list === null || list.offsetHeight === 0) return;
+      const ceiling = heldFoot(shown, area);
+      const floor =
+        area.getBoundingClientRect().top +
+        area.clientTop +
+        area.clientHeight -
+        coveredFoot(area);
+      const at = shown.getBoundingClientRect();
+      // The search row, the lines said under the list and the edges.
+      const around = at.height - list.getBoundingClientRect().height;
+      setLinkListMax(
+        Math.max(LINK_LIST_LEAST, Math.floor(floor - ceiling - around)),
+      );
+      // Under the box, the picker can run on past the area's foot: the area
+      // moves it up as far as its head may go, the box's text out of sight
+      // above it while the picker is open.
+      if (at.bottom > floor)
+        area.scrollTop += Math.min(at.bottom - floor, at.top - ceiling);
+    };
+    fitList();
+    const observer = new ResizeObserver(fitList);
+    observer.observe(shown);
+    observer.observe(area);
+    return () => observer.disconnect();
+  }, [pinned, linkOpen, top, held, heldHeight]);
   // A refused send is said over the box: in the pinned area both show, or
   // the box with the kept text is pushed out of sight under the words. Again
   // as either changes size, as the refusal's own lines settle.
@@ -2441,6 +2499,7 @@ export function Composer({
             phone={phone}
             onPick={pickLink}
             onClose={closeLinks}
+            listMax={linkListMax}
           />
         )}
         {!closed && files.length > 0 && (
