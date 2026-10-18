@@ -175,6 +175,7 @@ impl Reader {
             archived_cards: Vec::new(),
             archived_count: self.archived_count,
             archived_lane_shown: self.looks.archived_lane_shown,
+            sub_cards_separate: self.looks.sub_cards_separate,
             card_kinds: self.looks.card_kinds.clone(),
             entry_labels: self.looks.entry_labels.clone(),
             colours: self.looks.colours.clone(),
@@ -223,6 +224,70 @@ async fn thread_ids(work: &WorkGraph, card: &str) -> Vec<String> {
         .map(|e| e.id.clone())
         .chain(card.questions.iter().map(|q| q.id.clone()))
         .collect()
+}
+
+/// Putting a card under another, or taking it out, sends the moved card
+/// alone, carrying its parent: never the parent, whose own fields did not
+/// change. Switching the sub-card view sends the looks and no card.
+#[tokio::test]
+async fn a_re_parent_sends_the_moved_card_alone_and_the_view_switch_its_looks() {
+    let dir = tempfile::tempdir().expect("dir");
+    let work = work_on_disk(dir.path()).await;
+    let settings = settings().await;
+    let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
+    let p = work.create_card(new_card("p"), &cols).await.unwrap();
+    let c = work.create_card(new_card("c"), &cols).await.unwrap();
+    let mut reader = Reader::default();
+    sync(&mut reader, &work, &settings).await;
+
+    let attached = crate::board_control::kanban_card_reparent(
+        &work,
+        &settings,
+        crate::dto::CardReparentRequest {
+            card_id: c.id.as_str().to_owned(),
+            card_version: c.uuid.to_string(),
+            parent_id: Some(p.id.as_str().to_owned()),
+        },
+        evan(),
+    )
+    .await
+    .expect("attach");
+    let changes = sync(&mut reader, &work, &settings).await;
+    assert_eq!(ids(&changes.free_cards), [c.id.as_str()]);
+    assert_eq!(changes.free_cards[0].parent.as_deref(), Some(p.id.as_str()));
+    assert!(changes.looks.is_none());
+
+    crate::board_control::kanban_card_reparent(
+        &work,
+        &settings,
+        crate::dto::CardReparentRequest {
+            card_id: c.id.as_str().to_owned(),
+            card_version: attached.version,
+            parent_id: None,
+        },
+        evan(),
+    )
+    .await
+    .expect("detach");
+    let changes = sync(&mut reader, &work, &settings).await;
+    assert_eq!(ids(&changes.free_cards), [c.id.as_str()]);
+    assert_eq!(changes.free_cards[0].parent, None);
+
+    for separate in [true, false] {
+        crate::board_control::board_sub_cards_set(
+            &settings,
+            crate::dto::SubCardsRequest { separate },
+        )
+        .await
+        .expect("switch");
+        let changes = sync(&mut reader, &work, &settings).await;
+        assert!(changes.free_cards.is_empty());
+        assert_eq!(
+            changes.looks.map(|l| l.sub_cards_separate),
+            Some(separate),
+            "the switch rides the looks"
+        );
+    }
 }
 
 /// Every kind of change after a sync point arrives, and only it: a card no
@@ -830,6 +895,21 @@ async fn the_test_desktops_whole_answer_is_held_to_the_real_one() {
     .unwrap();
     let moved = work.create_card(new_card("v-moved"), &cols).await.unwrap();
     work.move_card(&moved, orch(), "done", &cols).await.unwrap();
+    // A sub-card, so the vectors hold a card's parent.
+    let child = work.create_card(new_card("v-child"), &cols).await.unwrap();
+    work.reparent_card(
+        &child,
+        Some(&first.id),
+        hylla_work::ChangeLine {
+            author: evan(),
+            // The store writes the line's text and change itself.
+            body: String::new(),
+            change: hylla_work::BoardChange::Pinned,
+            to: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
     let gone = work
         .create_card(new_card("v-archived"), &cols)
         .await

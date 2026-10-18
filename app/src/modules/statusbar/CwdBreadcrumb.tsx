@@ -53,12 +53,25 @@ function room(list: HTMLElement): number {
   if (!row) return list.clientWidth;
   const style = getComputedStyle(row);
   if (!style.display.endsWith("flex")) return list.clientWidth;
-  const drawn = [...row.children].filter(
-    (c) => c.getBoundingClientRect().width > 0,
-  );
+  // Every box the row lays out takes its margins and a gap, an empty one too:
+  // room counted without them is room the path never gets, so it unfolds
+  // into a cut name, folds again, and never settles.
+  const laid = [...row.children].filter((c) => {
+    if (c.getClientRects().length === 0) return false;
+    const at = getComputedStyle(c).position;
+    return at !== "absolute" && at !== "fixed";
+  });
   const used =
-    drawn.reduce((sum, c) => sum + c.getBoundingClientRect().width, 0) +
-    (Number.parseFloat(style.columnGap) || 0) * Math.max(0, drawn.length - 1);
+    laid.reduce((sum, c) => {
+      const s = getComputedStyle(c);
+      return (
+        sum +
+        c.getBoundingClientRect().width +
+        (Number.parseFloat(s.marginLeft) || 0) +
+        (Number.parseFloat(s.marginRight) || 0)
+      );
+    }, 0) +
+    (Number.parseFloat(style.columnGap) || 0) * Math.max(0, laid.length - 1);
   const inner =
     row.clientWidth -
     (Number.parseFloat(style.paddingLeft) || 0) -

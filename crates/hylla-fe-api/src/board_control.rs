@@ -12,8 +12,8 @@ use hylla_work::{Author, Board, ColumnChange, WorkGraph, WorkLimits};
 
 use crate::dto::{
     ArchivedLaneRequest, BoardColumnRequest, BoardSessionRemoveRequest, BoardTagRequest,
-    CardChangeOutcome, CardEditRequest, CardPinRequest, CardStyleRequest, KanbanCardVersion,
-    KanbanColumn,
+    CardChangeOutcome, CardEditRequest, CardPinRequest, CardReparentRequest, CardStyleRequest,
+    KanbanCardVersion, KanbanColumn, SubCardsRequest,
 };
 use crate::work_board::{CardChangeError, KanbanBoardError, changed, declared_columns, shown_card};
 
@@ -120,6 +120,38 @@ pub async fn kanban_card_style(
     Ok(changed(&styled))
 }
 
+/// Puts the card the request names under the card `parent_id`, or takes it
+/// out from under its parent when `parent_id` is absent (DL-665 item 3). Only
+/// the parent link changes, and the card's thread records it.
+///
+/// # Errors
+/// [`CardChangeError::ParentRefused`] for a card under itself, a loop, or a
+/// parent that is not a card on the board; [`CardChangeError::Drift`] for a
+/// card changed since it was shown; a work-graph failure.
+pub async fn kanban_card_reparent(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    request: CardReparentRequest,
+    by: Author,
+) -> Result<CardChangeOutcome, CardChangeError> {
+    let card = shown_card(work, &request.card_id, &request.card_version).await?;
+    let parent = match &request.parent_id {
+        None => None,
+        Some(given) => {
+            Some(
+                crate::parse_node_id(given).map_err(|_| CardChangeError::ParentRefused {
+                    why: crate::work_board::PARENT_GONE,
+                })?,
+            )
+        }
+    };
+    let moved = Board::new(work, settings)
+        .reparent(&card, &by, parent.as_ref())
+        .await
+        .map_err(|e| CardChangeError::of(&request.card_id, e))?;
+    Ok(changed(&moved))
+}
+
 /// Every stored version of the card `card_id`, oldest first.
 ///
 /// # Errors
@@ -215,6 +247,24 @@ pub async fn board_archived_lane_set(
         .await
         .map_err(|e| CardChangeError::Board(KanbanBoardError::Settings(e)))?;
     Ok(ArchivedLaneRequest { shown: lane.shown })
+}
+
+/// Shows sub-cards as their own cards, or inside their parent (DL-665
+/// item 2).
+///
+/// # Errors
+/// A store failure.
+pub async fn board_sub_cards_set(
+    settings: &SettingsDb,
+    request: SubCardsRequest,
+) -> Result<SubCardsRequest, CardChangeError> {
+    let view = settings
+        .board_sub_cards_set(request.separate)
+        .await
+        .map_err(|e| CardChangeError::Board(KanbanBoardError::Settings(e)))?;
+    Ok(SubCardsRequest {
+        separate: view.separate,
+    })
 }
 
 /// Declares how many days a session stays in the recipient picker after it

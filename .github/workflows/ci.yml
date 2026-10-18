@@ -109,7 +109,7 @@ jobs:
     # job to the packages the change reaches.
     changes:
         name: changes (gate map)
-        runs-on: ubuntu-latest
+        runs-on: ubuntu-24.04
         timeout-minutes: 15
         outputs:
             lint: ${{ steps.select.outputs.lint }}
@@ -156,7 +156,7 @@ jobs:
         name: lint (guards · fmt · clippy)
         needs: changes
         if: ${{ !cancelled() && needs.changes.outputs.lint != 'false' }}
-        runs-on: ubuntu-latest
+        runs-on: ubuntu-24.04
         timeout-minutes: 45
         steps:
             - name: Checkout
@@ -216,7 +216,7 @@ jobs:
         name: test (nextest)
         needs: changes
         if: ${{ !cancelled() && needs.changes.outputs.test != 'false' }}
-        runs-on: ubuntu-latest
+        runs-on: ubuntu-24.04
         # 90min: a FULLY cold build+test of this 567-dep workspace on 2 cores
         # exceeds 60min (observed 07-14: 58min build, timed out mid-test). This
         # ceiling only bites the FIRST cold run — cache-on-failure persists its
@@ -379,7 +379,7 @@ jobs:
         name: frontend (src type-check · e2e type-check · biome lint)
         needs: changes
         if: ${{ !cancelled() && needs.changes.outputs.frontend_static != 'false' }}
-        runs-on: ubuntu-latest
+        runs-on: ubuntu-24.04
         timeout-minutes: 15
         steps:
             - name: Checkout
@@ -429,7 +429,7 @@ jobs:
         name: frontend unit (app vitest · mobile vitest)
         needs: changes
         if: ${{ !cancelled() && needs.changes.outputs.frontend_unit != 'false' }}
-        runs-on: ubuntu-latest
+        runs-on: ubuntu-24.04
         # The two suites take 17-20 minutes on a hosted runner; 20 cancelled a
         # fully green run.
         timeout-minutes: 35
@@ -497,7 +497,7 @@ jobs:
         name: e2e (Playwright · shard ${{ matrix.shard }}/6)
         needs: changes
         if: ${{ !cancelled() && needs.changes.outputs.e2e != 'false' }}
-        runs-on: ubuntu-latest
+        runs-on: ubuntu-24.04
         strategy:
             fail-fast: false
             matrix:
@@ -583,7 +583,7 @@ jobs:
             - frontend-unit
             - e2e
         if: ${{ always() }}
-        runs-on: ubuntu-latest
+        runs-on: ubuntu-24.04
         timeout-minutes: 5
         steps:
             - name: Roll up

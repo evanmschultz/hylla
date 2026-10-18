@@ -134,6 +134,111 @@ export function layoutBoard(
   };
 }
 
+/** How the board nests sub-cards in their parents ({@link nestBoard}). */
+export interface Nesting {
+  /** Cards drawn inside a parent's tile, so not as tiles of their own. */
+  nested: ReadonlySet<string>;
+  /**
+   * Each card's sub-cards drawn inside its tile, in board order. Empty in
+   * the separate view.
+   */
+  inside: ReadonlyMap<string, readonly KanbanFreeCard[]>;
+  /** Each card's sub-cards anywhere on the board, for its count by column. */
+  children: ReadonlyMap<string, readonly KanbanFreeCard[]>;
+  /** Each sub-card's parent, where the board holds it (Archived included). */
+  parents: ReadonlyMap<string, KanbanFreeCard>;
+}
+
+/**
+ * Which cards sit inside their parent (DL-665 item 1). `drawn` holds the
+ * cards the view may draw at all (they pass its filters, in a column not
+ * hidden); `columns` the columns it draws. A sub-card goes inside its
+ * parent's tile while the parent is itself drawn, as a tile or inside one;
+ * one whose parent is archived, hidden or filtered out stands in its own
+ * column, with a chip naming its parent. With `separate` (DL-665 item 2)
+ * every card stands on its own. A stored loop, which no write makes, still
+ * draws every card once. `board` is the whole board, which names parents and
+ * counts sub-cards; `order` the cards the view shows, in its order.
+ */
+export function nestBoard(
+  board: KanbanBoard,
+  order: readonly KanbanFreeCard[],
+  drawn: ReadonlySet<string>,
+  columns: ReadonlySet<string>,
+  separate: boolean,
+): Nesting {
+  const all = [...board.free_cards, ...(board.archived_cards ?? [])];
+  const byId = new Map(all.map((c) => [c.id, c]));
+  const children = new Map<string, KanbanFreeCard[]>();
+  const parents = new Map<string, KanbanFreeCard>();
+  for (const card of all) {
+    if (card.parent === undefined) continue;
+    const parent = byId.get(card.parent);
+    if (parent === undefined) continue;
+    parents.set(card.id, parent);
+    if (card.archived === true) continue;
+    const list = children.get(parent.id) ?? [];
+    list.push(card);
+    children.set(parent.id, list);
+  }
+  const nested = new Set<string>();
+  const inside = new Map<string, KanbanFreeCard[]>();
+  if (separate) return { nested, inside, children, parents };
+  // Where each card lands: inside its parent, as a tile, or nowhere. A card
+  // met again while its own place is still being found is in a loop, and
+  // lands nowhere for the one asking, so the loop opens at that card.
+  const placed = new Map<string, "inside" | "tile" | "none">();
+  const finding = new Set<string>();
+  const place = (id: string): "inside" | "tile" | "none" => {
+    const known = placed.get(id);
+    if (known !== undefined) return known;
+    if (finding.has(id)) return "none";
+    const card = byId.get(id);
+    if (card === undefined || !drawn.has(id)) return "none";
+    finding.add(id);
+    const up = card.parent;
+    const where =
+      up !== undefined && drawn.has(up) && place(up) !== "none"
+        ? "inside"
+        : columns.has(card.column)
+          ? "tile"
+          : "none";
+    finding.delete(id);
+    placed.set(id, where);
+    return where;
+  };
+  for (const card of order) {
+    if (place(card.id) !== "inside" || card.parent === undefined) continue;
+    nested.add(card.id);
+    const list = inside.get(card.parent) ?? [];
+    list.push(card);
+    inside.set(card.parent, list);
+  }
+  return { nested, inside, children, parents };
+}
+
+/**
+ * A parent's sub-cards counted by column, in the columns' declared order,
+ * each with the words the column shows by. A column the board does not
+ * declare comes last, by its id.
+ */
+export function childCounts(
+  columns: readonly KanbanColumn[],
+  children: readonly KanbanFreeCard[],
+): { column: string; label: string; count: number }[] {
+  const order = [...columns].sort((a, b) => a.position - b.position);
+  const counts = new Map<string, number>();
+  for (const c of children)
+    counts.set(c.column, (counts.get(c.column) ?? 0) + 1);
+  const declared = order.filter((c) => counts.has(c.name)).map((c) => c.name);
+  const rest = [...counts.keys()].filter((c) => !declared.includes(c)).sort();
+  return [...declared, ...rest].map((column) => ({
+    column,
+    label: columnLabel(columns, column),
+    count: counts.get(column) ?? 0,
+  }));
+}
+
 /** Every file on a card: its own, and those on anything in its thread. */
 export function cardAttachments(
   card: KanbanCard | KanbanFreeCard,

@@ -300,8 +300,9 @@ what hosted CI does and does not run.
 - **WORK LANDS ON MAIN THROUGH ONE PULL REQUEST PER BATCH, NEVER A DIRECT PUSH (DL-675)**, merged
   only when green. Until that flow is built, the DL-436 item 2 route stands (`git push --no-verify`
   to main), each push named on card da64e06f; hosted CI is the second check, watched.
-- **THE LOCAL GATE IS LIGHT; THE PULL REQUEST'S CI RUNS THE HEAVY TIERS (DL-676)**; until it is
-  built, today's gate stands.
+- **THE LOCAL GATE IS LIGHT; THE PULL REQUEST'S CI RUNS THE HEAVY TIERS (DL-676)**, except that
+  **the full e2e set runs locally once per batch, and passes, before its pull request opens
+  (DL-683)**.
 - Quiet tree only. `GATE_TARGET` is ONE standing path, reused, never `mktemp -d` (DL-167), exported
   to every Cargo step including `xtask`; `PATH` starts with `$HOME/.cargo/bin`.
 - **`GATE_RESULT: PASS` with exit 0 is the ONLY pass.** Never `|| echo`, never pipe to `tail`.

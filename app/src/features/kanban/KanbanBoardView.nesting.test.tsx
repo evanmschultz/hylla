@@ -1,0 +1,309 @@
+// @vitest-environment jsdom
+
+/**
+ * Sub-cards on the board (DL-665 items 1-2): inside their parent by default,
+ * with a bubble counting them by column; as their own cards with a chip
+ * naming the parent once the person switches that view on.
+ */
+
+import { judge } from "@/a11y.test-support";
+import type { KanbanBoard, KanbanFreeCard } from "@/lib/hylla";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { KanbanBoardView } from "./KanbanBoardView";
+
+afterEach(cleanup);
+
+const card = (
+  id: string,
+  column: string,
+  parent?: string,
+  title = `Card ${id}`,
+): KanbanFreeCard => ({
+  id,
+  title,
+  column,
+  branch: null,
+  body: "",
+  version: `${id}-v`,
+  author: "orchestrator",
+  created_seq: 1,
+  topped_seq: 1,
+  updated_seq: 1,
+  comments: [],
+  questions: [],
+  outcomes: [],
+  ...(parent === undefined ? {} : { parent }),
+});
+
+function board(cards: KanbanFreeCard[], separate = false): KanbanBoard {
+  return {
+    columns: [
+      { name: "ready", label: "Ready", position: 0 },
+      { name: "doing", label: "Doing", position: 1 },
+      { name: "done", label: "Done", position: 2 },
+    ],
+    runs: [],
+    cards: [],
+    free_cards: cards,
+    sub_cards_separate: separate,
+  };
+}
+
+const column = (name: string) =>
+  document.querySelector<HTMLElement>(`[data-column="${name}"]`) as HTMLElement;
+
+describe("sub-cards inside their parent", () => {
+  it("draws each sub-card inside the parent's tile, not in its own column, and the bubble counts them by column", () => {
+    const b = board([
+      card("p", "ready"),
+      card("c1", "done", "p"),
+      card("c2", "doing", "p"),
+      card("c3", "done", "p"),
+    ]);
+    const onOpenCard = vi.fn();
+    render(<KanbanBoardView board={b} runId={null} onOpenCard={onOpenCard} />);
+
+    const tile = document.querySelector('[data-board-tile="p"]') as HTMLElement;
+    expect(tile).not.toBeNull();
+    expect(column("ready").contains(tile)).toBe(true);
+    const rows = within(tile).getByRole("list", {
+      name: "Sub-cards of Card p",
+    });
+    // In the columns' order, each column's in the board's own sort.
+    expect(
+      within(rows)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Card c2In Doing", "Card c1In Done", "Card c3In Done"]);
+    // Not tiles of their own: never in their own column, never moved by drag.
+    expect(column("done").querySelector("[data-sub-card-id]")).toBeNull();
+    expect(document.querySelectorAll("[data-board-card-id]")).toHaveLength(1);
+    // A column counts every card whose column it is, nested or not (DL-684
+    // item 5).
+    expect(screen.getByTestId("kanban-count-done").textContent).toBe("2");
+    expect(screen.getByTestId("kanban-count-doing").textContent).toBe("1");
+    expect(screen.getByTestId("kanban-count-ready").textContent).toBe("1");
+    // The bubble, in the columns' order, and said once on the card's name.
+    const counts = tile.querySelector("[data-sub-card-counts]") as HTMLElement;
+    expect(
+      [...counts.querySelectorAll("[data-sub-card-count]")].map(
+        (e) => e.textContent,
+      ),
+    ).toEqual(["Doing1", "Done2"]);
+    expect(
+      screen.getByRole("button", {
+        name: "Open Card p, 3 sub-cards: 1 in Doing, 2 in Done",
+      }),
+    ).toBeTruthy();
+
+    const child = screen.getByRole("button", {
+      name: "Open Card c2, sub-card in Doing",
+    });
+    fireEvent.click(child);
+    expect(onOpenCard).toHaveBeenCalledWith("c2", child);
+  });
+
+  it("shows only a tile's direct sub-cards; a sub-card's own are counted on its row (DL-684 item 6)", () => {
+    const long = "x".repeat(300);
+    render(
+      <KanbanBoardView
+        board={board([
+          card("a", "ready"),
+          card("b", "ready", "a", long),
+          card("c", "done", "b"),
+        ])}
+        runId={null}
+      />,
+    );
+    const tile = document.querySelector('[data-board-tile="a"]') as HTMLElement;
+    expect(
+      [...tile.querySelectorAll("[data-sub-card-id]")].map((e) =>
+        e.getAttribute("data-sub-card-id"),
+      ),
+    ).toEqual(["b"]);
+    expect(document.querySelector('[data-sub-cards="b"]')).toBeNull();
+    const row = screen.getByRole("button", {
+      name: `Open ${long}, sub-card in Ready, 1 sub-card: 1 in Done`,
+    });
+    expect(row.querySelector("[data-sub-card-counts]")).not.toBeNull();
+    // A long title wraps rather than widens the column.
+    expect(within(row).getByText(long).className).toContain("wrap-anywhere");
+    // Still counted in its own column.
+    expect(screen.getByTestId("kanban-count-done").textContent).toBe("1");
+  });
+
+  it("gives a sub-card's row its own marks, said in its name too (DL-684 item 4)", () => {
+    const child: KanbanFreeCard = {
+      ...card("c", "done", "p"),
+      pinned: true,
+      kind: "attention",
+      colour: "red",
+      attachments: [
+        { attachment_id: "f1" } as NonNullable<
+          KanbanFreeCard["attachments"]
+        >[number],
+      ],
+      questions: [
+        {
+          id: "q1",
+          author: "orchestrator",
+          title: "Which?",
+          body: "Which?",
+          answers: [],
+        } as unknown as KanbanFreeCard["questions"][number],
+      ],
+    };
+    const b: KanbanBoard = {
+      ...board([card("p", "ready"), child]),
+      card_kinds: [{ name: "attention", label: "Attention", colour: "red" }],
+    };
+    render(
+      <KanbanBoardView
+        board={b}
+        runId={null}
+        marks={new Map([["c", "comment" as const]])}
+      />,
+    );
+    const row = screen.getByRole("button", {
+      name: "Open Card c, sub-card in Done, pinned, found in a comment, 1 open question, 1 linked file, kind Attention, colour red",
+    });
+    expect(row.querySelector("[data-pinned-mark]")).not.toBeNull();
+    expect(row.querySelector('[data-match-mark="comment"]')).not.toBeNull();
+    expect(row.querySelector("[data-open-questions]")?.textContent).toBe(
+      "1 open",
+    );
+    expect(
+      row.querySelector('[data-testid="kanban-card-files"]'),
+    ).not.toBeNull();
+    expect(row.querySelector("[data-card-kind-mark]")?.textContent).toBe(
+      "Attention",
+    );
+    expect(row.getAttribute("data-card-colour")).toBe("red");
+  });
+
+  it("stands a sub-card on its own, with its parent's chip, while the parent is archived, hidden or filtered out (DL-684 item 6)", () => {
+    const parentChip = (id: string) =>
+      document.querySelector(`[data-board-card-id="${id}"] [data-parent-chip]`)
+        ?.textContent;
+    // Archived.
+    const archived = board([card("c", "done", "p")]);
+    archived.archived_cards = [{ ...card("p", "ready"), archived: true }];
+    const one = render(<KanbanBoardView board={archived} runId={null} />);
+    expect(parentChip("c")).toBe("Under Card p");
+    one.unmount();
+    // In a hidden column.
+    const hidden = board([card("p", "ready"), card("c", "done", "p")]);
+    hidden.columns = hidden.columns.map((c) =>
+      c.name === "ready" ? { ...c, hidden: true } : c,
+    );
+    const two = render(<KanbanBoardView board={hidden} runId={null} />);
+    expect(parentChip("c")).toBe("Under Card p");
+    two.unmount();
+    // Filtered out of the view.
+    const whole = board([card("p", "ready"), card("c", "done", "p")]);
+    render(
+      <KanbanBoardView
+        board={whole}
+        shown={{ ...whole, free_cards: [whole.free_cards[1]] }}
+        runId={null}
+      />,
+    );
+    expect(parentChip("c")).toBe("Under Card p");
+    expect(screen.getByTestId("kanban-count-done").textContent).toBe("1");
+  });
+
+  it("wraps a long parent chip rather than cutting it (narrow screens)", () => {
+    const long = `Parent ${"word ".repeat(30)}end`;
+    render(
+      <KanbanBoardView
+        board={board(
+          [card("p", "ready", undefined, long), card("c", "done", "p")],
+          true,
+        )}
+        runId={null}
+      />,
+    );
+    const chip = document.querySelector("[data-parent-chip]") as HTMLElement;
+    expect(chip.textContent).toBe(`Under ${long}`);
+    expect(chip.className).toContain("wrap-anywhere");
+    expect(chip.className).not.toContain("truncate");
+  });
+
+  it("stands a sub-card on its own, with its parent's chip, while the parent is not on the board", () => {
+    render(
+      <KanbanBoardView
+        board={board([card("c", "done", "gone")])}
+        runId={null}
+      />,
+    );
+    // No such parent: nothing to name, so no chip, and the card still shows.
+    expect(screen.getByRole("button", { name: "Open Card c" })).toBeTruthy();
+    expect(document.querySelector("[data-parent-chip]")).toBeNull();
+  });
+
+  it("draws every card of a stored loop once, never none", () => {
+    render(
+      <KanbanBoardView
+        board={board([card("a", "ready", "b"), card("b", "done", "a")])}
+        runId={null}
+      />,
+    );
+    expect(
+      document.querySelectorAll("[data-board-card-id], [data-sub-card-id]"),
+    ).toHaveLength(2);
+  });
+});
+
+describe("the nested board's accessibility", () => {
+  it("passes axe in both views: every button named, nested lists labelled", async () => {
+    for (const separate of [false, true]) {
+      const { container, unmount } = render(
+        <KanbanBoardView
+          board={board(
+            [
+              card("p", "ready"),
+              card("c", "done", "p"),
+              card("g", "doing", "c"),
+            ],
+            separate,
+          )}
+          runId={null}
+          onOpenCard={vi.fn()}
+        />,
+      );
+      await judge(container);
+      unmount();
+    }
+  });
+});
+
+describe("sub-cards as their own cards", () => {
+  it("draws each sub-card in its own column with a chip naming its parent, and the parent keeps its bubble", () => {
+    render(
+      <KanbanBoardView
+        board={board([card("p", "ready"), card("c", "done", "p")], true)}
+        runId={null}
+      />,
+    );
+    expect(document.querySelector("[data-sub-cards]")).toBeNull();
+    const child = within(column("done")).getByRole("button", {
+      name: "Open Card c, under Card p",
+    });
+    expect(
+      (child.querySelector("[data-parent-chip]") as HTMLElement).textContent,
+    ).toBe("Under Card p");
+    expect(screen.getByTestId("kanban-count-done").textContent).toBe("1");
+    expect(
+      screen.getByRole("button", {
+        name: "Open Card p, 1 sub-card: 1 in Done",
+      }),
+    ).toBeTruthy();
+  });
+});

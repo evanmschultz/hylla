@@ -132,6 +132,7 @@ claude --dangerously-load-development-channels server:hylla_board
   - One card: `hylla_card_get`. Without its thread: `include_threads: false`.
   - One comment, question, answer or outcome: `hylla_board_entry_get` with its id.
   - A card's child cards, by key and title: `hylla_card_children`.
+  - Put a card under another card, or take it out: `hylla_card_reparent`.
 
 ## 7. Test it (2 minutes)
 

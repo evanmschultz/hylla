@@ -45,7 +45,7 @@ jobs:
     # other events, which select every job.
     changes:
         name: changes (gate map)
-        runs-on: ubuntu-latest
+        runs-on: ubuntu-24.04
         timeout-minutes: 15
         outputs:
             deps_security: ${{ steps.select.outputs.deps_security }}
@@ -83,7 +83,7 @@ jobs:
         name: dependency security (osv-scanner · cargo-deny)
         needs: changes
         if: ${{ !cancelled() && needs.changes.outputs.deps_security != 'false' }}
-        runs-on: ubuntu-latest
+        runs-on: ubuntu-24.04
         timeout-minutes: 30
         steps:
             - name: Checkout

@@ -32,7 +32,7 @@ concurrency:
 jobs:
     dependency-guard:
         name: dependency change needs the maintainer's yes
-        runs-on: ubuntu-latest
+        runs-on: ubuntu-24.04
         timeout-minutes: 5
         steps:
             - name: Refuse an unapproved dependency change

@@ -514,7 +514,11 @@ test.describe("Hylla views: sidebar, main area, and back", () => {
     await expect(inMain(page, "graph", "graph")).toBeVisible();
     await palette("Open the board");
     const board = inMain(page, "board", "kanban");
-    await expect(board).toBeVisible();
+    // The view's frame is drawn at once; the board, and its actions beside its
+    // heading, only once its page has loaded.
+    await expect(
+      board.getByRole("heading", { name: "Board", level: 1 }),
+    ).toBeVisible({ timeout: 60_000 });
     expect(await mainOrder(page)).toEqual(["terminal", "graph", "board"]);
 
     await viewAction(
@@ -530,7 +534,9 @@ test.describe("Hylla views: sidebar, main area, and back", () => {
     await shot(page, testInfo, "10-edge-after-neighbour-left");
 
     await palette("Open the board");
-    await expect(board).toBeVisible();
+    await expect(
+      board.getByRole("heading", { name: "Board", level: 1 }),
+    ).toBeVisible({ timeout: 60_000 });
     await expectFolded("after its neighbour came back");
 
     await board.getByRole("button", { name: "More for board" }).click();

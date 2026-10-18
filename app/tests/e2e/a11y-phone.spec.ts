@@ -342,7 +342,13 @@ const UNLINKED = /let remote(?:: Invoker)? = disconnected;/;
 async function linkToBridge(page: Page): Promise<() => void> {
   let served: "no" | "rewritten" | "line missing" = "no";
   await page.route(/\/src\/mobile\/ipc\/routes\.ts(\?|$)/, async (route) => {
-    const response = await route.fetch();
+    // Fetched on a connection of its own, closed after. Playwright's fetch
+    // keeps sockets alive in one pool for the whole worker, and Vite's server
+    // drops a socket idle for five seconds: a later load in this loop, after a
+    // scan, could be sent on a socket Vite was closing (ECONNRESET).
+    const response = await route.fetch({
+      headers: { ...route.request().headers(), connection: "close" },
+    });
     const source = await response.text();
     if (!UNLINKED.test(source)) {
       served = "line missing";

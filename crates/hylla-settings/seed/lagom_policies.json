@@ -212,6 +212,12 @@
             "override": "Pins a board card to the top of its column, or unpins it."
           }
         },
+        "hylla_card_reparent": {
+          "presence": "keep",
+          "description": {
+            "override": "Puts a board card under another card, or takes it out with parent_card_key \"\"; only the parent link changes, and a loop is refused."
+          }
+        },
         "hylla_card_style": {
           "presence": "keep",
           "description": {

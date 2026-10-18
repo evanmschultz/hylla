@@ -1,8 +1,9 @@
 /**
  * The person's own columns (DL-531 items 2-3, DL-568 item 2): show or hide
- * each, move it left or right, rename it, add one, and show the Archived
- * lane. One list on every device, each change sent to the desktop as it is
- * made, so nothing waits on a Save.
+ * each, move it left or right, rename it, add one, show the Archived lane,
+ * and show sub-cards as their own cards (DL-665 item 2). One list on every
+ * device, each change sent to the desktop as it is made, so nothing waits on
+ * a Save.
  *
  * Order is changed with buttons, not by dragging: a button works the same by
  * keyboard, screen reader, finger and mouse.
@@ -202,6 +203,7 @@ export function BoardColumns({
   columns,
   archivedShown,
   archivedCount,
+  subCardsSeparate = false,
   writesOff = null,
   open,
   onOpenChange,
@@ -212,6 +214,8 @@ export function BoardColumns({
   columns: readonly KanbanColumn[];
   archivedShown: boolean;
   archivedCount: number;
+  /** Whether sub-cards show as their own cards, as the board read says. */
+  subCardsSeparate?: boolean;
   /**
    * Why changes are off, while they are. Every change here is saved on the
    * desktop, so with no way to reach it each control is off and points at
@@ -230,16 +234,20 @@ export function BoardColumns({
   // The desktop's answer, until the board's next read brings the same.
   const [answered, setAnswered] = useState<KanbanColumn[] | null>(null);
   const [laneShown, setLaneShown] = useState<boolean | null>(null);
+  const [separateShown, setSeparateShown] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [newWords, setNewWords] = useState("");
   const newId = useId();
   const laneId = useId();
+  const subId = useId();
+  const subHintId = useId();
   const offId = useId();
   const off = writesOff === null ? null : offId;
   const list = inOrder(answered ?? columns);
   const lane = laneShown ?? archivedShown;
+  const separate = separateShown ?? subCardsSeparate;
   const label = (c: KanbanColumn) => columnLabel(list, c.name);
 
   const send = async (act: () => Promise<void>): Promise<void> => {
@@ -287,6 +295,7 @@ export function BoardColumns({
         if (!next) {
           setAnswered(null);
           setLaneShown(null);
+          setSeparateShown(null);
           setFailure(null);
           setRenaming(null);
         }
@@ -371,6 +380,38 @@ export function BoardColumns({
                   <span className="text-muted-foreground">
                     {" "}
                     · {archivedCount} card{archivedCount === 1 ? "" : "s"}
+                  </span>
+                </span>
+              </label>
+            </li>
+            <li className="flex min-h-(--touch-target) items-center gap-2">
+              <label
+                htmlFor={subId}
+                className={`flex min-h-(--touch-target) min-w-0 flex-1 items-center gap-2 pl-1 ${off === null ? "cursor-pointer" : "cursor-not-allowed"}`}
+              >
+                <Checkbox
+                  id={subId}
+                  checked={separate}
+                  disabled={busy || off !== null}
+                  aria-describedby={
+                    off === null ? subHintId : `${off} ${subHintId}`
+                  }
+                  aria-label="Sub-cards as their own cards"
+                  data-testid="kanban-sub-cards-separate"
+                  onCheckedChange={(on) =>
+                    void send(async () => {
+                      const next = await client.boardSubCardsSet(on === true);
+                      setSeparateShown(next.separate);
+                    })
+                  }
+                />
+                <span className="min-w-0 flex-1 text-body">
+                  Sub-cards as their own cards
+                  <span
+                    id={subHintId}
+                    className="block text-small text-muted-foreground"
+                  >
+                    Off: a sub-card shows inside its parent.
                   </span>
                 </span>
               </label>

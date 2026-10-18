@@ -1,0 +1,495 @@
+import {
+  expect,
+  type Page,
+  type Route,
+  type TestInfo,
+  test,
+} from "@playwright/test";
+import { AxeBuilder } from "./a11y-scan";
+import { backendRoute } from "./backend";
+import { ownCard } from "./board-own-card";
+import { ownStamp } from "./board-own-column";
+import { openCardHeader, pickCardAction } from "./card-box";
+import { collectBrowserErrors } from "./console-collectors";
+import { workWrite } from "./work-writes";
+
+/**
+ * Sub-cards on the board against the LIVE devserver (DL-665 items 1-3):
+ * inside their parent with a bubble counting them by column, as their own
+ * cards with a chip naming the parent once that view is on, and put under a
+ * card and taken out again from the card's own actions. Every viewport runs
+ * it, WebKit's too: the phone renders this same screen.
+ *
+ * The cards are this spec's own. The separate view is the person's one
+ * setting every spec shares, so it is never flipped here: the page is shown
+ * it by the board's answer, as the Archived lane spec shows its lane.
+ */
+
+const KANBAN_URL = "/kanban.html";
+
+/** Where a run asked for them, screenshots of each state, else nowhere. */
+async function shot(page: Page, info: TestInfo, name: string): Promise<void> {
+  const dir = process.env.HYLLA_NESTING_SHOTS;
+  if (dir === undefined) return;
+  await page.screenshot({
+    path: `${dir}/${name}-${info.project.name}.png`,
+    fullPage: false,
+  });
+}
+
+/**
+ * A parent in Backlog with three sub-cards, two of them in other columns; the
+ * first asks an open question, the second has a sub-card of its own.
+ */
+function family(info: TestInfo, title = "Release plan") {
+  const parent = ownCard(info, "nest-parent", {
+    column: "backlog",
+    title,
+    body: "A parent made by board-nesting.spec.ts.",
+  });
+  const stamp = ownStamp(info);
+  const kids = ["ready", "done", "backlog"].map((column, i) => {
+    const key = `e2e-nest-kid${i}-${stamp}`.toLowerCase();
+    const made = workWrite("hylla_card_create", {
+      card_id: key,
+      author: "orchestrator",
+      column,
+      title: `${["Check the build", "Write the notes", "A sub-card whose long title has to wrap on a phone without widening anything"][i]} ${stamp}`,
+      body: "A sub-card made by board-nesting.spec.ts.",
+      parent_card_id: parent.key,
+    }) as { node_id: string };
+    return { key, id: made.node_id };
+  });
+  workWrite("hylla_question_ask", {
+    card_id: kids[0].key,
+    author: "orchestrator",
+    title: "Which build?",
+    body: "Which build should the notes name?",
+  });
+  const grandchild = workWrite("hylla_card_create", {
+    card_id: `e2e-nest-grand-${stamp}`.toLowerCase(),
+    author: "orchestrator",
+    column: "ready",
+    title: `A card under a sub-card ${stamp}`,
+    body: "A sub-card's sub-card made by board-nesting.spec.ts.",
+    parent_card_id: kids[1].key,
+  }) as { node_id: string };
+  return {
+    parent,
+    kids: kids.map((k) => k.id),
+    grandchild: grandchild.node_id,
+  };
+}
+
+async function noSideScroll(page: Page): Promise<void> {
+  expect(
+    await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth <=
+        document.documentElement.clientWidth,
+    ),
+  ).toBe(true);
+}
+
+test.describe("sub-cards (live devserver)", () => {
+  test("sit inside their parent, counted by column, and open from there", async ({
+    page,
+  }, info) => {
+    const errors = collectBrowserErrors(page);
+    const { parent, kids, grandchild } = family(info);
+    await page.goto(KANBAN_URL);
+    const tile = page.locator(`[data-board-tile="${parent.id}"]`);
+    await expect(tile).toBeVisible({ timeout: 30_000 });
+    await tile.scrollIntoViewIfNeeded();
+    for (const kid of kids) {
+      await expect(tile.locator(`[data-sub-card-id="${kid}"]`)).toBeVisible();
+      // Never a tile of its own while its parent is on the board.
+      await expect(page.locator(`[data-board-card-id="${kid}"]`)).toHaveCount(
+        0,
+      );
+    }
+    // Only direct sub-cards in the tile; the sub-card's own is counted on
+    // its row (DL-684 item 6).
+    await expect(
+      page.locator(`[data-sub-card-id="${grandchild}"]`),
+    ).toHaveCount(0);
+    await expect(
+      tile.locator(`[data-sub-card-id="${kids[1]}"]`),
+    ).toHaveAccessibleName(/sub-card in Done, 1 sub-card: 1 in Ready$/);
+    const bubble = tile.locator("[data-sub-card-counts]").first();
+    await expect(bubble).toContainText("Sub-cards");
+    await expect(
+      page.locator(`[data-board-card-id="${parent.id}"]`),
+    ).toHaveAccessibleName(/3 sub-cards: 1 in Backlog, 1 in Ready, 1 in Done/);
+    // A sub-card keeps its own marks: its open question shows on its row and
+    // is said in its name (DL-684 item 4).
+    const asking = tile.locator(`[data-sub-card-id="${kids[0]}"]`);
+    await expect(asking).toHaveAccessibleName(/, 1 open question/);
+    await expect(asking.locator("[data-open-questions]")).toHaveText("1 open");
+    // A column counts every card whose column it is, nested or not (DL-684
+    // item 5): at least its tiles plus the sub-cards drawn elsewhere.
+    for (const column of ["ready", "done"]) {
+      await expect
+        .poll(async () => {
+          const count = Number(
+            await page.getByTestId(`kanban-count-${column}`).textContent(),
+          );
+          const tiles = await page
+            .locator(`[data-column="${column}"] [data-board-card-id]`)
+            .count();
+          const nested = await page
+            .locator(`[data-sub-card-column="${column}"]`)
+            .count();
+          return count - (tiles + nested);
+        })
+        .toBeGreaterThanOrEqual(0);
+    }
+    await noSideScroll(page);
+    // Every sub-card row is a full touch target.
+    for (const kid of kids) {
+      const box = await tile
+        .locator(`[data-sub-card-id="${kid}"]`)
+        .boundingBox();
+      expect(box?.height ?? 0).toBeGreaterThanOrEqual(24);
+    }
+    await shot(page, info, "e2e-nested");
+    const scan = await new AxeBuilder({ page })
+      .include(`[data-board-tile="${parent.id}"]`)
+      .analyze();
+    expect(scan.violations).toEqual([]);
+
+    await tile.locator(`[data-sub-card-id="${kids[0]}"]`).click();
+    const detail = page.getByTestId("kanban-card-detail");
+    await expect(detail).toBeVisible();
+    await openCardHeader(detail);
+    await expect(
+      detail.locator('[data-slot="card-description"]'),
+    ).toContainText(`under “${parent.title}”`);
+
+    // The parent's detail shows the whole tree, the sub-card's own included.
+    await page.getByTestId("kanban-card-back").click();
+    await page.locator(`[data-board-card-id="${parent.id}"]`).click();
+    await expect(detail).toBeVisible();
+    const tree = detail.getByRole("list", {
+      name: `Sub-cards of ${parent.title}`,
+    });
+    await expect(tree).toBeVisible();
+    for (const id of [...kids, grandchild])
+      await expect(tree.locator(`[data-tree-card="${id}"]`)).toBeVisible();
+    await shot(page, info, "e2e-tree");
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("put under a card and taken out again from the card's own actions", async ({
+    page,
+  }, info) => {
+    const errors = collectBrowserErrors(page);
+    const parent = ownCard(info, "nest-target", {
+      column: "ready",
+      title: "Target parent",
+      body: "A parent made by board-nesting.spec.ts.",
+    });
+    const loose = ownCard(info, "nest-loose", {
+      column: "backlog",
+      title: "Loose card",
+      body: "A card made by board-nesting.spec.ts.",
+    });
+    await page.goto(KANBAN_URL);
+    const button = page.locator(`[data-board-card-id="${loose.id}"]`);
+    await expect(button).toBeVisible({ timeout: 30_000 });
+    await button.click();
+    const detail = page.getByTestId("kanban-card-detail");
+    await expect(detail).toBeVisible();
+    await pickCardAction(page, detail, "Put under a card…");
+    const pick = page.getByTestId("kanban-card-parent-pick");
+    await expect(pick).toBeVisible();
+    await pick.getByLabel("Find a card").fill(parent.title);
+    await shot(page, info, "e2e-attach-picker");
+    await pick.locator(`[data-parent-choice="${parent.id}"]`).click();
+    await expect(page.getByTestId("kanban-answer-status")).toHaveText(
+      `Put under “${parent.title}”.`,
+    );
+    await page.getByTestId("kanban-card-back").click();
+    const tile = page.locator(`[data-board-tile="${parent.id}"]`);
+    await expect(tile.locator(`[data-sub-card-id="${loose.id}"]`)).toBeVisible({
+      timeout: 30_000,
+    });
+    await tile.scrollIntoViewIfNeeded();
+    await shot(page, info, "e2e-attached");
+
+    await tile.locator(`[data-sub-card-id="${loose.id}"]`).click();
+    await expect(detail).toBeVisible();
+    await pickCardAction(page, detail, `Take out from under “${parent.title}”`);
+    await expect(page.getByTestId("kanban-answer-status")).toHaveText(
+      `Taken out from under “${parent.title}”.`,
+    );
+    await page.getByTestId("kanban-card-back").click();
+    await expect(
+      page.locator(`[data-board-card-id="${loose.id}"]`),
+    ).toBeVisible({ timeout: 30_000 });
+    await shot(page, info, "e2e-detached");
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("as their own cards, each wears a chip naming its parent", async ({
+    page,
+  }, info) => {
+    const errors = collectBrowserErrors(page);
+    const { parent, kids } = family(
+      info,
+      "A parent whose long title has to wrap inside the chip on a phone",
+    );
+    await page.route(backendRoute("/kanban_board_since"), async (route) => {
+      const res = await route.fetch();
+      const body = (await res.json()) as {
+        looks: { sub_cards_separate?: boolean } | null;
+      };
+      if (body.looks !== null) body.looks.sub_cards_separate = true;
+      await route.fulfill({ response: res, json: body });
+    });
+    await page.goto(KANBAN_URL);
+    const kid = page.locator(`[data-board-card-id="${kids[2]}"]`);
+    await expect(kid).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator(`[data-board-tile="${parent.id}"]`)).toHaveCount(
+      0,
+    );
+    const chip = kid.locator("[data-parent-chip]");
+    await expect(chip).toHaveText(`Under ${parent.title}`);
+    // The chip wraps rather than cuts: all of it fits inside its box.
+    expect(
+      await chip.evaluate((e) => ({
+        cut: e.scrollWidth > e.clientWidth,
+        ellipsis: getComputedStyle(e).textOverflow === "ellipsis",
+      })),
+    ).toEqual({ cut: false, ellipsis: false });
+    await kid.scrollIntoViewIfNeeded();
+    await noSideScroll(page);
+    await shot(page, info, "e2e-separate");
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+});
+
+/**
+ * The entropy pass on the nested board: what a hurried or unlucky person
+ * meets. Each case once failed or could fail; each stays as a test.
+ */
+test.describe("sub-cards under stress (live devserver)", () => {
+  /** `n` cards, each under the one before, the first under none. */
+  function chain(info: TestInfo, n: number) {
+    const stamp = ownStamp(info);
+    const columns = ["backlog", "ready", "done"];
+    const made: { key: string; id: string; title: string }[] = [];
+    for (let i = 0; i < n; i += 1) {
+      const key = `e2e-chain${i}-${stamp}`.toLowerCase();
+      const title = `Chain level ${i} ${stamp}`;
+      const card = workWrite("hylla_card_create", {
+        card_id: key,
+        author: "orchestrator",
+        column: columns[i % columns.length],
+        title,
+        body: "A link of a deep chain made by board-nesting.spec.ts.",
+        ...(i === 0 ? {} : { parent_card_id: made[i - 1].key }),
+      }) as { node_id: string };
+      made.push({ key, id: card.node_id, title });
+    }
+    return made;
+  }
+
+  test("a deep chain: the tile shows one level, the detail the whole chain, nothing squeezed or wider than the screen", async ({
+    page,
+  }, info) => {
+    const errors = collectBrowserErrors(page);
+    const links = chain(info, 16);
+    await page.goto(KANBAN_URL);
+    const tile = page.locator(`[data-board-tile="${links[0].id}"]`);
+    await expect(tile).toBeVisible({ timeout: 30_000 });
+    await expect(tile.locator("[data-sub-card-id]")).toHaveCount(1);
+    await noSideScroll(page);
+    await page.locator(`[data-board-card-id="${links[0].id}"]`).click();
+    const detail = page.getByTestId("kanban-card-detail");
+    await expect(detail).toBeVisible();
+    const deepest = detail.locator(`[data-tree-card="${links[15].id}"]`);
+    await expect(deepest).toBeVisible();
+    await expect(detail.locator("[data-tree-card]")).toHaveCount(15);
+    await deepest.scrollIntoViewIfNeeded();
+    // However deep, the last title keeps room for words, not one a line.
+    const box = await deepest.boundingBox();
+    expect(box?.width ?? 0).toBeGreaterThanOrEqual(200);
+    await noSideScroll(page);
+    await shot(page, info, "e2e-deep-chain");
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("a loop that became possible after the list was read is refused in words that name no card", async ({
+    page,
+  }, info) => {
+    const errors = collectBrowserErrors(page);
+    const a = ownCard(info, "loop-a", {
+      column: "backlog",
+      title: "Loop end A",
+      body: "A card made by board-nesting.spec.ts.",
+    });
+    const b = ownCard(info, "loop-b", {
+      column: "ready",
+      title: "Loop end B",
+      body: "A card made by board-nesting.spec.ts.",
+    });
+    await page.goto(KANBAN_URL);
+    await page.locator(`[data-board-card-id="${a.id}"]`).click({
+      timeout: 30_000,
+    });
+    const detail = page.getByTestId("kanban-card-detail");
+    await expect(detail).toBeVisible();
+    await pickCardAction(page, detail, "Put under a card…");
+    const pick = page.getByTestId("kanban-card-parent-pick");
+    await pick.getByLabel("Find a card").fill(b.title);
+    const choice = pick.locator(`[data-parent-choice="${b.id}"]`);
+    await expect(choice).toBeVisible();
+    // The list is read. The page's next board read is held until the click,
+    // so it cannot learn of the change below first and drop B from the list:
+    // the person clicks a list read before the change, as the title says. A
+    // pass starts with the mark and runs one at a time, so once one mark is
+    // held no read is in flight.
+    const held: Route[] = [];
+    let holding = true;
+    const markRoute = backendRoute("/kanban_board_mark");
+    await page.route(markRoute, async (route) => {
+      if (holding) held.push(route);
+      else await route.continue();
+    });
+    await expect
+      .poll(() => held.length, { timeout: 30_000 })
+      .toBeGreaterThan(0);
+    // Meanwhile someone else puts B under A.
+    workWrite("hylla_card_reparent", {
+      card_key: b.key,
+      author: "orchestrator",
+      parent_card_key: a.key,
+    });
+    await choice.click();
+    const alert = page.getByTestId("kanban-card-actions-error");
+    await expect(alert).toBeVisible();
+    await expect(alert).toHaveAttribute("role", "alert");
+    await expect(alert).toContainText("would make a loop");
+    await expect(alert).not.toContainText(b.title);
+    await expect(alert).not.toContainText(a.id);
+    await shot(page, info, "e2e-loop-refused");
+    holding = false;
+    for (const route of held.splice(0)) await route.continue();
+    await page.unroute(markRoute);
+    // The browser logs the one refused write; anything else is the page's own.
+    const refusedWrite =
+      "Failed to load resource: the server responded with a status of 400 (Bad Request)";
+    expect(
+      errors.filter((e) => e === refusedWrite),
+      errors.join("\n"),
+    ).toHaveLength(1);
+    expect(
+      errors.filter((e) => e !== refusedWrite),
+      errors.join("\n"),
+    ).toEqual([]);
+  });
+
+  test("attached, taken out and attached again in quick turns: the board and the thread end true", async ({
+    page,
+  }, info) => {
+    const errors = collectBrowserErrors(page);
+    const p = ownCard(info, "quick-p", {
+      column: "ready",
+      title: "Quick parent",
+      body: "A card made by board-nesting.spec.ts.",
+    });
+    const q = ownCard(info, "quick-q", {
+      column: "done",
+      title: "Quick other",
+      body: "A card made by board-nesting.spec.ts.",
+    });
+    const kid = ownCard(info, "quick-kid", {
+      column: "backlog",
+      title: "Quick kid",
+      body: "A card made by board-nesting.spec.ts.",
+    });
+    await page.goto(KANBAN_URL);
+    await page.locator(`[data-board-card-id="${kid.id}"]`).click({
+      timeout: 30_000,
+    });
+    const detail = page.getByTestId("kanban-card-detail");
+    const status = page.getByTestId("kanban-answer-status");
+    const attach = async (to: { id: string; title: string }) => {
+      await pickCardAction(page, detail, "Put under a card…");
+      const pick = page.getByTestId("kanban-card-parent-pick");
+      await pick.getByLabel("Find a card").fill(to.title);
+      await pick.locator(`[data-parent-choice="${to.id}"]`).click();
+      await expect(status).toHaveText(`Put under “${to.title}”.`);
+    };
+    await attach(p);
+    await pickCardAction(page, detail, `Take out from under “${p.title}”`);
+    await expect(status).toHaveText(`Taken out from under “${p.title}”.`);
+    await attach(q);
+    await attach(p);
+    await expect(page.getByTestId("kanban-card-actions-error")).toHaveCount(0);
+    // The thread says each turn, every parent by its title.
+    const thread = detail.getByTestId("kanban-card-body");
+    await expect
+      .poll(async () => (await thread.textContent()) ?? "", {
+        timeout: 30_000,
+      })
+      .toMatch(
+        new RegExp(
+          [
+            `Put under “${p.title}”`,
+            `Taken out from under “${p.title}”`,
+            `Put under “${q.title}”`,
+            `Moved from under “${q.title}” to under “${p.title}”`,
+          ].join("[\\s\\S]*"),
+        ),
+      );
+    await page.getByTestId("kanban-card-back").click();
+    const tile = page.locator(`[data-board-tile="${p.id}"]`);
+    await expect(tile.locator(`[data-sub-card-id="${kid.id}"]`)).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(
+      page.locator(`[data-board-tile="${q.id}"] [data-sub-card-id]`),
+    ).toHaveCount(0);
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("at 320 wide, nested rows and chips stay inside the screen", async ({
+    page,
+  }, info) => {
+    const errors = collectBrowserErrors(page);
+    await page.setViewportSize({ width: 320, height: 640 });
+    const { parent } = family(
+      info,
+      "Averyveryverylongparenttitlewithnospacesatalltobreakon",
+    );
+    await page.goto(KANBAN_URL);
+    const tile = page.locator(`[data-board-tile="${parent.id}"]`);
+    await expect(tile).toBeVisible({ timeout: 30_000 });
+    await tile.scrollIntoViewIfNeeded();
+    await noSideScroll(page);
+    // Nothing drawn in the tile reaches past its column. The new-activity
+    // dot sits out over a row's corner by design, inside the column's own
+    // padding, so the column, not the row, is the edge.
+    const outside = await tile.evaluate((t) => {
+      const column = (
+        t.closest("[data-column]") as HTMLElement
+      ).getBoundingClientRect();
+      return [...t.querySelectorAll<HTMLElement>("*")]
+        .filter((e) => !e.classList.contains("sr-only"))
+        .filter((e) => {
+          const r = e.getBoundingClientRect();
+          return (
+            r.width > 0 &&
+            (r.left < column.left - 0.5 || r.right > column.right + 0.5)
+          );
+        })
+        .map((e) => e.outerHTML.slice(0, 160));
+    });
+    expect(outside).toEqual([]);
+    await shot(page, info, "e2e-320");
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+});
