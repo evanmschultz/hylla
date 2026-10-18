@@ -20539,3 +20539,14 @@ default; agents read the archive by default; the columns exist only on his board
 
 Broken if: the orchestrator dispatches a build workflow after its lanes drain; a builder's work lands
 without an independent check.
+
+## DL-698 · MATH RENDERING DEPENDENCY APPROVED; MATH RECOGNITION IS NOT BOARD MVP (dev-ruled 2026-10-18, card 4355f58f, "Math add on yes. Meaning the rendering math dep!" and "Math is likely not mvp … Maybe math isn't a board thing at all for mvp then, and it is just for the applet we build for me")
+
+1. **`@streamdown/math` is approved** (DL-382), pinned exactly, latest stable past 72 hours; it brings
+   remark-math and rehype-katex. Markdown renders `$$` math blocks in cards, comments and files.
+2. **Handwritten math recognition is not board MVP.** It belongs to an AI math tutor applet, one of the
+   first example applets (card ea69cd8b), planned in the applet session. His preference there: run
+   recognition on his desktop over the link; else Mathpix only for blocks marked as math, if cheap.
+3. **Text handwriting (DL-692) goes now**, without math.
+
+Broken if: math recognition is built into the board for MVP; the math add-on is added unpinned.
