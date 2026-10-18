@@ -21,6 +21,7 @@ import {
 import { useTerminalOwnerSlot } from "./lib/keysSlot";
 import {
   DESKTOP_CONNECTION,
+  myConnection,
   type OwnerState,
   onTypingRefused,
   takeTerminal,
@@ -97,10 +98,17 @@ export function TerminalOwnerCursor({
   // Heard without watching again: a new function each render is no new pty.
   const onLoseRef = React.useRef(onLose);
   onLoseRef.current = onLose;
+  // Until when another device's burst holds this terminal, as last heard.
+  const typingUntil = React.useRef(0);
 
   // Only while the cover is up: a refusal with nothing drawn to carry it is
   // said in the pane instead.
   const covered = state.held === "them";
+  // Words with no clock of their own stand on the cover: they go with it.
+  React.useEffect(() => {
+    if (pty === null || !covered) return;
+    return () => clearHeldRefusal(pty);
+  }, [pty, covered]);
   React.useEffect(() => {
     if (pty === null || !covered) return;
     return onTypingRefused((about, refusal) => {
@@ -130,8 +138,13 @@ export function TerminalOwnerCursor({
       },
       // A typist still typing still holds: a refusal it caused stays true.
       (word) => {
-        if (word?.holder)
-          renewHeldRefusal(pty, word.holder.connection, word.holdMs);
+        const typist = word?.holder ?? null;
+        typingUntil.current =
+          typist !== null && typist.connection !== myConnection()
+            ? Date.now() + (word?.holdMs ?? 0)
+            : 0;
+        if (typist !== null)
+          renewHeldRefusal(pty, typist.connection, word?.holdMs ?? 0);
       },
     );
   }, [pty]);
@@ -227,8 +240,16 @@ export function TerminalOwnerCursor({
       // A standing refusal stays until the take answers: until then it is
       // still true, and the answer replaces it either way.
       onClick={() => {
-        focusAfresh(onTap);
-        takeTerminal(pty).catch((refusal: unknown) => setRefused(refusal));
+        // A keyboard over a terminal its typing cannot reach is in the way.
+        // A tap sure to be refused (the other device types now) raises none;
+        // one refused unforeseen puts it away again.
+        const keyboard = touch || isPhoneBuild();
+        const foretold = keyboard && Date.now() < typingUntil.current;
+        if (!foretold) focusAfresh(onTap);
+        takeTerminal(pty).catch((refusal: unknown) => {
+          setRefused(refusal);
+          if (keyboard && !foretold) onLoseRef.current?.();
+        });
       }}
     >
       {/* One idea per line: who has it, then what to do. */}

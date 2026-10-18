@@ -260,29 +260,14 @@ describe("the terminal ownership cursor", () => {
   });
 
   /**
-   * A refusal is true only while its hold lasts: once the desktop's
+   * A typing refusal is true only while its hold lasts: once the desktop's
    * `retry_after_ms` has passed, the same tap or keystroke goes through, so a
-   * line still saying "Try again." over a free terminal is false. It goes when
-   * the hold does, from a tap and from a keystroke alike.
+   * line still saying "Try again." over a free terminal is false.
    */
-  it("takes a refusal down when the hold it names is over", async () => {
-    invoke.mockImplementation(async (cmd: string) => {
-      if (cmd === "terminal_take") {
-        throw `session_held: pty ${PTY} was just opened by "iPhone" (connection 3); held_for=opened; retry_after_ms=150`;
-      }
-      return null;
-    });
+  it("takes a typing refusal down when the hold it names is over", async () => {
     await shown();
     emit({ payload: word(3) });
-    const blur = await screen.findByTestId("terminal-owner-blur");
-
-    fireEvent.click(blur);
-    const during = (await screen.findByTestId("terminal-owner-refused"))
-      .textContent;
-    await vi.waitFor(
-      () => expect(screen.queryByTestId("terminal-owner-refused")).toBeNull(),
-      { timeout: 2_000 },
-    );
+    await screen.findByTestId("terminal-owner-blur");
     const { sayTypingRefused } = await import("./lib/terminalOwner");
     sayTypingRefused(
       PTY,
@@ -295,9 +280,71 @@ describe("the terminal ownership cursor", () => {
       { timeout: 2_000 },
     );
 
-    expect([during, typed]).toEqual([
-      "iPhone just opened this terminal. Try again.",
-      "iPhone is typing. Try again.",
+    expect(typed).toBe("iPhone is typing. Try again.");
+  });
+
+  /**
+   * An opener's hold is shorter than a person reads. Its words stay until the
+   * person acts again, or until the cover goes: read in time, never gone
+   * before the eye reaches them (Rule Zero).
+   */
+  it("keeps an 'opened' refusal past its hold, until the person's next act", async () => {
+    let answer = `session_held: pty ${PTY} was just opened by "iPhone" (connection 3); held_for=opened; retry_after_ms=150`;
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "terminal_take") throw answer;
+      return null;
+    });
+    await shown();
+    emit({ payload: word(3) });
+    const blur = await screen.findByTestId("terminal-owner-blur");
+
+    fireEvent.click(blur);
+    await screen.findByTestId("terminal-owner-refused");
+    // Three times the hold: the words still stand.
+    await new Promise((r) => setTimeout(r, 450));
+    const afterHold =
+      screen.queryByTestId("terminal-owner-refused")?.textContent ?? null;
+    // The next act answers for itself: here the computer is typing now.
+    answer = `session_held: pty ${PTY} is being typed on by "iPhone" (connection 3); held_for=typing; retry_after_ms=150`;
+    fireEvent.click(blur);
+    await vi.waitFor(() =>
+      expect(screen.queryByTestId("terminal-owner-refused")?.textContent).toBe(
+        "iPhone is typing. Try again.",
+      ),
+    );
+    await vi.waitFor(
+      () => expect(screen.queryByTestId("terminal-owner-refused")).toBeNull(),
+      { timeout: 2_000 },
+    );
+
+    expect(afterHold).toBe("iPhone just opened this terminal. Try again.");
+  });
+
+  /** The words about a cover go with it: no cover, nothing to stand on. */
+  it("takes an 'opened' refusal down when the cover goes", async () => {
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "terminal_take") {
+        throw `session_held: pty ${PTY} was just opened by "iPhone" (connection 3); held_for=opened; retry_after_ms=150`;
+      }
+      return null;
+    });
+    const standing = await import("./lib/heldRefusal");
+    await shown();
+    emit({ payload: word(3) });
+    fireEvent.click(await screen.findByTestId("terminal-owner-blur"));
+    await screen.findByTestId("terminal-owner-refused");
+
+    emit({ payload: word(null) });
+    await vi.waitFor(() =>
+      expect(screen.queryByTestId("terminal-owner-blur")).toBeNull(),
+    );
+    const record = standing.heldRefusal(PTY);
+    emit({ payload: word(3) });
+    await screen.findByTestId("terminal-owner-blur");
+
+    expect([record, screen.queryByTestId("terminal-owner-refused")]).toEqual([
+      null,
+      null,
     ]);
   });
 
@@ -341,6 +388,118 @@ describe("the terminal ownership cursor", () => {
     expect(during).toEqual(
       Array(6).fill("Your computer is typing. Try again."),
     );
+  });
+
+  /**
+   * Under load a renewal can land later than the hold it renews, or not at
+   * all. The words still stand while the typist types: when the clock runs out
+   * the computer is asked where the terminal stands NOW, and the words go only
+   * once it says the burst is over.
+   */
+  it("keeps a typing refusal while the typist types, however late its renewals land", async () => {
+    const typing = (busy: boolean) => ({
+      ...word(0, "this Mac"),
+      holder: busy ? { device: "this Mac", connection: 0 } : null,
+      holdMs: 150,
+    });
+    let busy = true;
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "terminal_take") {
+        throw `session_held: pty ${PTY} is being typed on by "this Mac" (connection 0); held_for=typing; retry_after_ms=150`;
+      }
+      if (cmd === "terminal_owner") return typing(busy);
+      return null;
+    });
+    const owner = await import("./lib/terminalOwner");
+    owner.rememberMyConnection(5);
+    await shown();
+    emit({ payload: typing(true) });
+    const blur = await screen.findByTestId("terminal-owner-blur");
+
+    fireEvent.click(blur);
+    await screen.findByTestId("terminal-owner-refused");
+    // No renewal reaches this view: four holds pass with the typist typing.
+    await new Promise((r) => setTimeout(r, 600));
+    const during =
+      screen.queryByTestId("terminal-owner-refused")?.textContent ?? null;
+    busy = false;
+    await vi.waitFor(
+      () => expect(screen.queryByTestId("terminal-owner-refused")).toBeNull(),
+      { timeout: 2_000 },
+    );
+
+    expect(during).toBe("Your computer is typing. Try again.");
+  });
+
+  /**
+   * A tap the computer is sure to refuse raises no keyboard: the other device
+   * is typing now, so nothing this one types would go in. A tap on a terminal
+   * nobody is typing in raises it at once, as before; and a tap refused that
+   * the phone could not foresee puts the keyboard away again.
+   */
+  describe("the phone's keyboard on a tap", () => {
+    async function phoneCover(onTap: () => void, onLose: () => void) {
+      const owner = await import("./lib/terminalOwner");
+      owner.rememberMyConnection(5);
+      const mod = await import("./TerminalOwnerCursor");
+      const { CoverOnTouch } = await import("./TerminalCover");
+      render(
+        <CoverOnTouch.Provider value={{ reading: false }}>
+          <mod.TerminalOwnerCursor pty={PTY} onTap={onTap} onLose={onLose} />
+        </CoverOnTouch.Provider>,
+      );
+      await vi.waitFor(() =>
+        expect(ipc.listening(OWNER_EVENT)).toBeGreaterThan(0),
+      );
+    }
+    const refuseTakes = () =>
+      invoke.mockImplementation(async (cmd: string) => {
+        if (cmd === "terminal_take") {
+          throw `session_held: pty ${PTY} is being typed on by "this Mac" (connection 0); held_for=typing; retry_after_ms=400`;
+        }
+        return null;
+      });
+
+    it("stays down for a tap while the computer types", async () => {
+      refuseTakes();
+      const tapped = vi.fn();
+      await phoneCover(tapped, vi.fn());
+      emit({ payload: { ...word(0, "this Mac"), holdMs: 60_000 } });
+
+      fireEvent.click(await screen.findByTestId("terminal-owner-blur"));
+      const refused = await screen.findByTestId("terminal-owner-refused");
+
+      expect([
+        tapped.mock.calls.length,
+        takes().length,
+        refused.textContent,
+      ]).toEqual([0, 1, "Your computer is typing. Try again."]);
+    });
+
+    it("comes up for a tap when nobody is typing", async () => {
+      const tapped = vi.fn();
+      await phoneCover(tapped, vi.fn());
+      emit({ payload: { ...word(0, "this Mac"), holder: null } });
+
+      fireEvent.click(await screen.findByTestId("terminal-owner-blur"));
+
+      expect([tapped.mock.calls.length, takes().length]).toEqual([1, 1]);
+    });
+
+    it("goes away again for a tap refused that nothing foretold", async () => {
+      refuseTakes();
+      const tapped = vi.fn();
+      const lost = vi.fn();
+      await phoneCover(tapped, lost);
+      emit({ payload: { ...word(0, "this Mac"), holder: null } });
+
+      fireEvent.click(await screen.findByTestId("terminal-owner-blur"));
+      await screen.findByTestId("terminal-owner-refused");
+
+      expect([tapped.mock.calls.length, lost.mock.calls.length]).toEqual([
+        1, 1,
+      ]);
+    });
   });
 
   /**

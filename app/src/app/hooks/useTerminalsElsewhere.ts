@@ -24,7 +24,10 @@ import {
   UNREAD_BANNER,
 } from "@/modules/terminal/lib/reattach";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
-import { refreshTerminalNames } from "@/modules/terminal/lib/terminalNames";
+import {
+  refreshTerminalNames,
+  useTerminalNames,
+} from "@/modules/terminal/lib/terminalNames";
 import {
   claimEndedShell,
   endedNotice,
@@ -57,8 +60,16 @@ export function useTerminalsOpenedElsewhere(
       // Its name is the service's, the same the phone shows, read before the
       // tab is made: a tab drawn first by its number and a frame later by its
       // folder and program would be a name that changed (DL-685 item 3). A
-      // read that fails leaves the number, which the next read replaces.
+      // read that fails, or passes its bound, leaves the number, which the
+      // next read replaces, and says so: the tab still comes.
       void refreshTerminalNames().then(() => {
+        const failed = useTerminalNames.getState().error;
+        if (failed !== null) {
+          toast.error("Could not read the terminals' names", {
+            id: "terminal-names",
+            description: failed,
+          });
+        }
         const kept =
           opened.replaces === undefined
             ? null

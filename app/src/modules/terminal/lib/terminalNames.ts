@@ -127,6 +127,37 @@ let inFlight: Promise<void> | null = null;
 let again = false;
 
 /**
+ * How long a read of the terminals may take. Past it the read fails loud, so
+ * nothing that waits on it (a tab a phone opened) waits for good on a service
+ * that never answers. The next read tries again.
+ */
+export const TERMINAL_LIST_LIMIT_MS = 10_000;
+
+function listTerminals(): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(
+      () =>
+        reject(
+          new Error(
+            `the terminal service did not answer within ${TERMINAL_LIST_LIMIT_MS / 1000} s`,
+          ),
+        ),
+      TERMINAL_LIST_LIMIT_MS,
+    );
+    invoke<unknown>("pty_sessions").then(
+      (sessions) => {
+        clearTimeout(timer);
+        resolve(sessions);
+      },
+      (e: unknown) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    );
+  });
+}
+
+/**
  * Reads every terminal from the service. One read at a time; a call made
  * while one runs reads once more after it, so the last change is never missed.
  */
@@ -139,7 +170,7 @@ export function refreshTerminalNames(): Promise<void> {
     do {
       again = false;
       try {
-        const sessions = await invoke<unknown>("pty_sessions");
+        const sessions = await listTerminals();
         // The answer crosses a process boundary: anything but a list is the
         // service's fault, named as such rather than as a crash further in.
         if (!Array.isArray(sessions))

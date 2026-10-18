@@ -76,8 +76,10 @@ export function parseHeld(refusal: string): Held | null {
 }
 
 /**
- * `refusal` standing on terminal `pty` in `words`, for as long as the hold it
- * names, renewed while its holder goes on typing (`heldRefusal.ts`).
+ * `refusal` standing on terminal `pty` in `words`. A typing hold's words stand
+ * for as long as that hold, renewed while its holder goes on typing
+ * (`heldRefusal.ts`). An opener's hold is shorter than a person reads, so its
+ * words stand until the next act or until the cover goes, never on its clock.
  */
 export function standHeldRefusal(
   pty: number,
@@ -88,7 +90,7 @@ export function standHeldRefusal(
   sayHeldRefusal(
     pty,
     words,
-    held?.retryAfterMs ?? null,
+    held === null || held.heldFor === "opened" ? null : held.retryAfterMs,
     held?.connection ?? null,
   );
 }

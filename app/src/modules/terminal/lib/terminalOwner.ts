@@ -281,6 +281,22 @@ export function watchOwnership(
   };
 }
 
+/**
+ * How long the burst of the typist on `connection` still holds `pty`, read
+ * from the desktop now, or null once it does not (it went quiet, someone else
+ * typed, or the desktop could not say). A late or lost renewal says nothing
+ * about whether typing stopped; this answer does.
+ */
+export async function holdingNow(
+  pty: number,
+  connection: number,
+): Promise<number | null> {
+  const word = ownershipOf(
+    await invoke<unknown>("terminal_owner", { id: pty }),
+  );
+  return word?.holder?.connection === connection ? word.holdMs : null;
+}
+
 /** Every watcher, so a take's own answer is drawn like the event it matches. */
 const takes = new Set<(w: Ownership) => void>();
 

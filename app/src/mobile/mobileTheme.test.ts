@@ -324,6 +324,20 @@ describe("the mobile.html boot paint", () => {
         // it here hands the device appearance the native chrome.
         expect(document.documentElement.style.colorScheme).toBe(painted);
       });
+
+      // The stylesheet loads before the bundle runs, and `body` paints
+      // `bg-background` from it. Without the default theme's value here, that
+      // frame is the stylesheet's own default (white, or near black): the
+      // wrong-colour "Opening Hylla…" page over the launch colour.
+      it(`gives body the launch colour before the bundle: stored=${stored} systemDark=${systemDark}`, () => {
+        if (stored) window.localStorage.setItem(MODE_KEY, stored);
+        systemPrefers(systemDark);
+
+        const painted = bootPaint() as "dark" | "light";
+        expect(
+          document.documentElement.style.getPropertyValue("--background"),
+        ).toBe(getDefaultTheme().variants[painted]?.colors?.background);
+      });
     }
   }
 

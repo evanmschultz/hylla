@@ -8,8 +8,11 @@
  * `retry_after_ms` the same tap or keystroke goes through, so the record goes
  * by itself then. A typist who goes on typing goes on holding, so each word
  * that it still types renews the record ({@link renewHeldRefusal}). One with
- * no hold stays until something changes it.
+ * no clock (no hold, or an opener's hold, too short to read) stays until
+ * something changes it: the next act, or the cover going.
  */
+
+import { holdingNow } from "./terminalOwner";
 
 type Standing = {
   text: string;
@@ -30,12 +33,38 @@ export function heldRefusal(pty: number): string | null {
   return standing.get(pty)?.text ?? null;
 }
 
-/** A clock that takes terminal `pty`'s record down after `ms`. */
+/**
+ * A clock that takes terminal `pty`'s record down after `ms`. A record whose
+ * holder is named asks the desktop first: a renewal late under load is no
+ * sign the typist stopped, so the words go only once the desktop says the
+ * burst is over, and stand another hold while it says it is not.
+ */
 function clockFor(pty: number, ms: number): ReturnType<typeof setTimeout> {
   const timer = setTimeout(() => {
-    if (standing.get(pty)?.timer !== timer) return;
-    standing.delete(pty);
-    changed();
+    const now = standing.get(pty);
+    if (now?.timer !== timer) return;
+    const takeDown = () => {
+      if (standing.get(pty) !== now || now.timer !== timer) return;
+      standing.delete(pty);
+      changed();
+    };
+    if (now.holder === null) {
+      takeDown();
+      return;
+    }
+    holdingNow(pty, now.holder).then(
+      (left) => {
+        if (standing.get(pty) !== now || now.timer !== timer) return;
+        if (left === null) {
+          takeDown();
+          return;
+        }
+        now.timer = clockFor(pty, left);
+      },
+      // The desktop could not say: no hold is known to stand, so neither do
+      // the words that name one.
+      takeDown,
+    );
   }, ms);
   return timer;
 }

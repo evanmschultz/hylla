@@ -139,7 +139,12 @@ describe.skipIf(WEBDRIVER === undefined)(
       await wd.press(ENTER);
     }
 
-    /** A new terminal from the palette: its number, once its shell runs. */
+    /**
+     * A new terminal from the palette: its number, once its shell runs AND the
+     * main window shows it. The service lists the shell before the window has
+     * switched to its tab; typed into then, a line lands in whichever terminal
+     * was showing, which under load is a step that never sees it.
+     */
     async function newTerminal(): Promise<number> {
       const before = new Set((await sessions()).map((s) => s.id));
       await palette("New terminal");
@@ -148,7 +153,20 @@ describe.skipIf(WEBDRIVER === undefined)(
         return fresh === undefined ? null : fresh.id;
       });
       made.push(id);
+      await showing(id);
       return id;
+    }
+
+    /** Waits until the main window's active tab is terminal `id`'s. */
+    async function showing(id: number): Promise<void> {
+      await wd.switchTo(main);
+      await wd.until(`terminal ${id}'s tab showing`, async () => {
+        const active = await wd.run<string | null>(
+          `return document.querySelector('[data-tab-activation][aria-pressed="true"]')?.getAttribute('title') ?? null;`,
+        );
+        if (active?.endsWith(` ${id}`)) return true;
+        throw new Error(`the tab showing is ${JSON.stringify(active)}`);
+      });
     }
 
     /** Types `line` and Enter into the terminal the main window shows. */
@@ -537,12 +555,16 @@ describe.skipIf(WEBDRIVER === undefined)(
       expect(dialog).toContain(
         "Its shell ends, and so does everything running in it. Unsaved work in it is lost. It closes on every device.",
       );
-      // Wait for it to finish appearing, then: the whole of it inside the
-      // window.
+      // Where it ends up, then: the whole of it inside the window. Its
+      // entrance is ended here rather than waited on: a window another app
+      // covers stops animating, so a full tier left it part way for good. The
+      // layout read below is the one the entrance ends at either way.
       await wd.until("the confirm settled", async () =>
         (await wd.run<boolean>(
           `const d = document.querySelector('[role="alertdialog"]');
-           return d !== null && getComputedStyle(d).opacity === '1';`,
+           if (d === null) return false;
+           for (const a of d.getAnimations({ subtree: true })) a.finish();
+           return getComputedStyle(d).opacity === '1';`,
         ))
           ? true
           : null,
@@ -735,11 +757,13 @@ describe.skipIf(WEBDRIVER === undefined)(
         }
       };
 
-      // With no program holding the mouse, a plain drag selects.
+      // With no program holding the mouse, a plain drag selects. The line's
+      // own output is waited for: the shell's prompt was output already.
+      const promptOut = await lastOutput();
       await typeLine("clear; printf 'a plain drag selects\\n'");
       const plain = await wd.until("the terminal's first row", firstRow);
       await wd.until("the printed line", async () =>
-        (await lastOutput()) > 0 ? true : null,
+        (await lastOutput()) > promptOut ? true : null,
       );
       await new Promise((r) => setTimeout(r, 500));
       await appKitDrag(plain);

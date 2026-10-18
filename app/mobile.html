@@ -40,8 +40,12 @@
         // The default theme's background, which the native launch screen
         // shows too (LaunchScreen.storyboard): launch, this frame and the app
         // are one colour, with no white frame between them.
-        root.style.backgroundColor =
-          resolved === "dark" ? "#1e1e2e" : "#eff1f5";
+        var launch = resolved === "dark" ? "#1e1e2e" : "#eff1f5";
+        root.style.backgroundColor = launch;
+        // The stylesheet arrives before the bundle runs, and `body` paints
+        // `--background` from it; its own default is another colour, so it
+        // gets the launch colour too. The theme replaces it when it applies.
+        root.style.setProperty("--background", launch);
       })();
     </script>
   </head>

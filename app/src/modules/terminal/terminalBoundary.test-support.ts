@@ -330,6 +330,7 @@ export async function renderPane(props: {
   leafId: number;
   visible?: boolean;
   remote?: RemoteTarget;
+  blocks?: boolean;
 }) {
   const [{ createElement }, { render }, { ThemeProvider }, { TerminalPane }] =
     await Promise.all([
