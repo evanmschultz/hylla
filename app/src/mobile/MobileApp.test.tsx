@@ -1465,6 +1465,89 @@ describe("phone boot", () => {
     );
   }, 90_000);
 
+  /**
+   * DL-686 item 2, learned by typing: a keystroke into the terminal on screen
+   * that the computer answers as gone closes it there, and the phone lands on
+   * the other open terminal, named, never on the board beside the closed tab.
+   */
+  it("lands on another open terminal when a keystroke finds the one on screen gone", async () => {
+    const row = (id: number) => ({
+      id,
+      shellPid: id * 111,
+      name: null,
+      command: "zsh",
+      folder: "/Users/me/workspace",
+      startedMs: 0,
+      outputMs: 0,
+      ended: null,
+      service: "/data/sessions.sock",
+      computer: "mac-1",
+    });
+    desktop.name = "Mac-104";
+    // Answers the phone's typing, as a computer that lets it type does.
+    desktop.ownShell = 99;
+    desktop.sessions = [
+      { id: 2, cols: 80, rows: 24, shell_pid: 222 },
+      { id: 3, cols: 80, rows: 24, shell_pid: 333 },
+    ];
+    desktop.ptySessions = [row(2), row(3)];
+    await bootPaired();
+    const title = await screen.findByTestId(
+      "phone-terminal-name",
+      {},
+      { timeout: 20_000 },
+    );
+    await waitFor(() => expect(title.textContent).toBe("workspace · zsh 3"), {
+      timeout: 20_000,
+    });
+    const bar = screen.getByRole("navigation", { name: "Main" });
+    const open = async (name: string) => {
+      fireEvent.click(within(bar).getByRole("button", { name: /^Terminals/ }));
+      const list = await screen.findByTestId("terminals-list");
+      fireEvent.click(
+        within(list).getByRole("button", { name: new RegExp(name) }),
+      );
+      await waitFor(
+        () =>
+          expect(screen.getByTestId("phone-terminal-name").textContent).toBe(
+            name,
+          ),
+        { timeout: 20_000 },
+      );
+    };
+    // As above: the board is the closing tab's nearest neighbour.
+    fireEvent.click(within(bar).getByRole("button", { name: /^Board/ }));
+    await waitFor(() =>
+      expect(screen.queryByTestId("phone-terminal-name")).toBe(null),
+    );
+    await open("workspace · zsh 2");
+    await open("workspace · zsh 3");
+    const { leafIdForPty, writeToSession } = await import(
+      "@/modules/terminal/lib/useTerminalSession"
+    );
+    const leaf = leafIdForPty(3);
+    expect(leaf).not.toBe(null);
+
+    // The computer no longer has it, and nothing lists the close: only the
+    // keystroke's answer tells the phone.
+    desktop.goneShells.add(3);
+    act(() => {
+      writeToSession(leaf as number, "x");
+    });
+
+    await waitFor(
+      () =>
+        expect(document.body.textContent).toContain(
+          "“workspace · zsh 3” is no longer on Mac-104. Now on “workspace · zsh 2”.",
+        ),
+      { timeout: 20_000 },
+    );
+    expect([
+      screen.getByTestId("phone-terminal-name").textContent,
+      document.body.textContent?.includes("pty-gone"),
+    ]).toEqual(["workspace · zsh 2", false]);
+  }, 90_000);
+
   // Before the computer names its terminals, the place is held: a number would
   // be a second name for a terminal the computer calls something else.
   it("holds the title's place, never a number, while the computer has not named the terminal", async () => {

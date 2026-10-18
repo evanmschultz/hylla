@@ -11,6 +11,7 @@ import {
   listDesktopSessions,
   parseHeld,
   refusalText,
+  retryAfterMs,
 } from "@/modules/sidebar/lib/desktopSession";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -25,6 +26,7 @@ import {
 import type { BlockMode } from "../block/lib/modeMachine";
 import { clockMark, commandForgotten } from "./commandClock";
 import { DormantRing } from "./dormantRing";
+import { sayHeldRefusal } from "./heldRefusal";
 import { keptNoticeOf } from "./keptTabs";
 import { applyTypedModifiers } from "./keyBar";
 import { launchCommandFault } from "./launchCommand";
@@ -309,10 +311,13 @@ function writeFailed(
     return;
   }
   // A keystroke inside another device's opener hold (DL-686 item 1) is said on
-  // the cover, in a refused click's words; with no cover up, in the pane.
+  // the cover, in a refused click's words; with no cover up, in the pane too.
+  // It stands on the terminal for its hold either way, so a cover that comes
+  // up a moment later, over the pane's line, still says it.
   if (parseHeld(String(e)) !== null) {
-    if (sayTypingRefused(pty.id, String(e))) return;
     const words = refusalText(e);
+    sayHeldRefusal(pty.id, words, retryAfterMs(String(e)));
+    if (sayTypingRefused(pty.id, String(e))) return;
     if (s.writeFault === words) return;
     s.writeFault = words;
     deliverPtyBytes(
@@ -1243,6 +1248,14 @@ function endRemoteSession(
   info: CloseInfo | null,
   error: ConnectionError | null,
 ): void {
+  // The computer no longer has the terminal: said and closed as any gone
+  // terminal is, wherever the phone learned it.
+  if (error !== null && isPtyGone(error.message)) {
+    s.pty = null;
+    notifyPtyId(leafId);
+    terminalGone(leafId, s);
+    return;
+  }
   endRemoteLeaf(leafId, s, "detached from desktop session", [
     info?.kind ?? "",
     info ? String(info.code) : "",

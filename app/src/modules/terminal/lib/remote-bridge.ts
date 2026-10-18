@@ -3,6 +3,7 @@ import {
   type RemoteConnection,
 } from "@/lib/remote/connection";
 import type { CloseInfo } from "@/lib/remote/frames";
+import { isPtyGone } from "@/lib/remote/ptyGone";
 import { invoke } from "@tauri-apps/api/core";
 import type { PtySession, SizeAt } from "./pty-bridge";
 
@@ -94,6 +95,14 @@ export function attachRemote(
     }),
     connection.on("error", (e) => {
       lastError = e;
+      // The computer no longer has the terminal: nothing more comes or goes,
+      // so the attach ends now rather than waiting on a close.
+      if (isPtyGone(e.message)) {
+        closed = true;
+        detach();
+        connection.close();
+        handlers.onClose(null, e);
+      }
     }),
     connection.on("close", (info) => {
       detach();

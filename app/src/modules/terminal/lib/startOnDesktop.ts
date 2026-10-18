@@ -4,6 +4,7 @@ import {
   sayLinkNotice,
 } from "@/lib/remote/linkStatus";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
+import { thisDevice } from "@/modules/sidebar/lib/desktopSession";
 import { currentWorkspaceEnv } from "@/modules/workspace";
 import { invoke } from "@tauri-apps/api/core";
 import type { OpenedElsewhere } from "./openedElsewhere";
@@ -96,6 +97,9 @@ export async function startOnDesktop(
       shell: request.shell ?? null,
       replayRingBytes: request.replayRingBytes,
       replaces: request.replaces ?? null,
+      // This device holds what it opens from the open itself, so the
+      // computer names it as every attach does (DL-686 item 1).
+      device: thisDevice(),
     });
   } catch (e) {
     throw refusal(e);

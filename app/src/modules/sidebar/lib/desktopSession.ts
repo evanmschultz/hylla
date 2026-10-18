@@ -14,6 +14,7 @@ import {
   sayTerminalNotice,
   unsayTerminalNotice,
 } from "@/lib/remote/linkStatus";
+import { isPtyGone } from "@/lib/remote/ptyGone";
 import { sessionName } from "@/modules/tabs/lib/sessionName";
 import { computerWord } from "@/modules/terminal/lib/desktopName";
 import {
@@ -626,6 +627,13 @@ export function desktopSession(device: string): {
         }
         waiting.length = 0;
         waitedMs = 0;
+        // The computer no longer has this terminal. Raised alone: the pane
+        // closes as any closed terminal's does, in its own words, never this
+        // raw line (DL-686 item 2).
+        if (isPtyGone(refusal)) {
+          emit("error", new ConnectionError("rejected", refusal));
+          return;
+        }
         // Painted into the grid AND raised: a refusal that is not a wait
         // clears nothing by itself, so it must reach the user as an error.
         notice(`typing refused: ${refusal}`);

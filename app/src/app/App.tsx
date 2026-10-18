@@ -447,10 +447,9 @@ export default function App() {
     mirrorLeafTab,
   );
 
-  // A shell the phone opened itself ends with the desktop that ran it, and
-  // its number is never handed out again. Its pane closes as a mirrored tab
-  // does, with the same words, wherever the phone learns it: a keystroke, or
-  // the ask each returning link makes.
+  // A terminal the computer no longer has, learned by a keystroke rather than
+  // by the list: its number is never handed out again. Its pane closes as a
+  // tab the list drops does, with the same words.
   useEffect(() => {
     if (!isPhoneBuild()) return;
     return subscribePtyGone((leafId) => {

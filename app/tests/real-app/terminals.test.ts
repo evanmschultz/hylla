@@ -391,6 +391,7 @@ describe.skipIf(WEBDRIVER === undefined)(
       for (const s of await sessions()) {
         expect(Object.keys(s).sort()).toEqual([
           "command",
+          "computer",
           "ended",
           "folder",
           "id",
@@ -518,7 +519,8 @@ describe.skipIf(WEBDRIVER === undefined)(
       await shot("palette-reset");
 
       // The one showing, with its program still running, closed from
-      // Settings after a confirm that says what happens to its tab.
+      // Settings after a confirm that says what happens to it: a close goes
+      // everywhere (DL-685 item 2).
       const tabsBefore = await wd.run<number>(
         "return document.querySelectorAll('[data-tab-activation]').length;",
       );
@@ -533,7 +535,7 @@ describe.skipIf(WEBDRIVER === undefined)(
       );
       expect(dialog).toContain(`Close “${longest}”?`);
       expect(dialog).toContain(
-        "Its tab closes, or says the shell ended if it is not showing.",
+        "Its shell ends, and so does everything running in it. Unsaved work in it is lost. It closes on every device.",
       );
       // Wait for it to finish appearing, then: the whole of it inside the
       // window.

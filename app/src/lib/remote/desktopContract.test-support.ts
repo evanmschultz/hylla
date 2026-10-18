@@ -116,6 +116,7 @@ export async function runContract(
       blocks: false,
       shell: "/bin/sh",
       replayRingBytes: 65_536,
+      device: "contract phone",
     }),
   );
   contract.open = integers(opened, ["id", "shellPid"]);

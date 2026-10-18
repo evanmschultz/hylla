@@ -42,8 +42,9 @@ fn attached() -> MutexGuard<'static, Vec<Attached>> {
 }
 
 /// Each phone-opened terminal's opener, until that connection first attaches
-/// it. The phone learns the device label only at attach, so control waits
-/// for it there: the device that opens a terminal holds it first (DL-657).
+/// it. The opener holds it from the open itself; its first attach is where
+/// its screen first shows the terminal, so the hold runs again from there
+/// (DL-657).
 static OPENED_BY: LazyLock<Mutex<HashMap<u32, u64>>> = LazyLock::new(Mutex::default);
 
 fn opened_by() -> MutexGuard<'static, HashMap<u32, u64>> {
@@ -101,17 +102,11 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>, limits
     });
 
     let held = app.clone();
+    let opening = limits.clone();
     table.add("pty_open", move |args, out| {
         let app = held.clone();
-        async move {
-            let reply = open(app, args).await?;
-            if let Reply::Json(opened) = &reply {
-                if let Some(id) = opened["id"].as_u64().and_then(|id| u32::try_from(id).ok()) {
-                    opened_by().insert(id, out.connection);
-                }
-            }
-            Ok(reply)
-        }
+        let hold = opening.typing_hold();
+        async move { open(app, args, &out, hold).await }
     });
 
     // `readAgain`: a phone's Try again on a tab the desktop could not read.
@@ -278,10 +273,26 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>, limits
 /// Starts a terminal on the desktop for the phone: a desktop terminal like any
 /// other, which every desktop window is told of and the phone then attaches.
 /// The answer names its shell, so the phone attaches to that shell and no
-/// other.
-async fn open<R: Runtime>(app: AppHandle<R>, args: Args) -> Result<Reply, String> {
+/// other. The phone that asked holds it first, from before any window or list
+/// can see it (DL-657 item 2, DL-686 item 1), so its `device` is required.
+async fn open<R: Runtime>(
+    app: AppHandle<R>,
+    args: Args,
+    out: &Outbound,
+    hold: std::time::Duration,
+) -> Result<Reply, String> {
     const CMD: &str = "pty_open";
     let args = json(CMD, args)?;
+    let connection = out.connection;
+    let me = Holder::of_connection(device_arg(CMD, &args)?, connection, out.device.as_deref());
+    let hold_first: desktop::HoldFirst = Box::new(move |id| {
+        opened_by().insert(id, connection);
+        // Nothing can hold a terminal nobody has seen yet; a refusal here is
+        // a fault, said rather than dropped.
+        if let Err(held) = share::claim_opened(id, &me, hold) {
+            log::error!("remote rpc: opener of pty {id} not given control: {held}");
+        }
+    });
     let request = OpenRequest {
         cols: arg(CMD, &args, "cols")?,
         rows: arg(CMD, &args, "rows")?,
@@ -294,6 +305,7 @@ async fn open<R: Runtime>(app: AppHandle<R>, args: Args) -> Result<Reply, String
         replay_ring_bytes: Some(arg(CMD, &args, "replayRingBytes")?),
         page: None,
         replaces: arg(CMD, &args, "replaces")?,
+        hold_first: Some(hold_first),
     };
     let state = managed::<PtyState, _>(&app)?;
     let registry = managed::<WorkspaceRegistry, _>(&app)?;
@@ -332,7 +344,7 @@ fn device_arg(cmd: &str, args: &Map<String, Value>) -> Result<String, String> {
 /// phone must never compile one in, and attach is the first thing it learns
 /// before it can type. Attaching claims no right to type — control follows
 /// whoever actually types — except for the phone that opened the terminal,
-/// which holds it first.
+/// which already holds it and holds it again from its first view.
 fn attach(limits: &SessionLimits, args: Args, out: Outbound) -> Result<Reply, String> {
     const CMD: &str = "remote_pty_attach";
     let args = json(CMD, args)?;

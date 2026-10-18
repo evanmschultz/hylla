@@ -1710,6 +1710,26 @@ describe("the phone reconnects by itself", () => {
     expect(forget).toHaveBeenCalledTimes(1);
   });
 
+  /**
+   * DL-686 item 3: the first link waits for the computer's name before the
+   * app draws. A link that drops during that wait has drawn nothing, and
+   * draws nothing over a link that is gone: the phone says where the link
+   * stands instead.
+   */
+  it("a link that drops while the computer's name is asked draws no app", async () => {
+    desktop.name = "Mac-104";
+    desktop.holdName = true;
+    boot(stored(NO_RETRY));
+    await waitFor(() => expect(desktop.asked).toContain("desktop_name"));
+    act(() =>
+      desktop.link.end({ kind: "error", message: "desktop went away" }),
+    );
+    await waitFor(() => expect(button(/try again/i)).not.toBe(null));
+    // Room for a draw that should not come.
+    await sleep(200);
+    expect(screen.queryByTestId("desktop-app")).toBeNull();
+  });
+
   it("started with the desktop away and no board saved, waits for the desktop", async () => {
     desktop.link.unreachable = true;
     const asked = vi.fn(async () => false);

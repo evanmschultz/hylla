@@ -960,6 +960,28 @@ mod tests {
     /// Long enough that a test's own pauses never move control by accident;
     /// a test about the switch declares its own.
     const HOLD_MS: &str = "5000";
+    /// For a test that is not about control yet has the desktop type into a
+    /// terminal a phone just opened: the opener's hold refuses that keystroke
+    /// (DL-686 item 1), so the hold is short and the desktop tries again.
+    const SHORT_HOLD_MS: &str = "100";
+
+    /// The desktop typing `bytes` into `pty` as a person does: refused inside
+    /// another device's opener hold, it tries again until the hold is over.
+    async fn desktop_types(pty: u32, bytes: &[u8]) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            match crate::modules::pty::test_support::desktop_write(pty, bytes) {
+                Ok(()) => return,
+                Err(held)
+                    if held.starts_with("session_held:")
+                        && tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Err(e) => panic!("the desktop could not type into pty {pty}: {e}"),
+            }
+        }
+    }
     /// The shipped part size, so the split tests measure what ships.
     const PART_BYTES: &str = "262144";
     /// Room for the largest answer the split tests send, ten frames.
@@ -2097,6 +2119,8 @@ mod tests {
             // writes nothing under the home directory.
             "shell": "/bin/sh",
             "replayRingBytes": 65_536,
+            // Who opened it: that device holds it first, from the open itself.
+            "device": "the phone",
         }) else {
             unreachable!("a json object literal")
         };
@@ -2351,6 +2375,59 @@ mod tests {
         );
         crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
             .expect("the desktop closes");
+    }
+
+    /// The opener's hold binds every device alike, keystrokes too (DL-686 item
+    /// 1), and it stands before any window can see the terminal: a desktop
+    /// keystroke sent the moment the windows hear that a phone opened one is
+    /// refused in the opener's words, takes nothing, and reaches no shell.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_desktop_key_the_moment_a_phone_opens_a_terminal_is_held_off() {
+        use tauri::Listener;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let typed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let into = typed.clone();
+        app.listen_any(crate::modules::pty::OPENED_EVENT, move |e| {
+            let id = serde_json::from_str::<serde_json::Value>(e.payload())
+                .ok()
+                .and_then(|v| v["id"].as_u64())
+                .and_then(|n| u32::try_from(n).ok());
+            if let Some(id) = id {
+                let sent = crate::modules::pty::test_support::desktop_write(id, b"x");
+                into.lock().unwrap().push(sent);
+            }
+        });
+        let server = testing::serve(&declaration(Some(PTY_COMMANDS)), app.handle())
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let mut ws = phone(&server).await;
+        let pty = open_pty(&mut ws, 1).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while typed.lock().unwrap().is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let owner = crate::modules::remote::control_of(pty).map(|h| h.device);
+        let sent = typed.lock().unwrap().clone();
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
+            .expect("the desktop closes");
+        let refused_as_opened = |r: &Result<(), String>| {
+            r.as_ref().err().is_some_and(|e| {
+                e.starts_with(&format!(
+                    "session_held: pty {pty} was just opened by \"the phone\""
+                )) && e.contains("held_for=opened")
+            })
+        };
+        assert_eq!(
+            (
+                sent.len(),
+                sent.iter().all(refused_as_opened),
+                owner.as_deref()
+            ),
+            (1, true, Some("the phone")),
+            "the desktop's keystroke was answered {sent:?}"
+        );
     }
 
     /// Writing or resizing a desktop PTY from here would skip the attach
@@ -2750,7 +2827,8 @@ mod tests {
         app: &tauri::App<tauri::test::MockRuntime>,
     ) -> (testing::Served, Ws, Ws, Heard) {
         const TOLD: u32 = 79;
-        let server = testing::serve(&declaration(Some(SESSION_COMMANDS)), app.handle())
+        let declared = declared_holding(Some(SESSION_COMMANDS), &BOUNDS, SHORT_HOLD_MS);
+        let server = testing::serve(&declared, app.handle())
             .await
             .expect("a whole declaration starts")
             .expect("a declared bind yields a server");
@@ -2813,8 +2891,7 @@ mod tests {
         let pty = open_pty(&mut opening, 1).await;
         let opened = told_at_least(&mut watching, &mut heard, 1).await;
         let held_before = super::pty::opener_of(pty).is_some();
-        crate::modules::pty::test_support::desktop_write(pty, b"exit 4\r")
-            .expect("the desktop types");
+        desktop_types(pty, b"exit 4\r").await;
         let exited = told_at_least(&mut watching, &mut heard, 2).await;
         let ended = listed_gone(pty).await;
         let held_after = super::pty::opener_of(pty);
@@ -2853,8 +2930,7 @@ mod tests {
         let (_server, mut watching, mut opening, mut heard) = list_watcher(&app).await;
         let pty = open_pty(&mut opening, 1).await;
         told_at_least(&mut watching, &mut heard, 1).await;
-        crate::modules::pty::test_support::desktop_write(pty, b"exit\r")
-            .expect("the desktop types");
+        desktop_types(pty, b"exit\r").await;
         told_at_least(&mut watching, &mut heard, 2).await;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         let listed = || async {
@@ -2987,8 +3063,7 @@ mod tests {
         let app = pty_app(root.path());
         let (_server, mut watching, mut opening, mut heard) = list_watcher(&app).await;
         let pty = open_pty(&mut opening, 1).await;
-        crate::modules::pty::test_support::desktop_write(pty, b"exit 4\r")
-            .expect("the desktop types");
+        desktop_types(pty, b"exit 4\r").await;
         let ended = listed_ended(pty).await;
         let before = settle(&mut watching, &mut heard).await;
         let closed = agent_closes(pty).await;
@@ -3047,11 +3122,7 @@ mod tests {
         let before = heard.events.len();
         // The echo carries backslashes, never an escape, so only the printed
         // mark is a program change.
-        crate::modules::pty::test_support::desktop_write(
-            pty,
-            b"printf '\\033]133;C;vim notes\\007'\r",
-        )
-        .expect("the desktop types");
+        desktop_types(pty, b"printf '\\033]133;C;vim notes\\007'\r").await;
         let told = told_at_least(&mut watching, &mut heard, before + 1).await;
         crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
             .expect("the desktop closes it");
@@ -3489,6 +3560,7 @@ mod tests {
                 tauri::ipc::Channel::new(|_| Ok(())),
             )),
             replaces: None,
+            hold_first: None,
         };
         crate::modules::pty::open(
             app.handle().clone(),
@@ -3639,7 +3711,8 @@ mod tests {
         let agent_event = crate::modules::pty::AGENT_EVENT;
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
-        let server = testing::serve(&declaration(Some(SESSION_COMMANDS)), app.handle())
+        let declared = declared_holding(Some(SESSION_COMMANDS), &BOUNDS, SHORT_HOLD_MS);
+        let server = testing::serve(&declared, app.handle())
             .await
             .expect("a whole declaration starts")
             .expect("a declared bind yields a server");
@@ -3672,8 +3745,7 @@ mod tests {
         // The agent in the phone's terminal waits; the desktop's waits after
         // it, so the other phone hearing the desktop's wait has had every
         // earlier signal.
-        crate::modules::pty::test_support::desktop_write(own, &agent_mark("attention"))
-            .expect("the phone's terminal is typed into");
+        desktop_types(own, &agent_mark("attention")).await;
         let mine_waited = heard_within(&mut mine, &mut mine_heard, |h| {
             agent_events(h, own).len() >= 3
         })
@@ -4645,6 +4717,7 @@ mod tests {
             )),
             // A kept tab's "Start a new shell" on the desktop.
             replaces: Some(4_000_011),
+            hold_first: None,
         };
         let opened = crate::modules::pty::open(
             app.handle().clone(),
@@ -4705,6 +4778,7 @@ mod tests {
                 tauri::ipc::Channel::new(|_| Ok(())),
             )),
             replaces: None,
+            hold_first: None,
         };
         crate::modules::pty::open(
             app.handle().clone(),

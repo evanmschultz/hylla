@@ -1976,6 +1976,25 @@ describe("useTerminalSession writes that fail", () => {
   });
 
   /**
+   * DL-686 item 1: a keystroke refused before the cover is up (the owner word
+   * still on its way) stands on the terminal, so the cover that comes up a
+   * moment later says it. Said only in the pane, the cover would blur it out
+   * and the key would read as dropped with no words.
+   */
+  it("a keystroke refused before the cover is up stands on the terminal for the cover", async () => {
+    const HELD =
+      'session_held: pty 41 was just opened by "iPhone" (connection 3); held_for=opened; retry_after_ms=900';
+    const { leafId } = await mountRefusing(() => HELD);
+    const { heldRefusal } = await import("./heldRefusal");
+    termOf(leafId).type("l");
+    await waitFor(() =>
+      expect(heldRefusal(41)).toBe(
+        "iPhone just opened this terminal. Try again.",
+      ),
+    );
+  });
+
+  /**
    * A mirrored terminal whose attach has ended refuses the keystroke in plain
    * words. Read out behind a generic heading and an error's type name, they
    * are words a reader has to decode before they can act.

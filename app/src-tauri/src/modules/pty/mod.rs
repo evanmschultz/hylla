@@ -75,7 +75,15 @@ pub(crate) struct OpenRequest {
     pub page: Option<session::Page>,
     /// The kept tab this shell is started in place of; see [`Opened::replaces`].
     pub replaces: Option<u32>,
+    /// How the device that asked, when no window did, holds the terminal it
+    /// opened. Run with the new id before any window or list hears of it, so
+    /// no other device can see the terminal before its opener holds it.
+    pub hold_first: Option<HoldFirst>,
 }
+
+/// Records who opened terminal `id` as its holder; see
+/// [`OpenRequest::hold_first`].
+pub(crate) type HoldFirst = Box<dyn FnOnce(u32) + Send>;
 
 /// What every window, and every paired phone, hears of an agent in a
 /// terminal. `app/src/modules/agents/lib/types.ts` reads its payload.
@@ -262,6 +270,7 @@ pub async fn pty_open(
         replay_ring_bytes: Some(replay_ring_bytes),
         page: Some((on_data, on_exit)),
         replaces,
+        hold_first: None,
     };
     open(app, &state, &registry, request)
         .await
@@ -285,6 +294,7 @@ pub(crate) async fn open<R: tauri::Runtime>(
         replay_ring_bytes,
         page,
         replaces,
+        hold_first,
     } = request;
     let asked_by_a_window = page.is_some();
     let workspace = WorkspaceEnv::from_option(workspace);
@@ -358,12 +368,17 @@ pub(crate) async fn open<R: tauri::Runtime>(
                 .expect("spawn pty drop thread");
         }
     }
-    // Opening a terminal is using it (DL-657 item 2): the desktop that opened
-    // it holds control first, before any list or phone hears of it, so a
-    // phone attaching it finds it the desktop's. A phone's opener takes it
-    // at its first attach instead, once its device label is known.
-    if asked_by_a_window {
-        hold_opened(&state.sessions, id);
+    // Opening a terminal is using it (DL-657 item 2): whichever device opened
+    // it holds control first, before any window, list or phone hears of it,
+    // so no other device can type into it before that hold stands (DL-686
+    // item 1).
+    let opener: Option<HoldFirst> = if asked_by_a_window {
+        Some(Box::new(crate::modules::remote::opened_locally))
+    } else {
+        hold_first
+    };
+    if let Some(hold) = opener {
+        hold_opened(&state.sessions, id, hold);
     }
     log::info!("pty opened id={id} cols={cols} rows={rows} by a window: {asked_by_a_window}");
     tell_listed(&told, id);
@@ -376,16 +391,17 @@ pub(crate) async fn open<R: tauri::Runtime>(
     Ok(opened)
 }
 
-/// The desktop holds terminal `id` it just opened. A shell already gone,
-/// reaped or kept as ended, has nothing to hold, and no end is told of it.
-fn hold_opened(sessions: &Sessions, id: u32) {
+/// The device that opened terminal `id` holds it, as `hold` records. A shell
+/// already gone, reaped or kept as ended, has nothing to hold, and no end is
+/// told of it.
+fn hold_opened(sessions: &Sessions, id: u32, hold: HoldFirst) {
     let running = sessions
         .read()
         .unwrap()
         .get(&id)
         .is_some_and(|s| !s.exited.load(Ordering::Acquire));
     if running {
-        crate::modules::remote::opened_locally(id);
+        hold(id);
     }
 }
 
@@ -2955,11 +2971,12 @@ mod tests {
             let gone = try_open(link, &map, 36, &ends, Some((data, exit)), Lost::default())
                 .expect("the daemon starts the shell");
             wait_for("the shell to end", || gone.exited.load(Ordering::Acquire));
-            hold_opened(&map, 36);
+            let window = || -> HoldFirst { Box::new(crate::modules::remote::opened_locally) };
+            hold_opened(&map, 36, window());
             let (_, data) = recording();
             let (_, exit) = quiet();
             let live = open_in(link, &map, 37, data, exit);
-            hold_opened(&map, 37);
+            hold_opened(&map, 37, window());
             let held = (control_of(36), control_of(37).map(|h| h.connection));
             live.kill().expect("end the shell");
             assert_eq!(held, (None, Some(0)));
