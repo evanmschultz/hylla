@@ -194,6 +194,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-long-question.spec.ts": "not-readiness",
   // Its `Ready` is the markup sheet's own words, never the graph renderer.
   "board-markup.spec.ts": "not-readiness",
+  // Its `ready` is the board's Ready column, never the graph renderer.
+  "board-nesting.spec.ts": "not-readiness",
   "board-new-attachment.spec.ts": "not-readiness",
   "board-open-card-stays.spec.ts": "not-readiness",
   // A card helper; it writes one card and reads no renderer state.
@@ -297,6 +299,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "phone-files.spec.ts": "not-readiness",
   "phone-keyboard-bar.spec.ts": "not-readiness",
   "phone-keyboard-typing.spec.ts": "not-readiness",
+  // The board's `[[` picker on a phone; it reads no renderer state.
+  "phone-link-picker.spec.ts": "not-readiness",
   "phone-link-refused.spec.ts": "not-readiness",
   "phone-markup-pdf.spec.ts": "not-readiness",
   "phone-nav.spec.ts": "not-readiness",

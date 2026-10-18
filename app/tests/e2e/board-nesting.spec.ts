@@ -1,4 +1,10 @@
-import { expect, type Page, type TestInfo, test } from "@playwright/test";
+import {
+  expect,
+  type Page,
+  type Route,
+  type TestInfo,
+  test,
+} from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { backendRoute } from "./backend";
 import { ownCard } from "./board-own-card";
@@ -338,13 +344,30 @@ test.describe("sub-cards under stress (live devserver)", () => {
     await pickCardAction(page, detail, "Put under a card…");
     const pick = page.getByTestId("kanban-card-parent-pick");
     await pick.getByLabel("Find a card").fill(b.title);
+    const choice = pick.locator(`[data-parent-choice="${b.id}"]`);
+    await expect(choice).toBeVisible();
+    // The list is read. The page's next board read is held until the click,
+    // so it cannot learn of the change below first and drop B from the list:
+    // the person clicks a list read before the change, as the title says. A
+    // pass starts with the mark and runs one at a time, so once one mark is
+    // held no read is in flight.
+    const held: Route[] = [];
+    let holding = true;
+    const markRoute = backendRoute("/kanban_board_mark");
+    await page.route(markRoute, async (route) => {
+      if (holding) held.push(route);
+      else await route.continue();
+    });
+    await expect
+      .poll(() => held.length, { timeout: 30_000 })
+      .toBeGreaterThan(0);
     // Meanwhile someone else puts B under A.
     workWrite("hylla_card_reparent", {
       card_key: b.key,
       author: "orchestrator",
       parent_card_key: a.key,
     });
-    await pick.locator(`[data-parent-choice="${b.id}"]`).click();
+    await choice.click();
     const alert = page.getByTestId("kanban-card-actions-error");
     await expect(alert).toBeVisible();
     await expect(alert).toHaveAttribute("role", "alert");
@@ -352,6 +375,9 @@ test.describe("sub-cards under stress (live devserver)", () => {
     await expect(alert).not.toContainText(b.title);
     await expect(alert).not.toContainText(a.id);
     await shot(page, info, "e2e-loop-refused");
+    holding = false;
+    for (const route of held.splice(0)) await route.continue();
+    await page.unroute(markRoute);
     // The browser logs the one refused write; anything else is the page's own.
     const refusedWrite =
       "Failed to load resource: the server responded with a status of 400 (Bad Request)";

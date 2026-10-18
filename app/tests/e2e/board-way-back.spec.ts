@@ -173,11 +173,14 @@ test("a card bar holds one ⋯ at the right, narrow or wide (DL-610 item 1)", as
   const items = (await menu.getByRole("menuitem").allTextContents()).map((t) =>
     t.trim(),
   );
+  // Attach sits behind the same ⋯: a card is put under another from the
+  // screen (DL-665 item 1), and the ⋯ is where every card action lives.
   expect(items.map((t) => t.replace(/ to .*$/, ""))).toEqual([
     "Move left",
     "Move right",
     "Move to…",
     "Pin",
+    "Put under a card…",
     "Archive…",
     "Delete…",
   ]);
