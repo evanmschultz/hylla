@@ -48,6 +48,8 @@ export class FakeDesktop {
   readonly goneShells = new Set<number>();
   /** The phone's listeners this desktop holds, by the id it handed out. */
   readonly listeners = new Map<number, string>();
+  /** The phone's callback each listener calls, by the same id. */
+  private readonly handlers = new Map<number, number>();
   private nextListener = 1;
   /**
    * The number the desktop gives this phone's connection, which an attach
@@ -94,12 +96,52 @@ export class FakeDesktop {
     answer?.();
   }
 
+  /**
+   * Commands not answered until {@link release}: a reply that comes after
+   * the screen has drawn, so a spec can see what the screen drew without it.
+   */
+  readonly holds = new Set<string>();
+  private readonly heldReplies = new Map<string, (() => void)[]>();
+
+  /**
+   * Says `event` to every listener the phone holds for it, as the desktop's
+   * `emit` reaches a listening phone (`events.rs`).
+   */
+  emit(event: string, payload: unknown): void {
+    for (const [id, heard] of this.listeners) {
+      const handler = this.handlers.get(id);
+      if (heard !== event || handler === undefined) continue;
+      const frame = encodeDesktopFrame(
+        { kind: "EVENT", handler, event, id, payload },
+        this.link.maxFrame,
+      );
+      if (this.link.live) this.link.deliver(frame);
+    }
+  }
+
+  /** Stops holding `cmd` and answers every call to it held so far. */
+  release(cmd: string): void {
+    this.holds.delete(cmd);
+    const replies = this.heldReplies.get(cmd) ?? [];
+    this.heldReplies.delete(cmd);
+    for (const reply of replies) reply();
+  }
+
   constructor() {
     this.link.onSend = (frame) => {
       const call = decodePhoneFrame(frame, this.link.maxFrame);
       const own = call.cmd === "rpc_split_accept" || call.cmd === "rpc_routes";
       (own ? this.linkCalls : this.calls).push(call);
       if (this.silent) return;
+      if (this.holds.has(call.cmd)) {
+        const reply = encodeDesktopFrame(this.answer(call), this.link.maxFrame);
+        const replies = this.heldReplies.get(call.cmd) ?? [];
+        replies.push(() => {
+          if (this.link.live) this.link.deliver(reply);
+        });
+        this.heldReplies.set(call.cmd, replies);
+        return;
+      }
       if (call.cmd === "desktop_name" && this.holdName) {
         const reply = encodeDesktopFrame(this.answer(call), this.link.maxFrame);
         this.heldName = () => {
@@ -162,6 +204,7 @@ export class FakeDesktop {
         if (call.kind !== "CALL") break;
         const listener = this.nextListener++;
         this.listeners.set(listener, String(call.args.event));
+        this.handlers.set(listener, Number(call.args.handler));
         return { kind: "OK_JSON", id, value: listener };
       }
       case "plugin:event|unlisten": {
@@ -183,6 +226,7 @@ export class FakeDesktop {
           };
         }
         this.listeners.delete(listener);
+        this.handlers.delete(listener);
         return { kind: "OK_JSON", id, value: null };
       }
       case "remote_sessions":

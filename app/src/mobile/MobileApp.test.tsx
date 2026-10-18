@@ -819,8 +819,13 @@ describe("mobile entry", () => {
     render(<App />);
 
     await screen.findByRole("heading", { name: /hylla is locked/i });
+    // No name kept for it: no second word for the computer either (DL-686
+    // item 3), so the line names none.
     expect(document.body.textContent).toContain(
-      "Your computer removed this device. Unlock to pair again.",
+      "This device was removed. Unlock to pair again.",
+    );
+    expect(document.body.textContent?.toLowerCase()).not.toContain(
+      "your computer",
     );
     // A person knows their computer, not its address.
     expect(document.body.textContent).not.toContain(PINNED.host);
@@ -828,7 +833,10 @@ describe("mobile entry", () => {
   });
 
   // A person knows their computer, not its address: the lock never shows one.
-  it("locked, the lock screen names what the unlock reaches without an address", async () => {
+  // Right after pairing the lock comes before the first link, so no name is
+  // known yet, and "your computer" would be a second word for the computer
+  // the next screen names (DL-686 item 3, the pairing proof's lock screen).
+  it("locked with no name kept, as right after pairing, the lock screen names no computer at all", async () => {
     const link = new FakeNativeLink();
     link.paired = PINNED;
     link.lock = { locked: true, enabled: true };
@@ -843,8 +851,9 @@ describe("mobile entry", () => {
     render(<App />);
 
     await screen.findByRole("heading", { name: /hylla is locked/i });
-    expect(document.body.textContent).toContain(
-      "Unlock to reach Hylla on your computer.",
+    expect(document.body.textContent).toContain("Unlock to reach Hylla.");
+    expect(document.body.textContent?.toLowerCase()).not.toContain(
+      "your computer",
     );
     expect(document.body.textContent).not.toContain(PINNED.host);
   });
@@ -1355,6 +1364,10 @@ describe("phone boot", () => {
       childList: true,
       characterData: true,
     });
+    // The names come after the title has drawn, as over a real link: answered
+    // at once, they would be in before the first paint, and a number drawn
+    // in their place could never be seen.
+    desktop.holds.add("pty_sessions");
     try {
       await bootPaired();
       const title = await screen.findByTestId(
@@ -1362,13 +1375,94 @@ describe("phone boot", () => {
         {},
         { timeout: 20_000 },
       );
+      await waitFor(() => expect(desktop.asked).toContain("pty_sessions"), {
+        timeout: 20_000,
+      });
+      const before = [title.getAttribute("aria-busy"), title.textContent];
+      desktop.release("pty_sessions");
       await waitFor(() => expect(title.textContent).toBe("workspace · zsh 2"), {
         timeout: 20_000,
       });
+      expect(before).toEqual(["true", "Reading the terminal's name"]);
       expect([...shown].filter((t) => /Terminal \d/.test(t))).toEqual([]);
     } finally {
       watch.disconnect();
     }
+  }, 90_000);
+
+  /**
+   * DL-686 item 2, proof p18/p19: the terminal on screen closes on the
+   * computer while another stays open. The phone lands on that terminal and
+   * names it, with one line naming the closed one; a board tab beside the
+   * closed tab is no terminal to land on.
+   */
+  it("lands on another open terminal, named, when the one on screen closes; never on the board beside it", async () => {
+    const row = (id: number) => ({
+      id,
+      shellPid: id * 111,
+      name: null,
+      command: "zsh",
+      folder: "/Users/me/workspace",
+      startedMs: 0,
+      outputMs: 0,
+      ended: null,
+      service: "/data/sessions.sock",
+      computer: "mac-1",
+    });
+    desktop.name = "Mac-104";
+    desktop.sessions = [
+      { id: 2, cols: 80, rows: 24, shell_pid: 222 },
+      { id: 3, cols: 80, rows: 24, shell_pid: 333 },
+    ];
+    desktop.ptySessions = [row(2), row(3)];
+    await bootPaired();
+    const title = await screen.findByTestId(
+      "phone-terminal-name",
+      {},
+      { timeout: 20_000 },
+    );
+    // The phone opens on the newest terminal.
+    await waitFor(() => expect(title.textContent).toBe("workspace · zsh 3"), {
+      timeout: 20_000,
+    });
+    const bar = screen.getByRole("navigation", { name: "Main" });
+    const open = async (name: string) => {
+      fireEvent.click(within(bar).getByRole("button", { name: /^Terminals/ }));
+      const list = await screen.findByTestId("terminals-list");
+      fireEvent.click(
+        within(list).getByRole("button", { name: new RegExp(name) }),
+      );
+      await waitFor(
+        () =>
+          expect(screen.getByTestId("phone-terminal-name").textContent).toBe(
+            name,
+          ),
+        { timeout: 20_000 },
+      );
+    };
+    // The board is opened beside zsh 3, then zsh 2, then zsh 3 again: the
+    // board is the closing tab's nearest neighbour.
+    fireEvent.click(within(bar).getByRole("button", { name: /^Board/ }));
+    await waitFor(() =>
+      expect(screen.queryByTestId("phone-terminal-name")).toBe(null),
+    );
+    await open("workspace · zsh 2");
+    await open("workspace · zsh 3");
+
+    desktop.sessions = desktop.sessions.filter((s) => s.id !== 3);
+    desktop.ptySessions = [row(2)];
+    desktop.emit("hylla:pty-sessions", { id: 3, closed: true });
+
+    await waitFor(
+      () =>
+        expect(document.body.textContent).toContain(
+          "Closed “workspace · zsh 3”. Now on “workspace · zsh 2”.",
+        ),
+      { timeout: 20_000 },
+    );
+    expect(screen.getByTestId("phone-terminal-name").textContent).toBe(
+      "workspace · zsh 2",
+    );
   }, 90_000);
 
   // Before the computer names its terminals, the place is held: a number would
@@ -1390,16 +1484,20 @@ describe("phone boot", () => {
   }, 90_000);
 
   /**
-   * The name is waited for only within the declared time a link check may
-   * take: a computer slow to say it never keeps the app from drawing. Past
-   * the bound the phone says so in its log and draws, and the name, once it
-   * comes, is learned and kept as on time.
+   * With a name kept, the screen already names the computer, so a newer name
+   * is waited for only within the declared time a link check may take: a
+   * computer slow to say it never keeps the app from drawing. Past the bound
+   * the phone says so in its log and draws by the kept name, and the name,
+   * once it comes, is learned and kept as on time.
    */
-  it("draws without the computer's name past the declared bound, and learns it when it comes", async () => {
+  it("with a name kept, draws by it past the declared bound, and learns the new one when it comes", async () => {
     desktop.name = "Mac-104";
     desktop.holdName = true;
     const started = Date.now();
-    await bootPaired({ "link.alive_check_ms": 300 });
+    await bootPaired({
+      "link.alive_check_ms": 300,
+      computer_names: { [PINNED.fingerprint]: "Mac-old" },
+    });
     const drewIn = Date.now() - started;
     const { knownDesktopName } = await import(
       "@/modules/terminal/lib/desktopName"
@@ -1413,9 +1511,63 @@ describe("phone boot", () => {
     expect([
       before,
       said.some((s) => s.includes("did not say its name within 300 ms")),
-    ]).toEqual([null, true]);
+    ]).toEqual(["Mac-old", true]);
     // Drawn on the bound, not on the test's own 60 s wait for the first mount.
     expect(drewIn).toBeLessThan(55_000);
+  }, 90_000);
+
+  /**
+   * DL-686 item 3, proof p01: the first link after pairing has no name kept.
+   * Drawn past the bound, the first screen said "Your computer has control."
+   * and later the computer's own name: two words for one computer. With no
+   * name kept, the phone says it is connecting until the computer has said
+   * its name, however long that takes, and the app's first paint names it.
+   */
+  it("with no name kept, as after pairing, says it is connecting until the computer says its name, then draws by it", async () => {
+    desktop.name = "Mac-104";
+    desktop.holdName = true;
+    desktop.link.paired = PINNED;
+    mockPhoneLocal({ ...shippedPhoneStore(), "link.alive_check_ms": 300 });
+    const seen: string[] = [];
+    const watch = new MutationObserver(() => {
+      seen.push(document.body.textContent ?? "");
+    });
+    watch.observe(document.body, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
+    try {
+      const MobileApp = await freshMobileApp();
+      render(<MobileApp />);
+      await waitFor(() => expect(desktop.asked).toContain("desktop_name"), {
+        timeout: 60_000,
+      });
+      // Well past the 300 ms bound a kept name is waited for.
+      await new Promise((r) => setTimeout(r, 1_500));
+      const waiting = [
+        screen.queryByRole("navigation", { name: "Main" }) !== null,
+        screen.queryByText(/connecting to the computer/i) !== null,
+      ];
+
+      desktop.sayName();
+      await screen.findByRole(
+        "navigation",
+        { name: "Main" },
+        { timeout: 60_000 },
+      );
+      const { knownDesktopName } = await import(
+        "@/modules/terminal/lib/desktopName"
+      );
+
+      expect(waiting).toEqual([false, true]);
+      expect(knownDesktopName()).toBe("Mac-104");
+      expect(
+        seen.filter((t) => t.toLowerCase().includes("your computer")),
+      ).toEqual([]);
+    } finally {
+      watch.disconnect();
+    }
   }, 90_000);
 
   /**

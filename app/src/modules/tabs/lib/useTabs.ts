@@ -219,6 +219,26 @@ export function nextActiveInSpace(
   return (sameSpace[idx - 1] ?? sameSpace[idx + 1]).id;
 }
 
+/**
+ * The terminal a phone lands on when the terminal tab `closingId` goes: the
+ * nearest other terminal in its space, the one before it first, as
+ * {@link nextActiveInSpace} picks. Null when no other terminal is open there,
+ * the one case the phone lands on the board (DL-686 item 2): a board or graph
+ * tab beside the closed one is no terminal to land on.
+ */
+export function terminalAfterClose(
+  tabs: readonly Tab[],
+  closingId: number,
+): number | null {
+  const closing = tabs.find((t) => t.id === closingId);
+  if (!closing) return null;
+  const sameSpace = tabs.filter((t) => t.spaceId === closing.spaceId);
+  const idx = sameSpace.findIndex((t) => t.id === closingId);
+  const isTerminal = (t: Tab) => t.kind === "terminal" && t.id !== closingId;
+  const before = sameSpace.slice(0, idx).reverse().find(isTerminal);
+  return (before ?? sameSpace.slice(idx + 1).find(isTerminal))?.id ?? null;
+}
+
 // Gap index is relative to the space's own strip, including the dragged tab.
 export function reorderTabsByGap(
   tabs: Tab[],

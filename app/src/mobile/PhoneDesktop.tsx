@@ -652,12 +652,14 @@ export function PhoneDesktop({
       link.onClose((reason) => down(reason.message, reason.close));
       // Before the app first draws: its first screen names the computer as
       // the computer names itself, never "your computer" (DL-686 item 3).
-      // Waited for only within the declared bound on a round trip: a slow
-      // computer never keeps the app from drawing.
+      // `learnComputerNameWithin` says how long that is waited for.
       if (!mountedRef.current) {
         const { alive } = await decl;
         if (!live) return;
         await learnComputerNameWithin(desktop.fingerprint, alive);
+        // A link that dropped while the name was asked drew nothing yet: the
+        // next dial asks again, and the phone keeps saying it is connecting.
+        if (link.closed) return;
       }
       if (!live) return;
       if (!mountedRef.current) {

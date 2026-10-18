@@ -112,7 +112,10 @@ import {
   useWorkspaceCwd,
 } from "@/modules/tabs";
 import { sessionName, shownName } from "@/modules/tabs/lib/sessionName";
-import { DEFAULT_SPACE_ID } from "@/modules/tabs/lib/useTabs";
+import {
+  DEFAULT_SPACE_ID,
+  terminalAfterClose,
+} from "@/modules/tabs/lib/useTabs";
 import { terminalTabCwd } from "@/modules/tabs/lib/useWorkspaceCwd";
 import {
   clearFocusedTerminal,
@@ -398,6 +401,32 @@ export default function App() {
     enabled: spacesHydrated,
   });
 
+  // Read by the closes below, which the desktop's word starts, not a render.
+  const activeIdRef = useRef(activeId);
+  useEffect(() => {
+    activeIdRef.current = activeId;
+  }, [activeId]);
+
+  // The phone's terminal tab `closingId` is going. The screen showing it lands
+  // on another open terminal, which it then names; only with none left does
+  // it land on the board (DL-686 item 2). A space is never left empty either,
+  // and the board needs no terminal.
+  const landAfterPhoneTerminal = useCallback(
+    (closingId: number) => {
+      const now = tabsRef.current;
+      const closing = now.find((t) => t.id === closingId);
+      if (closing === undefined) return;
+      const alone = !now.some(
+        (t) => t.id !== closingId && t.spaceId === closing.spaceId,
+      );
+      if (!alone && activeIdRef.current !== closingId) return;
+      const next = terminalAfterClose(now, closingId);
+      if (next !== null) setActiveId(next);
+      else openFeatureTab("kanban");
+    },
+    [setActiveId, openFeatureTab],
+  );
+
   // Tabs for terminals the desktop no longer has are closed and said so where
   // the link is.
   usePhoneLaunchMirror(
@@ -405,15 +434,7 @@ export default function App() {
     tabsRef,
     attachDesktopSessionTab,
     (gone) => {
-      const now = tabsRef.current;
-      const closing = now.find((t) => t.id === gone.tabId);
-      // A space is never left empty, and the board needs no terminal.
-      if (
-        closing !== undefined &&
-        !now.some((t) => t.id !== gone.tabId && t.spaceId === closing.spaceId)
-      ) {
-        openFeatureTab("kanban");
-      }
+      landAfterPhoneTerminal(gone.tabId);
       closeTab(gone.tabId);
       sayTabGone(
         `gone:${gone.tabId}`,
@@ -438,10 +459,8 @@ export default function App() {
         (t) => t.kind === "terminal" && hasLeaf(t.paneTree, leafId),
       );
       if (tab?.kind !== "terminal") return;
-      const lastInSpace =
-        leafIds(tab.paneTree).length === 1 &&
-        !now.some((t) => t.id !== tab.id && t.spaceId === tab.spaceId);
-      if (lastInSpace) openFeatureTab("kanban");
+      // Only the tab's last pane takes the tab with it.
+      if (leafIds(tab.paneTree).length === 1) landAfterPhoneTerminal(tab.id);
       // Read before the pane closes, and said by the name the terminal list
       // gave it: a line naming it by its folder names nothing the reader saw
       // in that list.
@@ -450,7 +469,7 @@ export default function App() {
       closePaneByLeaf(leafId);
       sayTabGone(`gone-leaf:${leafId}`, name, pty, listedComputer(), tab.id);
     });
-  }, [closePaneByLeaf, openFeatureTab]);
+  }, [closePaneByLeaf, landAfterPhoneTerminal]);
 
   // A pane whose terminal a person closed, wherever: it goes (DL-660 item 2).
   const closeClosedLeaf = useCallback(

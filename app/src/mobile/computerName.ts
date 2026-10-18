@@ -46,18 +46,28 @@ export async function loadKeptComputerName(
 
 /**
  * {@link learnComputerName}, waited for before the app first draws, so the
- * first screen names the computer, but only within `wait`: the declared time
- * a link check may take (`link.alive_check_ms`), the bound on any round trip
- * the phone waits on. Past it, or with no usable bound, the phone says so in
- * its log and draws; the name, once it comes, is learned and kept anyway,
- * and every line showing the computer takes it up then. True when the name
- * was asked and answered in time.
+ * first screen names the computer.
+ *
+ * With no name kept, as on the first link after pairing, it is waited for in
+ * full: drawn without it, the app would call the computer "your computer" and
+ * then its own name, two words for one computer (DL-686 item 3). The phone
+ * says it is connecting meanwhile. Only an answer ends the wait: the name, the
+ * computer's refusal, or the link dropping, which rejects every call on it.
+ *
+ * With a name kept, the screen already names the computer, so the newer name
+ * is waited for only within `wait`: the declared time a link check may take
+ * (`link.alive_check_ms`), the bound on any round trip the phone waits on.
+ * Past it, or with no usable bound, the phone says so in its log and draws;
+ * the name, once it comes, is learned and kept anyway, and every line showing
+ * the computer takes it up then. True when the name was asked and answered in
+ * time.
  */
 export async function learnComputerNameWithin(
   fingerprint: string,
   wait: AliveDeclaration,
 ): Promise<boolean> {
   const learning = learnComputerName(fingerprint).then(() => true);
+  if (knownDesktopName() === null) return learning;
   if (!wait.ok) {
     console.error(
       `hylla: the app draws before the computer says its name, since ${wait.problem}; the name shows once it comes.`,
