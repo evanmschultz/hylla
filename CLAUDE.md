@@ -22,6 +22,10 @@
 > session it is for (`to: ["orch"]` and so on) or sent with `notify: false`. Status goes on the card,
 > silently.
 >
+> **MORE THAN TWO QUESTIONS FOR HIM: ONE `Q:` CARD, EACH QUESTION ASKED SEPARATELY ON IT**
+> (`hylla_question_ask`, one per decision), so he answers each with one word. A session without that
+> tool sends its questions to the orchestrator, who asks them.
+>
 > **SEARCH THE BOARD BEFORE YOU ASK OR CREATE.** A top-level session (orchestrator, planner,
 > builders) searches with `hylla_board_search` mode `mixed`, so a card is found by meaning as well as
 > by its words. A subagent searches by keyword only; `.claude/hooks/board_write_guard.py` refuses
