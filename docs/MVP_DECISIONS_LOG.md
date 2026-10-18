@@ -20419,3 +20419,23 @@ keeps hearing new items; a recipient change leaves no history line.
 Broken if: an unattended update loses an unsaved edit or a draft; a kept edit is written into the
 file or a kept draft is sent without the person; an update with the setting on asks or waits; one
 with it off quits past unsaved work; the update is not announced after it.
+
+## DL-690 · TWO BUILDERS: AN ANTHROPIC (OPUS) BUILDER AND AN OPENAI BUILDER, ONE RUST SLOT EACH, ORCH STAYS THE ONLY COMMITTER (dev-ruled 2026-10-18, card acd60621, answer "1. Ok 2. … I don't think we need the cross family right now … 3. Cool … 4. Yes 5. Yes"; amends DL-392)
+
+1. **Two builder sessions, both in Claude Code:** an Anthropic builder on Opus, and an OpenAI builder
+   through the ocx proxy. The OpenAI builder takes well-specified, test-anchored work: flake fixes,
+   test gaps, tooling and CI, dependency upkeep, mechanical refactors, front-end fixes with a clear
+   screenshot target. The Anthropic builder takes design-heavy or risky work: storage, ingest, trust
+   and security, the terminal daemon, new features from rulings, anything touching a ruling's scope.
+   This amends DL-392 for the OpenAI builder's lanes only; every other workflow agent stays on Opus.
+2. **No cross-family check for now.** Each lane keeps its own independent check, in its own family.
+   Cross-family review is a Hylla workflow users can set up; it is not our process today.
+3. **One Rust slot each** (the two-slot limit of DL-431 stands); up to three front-end lanes shared;
+   the load rule (DL-600 item 1) holds.
+4. **Every lane has its own branch, worktree and build dirs** (`lanes.py`); two builders never share a
+   lane. The orchestrator stays the only one who commits, lands and opens pull requests (HYLLA §6).
+5. **Ready is the queue.** The orchestrator tags each card for one builder; a builder takes it by
+   moving it to Running. Builders talk on the board.
+
+Broken if: an OpenAI builder lane takes design-heavy or ruling-scope work; a builder commits, lands or
+opens a pull request; two builders share a lane; more than two Rust lanes run at once.
