@@ -68,7 +68,12 @@ pub fn arch_note(arch: &str) -> String {
         )
     }
 }
-/// act's default `ubuntu-latest` image is a bare Node image without sudo or the runner toolset
+/// The one Linux runner label the workflows name. act runs a job only when `-P` maps its
+/// `runs-on` label, so a workflow job on any other Linux label is skipped by act, and the local
+/// tier passes without running it; `workflow_drift` refuses that label.
+pub const UBUNTU_LABEL: &str = "ubuntu-24.04";
+
+/// act's default Ubuntu image is a bare Node image without sudo or the runner toolset
 /// the workflows' setup steps assume; naming this one also skips act's interactive first-run
 /// image prompt, which would hang a hook.
 ///
@@ -80,10 +85,11 @@ pub fn arch_note(arch: &str) -> String {
 /// WHY a digest: `runner-latest` is a floating tag, so the toolset — and the user it runs as —
 /// could change under us at pull time with nobody deciding it. This is the multi-arch index digest
 /// of `runner-latest`, built 2026-08-15, past the 72h window and the newest the registry serves.
-/// Re-evaluate when the hosted `ubuntu-latest` image moves a major Ubuntu release.
+/// Re-evaluate when [`UBUNTU_LABEL`] moves a major Ubuntu release.
 pub const RUNNER_IMAGE: &str = "catthehacker/ubuntu@sha256:\
      27043bae70b35fd8a5af1ca3a7e3e45e33595a9b7701cd7cc9232027d9fca773";
-pub const UBUNTU_IMAGE: &str = "ubuntu-latest=catthehacker/ubuntu@sha256:\
+/// `-P` takes `<label>=<image>`: [`UBUNTU_LABEL`] mapped to [`RUNNER_IMAGE`].
+pub const UBUNTU_IMAGE: &str = "ubuntu-24.04=catthehacker/ubuntu@sha256:\
      27043bae70b35fd8a5af1ca3a7e3e45e33595a9b7701cd7cc9232027d9fca773";
 
 /// Asks the image who its steps run as, the same way act starts them: no `--user`, so the image's
@@ -1795,7 +1801,7 @@ mod tests {
         assert_eq!(at("-j"), "lint");
         assert_eq!(at("-W"), CI_WORKFLOW);
         assert_eq!(at("--container-architecture"), "linux/arm64");
-        assert!(at("-P").starts_with("ubuntu-latest="));
+        assert!(at("-P").starts_with(&format!("{UBUNTU_LABEL}=")));
         assert_eq!(
             at("--container-options").split_whitespace().next(),
             Some(CONTAINER_INIT)
@@ -1821,7 +1827,7 @@ mod tests {
     /// reason hosted CI never produces.
     #[test]
     fn the_container_mirrors_a_hosted_runner_non_root_with_an_init() {
-        assert_eq!(UBUNTU_IMAGE, format!("ubuntu-latest={RUNNER_IMAGE}"));
+        assert_eq!(UBUNTU_IMAGE, format!("{UBUNTU_LABEL}={RUNNER_IMAGE}"));
         let (repo, digest) = RUNNER_IMAGE
             .split_once("@sha256:")
             .expect("pinned by digest");
