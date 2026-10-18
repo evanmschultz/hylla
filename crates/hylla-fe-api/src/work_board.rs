@@ -1322,11 +1322,15 @@ fn board_entry(
     // Shared with every other board reader, so "changed since" means one thing.
     let updated_seq = write_number(head.thread_latest(&id)?);
     let touched_seq = write_number(head.card_touched(&id)?);
-    let step_of = head
-        .edges_from(&id)?
-        .into_iter()
+    let edges = head.edges_from(&id)?;
+    let step_of = edges
+        .iter()
         .find(|e| e.kind == WorkEdgeKind::StepOf)
-        .map(|e| e.to);
+        .map(|e| e.to.clone());
+    let parent = edges
+        .iter()
+        .find(|e| e.kind == WorkEdgeKind::ChildOf)
+        .map(|e| e.to.as_str().to_owned());
     // A run's card keeps its column in its body; a card tied to no run
     // carries a column field, and one with neither has no place on the board.
     let run_node = match (step_of, card.column) {
@@ -1375,6 +1379,7 @@ fn board_entry(
                 touched_seq,
                 thread_held: true,
                 links: kanban_links(card.links),
+                parent,
             };
             // Archived means off the board, into the Archived lane; the card
             // and its thread stay stored.
@@ -1511,6 +1516,7 @@ pub async fn kanban_board(
         archived_cards,
         archived_count,
         archived_lane_shown: looks.archived_lane_shown,
+        sub_cards_separate: looks.sub_cards_separate,
         card_kinds: looks.card_kinds,
         entry_labels: looks.entry_labels,
         colours: looks.colours,
@@ -1520,6 +1526,7 @@ pub async fn kanban_board(
 /// The board's own declarations beside its columns.
 pub(crate) struct BoardLooks {
     pub(crate) archived_lane_shown: bool,
+    pub(crate) sub_cards_separate: bool,
     pub(crate) card_kinds: Vec<KanbanTag>,
     pub(crate) entry_labels: Vec<KanbanTag>,
     pub(crate) colours: Vec<String>,
@@ -1539,6 +1546,7 @@ pub(crate) async fn board_looks(settings: &SettingsDb) -> Result<BoardLooks, Kan
     };
     Ok(BoardLooks {
         archived_lane_shown: settings.board_archived_lane().await?.shown,
+        sub_cards_separate: settings.board_sub_cards().await?.separate,
         card_kinds: tags(
             settings
                 .board_tags(hylla_settings::BoardTags::CardKinds)
@@ -1810,6 +1818,11 @@ pub(crate) fn looks_fingerprint(looks: &BoardLooks) -> u64 {
     } else {
         "lane:hidden".to_owned()
     }];
+    // Only the switched-on view adds a name, so a board as shipped keeps the
+    // fingerprint every reader already holds.
+    if looks.sub_cards_separate {
+        names.push("sub_cards:separate".to_owned());
+    }
     for (what, tags) in [("kind", &looks.card_kinds), ("label", &looks.entry_labels)] {
         for t in tags {
             names.push(format!(
@@ -2130,6 +2143,13 @@ pub enum CardChangeError {
     /// A title or text refused by its declared limit or shape.
     #[error(transparent)]
     Refused(WorkError),
+    /// A card put under itself, under one of its own sub-cards, or under a
+    /// card that is not on the board, in the person's words.
+    #[error("{why} Nothing was changed.")]
+    ParentRefused {
+        /// Why, as the person reads it.
+        why: &'static str,
+    },
     /// A link the new text makes was refused; nothing was changed.
     #[error(transparent)]
     Link(Box<crate::card_write::CardWriteError>),
@@ -2188,6 +2208,18 @@ impl CardChangeError {
                 | WorkError::TooLong { .. }
                 | WorkError::EmptyBody { .. }
                 | WorkError::BadTag { .. }) => Self::Refused(w),
+                WorkError::SelfParent { .. } => Self::ParentRefused {
+                    why: "A card cannot go under itself.",
+                },
+                WorkError::ParentLoop { .. } => Self::ParentRefused {
+                    why: "That card is already under this one, so this would make a loop.",
+                },
+                WorkError::UnknownParent { .. } | WorkError::WrongKind { .. } => {
+                    Self::ParentRefused { why: PARENT_GONE }
+                }
+                WorkError::NotABoardCard { id } if id.as_str() != card_id => Self::ParentRefused {
+                    why: "A card can only go under a card on the board.",
+                },
                 other => change_refused(card_id, other),
             },
             B::Settings(s) => match *s {
@@ -2203,6 +2235,10 @@ impl CardChangeError {
         }
     }
 }
+
+/// Why a re-parent is refused when the parent named is not a card on the
+/// board, as the person reads it.
+pub(crate) const PARENT_GONE: &str = "That card is not on the board any more.";
 
 /// The card `card_id` at HEAD, refused unless it is the version the caller
 /// showed.
@@ -3015,6 +3051,7 @@ mod tests {
                 touched_seq: answered.value() / Snapshot::SCALE,
                 thread_held: true,
                 links: Vec::new(),
+                parent: None,
             }]
         );
     }

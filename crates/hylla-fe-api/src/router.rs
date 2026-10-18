@@ -40,10 +40,10 @@ use tokio::sync::Mutex;
 use crate::{
     ArchivedLaneRequest, ArtifactSummary, BoardColumnRequest, BoardTagRequest, CardAnswerRequest,
     CardArchiveRequest, CardChangeOutcome, CardDeleteOutcome, CardDeleteRequest, CardEditRequest,
-    CardMoveRequest, CardPinRequest, CardStyleRequest, EnrichmentCoverage, FeApi, FeError,
-    GraphView, GraphViewQuery, IngestRequest, IngestSummary, KanbanBoard, KanbanCardVersion,
-    KanbanColumn, NodeDetail, SearchRequest, WorkflowEvent, WorkflowEventPage,
-    WorkflowStartOutcome, WorkflowStartRequest,
+    CardMoveRequest, CardPinRequest, CardReparentRequest, CardStyleRequest, EnrichmentCoverage,
+    FeApi, FeError, GraphView, GraphViewQuery, IngestRequest, IngestSummary, KanbanBoard,
+    KanbanCardVersion, KanbanColumn, NodeDetail, SearchRequest, SubCardsRequest, WorkflowEvent,
+    WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest,
     card_answer::{CardAnswerError, CardAnswerRunner},
     parse_node_id,
     work_board::{
@@ -367,9 +367,11 @@ pub fn router(state: RouterState) -> Router {
         .route("/card_pin", post(card_pin_route))
         .route("/card_edit", post(card_edit_route))
         .route("/card_style", post(card_style_route))
+        .route("/card_reparent", post(card_reparent_route))
         .route("/card_history", get(card_history_route))
         .route("/board_column", post(board_column_route))
         .route("/board_archived_lane", post(board_archived_lane_route))
+        .route("/board_sub_cards", post(board_sub_cards_route))
         .route("/board_session_remove", post(board_session_remove_route))
         .route("/board_sessions", get(board_sessions_get))
         .route("/board_sessions_set", post(board_sessions_set))
@@ -1154,6 +1156,19 @@ async fn card_style_route(
     ))
 }
 
+/// `POST /card_reparent`: the person puts a card under another card, or
+/// takes it out from under its parent.
+async fn card_reparent_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<CardReparentRequest>,
+) -> Result<Json<CardChangeOutcome>, SettingsHttpError> {
+    let person = board_person(&state)?;
+    Ok(Json(
+        crate::board_control::kanban_card_reparent(&state.work, &state.settings, req, person)
+            .await?,
+    ))
+}
+
 /// `GET /card_history?card_id=…`: every stored version of a card.
 async fn card_history_route(
     State(state): State<RouterState>,
@@ -1192,6 +1207,18 @@ async fn board_archived_lane_route(
     let _guard = state.settings_write.lock().await;
     Ok(Json(
         crate::board_control::board_archived_lane_set(&state.settings, req).await?,
+    ))
+}
+
+/// `POST /board_sub_cards`: the person shows sub-cards as their own cards, or
+/// inside their parent.
+async fn board_sub_cards_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<SubCardsRequest>,
+) -> Result<Json<SubCardsRequest>, SettingsHttpError> {
+    let _guard = state.settings_write.lock().await;
+    Ok(Json(
+        crate::board_control::board_sub_cards_set(&state.settings, req).await?,
     ))
 }
 
@@ -1775,9 +1802,9 @@ impl From<CardChangeError> for SettingsHttpError {
             CardChangeError::UnknownCard { .. } | CardChangeError::NoSuchSession { .. } => {
                 SettingsHttpError::NotFound(e.to_string())
             }
-            CardChangeError::NotABoardCard { .. } | CardChangeError::UndeclaredColumn { .. } => {
-                SettingsHttpError::Bad(e.to_string())
-            }
+            CardChangeError::NotABoardCard { .. }
+            | CardChangeError::UndeclaredColumn { .. }
+            | CardChangeError::ParentRefused { .. } => SettingsHttpError::Bad(e.to_string()),
             CardChangeError::Drift { .. }
             | CardChangeError::ColumnNotEmpty { .. }
             | CardChangeError::ColumnGoing { .. }
@@ -5076,6 +5103,175 @@ mod tests {
                 .is_err(),
             "the column is gone"
         );
+    }
+
+    /// The nesting routes over real stores (DL-665 items 1-3): the person
+    /// puts a card under another and takes it out, each time only the parent
+    /// link changing; a card under itself, a loop, a stale version and a
+    /// parent gone are 4xx refusals in the person's words that change
+    /// nothing; and the sub-card view switch is read back on the board.
+    #[tokio::test]
+    async fn nesting_routes_reparent_and_switch_the_sub_card_view() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let work = empty_work().await;
+        let cols = hylla_work::board_columns(&settings)
+            .await
+            .expect("columns")
+            .declared()
+            .expect("declared");
+        let mut made = Vec::new();
+        for (key, column) in [("p", "backlog"), ("c", "ready")] {
+            made.push(
+                work.create_card(
+                    hylla_work::NewCard {
+                        key: key.into(),
+                        author: hylla_work::Author::new("agent").expect("author"),
+                        title: key.into(),
+                        column: column.into(),
+                        body: "b".into(),
+                        to: Vec::new(),
+                    },
+                    &cols,
+                )
+                .await
+                .expect("card"),
+            );
+        }
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let state = RouterState::new(api, settings.clone(), work)
+            .await
+            .expect("state")
+            .with_board_person(hylla_work::Author::new("developer").expect("person"));
+        let app = router(state);
+        let send = |path: &str, body: Option<serde_json::Value>| {
+            let request = match body {
+                Some(body) => axum::http::Request::post(path)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_string())),
+                None => axum::http::Request::get(path).body(Body::empty()),
+            }
+            .expect("request");
+            let app = app.clone();
+            async move {
+                let response = oneshot(app, request).await.expect("infallible");
+                let status = response.status();
+                let bytes = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
+                    .await
+                    .expect("body");
+                (
+                    status,
+                    serde_json::from_slice::<serde_json::Value>(&bytes)
+                        .unwrap_or_else(|_| serde_json::json!(String::from_utf8_lossy(&bytes))),
+                )
+            }
+        };
+        let (p, c) = (made[0].clone(), made[1].clone());
+        let id = |card: &hylla_work::WorkNode| card.id.as_str().to_owned();
+        let free = |board: &serde_json::Value, card: &str| {
+            board["free_cards"]
+                .as_array()
+                .expect("cards")
+                .iter()
+                .find(|x| x["id"] == serde_json::json!(card))
+                .expect("listed")
+                .clone()
+        };
+
+        let (status, board) = send("/kanban_board", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(board["sub_cards_separate"], serde_json::json!(false));
+        assert!(
+            free(&board, &id(&c)).get("parent").is_none(),
+            "a card under none carries no parent"
+        );
+
+        let (status, attached) = send(
+            "/card_reparent",
+            Some(serde_json::json!({
+                "card_id": id(&c), "card_version": c.uuid.to_string(), "parent_id": id(&p),
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{attached}");
+        assert_eq!(attached["column"], serde_json::json!("ready"));
+        let (_, board) = send("/kanban_board", None).await;
+        let child = free(&board, &id(&c));
+        assert_eq!(child["parent"], serde_json::json!(id(&p)));
+        assert_eq!(child["column"], serde_json::json!("ready"));
+        let line = child["comments"]
+            .as_array()
+            .expect("thread")
+            .last()
+            .expect("line")
+            .clone();
+        assert_eq!(line["change"]["action"], serde_json::json!("reparented"));
+        assert_eq!(line["author"], serde_json::json!("developer"));
+
+        // Refusals: a loop, a card under itself, a stale version, a parent gone.
+        let p_now = free(&board, &id(&p));
+        let gone = format!("{}x", id(&p));
+        for (body, expect, words) in [
+            (
+                serde_json::json!({"card_id": id(&p), "card_version": p_now["version"], "parent_id": id(&c)}),
+                StatusCode::BAD_REQUEST,
+                "would make a loop",
+            ),
+            (
+                serde_json::json!({"card_id": id(&p), "card_version": p_now["version"], "parent_id": id(&p)}),
+                StatusCode::BAD_REQUEST,
+                "cannot go under itself",
+            ),
+            (
+                serde_json::json!({"card_id": id(&c), "card_version": c.uuid.to_string()}),
+                StatusCode::CONFLICT,
+                "reload and try again",
+            ),
+            (
+                serde_json::json!({"card_id": id(&p), "card_version": p_now["version"], "parent_id": gone}),
+                StatusCode::BAD_REQUEST,
+                "not on the board",
+            ),
+        ] {
+            let (status, answer) = send("/card_reparent", Some(body.clone())).await;
+            assert_eq!(status, expect, "{body}: {answer}");
+            assert!(answer.to_string().contains(words), "{body}: {answer}");
+        }
+        let (_, board) = send("/kanban_board", None).await;
+        assert!(free(&board, &id(&p)).get("parent").is_none());
+        assert_eq!(free(&board, &id(&p))["version"], p_now["version"]);
+
+        let (status, detached) = send(
+            "/card_reparent",
+            Some(serde_json::json!({"card_id": id(&c), "card_version": attached["version"]})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{detached}");
+        let (_, board) = send("/kanban_board", None).await;
+        assert!(free(&board, &id(&c)).get("parent").is_none());
+
+        let (status, view) = send(
+            "/board_sub_cards",
+            Some(serde_json::json!({"separate": true})),
+        )
+        .await;
+        assert_eq!(
+            (status, &view["separate"]),
+            (StatusCode::OK, &serde_json::json!(true))
+        );
+        let (_, board) = send("/kanban_board", None).await;
+        assert_eq!(board["sub_cards_separate"], serde_json::json!(true));
+        let (status, _) = send(
+            "/board_sub_cards",
+            Some(serde_json::json!({"separate": true, "extra": 1})),
+        )
+        .await;
+        assert!(status.is_client_error(), "unknown fields are refused");
     }
 
     /// The board-control routes over real stores: place, pin, edit (sized by

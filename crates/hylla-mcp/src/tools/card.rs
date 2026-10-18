@@ -2,14 +2,14 @@
 //! `hylla_card_batch` for a card-pinned agent; `hylla_board_get`,
 //! `hylla_board_columns`, `hylla_board_column_change`, `hylla_card_create`,
 //! `hylla_card_move`, `hylla_card_pin`, `hylla_card_edit`, `hylla_card_style`,
-//! `hylla_card_history`, `hylla_card_{archive,unarchive}`,
+//! `hylla_card_reparent`, `hylla_card_history`, `hylla_card_{archive,unarchive}`,
 //! `hylla_card_delete`, `hylla_card_attach`, `hylla_question_{ask,answer}` and
 //! `hylla_board_batch` for the orchestrator; `hylla_card_{get,comment,outcome}`,
 //! `hylla_board_entry_get` and `hylla_card_children` for both; and
 //! `hylla_card_ack` for any serve started with `--board-channel`, which records
 //! that its author read an item a channel event brought.
 //!
-//! Every change to a card's place, pin, archive, text or look goes through
+//! Every change to a card's place, pin, archive, parent, text or look goes through
 //! [`Board`], so it writes the line in the card's thread that every surface
 //! writes. A column whose cards are the person's alone is not an agent's: its
 //! cards read as absent, and no agent puts a card there (DL-574 item 3).
@@ -60,8 +60,9 @@ use futures::TryStreamExt;
 use hylla_model::{NodeId, NodeQuery, Snapshot};
 use hylla_work::settings_request::DecisionsAhead;
 use hylla_work::{
-    Author, Board, BoardControlError, CorpusRef, CorpusTarget, EntryMeta, NewCard, NewQuestion,
-    NewWorkNode, WorkEdgeKind, WorkError, WorkGraph, WorkHead, WorkLimits, WorkNode, WorkNodeKind,
+    Author, Board, BoardChange, BoardControlError, CorpusRef, CorpusTarget, EntryMeta, NewCard,
+    NewQuestion, NewWorkNode, WorkEdgeKind, WorkError, WorkGraph, WorkHead, WorkLimits, WorkNode,
+    WorkNodeKind,
 };
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
@@ -678,6 +679,8 @@ impl CardToolError {
             WorkError::InvalidRef { .. } | WorkError::DuplicateRef { .. } => "ref-invalid",
             WorkError::UnknownRef { .. } => "ref-not-found",
             WorkError::UnknownParent { .. } => "parent-not-found",
+            WorkError::SelfParent { .. } => "parent-self",
+            WorkError::ParentLoop { .. } => "parent-loop",
             WorkError::EmptyTitle | WorkError::BadTitle { .. } => "title-invalid",
             WorkError::EmptyBody { .. } => "body-empty",
             WorkError::TooLong { .. } => "too-long",
@@ -752,7 +755,7 @@ impl CardToolError {
 pub(crate) const BOARD_WRITE_FORBIDDEN: &str = "board-write-forbidden";
 
 /// Board-state writes: no agent reaches one, its own card included.
-const BOARD_STATE_WRITES: [&str; 9] = [
+const BOARD_STATE_WRITES: [&str; 10] = [
     "hylla_card_move",
     "hylla_card_archive",
     "hylla_card_unarchive",
@@ -760,6 +763,7 @@ const BOARD_STATE_WRITES: [&str; 9] = [
     "hylla_card_pin",
     "hylla_card_edit",
     "hylla_card_style",
+    "hylla_card_reparent",
     "hylla_board_column_change",
     BOARD_BATCH,
 ];
@@ -913,7 +917,9 @@ impl CardToolError {
                     Some(("column", column.clone()))
                 }
                 WorkError::UnknownRef { id } => Some(("work_ref", id.to_string())),
-                WorkError::UnknownParent { id } => Some(("parent", id.to_string())),
+                WorkError::UnknownParent { id } | WorkError::ParentLoop { parent: id, .. } => {
+                    Some(("parent", id.to_string()))
+                }
                 WorkError::StillReferenced { node, .. } => Some(("node", node.to_string())),
                 WorkError::TooLong { field, .. } | WorkError::EmptyBody { field } => {
                     Some(("field", (*field).to_owned()))
@@ -1219,6 +1225,23 @@ pub struct CardStyleParams {
     /// One of the board's colours; `""` clears it. Omitted: unchanged.
     #[serde(default)]
     pub colour: Option<String>,
+}
+
+/// `hylla_card_reparent` input.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CardReparentParams {
+    /// The card's key, as `card_id` in `hylla_board_get`.
+    pub card_key: String,
+    /// Who moves it.
+    pub author: String,
+    /// The key of the card to put it under; `""` takes it out from under its
+    /// parent.
+    pub parent_card_key: String,
+    /// The card's `version` as last read; a card changed since is refused as
+    /// `drift`. Omitted: the card as it is now.
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 /// `hylla_card_history` input.
@@ -2326,8 +2349,11 @@ pub struct WorkEntryDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notify: Option<bool>,
     /// The board change a `board_change` line records: `action` (moved,
-    /// reordered, pinned, unpinned, archived, restored, edited, styled) and
-    /// its details.
+    /// reordered, pinned, unpinned, archived, restored, edited, styled,
+    /// reparented) and its details. A `reparented` line names the parent it
+    /// left (`from`) and the one it went under (`to`), each a card node id
+    /// and absent for none; a parent the caller cannot see is left out and
+    /// `hidden` names which end it was.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub change: Option<serde_json::Value>,
     /// Who wrote it.
@@ -2562,7 +2588,7 @@ pub struct CardChildDto {
 pub struct CardChildrenOutput {
     /// The parent card's key.
     pub card_id: String,
-    /// This page's children, oldest first.
+    /// This page's children, in the order they came under the card.
     pub children: Vec<CardChildDto>,
     /// Children this caller can read, across all pages.
     pub total: usize,
@@ -2663,20 +2689,62 @@ fn entry_kind(node: &WorkNode) -> &'static str {
     }
 }
 
+/// Whether the caller may see the card `id`: `false` for one in the person's
+/// own columns, which no agent sees (DL-574 item 3).
+type Shows<'a> = &'a dyn Fn(&NodeId) -> bool;
+
+/// The board change `node` records, as an agent reads it. A parent the
+/// caller cannot see is left out, and `hidden` names which end it was, so no
+/// private card's id reaches an agent.
+fn change_wire(node: &WorkNode, shows: Shows<'_>) -> Result<Option<serde_json::Value>, WorkError> {
+    let Some(change) = &node.change else {
+        return Ok(None);
+    };
+    let mut change = change.clone();
+    let mut hidden = Vec::new();
+    if let BoardChange::Reparented { from, to } = &mut change {
+        for (end, id) in [("from", from), ("to", to)] {
+            if id.as_ref().is_some_and(|id| !shows(id)) {
+                *id = None;
+                hidden.push(end);
+            }
+        }
+    }
+    let mut value = serde_json::to_value(&change).map_err(|e| WorkError::Corrupt {
+        id: node.id.clone(),
+        reason: format!("board change: {e}"),
+    })?;
+    if !hidden.is_empty()
+        && let Some(object) = value.as_object_mut()
+    {
+        object.insert("hidden".to_owned(), serde_json::json!(hidden));
+    }
+    Ok(Some(value))
+}
+
+/// The [`Shows`] answer for a read pinned at `head`: a card is hidden while
+/// its column, as pending decisions leave it, is one of `private`. A card no
+/// longer on the board carries nothing private.
+fn shows_in<'a>(
+    head: &'a WorkHead,
+    ahead: &'a DecisionsAhead,
+    private: &'a BTreeSet<String>,
+) -> impl Fn(&NodeId) -> bool + 'a {
+    move |id: &NodeId| match head.node(id) {
+        Ok(card) => !ahead
+            .column_of(id, card.column.as_deref())
+            .is_some_and(|c| private.contains(c)),
+        Err(_) => true,
+    }
+}
+
 fn entry(
     head: &WorkHead,
     names: Option<&hylla_settings::BoardNames>,
     node: WorkNode,
+    shows: Shows<'_>,
 ) -> Result<WorkEntryDto, WorkError> {
-    let change = node
-        .change
-        .as_ref()
-        .map(serde_json::to_value)
-        .transpose()
-        .map_err(|e| WorkError::Corrupt {
-            id: node.id.clone(),
-            reason: format!("board change: {e}"),
-        })?;
+    let change = change_wire(&node, shows)?;
     Ok(WorkEntryDto {
         attachments: attachments_on(head, &node.id)?,
         links: link_dtos(head, names, &node.links)?,
@@ -2831,6 +2899,7 @@ fn card_view(
     id: &NodeId,
     created: Snapshot,
     position: Option<usize>,
+    shows: Shows<'_>,
 ) -> Result<CardDto, WorkError> {
     let mut comments = Vec::new();
     let mut questions = Vec::new();
@@ -2849,13 +2918,13 @@ fn card_view(
                 if node.escalated {
                     topped = topped.max(read.window.version_start);
                 }
-                comments.push(entry(head, names, node)?);
+                comments.push(entry(head, names, node, shows)?);
             }
-            WorkNodeKind::Outcome => outcomes.push(entry(head, names, node)?),
+            WorkNodeKind::Outcome => outcomes.push(entry(head, names, node, shows)?),
             WorkNodeKind::Question => {
                 let mut answers = Vec::new();
                 for answer in head.sources_into(&node.id, WorkEdgeKind::Answers) {
-                    answers.push(entry(head, names, head.node(&answer)?)?);
+                    answers.push(entry(head, names, head.node(&answer)?, shows)?);
                 }
                 let mut follow_ups = Vec::new();
                 for source in head.sources_into(&node.id, WorkEdgeKind::CausedBy) {
@@ -2899,13 +2968,15 @@ fn card_view(
     }
     questions.sort_by(|(a, qa), (b, qb)| a.cmp(b).then_with(|| qa.node_id.cmp(&qb.node_id)));
     let questions: Vec<QuestionDto> = questions.into_iter().map(|(_, q)| q).collect();
+    // A parent in the person's own columns is not there to an agent, so the
+    // card reads as under none.
     let parent_card_id = match head
         .edges_from(&card.id)?
         .into_iter()
         .find(|e| e.kind == WorkEdgeKind::ChildOf)
     {
-        Some(parent) => Some(head.key(&parent.to)?.to_owned()),
-        None => None,
+        Some(parent) if shows(&parent.to) => Some(head.key(&parent.to)?.to_owned()),
+        Some(_) | None => None,
     };
     let counts = ThreadCounts {
         comments: comments.len(),
@@ -3127,6 +3198,7 @@ impl HyllaServer {
             .as_deref()
             .and_then(|column| order.position(column, &card.id));
         let names = self.names_for_links(TOOL).await?;
+        let private = self.private_columns(TOOL).await?;
         let mut view = card_view(
             &head,
             names.as_ref(),
@@ -3134,6 +3206,7 @@ impl HyllaServer {
             &card.id,
             first.window.version_start,
             position,
+            &shows_in(&head, &ahead, &private),
         )
         .map_err(work_err)?;
         // Decisions land first, so `counts.open_questions` is true either way.
@@ -3281,7 +3354,13 @@ impl HyllaServer {
                 let refs = node.refs.iter().map(CorpusRefWire::of).collect();
                 let title = node.title.clone();
                 BoardEntryDto {
-                    entry: entry(&head, names.as_ref(), node).map_err(work_err)?,
+                    entry: entry(
+                        &head,
+                        names.as_ref(),
+                        node,
+                        &shows_in(&head, &ahead, &private),
+                    )
+                    .map_err(work_err)?,
                     title,
                     open: is_question.then_some(answer_ids.is_empty()),
                     question_id,
@@ -3325,7 +3404,8 @@ impl HyllaServer {
         })
     }
 
-    /// The child cards of one card, by key and title, oldest first, paged
+    /// The child cards of one card, by key and title, in the order they came
+    /// under it, paged
     /// on request. Only children the caller itself could read are listed or
     /// counted: a card in the person's own columns, or one an agent does not
     /// reach, is neither, as on every board read.
@@ -3345,8 +3425,8 @@ impl HyllaServer {
         let head = work.head().await.map_err(work_err)?;
         let ahead = self.decisions_ahead(TOOL, work, &head).await?;
         let private = self.private_columns(TOOL).await?;
-        // `child_of` edges are written with the child, so their order is the
-        // order the children were made.
+        // A `child_of` edge opens when the child is made or put under this
+        // card, so their order is the order the children came under it.
         let mut readable = Vec::new();
         for id in head.sources_into(&parent.id, WorkEdgeKind::ChildOf) {
             let child = head.node(&id).map_err(work_err)?;
@@ -3689,6 +3769,7 @@ impl HyllaServer {
         // spends it.
         let limit = params.limit.map(|l| l as usize);
         let mut cards = Vec::with_capacity(shown.len());
+        let shows = shows_in(&head, &ahead, &private);
         for (key, card) in shown {
             let full = limit.is_some_and(|limit| cards.len() >= limit);
             if full && params.changed_since.is_none() {
@@ -3712,6 +3793,7 @@ impl HyllaServer {
                 &card.id,
                 first.window.version_start,
                 position,
+                &shows,
             )
             .map_err(work_err)?;
             // A decision ahead of the card's row changed what it reads, though
@@ -4765,6 +4847,41 @@ impl HyllaServer {
             .await
             .map_err(|source| CardToolError::board(TOOL, source))?;
         Ok(card_state(key, styled, None))
+    }
+
+    /// Puts a card under another card, or takes it out from under its parent.
+    /// The parent is reached and read as any card the caller names is, before
+    /// anything is written: one in the person's own columns, or one the
+    /// caller does not reach, is refused exactly as a key naming nothing.
+    pub(crate) async fn run_card_reparent(
+        &self,
+        params: CardReparentParams,
+    ) -> Result<CardStateOutput, CardToolError> {
+        const TOOL: &str = "hylla_card_reparent";
+        let (key, mut card, author) = self
+            .board_card(TOOL, &params.card_key, &params.author)
+            .await?;
+        let work = self.work_for(TOOL)?;
+        if let Some(version) = &params.version {
+            card = work
+                .as_shown(&card.id, version)
+                .await
+                .map_err(|source| CardToolError::refused_or_work(TOOL, source))?;
+        }
+        let parent = if params.parent_card_key.is_empty() {
+            None
+        } else {
+            let parent_key = self
+                .reached(TOOL, Some(&params.parent_card_key))?
+                .to_owned();
+            Some(self.existing_card(work, TOOL, &parent_key).await?.id)
+        };
+        let moved = self
+            .board_for(TOOL)?
+            .reparent(&card, &author, parent.as_ref())
+            .await
+            .map_err(|source| CardToolError::board(TOOL, source))?;
+        Ok(card_state(key, moved, None))
     }
 
     pub(crate) async fn run_card_history(
@@ -6468,7 +6585,7 @@ impl HyllaServer {
     /// Lists one card's child cards by key and title.
     #[tool(
         name = "hylla_card_children",
-        description = "Lists the child cards of one card by key, title and column, never their text, oldest first: read one with hylla_card_get. The orchestrator names any card with card_key, by its whole key or the start of exactly one key; a card-pinned agent names its own card and sees no child it cannot read. Only children you can read are listed or counted in total. limit pages the list: a cut is reported as truncated with next_cursor, which cursor takes for the next page."
+        description = "Lists the child cards of one card by key, title and column, never their text, in the order they came under it: read one with hylla_card_get. The orchestrator names any card with card_key, by its whole key or the start of exactly one key; a card-pinned agent names its own card and sees no child it cannot read. Only children you can read are listed or counted in total. limit pages the list: a cut is reported as truncated with next_cursor, which cursor takes for the next page."
     )]
     async fn hylla_card_children_tool(
         &self,
@@ -6655,6 +6772,21 @@ impl HyllaServer {
         Parameters(params): Parameters<CardStyleParams>,
     ) -> Result<Json<CardStateOutput>, rmcp::ErrorData> {
         self.run_card_style(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Puts a board card under another card, or takes it out.
+    #[tool(
+        name = "hylla_card_reparent",
+        description = "Orch-only: puts a board card under another card, or takes it out from under its parent with parent_card_key \"\". Only the parent link changes: the card keeps its id, text, thread, column and sub-cards, and moving a parent never moves its sub-cards. A card under itself, or under one of its own sub-cards, is refused. A version from the caller's last read refuses a card changed since as drift. Writes a line in the card's thread."
+    )]
+    async fn hylla_card_reparent_tool(
+        &self,
+        Parameters(params): Parameters<CardReparentParams>,
+    ) -> Result<Json<CardStateOutput>, rmcp::ErrorData> {
+        self.run_card_reparent(params)
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)

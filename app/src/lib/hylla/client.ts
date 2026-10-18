@@ -1202,6 +1202,18 @@ export interface HyllaClient {
     cardVersion: string,
     style: { kind?: string; colour?: string },
   ): Promise<CardChangeOutcome>;
+  /**
+   * Puts a card under another card, or with `null` takes it out from under
+   * its parent; only the parent link changes (HTTP 400 a card under itself,
+   * a loop, or a parent not on the board; 409 a card changed since).
+   */
+  kanbanCardReparent(
+    cardId: string,
+    cardVersion: string,
+    parentId: string | null,
+  ): Promise<CardChangeOutcome>;
+  /** Shows sub-cards as their own cards, or inside their parent. */
+  boardSubCardsSet(separate: boolean): Promise<{ separate: boolean }>;
   /** Every stored version of a card, oldest first. */
   kanbanCardHistory(cardId: string): Promise<KanbanCardVersion[]>;
   /**
@@ -2421,6 +2433,31 @@ class HyllaTransportClient implements HyllaClient {
     return t.kind === "tauri"
       ? tauriInvoke("hylla_card_style", { request })
       : httpRequest(t.baseUrl, "/card_style", { body: request });
+  }
+
+  /** Puts a card under another card, or with `null` takes it out. */
+  async kanbanCardReparent(
+    cardId: string,
+    cardVersion: string,
+    parentId: string | null,
+  ): Promise<CardChangeOutcome> {
+    const t = this.transport;
+    const request =
+      parentId === null
+        ? { card_id: cardId, card_version: cardVersion }
+        : { card_id: cardId, card_version: cardVersion, parent_id: parentId };
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_card_reparent", { request })
+      : httpRequest(t.baseUrl, "/card_reparent", { body: request });
+  }
+
+  /** Shows sub-cards as their own cards, or inside their parent. */
+  async boardSubCardsSet(separate: boolean): Promise<{ separate: boolean }> {
+    const t = this.transport;
+    const request = { separate };
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_board_sub_cards", { request })
+      : httpRequest(t.baseUrl, "/board_sub_cards", { body: request });
   }
 
   /** Every stored version of a card, oldest first. */

@@ -70,6 +70,8 @@ use uuid::Uuid;
 /// work nodes out of the corpus.
 const WORK_ARTIFACT_ID: &str = "hylla.work";
 const WORK_BRANCH: &str = "main";
+/// Key of the board's one nesting node ([`WorkNodeKind::Nesting`]).
+const NESTING_KEY: &str = "board";
 
 /// Kind of a work-graph node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -101,10 +103,14 @@ pub enum WorkNodeKind {
     /// One notice in the person's bell, kept until they clear it or open
     /// what it points to.
     Notice,
+    /// The board's one node every change of which card holds which lands
+    /// with, so two such changes that would together put a card under
+    /// itself cannot both succeed.
+    Nesting,
 }
 
 impl WorkNodeKind {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::Run,
         Self::Card,
         Self::Comment,
@@ -117,6 +123,7 @@ impl WorkNodeKind {
         Self::Order,
         Self::Column,
         Self::Notice,
+        Self::Nesting,
     ];
 
     /// Whether a node of this kind is something written for someone to read,
@@ -155,6 +162,7 @@ impl WorkNodeKind {
             Self::Order => "work.order",
             Self::Column => "work.column",
             Self::Notice => "work.notice",
+            Self::Nesting => "work.nesting",
         }
     }
 
@@ -365,6 +373,9 @@ fn what_changed(read: &WorkNode, now: Option<&WorkNode>) -> String {
     };
     if read.kind == WorkNodeKind::Order {
         return format!("another writer reordered the column {} first", now.body);
+    }
+    if read.kind == WorkNodeKind::Nesting {
+        return "another writer changed which card holds which first".to_owned();
     }
     if read.kind == WorkNodeKind::Column {
         return if now.removing.is_some() {
@@ -652,6 +663,17 @@ pub enum BoardChange {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         colour: Option<String>,
     },
+    /// The card was put under another card, or taken out from under one.
+    /// Only its parent link changed: its id, text, thread, column and
+    /// sub-cards stay as they were.
+    Reparented {
+        /// The card it was under; `None` for none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<NodeId>,
+        /// The card it is under now; `None` for none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<NodeId>,
+    },
 }
 
 impl BoardChange {
@@ -667,6 +689,7 @@ impl BoardChange {
             Self::Restored => "restored",
             Self::Edited { .. } => "edited",
             Self::Styled { .. } => "styled",
+            Self::Reparented { .. } => "reparented",
         }
     }
 }
@@ -1342,6 +1365,23 @@ pub enum WorkError {
         /// The missing id.
         id: NodeId,
     },
+    /// A card was asked to go under itself. Nothing was written.
+    #[error("card {card} cannot go under itself; nothing was changed")]
+    SelfParent {
+        /// The card.
+        card: NodeId,
+    },
+    /// A card was asked to go under a card that is already under it, which
+    /// would make a loop. Nothing was written.
+    #[error(
+        "card {card} cannot go under {parent}: {parent} is already under {card}, so this would make a loop; nothing was changed"
+    )]
+    ParentLoop {
+        /// The card asked to move.
+        card: NodeId,
+        /// The parent asked for.
+        parent: NodeId,
+    },
     /// The same ref was listed twice.
     #[error("ref listed twice: {what}")]
     DuplicateRef {
@@ -1927,12 +1967,14 @@ struct ResolvedLinks {
     edges: Vec<(WorkEdgeKind, NodeId)>,
 }
 
-/// The `refers_to` edges an edit of an existing node opens and closes in the
-/// edit's own write, so the edges always say what its links say: a linked
-/// target cannot be deleted, and an unlinked one is not held.
+/// The edges of one kind an edit of an existing node opens and closes in the
+/// edit's own write, so the edges always say what the edit says: a linked
+/// target cannot be deleted, an unlinked one is not held, and a card is
+/// under exactly the parent its last re-parent named.
 #[derive(Clone)]
 struct EdgeMoves {
     from: NodeId,
+    kind: WorkEdgeKind,
     open: Vec<NodeId>,
     close: Vec<Edge>,
 }
@@ -2812,19 +2854,7 @@ impl WorkGraph {
         let mut links = Vec::new();
         self.push_related(&mut links, related).await?;
         if let Some(parent) = parent {
-            let read = match self.storage.get_node(&self.scope, parent).await {
-                Ok(row) => decode(&row)?,
-                Err(StorageError::NodeNotFound { .. }) => {
-                    return Err(WorkError::UnknownParent { id: parent.clone() });
-                }
-                Err(other) => return Err(other.into()),
-            };
-            expect_kind(&read, WorkNodeKind::Card)?;
-            // A run's card belongs to its run; parenting under one would give
-            // a card two owners that disagree.
-            if read.column.is_none() {
-                return Err(WorkError::NotABoardCard { id: parent.clone() });
-            }
+            self.check_parent(parent).await?;
             links.push((WorkEdgeKind::ChildOf, parent.clone()));
         }
         let id = self.id_for(WorkNodeKind::Card, &new.key)?;
@@ -2893,6 +2923,174 @@ impl WorkGraph {
             .into_iter()
             .find(|e| e.kind == WorkEdgeKind::ChildOf)
             .map(|e| e.to))
+    }
+
+    /// Puts the board card `expected` under the board card `parent`, or under
+    /// none, in ONE guarded write: the card's next version, the move of its
+    /// `child_of` edge, the thread line `line` records it with, and the
+    /// board's nesting node. Only the parent link changes; the card keeps its
+    /// id, text, thread, column and sub-cards. `line`'s change is set here to
+    /// what the write does, from the parent it finds.
+    ///
+    /// Every re-parent lands with the nesting node's next version, so two
+    /// re-parents that would together make a loop cannot both land: the
+    /// later one reads the board again and is refused. Asking for the parent
+    /// the card already has writes nothing.
+    ///
+    /// # Errors
+    /// [`WorkError::Drift`] when `expected` is no longer current,
+    /// [`WorkError::SelfParent`], [`WorkError::ParentLoop`], and for a
+    /// `parent` that is not a board card [`WorkError::UnknownParent`],
+    /// [`WorkError::WrongKind`] or [`WorkError::NotABoardCard`]; a malformed
+    /// row or storage failure. A refusal writes nothing.
+    pub async fn reparent_card(
+        &self,
+        expected: &WorkNode,
+        parent: Option<&NodeId>,
+        line: ChangeLine,
+    ) -> Result<WorkNode, WorkError> {
+        expect_kind(expected, WorkNodeKind::Card)?;
+        if expected.column.is_none() {
+            return Err(WorkError::NotABoardCard {
+                id: expected.id.clone(),
+            });
+        }
+        check_recipients(&line.to)?;
+        if let Some(parent) = parent {
+            if *parent == expected.id {
+                return Err(WorkError::SelfParent {
+                    card: expected.id.clone(),
+                });
+            }
+            self.check_parent(parent).await?;
+        }
+        let retry = WriteRetry::new(self.lock);
+        loop {
+            // The nesting node is read before the board is walked, so any
+            // re-parent landing after this read refuses the write below.
+            let nesting = self.nesting_node(&line.author).await?;
+            let now = self.current(expected).await?;
+            let held: Vec<Edge> = self
+                .open_edges(Some(&expected.id), None)
+                .await?
+                .into_iter()
+                .filter(|e| e.relation_kind.as_deref() == Some(WorkEdgeKind::ChildOf.as_str()))
+                .collect();
+            if held.len() > 1 {
+                return Err(WorkError::Corrupt {
+                    id: expected.id.clone(),
+                    reason: format!("card is under {} cards at once", held.len()),
+                });
+            }
+            let from = held.first().map(|e| e.to.clone());
+            if from.as_ref() == parent {
+                return Ok(now);
+            }
+            if let Some(parent) = parent {
+                self.refuse_loop(&expected.id, parent).await?;
+            }
+            let mut line = line.clone();
+            line.author = self.identified(line.author).await?;
+            line.change = BoardChange::Reparented {
+                from,
+                to: parent.cloned(),
+            };
+            let mut next = now.clone();
+            next.author = line.author.clone();
+            next.uuid = Uuid::new_v4();
+            let mut nest_next = nesting.clone();
+            nest_next.author = line.author.clone();
+            nest_next.uuid = Uuid::new_v4();
+            let moves = EdgeMoves {
+                from: expected.id.clone(),
+                kind: WorkEdgeKind::ChildOf,
+                open: parent.into_iter().cloned().collect(),
+                close: held,
+            };
+            let riders = vec![self.change_rider(&expected.id, line)?];
+            let landed = self
+                .land_revisions(
+                    vec![(now, next.clone()), (nesting.clone(), nest_next)],
+                    riders,
+                    Some(&moves),
+                    None,
+                )
+                .await;
+            match landed {
+                Ok(()) => return Ok(next),
+                Err(WorkError::Drift { id, .. }) if id == nesting.id && retry.again() => {}
+                Err(other) => return Err(other),
+            }
+        }
+    }
+
+    /// Refuses `parent` unless it is a board card: one that exists, is a
+    /// card, and sits on a column.
+    pub(crate) async fn check_parent(&self, parent: &NodeId) -> Result<(), WorkError> {
+        let read = match self.storage.get_node(&self.scope, parent).await {
+            Ok(row) => decode(&row)?,
+            Err(StorageError::NodeNotFound { .. }) => {
+                return Err(WorkError::UnknownParent { id: parent.clone() });
+            }
+            Err(other) => return Err(other.into()),
+        };
+        expect_kind(&read, WorkNodeKind::Card)?;
+        // A run's card belongs to its run; parenting under one would give a
+        // card two owners that disagree.
+        if read.column.is_none() {
+            return Err(WorkError::NotABoardCard { id: parent.clone() });
+        }
+        Ok(())
+    }
+
+    /// Refuses putting `card` under `parent` when `parent` is already under
+    /// `card`, at any depth. A stored loop, which no write makes, ends the
+    /// walk instead of running it forever.
+    async fn refuse_loop(&self, card: &NodeId, parent: &NodeId) -> Result<(), WorkError> {
+        let mut seen = BTreeSet::new();
+        let mut at = Some(parent.clone());
+        while let Some(id) = at {
+            if id == *card {
+                return Err(WorkError::ParentLoop {
+                    card: card.clone(),
+                    parent: parent.clone(),
+                });
+            }
+            if !seen.insert(id.clone()) {
+                return Err(WorkError::Corrupt {
+                    id,
+                    reason: "the cards above it make a loop".to_owned(),
+                });
+            }
+            at = self.parent_of(&id).await?;
+        }
+        Ok(())
+    }
+
+    /// The board's nesting node as it is now, made first when the board has
+    /// none yet.
+    async fn nesting_node(&self, author: &Author) -> Result<WorkNode, WorkError> {
+        let id = self.id_for(WorkNodeKind::Nesting, NESTING_KEY)?;
+        match self.storage.get_node(&self.scope, &id).await {
+            Ok(row) => return decode(&row),
+            Err(StorageError::NodeNotFound { .. }) => {}
+            Err(other) => return Err(other.into()),
+        }
+        let fresh = WorkNode::fresh(
+            id.clone(),
+            WorkNodeKind::Nesting,
+            author.clone(),
+            NESTING_KEY.to_owned(),
+        );
+        match self.insert(fresh, NESTING_KEY, &[]).await {
+            Ok(made) => Ok(made),
+            // A rival made it between the read and the write: its row is the
+            // one to land with.
+            Err(made) => match self.storage.get_node(&self.scope, &id).await {
+                Ok(row) => decode(&row),
+                Err(_) => Err(made),
+            },
+        }
     }
 
     /// The caller-stable key `id` was created from.
@@ -4786,6 +4984,7 @@ impl WorkGraph {
         };
         Ok(EdgeMoves {
             from: card.id.clone(),
+            kind: WorkEdgeKind::RefersTo,
             open: wanted
                 .into_iter()
                 .filter(|id| !referred.contains(id))
@@ -4985,7 +5184,7 @@ impl WorkGraph {
                 }
                 if let Some(moves) = moves {
                     for to in &moves.open {
-                        edges.push(self.edge(&moves.from, WorkEdgeKind::RefersTo, to, window));
+                        edges.push(self.edge(&moves.from, moves.kind, to, window));
                     }
                     for edge in &moves.close {
                         edges.push(Edge {
@@ -5005,10 +5204,7 @@ impl WorkGraph {
                             anchors: anchors.clone(),
                             moves: moves
                                 .map(|m| {
-                                    BTreeMap::from([(
-                                        m.from.clone(),
-                                        WorkEdgeKind::RefersTo.as_str().to_owned(),
-                                    )])
+                                    BTreeMap::from([(m.from.clone(), m.kind.as_str().to_owned())])
                                 })
                                 .unwrap_or_default(),
                         },

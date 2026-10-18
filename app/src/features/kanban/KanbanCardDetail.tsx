@@ -59,6 +59,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Fold, FoldBar } from "@/components/ui/fold-bar";
 import { More } from "@/components/ui/fold-more";
+import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useAttachmentPlace } from "@/features/attachments/AddFiles";
 import { useBack } from "@/lib/back";
@@ -107,6 +108,7 @@ import {
   Archive02Icon,
   Cancel01Icon,
   Delete02Icon,
+  HierarchySquare02Icon,
   MoreHorizontalIcon,
   MoveLeftIcon,
   MoveRightIcon,
@@ -114,6 +116,7 @@ import {
   PinIcon,
   PinOffIcon,
   Tick02Icon,
+  Unlink02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -143,6 +146,7 @@ import {
 } from "./Attachments";
 import {
   cardAttachments,
+  childCounts,
   columnLabel,
   isBoardCard,
   linkTargetWhat,
@@ -2075,7 +2079,7 @@ export function threadSummary(card: KanbanFreeCard): string {
 }
 
 /** A change of state the card actions control makes. */
-type CardAction = "move" | "pin" | "archive" | "delete";
+type CardAction = "move" | "pin" | "archive" | "delete" | "nest";
 
 /**
  * What each action's row says, and what the card's status line says while its
@@ -2087,6 +2091,7 @@ const ACTION_LABELS: Record<CardAction, { idle: string; busy: string }> = {
   pin: { idle: "Pin to top", busy: "Pinning…" },
   archive: { idle: "Archive…", busy: "Archiving…" },
   delete: { idle: "Delete…", busy: "Deleting…" },
+  nest: { idle: "Put under a card…", busy: "Changing its parent…" },
 };
 
 /** Why the last change of state was refused, in the desktop's words. */
@@ -2136,7 +2141,77 @@ const REFUSED: Record<CardAction, string> = {
   pin: "Pin refused",
   archive: "Archive refused",
   delete: "Delete refused",
+  nest: "Parent not changed",
 };
+
+/**
+ * The cards `card` may go under: every other board card except those already
+ * under it at any depth, which would make a loop, in the board's order. A
+ * stored loop, which no write makes, ends the walk.
+ */
+export function parentChoices(
+  card: KanbanFreeCard,
+  cards: readonly DetailCard[],
+): KanbanFreeCard[] {
+  const board = cards.filter(isBoardCard);
+  const under = new Map<string, string[]>();
+  for (const c of board) {
+    if (c.parent === undefined) continue;
+    under.set(c.parent, [...(under.get(c.parent) ?? []), c.id]);
+  }
+  const below = new Set<string>([card.id]);
+  const todo = [card.id];
+  while (todo.length > 0) {
+    const at = todo.pop() as string;
+    for (const child of under.get(at) ?? []) {
+      if (below.has(child)) continue;
+      below.add(child);
+      todo.push(child);
+    }
+  }
+  return board.filter((c) => !below.has(c.id));
+}
+
+/**
+ * Where a board card sits among the others, said after its column: the card
+ * it is under, and its sub-cards counted by column (DL-665 item 1). Nothing
+ * when it has neither.
+ */
+function Family({
+  card,
+  boardCards,
+  columns,
+}: {
+  card: KanbanFreeCard;
+  boardCards: readonly DetailCard[];
+  columns: readonly KanbanColumn[];
+}): ReactElement | null {
+  const board = boardCards.filter(isBoardCard);
+  const parent =
+    card.parent === undefined
+      ? undefined
+      : board.find((c) => c.id === card.parent);
+  const counts = childCounts(
+    columns,
+    board.filter((c) => c.parent === card.id),
+  );
+  const total = counts.reduce((n, c) => n + c.count, 0);
+  if (card.parent === undefined && total === 0) return null;
+  return (
+    <span data-card-family="">
+      {card.parent !== undefined && (
+        <> · under “{parent?.title ?? "a card not on the board"}”</>
+      )}
+      {total > 0 && (
+        <>
+          {" "}
+          · {total} sub-card{total === 1 ? "" : "s"}:{" "}
+          {counts.map((c) => `${c.count} in ${c.label}`).join(", ")}
+        </>
+      )}
+    </span>
+  );
+}
 
 /** The declared columns in declared order. */
 function ordered(columns: readonly KanbanColumn[]): KanbanColumn[] {
@@ -2158,6 +2233,7 @@ function CardActions({
   card,
   columns,
   client,
+  boardCards,
   onMoved,
   onArchived,
   onDeleted,
@@ -2168,11 +2244,18 @@ function CardActions({
   card: KanbanFreeCard;
   columns: readonly KanbanColumn[];
   client: HyllaClient;
+  /** Every card the board holds: where the card may go under. */
+  boardCards: readonly DetailCard[];
   /**
-   * The card moved or was pinned; `outcome` is how the desktop left it and
-   * `words` what to say, else where it went.
+   * The card moved, was pinned or changed parent; `outcome` is how the
+   * desktop left it, `words` what to say, else where it went, and `parent`
+   * the card it is under now (`null` for none) when that changed.
    */
-  onMoved: (outcome: CardChangeOutcome, words?: string) => void;
+  onMoved: (
+    outcome: CardChangeOutcome,
+    words?: string,
+    parent?: string | null,
+  ) => void;
   onArchived: (title: string) => void;
   onDeleted: (title: string) => void;
   /** Told while this reader's own archive or delete is on its way. */
@@ -2188,6 +2271,9 @@ function CardActions({
     card: KanbanFreeCard;
   } | null>(null);
   const [picking, setPicking] = useState(false);
+  const [choosing, setChoosing] = useState(false);
+  const [find, setFind] = useState("");
+  const findId = useId();
   const actionsButton = useRef<HTMLButtonElement | null>(null);
   // The button whose question or list is open, for focus to go back to.
   const trigger = useRef<HTMLButtonElement | null>(null);
@@ -2241,6 +2327,34 @@ function CardActions({
           : `Pinned to the top of ${columnLabel(columns, outcome.column)}.`,
       );
     });
+  // Only the parent link changes; the card stays in its column (DL-665
+  // item 3).
+  const parent =
+    card.parent === undefined
+      ? null
+      : (boardCards.filter(isBoardCard).find((c) => c.id === card.parent) ??
+        null);
+  const reparent = (to: KanbanFreeCard | null) =>
+    void run("nest", async () => {
+      const outcome = await client.kanbanCardReparent(
+        card.id,
+        card.version,
+        to === null ? null : to.id,
+      );
+      onMoved(
+        outcome,
+        to === null
+          ? `Taken out from under “${parent?.title ?? "its parent"}”.`
+          : `Put under “${to.title}”.`,
+        to === null ? null : to.id,
+      );
+    });
+  const choices = parentChoices(card, boardCards);
+  const words = find.trim().toLowerCase();
+  const found =
+    words === ""
+      ? choices
+      : choices.filter((c) => c.title.toLowerCase().includes(words));
   const confirm = (what: "archive" | "delete", shown: KanbanFreeCard) =>
     void run(what, async () => {
       if (what === "archive") {
@@ -2331,6 +2445,29 @@ function CardActions({
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem
+            data-testid="kanban-card-parent-choose"
+            onSelect={() => {
+              trigger.current = actionsButton.current;
+              setFind("");
+              setChoosing(true);
+            }}
+          >
+            <HugeiconsIcon icon={HierarchySquare02Icon} aria-hidden="true" />
+            {ACTION_LABELS.nest.idle}
+          </DropdownMenuItem>
+          {card.parent !== undefined && (
+            <DropdownMenuItem
+              data-testid="kanban-card-parent-detach"
+              onSelect={() => reparent(null)}
+            >
+              <HugeiconsIcon icon={Unlink02Icon} aria-hidden="true" />
+              <span className="min-w-0 wrap-anywhere">
+                Take out from under “{parent?.title ?? "its parent"}”
+              </span>
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
             onSelect={() => ask("archive", actionsButton.current)}
           >
             <HugeiconsIcon icon={Archive02Icon} aria-hidden="true" />
@@ -2395,6 +2532,88 @@ function CardActions({
               );
             })}
           </ul>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={choosing} onOpenChange={setChoosing}>
+        <DialogContent
+          data-testid="kanban-card-parent-pick"
+          className="flex max-h-[92vh] flex-col overflow-hidden max-sm:max-w-[calc(100%-1rem)] max-sm:px-3"
+          onCloseAutoFocus={(e) => {
+            if (trigger.current?.isConnected) {
+              e.preventDefault();
+              trigger.current.focus();
+            }
+          }}
+        >
+          <DialogHeader className="shrink-0 pr-10">
+            <DialogTitle className="break-words">
+              Put “{card.title}” under
+            </DialogTitle>
+            <DialogDescription>
+              It stays in {columnLabel(columns, card.column)}.
+              <br />
+              {parent === null
+                ? "It is under no card now."
+                : `It is under “${parent.title}” now.`}
+            </DialogDescription>
+          </DialogHeader>
+          <label htmlFor={findId} className="shrink-0 text-body">
+            Find a card
+          </label>
+          <Input
+            id={findId}
+            value={find}
+            autoComplete="off"
+            onChange={(e) => setFind(e.target.value)}
+            className="shrink-0"
+          />
+          {found.length === 0 ? (
+            <p role="status" className="text-body text-muted-foreground">
+              {choices.length === 0
+                ? "No other card can hold it."
+                : "No card has those words in its title."}
+            </p>
+          ) : (
+            <ul
+              aria-label="Cards"
+              className="flex min-h-0 flex-col gap-1 overflow-y-auto"
+            >
+              {found.map((c) => {
+                const here = c.id === card.parent;
+                return (
+                  <li key={c.id}>
+                    <Button
+                      type="button"
+                      variant={here ? "secondary" : "ghost"}
+                      size="touch"
+                      disabled={here}
+                      aria-current={here ? "true" : undefined}
+                      data-parent-choice={c.id}
+                      className="h-auto min-h-(--touch-target) w-full flex-col items-start justify-start gap-0 whitespace-normal py-1 text-left"
+                      onClick={() => {
+                        setChoosing(false);
+                        reparent(c);
+                      }}
+                    >
+                      <span className="flex max-w-full items-start gap-1">
+                        {here && (
+                          <HugeiconsIcon
+                            icon={Tick02Icon}
+                            aria-hidden="true"
+                            className="mt-1 shrink-0"
+                          />
+                        )}
+                        <span className="min-w-0 wrap-anywhere">{c.title}</span>
+                      </span>
+                      <span className="text-small font-normal text-muted-foreground">
+                        In {columnLabel(columns, c.column)}
+                      </span>
+                    </Button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </DialogContent>
       </Dialog>
       <AlertDialog
@@ -3157,6 +3376,8 @@ export function KanbanCardDetail({
   const [moved, setMoved] = useState<{
     from: string;
     outcome: CardChangeOutcome;
+    /** The card it went under, `null` for none; absent when unchanged. */
+    parent?: string | null;
   } | null>(null);
   const shownCard: DetailCard | null =
     card !== null &&
@@ -3169,13 +3390,21 @@ export function KanbanCardDetail({
           version: moved.outcome.version,
           column: moved.outcome.column,
           pinned: moved.outcome.pinned ?? card.pinned,
+          parent:
+            moved.parent === undefined
+              ? card.parent
+              : (moved.parent ?? undefined),
         }
       : card;
   // Keyed to the version the board showed, so the board's next read, which
   // holds the move, replaces it.
-  const afterMove = (outcome: CardChangeOutcome, words?: string): void => {
+  const afterMove = (
+    outcome: CardChangeOutcome,
+    words?: string,
+    parent?: string | null,
+  ): void => {
     if (card === null || !isBoardCard(card)) return;
-    setMoved({ from: card.version, outcome });
+    setMoved({ from: card.version, outcome, parent });
     setSaved({
       cardId: card.id,
       text: words ?? `Moved to ${columnLabel(columns, outcome.column)}.`,
@@ -3537,6 +3766,7 @@ export function KanbanCardDetail({
                         card={shownCard}
                         columns={columns}
                         client={client}
+                        boardCards={boardCards}
                         onMoved={afterMove}
                         onArchived={onArchived}
                         onDeleted={onDeleted}
@@ -3565,6 +3795,11 @@ export function KanbanCardDetail({
                     {shownCard.branch !== null && (
                       <> · branch {shownCard.branch}</>
                     )}
+                    <Family
+                      card={shownCard}
+                      boardCards={boardCards}
+                      columns={columns}
+                    />
                   </>
                 ) : isBoardCard(card) ? null : (
                   <>

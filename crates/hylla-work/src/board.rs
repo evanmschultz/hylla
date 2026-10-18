@@ -516,6 +516,78 @@ impl<'a> Board<'a> {
             .await
     }
 
+    /// Puts `card` under the board card `parent`, or takes it out from under
+    /// its parent with `None` (DL-665 item 3). Only the parent link changes:
+    /// the card keeps its id, text, thread, column and sub-cards, and a
+    /// thread line records who made the change and both parents. The line
+    /// names a parent in a column whose cards are the person's alone only as
+    /// a private card. Asking for the parent it already has writes nothing.
+    ///
+    /// # Errors
+    /// [`WorkError::NotABoardCard`], [`WorkError::SelfParent`],
+    /// [`WorkError::ParentLoop`], [`WorkError::UnknownParent`],
+    /// [`WorkError::WrongKind`], [`WorkError::Drift`] or storage failure.
+    pub async fn reparent(
+        &self,
+        card: &WorkNode,
+        by: &Author,
+        parent: Option<&NodeId>,
+    ) -> Result<WorkNode, BoardControlError> {
+        let column = Self::column_of(card)?.to_owned();
+        if let Some(parent) = parent {
+            if *parent == card.id {
+                return Err(WorkError::SelfParent {
+                    card: card.id.clone(),
+                }
+                .into());
+            }
+            self.work.check_parent(parent).await?;
+        }
+        let from = self.work.parent_of(&card.id).await?;
+        if from.as_ref() == parent {
+            return Ok(self.work.node(&card.id).await?);
+        }
+        let columns = board_columns(self.settings).await?;
+        let body = match (&from, parent) {
+            (None, Some(to)) => format!("Put under {}.", self.named(to, &columns).await?),
+            (Some(was), None) => {
+                format!("Taken out from under {}.", self.named(was, &columns).await?)
+            }
+            (Some(was), Some(to)) => format!(
+                "Moved from under {} to under {}.",
+                self.named(was, &columns).await?,
+                self.named(to, &columns).await?
+            ),
+            (None, None) => return Ok(self.work.node(&card.id).await?),
+        };
+        let line = ChangeLine {
+            author: by.clone(),
+            body,
+            change: BoardChange::Reparented {
+                from,
+                to: parent.cloned(),
+            },
+            to: self.recipients(by, !columns.is_private(&column)).await?,
+        };
+        Ok(self.work.reparent_card(card, parent, line).await?)
+    }
+
+    /// How a thread line names the card `id`: its title, or "a private card"
+    /// while it sits in a column whose cards are the person's alone, since
+    /// the line reaches agents who may not see that card.
+    async fn named(&self, id: &NodeId, columns: &BoardColumns) -> Result<String, WorkError> {
+        let node = self.work.node(id).await?;
+        let private = node
+            .column
+            .as_deref()
+            .is_some_and(|c| columns.is_private(c));
+        Ok(if private {
+            "a private card".to_owned()
+        } else {
+            format!("“{}”", node.title.unwrap_or_default())
+        })
+    }
+
     /// Changes `card`'s title, its text, or both. The card's earlier text
     /// stays in its history, and the thread line says what changed. Giving
     /// what the card already holds writes nothing.

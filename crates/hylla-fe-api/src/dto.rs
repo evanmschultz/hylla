@@ -990,6 +990,10 @@ pub struct KanbanBoard {
     /// Whether the person shows the Archived lane; it ships hidden.
     #[serde(default)]
     pub archived_lane_shown: bool,
+    /// Whether sub-cards show as their own cards, each with a chip naming its
+    /// parent, rather than inside their parent; it ships off.
+    #[serde(default)]
+    pub sub_cards_separate: bool,
     /// The kinds a card may be, each with its colour.
     #[serde(default)]
     pub card_kinds: Vec<KanbanTag>,
@@ -1103,6 +1107,10 @@ pub struct KanbanFreeCard {
     /// What the card's own text links to, as [`KanbanEntry::links`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<KanbanLink>,
+    /// The node id of the card this one is under (DL-665 item 1); `None` for
+    /// a card under no other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
 }
 
 /// A card read without saying otherwise carries its whole thread.
@@ -1568,6 +1576,9 @@ pub struct KanbanBoardSinceRequest {
 pub struct KanbanBoardLooks {
     /// As [`KanbanBoard::archived_lane_shown`].
     pub archived_lane_shown: bool,
+    /// As [`KanbanBoard::sub_cards_separate`].
+    #[serde(default)]
+    pub sub_cards_separate: bool,
     /// As [`KanbanBoard::card_kinds`].
     pub card_kinds: Vec<KanbanTag>,
     /// As [`KanbanBoard::entry_labels`].
@@ -1749,6 +1760,21 @@ pub struct CardStyleRequest {
     pub colour: Option<String>,
 }
 
+/// The person puts a board card under another card, or takes it out from
+/// under its parent (DL-665 item 3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardReparentRequest {
+    /// Work-graph node id of the card.
+    pub card_id: String,
+    /// The card version the person was shown. A card changed since is refused.
+    pub card_version: String,
+    /// Work-graph node id of the card to put it under; absent takes it out
+    /// from under its parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+}
+
 /// One stored version of a card.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KanbanCardVersion {
@@ -1837,6 +1863,15 @@ pub enum BoardColumnRequest {
 pub struct ArchivedLaneRequest {
     /// `true` shows it.
     pub shown: bool,
+}
+
+/// The person shows sub-cards as their own cards, or inside their parent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubCardsRequest {
+    /// `true` shows each sub-card as its own card, with a chip naming its
+    /// parent.
+    pub separate: bool,
 }
 
 /// The person takes a session off the board; the answer names the session

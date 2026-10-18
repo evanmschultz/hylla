@@ -263,12 +263,15 @@ async fn read_board_entry(
             write_number(touched.map_or(card_touched, |t| t.max(card_touched))),
         )
     };
-    let step_of = work
-        .edges_from(&id)
-        .await?
-        .into_iter()
+    let edges = work.edges_from(&id).await?;
+    let step_of = edges
+        .iter()
         .find(|e| e.kind == WorkEdgeKind::StepOf)
-        .map(|e| e.to);
+        .map(|e| e.to.clone());
+    let parent = edges
+        .iter()
+        .find(|e| e.kind == WorkEdgeKind::ChildOf)
+        .map(|e| e.to.as_str().to_owned());
     let run_node = match (step_of, card.column) {
         (Some(run_node), None) => run_node,
         (None, Some(column)) => {
@@ -282,6 +285,7 @@ async fn read_board_entry(
                 touched_seq,
                 thread_held: true,
                 links: kanban_links(card.links),
+                parent,
                 position: if archived {
                     None
                 } else {
@@ -447,6 +451,7 @@ pub(super) async fn kanban_board(
         archived_cards,
         archived_count,
         archived_lane_shown: looks.archived_lane_shown,
+        sub_cards_separate: looks.sub_cards_separate,
         card_kinds: looks.card_kinds,
         entry_labels: looks.entry_labels,
         colours: looks.colours,

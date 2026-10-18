@@ -39,6 +39,23 @@ pub struct ArchivedLane {
 /// row is seeded; a file holding none reads as this.
 const SHIPPED_ARCHIVED_LANE: ArchivedLane = ArchivedLane { shown: false };
 
+/// The `settings` key holding [`SubCards`].
+pub const BOARD_SUB_CARDS_KEY: &str = "board.sub_cards";
+
+/// How the board shows a card that is under another card (DL-665 items 1-2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubCards {
+    /// `true` shows each sub-card as its own card in its column, with a chip
+    /// naming its parent; `false` shows sub-cards inside their parent.
+    pub separate: bool,
+}
+
+/// Sub-cards as shipped: inside their parent until the person switches the
+/// separate view on (DL-665 item 2). No row is seeded; a file holding none
+/// reads as this.
+const SHIPPED_SUB_CARDS: SubCards = SubCards { separate: false };
+
 /// One colour the board offers. The name is what the theme draws; the board
 /// never stores a colour value of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -683,6 +700,29 @@ impl SettingsDb {
             .await?;
         Ok(lane)
     }
+
+    /// How the board shows sub-cards. A file with no row reads as shipped:
+    /// inside their parent.
+    ///
+    /// # Errors
+    /// A malformed row or storage failure.
+    pub async fn board_sub_cards(&self) -> Result<SubCards, SettingsError> {
+        match self.setting_get(BOARD_SUB_CARDS_KEY).await? {
+            Some(entry) => Ok(serde_json::from_value(entry.value)?),
+            None => Ok(SHIPPED_SUB_CARDS),
+        }
+    }
+
+    /// Shows sub-cards as their own cards, or inside their parent.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn board_sub_cards_set(&self, separate: bool) -> Result<SubCards, SettingsError> {
+        let view = SubCards { separate };
+        self.setting_set(BOARD_SUB_CARDS_KEY, &serde_json::to_value(view)?)
+            .await?;
+        Ok(view)
+    }
 }
 
 #[cfg(test)]
@@ -913,6 +953,21 @@ mod tests {
         assert!(db.board_archived_lane_set(true).await.expect("show").shown);
         assert!(db.board_archived_lane().await.expect("read").shown);
         assert!(!db.board_archived_lane_set(false).await.expect("hide").shown);
+    }
+
+    /// Sub-cards ship inside their parent; the separate view switches on and
+    /// off, and the choice is read back.
+    #[tokio::test]
+    async fn sub_cards_ship_inside_their_parent_and_the_view_switches() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        assert_eq!(
+            db.board_sub_cards().await.expect("shipped"),
+            SubCards { separate: false }
+        );
+        assert!(db.board_sub_cards_set(true).await.expect("on").separate);
+        assert!(db.board_sub_cards().await.expect("read").separate);
+        assert!(!db.board_sub_cards_set(false).await.expect("off").separate);
+        assert!(!db.board_sub_cards().await.expect("read").separate);
     }
 
     /// A user who removed Drafts does not get it back when the step replays,
