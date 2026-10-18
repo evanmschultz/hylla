@@ -16,6 +16,11 @@
 > **"WAITING ON YOU" HOLDS ONLY WHAT WAITS ON HIM (DL-561).** The moment a card no longer needs his
 > answer or action, move it to where its work is (Running, Ready, Backlog or Done). One short card
 > per ask, titled `Q: <what>`, saying what it unblocks and what to reply, pointing to the detail card.
+>
+> **SEARCH THE BOARD BEFORE YOU ASK OR CREATE.** A top-level session (orchestrator, planner,
+> builders) searches with `hylla_board_search` mode `mixed`, so a card is found by meaning as well as
+> by its words. A subagent searches by keyword only; `.claude/hooks/board_write_guard.py` refuses
+> it the other modes.
 
 > **HOW WE WRITE AND TALK (contributor rules, not a Hylla product feature).** Style: ASD-STE100,
 > about 80% (DL-623 item 3, DL-672): short sentences, one idea each, common words, active voice.
