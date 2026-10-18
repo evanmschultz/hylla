@@ -533,9 +533,13 @@ test.describe("the client's HTTP arm against the real backend", () => {
         const bytes = new TextDecoder().decode(
           await client.attachmentRead(file.attachment_id, file.size),
         );
+        // "Trusted" trusts the folder, on the one trusted-folders list
+        // (DL-677 item 3, DL-680 item 1); no per-file row is kept for it.
         const decisions = await client.fileTrustList();
-        const revoked = await client.fileTrustRevoke(facts.path);
-        const again = await client.fileTrustRevoke(facts.path);
+        const folders = await client.trustList();
+        const revoked = await client.trustRevoke(trusted.trusted_folder);
+        const again = await client.trustRevoke(trusted.trusted_folder);
+        const untrusted = await client.attachmentTrust(file.attachment_id);
 
         const total = mod.SAVE_PART_BYTES + 10;
         const big = new Uint8Array(total).map((_, i) => i % 251);
@@ -588,11 +592,15 @@ test.describe("the client's HTTP arm against the real backend", () => {
           asked,
           trusted,
           bytes,
-          decision: decisions.find(
+          fileDecision: decisions.find(
             (d: { path: string }) => d.path === facts.path,
+          ),
+          folderRow: folders.items.find(
+            (d: { path: string }) => d.path === trusted.trusted_folder,
           ),
           revoked,
           again,
+          untrusted,
           nowhere,
           saved,
           note,
@@ -628,8 +636,20 @@ test.describe("the client's HTTP arm against the real backend", () => {
     });
     expect(got.trusted.state).toBe("trusted");
     expect(got.bytes).toBe(readFileSync(linked, "utf8"));
-    expect(got.decision).toMatchObject({ decision: "trusted" });
+    // The answer trusts the file's folder, on the one trusted-folders list,
+    // and leaves no per-file row (DL-677 item 3, DL-680 item 1).
+    expect(got.facts.folder).toBe(repo);
+    expect(got.trusted.trusted_folder).toBe(repo);
+    expect(got.folderRow).toMatchObject({
+      path: repo,
+      kind: "dir",
+      decision: "trusted",
+    });
+    expect(got.fileDecision).toBeUndefined();
+    // Undone on that list, the file is asked about again.
     expect([got.revoked, got.again]).toEqual([true, false]);
+    expect(got.untrusted.state).toBe("unknown");
+    expect(got.untrusted.trusted_folder).toBeUndefined();
 
     // Outside a repository nothing is chosen yet: the refusal names the folder.
     expect(got.nowhere).toMatchObject({ kind: "http", status: 409 });

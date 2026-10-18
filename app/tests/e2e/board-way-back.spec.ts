@@ -351,6 +351,57 @@ test("by keyboard, ‹ on a card a bell row opened puts focus on the bell with i
   expect(errors, errors.join("\n")).toHaveLength(0);
 });
 
+test("keys that move focus on a card a bell row opened keep it there when the card's thread lands", async ({
+  page,
+}, info) => {
+  test.setTimeout(120_000);
+  const errors = collectBrowserErrors(page);
+  const { id, questionId, title } = mint(info);
+  const hylla = await openShell(page);
+  await onGraph(hylla);
+  // The card's own read, which brings its thread, held back a while: the
+  // card shows from the board's light list first, as on a slow machine.
+  let release: () => void = () => {};
+  const held = new Promise<void>((r) => {
+    release = r;
+  });
+  await page.route(/\/kanban_card\?/, async (route) => {
+    await held;
+    await route.fallback();
+  });
+  await bellRow(page, questionId, title);
+  await bell(page).focus();
+  await page.keyboard.press("Enter");
+  const row = page
+    .getByRole("dialog")
+    .getByRole("button", { name: /Way back/ });
+  await row.focus();
+  await page.keyboard.press("Enter");
+  const detail = sideBoard(page).getByTestId("kanban-card-detail");
+  await expect(detail).toHaveAttribute("data-card-id", id, {
+    timeout: 60_000,
+  });
+  // Precondition: the thread is not here yet.
+  await expect(
+    detail.locator(`[data-question-id="${questionId}"]`),
+  ).toHaveCount(0);
+  const back = detail.getByTestId("kanban-card-back");
+  await back.focus();
+  // The thread lands: the question it names is drawn, and focus stays on ‹.
+  const landed = page.waitForResponse(/\/kanban_card\?/);
+  release();
+  await landed;
+  await expect(
+    detail.locator(`[data-question-id="${questionId}"]`),
+  ).toHaveCount(1);
+  await transitionsDone(page);
+  await expect(back).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(sideBoard(page)).toHaveCount(0);
+  await expect(bell(page)).toBeFocused();
+  expect(errors, errors.join("\n")).toHaveLength(0);
+});
+
 test("a relaunch opens on the Welcome tab and the Hylla sidebar's Board, as they were left", async ({
   page,
 }, info) => {
