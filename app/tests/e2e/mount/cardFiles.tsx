@@ -24,9 +24,10 @@ import {
 import { everyFile, filesAsListed } from "@/features/kanban/cardFiles";
 import { useBackSwipe } from "@/lib/back";
 import type { KanbanAttachment } from "@/lib/hylla";
-import { cn } from "@/lib/utils";
+import { cn, isMarkdownPath } from "@/lib/utils";
 import { EditorStack } from "@/modules/editor/EditorStack";
 import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
+import { MarkdownStack } from "@/modules/markdown/MarkdownStack";
 import { DEFAULT_PHONE_CONTEXT, PHONE_BARS } from "@/modules/phoneNav/bar";
 import { PhoneTabBar } from "@/modules/phoneNav/PhoneTabBar";
 import type { Tab } from "@/modules/tabs";
@@ -39,6 +40,11 @@ declare global {
   interface Window {
     /** What the card was asked to do, in order. */
     __cardFiles: string[];
+    /**
+     * Under a held turn, the desktop's answer to the turn waiting, now; a turn
+     * already over (back ended it) opens nothing.
+     */
+    __answerTurn?: () => void;
   }
 }
 
@@ -48,6 +54,33 @@ const ROOT = "/card";
 const NOTES = "notes.txt";
 const NOTES_TEXT =
   "Things to check on the phone\n\n1. The picture zooms.\n2. The PDF pages.\n3. This text opens.\n";
+const PLAN_TEXT =
+  "# The viewer plan\n\nThe viewer fills the screen. A tap shows the controls.\n\n## Find\n\nFind marks every hit in the viewer and counts them.\n";
+const CODE_TEXT =
+  'export function viewer(name: string): string {\n  // The viewer opens every file the card lists.\n  return "viewer " + name;\n}\n';
+
+/**
+ * Longer than any screen, with the one "zebra" on the very last line: Find
+ * brings that hit to the end of the file, where the bar floats over it.
+ */
+const LONG_CODE = `${Array.from(
+  { length: 120 },
+  (_, i) => `const line${i + 1} = ${i + 1};`,
+).join("\n")}\n// The last line names a zebra.`;
+const LONG_MARKDOWN = `# A long plan\n\n${Array.from(
+  { length: 60 },
+  (_, i) => `Paragraph ${i + 1} of the plan, long enough to wrap.`,
+).join("\n\n")}\n\nThe last paragraph names a zebra.\n`;
+
+/** What the desktop's file read answers for a card file by its name. */
+function desktopText(path: string): string | null {
+  if (path.endsWith("/long.ts")) return LONG_CODE;
+  if (path.endsWith("/long.md")) return LONG_MARKDOWN;
+  if (path.endsWith(".txt")) return NOTES_TEXT;
+  if (path.endsWith(".md")) return PLAN_TEXT;
+  if (path.endsWith(".ts")) return CODE_TEXT;
+  return null;
+}
 
 function attachment(name: string, mediaType: string): KanbanAttachment {
   return {
@@ -75,14 +108,33 @@ const png = (name: string): CardFile => ({
   a: attachment(name, "image/png"),
   read: tallPicture,
 });
+const doc = (name: string, body: string): CardFile => ({
+  a: attachment(name, "text/plain"),
+  read: async () => new TextEncoder().encode(body).buffer,
+});
 
-/** Which card the spec drives: the three kinds, one file, or ten mixed. */
-export type CardSet = "three" | "one" | "ten";
+/**
+ * Which card the spec drives: the three kinds, one file, ten mixed, the
+ * four DL-677 names (a picture, a PDF, a Markdown file and a code file), or
+ * files longer than the screen whose last line holds a hit.
+ */
+export type CardSet = "three" | "one" | "ten" | "four" | "long";
 
 const SETS: Record<CardSet, CardFile[]> = {
   // Added in this order; the card lists its pictures first.
   three: [pdf("twelve-pages.pdf"), text(NOTES), png("tall-picture.png")],
+  four: [
+    pdf("twelve-pages.pdf"),
+    doc("plan.md", PLAN_TEXT),
+    doc("viewer.ts", CODE_TEXT),
+    png("tall-picture.png"),
+  ],
   one: [png("tall-picture.png")],
+  long: [
+    doc("long.ts", LONG_CODE),
+    doc("long.md", LONG_MARKDOWN),
+    pdf("twelve-pages.pdf"),
+  ],
   ten: [
     pdf("twelve-pages.pdf"),
     text(NOTES),
@@ -101,8 +153,11 @@ let FILES: CardFile[] = SETS.three;
 /**
  * How long a turn waits before its file opens, as the card's open waits on
  * the desktop's word that the file is trusted, over the phone's link.
+ * `"held"`: until the spec answers it (`window.__answerTurn`), so a step made
+ * while it waits never races a clock on a loaded machine.
  */
-let TURN_MS = 0;
+export type TurnWait = number | "held";
+let TURN_MS: TurnWait = 0;
 
 const readOf = (a: KanbanAttachment) =>
   FILES.find((f) => f.a.attachment_id === a.attachment_id)?.read ??
@@ -119,11 +174,12 @@ function answerDesktopFiles(): void {
     if (cmd !== "fs_read_file" || !path.startsWith(`${ROOT}/`)) {
       return rest(cmd, args);
     }
-    return path.endsWith(".txt")
+    const content = desktopText(path);
+    return content !== null
       ? {
           kind: "text",
-          content: NOTES_TEXT,
-          size: NOTES_TEXT.length,
+          content,
+          size: content.length,
           mtime: 0,
           version: "v1",
         }
@@ -165,30 +221,37 @@ function Phone() {
   const [active, setActive] = useState(CARD_TAB);
   // The card's one open at a time: a turn made while another waits takes its
   // place, and that one is over.
-  const waiting = useRef<{ timer: number; over: () => void } | null>(null);
+  const waiting = useRef<{ timer: number | null; over: () => void } | null>(
+    null,
+  );
   const trail = useTabTrail(
     active,
     setActive,
     (id) => id === CARD_TAB || held.current.some((t) => t.id === id),
   );
+  // As the app does (`App.tsx` handleOpenFile): Markdown in its rendered
+  // view, every other file in the editor.
   const openTab = (path: string) => {
+    const kind = isMarkdownPath(path) ? "markdown" : "editor";
     const open = held.current.find(
-      (t) => t.kind === "editor" && t.path === path,
+      (t) => t.kind === kind && "path" in t && t.path === path,
     );
     const id = open?.id ?? held.current.length + 2;
     if (open === undefined) {
-      held.current = [
-        ...held.current,
-        {
-          id,
-          kind: "editor",
-          spaceId: "s",
-          title: path.split("/").pop() ?? path,
-          path,
-          dirty: false,
-          preview: false,
-        },
-      ];
+      const title = path.split("/").pop() ?? path;
+      const tab: Tab =
+        kind === "markdown"
+          ? { id, kind, spaceId: "s", title, path }
+          : {
+              id,
+              kind,
+              spaceId: "s",
+              title,
+              path,
+              dirty: false,
+              preview: false,
+            };
+      held.current = [...held.current, tab];
       setTabs(held.current);
     }
     setActive(id);
@@ -216,7 +279,7 @@ function Phone() {
       );
     window.__cardFiles.push(`open ${a.file_name}`);
     // The turn made from this file, which leaving it ends.
-    let mine: { timer: number; over: () => void } | null = null;
+    let mine: { timer: number | null; over: () => void } | null = null;
     const linked: LinkedFile = {
       mediaType: a.media_type,
       read: readOf(a),
@@ -229,21 +292,31 @@ function Phone() {
           new Promise<void>((over) => {
             const before = waiting.current;
             if (before !== null) {
-              window.clearTimeout(before.timer);
+              if (before.timer !== null) window.clearTimeout(before.timer);
               before.over();
             }
-            const timer = window.setTimeout(() => {
+            const answer = () => {
               waiting.current = null;
               show(next, files, turnedWith);
               over();
-            }, TURN_MS);
-            mine = { timer, over };
-            waiting.current = mine;
+            };
+            const turn = {
+              timer:
+                TURN_MS === "held" ? null : window.setTimeout(answer, TURN_MS),
+              over,
+            };
+            mine = turn;
+            waiting.current = turn;
+            if (TURN_MS === "held") {
+              window.__answerTurn = () => {
+                if (waiting.current === turn) answer();
+              };
+            }
           }),
         stop: () => {
           const left = mine;
           if (left === null || waiting.current !== left) return;
-          window.clearTimeout(left.timer);
+          if (left.timer !== null) window.clearTimeout(left.timer);
           waiting.current = null;
           left.over();
         },
@@ -255,9 +328,10 @@ function Phone() {
     openCardFile(path, linked, {
       open: openTab,
       inPlace: trail.inPlace,
+      // As the app's: any tab that shows a file, Markdown's included.
       pathOf: (id) => {
         const tab = held.current.find((t) => t.id === id);
-        return tab?.kind === "editor" ? tab.path : undefined;
+        return tab !== undefined && "path" in tab ? tab.path : undefined;
       },
     });
   };
@@ -319,6 +393,11 @@ function Phone() {
             onCloseTab={() => {}}
             onSetMarkdownView={() => {}}
           />
+          <MarkdownStack
+            tabs={tabs}
+            activeId={active}
+            onSetMarkdownView={() => {}}
+          />
         </div>
       </div>
       {/* The app's own bar under every screen, as the phone's shell draws it. */}
@@ -340,7 +419,7 @@ function Phone() {
 export function mountCardFiles(
   notch: boolean,
   set: CardSet = "three",
-  turnMs = 0,
+  turnMs: TurnWait = 0,
 ): void {
   FILES = SETS[set];
   TURN_MS = turnMs;

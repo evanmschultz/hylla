@@ -65,7 +65,7 @@ async function answerTrust(
   page: Page,
   attachmentId: string,
   decision: "trusted" | "denied",
-): Promise<{ path: string; state: string }> {
+): Promise<{ path: string; state: string; folder: string }> {
   const res = await page.request.post(`${BACKEND_URL}/attachment_trust`, {
     data: { id: attachmentId, decision },
   });
@@ -279,8 +279,9 @@ test.describe("board card linked files (live devserver)", () => {
     const card = await seededCard(page, "e2e-trust", project);
     const [attachment] = card.attachments;
     expect(card.attachments.map((a) => a.file_name)).toEqual([file]);
-    // Back to "not asked", whatever an earlier try left: answer, then undo.
-    const { path } = await answerTrust(
+    // Back to "not asked", whatever an earlier try left: answer, then undo
+    // the file's answer and its folder's.
+    const { path, folder } = await answerTrust(
       page,
       attachment.attachment_id,
       "denied",
@@ -289,6 +290,14 @@ test.describe("board card linked files (live devserver)", () => {
       data: { path },
     });
     expect(await undone.json()).toBe(true);
+    // In a folder of this project's own (`fixtures/ask-first/<project>`).
+    expect(folder.endsWith(`/fixtures/ask-first/${project}`)).toBe(true);
+    const unfolder = await page.request.post(`${BACKEND_URL}/trust_revoke`, {
+      data: { path: folder },
+    });
+    expect(unfolder.ok(), `POST /trust_revoke → ${unfolder.status()}`).toBe(
+      true,
+    );
     expect(await backendFacts(page, attachment.attachment_id)).toEqual({
       status: 200,
       state: "unknown",
@@ -309,11 +318,14 @@ test.describe("board card linked files (live devserver)", () => {
     await expect(prompt).toBeVisible();
     await expect(open).toHaveAttribute("data-step", "ask");
     await expect(
-      open.getByRole("heading", { name: "Trust this file?" }),
+      open.getByRole("heading", { name: "Trust this folder?" }),
     ).toBeVisible();
     await expect(prompt).toHaveAttribute("data-trust-state", "unknown");
     await expect(prompt.getByTestId("file-trust-path")).toHaveText(path);
-    expect(path.endsWith(`/app/tests/e2e/fixtures/${file}`)).toBe(true);
+    expect(path.endsWith(`/fixtures/ask-first/${project}/${file}`)).toBe(true);
+    // What a yes covers: the file's folder, said in full (DL-428 items 1, 4).
+    await expect(prompt.getByTestId("file-trust-folder")).toHaveText(folder);
+    await expect(prompt.getByTestId("file-trust-inside")).toHaveText("No");
     const facts = prompt.getByTestId("file-trust-facts");
     await expect(facts).toContainText(file);
     await expect(facts).toContainText("PDF (application/pdf)");
@@ -333,7 +345,7 @@ test.describe("board card linked files (live devserver)", () => {
     // The safe answer holds focus; both answers and the explanation are
     // large enough to press.
     const deny = open.getByRole("button", { name: "Don't open" });
-    const allow = open.getByRole("button", { name: "Trust and open" });
+    const allow = open.getByRole("button", { name: "Trust folder and open" });
     const why = prompt.getByTestId("file-trust-why");
     await expect(deny).toBeFocused();
     const whyBar = why.locator("[data-fold-bar]");
@@ -369,7 +381,7 @@ test.describe("board card linked files (live devserver)", () => {
       height: Math.round(full.height / 1.5),
     };
     const fits = async () => {
-      const title = open.getByRole("heading", { name: "Trust this file?" });
+      const title = open.getByRole("heading", { name: "Trust this folder?" });
       for (const part of [title, deny, allow]) {
         await expect(part).toBeInViewport({ ratio: 1 });
       }
@@ -533,11 +545,17 @@ test.describe("board card linked files (live devserver)", () => {
     await expect(
       open.getByRole("button", { name: "Don't open" }),
     ).toBeFocused();
-    await open.getByRole("button", { name: "Trust and open" }).click();
+    await open.getByRole("button", { name: "Trust folder and open" }).click();
     await expect(open.getByTestId("card-file-nowhere")).toHaveText(NOWHERE);
     expect((await backendFacts(page, attachment.attachment_id)).state).toBe(
       "trusted",
     );
+    // The yes is the folder's: it is in Settings' trusted folders, and the
+    // file's own "Don't open" is gone.
+    const trusted = await page.request.post(`${BACKEND_URL}/trust_check`, {
+      data: { path: folder },
+    });
+    expect(await trusted.json()).toMatchObject({ decision: "trusted" });
     await open.getByRole("button", { name: "Close" }).click();
     await expect(open).toBeHidden();
 

@@ -292,7 +292,7 @@ mod tests {
                 "{prefix}: {cards:?}"
             );
         }
-        for card in files {
+        for card in &files {
             // In the order the seed attached them.
             let kinds: Vec<_> = card
                 .attachments
@@ -309,9 +309,11 @@ mod tests {
                 "{card:?}"
             );
         }
-        // One file each, and a different file each: the answer to "trust this
-        // file?" is kept per file, so a shared one would let one viewport's
-        // answer reach another's test.
+        // One file each, each in a folder of its own: a yes to "trust this
+        // folder?" covers the folder the file is in (DL-428, DL-677), so a
+        // shared folder would let one viewport's answer reach another's test.
+        // And none inside a folder the files cards' setup trusts, which would
+        // open it with no question at all.
         let ask_first: std::collections::BTreeSet<&str> = with_prefix("/e2e-trust-")
             .iter()
             .map(|card| {
@@ -319,10 +321,22 @@ mod tests {
                     panic!("one file per ask-first card: {card:?}");
                 };
                 assert_eq!(only.media_type, "application/pdf", "{card:?}");
-                only.sha256.as_str()
+                only.folder.as_str()
             })
             .collect();
         assert_eq!(ask_first.len(), 3, "{ask_first:?}");
+        let trusted_by_setup: std::collections::BTreeSet<&str> = files
+            .iter()
+            .flat_map(|card| card.attachments.iter().map(|a| a.folder.as_str()))
+            .collect();
+        for folder in &ask_first {
+            for shared in &trusted_by_setup {
+                assert!(
+                    !camino::Utf8Path::new(folder).starts_with(shared),
+                    "{folder} sits inside {shared}, which the files cards' setup trusts"
+                );
+            }
+        }
         for card in long {
             let [only] = card.questions.as_slice() else {
                 panic!("one question per long card: {:?}", card.questions);

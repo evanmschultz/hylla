@@ -835,7 +835,9 @@ pub const HOSTED: &[(&str, &[Tier])] = &[
     ),
     ("frontend-static", &[Tier::FrontendStatic]),
     ("frontend-unit", &[Tier::VitestApp, Tier::VitestMobile]),
-    // The full browser matrix on a Linux runner against the real devserver (DL-676 item 3).
+    // The full browser matrix on Linux runners against the real devserver (DL-676 item 3). One
+    // job id for all its shards (`ci_job::E2E_SHARDS`): the map selects or skips them together,
+    // since each shard runs part of the same tier.
     ("e2e", &[Tier::E2e]),
 ];
 

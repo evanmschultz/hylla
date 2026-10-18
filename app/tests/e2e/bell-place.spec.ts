@@ -101,6 +101,11 @@ test("the bell sits beside the gear, and its count draws the theme's accent in t
   const fills: string[] = [];
   for (const scheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
+    // The theme takes the system's new look on its change event, a render
+    // later: read before then and both looks are the first one.
+    await expect(page.locator("html")).toHaveClass(
+      new RegExp(`(^|\\s)${scheme}(\\s|$)`),
+    );
     const at = await expect
       .poll(async () => (await placed(page))?.bubble ?? null, {
         message: `the bell's count, ${scheme}`,

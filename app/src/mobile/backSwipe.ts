@@ -25,11 +25,32 @@ export function trackBackSwipe(
   onBack: () => void,
 ): () => void {
   let start: Point | null = null;
+  // The browser sends the rest of a touch to the node it landed on, even
+  // once that node has left the page (an editor redrawing its lines); the
+  // end then never reaches `target`, so it is caught on the node itself.
+  let landed: EventTarget | null = null;
+  const onLanded = (e: Event) => {
+    if (!(landed instanceof Node) || landed.isConnected) return;
+    if (e.type === "touchend") up(e);
+    else cancel();
+  };
+  const release = () => {
+    landed?.removeEventListener("touchend", onLanded);
+    landed?.removeEventListener("touchcancel", onLanded);
+    landed = null;
+  };
   const down = (e: Event) => {
+    release();
     const t = (e as TouchEvent).touches;
     start = t.length === 1 ? { x: t[0].clientX, y: t[0].clientY } : null;
+    if (start !== null && e.target !== null && e.target !== target) {
+      landed = e.target;
+      landed.addEventListener("touchend", onLanded, { passive: true });
+      landed.addEventListener("touchcancel", onLanded, { passive: true });
+    }
   };
   const up = (e: Event) => {
+    release();
     const from = start;
     start = null;
     const t = (e as TouchEvent).changedTouches;
@@ -37,6 +58,7 @@ export function trackBackSwipe(
     if (isBackSwipe(from, { x: t[0].clientX, y: t[0].clientY })) onBack();
   };
   const cancel = () => {
+    release();
     start = null;
   };
   const opts = { capture: true, passive: true } as const;
@@ -44,6 +66,7 @@ export function trackBackSwipe(
   target.addEventListener("touchend", up, opts);
   target.addEventListener("touchcancel", cancel, opts);
   return () => {
+    release();
     target.removeEventListener("touchstart", down, opts);
     target.removeEventListener("touchend", up, opts);
     target.removeEventListener("touchcancel", cancel, opts);

@@ -124,6 +124,7 @@ describe("a picture opened from a card, in the editor (DL-456)", () => {
           return {
             pageCount: 0,
             page: () => new Promise(() => {}),
+            text: async () => [],
             close() {},
           };
         }}

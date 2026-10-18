@@ -1,9 +1,11 @@
-"""Writes one `ask-first-<project>.pdf` per viewport project.
+"""Writes one `ask-first-<project>.pdf` per viewport project, each in a folder
+of its own: `fixtures/ask-first/<project>/` at the repository root.
 
-The board-attachments spec answers "trust this file?" on these. Hylla keeps
-that answer per file, by path and content, and the projects run at the same
-time against one backend, so each project needs a file no other project
-answers for.
+The board-attachments spec answers "trust this folder?" on these. A yes
+trusts the folder the file is in (DL-428, DL-677), and the projects run at the
+same time against one backend, so each project's file sits in a folder no
+other project answers for. None sits under `app/tests/e2e`, whose files other
+specs trust as their setup, which would trust these too.
 
 Run: python3 -B app/tests/e2e/fixtures/make-ask-first.py
 The output is byte-for-byte the same on every run.
@@ -13,6 +15,7 @@ from pathlib import Path
 
 PROJECTS = ["mobile-375x667", "tablet-768x1024", "desktop-1280x800"]
 HERE = Path(__file__).parent
+OUT = HERE.parents[3] / "fixtures" / "ask-first"
 
 
 def build(project: str) -> bytes:
@@ -54,6 +57,8 @@ def build(project: str) -> bytes:
 
 if __name__ == "__main__":
     for project in PROJECTS:
-        out = HERE / f"ask-first-{project}.pdf"
+        folder = OUT / project
+        folder.mkdir(parents=True, exist_ok=True)
+        out = folder / f"ask-first-{project}.pdf"
         out.write_bytes(build(project))
-        print(f"{out.name}: {out.stat().st_size} bytes")
+        print(f"{out}: {out.stat().st_size} bytes")

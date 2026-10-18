@@ -9,7 +9,8 @@
 //! a merge into main runs only the cache warm (DL-676 item 7).
 //! Setup — a step named as setup, or a repository-local composite action — must come before the
 //! entry point, a local action must not call xtask itself, and each job's `runs-on` must match its
-//! registered host, because that host decides which jobs act runs.
+//! registered host, because that host decides which jobs act runs. No workflow, publishing ones
+//! included, may run on a floating `-latest` label: that is a range, not a pin (DL-357).
 //!
 //! One kind of job cannot call its entry point: a job that judges a pull request must not run code
 //! from it, and calling xtask means building the branch. Such a job is registered as an inline
@@ -62,6 +63,19 @@ pub struct Job {
     pub if_expr: Option<String>,
     pub body: String,
     pub steps: Vec<Step>,
+    /// The job's `strategy:` block, when it has one.
+    pub strategy: Option<Strategy>,
+}
+
+/// A job's `strategy:`: its own keys, and the keys directly under `matrix:` with their values as
+/// written (a block value below a key reads as empty).
+#[derive(Clone, Debug, Default)]
+pub struct Strategy {
+    pub keys: Vec<(String, String)>,
+    pub matrix: Vec<(String, String)>,
+    /// Every line under `matrix:` at any depth, comment removed, `include:` entries included:
+    /// a `runs-on` built from a matrix key takes its values from these.
+    pub matrix_lines: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -383,11 +397,57 @@ fn parse_job(id: &str, ls: &[Line<'_>]) -> Result<Job> {
             "if" => job.if_expr = Some(unquote(value)),
             "runs-on" => job.runs_on = Some(unquote(value)),
             "steps" => job.steps = parse_steps(body)?,
+            "strategy" => job.strategy = Some(parse_strategy(body)?),
             _ => {}
         }
         i += 1 + body.len();
     }
     Ok(job)
+}
+
+/// The `key: value` lines of `ls` at its first significant indent, each with its block below.
+fn mapping<'b, 'a>(ls: &'b [Line<'a>]) -> Result<Vec<(String, String, &'b [Line<'a>])>> {
+    let Some(ki) = ls.iter().find(|l| l.significant()).map(|l| l.indent) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < ls.len() {
+        let l = &ls[i];
+        if !l.significant() || l.indent > ki {
+            i += 1;
+            continue;
+        }
+        let text = match action_pins::comment_at(l.text) {
+            Some(c) => l.text[..c].trim_end(),
+            None => l.text,
+        };
+        let (key, value) =
+            split_key(text).with_context(|| format!("line {}: expected `key:`", l.no))?;
+        let body = block(ls, i, ki);
+        out.push((key.to_owned(), value.to_owned(), body));
+        i += 1 + body.len();
+    }
+    Ok(out)
+}
+
+fn parse_strategy(ls: &[Line<'_>]) -> Result<Strategy> {
+    let mut s = Strategy::default();
+    for (key, value, body) in mapping(ls)? {
+        if key == "matrix" {
+            s.matrix = mapping(body)?.into_iter().map(|(k, v, _)| (k, v)).collect();
+            s.matrix_lines = body
+                .iter()
+                .filter(|l| l.significant())
+                .map(|l| match action_pins::comment_at(l.text) {
+                    Some(c) => l.text[..c].trim_end().to_owned(),
+                    None => l.text.to_owned(),
+                })
+                .collect();
+        }
+        s.keys.push((key, value));
+    }
+    Ok(s)
 }
 
 fn parse_steps(ls: &[Line<'_>]) -> Result<Vec<Step>> {
@@ -469,6 +529,76 @@ const TEST_PACKAGES_OUTPUT: &str = "test_packages";
 
 fn test_packages_env() -> String {
     format!("{TEST_PACKAGES_ENV}: ${{{{ needs.{SELECTOR_JOB}.outputs.{TEST_PACKAGES_OUTPUT} }}}}")
+}
+
+/// The env line each e2e shard's entry step reads its `<index>/<total>` through.
+fn e2e_shard_env() -> String {
+    format!(
+        "{}: ${{{{ matrix.shard }}}}/{}",
+        ci_job::E2E_SHARD_ENV,
+        ci_job::E2E_SHARDS
+    )
+}
+
+/// Problems with the hosted e2e job's sharding. Its matrix is one key, `shard`, listing exactly
+/// `1..=E2E_SHARDS`: a shard missing from the list is a part of the matrix no runner runs, and an
+/// extra key, `include` or `exclude` reshapes the shards out of this rule's sight. The total each
+/// shard is handed is the same number, or some tests run twice and others never. `fail-fast` is
+/// off so one red shard cannot cancel the others' verdicts, and the name carries the total so a
+/// stale one is visible. The roll-up needing `e2e` covers every shard: a matrix job's result is
+/// all of its shards'.
+fn e2e_shard_problems(file: &str, job: &Job) -> Vec<String> {
+    let n = ci_job::E2E_SHARDS;
+    let mut out = Vec::new();
+    let mut say = |what: String| {
+        out.push(format!(
+            "{file}: job `{}` {what} (E2E_SHARDS = {n} in xtask/src/ci_job.rs)",
+            job.id
+        ))
+    };
+    let list: Vec<String> = (1..=n).map(|i| i.to_string()).collect();
+    let want_matrix = vec![("shard".to_owned(), format!("[{}]", list.join(", ")))];
+    match &job.strategy {
+        None => say("must shard by a `strategy:` matrix".to_owned()),
+        Some(s) => {
+            if s.matrix != want_matrix {
+                say(format!(
+                    "must carry exactly `matrix: {{ shard: {} }}`, found {:?}",
+                    want_matrix[0].1, s.matrix
+                ));
+            }
+            let fail_fast = s.keys.iter().find(|(k, _)| k == "fail-fast");
+            if fail_fast.map(|(_, v)| v.as_str()) != Some("false") {
+                say("must set `fail-fast: false`, so one red shard never cancels the rest".into());
+            }
+            let other: Vec<&str> = s
+                .keys
+                .iter()
+                .map(|(k, _)| k.as_str())
+                .filter(|k| !["fail-fast", "matrix"].contains(k))
+                .collect();
+            if !other.is_empty() {
+                say(format!("must not set {other:?} in its strategy"));
+            }
+        }
+    }
+    let env = e2e_shard_env();
+    let env_lines: Vec<&str> = job
+        .body
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with(&format!("{}:", ci_job::E2E_SHARD_ENV)))
+        .collect();
+    if env_lines != [env.as_str()] {
+        say(format!(
+            "must pass `{env}` to its entry point once, found {env_lines:?}"
+        ));
+    }
+    let name = format!("name: e2e (Playwright · shard ${{{{ matrix.shard }}}}/{n})");
+    if !job.body.lines().any(|l| l.trim() == name) {
+        say(format!("must be named `{name}`"));
+    }
+    out
 }
 
 /// The exact `if:` the roll-up carries: it runs whatever its needs ended as.
@@ -653,6 +783,9 @@ pub fn problems(file: &str, wf: &Workflow) -> Vec<String> {
             }
         }
         out.extend(host_problem(file, job));
+        if job.id == ci_job::E2E && ci_job::job(ci_job::E2E).is_some_and(|j| j.workflow == file) {
+            out.extend(e2e_shard_problems(file, job));
+        }
         let refs_selector = job
             .if_expr
             .as_deref()
@@ -748,6 +881,120 @@ fn host_problem(file: &str, job: &Job) -> Option<String> {
             job.id, job.runs_on
         )
     })
+}
+
+/// The suffix of a runner label GitHub moves to a new image on its own date. Such a label is a
+/// range, not a pin (DL-357): the image a job runs on would change with nobody deciding it.
+const FLOATING_LABEL: &str = "-latest";
+
+/// One label as written: trailing comment removed, quotes gone.
+fn label(raw: &str) -> String {
+    let t = match action_pins::comment_at(raw) {
+        Some(c) => raw[..c].trim(),
+        None => raw.trim(),
+    };
+    unquote(t)
+}
+
+/// The labels `job` may run on, or why they cannot be read. A `runs-on` built from a matrix key
+/// (`${{ matrix.os }}`) yields every value that key takes in the job's matrix, `include:` entries
+/// included; any other expression is unreadable, never assumed exact.
+fn runner_labels(job: &Job) -> std::result::Result<Vec<String>, String> {
+    let Some(raw) = job.runs_on.as_deref() else {
+        return Ok(Vec::new());
+    };
+    let v = label(raw);
+    let list = |inner: &str| -> std::result::Result<Vec<String>, String> {
+        split_flow(inner, ',')
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|i| label(i))
+                    .filter(|i| !i.is_empty())
+                    .collect()
+            })
+            .ok_or_else(|| format!("has an unbalanced `runs-on: {v}`"))
+    };
+    if v.is_empty() {
+        return Err("has a block `runs-on:` this check cannot read; write the label inline".into());
+    }
+    if let Some(inner) = v.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+        return list(inner);
+    }
+    if !v.contains("${{") {
+        return Ok(vec![v]);
+    }
+    let key = v
+        .strip_prefix("${{")
+        .and_then(|r| r.strip_suffix("}}"))
+        .and_then(|e| e.trim().strip_prefix("matrix."))
+        .filter(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        .ok_or_else(|| {
+            format!(
+                "builds `runs-on: {v}` from an expression this check cannot resolve; name the \
+                 label, or `${{{{ matrix.<key> }}}}`"
+            )
+        })?;
+    let mut out = Vec::new();
+    for line in job.strategy.iter().flat_map(|s| &s.matrix_lines) {
+        let t = line.strip_prefix("- ").unwrap_or(line);
+        let Some(c) = action_pins::mapping_colon(t) else {
+            continue;
+        };
+        if unquote(t[..c].trim()) != key {
+            continue;
+        }
+        let value = label(&t[c + 1..]);
+        match value.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+            Some(inner) => out.extend(list(inner)?),
+            None if value.is_empty() => {
+                return Err(format!(
+                    "builds `runs-on` from matrix key `{key}`, whose block value this check \
+                     cannot read"
+                ));
+            }
+            None => out.push(value),
+        }
+    }
+    if out.is_empty() {
+        return Err(format!(
+            "builds `runs-on: {v}` from matrix key `{key}`, which its matrix never sets"
+        ));
+    }
+    Ok(out)
+}
+
+/// Problems with the runner labels in `wf`: none may float, and, in a workflow act reads, a
+/// Linux job runs on the one label act maps ([`crate::act::UBUNTU_LABEL`]).
+pub fn runner_label_problems(file: &str, wf: &Workflow, act_reads: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    for job in &wf.jobs {
+        let labels = match runner_labels(job) {
+            Ok(l) => l,
+            Err(why) => {
+                out.push(format!("{file}: job `{}` {why}", job.id));
+                continue;
+            }
+        };
+        for l in labels {
+            if l.to_ascii_lowercase().ends_with(FLOATING_LABEL) {
+                out.push(format!(
+                    "{file}: job `{}` runs on `{l}`, a floating label GitHub moves to a new image \
+                     on its own date; name the exact image it means today (DL-357)",
+                    job.id
+                ));
+            } else if act_reads && l.starts_with("ubuntu-") && l != crate::act::UBUNTU_LABEL {
+                out.push(format!(
+                    "{file}: job `{}` runs on `{l}`, but act maps only `{}` (`-P` in \
+                     xtask/src/act.rs); locally it would run on an image nobody chose, or not at \
+                     all",
+                    job.id,
+                    crate::act::UBUNTU_LABEL
+                ));
+            }
+        }
+    }
+    out
 }
 
 /// Problems with a job registered as [`Hosted::InlineScript`]: it is one `run:` script, it takes
@@ -878,6 +1125,17 @@ pub fn cache_warm_problems(ci_src: &str, warm_src: &str) -> Vec<String> {
                 ));
             }
         }
+        // rust-cache keys only the runner's OS and architecture, never its image, so a warm built
+        // on another image is still hit, and restores artifacts built against other system libs.
+        if job.runs_on != w.runs_on {
+            out.push(format!(
+                "{}: `runs-on` is {:?}, ci.yml's {id} job runs on {:?}; the cache key does not \
+                 hold the image, so the pull request restores artifacts built on another one",
+                ci_job::CACHE_WARM_WORKFLOW,
+                w.runs_on,
+                job.runs_on
+            ));
+        }
         if body_value(job, "save-if").as_deref() != Some("false") {
             out.push(format!(
                 "ci.yml: the {id} job must restore the warm cache with `save-if: false`, so a \
@@ -933,12 +1191,18 @@ fn scan(root: &Path) -> Result<Vec<String>> {
             .to_string_lossy()
             .replace('\\', "/");
         let file = file.as_str();
-        if action_pins::publishes(file) {
-            continue;
-        }
         let src = std::fs::read_to_string(&path)
             .with_context(|| format!("reading {}", path.display()))?;
         let wf = parse(&src).with_context(|| format!("parsing {file}"))?;
+        // Labels before the skip: a publishing workflow runs on a runner image too.
+        all.extend(runner_label_problems(
+            file,
+            &wf,
+            !action_pins::publishes(file),
+        ));
+        if action_pins::publishes(file) {
+            continue;
+        }
         all.extend(problems(file, &wf));
         let mut seen = std::collections::BTreeSet::new();
         for uses in wf
@@ -1380,6 +1644,114 @@ mod tests {
         );
     }
 
+    /// The e2e matrix is split across shard jobs, and every way a shard can drop out of the
+    /// verdict is red: the roll-up not needing `e2e`, a shard missing from the matrix, a total
+    /// that disagrees with E2E_SHARDS, a matrix reshaped by another key or `include`, fail-fast
+    /// cancelling the other shards, the env line gone, and a stale name.
+    #[test]
+    fn every_e2e_shard_counts_toward_the_roll_up() {
+        let job = |src: &str| {
+            parse(src)
+                .unwrap()
+                .jobs
+                .into_iter()
+                .find(|j| j.id == ci_job::E2E)
+                .unwrap()
+        };
+        let real_e2e = job(&real(CI_WORKFLOW));
+        assert_eq!(
+            e2e_shard_problems(CI_WORKFLOW, &real_e2e),
+            Vec::<String>::new()
+        );
+        let s = real_e2e
+            .strategy
+            .as_ref()
+            .expect("the e2e job has a strategy");
+        assert_eq!(
+            s.matrix,
+            [("shard".to_owned(), "[1, 2, 3, 4, 5, 6]".to_owned())],
+            "the parser reads the matrix"
+        );
+        assert_eq!(
+            ci_job::E2E_SHARDS,
+            6,
+            "the mutations below are written for 6"
+        );
+
+        let p = mutated(CI_WORKFLOW, "            - e2e\n", "");
+        assert!(
+            p.iter()
+                .any(|m| m.contains("`ci-result` must `needs: e2e`")),
+            "{p:?}"
+        );
+        for (from, to, want) in [
+            (
+                "shard: [1, 2, 3, 4, 5, 6]",
+                "shard: [1, 2, 3]",
+                "exactly `matrix",
+            ),
+            (
+                "shard: [1, 2, 3, 4, 5, 6]",
+                "shard: [1, 2, 3, 4, 5, 6, 7]",
+                "exactly `matrix",
+            ),
+            (
+                "                shard: [1, 2, 3, 4, 5, 6]\n",
+                "                shard: [1, 2, 3, 4, 5, 6]\n                include:\n                    \
+                 - shard: 7\n",
+                "exactly `matrix",
+            ),
+            (
+                "                shard: [1, 2, 3, 4, 5, 6]\n",
+                "                shard: [1, 2, 3, 4, 5, 6]\n                os: [a, b]\n",
+                "exactly `matrix",
+            ),
+            (
+                "            fail-fast: false\n",
+                "            fail-fast: true\n",
+                "`fail-fast: false`",
+            ),
+            ("            fail-fast: false\n", "", "`fail-fast: false`"),
+            (
+                "            fail-fast: false\n",
+                "            fail-fast: false\n            max-parallel: 1\n",
+                "must not set [\"max-parallel\"]",
+            ),
+            (
+                "XTASK_CI_E2E_SHARD: ${{ matrix.shard }}/6",
+                "XTASK_CI_E2E_SHARD: ${{ matrix.shard }}/5",
+                "must pass `XTASK_CI_E2E_SHARD",
+            ),
+            (
+                "              env:\n                  XTASK_CI_E2E_SHARD: ${{ matrix.shard }}/6\n",
+                "",
+                "must pass `XTASK_CI_E2E_SHARD",
+            ),
+            (
+                "name: e2e (Playwright · shard ${{ matrix.shard }}/6)",
+                "name: e2e (Playwright · shard ${{ matrix.shard }}/5)",
+                "must be named",
+            ),
+        ] {
+            let p = mutated(CI_WORKFLOW, from, to);
+            assert!(
+                p.iter()
+                    .any(|m| m.contains("job `e2e`") && m.contains(want)),
+                "{from:?} -> {to:?}: {p:?}"
+            );
+        }
+        let p = mutated(
+            CI_WORKFLOW,
+            "        strategy:\n            fail-fast: false\n            matrix:\n                \
+             shard: [1, 2, 3, 4, 5, 6]\n",
+            "",
+        );
+        assert!(
+            p.iter().any(|m| m.contains("must shard by a `strategy:`")),
+            "{p:?}"
+        );
+    }
+
     /// DL-676 item 7: a merge into main runs only the cache warm.
     #[test]
     fn a_checking_workflow_that_runs_on_push_is_red() {
@@ -1610,8 +1982,8 @@ mod tests {
     fn a_guard_job_on_the_wrong_runner_or_under_another_id_is_red() {
         let p = mutated(
             DEPENDENCY_GUARD_WORKFLOW,
-            "runs-on: ubuntu-latest",
-            "runs-on: macos-latest",
+            "runs-on: ubuntu-24.04",
+            "runs-on: macos-26",
         );
         assert!(
             p.iter().any(|m| m.contains("must run on `ubuntu-*`")),
@@ -1714,6 +2086,208 @@ mod tests {
                 .any(|m| m.contains("`tauri-suites` must run on `macos-*`")),
             "{p:?}"
         );
+    }
+
+    /// Every workflow file, as (published path, text).
+    fn every_workflow() -> Vec<(String, String)> {
+        let root = crate::workspace_root().unwrap();
+        action_pins::workflow_files(&root)
+            .unwrap()
+            .into_iter()
+            .map(|p| {
+                let file = p
+                    .strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                (file, std::fs::read_to_string(&p).unwrap())
+            })
+            .collect()
+    }
+
+    fn label_problems(file: &str, src: &str) -> Vec<String> {
+        runner_label_problems(file, &parse(src).unwrap(), !action_pins::publishes(file))
+    }
+
+    /// Each label line of every workflow — a job's `runs-on:` or a matrix's `os:` entry — swapped
+    /// in turn for each floating label, is red naming that job and that label. The real files
+    /// carry none.
+    #[test]
+    fn a_floating_label_in_any_job_of_any_workflow_is_red() {
+        let mut mutated_lines = 0;
+        for (file, src) in every_workflow() {
+            assert_eq!(label_problems(&file, &src), Vec::<String>::new(), "{file}");
+            let lines: Vec<&str> = src.lines().collect();
+            for (i, line) in lines.iter().enumerate() {
+                let t = line.trim_start();
+                let Some(key) = ["runs-on: ", "- os: "]
+                    .into_iter()
+                    .find(|k| t.starts_with(k) && !t.contains("${{"))
+                else {
+                    continue;
+                };
+                for floating in ["ubuntu-latest", "macos-latest", "windows-latest"] {
+                    let indent = &line[..line.len() - t.len()];
+                    let mut m = lines.clone();
+                    let new = format!("{indent}{key}{floating}");
+                    m[i] = &new;
+                    let msrc = m.join("\n");
+                    let wf = parse(&msrc).unwrap();
+                    let job = wf
+                        .jobs
+                        .iter()
+                        .find(|j| runner_labels(j).unwrap().iter().any(|l| l == floating))
+                        .unwrap_or_else(|| panic!("{file}:{}: no job took the label", i + 1));
+                    let p = label_problems(&file, &msrc);
+                    assert!(
+                        p.iter().any(|m| m.contains(&format!(
+                            "job `{}` runs on `{floating}`, a floating label",
+                            job.id
+                        ))),
+                        "{file}:{}: {p:?}",
+                        i + 1
+                    );
+                    mutated_lines += 1;
+                }
+            }
+        }
+        // ci.yml's eight jobs, cache-warm's, release's matrices: a parser that found no label
+        // lines would pass the loop above by testing nothing.
+        assert!(
+            mutated_lines >= 3 * 20,
+            "only {mutated_lines} mutations ran"
+        );
+    }
+
+    /// The whole check, not just the rule: the cache-warm workflow and a publishing workflow,
+    /// which `problems` skips, are both read.
+    #[test]
+    fn a_floating_label_in_cache_warm_or_release_is_red_through_the_scan() {
+        for (file, from, to, job) in [
+            (
+                ci_job::CACHE_WARM_WORKFLOW,
+                "runs-on: ubuntu-24.04",
+                "runs-on: ubuntu-latest",
+                "cache-warm",
+            ),
+            (
+                ci_job::RELEASE_WORKFLOW,
+                "- os: windows-2025",
+                "- os: windows-latest",
+                "cli",
+            ),
+            (
+                ci_job::RELEASE_WORKFLOW,
+                "runs-on: ubuntu-24.04",
+                "runs-on: ubuntu-latest",
+                "publish-cli",
+            ),
+        ] {
+            let src = real(file);
+            assert!(src.contains(from), "{file}: anchor `{from}` absent");
+            let d = tree_with(&[(file, &src.replacen(from, to, 1))]);
+            for f in ["app/package.json", "app/tests/e2e-bins.ts"] {
+                std::fs::create_dir_all(d.path().join(f).parent().unwrap()).unwrap();
+                std::fs::copy(crate::workspace_root().unwrap().join(f), d.path().join(f)).unwrap();
+            }
+            let p = scan(d.path()).unwrap();
+            assert!(
+                p.iter().any(|m| m.starts_with(file)
+                    && m.contains(&format!("job `{job}` runs on `"))
+                    && m.contains("a floating label")),
+                "{file}: {p:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_spelling_of_a_floating_label_is_red() {
+        for runs_on in [
+            "\"ubuntu-latest\"",
+            "'ubuntu-latest' # pinned, honest",
+            "ubuntu-latest # a comment",
+            "Ubuntu-Latest",
+            "[self-hosted, ubuntu-latest]",
+        ] {
+            let src = format!("on: push\njobs:\n    a:\n        runs-on: {runs_on}\n");
+            let p = label_problems("f.yml", &src);
+            assert!(
+                p.iter()
+                    .any(|m| m.contains("job `a` runs on `") && m.contains("floating label")),
+                "{runs_on}: {p:?}"
+            );
+        }
+        let matrix = "on: push\njobs:\n    a:\n        strategy:\n            matrix:\n                \
+                      os: [ubuntu-24.04, macos-latest]\n        runs-on: ${{ matrix.os }}\n";
+        let p = label_problems("f.yml", matrix);
+        assert!(p.iter().any(|m| m.contains("`macos-latest`")), "{p:?}");
+    }
+
+    /// A label this check cannot resolve is red, never read as exact.
+    #[test]
+    fn a_runs_on_this_check_cannot_resolve_is_red() {
+        let src = real(ci_job::RELEASE_WORKFLOW);
+        let anchor = "runs-on: ${{ matrix.os }}";
+        assert!(src.contains(anchor));
+        for (to, needle) in [
+            (
+                "runs-on: ${{ fromJSON(inputs.runners) }}",
+                "from an expression this check cannot resolve",
+            ),
+            (
+                "runs-on: ${{ matrix.runner }}",
+                "which its matrix never sets",
+            ),
+        ] {
+            let p = label_problems(ci_job::RELEASE_WORKFLOW, &src.replacen(anchor, to, 1));
+            assert!(
+                p.iter()
+                    .any(|m| m.contains("job `cli` builds `runs-on") && m.contains(needle)),
+                "{to}: {p:?}"
+            );
+        }
+        let block = "on: push\njobs:\n    a:\n        runs-on:\n            group: big\n";
+        let p = label_problems("f.yml", block);
+        assert!(p.iter().any(|m| m.contains("block `runs-on:`")), "{p:?}");
+    }
+
+    /// act maps one Linux label; a job on another one never runs on the image act was given.
+    #[test]
+    fn a_linux_label_act_does_not_map_is_red_where_act_reads() {
+        let src = real(CI_WORKFLOW).replacen("runs-on: ubuntu-24.04", "runs-on: ubuntu-22.04", 1);
+        let p = label_problems(CI_WORKFLOW, &src);
+        assert!(
+            p.iter()
+                .any(|m| m.contains("job `changes` runs on `ubuntu-22.04`, but act maps only")),
+            "{p:?}"
+        );
+        // A publishing workflow is not act's, so its Linux label is its own choice.
+        let src = real(ci_job::RELEASE_WORKFLOW).replacen(
+            "runs-on: ubuntu-24.04",
+            "runs-on: ubuntu-22.04",
+            1,
+        );
+        assert_eq!(
+            label_problems(ci_job::RELEASE_WORKFLOW, &src),
+            Vec::<String>::new()
+        );
+    }
+
+    /// rust-cache's key holds the runner's OS and architecture, not its image.
+    #[test]
+    fn a_cache_warm_on_another_image_than_its_restorers_is_red() {
+        let (ci, warm) = (real(CI_WORKFLOW), real(ci_job::CACHE_WARM_WORKFLOW));
+        assert_eq!(cache_warm_problems(&ci, &warm), Vec::<String>::new());
+        let warm = warm.replacen("runs-on: ubuntu-24.04", "runs-on: ubuntu-26.04", 1);
+        let p = cache_warm_problems(&ci, &warm);
+        for id in WARM_CACHE_JOBS {
+            assert!(
+                p.iter()
+                    .any(|m| m.contains(&format!("ci.yml's {id} job runs on"))
+                        && m.contains("the cache key does not hold the image")),
+                "{id}: {p:?}"
+            );
+        }
     }
 
     #[test]

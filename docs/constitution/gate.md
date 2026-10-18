@@ -534,7 +534,8 @@ map (`cargo xtask gate-plan --github-output`), and `lint`, `test`, `frontend-sta
 `frontend-unit`, `e2e` (Linux) and `tauri-suites` (macOS) each run unless the map said `false`. A
 selector that fails runs them all. The `test` job runs only the map's packages
 (`XTASK_CI_TEST_PACKAGES`), the whole workspace when everything is selected. `e2e` runs the whole
-Playwright matrix of both configs against the real devserver, seeded as the local tier seeds it.
+Playwright matrix of both configs against the real devserver, seeded as the local tier seeds it,
+split across shard jobs (`XTASK_CI_E2E_SHARD`).
 `ci-result` needs every job and fails on any failure or cancellation, a failed `changes` included:
 it is the one required check a skipped job cannot block (DL-676 item 6). `cache-warm.yml` is all a
 merge into `main` runs: one build of the test job's artifacts and of xtask, no test, so a pull
@@ -582,6 +583,12 @@ What the code cannot say for itself:
   playwright.quiet.config.ts`, each run whatever the other reports, from `app/node_modules/.bin`
   as `pnpm test:e2e` would run them. Nothing narrows the matrix: every Chromium and WebKit
   project, the settled-summary ledger spec included.
+- `e2e` is split into `E2E_SHARDS` hosted jobs (`xtask/src/ci_job.rs`), because the whole matrix
+  on one 2-core runner does not fit in the 90-minute job limit. Each shard runs its part of both
+  configs (`--shard=<i>/<n>`, from `XTASK_CI_E2E_SHARD`); together they run every test.
+  `ci-result` needs `e2e`, whose result counts every shard. `ci-job lint` holds the matrix and each
+  shard's total to `E2E_SHARDS`. Without the variable, `ci-job e2e` and `GATE_HEAVY=e2e` run the
+  whole matrix unsharded.
 - `dependency-guard` (`dependency-guard.yml`, pull requests only): the one job that does NOT call
   its entry point, because it must never run code from the branch it judges. Its inline script is
   held to `xtask/src/dependency_guard.rs` by `ci-job lint` and by tests that run the script.

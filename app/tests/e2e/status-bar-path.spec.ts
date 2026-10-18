@@ -46,12 +46,20 @@ async function bar(
   await page.evaluate(() => document.fonts.ready);
 }
 
-/** Where `el` is drawn, and whether every box that clips it shows all of it. */
-async function drawn(page: Page, selector: string) {
-  return page
-    .locator(selector)
-    .first()
-    .evaluate((el) => {
+/**
+ * Where `el` is drawn, and whether every box that clips it shows all of it,
+ * read after `frames` animation frames. The frames and the read are one trip
+ * to the page, so a sweep over many widths spends its time in the page.
+ */
+async function drawn(page: Page, selector: string, frames = 0) {
+  if (frames === 0) await page.locator(selector).first().waitFor();
+  return page.evaluate(
+    async ({ selector, frames }) => {
+      for (let i = 0; i < frames; i++) {
+        await new Promise((r) => requestAnimationFrame(() => r(null)));
+      }
+      const el = document.querySelector(selector);
+      if (el === null) throw new Error(`nothing drawn matches ${selector}`);
       const box = el.getBoundingClientRect();
       const cut: string[] = [];
       for (let at = el.parentElement; at !== null; at = at.parentElement) {
@@ -77,7 +85,9 @@ async function drawn(page: Page, selector: string) {
         overflow:
           list === null ? null : list.scrollWidth - list.clientWidth > 1,
       };
-    });
+    },
+    { selector, frames },
+  );
 }
 
 for (const width of [520, 800, 1024]) {
@@ -242,13 +252,8 @@ test("at every width the folders fold before the file name is cut", async ({
   let seen = 0;
   for (let width = 1280; width >= 200; width -= 8) {
     await page.setViewportSize({ width, height: 600 });
-    // Each fold is a resize, then a render, then a measure.
-    for (let i = 0; i < 4; i++) {
-      await page.evaluate(
-        () => new Promise((r) => requestAnimationFrame(() => r(null))),
-      );
-    }
-    const at = await drawn(page, "[aria-current=page]");
+    // Each fold is a resize, then a render, then a measure: four frames.
+    const at = await drawn(page, "[aria-current=page]", 4);
     if (at.nameCut && at.fold !== "2") cutWhileFolders.push(width);
     if (at.nameCut) seen++;
   }

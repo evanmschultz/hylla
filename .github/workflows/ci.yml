@@ -109,7 +109,7 @@ jobs:
     # job to the packages the change reaches.
     changes:
         name: changes (gate map)
-        runs-on: ubuntu-latest
+        runs-on: ubuntu-24.04
         timeout-minutes: 15
         outputs:
             lint: ${{ steps.select.outputs.lint }}
@@ -156,7 +156,7 @@ jobs:
         name: lint (guards · fmt · clippy)
         needs: changes
         if: ${{ !cancelled() && needs.changes.outputs.lint != 'false' }}
-        runs-on: ubuntu-latest
+        runs-on: ubuntu-24.04
         timeout-minutes: 45
         steps:
             - name: Checkout
@@ -216,7 +216,7 @@ jobs:
         name: test (nextest)
         needs: changes
         if: ${{ !cancelled() && needs.changes.outputs.test != 'false' }}
-        runs-on: ubuntu-latest
+        runs-on: ubuntu-24.04
         # 90min: a FULLY cold build+test of this 567-dep workspace on 2 cores
         # exceeds 60min (observed 07-14: 58min build, timed out mid-test). This
         # ceiling only bites the FIRST cold run — cache-on-failure persists its
@@ -379,7 +379,7 @@ jobs:
         name: frontend (src type-check · e2e type-check · biome lint)
         needs: changes
         if: ${{ !cancelled() && needs.changes.outputs.frontend_static != 'false' }}
-        runs-on: ubuntu-latest
+        runs-on: ubuntu-24.04
         timeout-minutes: 15
         steps:
             - name: Checkout
@@ -429,7 +429,7 @@ jobs:
         name: frontend unit (app vitest · mobile vitest)
         needs: changes
         if: ${{ !cancelled() && needs.changes.outputs.frontend_unit != 'false' }}
-        runs-on: ubuntu-latest
+        runs-on: ubuntu-24.04
         # The two suites take 17-20 minutes on a hosted runner; 20 cancelled a
         # fully green run.
         timeout-minutes: 35
@@ -481,12 +481,27 @@ jobs:
     # builds the devserver, seeds `fixtures/e2e-seed` through the real
     # language-server-first ingest and starts it with Vite, so a green run is
     # the real backend's. It runs when the map selects the e2e tier; the local
-    # gate leaves this tier to it (`GATE_HEAVY=e2e` runs it locally).
+    # gate leaves this tier to it (`GATE_HEAVY=e2e` runs it locally, unsharded).
+    #
+    # SHARDED: the whole matrix on one 2-core runner ran past the 90-minute
+    # limit (about 2.8 s a test, nearly 3,000 tests). Each shard is its own
+    # runner and runs its part of BOTH configs (`--shard`, E2E_SHARD_ENV in
+    # xtask/src/ci_job.rs); together they run every test. Each shard builds the
+    # three binaries itself from the warm cache: a restore and a few minutes,
+    # where a build job's artifact would need the binaries' paths and cargo's
+    # freshness records carried across runners for the config to reuse them.
+    # `fail-fast: false` so one red shard never cancels the others' verdicts.
+    # `ci-result` needs `e2e`, whose result is every shard's taken together.
+    # The shard list and the total in the env line are held to E2E_SHARDS.
     e2e:
-        name: e2e (Playwright · full matrix)
+        name: e2e (Playwright · shard ${{ matrix.shard }}/6)
         needs: changes
         if: ${{ !cancelled() && needs.changes.outputs.e2e != 'false' }}
-        runs-on: ubuntu-latest
+        runs-on: ubuntu-24.04
+        strategy:
+            fail-fast: false
+            matrix:
+                shard: [1, 2, 3, 4, 5, 6]
         # The devserver and CLI builds are cold on a pull request's first run.
         timeout-minutes: 90
         steps:
@@ -549,6 +564,8 @@ jobs:
               run: node_modules/.bin/playwright install --with-deps chromium webkit
 
             - name: Checks
+              env:
+                  XTASK_CI_E2E_SHARD: ${{ matrix.shard }}/6
               run: cargo xtask ci-job e2e
 
     # The one required check this workflow adds (DL-676 item 6). It needs every
@@ -566,7 +583,7 @@ jobs:
             - frontend-unit
             - e2e
         if: ${{ always() }}
-        runs-on: ubuntu-latest
+        runs-on: ubuntu-24.04
         timeout-minutes: 5
         steps:
             - name: Roll up

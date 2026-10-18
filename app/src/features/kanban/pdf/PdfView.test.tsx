@@ -10,12 +10,19 @@ import {
 import { type ReactElement, StrictMode, useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  clampZoom,
+  DOUBLE_TAP_ZOOM,
+  PDF_PROBLEM,
+  PdfView,
+  ZOOM_MAX,
+  ZOOM_MIN,
+} from "./PdfView";
+import {
   outputScale,
   type PdfDocument,
   type PdfEngine,
   PdfOpenError,
 } from "./pdfEngine";
-import { clampZoom, PDF_PROBLEM, PdfView, ZOOM_MAX, ZOOM_MIN } from "./PdfView";
 
 const DATA = new TextEncoder().encode("%PDF-1.7").buffer as ArrayBuffer;
 
@@ -47,6 +54,8 @@ function fakeDocument(
         };
       },
     }),
+    // The same words the drawn page lays out, as one run.
+    text: async (n) => [`words of page ${n}`],
     close: () => {
       calls.closed += 1;
     },
@@ -58,7 +67,13 @@ function newCalls(): Calls {
 }
 
 /** The viewer's scrolling region around the PDF, as the dialog provides it. */
-function Host({ engine }: { engine: PdfEngine }): ReactElement {
+function Host({
+  engine,
+  bare = false,
+}: {
+  engine: PdfEngine;
+  bare?: boolean;
+}): ReactElement {
   const scroller = useRef<HTMLElement>(null);
   const [controls, setControls] = useState<HTMLElement | null>(null);
   return (
@@ -70,6 +85,7 @@ function Host({ engine }: { engine: PdfEngine }): ReactElement {
           scroller={scroller}
           controls={controls}
           engine={engine}
+          bare={bare}
         />
       </section>
     </>
@@ -238,6 +254,36 @@ describe("PdfView", () => {
     fireEvent.click(fit);
     expect(screen.getByTestId("pdf-zoom").textContent).toBe("100%");
     expect(page(1).style.width).toBe("600px");
+  });
+
+  it("as a card's file on the phone: pages edge to edge, no zoom buttons, the page count in the controls, and a double tap zooms (DL-677)", async () => {
+    const calls = newCalls();
+    await act(async () => {
+      render(<Host engine={async () => fakeDocument(2, calls)} bare />);
+    });
+    for (const name of ["Zoom in", "Zoom out", "Fit width"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+    expect(screen.queryByTestId("pdf-zoom")).toBeNull();
+    expect(
+      screen
+        .getByTestId("controls")
+        .contains(screen.getByTestId("pdf-page-count")),
+    ).toBe(true);
+    // No gutter: the page is as wide as the view, 616 here.
+    expect(page(1).style.width).toBe("616px");
+    const pdf = screen.getByTestId("attachment-pdf");
+    fireEvent.doubleClick(pdf, { clientX: 300, clientY: 300 });
+    expect(page(1).style.width).toBe(`${616 * DOUBLE_TAP_ZOOM}px`);
+    fireEvent.doubleClick(pdf, { clientX: 300, clientY: 300 });
+    expect(page(1).style.width).toBe("616px");
+  });
+
+  it("a double click on the desktop's PDF leaves zoom to its buttons", async () => {
+    const calls = newCalls();
+    await open(async () => fakeDocument(2, calls));
+    fireEvent.doubleClick(screen.getByTestId("attachment-pdf"));
+    expect(screen.getByTestId("pdf-zoom").textContent).toBe("100%");
   });
 
   it("zooms with a two-finger pinch, and one finger alone changes nothing", async () => {

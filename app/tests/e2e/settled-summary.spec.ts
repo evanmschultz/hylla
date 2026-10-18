@@ -229,9 +229,6 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "cors.spec.ts": "not-readiness",
   "entry-head.ts": "not-readiness",
   "fake-keyboard.ts": "not-readiness",
-  "fixtures/ask-first-desktop-1280x800.pdf": "not-readiness",
-  "fixtures/ask-first-mobile-375x667.pdf": "not-readiness",
-  "fixtures/ask-first-tablet-768x1024.pdf": "not-readiness",
   "fixtures/embedding-declaration.json": "not-readiness",
   "fixtures/make-ask-first.py": "not-readiness",
   "fixtures/make-twelve-pages.py": "not-readiness",
@@ -273,6 +270,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "mount/phoneDrawer.tsx": "not-readiness",
   "mount/phoneFiles.tsx": "not-readiness",
   "mount/phoneNav.tsx": "not-readiness",
+  // Mounts the desktop's editor stack on one file; it reads no renderer state.
+  "mount/plainEditor.tsx": "not-readiness",
   // Mounts the graph page for a removed device; it reads no renderer state.
   "mount/removedSurfaces.tsx": "not-readiness",
   // Mounts the phone tab bar under a page; it reads no renderer state.

@@ -3256,6 +3256,10 @@ export function KanbanCardDetail({
   // pinned box, which starts folded (DL-605 item 3). Once per card shown: a
   // re-read of the same card leaves focus where the reader put it.
   const focusedFor = useRef<string | null>(null);
+  // The card focus was put on while its thread was on the way: once the
+  // thread lands, focus goes on to the question only if the reader left it
+  // on the card.
+  const heldOnCard = useRef<string | null>(null);
   // The board list is light: a card opened from it shows its thread once the
   // card's own read lands, and a named question is in that thread.
   const threadHeld = card?.thread_held !== false;
@@ -3266,15 +3270,27 @@ export function KanbanCardDetail({
   useEffect(() => {
     if (panel === null || cardId === null) {
       focusedFor.current = null;
+      heldOnCard.current = null;
       return;
     }
     if (focusedFor.current === cardId) return;
     if (focusQuestionId !== null && !threadHeld) {
       // On the card meanwhile; on the question once its thread is here.
-      panel.focus({ preventScroll: true });
+      if (heldOnCard.current !== cardId) panel.focus({ preventScroll: true });
+      heldOnCard.current = cardId;
       return;
     }
     focusedFor.current = cardId;
+    // Keys or a press moved focus while the thread loaded: it stays there.
+    const now = panel.ownerDocument.activeElement;
+    if (
+      heldOnCard.current === cardId &&
+      now !== panel &&
+      now !== null &&
+      now !== panel.ownerDocument.body
+    ) {
+      return;
+    }
     if (
       focusQuestionId !== null &&
       focusLinkedQuestion(focusQuestionId, dockBox.current)

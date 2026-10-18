@@ -132,6 +132,12 @@
             "override": "The board's columns, card kinds, entry labels and colours, all the person's to change."
           }
         },
+        "hylla_board_entry_get": {
+          "presence": "keep",
+          "description": {
+            "override": "One comment, question, answer or outcome by its id (entry_id), with the key of its card; related entries by id only."
+          }
+        },
         "hylla_board_get": {
           "presence": "keep",
           "description": {
@@ -160,6 +166,12 @@
           "presence": "keep",
           "description": {
             "override": "Attaches files on this machine to a board card or to something on it: recorded by path, size and hash, never copied."
+          }
+        },
+        "hylla_card_children": {
+          "presence": "keep",
+          "description": {
+            "override": "A card's child cards by key, title and column, never their text; paged with limit and cursor."
           }
         },
         "hylla_card_comment": {
@@ -434,6 +446,12 @@
       "lagom_policy": 1,
       "default_presence": "drop",
       "tools": {
+        "hylla_board_entry_get": {
+          "presence": "keep",
+          "description": {
+            "override": "Reads one comment, question, answer or outcome on this step's card by its id (entry_id); related entries by id only."
+          }
+        },
         "hylla_card_ack": {
           "presence": "keep",
           "description": {

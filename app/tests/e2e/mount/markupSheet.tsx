@@ -20,6 +20,7 @@ import { fixture } from "./phoneFiles";
 const blankEngine: PdfEngine = async () => ({
   pageCount: 1,
   close: () => {},
+  text: async () => [],
   page: async () => ({
     width: 600,
     height: 800,

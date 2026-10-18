@@ -50,7 +50,7 @@ env:
 jobs:
     coverage:
         name: coverage (llvm-cov · nightly)
-        runs-on: ubuntu-latest
+        runs-on: ubuntu-24.04
         # 150min COLD cap: this job's cache key has never been warmed; a cold
         # instrumented build of the 567-dep workspace on 2 cores exceeds the
         # plain-build ~50-60min. Lower to measured warm p95 + margin after one
@@ -62,7 +62,7 @@ jobs:
               with:
                   persist-credentials: false
 
-            # ubuntu-latest ships ~14GB free; the instrumented build alone is
+            # ubuntu-24.04 ships ~14GB free; the instrumented build alone is
             # ~13GB (measured locally 2026-07-13). Reclaim ~25GB of
             # preinstalled toolchains we never use, and FAIL LOUD if the
             # runner image drifted and cleanup no longer yields headroom —
