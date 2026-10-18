@@ -12,6 +12,7 @@ import {
   type KanbanColumn,
   type KanbanFreeCard,
 } from "@/lib/hylla";
+import { pendingQuestion } from "@/lib/questionLink";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   cleanup,
@@ -224,6 +225,45 @@ describe("putting a card under another", () => {
     expect(description("Card p")).toBe(
       "In Ready · 3 sub-cards: 1 in Ready, 2 in Done",
     );
+  });
+});
+
+describe("the card's whole tree", () => {
+  it("lists every card under it at any depth, each opening that card (DL-684 item 6)", () => {
+    const p = card("p", "ready");
+    const x = card("x", "done", "p");
+    const g = card("g", "ready", "x");
+    const gg = card("gg", "done", "g");
+    const y = card("y", "ready", "p");
+    open(p, [p, x, g, gg, y, card("other", "ready")]);
+    const tree = screen.getByRole("list", { name: "Sub-cards of Card p" });
+    const names = (list: HTMLElement) =>
+      within(list)
+        .getAllByRole("button")
+        .map((b) => b.getAttribute("aria-label"));
+    expect(names(tree)).toEqual([
+      "Open Card x, in Done",
+      "Open Card g, in Ready",
+      "Open Card gg, in Done",
+      "Open Card y, in Ready",
+    ]);
+    // Each level is its own list, inside the row above it.
+    const underX = screen.getByRole("list", { name: "Sub-cards of Card x" });
+    expect(tree.contains(underX)).toBe(true);
+    expect(names(underX)).toEqual([
+      "Open Card g, in Ready",
+      "Open Card gg, in Done",
+    ]);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open Card gg, in Done" }),
+    );
+    expect(pendingQuestion()).toMatchObject({ id: gg.id, what: "card" });
+  });
+
+  it("shows no tree for a card with no sub-cards", () => {
+    const a = card("a", "ready");
+    open(a, [a]);
+    expect(screen.queryByRole("list", { name: /Sub-cards of/ })).toBeNull();
   });
 });
 

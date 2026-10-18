@@ -680,7 +680,7 @@ impl CardToolError {
             WorkError::UnknownRef { .. } => "ref-not-found",
             WorkError::UnknownParent { .. } => "parent-not-found",
             WorkError::SelfParent { .. } => "parent-self",
-            WorkError::ParentLoop { .. } => "parent-loop",
+            WorkError::ParentLoop => "parent-loop",
             WorkError::EmptyTitle | WorkError::BadTitle { .. } => "title-invalid",
             WorkError::EmptyBody { .. } => "body-empty",
             WorkError::TooLong { .. } => "too-long",
@@ -917,9 +917,7 @@ impl CardToolError {
                     Some(("column", column.clone()))
                 }
                 WorkError::UnknownRef { id } => Some(("work_ref", id.to_string())),
-                WorkError::UnknownParent { id } | WorkError::ParentLoop { parent: id, .. } => {
-                    Some(("parent", id.to_string()))
-                }
+                WorkError::UnknownParent { id } => Some(("parent", id.to_string())),
                 WorkError::StillReferenced { node, .. } => Some(("node", node.to_string())),
                 WorkError::TooLong { field, .. } | WorkError::EmptyBody { field } => {
                     Some(("field", (*field).to_owned()))
@@ -2745,6 +2743,9 @@ fn entry(
     shows: Shows<'_>,
 ) -> Result<WorkEntryDto, WorkError> {
     let change = change_wire(&node, shows)?;
+    // A parent the agent may not see is named only as a private card, and
+    // every other by its title now (DL-684 items 2-3).
+    let body = node.words(|id| head.line_name(id, shows(id)))?;
     Ok(WorkEntryDto {
         attachments: attachments_on(head, &node.id)?,
         links: link_dtos(head, names, &node.links)?,
@@ -2757,7 +2758,7 @@ fn entry(
         escalated: node.escalated,
         to: node.to,
         sent_at: node.sent_at,
-        body: node.body,
+        body,
     })
 }
 

@@ -902,7 +902,8 @@ async fn the_test_desktops_whole_answer_is_held_to_the_real_one() {
         Some(&first.id),
         hylla_work::ChangeLine {
             author: evan(),
-            body: "Put under “v-first”.".into(),
+            // The store writes the line's text and change itself.
+            body: String::new(),
             change: hylla_work::BoardChange::Pinned,
             to: Vec::new(),
         },

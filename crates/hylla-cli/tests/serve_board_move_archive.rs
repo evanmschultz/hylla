@@ -1168,6 +1168,20 @@ fn the_orchestrator_re_parents_a_card_and_every_read_follows() {
         ],
     );
     refused(&refusals[0], "parent-loop");
+    // The loop refusal names no card: one on the way may be private (DL-684
+    // item 7).
+    let said = refusals[0]["error"].to_string();
+    assert!(
+        refusals[0]["error"]["data"].get("parent").is_none(),
+        "{said}"
+    );
+    for key in ["p", "q", "c"] {
+        let id = card(&board(&env.data_dir, false), key).expect(key)["node_id"]
+            .as_str()
+            .expect("id")
+            .to_owned();
+        assert!(!said.contains(&id), "{said}");
+    }
     refused(&refusals[1], "parent-self");
     refused(&refusals[2], "card-not-found");
     let cards = board(&env.data_dir, false);
@@ -1216,6 +1230,10 @@ fn a_private_parent_never_reaches_an_agent() {
     assert!(kid["parent_card_id"].is_null());
 
     // Put under a public card, which the person then makes private.
+    let secret_id = card(&board(&env.data_dir, false), "secret").expect("secret")["node_id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
     ok(
         &env.data_dir,
         "hylla_card_reparent",
@@ -1231,12 +1249,20 @@ fn a_private_parent_never_reaches_an_agent() {
     let line = changes(&kid).pop().expect("line");
     assert!(line["change"].get("to").is_none(), "{line}");
     assert_eq!(line["change"]["hidden"], json!(["to"]));
+    // Written while the parent was public, read now it is private: the text
+    // names it only as a private card (DL-684 item 3).
+    assert_eq!(line["body"], json!("Put under a private card."), "{line}");
+    for said in [line.to_string(), read.to_string()] {
+        assert!(!said.contains("“secret”"), "{said}");
+        assert!(!said.contains(&secret_id), "{said}");
+    }
     let entry = ok(
         &env.data_dir,
         "hylla_board_entry_get",
         json!({"entry_id": line["node_id"]}),
     );
     assert_eq!(entry["entry"]["change"], line["change"], "{entry}");
+    assert_eq!(entry["entry"]["body"], line["body"], "{entry}");
 
     // Taken out from under it: the line names it only as a private card.
     ok(

@@ -93,6 +93,26 @@ impl WorkHead {
         decode(self.row(id)?)
     }
 
+    /// How a re-parent line names the card `id` to a reader, for
+    /// [`WorkNode::words`]: only as [`PRIVATE_CARD`](crate::PRIVATE_CARD)
+    /// unless the reader `sees` it, else by its title here
+    /// ([`quoted`](crate::quoted)), or as
+    /// [`REMOVED_CARD`](crate::REMOVED_CARD) once it has no open row.
+    ///
+    /// # Errors
+    /// A malformed row.
+    pub fn line_name(&self, id: &NodeId, sees: bool) -> Result<String, WorkError> {
+        if !sees {
+            return Ok(crate::PRIVATE_CARD.to_owned());
+        }
+        match self.rows.get(id) {
+            None => Ok(crate::REMOVED_CARD.to_owned()),
+            Some(row) => Ok(crate::quoted(
+                decode(row)?.title.as_deref().unwrap_or_default(),
+            )),
+        }
+    }
+
     /// The key `id` was created from, as stored.
     ///
     /// # Errors

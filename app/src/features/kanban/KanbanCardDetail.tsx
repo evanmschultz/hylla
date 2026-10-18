@@ -87,6 +87,7 @@ import {
 } from "@/lib/hylla";
 import { requestQuestion } from "@/lib/questionLink";
 import { linkRemoved, onLinkRemoved } from "@/lib/remote/linkStatus";
+import { cn } from "@/lib/utils";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { KEYBOARD_BAR } from "@/mobile/KeyboardKeysBar";
@@ -2213,6 +2214,89 @@ function Family({
   );
 }
 
+/**
+ * Every card under `card`, at any depth, as nested lists (DL-684 item 6):
+ * the board's tile shows only direct sub-cards, so this is where the rest
+ * are reached. Each row opens its card by the board's one linked jump. A
+ * stored loop, which no write makes, lists each card once.
+ */
+function SubCardTree({
+  card,
+  boardCards,
+  columns,
+}: {
+  card: KanbanFreeCard;
+  boardCards: readonly DetailCard[];
+  columns: readonly KanbanColumn[];
+}): ReactElement | null {
+  const board = boardCards.filter(isBoardCard);
+  const under = new Map<string, KanbanFreeCard[]>();
+  for (const c of board) {
+    if (c.parent === undefined) continue;
+    under.set(c.parent, [...(under.get(c.parent) ?? []), c]);
+  }
+  const listed = new Set<string>([card.id]);
+  const level = (
+    parent: KanbanFreeCard,
+    depth: number,
+  ): ReactElement | null => {
+    const rows = (under.get(parent.id) ?? []).filter((c) => !listed.has(c.id));
+    if (rows.length === 0) return null;
+    for (const c of rows) listed.add(c.id);
+    return (
+      <ul
+        aria-label={`Sub-cards of ${parent.title}`}
+        // Three steps in, then only the rule: a deep chain on a phone would
+        // otherwise squeeze its last titles to a word a line. Each deeper
+        // level still thickens the rule on the left and moves its titles.
+        className={cn(
+          "flex flex-col gap-1 border-l-2 border-primary/40",
+          depth < 3 && "pl-2",
+        )}
+      >
+        {rows.map((c) => {
+          const where = columnLabel(columns, c.column);
+          const open = c.questions.filter((q) => q.answers.length === 0).length;
+          return (
+            <li key={c.id} className="flex flex-col gap-1">
+              <Button
+                type="button"
+                variant="ghost"
+                size="touch"
+                data-tree-card={c.id}
+                aria-label={`Open ${c.title}, in ${where}${open > 0 ? `, ${open} open question${open === 1 ? "" : "s"}` : ""}`}
+                className="h-auto min-h-(--touch-target) w-full flex-col items-start justify-start gap-0 whitespace-normal py-1 text-left"
+                onClick={() => requestQuestion(c.id, "card")}
+              >
+                <span className="min-w-0 max-w-full wrap-anywhere">
+                  {c.title}
+                </span>
+                <span className="max-w-full text-small font-normal wrap-anywhere text-muted-foreground">
+                  In {where}
+                  {open > 0 && ` · ${open} open`}
+                </span>
+              </Button>
+              {level(c, depth + 1)}
+            </li>
+          );
+        })}
+      </ul>
+    );
+  };
+  const tree = level(card, 0);
+  if (tree === null) return null;
+  return (
+    <More
+      key={`${card.id}\nsub-cards`}
+      title="Sub-cards"
+      testId="kanban-card-sub-cards"
+      startsOpen
+    >
+      {tree}
+    </More>
+  );
+}
+
 /** The declared columns in declared order. */
 function ordered(columns: readonly KanbanColumn[]): KanbanColumn[] {
   return [...columns].sort((a, b) => a.position - b.position);
@@ -3871,6 +3955,13 @@ export function KanbanCardDetail({
               >
                 <CardBody text={card.body} links={card.links} />
               </More>
+            )}
+            {shownCard !== null && isBoardCard(shownCard) && (
+              <SubCardTree
+                card={shownCard}
+                boardCards={boardCards}
+                columns={columns}
+              />
             )}
             {/* In the part that scrolls, so it never takes the thread's or the
               reply box's room: the card shown is the last one read. */}

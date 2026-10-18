@@ -606,6 +606,20 @@ impl WorkNode {
             links: Vec::new(),
         }
     }
+
+    /// What this entry says to the one reading it now. A re-parent line names
+    /// each parent by `name`, asked at read time: the reader's surface knows
+    /// whether that reader may see the parent, and its title then
+    /// ([`WorkHead::line_name`]). Every other entry says its stored text.
+    ///
+    /// # Errors
+    /// Whatever `name` returns.
+    pub fn words<E>(&self, name: impl FnMut(&NodeId) -> Result<String, E>) -> Result<String, E> {
+        self.change
+            .as_ref()
+            .and_then(|c| c.reparent_words(name))
+            .unwrap_or_else(|| Ok(self.body.clone()))
+    }
 }
 
 /// One board change, as the thread line that records it carries it
@@ -692,6 +706,45 @@ impl BoardChange {
             Self::Reparented { .. } => "reparented",
         }
     }
+
+    /// What a re-parent line says, naming each parent by `name`; `None` for
+    /// any other change, whose line says its stored text.
+    fn reparent_words<E>(
+        &self,
+        mut name: impl FnMut(&NodeId) -> Result<String, E>,
+    ) -> Option<Result<String, E>> {
+        let Self::Reparented { from, to } = self else {
+            return None;
+        };
+        let mut said = || -> Result<String, E> {
+            Ok(match (from, to) {
+                (None, Some(to)) => format!("Put under {}.", name(to)?),
+                (Some(was), None) => format!("Taken out from under {}.", name(was)?),
+                (Some(was), Some(to)) => {
+                    let was = name(was)?;
+                    format!("Moved from under {was} to under {}.", name(to)?)
+                }
+                (None, None) => "Its parent did not change.".to_owned(),
+            })
+        };
+        Some(said())
+    }
+}
+
+/// How a re-parent line names, to its reader, a parent that reader may not
+/// see (DL-684 item 2).
+pub const PRIVATE_CARD: &str = "a private card";
+/// How a re-parent line names a parent that is no longer on the board.
+pub const REMOVED_CARD: &str = "a card no longer on the board";
+/// How a re-parent line's stored text names each parent: by no title and no
+/// id, since which name a parent may go by depends on who reads the line and
+/// when (DL-684 item 3).
+const UNNAMED_CARD: &str = "a card";
+
+/// A card's title as a thread line quotes it.
+#[must_use]
+pub fn quoted(title: &str) -> String {
+    format!("“{title}”")
 }
 
 /// What a thread entry says about itself beyond its text (DL-582 item 1).
@@ -1372,16 +1425,10 @@ pub enum WorkError {
         card: NodeId,
     },
     /// A card was asked to go under a card that is already under it, which
-    /// would make a loop. Nothing was written.
-    #[error(
-        "card {card} cannot go under {parent}: {parent} is already under {card}, so this would make a loop; nothing was changed"
-    )]
-    ParentLoop {
-        /// The card asked to move.
-        card: NodeId,
-        /// The parent asked for.
-        parent: NodeId,
-    },
+    /// would make a loop. Nothing was written. It names no card: one on the
+    /// way between them may be the person's alone (DL-684 item 7).
+    #[error("that card is already under this one, so this would make a loop; nothing was changed")]
+    ParentLoop,
     /// The same ref was listed twice.
     #[error("ref listed twice: {what}")]
     DuplicateRef {
@@ -2929,8 +2976,10 @@ impl WorkGraph {
     /// none, in ONE guarded write: the card's next version, the move of its
     /// `child_of` edge, the thread line `line` records it with, and the
     /// board's nesting node. Only the parent link changes; the card keeps its
-    /// id, text, thread, column and sub-cards. `line`'s change is set here to
-    /// what the write does, from the parent it finds.
+    /// id, text, thread, column and sub-cards. `line`'s change and text are
+    /// set here to what the write does, from the parent it finds; the text
+    /// names no parent, which each reader names when it reads the line
+    /// ([`WorkNode::words`]).
     ///
     /// Every re-parent lands with the nesting node's next version, so two
     /// re-parents that would together make a loop cannot both land: the
@@ -2989,12 +3038,18 @@ impl WorkGraph {
             if let Some(parent) = parent {
                 self.refuse_loop(&expected.id, parent).await?;
             }
+            // The text and the change come from the one parent this try found,
+            // so the line never names a parent its change does not.
             let mut line = line.clone();
             line.author = self.identified(line.author).await?;
             line.change = BoardChange::Reparented {
                 from,
                 to: parent.cloned(),
             };
+            line.body = line
+                .change
+                .reparent_words(|_| Ok::<_, WorkError>(UNNAMED_CARD.to_owned()))
+                .unwrap_or_else(|| Ok(String::new()))?;
             let mut next = now.clone();
             next.author = line.author.clone();
             next.uuid = Uuid::new_v4();
@@ -3051,10 +3106,7 @@ impl WorkGraph {
         let mut at = Some(parent.clone());
         while let Some(id) = at {
             if id == *card {
-                return Err(WorkError::ParentLoop {
-                    card: card.clone(),
-                    parent: parent.clone(),
-                });
+                return Err(WorkError::ParentLoop);
             }
             if !seen.insert(id.clone()) {
                 return Err(WorkError::Corrupt {

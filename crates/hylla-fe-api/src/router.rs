@@ -5212,6 +5212,15 @@ mod tests {
             .clone();
         assert_eq!(line["change"]["action"], serde_json::json!("reparented"));
         assert_eq!(line["author"], serde_json::json!("developer"));
+        // The person sees every card: the line names the parent by its title,
+        // read when the board is read (DL-684 item 3).
+        assert_eq!(
+            line["body"],
+            serde_json::json!(format!(
+                "Put under “{}”.",
+                p.title.as_deref().expect("title")
+            ))
+        );
 
         // Refusals: a loop, a card under itself, a stale version, a parent gone.
         let p_now = free(&board, &id(&p));

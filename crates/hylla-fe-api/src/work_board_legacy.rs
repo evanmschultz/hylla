@@ -58,6 +58,25 @@ async fn entry(work: &WorkGraph, node: WorkNode) -> Result<KanbanEntry, KanbanBo
         .map(serde_json::to_value)
         .transpose()
         .map_err(|e| corrupt(&node.id, format!("board change: {e}")))?;
+    let mut names = BTreeMap::new();
+    if let Some(hylla_work::BoardChange::Reparented { from, to }) = &node.change {
+        for id in from.iter().chain(to) {
+            let name = match work.node(id).await {
+                Ok(card) => hylla_work::quoted(card.title.as_deref().unwrap_or_default()),
+                Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => {
+                    hylla_work::REMOVED_CARD.to_owned()
+                }
+                Err(other) => return Err(other.into()),
+            };
+            names.insert(id.clone(), name);
+        }
+    }
+    let body = node.words(|id| {
+        names
+            .get(id)
+            .cloned()
+            .ok_or_else(|| corrupt(&node.id, format!("names no card {id}")))
+    })?;
     Ok(KanbanEntry {
         attachments: attachments(work, &node.id).await?,
         receipts: receipts(work, &node.id).await?,
@@ -67,7 +86,7 @@ async fn entry(work: &WorkGraph, node: WorkNode) -> Result<KanbanEntry, KanbanBo
         notify: node.notify,
         change,
         author: node.author.as_str().to_owned(),
-        body: node.body,
+        body,
         to: node.to,
         sent_at: node.sent_at,
         settings_decision: crate::work_board::settings_decision(node.settings_approval.as_ref()),

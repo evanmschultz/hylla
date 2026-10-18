@@ -334,6 +334,9 @@ fn entry(head: &WorkHead, node: WorkNode) -> Result<KanbanEntry, KanbanBoardErro
         .map(serde_json::to_value)
         .transpose()
         .map_err(|e| corrupt(&node.id, format!("board change: {e}")))?;
+    // The person sees every card, so a re-parent line names each parent by
+    // its title now (DL-684 item 3).
+    let body = node.words(|id| head.line_name(id, true))?;
     Ok(KanbanEntry {
         attachments: attachments(head, &node.id)?,
         receipts: receipts(head, &node.id)?,
@@ -343,7 +346,7 @@ fn entry(head: &WorkHead, node: WorkNode) -> Result<KanbanEntry, KanbanBoardErro
         notify: node.notify,
         change,
         author: node.author.as_str().to_owned(),
-        body: node.body,
+        body,
         to: node.to,
         sent_at: node.sent_at,
         settings_decision: settings_decision(node.settings_approval.as_ref()),
@@ -2211,7 +2214,7 @@ impl CardChangeError {
                 WorkError::SelfParent { .. } => Self::ParentRefused {
                     why: "A card cannot go under itself.",
                 },
-                WorkError::ParentLoop { .. } => Self::ParentRefused {
+                WorkError::ParentLoop => Self::ParentRefused {
                     why: "That card is already under this one, so this would make a loop.",
                 },
                 WorkError::UnknownParent { .. } | WorkError::WrongKind { .. } => {

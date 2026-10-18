@@ -7,7 +7,7 @@
 //! change and both parents. A loop and a card under itself are refused with
 //! nothing written, a stale version is drift, and two re-parents that would
 //! together make a loop never both land. Moving a parent never moves its
-//! sub-cards.
+//! sub-cards. A line's stored text names no parent; each read names it.
 
 use std::sync::Arc;
 
@@ -198,7 +198,7 @@ async fn attach_changes_only_the_parent_link() {
             to: Some(a.id.clone()),
         })
     );
-    assert_eq!(line.body, "Put under “Card a”.");
+    assert_eq!(read_as_person(&s, line).await, "Put under “Card a”.");
     assert_eq!(line.to, ["orchestrator"], "the person's change is sent");
     assert_eq!(versions(&s, &b).await, 2);
 }
@@ -234,7 +234,10 @@ async fn detach_sets_no_parent_and_frees_the_old_one() {
             to: None,
         })
     );
-    assert_eq!(line.body, "Taken out from under “Card a”.");
+    assert_eq!(
+        read_as_person(&s, &line).await,
+        "Taken out from under “Card a”."
+    );
     assert!(line.to.is_empty(), "an agent's change is sent to no one");
     s.work
         .delete_card(&now(&s, &a).await)
@@ -265,24 +268,112 @@ async fn moving_between_parents_names_both() {
         "a card attached later lists after the ones already there"
     );
     let line = lines(&s, &b).await.pop().expect("line");
-    assert_eq!(line.body, "Moved from under “Card a” to under “Card d”.");
+    assert_eq!(
+        read_as_person(&s, &line).await,
+        "Moved from under “Card a” to under “Card d”."
+    );
 }
 
-/// A parent in a column whose cards are the person's alone is named only as
-/// a private card on a line agents may read.
+/// The line as the person reads it: every parent by its title as it is now.
+async fn read_as_person(s: &Stores, line: &WorkNode) -> String {
+    let head = s.work.head().await.expect("head");
+    line.words(|id| head.line_name(id, true)).expect("words")
+}
+
+/// The stored line holds no parent's title or id in its text, so a parent
+/// that turns private later is never named by it; a reader names each parent
+/// when it reads the line, by the title it has then (DL-684 item 3).
 #[tokio::test]
-async fn a_private_parent_is_not_named_on_the_line() {
+async fn the_stored_line_names_no_parent_and_each_read_names_it_afresh() {
     let s = stores().await;
     let board = Board::new(&s.work, &s.settings);
-    let secret = card(&s, "secret", "drafts").await;
+    let secret = card(&s, "secret", "backlog").await;
     let b = card(&s, "b", "backlog").await;
     board
         .reparent(&b, &developer(), Some(&secret.id))
         .await
         .expect("attach");
     let line = lines(&s, &b).await.pop().expect("line");
-    assert_eq!(line.body, "Put under a private card.");
-    assert!(!line.body.contains("Card secret"));
+    assert!(!line.body.contains("Card secret"), "{}", line.body);
+    assert!(!line.body.contains(secret.id.as_str()), "{}", line.body);
+    assert_eq!(read_as_person(&s, &line).await, "Put under “Card secret”.");
+    // Retitled after the line was written: a read names it as it is now.
+    board
+        .edit(
+            &now(&s, &secret).await,
+            &developer(),
+            Some("Renamed".to_owned()),
+            None,
+            &WorkLimits::resolve(&cascade()).expect("limits"),
+        )
+        .await
+        .expect("retitle");
+    assert_eq!(read_as_person(&s, &line).await, "Put under “Renamed”.");
+    // A reader who may not see it names it only as a private card.
+    let head = s.work.head().await.expect("head");
+    assert_eq!(
+        line.words(|id| head.line_name(id, false)).expect("words"),
+        "Put under a private card."
+    );
+}
+
+/// A parent no longer on the board is named as such, never by an id.
+#[tokio::test]
+async fn a_removed_parent_is_named_as_gone() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let a = card(&s, "a", "backlog").await;
+    let b = card_under(&s, "b", "backlog", Some(&a.id)).await;
+    board
+        .reparent(&b, &developer(), None)
+        .await
+        .expect("detach");
+    s.work
+        .delete_card(&now(&s, &a).await)
+        .await
+        .expect("delete");
+    let line = lines(&s, &b).await.pop().expect("line");
+    assert_eq!(
+        read_as_person(&s, &line).await,
+        "Taken out from under a card no longer on the board."
+    );
+}
+
+/// The store writes the line's text from the change it finds itself, in the
+/// same try as the change, so the text never names a parent the change does
+/// not: a caller's text and change are both replaced.
+#[tokio::test]
+async fn the_line_text_and_its_change_are_computed_together() {
+    let s = stores().await;
+    let a = card(&s, "a", "backlog").await;
+    let d = card(&s, "d", "backlog").await;
+    let b = card_under(&s, "b", "backlog", Some(&a.id)).await;
+    s.work
+        .reparent_card(
+            &b,
+            Some(&d.id),
+            hylla_work::ChangeLine {
+                author: developer(),
+                body: "Put under “Card x”.".to_owned(),
+                change: BoardChange::Pinned,
+                to: Vec::new(),
+            },
+        )
+        .await
+        .expect("move");
+    let line = lines(&s, &b).await.pop().expect("line");
+    assert_eq!(
+        line.change,
+        Some(BoardChange::Reparented {
+            from: Some(a.id.clone()),
+            to: Some(d.id.clone()),
+        })
+    );
+    assert_eq!(line.body, "Moved from under a card to under a card.");
+    assert_eq!(
+        read_as_person(&s, &line).await,
+        "Moved from under “Card a” to under “Card d”."
+    );
 }
 
 /// Asking for the parent a card already has writes nothing.
@@ -340,9 +431,12 @@ async fn self_parent_and_loops_are_refused_and_write_nothing() {
     for (under, depth) in [(&b, "one level"), (&c, "two levels")] {
         let refused = board.reparent(&a, &developer(), Some(&under.id)).await;
         match refused.map_err(work_err) {
-            Err(WorkError::ParentLoop { card, parent }) => {
-                assert_eq!(card, a.id);
-                assert_eq!(parent, under.id);
+            // It names no card: one of them may be the person's alone.
+            Err(e @ WorkError::ParentLoop) => {
+                let said = e.to_string();
+                for x in [&a, &b, &c] {
+                    assert!(!said.contains(x.id.as_str()), "{depth}: {said}");
+                }
             }
             other => panic!("{depth}: expected a loop refusal, got {other:?}"),
         }
@@ -526,7 +620,7 @@ async fn racing_re_parents_never_make_a_loop() {
                 match result {
                     Ok(_) => landed += 1,
                     Err(e) => match work_err(e) {
-                        WorkError::ParentLoop { .. } | WorkError::Drift { .. } => {}
+                        WorkError::ParentLoop | WorkError::Drift { .. } => {}
                         other => panic!("a racer failed other than as a refusal: {other:?}"),
                     },
                 }
