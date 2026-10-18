@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { foldOpen } from "@/components/ui/fold-bar.test-support";
+import { goBack, useBackSwipe } from "@/lib/back";
 import {
   act,
   cleanup,
@@ -72,6 +73,71 @@ function wordsOnScreen(main: HTMLElement): number {
   }
   return words;
 }
+
+/** One finger in from the left edge and across, as the phone's back swipe. */
+function swipeBack(): void {
+  const send = (type: string, x: number) => {
+    const e = new Event(type, { bubbles: true });
+    const t = [{ clientX: x, clientY: 300 }];
+    Object.assign(e, {
+      touches: type === "touchend" ? [] : t,
+      changedTouches: t,
+    });
+    document.body.dispatchEvent(e);
+  };
+  send("touchstart", 4);
+  send("touchend", 200);
+}
+
+function SwipeShell({ children }: { children: React.ReactNode }) {
+  useBackSwipe(true);
+  return <>{children}</>;
+}
+
+describe("back on the pair screen (DL-556 item 4)", () => {
+  it("is the swipe in from the left edge as well as the arrow", () => {
+    const onBack = vi.fn();
+    render(
+      <SwipeShell>
+        <PairScreen
+          onPair={async () => {}}
+          onCancel={() => {}}
+          error={null}
+          scanner={camera()}
+          back={{ label: "Back", onBack }}
+        />
+      </SwipeShell>,
+    );
+    act(() => swipeBack());
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes no back while the computer's Allow is awaited, as the arrow is gone then", async () => {
+    const onBack = vi.fn();
+    render(
+      <SwipeShell>
+        <PairScreen
+          onPair={() => new Promise(() => {})}
+          onCancel={() => {}}
+          error={null}
+          scanner={camera()}
+          back={{ label: "Back", onBack }}
+        />
+      </SwipeShell>,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Scan QR code" }));
+    });
+    expect(screen.getByRole("status").textContent).toBe("Connecting…");
+    act(() => swipeBack());
+    expect(onBack).not.toHaveBeenCalled();
+  });
+
+  it("takes no back when there is nowhere to go back to", () => {
+    show();
+    expect(goBack()).toBe(false);
+  });
+});
 
 describe("the pair screen a reader meets first", () => {
   it("leads with Scan QR code, and nothing blocks it", () => {

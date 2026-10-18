@@ -71,6 +71,33 @@ describe("back across tabs", () => {
   });
 });
 
+describe("a tab that takes the place of the one on show (DL-662)", () => {
+  it("is no step of its own: back from it goes where back from the one before went", () => {
+    const { result } = tabs(4);
+    // From the card's tab (1) to its first file (2), then turned to the
+    // next two files (3, 4) in place.
+    act(() => result.current.show(2));
+    act(() => result.current.trail.inPlace((id) => id === 3));
+    act(() => result.current.show(3));
+    act(() => result.current.trail.inPlace((id) => id === 4));
+    act(() => result.current.show(4));
+    act(() => void goBack());
+    expect(result.current.active).toBe(1);
+  });
+
+  it("asks only for the tab it names: any other tab shown next is a step", () => {
+    const { result } = tabs(4);
+    act(() => result.current.show(2));
+    act(() => result.current.trail.inPlace((id) => id === 3));
+    act(() => result.current.show(4));
+    act(() => result.current.show(3));
+    act(() => void goBack());
+    expect(result.current.active).toBe(4);
+    act(() => void goBack());
+    expect(result.current.active).toBe(2);
+  });
+});
+
 describe("returning to the tab a tapped push left", () => {
   it("shows that tab again as a step back, so back does not bounce to the board", () => {
     const { result } = tabs();

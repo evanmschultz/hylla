@@ -30,7 +30,9 @@
     "analyze:bundle": "ANALYZE=true vite build",
     "analyze:eager": "node scripts/eager-graph.mjs src/main.tsx && node scripts/eager-graph.mjs src/settings/main.tsx",
     "size": "size-limit",
-    "knip": "knip"
+    "knip": "knip",
+    "mutate": "stryker run",
+    "mutate:changed": "node scripts/mutate-changed.mjs"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "3.0.94",
@@ -121,6 +123,8 @@
     "@playwright/test": "1.61.1",
     "@rolldown/plugin-babel": "0.2.3",
     "@size-limit/file": "12.1.0",
+    "@stryker-mutator/core": "10.0.0",
+    "@stryker-mutator/vitest-runner": "10.0.0",
     "@tailwindcss/vite": "4.3.1",
     "@tauri-apps/cli": "2.12.0",
     "@testing-library/dom": "10.4.1",

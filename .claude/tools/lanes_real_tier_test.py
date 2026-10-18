@@ -1,10 +1,13 @@
-"""A run of the real-desktop tier killed mid-case leaves nothing the next run cannot end.
+"""A run of the real-desktop tier killed mid-case leaves nothing running, and nothing the next
+run cannot end.
 
-SIGKILL runs no handler, so a killed `lanes_declare_test.py` leaves its real desktop running, and
-the next run's launch of that identity was refused ("already runs as pid ...; release it first")
-until a person ended it. This runs the declare suite's one real case as a child, held once its
-real desktop answers (HOLD_VAR), kills the child with SIGKILL, checks the desktop outlived it,
-then runs the same case again: it must pass, and the killed run's desktop must be gone.
+SIGKILL runs no handler in the killed run. Its real desktop is launched with the run as its owner
+(`lanes.launch_app(owner=...)`), so the owner watch, a process of its own, quits the desktop and
+releases its lane when the run dies (DL-663). The run's notes and box are still left, and the next
+run clears them (`reclaim_killed_runs`). This runs the declare suite's one real case as a child,
+held once its real desktop answers (HOLD_VAR), kills the child with SIGKILL, checks the desktop
+is gone within QUIT_S, then runs the same case again: it must pass, say it cleared the killed
+run, and leave no box.
 
 The real tier's own SKIP and REQUIRE rules hold here: without a declared scratch root and build
 dir it SKIPs, loudly, and the gate's tool-suites step (REQUIRE_VAR) makes that a failure. Nothing
@@ -34,6 +37,9 @@ SUITE = os.path.join(TOOLS, "lanes_declare_test.py")
 CASE = "declares_on_the_real_desktop_and_only_on_its_own_lane"
 # A cold build of the desktop and its front end, on a loaded machine.
 START_S = 1800
+# The owner watch's poll, then the release's TERM grace and KILL grace (`lanetest.TERM_GRACE_S`),
+# with room for a loaded machine.
+QUIT_S = 60
 
 failures = []
 
@@ -90,11 +96,12 @@ def main():
             return fail(f"control: the held run's desktop {app} is not running") or report()
         os.kill(child.pid, signal.SIGKILL)
         child.wait()
-        # The defect's precondition: what the killed run launched outlives it.
-        time.sleep(2)
-        if not leftover_runs(app):
-            return fail(f"control: the killed run's desktop {app} did not outlive it") \
-                or report()
+        deadline = time.monotonic() + QUIT_S
+        while leftover_runs(app) and time.monotonic() < deadline:
+            time.sleep(0.5)
+        if leftover_runs(app):
+            fail(f"the killed run's desktop {app} still runs {QUIT_S}s after its owner died: "
+                 "the owner watch did not quit it")
         again = subprocess.run([sys.executable, "-B", SUITE], capture_output=True, text=True,
                                env=child_env(), timeout=START_S)
         out = again.stdout + again.stderr

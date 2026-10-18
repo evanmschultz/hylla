@@ -1,5 +1,6 @@
 import type { KanbanBoard, KanbanQuestion } from "@/lib/hylla/types";
 import { useWindowFocus } from "@/modules/agents/lib/useWindowFocus";
+import { plainWords } from "@/modules/markdown/plainWords";
 import type { Tab } from "@/modules/tabs";
 import {
   type FinishedCommand,
@@ -101,7 +102,9 @@ function onCommand(c: FinishedCommand, ref: { current: Ctx }): void {
 function onQuestion(q: KanbanQuestion, ref: { current: Ctx }): void {
   const ctx = ref.current;
   const board = ctx.tabs.find((t) => t.id === ctx.activeId);
-  const title = q.title ?? "A new question";
+  // A notice cannot render Markdown: a link is said by its label.
+  const said = q.title === null ? "" : plainWords(q.title);
+  const title = said === "" ? "A new question" : said;
   void sendNotice(
     {
       kind: "question",

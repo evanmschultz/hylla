@@ -1,4 +1,5 @@
 import { cn } from "@/lib/utils";
+import { CardFilePager } from "@/modules/editor/CardFilePager";
 import type { MarkdownTab, Tab } from "@/modules/tabs";
 import { MarkdownPreviewPane } from "./MarkdownPreviewPane";
 
@@ -26,11 +27,13 @@ export function MarkdownStack({ tabs, activeId, onSetMarkdownView }: Props) {
             )}
             aria-hidden={!visible}
           >
-            <MarkdownPreviewPane
-              path={t.path}
-              visible={visible}
-              onSetView={(mode) => onSetMarkdownView(t.id, mode)}
-            />
+            <CardFilePager path={t.path} active={visible}>
+              <MarkdownPreviewPane
+                path={t.path}
+                visible={visible}
+                onSetView={(mode) => onSetMarkdownView(t.id, mode)}
+              />
+            </CardFilePager>
           </div>
         );
       })}

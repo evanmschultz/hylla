@@ -21,6 +21,8 @@ type Props = {
   placement?: "overlay" | "inline";
   /** Each choice at the size a finger presses (`--touch-target`). */
   touch?: boolean;
+  /** Where it sits in the flow of its pane: its margins and alignment. */
+  className?: string;
   /**
    * Each choice an icon, named by its word: for a line with no room for the
    * words, such as a text box's label line at the smallest window, where a
@@ -43,6 +45,7 @@ export function MarkdownViewToggle({
   placement = "overlay",
   touch = false,
   compact = false,
+  className,
 }: Props) {
   // Inline, beside text, each choice is at least 24px each way (WCAG 2.5.8).
   // No colour fade: the choice shows the moment it is made, including in a
@@ -83,6 +86,7 @@ export function MarkdownViewToggle({
         // line: taller, the line pushed a new card's box down from the label
         // naming it. The chosen one's fill still says which it is.
         compact && "-my-1 border-0 p-0",
+        className,
       )}
     >
       <legend className="sr-only">{label}</legend>

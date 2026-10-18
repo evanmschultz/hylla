@@ -71,6 +71,9 @@ hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
 # production pass, never one the test wrote for itself. Dev-dep only; acyclic —
 # hylla-workflow carries no hylla-mcp edge.
 hylla-workflow = { path = "../hylla-workflow" }
+# Dev-only gate on `hylla_ingest::testing`: the link suite commits real git
+# repositories through its `GitRepo`, so a link's pinned commit is checked.
+hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles"] }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
 

@@ -438,6 +438,12 @@ fn event(
         let noun = if files == 1 { "file" } else { "files" };
         content.push_str(&format!("\n{files} {noun}: hylla_card_get"));
     }
+    // The text names each link only by its key; what the key points at is read off the card.
+    let linked = item.links.len();
+    if linked > 0 {
+        let noun = if linked == 1 { "link" } else { "links" };
+        content.push_str(&format!("\n{linked} {noun}: hylla_card_get"));
+    }
     let sent_at = item
         .sent_at
         .as_deref()
@@ -934,6 +940,46 @@ mod tests {
         assert_eq!(
             events[0].content,
             format!("developer commented on c1 \"Title c1\":\n{long}\n2 files: hylla_card_get")
+        );
+    }
+
+    /// An item's links ride beside its text, so the event says it has them and where to read
+    /// what each key points at; the text alone would leave `./ref/<key>` unexplained.
+    #[tokio::test]
+    async fn an_item_names_its_links() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let on = card(&work, "c1", "orchestrator", &[]).await;
+        let other = card(&work, "c2", "orchestrator", &[]).await;
+        work.entry_with_links(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "linked".to_owned(),
+                author: author("developer"),
+                body: "see [the other card](./ref/c)".to_owned(),
+                to: names(&["orchestrator"]),
+            },
+            &on.id,
+            Vec::new(),
+            hylla_work::EntryMeta::default(),
+            hylla_work::ItemLinks {
+                links: vec![hylla_work::NewLink {
+                    key: "c".to_owned(),
+                    target: hylla_work::NewLinkTarget::Card(other.id.clone()),
+                }],
+                names: hylla_settings::BoardNames::default(),
+            },
+        )
+        .await
+        .expect("a comment with a link");
+
+        let mut watcher = Watcher::start(channel(Some("c1")), Arc::clone(&work), None);
+        let events = take(&mut watcher).await;
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(
+            events[0].content,
+            "developer commented on c1 \"Title c1\":\nsee [the other card](./ref/c)\n\
+             1 link: hylla_card_get"
         );
     }
 

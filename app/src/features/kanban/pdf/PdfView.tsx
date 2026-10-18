@@ -15,11 +15,17 @@ import { Button } from "@/components/ui/button";
 import { More } from "@/components/ui/fold-more";
 import { useViewZoom } from "@/lib/useViewZoom";
 import {
+  FIND_ROOM_VAR,
+  useOfferFinder,
+} from "@/modules/editor/lib/cardFileView";
+import {
   type CSSProperties,
+  type MouseEvent,
   type ReactElement,
   type RefObject,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -32,12 +38,15 @@ import {
   PdfOpenError,
   type PdfProblem,
 } from "./pdfEngine";
+import { pdfFinder } from "./pdfFind";
 import "./pdfView.css";
 
 export const ZOOM_MIN = 0.5;
 export const ZOOM_MAX = 5;
 /** One press of a zoom button. */
 export const ZOOM_STEP = 1.25;
+/** Where a double tap zooms to from the width that fits. */
+export const DOUBLE_TAP_ZOOM = 2.5;
 
 /** Space kept either side of a page at 100%. */
 const GUTTER = 8;
@@ -235,11 +244,13 @@ function Pages({
   first,
   scroller,
   controls,
+  bare,
 }: {
   doc: PdfDocument;
   first: PageSize;
   scroller: RefObject<HTMLElement | null>;
   controls: HTMLElement | null;
+  bare: boolean;
 }): ReactElement {
   const total = doc.pageCount;
   const root = useRef<HTMLDivElement>(null);
@@ -250,6 +261,56 @@ function Pages({
   const [view, setView] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => setView(scroller.current), [scroller]);
   const { level: zoom, zoomTo, gestures } = useViewZoom(view, clampZoom);
+  const gutter = bare ? 0 : GUTTER;
+
+  // Find in this PDF, offered to the card file's controls around it.
+  const finder = useMemo(() => pdfFinder(doc, () => root.current), [doc]);
+  useOfferFinder(finder);
+  // A page that draws, or draws again at a new zoom, gets fresh words: the
+  // hits are marked on them again.
+  useEffect(() => {
+    const el = root.current;
+    if (el === null || typeof MutationObserver === "undefined") return;
+    const watch = new MutationObserver(() => finder.repaint());
+    watch.observe(el, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-drawn"],
+    });
+    return () => {
+      watch.disconnect();
+      finder.clear();
+    };
+  }, [finder]);
+
+  // As in any iOS viewer, a double tap zooms in on that point, and out again.
+  // WebKit sends it as `dblclick` where the page itself does not zoom.
+  const onDoubleClick = (e: MouseEvent) => {
+    if (!bare || !view) return;
+    const box = view.getBoundingClientRect();
+    zoomTo(zoom > 1.01 ? 1 : DOUBLE_TAP_ZOOM, {
+      x: e.clientX - box.left,
+      y: e.clientY - box.top,
+    });
+  };
+  // With no zoom buttons, a keyboard still zooms: + and - step, 0 fits, as
+  // on a picture. Read on the region that scrolls, which takes the focus.
+  const zoomed = useRef(zoom);
+  zoomed.current = zoom;
+  useEffect(() => {
+    if (!bare || view === null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const at = zoomed.current;
+      if (e.key === "+" || e.key === "=") zoomTo(at * ZOOM_STEP);
+      else if (e.key === "-") zoomTo(at / ZOOM_STEP);
+      else if (e.key === "0") zoomTo(1);
+      else return;
+      e.preventDefault();
+    };
+    view.addEventListener("keydown", onKey);
+    return () => view.removeEventListener("keydown", onKey);
+  }, [bare, view, zoomTo]);
 
   // The viewer's own width decides what 100% is.
   useEffect(() => {
@@ -266,7 +327,7 @@ function Pages({
   // No page is laid out before the viewer's width is known: a guess would
   // draw every near page twice.
   const measured = viewWidth > 0;
-  const fit = Math.max(120, viewWidth - 2 * GUTTER);
+  const fit = Math.max(120, viewWidth - 2 * gutter);
   const pageWidth = fit * zoom;
   const drawWidth = fit * useRested(zoom, REDRAW_AFTER_MS);
 
@@ -333,11 +394,18 @@ function Pages({
   const atMin = zoom <= ZOOM_MIN;
   const atMax = zoom >= ZOOM_MAX;
   const control = "aria-disabled:opacity-50";
-  const toolbar = (
+  const pageCount = (
+    <p data-testid="pdf-page-count" className="text-body whitespace-nowrap">
+      {`Page ${current} of ${total}`}
+    </p>
+  );
+  // A card's file on the phone zooms by pinch and double tap alone (DL-677
+  // item 2): its controls hold only where the reader is.
+  const toolbar = bare ? (
+    pageCount
+  ) : (
     <>
-      <p data-testid="pdf-page-count" className="text-body whitespace-nowrap">
-        {`Page ${current} of ${total}`}
-      </p>
+      {pageCount}
       <div className="flex items-center gap-1">
         {/* aria-disabled, not disabled, at a limit: a disabled control
             drops keyboard focus to the page. */}
@@ -383,6 +451,7 @@ function Pages({
   );
 
   return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: a double tap is the finger's zoom; the keyboard's is + - 0 on the region that scrolls (above)
     <div
       ref={root}
       data-testid="attachment-pdf"
@@ -393,6 +462,7 @@ function Pages({
         minWidth: "100%",
         width: "max-content",
       }}
+      onDoubleClick={onDoubleClick}
       {...gestures}
     >
       {/* Outside the scrolling region. Held to its top instead, the controls
@@ -405,7 +475,11 @@ function Pages({
             aria-label="PDF controls"
             // Inset from the sides: the pane it sits in clips at a rounded
             // edge, which cut the last control off a phone's row.
-            className="flex flex-wrap items-center justify-between gap-1 border-b px-2 py-1"
+            className={
+              bare
+                ? "flex items-center justify-center"
+                : "flex flex-wrap items-center justify-between gap-1 border-b px-2 py-1"
+            }
           >
             {toolbar}
           </div>,
@@ -414,7 +488,20 @@ function Pages({
       <ol
         aria-label="Pages"
         className="m-0 flex list-none flex-col gap-2 p-2"
-        style={{ paddingInline: GUTTER }}
+        // Bare, the first page starts below the phone's status bar and the
+        // last ends above its home bar; between them the pages run edge to
+        // edge.
+        style={
+          bare
+            ? {
+                paddingInline: 0,
+                paddingTop: "var(--safe-top, 0px)",
+                // Room under the last page for Find's bar while it is open,
+                // so a hit there scrolls above it.
+                paddingBottom: `calc(var(--safe-bottom, 0px) + var(${FIND_ROOM_VAR}, 0px))`,
+              }
+            : { paddingInline: GUTTER }
+        }
       >
         {Array.from({ length: measured ? total : 0 }, (_, i) => i + 1).map(
           (n) => (
@@ -440,6 +527,7 @@ export function PdfView({
   scroller,
   controls,
   engine = openPdf,
+  bare = false,
 }: {
   /** The linked file's bytes, as the attachment read returned them. */
   data: ArrayBuffer;
@@ -452,10 +540,23 @@ export function PdfView({
   controls: HTMLElement | null;
   /** The PDF engine; a test passes its own. */
   engine?: PdfEngine;
+  /**
+   * A card's file on the phone: pages edge to edge, no zoom buttons, and a
+   * double tap zooms (DL-677 items 1 and 2).
+   */
+  bare?: boolean;
 }): ReactElement {
   const opened = useOpened(data, engine);
   if (opened.kind === "loading") {
-    return <p role="status">Opening the PDF…</p>;
+    return (
+      // Where a picture's "Loading…" is: in the middle, clear of the edges.
+      <p
+        role="status"
+        className="flex h-full items-center justify-center p-4 text-body text-muted-foreground"
+      >
+        Opening the PDF…
+      </p>
+    );
   }
   if (opened.kind === "failed") {
     return (
@@ -476,6 +577,7 @@ export function PdfView({
       first={opened.first}
       scroller={scroller}
       controls={controls}
+      bare={bare}
     />
   );
 }

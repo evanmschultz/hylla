@@ -56,7 +56,8 @@ Only the variable NAME is saved. The key stays in `OPENROUTER_API_KEY`.
 
 ## 4. Save the phone push
 
-**ntfy is deprecated.** Apple push (`apns`) replaces it. Keep ntfy on beside Apple push until
+**ntfy is being removed (DL-549); do not set it up.** Apple push (`apns`) replaces it. An
+existing ntfy setup stays on beside Apple push until
 Apple push is proven on your phone; then it is switched off and removed. Declare both with
 `"kind":"ntfy,apns"` — see "Phone alerts for questions" in the README for the `apns` keys.
 
@@ -72,8 +73,6 @@ hylla settings set notify '{"enabled":true,"kind":"ntfy","url":"https://<your-ma
 - `https://<your-mac>.<tailnet>.ts.net/<topic>`: your ntfy server (behind `tailscale serve`) and topic.
 - `NTFY_TOKEN`: the NAME of the variable holding your ntfy access token. Export it where
   `hylla serve` runs. Drop `token_env_var` if your server needs no token.
-- **Pending your decision:** how the iOS ntfy app gets woken for a self-hosted server
-  (Apple push needs a relay). Until then, test with the app open.
 
 Check the server by hand. The header goes in on stdin, so the token never sits on a command
 line where `ps` shows it:
@@ -130,7 +129,9 @@ claude --dangerously-load-development-channels server:hylla_board
   `(sent again: not yet acknowledged)`.
 - To catch up on the rest, tell Claude to read the board (`hylla_board_get`).
   - A short read: `include_threads: false`, or `columns`, `card_ids`, `changed_since`.
-  - One card: `hylla_card_get`.
+  - One card: `hylla_card_get`. Without its thread: `include_threads: false`.
+  - One comment, question, answer or outcome: `hylla_board_entry_get` with its id.
+  - A card's child cards, by key and title: `hylla_card_children`.
 
 ## 7. Test it (2 minutes)
 

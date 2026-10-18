@@ -34,6 +34,7 @@ import { AddFiles } from "@/features/attachments/AddFiles";
 import {
   type HyllaClient,
   HyllaClientError,
+  type LinkRequestTarget,
   type SavedAttachment,
 } from "@/lib/hylla";
 import { useWorkingFolder } from "@/lib/workingFolder";
@@ -81,6 +82,15 @@ import { flushSync } from "react-dom";
 import { formatSize, LinkMark } from "./Attachments";
 import { useBoardSessions } from "./boardNames";
 import { CardText, ShownAsSwitch } from "./CardText";
+import { HELD_SEND } from "./heldSend";
+import {
+  type ComposerLinking,
+  LinkPicker,
+  linkMarkdown,
+  nextKey,
+  opensPicker,
+  putInBox,
+} from "./LinkPicker";
 
 /** Marks every composer, so the card treats typing in any of them alike. */
 export const COMPOSER = "[data-composer]";
@@ -1431,6 +1441,11 @@ export interface ComposerProps {
   /** What the caller says about a send, under Send. */
   notices?: ReactNode;
   /**
+   * Why Send cannot send, whatever is typed, such as nowhere to save what
+   * goes with it: said under Send and read with it. Send is held meanwhile.
+   */
+  heldWhy?: string;
+  /**
    * Why the last send did not land, said over the box with its text, where a
    * refused file is said: under Send, a pinned box's area left it below its
    * foot, out of sight.
@@ -1464,6 +1479,11 @@ export interface ComposerProps {
    * lands.
    */
   sendKey?: string;
+  /**
+   * Typing `[[` in the box opens the link picker; what it links joins
+   * `linking.links`, sent with the item. Absent, `[[` is only text.
+   */
+  linking?: ComposerLinking;
 }
 
 export function Composer({
@@ -1492,6 +1512,7 @@ export function Composer({
   shortcutLine = "Ctrl+Enter or ⌘+Enter sends.",
   closed = false,
   notices,
+  heldWhy,
   refused,
   footer,
   previewOf,
@@ -1503,6 +1524,7 @@ export function Composer({
   boxRef,
   className = "",
   sendKey,
+  linking,
 }: ComposerProps): ReactElement {
   const boxId = useId();
   // A typed @name addresses too (DL-619 item 1); the desktop resolves it and
@@ -1511,6 +1533,7 @@ export function Composer({
   // (`aria-disabled`), and a second press must send nothing.
   const sendable =
     callerSendable &&
+    heldWhy === undefined &&
     !sending &&
     (recipients === undefined ||
       recipients.picked.length > 0 ||
@@ -1609,6 +1632,60 @@ export function Composer({
   const mark = (m: MarkdownMark) => (): void => {
     if (box.current !== null) setText(applyMark(box.current, m));
   };
+  // Where the `[[` that opened the picker starts, while it is open.
+  const [linkAt, setLinkAt] = useState<number | null>(null);
+  // An input method's text is never a typed `[`: held until the input that
+  // commits it has passed, which WebKit sends after `compositionend`.
+  const composing = useRef(false);
+  const onBoxChange = (e: {
+    target: HTMLTextAreaElement;
+    nativeEvent: Event;
+  }) => {
+    if (sending) return;
+    const next = e.target.value;
+    if (
+      linking !== undefined &&
+      linkAt === null &&
+      !closed &&
+      !composing.current &&
+      (e.nativeEvent as Partial<InputEvent>).isComposing !== true &&
+      opensPicker(text, next, e.target.selectionStart)
+    ) {
+      setLinkAt(e.target.selectionStart - 2);
+    }
+    setText(next);
+  };
+  // The `[[` still where it was, or the box's end when the text moved under
+  // the picker.
+  const linkSpan = (b: HTMLTextAreaElement, at: number): [number, number] =>
+    b.value.slice(at, at + 2) === "[["
+      ? [at, at + 2]
+      : [b.value.length, b.value.length];
+  const pickLink = (label: string, target: LinkRequestTarget): void => {
+    const b = box.current;
+    if (b === null || linking === undefined || linkAt === null) return;
+    const key = nextKey(linking.links, b.value);
+    const [from, to] = linkSpan(b, linkAt);
+    // Where the `[[` went, the link starts a word of its own: run on to the
+    // text before it, its label read as part of that word.
+    const apart = from > 0 && from === to && !/\s/.test(b.value[from - 1]);
+    setLinkAt(null);
+    b.focus();
+    setText(
+      putInBox(b, from, to, `${apart ? " " : ""}${linkMarkdown(label, key)}`),
+    );
+    linking.setLinks((was) => [...was, { key, target }]);
+  };
+  const closeLinks = (query: string): void => {
+    const b = box.current;
+    const at = linkAt;
+    setLinkAt(null);
+    if (b === null || at === null) return;
+    b.focus();
+    const [, after] = linkSpan(b, at);
+    if (query === "") b.setSelectionRange(after, after);
+    else setText(putInBox(b, after, after, query));
+  };
   // Declared on the box and its preview only: a field beside them, such as a
   // new card's title, is plain text and gets no Markdown keys.
   const declareKeys = useKeyboardKeys(
@@ -1659,6 +1736,7 @@ export function Composer({
       dropRegion={dropRegion === undefined ? formEl : dropRegion}
       dropSays={`Drop files to send with ${previewOf}`}
       send={sendKey}
+      whySaid={heldWhy !== undefined}
       // The same file added twice for one send is the one file saved for it.
       onSaved={(saved) =>
         setFiles((was) =>
@@ -2280,9 +2358,18 @@ export function Composer({
             // bar over it went with every send. Held, focus stays in it, and
             // what is typed meanwhile is not taken, as the text being sent is
             // what the box shows until it lands.
-            onChange={(e) => {
-              if (!sending) setText(e.target.value);
+            onChange={onBoxChange}
+            onCompositionStart={() => {
+              composing.current = true;
             }}
+            onCompositionEnd={() => {
+              setTimeout(() => {
+                composing.current = false;
+              }, 0);
+            }}
+            // The list is the picker's own combobox; a textbox may carry
+            // no `aria-expanded` (axe `aria-allowed-attr`).
+            aria-haspopup={linking === undefined ? undefined : "listbox"}
             onKeyDown={onKeyDown}
             aria-readonly={sending || undefined}
             aria-busy={sending || undefined}
@@ -2345,6 +2432,17 @@ export function Composer({
             </section>
           )}
         </div>
+        {/* Beside the box, not in it: the phone's bar of Markdown keys is
+            declared on the box and has nothing to do in the picker. */}
+        {linking !== undefined && linkAt !== null && !closed && (
+          <LinkPicker
+            client={client}
+            linking={linking}
+            phone={phone}
+            onPick={pickLink}
+            onClose={closeLinks}
+          />
+        )}
         {!closed && files.length > 0 && (
           <ul
             aria-label={filesLabel}
@@ -2384,11 +2482,15 @@ export function Composer({
                 // focus out of the box, and the phone's keyboard with it. The
                 // press acts on nothing then (`onSend` waits on `sendable`).
                 aria-disabled={!sendable || undefined}
+                aria-describedby={
+                  heldWhy === undefined ? undefined : `${boxId}-held`
+                }
                 // A press keeps focus where it is, in the box being written
                 // in: taken, the bar over the keyboard went from under the
                 // pointer, the page moved, and the release missed Send.
                 onMouseDown={(e) => e.preventDefault()}
                 variant={sendVariant}
+                className={HELD_SEND}
                 {...tap}
                 onClick={onSendClick}
                 // Named in full where its words are short, so a screen reader
@@ -2423,6 +2525,15 @@ export function Composer({
               </p>
             )}
           </div>
+        )}
+        {heldWhy !== undefined && !closed && (
+          <p
+            id={`${boxId}-held`}
+            data-testid="composer-held"
+            className="text-small text-muted-foreground"
+          >
+            {heldWhy}
+          </p>
         )}
         {/* Under Send, so Send stays right under the box it sends. */}
         {notices}

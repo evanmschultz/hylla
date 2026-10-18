@@ -36,6 +36,12 @@ export interface PdfDocument {
   pageCount: number;
   /** Page `n`, counted from 1. */
   page(n: number): Promise<PdfPageView>;
+  /**
+   * Page `n`'s runs of text, in the order its text layer lays them out: one
+   * entry per run, so a search counts on a page that is not drawn the same
+   * hits it then marks in the drawn words.
+   */
+  text(n: number): Promise<string[]>;
   /** Stops the worker's work for this file and frees what it holds. */
   close(): void;
 }
@@ -161,6 +167,12 @@ export const openPdf: PdfEngine = async (data) => {
           };
         },
       };
+    },
+    async text(n) {
+      const page = await doc.getPage(n);
+      const content = await page.getTextContent();
+      // Marked-content markers carry no text and draw no run.
+      return content.items.flatMap((item) => ("str" in item ? [item.str] : []));
     },
     close() {
       void task.destroy();

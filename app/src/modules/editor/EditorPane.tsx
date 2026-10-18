@@ -1,4 +1,8 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { More } from "@/components/ui/fold-more";
+import { stepHit } from "@/lib/findInDom";
+import { NOT_THERE } from "@/lib/osRefusal";
+import { useViewZoom } from "@/lib/useViewZoom";
 import { useKeyboardKeys } from "@/mobile/KeyboardKeysBar";
 import { endpointIdFromCompatModel } from "@/modules/ai/config";
 import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
@@ -6,7 +10,6 @@ import { lspFormatDocument, useLspExtension } from "@/modules/lsp";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { acceptCompletion, startCompletion } from "@codemirror/autocomplete";
-import { FloppyDiskIcon, RedoIcon, UndoIcon } from "@hugeicons/core-free-icons";
 import { redo, redoDepth, undo, undoDepth } from "@codemirror/commands";
 import {
   findNext,
@@ -16,8 +19,9 @@ import {
   SearchQuery,
   setSearchQuery,
 } from "@codemirror/search";
-import { Prec } from "@codemirror/state";
+import { Compartment, EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap, type ViewUpdate } from "@codemirror/view";
+import { FloppyDiskIcon, RedoIcon, UndoIcon } from "@hugeicons/core-free-icons";
 import { vim } from "@replit/codemirror-vim";
 import CodeMirror, { type ReactCodeMirrorRef } from "@uiw/react-codemirror";
 import {
@@ -26,22 +30,34 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { toast } from "sonner";
+import { DraftOffer } from "./DraftOffer";
 import {
   inlineCompletion,
   triggerInlineCompletion,
 } from "./lib/autocomplete/inlineExtension";
 import { useFocusAutoSave } from "./lib/autoSave";
+import {
+  clampTextZoom,
+  FIND_ROOM_VAR,
+  type FileFinder,
+  findRoomOf,
+  useCardFileFull,
+  useOfferEdit,
+  useOfferFinder,
+} from "./lib/cardFileView";
 import { diagnosticsReporter } from "./lib/diagnosticsReporter";
 import { useDiagnosticsStore } from "./lib/diagnosticsStore";
 import { useEditorDraft } from "./lib/drafts";
 import {
   buildSharedExtensions,
   DEFAULT_INDENT,
+  EDITOR_ZOOM_VAR,
   indentCompartment,
   indentExtension,
   languageCompartment,
@@ -55,14 +71,15 @@ import {
   resolveFormatter,
   runExternalFormatter,
 } from "./lib/externalFormat";
+import { findMarks, setFindMarks } from "./lib/findMarks";
 import { detectIndentUnit } from "./lib/indent";
 import { type LanguageResult, resolveLanguage } from "./lib/languageResolver";
+import { useLinkedFile } from "./lib/linkedFiles";
 import { useAutocompleteKey } from "./lib/useAutocompleteKey";
 import { FORCE_READ_LIMIT, useDocument } from "./lib/useDocument";
 import { useEditorThemeExt } from "./lib/useEditorThemeExt";
 import { initVimGlobals, vimHandlersExtension } from "./lib/vim";
-import { DraftOffer } from "./DraftOffer";
-import { MediaView, mediaKind } from "./MediaView";
+import { MediaView, mediaKindOf } from "./MediaView";
 
 initVimGlobals();
 
@@ -105,10 +122,149 @@ type Props = {
 // parse tree and a didOpen of that size cost far more than they give.
 const SYNTAX_MAX_BYTES = 4 * 1024 * 1024;
 
+/** Whether the text takes typing; a card's file on the phone opens without. */
+const editCompartment = new Compartment();
+
+/**
+ * Typing on or off. Off, the text is no field at all (no caret, no
+ * keyboard), so a tap is the viewer's; its words can still be selected.
+ */
+function editable(on: boolean) {
+  return on
+    ? [EditorView.editable.of(true), EditorState.readOnly.of(false)]
+    : [EditorView.editable.of(false), EditorState.readOnly.of(true), NO_CARET];
+}
+
+// A caret drawn where nothing can be typed reads as a field that ignores the
+// keyboard; a tap that focused the words would otherwise leave one blinking.
+const NO_CARET = EditorView.theme({ ".cm-cursorLayer": { display: "none" } });
+
+/**
+ * Room for Find's bar over a card's file (`FIND_ROOM_VAR`): the code can
+ * scroll its last line above the bar, and a hit brought into view is kept
+ * above it. Outside a card's file the room is 0 and nothing changes.
+ */
+const FIND_ROOM = [
+  EditorView.theme({
+    ".cm-content": {
+      // The editor's own 4 px under the last line, plus the bar's room.
+      paddingBottom: `calc(0.25rem + var(${FIND_ROOM_VAR}, 0rem))`,
+    },
+  }),
+  EditorView.scrollMargins.of((view) => ({ bottom: findRoomOf(view.dom) })),
+];
+
+/**
+ * Where the first line whose top is in view starts: the place to put a
+ * caret that must not scroll the code. A line cut off at the top is passed
+ * over, so the caret is never above the view.
+ */
+export function firstLineInView(view: EditorView, covered = 0): number {
+  const top = Math.max(
+    0,
+    view.scrollDOM.getBoundingClientRect().top + covered - view.documentTop,
+  );
+  const block = view.lineBlockAtHeight(top);
+  if (block.top >= top - 1 || block.to >= view.state.doc.length) {
+    return block.from;
+  }
+  return view.lineBlockAtHeight(block.bottom + 1).from;
+}
+
+/**
+ * How much of the top of the code the controls of a card's file cover while
+ * they show, in px; 0 when they are hidden or the code is not in one.
+ */
+function coveredByControls(view: EditorView): number {
+  const file = view.dom.closest('[data-controls="shown"]');
+  const bar = file?.querySelector('[data-testid="card-file-controls"]');
+  if (bar == null) return 0;
+  return Math.max(
+    0,
+    bar.getBoundingClientRect().bottom -
+      view.scrollDOM.getBoundingClientRect().top,
+  );
+}
+
 function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/**
+ * Find in the code (DL-677 item 5), with CodeMirror's own search query: every
+ * hit is marked (`findMarks.ts`) and the current one brought to the middle.
+ * The selection and focus are left alone, so a phone's keyboard stays down.
+ */
+function codeFinder(view: () => EditorView | undefined): FileFinder {
+  let query = new SearchQuery({ search: "" });
+  let at = 0;
+  const hits = (v: EditorView): { from: number; to: number }[] => {
+    if (query.search === "") return [];
+    const found: { from: number; to: number }[] = [];
+    const cursor = query.getCursor(v.state);
+    for (let r = cursor.next(); !r.done; r = cursor.next()) found.push(r.value);
+    return found;
+  };
+  const show = (v: EditorView, list: { from: number; to: number }[]) => {
+    const hit = at === 0 ? undefined : list[at - 1];
+    v.dispatch({
+      effects: [
+        setFindMarks.of({ hits: list, current: at - 1 }),
+        ...(hit === undefined
+          ? []
+          : [EditorView.scrollIntoView(hit.from, { y: "center" })]),
+      ],
+    });
+    return { count: list.length, at };
+  };
+  const step = async (by: 1 | -1) => {
+    const v = view();
+    if (v === undefined) return { count: 0, at: 0 };
+    // The text may have changed since the last step: counted afresh.
+    const list = hits(v);
+    at = stepHit(Math.min(at, list.length), list.length, by);
+    return show(v, list);
+  };
+  return {
+    async find(search) {
+      const v = view();
+      query = new SearchQuery({ search, caseSensitive: false, literal: true });
+      if (v === undefined) return { count: 0, at: 0 };
+      v.dispatch({ effects: setSearchQuery.of(query) });
+      const list = hits(v);
+      at = list.length === 0 ? 0 : 1;
+      return show(v, list);
+    },
+    next: () => step(1),
+    previous: () => step(-1),
+    clear() {
+      query = new SearchQuery({ search: "" });
+      at = 0;
+      view()?.dispatch({
+        effects: [
+          setSearchQuery.of(query),
+          setFindMarks.of({ hits: [], current: -1 }),
+        ],
+      });
+    },
+  };
+}
+
+/**
+ * Why a file did not open. A file that is not there is said in plain words,
+ * the system's own words kept behind More; any other refusal is said as the
+ * system said it, since there are no plainer words for it here.
+ */
+function ReadRefusal({ message }: { message: string }) {
+  if (!NOT_THERE.test(message.trim())) return <>{message}</>;
+  return (
+    <>
+      <div>This file is gone or was moved.</div>
+      <More title="More">{message}</More>
+    </>
+  );
 }
 
 // memo: EditorStack passes identity-stable props, so background editors
@@ -306,8 +462,14 @@ export const EditorPane = memo(
       if (doc.status === "ready") applyPendingGoto();
     }, [doc.status, applyPendingGoto]);
 
+    // A card's file on the phone, or `null` (`cardFileView.ts`).
+    const full = useCardFileFull();
+    // Read once, as the extensions are built once: a card's file is built
+    // to be read, every other editor to be edited; Edit changes it after.
+    const startsEditable = useRef(full === null).current;
     const extensions = useMemo(
       () => [
+        editCompartment.of(editable(startsEditable)),
         // basicSetup is added before user extensions by @uiw/react-codemirror,
         // so we must elevate vim's precedence to win the keymap.
         vimCompartment.of(
@@ -325,6 +487,8 @@ export const EditorPane = memo(
           close: () => onCloseRef.current?.(),
         })),
         ...buildSharedExtensions(),
+        findMarks,
+        FIND_ROOM,
         indentCompartment.of(DEFAULT_INDENT),
         languageCompartment.of([]),
         lspCompartment.of([]),
@@ -376,9 +540,18 @@ export const EditorPane = memo(
         // Save is the app-level `editor.save` shortcut, so a rebind reaches
         // the editor too and one keypress saves once.
         keymap.of([{ key: "Ctrl-g", run: gotoLine }]),
+        // Named by its file: unnamed, a screen reader gave the whole text as
+        // the name of the box it is typed in.
+        // Its tab stop said outright: a text box already takes one, but a
+        // checker reading only `tabindex` then found nothing focusable in
+        // the region that scrolls it.
+        EditorView.contentAttributes.of(() => ({
+          "aria-label": pathRef.current.split(/[\\/]/).pop() ?? "",
+          tabindex: "0",
+        })),
       ],
-      // A ref object never changes identity, so this still builds once.
-      [apiKeyRef],
+      // A ref object, and a value read once, never change: this builds once.
+      [apiKeyRef, startsEditable],
     );
 
     useEffect(() => {
@@ -580,9 +753,86 @@ export const EditorPane = memo(
       [autoSaveContainer, declareKeys],
     );
 
+    // A card's file on the phone: its words zoom by pinch and it can be
+    // searched from the controls a tap shows (DL-677 items 2 and 5).
+    const inCardFile = full !== null;
+    const [zoomHost, setZoomHost] = useState<HTMLElement | null>(null);
+    // Stable, so React hands it the editor once rather than on every render.
+    const attachEditor = useCallback((r: ReactCodeMirrorRef | null) => {
+      cmRef.current = r;
+      setZoomHost(r?.editor ?? null);
+    }, []);
+    const { level: textZoom, gestures: textGestures } = useViewZoom(
+      inCardFile ? zoomHost : null,
+      clampTextZoom,
+    );
+    // The pinch alone; the code draws at the size the settings give times
+    // it (`EDITOR_ZOOM_VAR`), so a new setting shows at once. Only in a
+    // card's file: every other editor draws at the setting itself.
+    useEffect(() => {
+      if (zoomHost === null) return;
+      if (!inCardFile) {
+        zoomHost.style.removeProperty(EDITOR_ZOOM_VAR);
+        return;
+      }
+      zoomHost.style.setProperty(EDITOR_ZOOM_VAR, String(textZoom));
+      cmRef.current?.view?.requestMeasure();
+    }, [zoomHost, textZoom, inCardFile]);
+    const finder = useMemo(() => codeFinder(() => cmRef.current?.view), []);
+
+    const media = mediaKindOf(path, useLinkedFile(path));
+    // A card's file opens to be read; Edit in its controls makes it editable.
+    const editing = useOfferEdit(
+      inCardFile && media !== "pdf" && doc.status === "ready",
+    );
+    const wasEditing = useRef(editing);
+    // Edit and Done change the code's size (a field is drawn at the phone's
+    // floor for fields, `phoneInputs.css`), so the line at the top would
+    // become another; the first line read under the controls is put back
+    // there. Read in a layout effect, before the editor measures the new
+    // size: its line heights are still those of the code being read.
+    // biome-ignore lint/correctness/useExhaustiveDependencies: runs again once the editor exists, as the view is read off a ref
+    useLayoutEffect(() => {
+      const view = cmRef.current?.view;
+      if (!view) return;
+      const turned = inCardFile && editing !== wasEditing.current;
+      const covered = turned ? coveredByControls(view) : 0;
+      const reading = turned ? firstLineInView(view, covered) : null;
+      view.dispatch({
+        effects: editCompartment.reconfigure(editable(editing)),
+      });
+      if (reading !== null) {
+        view.dispatch({
+          // The caret starts on the line being read: left where it was, it
+          // could be far off screen, and the field taking focus scrolls to it
+          // (seen on the simulator).
+          ...(editing ? { selection: { anchor: reading } } : {}),
+          effects: EditorView.scrollIntoView(reading, {
+            y: "start",
+            yMargin: covered,
+          }),
+        });
+      }
+      // Edit is pressed to type: the caret and the keyboard come with it.
+      // Focus a tap left on the words is moved off and back, so the bar over
+      // the keyboard sees a field take focus. Done puts the keyboard away.
+      if (editing && !wasEditing.current && inCardFile) {
+        view.contentDOM.blur();
+        view.focus();
+      }
+      if (!editing && wasEditing.current) view.contentDOM.blur();
+      wasEditing.current = editing;
+    }, [editing, inCardFile, zoomHost]);
+    // Only words shown in the editor are searched here; a picture or a PDF
+    // shown in its place offers its own search, or none.
+    useOfferFinder(
+      full !== null && media !== "pdf" && doc.status === "ready"
+        ? finder
+        : null,
+    );
     // A PDF is shown as pages whatever its bytes read as: one written in
     // plain ASCII reads back as text, and its source is no use to a reader.
-    if (mediaKind(path) === "pdf") return <MediaView path={path} kind="pdf" />;
+    if (media === "pdf") return <MediaView path={path} kind="pdf" />;
     if (doc.status === "loading") {
       return (
         <div className="flex h-full items-center justify-center text-body text-muted-foreground">
@@ -606,14 +856,15 @@ export const EditorPane = memo(
           <div className="flex flex-1 items-center justify-center p-4">
             <Alert variant="destructive" data-tone="error" className="max-w-md">
               <AlertTitle>Can't open this file</AlertTitle>
-              <AlertDescription>{doc.message}</AlertDescription>
+              <AlertDescription>
+                <ReadRefusal message={doc.message} />
+              </AlertDescription>
             </Alert>
           </div>
         </div>
       );
     }
     if (doc.status === "binary" || doc.status === "toolarge") {
-      const media = mediaKind(path);
       if (media !== null) return <MediaView path={path} kind={media} />;
 
       const canForce =
@@ -641,7 +892,26 @@ export const EditorPane = memo(
     }
 
     return (
-      <div className="flex h-full min-h-0 flex-col" ref={attachContainer}>
+      <div
+        className="flex h-full min-h-0 flex-col"
+        ref={attachContainer}
+        // A card's file opened to be read is no field: the phone's 16 px floor
+        // for fields (`phoneInputs.css`) is not for it.
+        data-card-file-reading={inCardFile && !editing ? "" : undefined}
+        // Its gutter stays over the code as a pinch widens it (`globals.css`).
+        data-card-file-text={inCardFile ? "" : undefined}
+        style={
+          full === null
+            ? undefined
+            : {
+                // Below the phone's status bar and above its home bar; two
+                // fingers pinch the code, one scrolls it.
+                paddingTop: "var(--safe-top, 0px)",
+                paddingBottom: "var(--safe-bottom, 0px)",
+                touchAction: "pan-x pan-y",
+              }
+        }
+      >
         {draft.offer ? (
           <DraftOffer
             savedAt={draft.offer.savedAt}
@@ -652,14 +922,23 @@ export const EditorPane = memo(
           />
         ) : null}
         <CodeMirror
-          ref={cmRef}
+          ref={attachEditor}
           value={doc.content}
           onChange={handleChange}
           onUpdate={handleUpdate}
           theme={themeExt}
           extensions={extensions}
           height="100%"
-          className="flex-1 min-h-0 overflow-hidden"
+          // A pinch is the code's own, inside the editor's scroller too: a
+          // region that scrolls starts its touch rules afresh, so the rule
+          // on the box around it would not reach there (seen on iOS).
+          className={
+            full === null
+              ? "flex-1 min-h-0 overflow-hidden"
+              : "flex-1 min-h-0 overflow-hidden [&_.cm-scroller]:[touch-action:pan-x_pan-y]"
+          }
+          data-text-zoom={Math.round(textZoom * 100)}
+          {...(full === null ? {} : textGestures)}
           basicSetup={{
             lineNumbers: true,
             highlightActiveLineGutter: true,

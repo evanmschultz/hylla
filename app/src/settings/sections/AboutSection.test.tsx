@@ -767,6 +767,49 @@ describe("licence lists", () => {
     );
   });
 
+  it("opens every list while a search is typed, and folds them again when it is cleared", async () => {
+    render(<LicenceLists load={async () => file} loadTexts={loadTexts} />);
+    const box = await screen.findByLabelText("Find a package or licence");
+    const bars = () =>
+      screen
+        .getAllByRole("button", {
+          name: /^(Show|Hide) (Rust crates|npm packages) /,
+        })
+        .map((b) => b.getAttribute("aria-expanded"));
+    expect(bars()).toEqual(["false", "false"]);
+    fireEvent.change(box, { target: { value: "MIT" } });
+    expect(bars()).toEqual(["true", "true"]);
+    fireEvent.change(box, { target: { value: "" } });
+    expect(bars()).toEqual(["false", "false"]);
+  });
+
+  it("keeps a list opened the moment the lists appear, on a machine too slow to settle them first", async () => {
+    // React's scheduler yields once its time slice is spent, so on a loaded
+    // machine the lists can be on the page, and pressed, before the work
+    // React runs after drawing them. Each reading of the clock here spends a
+    // slice, so that work is always left until after the press.
+    const now = performance.now.bind(performance);
+    let spent = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => {
+      spent += 50;
+      return now() + spent;
+    });
+    try {
+      render(<LicenceLists load={async () => file} loadTexts={loadTexts} />);
+      await openList("npm packages");
+      expect(
+        await screen.findByRole("button", {
+          name: "MIT: licence text of react 19.0.0",
+        }),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: /^Hide npm packages / }),
+      ).toBeTruthy();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("shows a root AUTHORS file as the package's own, and points to it instead of saying nobody is named", async () => {
     const dialog = await openPackage("r-efi");
     expect(dialog.textContent).toContain(

@@ -246,8 +246,11 @@ fn one_test_launches_as_one_app_from_any_build_dir() {
         .parent()
         .expect("a profile dir sits in a target dir");
     for build in [target, other.path()] {
+        // Resolved as the wrapper is, so a build dir behind a symlink cannot
+        // pass by spelling alone.
+        let build = std::fs::canonicalize(build).expect("the build dir resolves");
         assert!(
-            !wrapper.starts_with(build),
+            !wrapper.starts_with(&build),
             "the wrapper {} is inside the build dir {}",
             wrapper.display(),
             build.display()
@@ -258,6 +261,134 @@ fn one_test_launches_as_one_app_from_any_build_dir() {
 /// The file named `name` in the folder that holds `bin`.
 fn sibling(bin: &Path, name: &str) -> std::path::PathBuf {
     bin.parent().expect("a binary has a parent").join(name)
+}
+
+/// Run only by [`a_process_is_found_by_a_path_through_a_symlink`]: a process
+/// that stays up until killed, bounded so a lost parent never leaves it.
+#[test]
+#[ignore = "a child of a_process_is_found_by_a_path_through_a_symlink, run only by it"]
+fn symlink_sleeper() {
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+/// A leftover is known as ours by the path its executable runs from. `ps`
+/// names the path the process was started from, and LaunchServices starts a
+/// wrapper from its resolved path, while the shared dir may be reached through
+/// a symlink (macOS's temp dir is under `/var`, a link to `/private/var`): a
+/// lookup by the linked path must still find a process started from the
+/// resolved one.
+#[test]
+fn a_process_is_found_by_a_path_through_a_symlink() {
+    assert_eq!(
+        Some(background::shared_dir()),
+        std::fs::canonicalize(background::shared_dir())
+            .ok()
+            .as_deref(),
+        "the shared dir is not resolved, so its wrappers' paths never match `ps`"
+    );
+    let suite = std::env::current_exe().expect("this suite's binary");
+    let deps = suite.parent().expect("a suite sits in a deps dir");
+    // On the binary's own volume, where the copy clones.
+    let base = tempfile::Builder::new()
+        .prefix("symlinked-shared-dir")
+        .tempdir_in(deps)
+        .expect("a temp dir beside this suite");
+    let real = base.path().join("real");
+    std::fs::create_dir(&real).expect("the real dir");
+    let linked = base.path().join("linked");
+    std::os::unix::fs::symlink(&real, &linked).expect("a symlink to the real dir");
+    let name = suite.file_name().expect("a suite file name");
+    std::fs::copy(&suite, real.join(name)).expect("this suite in the real dir");
+    let through_link = linked.join(name);
+    // Started from the resolved path, as LaunchServices starts a wrapper.
+    let resolved = std::fs::canonicalize(&through_link).expect("the copy resolves");
+    assert_ne!(resolved, through_link, "the link was not followed");
+
+    let mut child = std::process::Command::new(background::this_suite(&resolved))
+        .args(["symlink_sleeper", "--exact", "--ignored"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap_or_else(|e| panic!("run {}: {e}", resolved.display()));
+    let pid = child.id();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let found = loop {
+        let found = background::pids_running(&through_link);
+        if found.contains(&pid) || Instant::now() > deadline {
+            break found;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    // Ended before the verdict, whatever it is; a failed kill means it is gone.
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(
+        found.contains(&pid),
+        "{pid}, run from {}, was not found by the linked path {} (found {found:?})",
+        resolved.display(),
+        through_link.display()
+    );
+}
+
+/// An app may end by design before it is ever seen running: a launch refused
+/// before its event loop exists exits within moments of starting, and
+/// LaunchServices may never list a pid for it. The launch must say that the
+/// app ended, never wait out its deadline for an app that is already gone.
+/// Here the app is this suite's own binary, which given only the launch folder
+/// as an argument runs no test and exits at once, and the launch first looks
+/// for it only once it has ended, as on a machine where it ends before the
+/// first look. A launch that waits for a pid instead fails at its deadline.
+///
+/// A refused launch ends with a failing status, so the binary is also run to
+/// end with one: a bad `RUST_TEST_THREADS` stops the test harness at once.
+#[test]
+fn a_launch_whose_app_ends_before_it_is_seen_says_it_ended() {
+    let here = std::env::current_exe().expect("this suite's binary");
+    let deps = here.parent().expect("a suite sits in a deps dir");
+    // A build dir of its own, on the binary's volume where the copy clones: a
+    // wrapper takes the daemon's program from beside the binary it wraps, and
+    // the suite's deps dir holds none.
+    let build = tempfile::Builder::new()
+        .prefix("ends-before-seen")
+        .tempdir_in(deps)
+        .expect("a build dir beside this suite");
+    let suite = build
+        .path()
+        .join(here.file_name().expect("a suite file name"));
+    std::fs::copy(&here, &suite).expect("this suite in its own build dir");
+    std::fs::copy(
+        sibling(
+            Path::new(env!("CARGO_BIN_EXE_hylla-app")),
+            background::DAEMON_PROGRAM,
+        ),
+        build.path().join(background::DAEMON_PROGRAM),
+    )
+    .expect("the daemon's program beside it");
+    let cases: [(&[(&str, String)], &str); 2] = [
+        (&[], "running 0 tests"),
+        (
+            &[("RUST_TEST_THREADS", "none".to_owned())],
+            "RUST_TEST_THREADS",
+        ),
+    ];
+    for (n, (env, said)) in (0_u32..).zip(cases) {
+        let id = background::site("hylla-app::background_exit", "ends-before-seen", n).id;
+        let mut app =
+            background::launch_looking(&suite, env, None, &id, background::FirstLook::OnceEnded);
+        let output = app.output();
+        assert!(
+            output.contains(said),
+            "launch {n}: the launched binary did not run:\n{output}"
+        );
+        assert_eq!(
+            app.pid, None,
+            "launch {n}: a pid was found for an app already gone"
+        );
+        assert!(
+            !app.alive(),
+            "launch {n}: an app that ended reads as running"
+        );
+    }
 }
 
 fn alive(pid: u32) -> bool {

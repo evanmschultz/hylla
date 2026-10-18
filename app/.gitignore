@@ -27,3 +27,6 @@ stats.html
 *.sw?
 
 *.tsbuildinfo
+
+# Mutation testing: sandbox, incremental state and reports
+.stryker

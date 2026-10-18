@@ -31,9 +31,11 @@ select,
 }
 
 /* Floored on the scroller, not only the content, so gutter numbers keep the
- * same line box as the text they label. */
-.cm-editor .cm-scroller {
-  font-size: max(16px, var(--editor-font-size, var(--fs-body, 0.75rem))) !important;
+ * same line box as the text they label. Not in a card's file opened to be
+ * read (`data-card-file-reading`, EditorPane): it is no field, so it draws at
+ * the size the settings give and a pinch scales from there. */
+.cm-editor:not([data-card-file-reading] .cm-editor) .cm-scroller {
+  font-size: max(16px, calc(var(--editor-font-size, var(--fs-body, 0.75rem)) * var(--editor-zoom, 1))) !important;
 }
 }
 

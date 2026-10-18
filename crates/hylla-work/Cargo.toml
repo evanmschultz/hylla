@@ -43,6 +43,8 @@ async-trait = { workspace = true }
 tempfile = { workspace = true }
 # The loopback provider board search embeds through, over its real HTTP client.
 hylla-test-support = { path = "../hylla-test-support" }
+# Real git repositories built through gix, for links pinned to a commit.
+hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles"] }
 
 [lints]
 workspace = true

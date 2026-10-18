@@ -9,7 +9,9 @@
 > **1. WRITE AND LAY OUT EVERY SURFACE SO A DYSLEXIC READER CAN ACT ON IT.** Every word, button,
 > action, warning, error, empty state and layout is SHORT, PLAIN and SCANNABLE, with MORE DETAIL
 > AVAILABLE ON REQUEST — never a wall of text first. One idea per line. Verbosity is noise, and noise
-> is an accessibility failure.
+> is an accessibility failure. Our default writing style is ASD-STE100, about 80%, not formal
+> compliance (DL-623 item 3, DL-672): short sentences, one idea each, common words, active voice,
+> plain verbs. It never overrides a user's CLAUDE.md, AGENTS.md or agent files.
 >
 > **2. MEET ACCESSIBILITY PROPERLY, NOT JUST THE DYSLEXIA LENS.** Keyboard reachability, focus order
 > and visible focus, accessible names and roles, contrast, motion, screen-reader output, target size.
@@ -46,8 +48,9 @@
 > decisions log wins (DL-449). **A document points at another by HEADING or a searchable phrase,
 > never by line range**: line identities drift, so locate a ruling by its text before citing it.
 >
-> `AGENTS.md` was DELETED 2026-08-04 (developer decision); do not recreate it. `CLAUDE.md` in
-> both bare root and `main/` = POINTER to this file, carries no independent rules. Any other
+> `AGENTS.md` is deleted (developer decision); do not recreate it. `main/CLAUDE.md` points here.
+> It also carries the temporary standing order and the brief contributor speaking rules (DL-672).
+> The bare root has no CLAUDE.md. Any other
 > document contradicting this one on EXECUTION loses.
 > Read-first set: the BOARD first — it holds the order of work, what is running and the developer's
 > open questions. There is no handoff file (DL-447) ·
@@ -85,6 +88,14 @@ not a method this file restates** (DL-355, DL-368). What belongs here is only wh
   miss one. When uncertain, "not proven".
 - **A BOUNDED PASS SAYS WHAT IT DROPPED.** Top-N, no retry, sampling: name it in the result. Silent
   truncation reads as full coverage.
+- **EVERY LANE THAT TOUCHES A USER SURFACE RUNS AN ENTROPY AGENT IN ITS CHECK (DL-576).** It abuses
+  the real app or simulator the way careless people do. Then it checks that the app relaunches with
+  its data and old behaviour intact. Each failure becomes a reproducing test, then a fix. A sweep of
+  the whole app runs before every release.
+- **EVERY LANE MAPS WHAT IT CAN BREAK, WITH GRAPHIFY, BEFORE IT BUILDS AND AGAIN IN ITS CHECK
+  (DL-628).** The map covers every caller and consumer of what it changes, desktop and phone
+  included. A payload that crosses a bounded transport gets a test at a realistic size against that
+  bound.
 - **A mutating agent works in its own lane and build dir** — never the live tree, never a lane another
   agent holds. A mutation on a shared tree poisons every suite run against it.
 - **AT MOST TWO RUST WORKFLOWS RUN AT ONCE, AND TWO IS THE TARGET (DL-431).** Do not idle at one when
@@ -96,17 +107,34 @@ not a method this file restates** (DL-355, DL-368). What belongs here is only wh
     a simulator, seen.
   - WHY: cargo bogs the machine down, and buys nothing when no Rust changed.
 - **UNTIL MVP, SPEED FIRST (DL-436).**
-  - Test fixes are not one separate job. Every lane brings the crate or area it works in up to DL-435
-    (`docs/constitution/quality.md`): it removes the stand-ins for Hylla's own code there, moves
-    those tests onto the real thing or one fake at the true boundary, turns repeated cases into
-    tables, makes skips honest, and adds that area's real-tier test.
-  - The lane's independent check refuses the lane if a stand-in for Hylla's own code is left in the
-    area it touched.
+  - Test fixes are not one separate job. Every lane brings **every package it touches, whole,** up
+    to DL-435 (DL-566; `docs/constitution/quality.md`): it removes the stand-ins for Hylla's own code
+    there, moves those tests onto the real thing or one fake at the true boundary, turns repeated
+    cases into tables, makes skips honest, and adds that package's real-tier test. Where a replaced
+    test shows something was broken all along, the lane fixes that too.
+  - The lane's independent check refuses the lane if a stand-in for Hylla's own code is left in a
+    package it touched.
+  - Once lanes stop finding bad tests, a research team sweeps for the rest and one cleanup lane
+    finishes them (DL-566).
   - Two pieces go ahead of the lanes, because every lane needs them: honest skips everywhere, and
     the harness the real tier runs in.
   - The orchestrator uses the board ONLY through the MCP. Any workaround of that kind is reported to
     the developer.
   - The push rule is in §2.1 (`docs/constitution/gate.md`).
+- **A NEW LANE OF ANY KIND STARTS ONLY WHILE THE 5-MINUTE LOAD IS UNDER ABOUT THREE PER CORE
+  (DL-600 item 1).**
+- **EVERY AGENT TALKS TO THE DEVELOPER ON THE BOARD, NEVER IN CHAT.** A chat reply is 3-5 words plus
+  the card's title (truncated) and its column. Anything needing him is a `waiting_on_human` card or a
+  comment on one. Never expect or wait for an answer in chat: he is not watching it.
+- **"WAITING ON YOU" HOLDS ONLY WHAT WAITS ON HIM (DL-561).** The moment a card no longer needs his
+  answer or action, move it to where its work is: Running, Ready, Backlog or Done. A card waiting
+  on him stays until he answers. One short card per ask, titled `Q: <what>`, says what it unblocks
+  and what to reply, and points to the detail card.
+- **KEEP WORK MOVING; NEVER BUILD ON AN ASSUMPTION (DL-496, DL-499).** A question only the
+  developer can answer goes on the board at once; only the dependent part waits. If he is away or
+  slow to answer, a short deliberate stopgap may ship, but only as a clear warning or error he
+  cannot mistake for the real thing. Its card names the code, the question and the candidate fixes.
+  Re-prompt him. After his answer, finish and remove the stopgap. No silent stopgap, no trash left behind.
 - **The orchestrator does not write production Rust or TS.** It plans, dispatches, verifies against
   real bytes, transitions state and commits; it writes governance, docs and config.
 - **A fork the orchestrator can recommend on is the orchestrator's to rule**, recorded. It reaches the

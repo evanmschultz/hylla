@@ -20,10 +20,7 @@ Non-negotiable, and the reason article A0 ships first:
 5. **Name the confound.** GDD harness-drift caveat wherever agent behavior is measured.
 6. **N is stated, always.** Anecdote is labeled anecdote.
 
-**Count: 21 articles across 6 tracks** (verified `grep -cE '^### [A-F][0-9]+ ·'` = 21 —
-a prior line claimed 17, then 20 after F5 landed — BOTH byte-false. RE-RUN the grep; do not trust
-the recorded number. Note the failure mode: this line already carried a self-verifying command and
-was still wrong, because F5 was inserted and `:25` was updated while this count was not.)
+**Count:** run `rg -c '^### [A-F][0-9]+ ·' docs/ARTICLES.md`; never trust a number written here.
 **1 writable now: A0.** F5 is placed next to F2 because they share a canary, not in numeric order.
 Everything else is gated — see each entry's Preconditions, and Sequencing below.
 
@@ -44,19 +41,7 @@ excuse-making.
 
 ---
 
-## Track B — Cascade methodology
-
-### B1 · Cascade: plan down, build up
-**TLDR:** Recursive decomposition where planning flows top-down and building flows bottom-up;
-QA pairs gate every level; atomic sizing is MEASURED (symbol count + LOC), never labelled.
-**Claim:** measured-not-labelled sizing prevents the under-decomposition failure mode.
-**Preconditions:** cascade run on ≥5 real Hylla units · a Rust-era progression table
-comparable to the 2026-05-15 five-cascade table · per-cascade reactive-droplet overhead %.
-**Test:** log for every droplet: planner's claimed symbol count, QA's re-derived count, final
-actual count, and whether a re-split was forced. Compare reactive-droplet overhead between
-label-trusted and count-verified arms.
-**Falsifier:** if QA's re-derived count matches the planner's claim ≥95% of the time, the
-enforcement is ceremony and the article says so.
+## Track B — Agent-development methodology
 
 ### B2 · Asymmetric QA: proof and falsification are not two reviewers
 **TLDR:** Two structurally different passes in separate contexts — "is the claim supported?"
@@ -245,14 +230,14 @@ project's posture forbids.
 
 ## Track E — Research & discovery
 
-### E1 · The same methodology, a different oracle: cascade for literature
+### E1 · The same decomposition, a different oracle: workflows for literature
 **TLDR:** The decomposition spine transfers from code to research unchanged; the LEAF ORACLE
-does not. Code has a deterministic gate (`cargo xtask ci`), so cascade can skip droplet-level
+does not. Code has a deterministic gate (`cargo xtask ci`), so a workflow can skip leaf-level
 LLM QA. Research has no compiler, so every leaf needs grounding verification and QA density
 inverts.
 **Claim:** decomposition generalizes; verification is domain-specific.
-**Preconditions:** ≥1 real research cascade over a paper corpus.
-**Test:** run the same cascade shape on a code goal and a literature goal; compare where
+**Preconditions:** ≥1 real research workflow over a paper corpus.
+**Test:** run the same workflow shape on a code goal and a literature goal; compare where
 defects are caught and what the leaf gate had to become.
 **Falsifier:** if research leaves are adequately gated by something deterministic after all.
 **This is the strongest cross-domain article in the list.**
@@ -411,12 +396,12 @@ orchestrator bloat.
    raises its bar rather than lowering it: a wrong vendor ask is worse than a late one, and this
    entry's first draft already had three central claims refuted. Needs the F2 canary, per-arm N,
    retained artifacts, and second-version replication.
-3. **B1–B3 as cascade dogfoods accumulate.** They are a byproduct of working, not extra work.
+3. **B2–B3 as workflow runs accumulate.** They are a byproduct of working, not extra work.
 4. **F2, F4 next** — cheap, and they gate honest claims everywhere else. F2's canary is shared
    with F5, so run them together.
 5. **D1, D3 after G12.**
 6. **C1–C3 after the GDD edit leg is reachable.**
-7. **E1 once one research cascade has run** — likely the highest-impact article.
+7. **E1 once one research workflow has run** — likely the highest-impact article.
 8. **D2, D4, E2, E3, F1, F3 last** — each blocked on substantial code.
 9. **B4 whenever the four arms can be run.** Never before.
 

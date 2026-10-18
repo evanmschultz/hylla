@@ -150,8 +150,9 @@ pub use lagom_assets::{
     shipped_lagom_policies, shipped_names,
 };
 pub use lsp::{
-    InvalidLspDeclaration, LspCandidate, LspDeclaration, LspProjects, LspReadyFailure,
-    LspReadyMode, LspReadySignal, LspServer, LspWorkspace, shipped_lsp_declarations,
+    InvalidLspDeclaration, LspCandidate, LspDeclaration, LspProjects, LspQueryBounds,
+    LspReadyFailure, LspReadyMode, LspReadySignal, LspServer, LspWorkspace,
+    shipped_lsp_declarations,
 };
 pub use lsp_session::{
     LSP_SESSION_BOUNDS_KEY, LSP_SESSION_POOL_KEY, LspSessionBounds, LspSessionPoolPolicy,
@@ -161,9 +162,9 @@ pub use migrate::SCHEMA_VERSION;
 pub use node_type::{NODE_TYPE_KEY_PREFIX, node_type_key};
 pub use notices::{DeviceNotices, NOTICES_KEY, NoticeKind, Notices, shipped_notices};
 pub use phone_link::{
-    FullAppFollow, InvalidPhoneLink, PHONE_LINK_KEY, PhoneLink, PhoneLinkError, PhoneLinkTuning,
-    TailscaleLookup, VIEW_AND_TYPE, full_app_missing, is_unspecified_host,
-    shipped_full_app_commands, shipped_phone_link, shipped_suggested_port,
+    ANSWER_HEAD_BYTES, FullAppFollow, InvalidPhoneLink, PHONE_LINK_KEY, PhoneLink, PhoneLinkError,
+    PhoneLinkTuning, RouteClaim, TailscaleLookup, VIEW_AND_TYPE, full_app_missing,
+    is_unspecified_host, shipped_full_app_commands, shipped_phone_link, shipped_suggested_port,
     shipped_tailscale_lookup,
 };
 pub use phone_link_addresses::{
@@ -394,7 +395,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 58);
+        assert_eq!(v, 60);
 
         for table in [
             "settings",

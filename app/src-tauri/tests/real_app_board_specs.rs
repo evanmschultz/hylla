@@ -1,8 +1,9 @@
 //! The board's real-app specs, run against the REAL desktop app:
 //! `app/tests/real-app/board.test.ts` (the bell, a card in the board's place,
 //! Markdown, the finder, moves and archives, files from a card, a narrow
-//! window), `board-send.test.ts` (who a comment and a reply go to) and
-//! `compose.test.ts` (a new card and a comment, each with a file). An
+//! window), `board-send.test.ts` (who a comment and a reply go to),
+//! `compose.test.ts` (a new card and a comment, each with a file) and
+//! `links.test.ts` (links in card text, in the production bundle). An
 //! orchestrator changes the board beside the person through `hylla serve` on
 //! the app's own data dir, with the app binary as the CLI.
 //!
@@ -17,13 +18,17 @@
 
 mod real_app;
 
+#[cfg(target_os = "macos")]
+use std::path::Path;
+
 use real_app::Writer;
 
 /// Each spec, and who besides the person writes on the board it reads.
-const SPECS: [(&str, Writer); 3] = [
+const SPECS: [(&str, Writer); 4] = [
     ("tests/real-app/board.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-send.test.ts", Writer::Orchestrator),
     ("tests/real-app/compose.test.ts", Writer::None),
+    ("tests/real-app/links.test.ts", Writer::Orchestrator),
 ];
 
 #[tokio::test(flavor = "multi_thread")]
@@ -37,4 +42,83 @@ async fn real_app_board_specs_pass_against_the_real_desktop() {
         )
         .await;
     }
+}
+
+/// A comment's draft with a picked link survives an app relaunch (DL-576):
+/// `links-relaunch-before.test.ts` picks a link into the draft and quits the
+/// app as it quits; the app starts again on the same data dir, home and
+/// bundle id, and `links-relaunch-after.test.ts` finds the draft whole, picks
+/// a second link under a new key, and sends both.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_links_draft_survives_a_relaunch() {
+    use std::time::{Duration, Instant};
+
+    let test = "real_app_links_draft_survives_a_relaunch";
+    let bin = real_app::wdio_bin(test);
+    let data = tempfile::tempdir().expect("data dir");
+    // One home for both launches, kept past the first: the relaunch restores
+    // the first launch's tabs, and their folder is in this home.
+    let home_dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("app's home");
+    let home = std::fs::canonicalize(home_dir.path()).expect("resolved home");
+    let made = data.path().join("relaunch.json");
+    let phase = |name: &'static str| {
+        [
+            ("HYLLA_REALAPP_LINKS_RELAUNCH_FILE", made.as_path()),
+            ("HYLLA_REALAPP_LINKS_RELAUNCH", Path::new(name)),
+        ]
+    };
+
+    let first = real_app::RealApp::launch_in_home(&bin, data.path(), &home).await;
+    let base = first.base().to_owned();
+    let mut first = first.end().await;
+    let before_env = phase("before");
+    let before = real_app::Specs {
+        test,
+        specs: &["tests/real-app/links-relaunch-before.test.ts"],
+        bin: &bin,
+        data: data.path(),
+        env: &before_env,
+        writer: Writer::Orchestrator,
+    }
+    .run(&base, &home)
+    .await;
+    // The spec quits the app through its own exit, so the web view keeps
+    // what it stored; a kill could lose it.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while first.alive() {
+        if Instant::now() > deadline {
+            first.stop();
+            panic!("the app did not quit through its own exit within 30s");
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    before.check();
+    assert!(
+        made.exists(),
+        "the first phase wrote nothing to {}",
+        made.display()
+    );
+
+    let second = real_app::RealApp::relaunch(&bin, data.path(), first).await;
+    let base = second.base().to_owned();
+    let mut second = second.end().await;
+    let after_env = phase("after");
+    let after = real_app::Specs {
+        test,
+        specs: &["tests/real-app/links-relaunch-after.test.ts"],
+        bin: &bin,
+        data: data.path(),
+        env: &after_env,
+        writer: Writer::Orchestrator,
+    }
+    .run(&base, &home)
+    .await;
+    let gone = (!second.alive()).then(|| second.exit_report());
+    second.stop();
+    if let Some(gone) = gone {
+        panic!("while the specs ran, {gone}");
+    }
+    after.check();
 }

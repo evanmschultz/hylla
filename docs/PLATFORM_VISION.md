@@ -4,7 +4,7 @@ Summary, unprotected: decisions log wins, highest DL number (DL-449). Intent onl
 ## what-hylla-is
 - local-first knowledge-graph workbench: code/docs/papers → versioned graph → grounded context to agents over MCP; tenets: always a graph · traceable content · auditable actions (DL-348; → HYLLA.md `What Hylla is`)
 - core = provider, never decider: findings + `suggested_next` + UNKNOWNS, no verdicts; harness layer (workflow, runner, fusion, audit) = separate crates on top (SPEC INV-004)
-- GDD = develop anything, on a copy, never live; MVP code + Markdown; files merge first, git fails loud, then ingest (DL-258, DL-322)
+- GDD = develop anything, on a copy, never live; MVP code + Markdown; merge = fast-forward git merge through Hylla, conflicts loud, then promote the copy's graph; never re-ingests (DL-258, DL-322, DL-474)
 - GDD guards: ingest refuses on working rows (until copy lands); contained-arm ambiguity = typed fail-loud; GDD MCP = default edit + commit surface, user-declared others enforced + audited (DL-234, SPEC INV-179, DL-160)
 
 ## harness-not-infrastructure
@@ -12,7 +12,7 @@ Summary, unprotected: decisions log wins, highest DL number (DL-449). Intent onl
 - agent call = one declared `argv`, user placeholders; new harness = definition, no recompile: intent, not MVP claim (DL-304, DL-417)
 - MVP = Claude Code only, proven; Codex + omp hidden, nothing claims either; after MVP: user-built harness translation, hardcoded Claude Code conversions out (DL-417, DL-442)
 - spawned agent: own RunDir (≠ confinement; OS sandbox is), settings, lagom-gated MCP; everything off, role adds back; authority, reads too = lagom seal + pinned args; deny-by-name = context only (DL-384, DL-197, SPEC INV-206)
-- openai-compat: embeddings always user-declared, no bundled default; thinking models = declared route for ingest work only, default stays Claude Code subscription (DL-161, DL-384)
+- openai-compat: embeddings always user-declared, no bundled default; summary, concept + doc-link work recommend the direct OpenAI-compatible API route with Hylla's graph tools in-process; Claude Code stays available and is the GDD route; MCP sampling neither default nor fast path (DL-161, DL-476, DL-478, DL-193)
 
 ## declarations-not-hardcodes
 - first rule: enforce declarations, fail loud, pass real error up; user declares prompts, workflows, harness/agent definitions, taxonomies; graph construction, APIs, enforcement = Hylla's, fixed (DL-157, DL-402)
@@ -26,7 +26,7 @@ Summary, unprotected: decisions log wins, highest DL number (DL-449). Intent onl
 - no structure before server loaded project; load failure or syntax error stops ingest, type error doesn't; hung server stopped by user-declared per-server limit, last message shown (DL-416, DL-433, DL-441)
 
 ## summaries-and-context
-- bottom-up: node summarises once children + deps carry summaries; change re-summarises everything above; re-export + `implements` = deps; summary agent sees only its prompt, writes only its node (DL-348, DL-398, DL-387)
+- bottom-up: node summarises once children + deps carry summaries; today a change re-summarises everything above, interim until the summary checker design (DL-666 item 5, DL-667, DL-668) is ruled and built: verdict + confidence + evidence, reuse only on a confident "still valid", policy fully configurable in MVP, shipped default regenerates; re-export + `implements` = deps; summary agent sees only its prompt, writes only its node (DL-348, DL-398, DL-387)
 - dependency docs as context: external dep → its docstring, internal dep → its summary, own docstring mostly ignored; external docs prompt-only, never stored, only for block using dep (DL-421, DL-423)
 - one docstring score: accuracy 0–1, stored, queryable = doc-drift finder; oversize outside docs trimmed to declared size, reported (DL-443)
 - concepts: cross-domain groups; embeddings prefilter + LLM verdict with confidence over per-model threshold; extract on containers only; per artifact first, cross-db only when declared (DL-393, DL-360)
@@ -42,7 +42,7 @@ Summary, unprotected: decisions log wins, highest DL number (DL-449). Intent onl
 - four databases: corpus `hylla.db`, `settings.db`, `audit.db`, `work.db`; work node never in a corpus query; every row a UUID; data root = platform app-data dir, `-dev` on debug build (DL-336, DL-348, DL-321, DL-390)
 - time travel: window-closing `apply()`; Snapshot (ingest count, never wall-clock) ≠ Version (release); forward-only; typed temporal predicates, e.g. dep-at-version-in-use; no pin → open windows only (SPEC INV-040, INV-041, DL-257; → HYLLA.md `Versioning = REAL time-travel`)
 - one db, branch filterable, never copy-per-branch; identity `(artifact_id, branch)`; node + edge = path id + UUID per version range, path change → new id; merge keeps history, non-code follows git's model (DL-258, DL-419, DL-217, SPEC INV-046; → HYLLA.md `never a copy per branch`)
-- crash recovery universal: GDD WAL resume/abandon · ingest journal wipe+redo · enrichment completion persisted, restart re-offers only unsummarised (SPEC INV-176, INV-078; → HYLLA.md `Crash recovery is universal`)
+- crash recovery universal: GDD WAL resume/abandon · ingest keeps finished work, reruns only what failed (DL-481 item 4, DL-486 item 2) · enrichment completion persisted, restart re-offers only unsummarised (SPEC INV-176, INV-078; → HYLLA.md `Crash recovery is universal`)
 
 ## workflows-fusion-audit
 - workflow = user-declared DAG, JSON in settings.db, + capability-scoped rquickjs hooks; primitives `agent | parallel | pipeline | conditional | loop`; `judge`, `fusion` = shipped definitions (SPEC INV-209, INV-210; → HYLLA.md `a user-declared DAG`)
@@ -55,8 +55,9 @@ Summary, unprotected: decisions log wins, highest DL number (DL-449). Intent onl
 - person: chosen username + UUID, full card control on desktop + phone; project = repo, dir, artifact or user-defined, boards per project (DL-414, DL-419, DL-403)
 - levels: orchestrator reads/writes own level + below only, lagom-enforced; suggested one per level: root, then per branch (DL-438)
 - agent ids and names: agent = one terminal session; UUID + user-set reusable name; every change stores UUID + name-then (DL-438)
-- mentions over the channel: `@` reaches its agent at send via MCP channel, no polling; Hylla never types into an interactive terminal; receipts (handed-over, acknowledged) saved on card, missing → notify (DL-439)
+- recipients over the channel: recipients = a structured field (picker / `to`), never parsed from text; `@` text never routes a message (DL-636, DL-639, DL-644); an item reaches its recipient at send via MCP channel, no polling; Hylla never types into an interactive terminal; receipts (handed-over, acknowledged) saved on card, missing → notify (DL-439)
 - blockers gate a card; column meaning declared; nothing open disappears; archive + delete ask first (DL-424, DL-426, DL-432)
+- sub-cards show inside their parent with a status bubble; where parent and child rules differ, the narrower rule wins (DL-642, DL-665)
 
 ## trust
 - anything that could carry malware asks "do you trust this source?" first: ingest, opening a file; expandable why; invitation to help make it safe (DL-420)
@@ -69,11 +70,11 @@ Summary, unprotected: decisions log wins, highest DL number (DL-449). Intent onl
 - app stands alone: own binary serves MCP + runs lagom gate; CLI stays for org server + scripting; no TUI; MVP platforms macOS + iPhone; terminal, board, graph = panes in one window; one CSS variable set everywhere (DL-399, DL-403, DL-397, DL-425)
 - phone is the full app: compact layout, drives desktop, never a mini UI; phone chrome never on desktop; settings: visual per device, rest desktop-owned (DL-349, DL-350, DL-419)
 - phone link: running desktop only; Noise e2e, no plaintext; QR pair, Face ID lock; Tailscale under, never instead; loss shown everywhere, self-heals, typed text kept (DL-349, DL-350, DL-422)
-- terminals are the desktop's: phone, desktop, MCP all list/open/create/kill; one PTY, one size; phone keyboard never resizes it (DL-429, DL-361, DL-444)
-- notices on desktop + phone; push = self-hosted ntfy over Tailscale, wake-up relay carries no text; silent agent command → person told, never stopped (DL-403, DL-391, DL-393, DL-448)
+- terminals live in the session daemon wherever they were started and survive quit or update; no device owns one; the opener holds control first and control moves only on input; a terminal closed anywhere is closed everywhere; an unclosed tab is never dropped silently; phone, desktop, MCP all list/open/create/kill; one PTY, one size; phone keyboard never resizes it (DL-645, DL-656, DL-657, DL-659, DL-660, DL-661, DL-361, DL-444)
+- notices on desktop + phone; push = Apple push (APNs); ntfy is deprecated and being removed (DL-549, DL-588); silent agent command → person told, never stopped (DL-403, DL-391, DL-393, DL-448)
 
 ## applets
-- applet = user-built client app, own project; the app hosts, Hylla = substrate; MVP in full; templates + components offered, never required; offline = declared local replica (DL-343, DL-419, DL-437, DL-342)
+- applet = user-built client app; its running runtime is separate from its source project, explicitly linked; running it or attaching its card grants no source access; source editing needs declared authority naming project and branch (DL-665); the app hosts, Hylla = substrate; MVP in full; templates + components offered, never required; offline = declared local replica (DL-343, DL-419, DL-437, DL-342)
 - bridge: webview + declared capability bridge over Rust core; native capability only by manifest; data only via scoped pinned query surface, never raw storage; only its declared settings (DL-340, DL-362)
 - phone rules enforced by Hylla: non-conforming applet refused loud before it reaches phone; every rule has a watched-fail test; desktop applet may do more, syncs only in allowed ways (DL-437)
 - open, for applet design session: no server on phone (logic in applet frame, data via Hylla storage calls), first call list, sharing (DL-437)
@@ -82,7 +83,7 @@ Summary, unprotected: decisions log wins, highest DL number (DL-449). Intent onl
 - real things: nothing Hylla builds proven only via stand-in; outside thing faked at true boundary + real tier a gate runs (cadence open); can't run → SKIP; no surface ships unrun or unseen (DL-435; → HYLLA.md `Rule Zero`)
 - e2e on public fixture repos, never Hylla repo; structural ingest deterministic; real models never in CI: real-model tiers local (summary-quality test pre-push), recorded real run proves a feature (DL-380, DL-381, DL-360, DL-421)
 - gate tests what changed: declared path→tier map, unknown path runs all, skipped tiers named; container pre-push hook retired, hosted CI = second check (DL-440)
-- load flake: strict re-run, three passes, card per flake; size reported, never a gate; unused + duplicate deps fail (DL-427, DL-401)
+- load flake: re-run alone by id, twice, named in the result, card per flake (DL-600); size reported, never a gate; unused + duplicate deps fail (DL-427, DL-401)
 - MVP bar: fixture determinism every push + one G12 fresh dogfood + every release-blocking card done, each tested by the developer (DL-403, DL-415)
 
 ## dependencies

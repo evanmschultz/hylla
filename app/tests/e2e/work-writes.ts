@@ -18,6 +18,9 @@ import embeddingsDeclarationEnv from "./fixtures/embedding-declaration.json" wit
 /** The most of serve's output one session may return before it fails loud. */
 const SERVE_OUTPUT_BYTES = 256 * 1024 * 1024;
 
+/** The process that holds one serve session open until it has answered. */
+const SERVE_SESSION = path.join(import.meta.dirname, "serve-session.ts");
+
 /** One tool call: its name and its arguments. */
 export type WorkCall = readonly [tool: string, args: Record<string, unknown>];
 
@@ -135,8 +138,16 @@ export function workResults(
     pin === undefined
       ? ["serve"]
       : ["serve", "--card-id", pin.cardKey, "--agent-id", pin.agentId];
-  const run = spawnSync(pinnedBinary(HYLLA_CLI), args, {
+  // Through `serve-session.ts`, which closes serve's input only once every
+  // call has answered: closed early, serve drops answers still in flight.
+  const session = {
+    bin: pinnedBinary(HYLLA_CLI),
+    args,
     input: `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`,
+    ids: [1, ...calls.map((_, i) => i + 2)],
+  };
+  const run = spawnSync(process.execPath, [SERVE_SESSION], {
+    input: JSON.stringify(session),
     encoding: "utf8",
     timeout: 120_000,
     // Node keeps 1 MiB of a child's output by default and cuts the rest; a

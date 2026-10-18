@@ -111,7 +111,7 @@ function trustAsked(e: unknown): AttachmentTrust | undefined {
     : undefined;
 }
 
-function refusalOf(e: unknown): Refusal {
+export function refusalOf(e: unknown): Refusal {
   const detail =
     e instanceof HyllaClientError && typeof e.body?.detail === "string"
       ? e.body.detail
@@ -184,7 +184,7 @@ export function createAttachmentStore(client: HyllaClient): AttachmentStore {
   };
 }
 
-interface AttachmentHost {
+export interface AttachmentHost {
   store: AttachmentStore | null;
   /** `opener` is the control that asked, so a question it raises returns there. */
   open: (a: KanbanAttachment, opener: HTMLElement) => void;
@@ -433,7 +433,7 @@ export function AttachmentList({
  * The short reason, always; the full text, with the file's path, only when
  * the reader opens "More", with the card's one fold arrow.
  */
-function Refused({ refusal }: { refusal: Refusal }): ReactElement {
+export function Refused({ refusal }: { refusal: Refusal }): ReactElement {
   return (
     <Alert variant="destructive" data-tone="error">
       <AlertTitle>Can't open this file</AlertTitle>
@@ -450,7 +450,7 @@ function Refused({ refusal }: { refusal: Refusal }): ReactElement {
 }
 
 /** What the question about a file says it opens as. */
-function viewerKind(mediaType: string): FileViewerKind {
+export function viewerKind(mediaType: string): FileViewerKind {
   const view = attachmentView(mediaType);
   return view === "other" ? "file" : view;
 }
@@ -474,19 +474,15 @@ type Step =
  * @param onOpenFile the app's own way to open a file by its path, told which
  *   attachment it is so its bytes can be read by id; absent where the board
  *   runs alone, which then says so
- * @param onMarkup opens a file the device's own viewer can mark up there, in
- *   place of `onOpenFile` (DL-577): given for the files `canMarkUp` takes
  * @param onDone the open is over: the file opened, or the person left it
  */
 export function CardFileOpen({
   opening,
   onOpenFile,
-  onMarkup,
   onDone,
 }: {
   opening: Opening | null;
   onOpenFile?: (path: string, attachment: KanbanAttachment) => void;
-  onMarkup?: MarkupOpener;
   onDone: () => void;
 }): ReactElement | null {
   if (opening === null) return null;
@@ -496,28 +492,18 @@ export function CardFileOpen({
       key={opening.attachment.attachment_id}
       opening={opening}
       onOpenFile={onOpenFile}
-      onMarkup={onMarkup}
       onDone={onDone}
     />
   );
 }
 
-/** Opens a file in the device's own viewer with its markup tools. */
-export interface MarkupOpener {
-  /** Whether a file of this media type opens there. */
-  takes: (mediaType: string) => boolean;
-  open: (attachment: KanbanAttachment) => void;
-}
-
 function OpenOneFile({
   opening,
   onOpenFile,
-  onMarkup,
   onDone,
 }: {
   opening: Opening;
   onOpenFile?: (path: string, attachment: KanbanAttachment) => void;
-  onMarkup?: MarkupOpener;
   onDone: () => void;
 }): ReactElement | null {
   const { attachment, opener } = opening;
@@ -532,22 +518,12 @@ function OpenOneFile({
   // The latest of each, so the read below runs once per open.
   const open = useRef(onOpenFile);
   open.current = onOpenFile;
-  const markup = useRef(onMarkup);
-  markup.current = onMarkup;
   const done = useRef(onDone);
   done.current = onDone;
 
   // Opens the file at `path` where every file opens; where the board runs
-  // alone there is no such place, and that is said instead. A file the
-  // device's own viewer marks up opens there instead (DL-577).
+  // alone there is no such place, and that is said instead.
   const openAt = (path: string): void => {
-    const marks = markup.current;
-    if (marks?.takes(attachment.media_type)) {
-      setStep({ kind: "done" });
-      marks.open(attachment);
-      done.current();
-      return;
-    }
     const opener = open.current;
     if (opener === undefined) {
       setStep({ kind: "nowhere" });

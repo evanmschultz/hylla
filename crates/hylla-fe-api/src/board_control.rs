@@ -54,10 +54,48 @@ pub async fn kanban_card_edit(
     by: Author,
 ) -> Result<CardChangeOutcome, CardChangeError> {
     let card = shown_card(work, &request.card_id, &request.card_version).await?;
-    let edited = Board::new(work, settings)
-        .edit(&card, &by, request.title, request.body, limits)
+    let Some(links) = request.links else {
+        let edited = Board::new(work, settings)
+            .edit(&card, &by, request.title, request.body, limits)
+            .await
+            .map_err(|e| CardChangeError::of(&request.card_id, e))?;
+        return Ok(changed(&edited));
+    };
+    let before: Vec<hylla_model::NodeId> = work
+        .attachments_of(&card.id)
         .await
-        .map_err(|e| CardChangeError::of(&request.card_id, e))?;
+        .map_err(CardChangeError::Work)?
+        .into_iter()
+        .map(|n| n.id)
+        .collect();
+    let (links, copies) = crate::card_write::item_links(work, settings, Some(&card.id), links)
+        .await
+        .map_err(|e| CardChangeError::Link(Box::new(e)))?;
+    let edited = match Board::new(work, settings)
+        .edit_with_links(&card, &by, request.title, request.body, Some(links), limits)
+        .await
+    {
+        Ok(edited) => edited,
+        Err(e) => {
+            crate::card_write::remove_copies(&copies);
+            return Err(CardChangeError::of(&request.card_id, e));
+        }
+    };
+    // Each file this edit's links attached is the person's own pick, so
+    // opening it asks nothing.
+    for node in work
+        .attachments_of(&edited.id)
+        .await
+        .map_err(CardChangeError::Work)?
+    {
+        if before.contains(&node.id) {
+            continue;
+        }
+        let file = crate::work_board::file_of(&node).map_err(CardChangeError::Board)?;
+        crate::work_board::trust_own_file(settings, file)
+            .await
+            .map_err(|e| CardChangeError::Board(e.into()))?;
+    }
     Ok(changed(&edited))
 }
 

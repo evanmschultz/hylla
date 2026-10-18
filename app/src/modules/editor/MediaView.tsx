@@ -18,6 +18,7 @@ import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { type ReactElement, useEffect, useRef, useState } from "react";
 import { ImageView } from "./ImageView";
+import { useCardFileFull } from "./lib/cardFileView";
 import { type LinkedFile, useLinkedFile } from "./lib/linkedFiles";
 
 export type MediaKind = "image" | "video" | "audio" | "pdf";
@@ -30,6 +31,10 @@ const BY_EXTENSION: Record<string, MediaKind> = {
   webp: "image",
   svg: "image",
   ico: "image",
+  // The phone's camera writes these; WebKit, the only engine on iOS and the
+  // desktop's on macOS, draws them.
+  heic: "image",
+  heif: "image",
   mp4: "video",
   webm: "video",
   ogg: "video",
@@ -46,6 +51,31 @@ const BY_EXTENSION: Record<string, MediaKind> = {
 export function mediaKind(path: string): MediaKind | null {
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
   return BY_EXTENSION[ext] ?? null;
+}
+
+const BY_MEDIA_TYPE: Record<string, MediaKind> = {
+  "image/png": "image",
+  "image/jpeg": "image",
+  "image/gif": "image",
+  "image/webp": "image",
+  "image/svg+xml": "image",
+  "image/heic": "image",
+  "image/heif": "image",
+  "application/pdf": "pdf",
+};
+
+/**
+ * What a file shows as. A card's file carries the type read off its bytes,
+ * which outranks its name: a name may have no extension, or the wrong one.
+ */
+export function mediaKindOf(
+  path: string,
+  linked: LinkedFile | undefined,
+): MediaKind | null {
+  const sniffed = linked?.mediaType.toLowerCase();
+  if (sniffed !== undefined && sniffed in BY_MEDIA_TYPE)
+    return BY_MEDIA_TYPE[sniffed] ?? null;
+  return mediaKind(path);
 }
 
 /** Said on the phone for a file it has no way to read. */
@@ -123,10 +153,14 @@ function PdfPane({
 }): ReactElement {
   const scroller = useRef<HTMLElement>(null);
   // State, not a ref: the PDF view renders again once this exists.
-  const [controls, setControls] = useState<HTMLElement | null>(null);
+  const [own, setControls] = useState<HTMLElement | null>(null);
+  // A card's file on the phone puts the page count in the controls a tap
+  // shows, so the pages keep the whole screen (DL-677 item 1).
+  const full = useCardFileFull();
+  const controls = full === null ? own : full.slot;
   return (
     <div className="flex h-full min-h-0 w-full flex-col">
-      <div ref={setControls} className="shrink-0" />
+      {full === null && <div ref={setControls} className="shrink-0" />}
       <section
         ref={scroller}
         data-testid="editor-pdf"
@@ -141,6 +175,7 @@ function PdfPane({
           scroller={scroller}
           controls={controls}
           engine={engine}
+          bare={full !== null}
         />
       </section>
     </div>

@@ -240,6 +240,7 @@ mod tests {
                 column: "todo".to_owned(),
                 to: Some(vec![DEFAULT.to_owned()]),
                 attachments: vec![shot.display().to_string()],
+                links: Vec::new(),
             },
         )
         .await
@@ -326,6 +327,7 @@ mod tests {
                         },
                     }],
                     label: None,
+                    links: Vec::new(),
                 },
                 now,
             )
@@ -381,6 +383,7 @@ mod tests {
                 attachments: vec![kept.path.clone()],
                 markups: Vec::new(),
                 label: None,
+                links: Vec::new(),
             },
             SystemTime::now(),
         )
@@ -406,6 +409,7 @@ mod tests {
                 column: "todo".to_owned(),
                 to: Some(vec![DEFAULT.to_owned()]),
                 attachments: vec![on_card.path.clone()],
+                links: Vec::new(),
             },
         )
         .await

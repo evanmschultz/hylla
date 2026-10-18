@@ -17,6 +17,12 @@
 > answer or action, move it to where its work is (Running, Ready, Backlog or Done). One short card
 > per ask, titled `Q: <what>`, saying what it unblocks and what to reply, pointing to the detail card.
 
+> **HOW WE WRITE AND TALK (contributor rules, not a Hylla product feature).** Style: ASD-STE100,
+> about 80% (DL-623 item 3, DL-672): short sentences, one idea each, common words, active voice.
+> **No communication happens in chat; all of it goes through the Hylla board.** Chat, in the
+> terminal or anywhere, is only 3-5 words plus a card's title and column. The style above never
+> replaces this rule (`HYLLA.md` §4).
+
 @HYLLA.md
 
 > **THIS MACHINE'S BUILD SCRATCH AND ITS CLEANUP TOOLS: `.hylla/MACHINE.md`, loaded below.**

@@ -36,6 +36,7 @@ import {
 import { MEANING_SETTING_PLACE } from "@/lib/hylla/boardSearchWords";
 import {
   forgetLinkedReturn,
+  type LinkedWhat,
   leaveLinkedQuestion,
   settleQuestion,
   useLinkedQuestion,
@@ -47,7 +48,11 @@ import {
   onLinkStatus,
 } from "@/lib/remote/linkStatus";
 import { VIEW_NAME } from "@/lib/viewNames";
-import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
+import {
+  type LinkedFile,
+  settleAskedCard,
+  useAskedCard,
+} from "@/modules/editor/lib/linkedFiles";
 import {
   dropAnsweredQuestions,
   dropOpenedQuestions,
@@ -220,6 +225,23 @@ function selectorRuns(
 }
 
 /**
+ * The card `id` is, or the card it is on: a comment's push opens the card it
+ * is on, as a question's does, and a link may name a card, a reply or an
+ * outcome too.
+ */
+function cardHolding(board: KanbanBoard, id: string) {
+  return [...board.cards, ...board.free_cards].find(
+    (c) =>
+      c.id === id ||
+      c.questions.some(
+        (q) => q.id === id || q.answers.some((a) => a.id === id),
+      ) ||
+      c.comments.some((e) => e.id === id) ||
+      c.outcomes.some((e) => e.id === id),
+  );
+}
+
+/**
  * The board. Auto-selects the NEWEST run once runs load; the user picks
  * another via the run selector. StrictMode-safe: the auto-select effect only
  * writes when the current selection is absent/stale (idempotent).
@@ -309,7 +331,11 @@ export default function KanbanPage({
   const opener = useRef<HTMLButtonElement | null>(null);
   // The question a tapped push named: its card opens on it.
   const [focusQuestionId, setFocusQuestionId] = useState<string | null>(null);
-  const [linkMissed, setLinkMissed] = useState(false);
+  // What a tap or a link asked for that the board does not show.
+  const [linkMissed, setLinkMissed] = useState<{
+    id: string;
+    what: LinkedWhat;
+  } | null>(null);
   // What the board last did at the developer's hand, said where focus lands.
   const [notice, setNotice] = useState<string | null>(null);
   const noticeRef = useRef<HTMLParagraphElement | null>(null);
@@ -326,6 +352,18 @@ export default function KanbanPage({
   // The board on screen when the tap arrived, which may predate the question.
   const boardAtTap = useRef<{ seq: number; board: KanbanBoard | null } | null>(
     null,
+  );
+  // What a link row names another card or its comments by.
+  const allCards = useMemo<readonly DetailCard[]>(
+    () =>
+      board === null
+        ? []
+        : [
+            ...board.cards,
+            ...board.free_cards,
+            ...(board.archived_cards ?? []),
+          ],
+    [board],
   );
   const read: DetailCard | null =
     openCardId === null || board === null
@@ -700,24 +738,40 @@ export default function KanbanPage({
       refresh();
     }
     if (board === null) return;
-    // A comment's push opens the card it is on, as a question's does.
-    const holder = [...board.cards, ...board.free_cards].find(
-      (c) =>
-        c.questions.some((q) => q.id === linked.id) ||
-        c.comments.some((e) => e.id === linked.id),
-    );
+    const holder = cardHolding(board, linked.id);
     if (holder === undefined) {
       if (board === boardAtTap.current.board) return;
       settleQuestion(linked);
-      setLinkMissed(true);
+      setLinkMissed({ id: linked.id, what: linked.what });
       return;
     }
     settleQuestion(linked);
-    setLinkMissed(false);
+    setLinkMissed(null);
     if (!isBoardCard(holder)) setSelectedRunId(holder.run_id);
-    setFocusQuestionId(linked.id);
+    // A card named itself opens as a card opened by hand: nothing in it to land on.
+    setFocusQuestionId(holder.id === linked.id ? null : linked.id);
     showCard(holder.id, null, true);
   }, [linked, board, refresh, showCard]);
+
+  // A card's file shown without its card, as after a relaunch, asks for it:
+  // opened here, behind the file, it links the file to it again, and back
+  // from the file is this card. A card the person has open stays open.
+  const cardAsked = useAskedCard();
+  useEffect(() => {
+    if (cardAsked === null || board === null) return;
+    settleAskedCard(cardAsked);
+    if (openNow.current !== null) return;
+    const held =
+      board.cards.some((c) => c.id === cardAsked) ||
+      board.free_cards.some((c) => c.id === cardAsked);
+    if (held) showCard(cardAsked, null);
+  }, [cardAsked, board, showCard]);
+
+  // Back on the board, it is no longer missing: the notice would be untrue.
+  useEffect(() => {
+    if (linkMissed === null || board === null) return;
+    if (cardHolding(board, linkMissed.id) !== undefined) setLinkMissed(null);
+  }, [linkMissed, board]);
 
   const runCards =
     board === null || selectedRun === null
@@ -1104,7 +1158,7 @@ export default function KanbanPage({
           />
         )}
 
-        {linkMissed && (
+        {linkMissed !== null && (
           <Alert
             variant="destructive"
             data-tone="error"
@@ -1112,12 +1166,12 @@ export default function KanbanPage({
             className="flex items-center gap-2"
           >
             <AlertTitle className="flex-1">
-              That question isn't on the board.
+              That {linkMissed.what} isn't on the board.
             </AlertTitle>
             <Button
               size="sm"
               variant="outline"
-              onClick={() => setLinkMissed(false)}
+              onClick={() => setLinkMissed(null)}
             >
               Dismiss
             </Button>
@@ -1314,6 +1368,7 @@ export default function KanbanPage({
           recipientsDefault={board?.recipients_default}
           participants={board?.participants}
           aliases={board?.aliases}
+          boardCards={allCards}
           client={seam}
           focusQuestionId={focusQuestionId}
           onClose={back}

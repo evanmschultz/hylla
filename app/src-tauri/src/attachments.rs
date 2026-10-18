@@ -222,6 +222,10 @@ fn phone_words(e: &KanbanBoardError) -> String {
         KanbanBoardError::Work(WorkError::UnknownAttachment { .. }) => {
             "This file is no longer on the board.".to_owned()
         }
+        // A linked commit that is gone: never today's file in its place.
+        KanbanBoardError::Work(WorkError::Link(
+            hylla_fe_api::LinkError::RevisionUnavailable { path, .. },
+        )) => format!("Can't show the linked version of {}.", the_file(path)),
         // The one refusal the phone gets whole, as its JSON text: the phone
         // shows the same "trust this file?" prompt the computer does, and the
         // owner cannot decide about a file without seeing which file it is.
@@ -248,6 +252,72 @@ pub async fn hylla_attachment_read(
     attachment_part_desktop(&state, &attachment_id, offset, usize::MAX)
         .await
         .map(tauri::ipc::Response::new)
+}
+
+/// What a linked file reads as by its pin, named by its attachment id and
+/// nothing else, without its bytes: the trust question when the owner has not
+/// said yes, else whether it changed since the link and how many lines it
+/// holds. The bytes come in parts through [`hylla_attachment_read`], which
+/// reads the same pin, so the phone never needs more than one frame here.
+#[tauri::command]
+pub async fn hylla_link_read(
+    state: State<'_, HyllaState>,
+    attachment_id: String,
+) -> Result<hylla_fe_api::work_board::LinkRead, AttachmentRefusal> {
+    hylla_fe_api::work_board::link_read(state.work(), state.settings(), &attachment_id)
+        .await
+        .map_err(|e| attachment_refusal(&e))
+}
+
+/// Tauri-free core of [`hylla_link_probe`].
+pub(crate) async fn link_probe_impl(
+    state: &HyllaState,
+    registry: &WorkspaceRegistry,
+    request: hylla_fe_api::LinkProbeRequest,
+) -> Result<hylla_fe_api::card_write::LinkProbe, AttachmentSaveRefusal> {
+    files_authorized(registry, std::slice::from_ref(&request.path))?;
+    hylla_fe_api::card_write::link_probe(state.work(), state.settings(), request)
+        .await
+        .map_err(|e| hylla_fe_api::card_write::card_write_refusal(&e))
+}
+
+/// What linking a file would pin, read by the line chooser before lines are
+/// picked, with nothing written: its commit and branch, whether its
+/// uncommitted edits are left out, whether a detached `HEAD` made the branch
+/// the one the request named, and whether it would be copied in. The file
+/// is a path the caller names, the phone's included, so it must be inside a
+/// folder open in Hylla.
+#[tauri::command]
+pub async fn hylla_link_probe(
+    state: State<'_, HyllaState>,
+    registry: State<'_, WorkspaceRegistry>,
+    request: hylla_fe_api::LinkProbeRequest,
+) -> Result<hylla_fe_api::card_write::LinkProbe, AttachmentSaveRefusal> {
+    link_probe_impl(&state, &registry, request).await
+}
+
+/// One page of what the `[[` picker may offer, saying how many match in all.
+/// Files come from the open project only, by name; nothing is read.
+#[tauri::command]
+pub async fn hylla_link_candidates(
+    state: State<'_, HyllaState>,
+    request: hylla_fe_api::links::LinkCandidatesRequest,
+) -> Result<hylla_fe_api::links::LinkCandidates, String> {
+    hylla_fe_api::links::link_candidates(state.work(), state.settings(), request)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Whether each file linked on a card changed since its link, computed now;
+/// a file the owner has not trusted is read for nothing.
+#[tauri::command]
+pub async fn hylla_link_status(
+    state: State<'_, HyllaState>,
+    card_id: String,
+) -> Result<hylla_fe_api::links::LinkStatus, String> {
+    hylla_fe_api::links::link_status(state.work(), state.settings(), &card_id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Tauri-free core of [`hylla_attachment_trust`].
@@ -654,7 +724,7 @@ pub(crate) async fn card_create_impl(
     registry: &WorkspaceRegistry,
     request: CardCreateRequest,
 ) -> Result<CardWriteOutcome, AttachmentSaveRefusal> {
-    files_authorized(registry, &request.attachments)?;
+    files_authorized(registry, &request.sent_paths())?;
     card_create(
         state.work(),
         state.settings(),
@@ -1684,6 +1754,7 @@ mod tests {
                 column: "todo".to_owned(),
                 to: Some(shipped_default()),
                 attachments: vec![s.outside.clone()],
+                links: Vec::new(),
             },
         )
         .await
@@ -1701,6 +1772,46 @@ mod tests {
             "no card was written"
         );
 
+        // A file a link names is a path the caller names too, the phone's
+        // included: one outside the open folders refuses the card whole.
+        let linked = card_create_impl(
+            &s.state,
+            &s.registry,
+            CardCreateRequest {
+                key: "k-link-out".to_owned(),
+                title: "Linking a secret".to_owned(),
+                body: "see [this](./ref/r1)".to_owned(),
+                column: "todo".to_owned(),
+                to: Some(shipped_default()),
+                attachments: Vec::new(),
+                links: vec![hylla_fe_api::LinkRequest {
+                    key: "r1".to_owned(),
+                    target: hylla_fe_api::LinkRequestTarget::File {
+                        path: s.outside.clone(),
+                        lines: None,
+                        branch: None,
+                    },
+                }],
+            },
+        )
+        .await
+        .expect_err("a linked file outside the open folders");
+        assert_eq!(
+            linked.error,
+            "That file is outside the folders open in Hylla."
+        );
+        assert!(
+            hylla_fe_api::work_board::kanban_card(
+                s.state.work(),
+                "hylla.work@main/card/k-link-out"
+            )
+            .await
+            .expect("read")
+            .free_card
+            .is_none(),
+            "no card was written"
+        );
+
         let made = card_create_impl(
             &s.state,
             &s.registry,
@@ -1711,6 +1822,7 @@ mod tests {
                 column: "todo".to_owned(),
                 to: Some(shipped_default()),
                 attachments: vec![s.inside.clone()],
+                links: Vec::new(),
             },
         )
         .await
@@ -1730,6 +1842,7 @@ mod tests {
                 attachments: vec![s.inside.clone()],
                 markups: Vec::new(),
                 label: None,
+                links: Vec::new(),
             },
         )
         .await
@@ -1739,6 +1852,62 @@ mod tests {
         assert_eq!(card.comments[0].id, said.node_id);
         assert_eq!(card.comments[0].attachments.len(), 1);
         assert_eq!(card.attachments.len(), 1, "the card keeps only its own");
+
+        // A file a link names is a path the caller names too: one outside
+        // the open folders refuses the comment whole, as a file does.
+        let linked = card_comment_impl(
+            &s.state,
+            &s.registry,
+            CardCommentRequest {
+                card_id: made.card_id.clone(),
+                key: "c-link-out".to_owned(),
+                text: "see [this](./ref/r1)".to_owned(),
+                to: Some(shipped_default()),
+                attachments: Vec::new(),
+                markups: Vec::new(),
+                label: None,
+                links: vec![hylla_fe_api::LinkRequest {
+                    key: "r1".to_owned(),
+                    target: hylla_fe_api::LinkRequestTarget::File {
+                        path: s.outside.clone(),
+                        lines: None,
+                        branch: None,
+                    },
+                }],
+            },
+        )
+        .await
+        .expect_err("a linked file outside the open folders");
+        assert_eq!(
+            linked.error,
+            "That file is outside the folders open in Hylla."
+        );
+        assert_eq!(card_read(&s.state, &made.card_id).await.comments.len(), 1);
+
+        // An edit's links are paths the caller names as well.
+        let before = card_read(&s.state, &made.card_id).await;
+        let edited = crate::settings_cmds::card_edit_impl(
+            &s.state,
+            &s.registry,
+            hylla_fe_api::CardEditRequest {
+                card_id: made.card_id.clone(),
+                card_version: before.version.clone(),
+                title: None,
+                body: Some("see [this](./ref/r1)".to_owned()),
+                links: Some(vec![hylla_fe_api::LinkRequest {
+                    key: "r1".to_owned(),
+                    target: hylla_fe_api::LinkRequestTarget::File {
+                        path: s.outside.clone(),
+                        lines: None,
+                        branch: None,
+                    },
+                }]),
+            },
+        )
+        .await
+        .expect_err("an edit linking a file outside the open folders");
+        assert_eq!(edited, "That file is outside the folders open in Hylla.");
+        assert_eq!(card_read(&s.state, &made.card_id).await.body, before.body);
     }
 
     /// A marked copy sent over IPC lands on its comment linked to the file on
@@ -1759,6 +1928,7 @@ mod tests {
                 column: "todo".to_owned(),
                 to: Some(shipped_default()),
                 attachments: vec![s.inside.clone()],
+                links: Vec::new(),
             },
         )
         .await
@@ -1774,6 +1944,7 @@ mod tests {
             attachments: Vec::new(),
             markups: vec![markup],
             label: None,
+            links: Vec::new(),
         };
 
         for markup in [

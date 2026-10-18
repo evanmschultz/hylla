@@ -32,6 +32,16 @@ default-presence = "drop"
 presence = "keep"
 description = "Every kanban card with its comments, questions (and answers) and outcomes. Archived cards only with include_archived."
 
+# The narrow reads (DL-679 item 3): one entry, or a card's children by key. Neither
+# declares `card_id`, so neither needs a card pin.
+[tools.hylla_board_entry_get]
+presence = "keep"
+description = "One comment, question, answer or outcome by its id (entry_id), with the key of its card; related entries by id only."
+
+[tools.hylla_card_children]
+presence = "keep"
+description = "A card's child cards by key, title and column, never their text; paged with limit and cursor."
+
 [tools.hylla_board_search]
 presence = "keep"
 description = "Searches the board in one call: by column, state, keyword, and by meaning while board embeddings are on."
@@ -54,7 +64,7 @@ description = "Pins a board card to the top of its column, or unpins it."
 
 [tools.hylla_card_edit]
 presence = "keep"
-description = "Changes a board card's title or text; the earlier text stays in its history."
+description = "Changes a board card's title or text; the earlier text stays in its history. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself, by the card_id hylla_board_get returns."
 
 [tools.hylla_card_style]
 presence = "keep"

@@ -4,13 +4,14 @@ import { fileURLToPath } from "node:url";
 import { buttonVariants } from "@/components/ui/button";
 import { CHECKBOX } from "@/components/ui/checkbox";
 import { COUNT_BUBBLE } from "@/components/ui/count-bubble";
-import { tabsTriggerClasses } from "@/components/ui/tabs";
-import { cn } from "@/lib/utils";
 import { NEW_DOT } from "@/components/ui/new-dot";
+import { tabsTriggerClasses } from "@/components/ui/tabs";
 import {
   ARCHIVED_EMPTY_TEXT,
   ARCHIVED_LANE_FILL,
 } from "@/features/kanban/archivedLaneTone";
+import { HELD_SEND } from "@/features/kanban/heldSend";
+import { cn } from "@/lib/utils";
 import { afterAll, describe, expect, it } from "vitest";
 import { newDotFill, readableAccent } from "../readableAccent";
 import type { ThemeColors } from "../types";
@@ -456,6 +457,45 @@ describe("shipped theme contrast", () => {
           ? [`${state} on ${s}: ${fg} on ${bg} ${r.toFixed(2)}:1`]
           : [];
       });
+    });
+    expect(failures).toEqual([]);
+  });
+
+  /**
+   * Send while it cannot send yet (nothing typed, or held with its reason):
+   * still read, so its words clear AA, never faded to half, and never faded
+   * to or from ready.
+   */
+  it.each(cases)("$id: a held Send's label clears AA, unfaded", ({
+    mode,
+    colors,
+  }) => {
+    const classes = cn(
+      buttonVariants({ variant: "default", className: HELD_SEND }),
+    ).split(/\s+/);
+    expect(classes).toContain("aria-disabled:opacity-100");
+    expect(classes).not.toContain("aria-disabled:opacity-50");
+    // Never faded between held and ready: a frame mid-fade mixes the two
+    // pairs, a pale label on a mid fill (2.87:1, axe in the real app). Every
+    // class that animates must leave colour and fill out.
+    const fades = classes.filter((c) => /^transition(?:-|$)/.test(c));
+    expect(fades.length).toBeGreaterThan(0);
+    for (const c of fades) {
+      expect(c, c).toMatch(/^transition-\[[^\]]*\]$/);
+      expect(c, c).not.toMatch(/[[,](?:color|background-color|all)[,\]]/);
+    }
+    const on = new Set([...modeVariants(mode), "aria-disabled"]);
+    const { text, bg: fill } = resolveColours(classes, on, colors);
+    if (text === undefined || fill === undefined) {
+      throw new Error("a held Send needs its own fill and label colours");
+    }
+    const fg = paint(text, colors);
+    const failures = SURFACES.flatMap((s) => {
+      const surface = colors[s];
+      if (!surface) return [];
+      const bg = paint(fill, colors, surface);
+      const r = contrast(fg, bg);
+      return r < AA_BODY ? [`on ${s}: ${fg} on ${bg} ${r.toFixed(2)}:1`] : [];
     });
     expect(failures).toEqual([]);
   });

@@ -20,7 +20,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { type ReactElement, useState } from "react";
+import { type ReactElement, useRef, useState } from "react";
 import {
   afterEach,
   beforeAll,
@@ -30,6 +30,7 @@ import {
   it,
   vi,
 } from "vitest";
+import { openCardFile as openAsTheAppDoes } from "../openCardFile";
 import { useTabTrail } from "../tabTrail";
 import { WorkspaceSurface } from "./WorkspaceSurface";
 
@@ -43,9 +44,11 @@ await vi.hoisted(async () => {
   mocks.mockIPC(() => null, { shouldMockEvents: true });
 });
 
-// A kind Apple's viewer is not asked to mark up: a PNG, JPEG, HEIC or PDF on
-// the phone opens there instead (DL-585), which `markup/PhoneMarkup.test.tsx`
-// holds.
+// The board still loads lazily, as the app loads it, but its module is in the
+// cache before any test runs. Its first import is a cold transform that takes
+// seconds under load; paid inside a test, it spent the test's whole time.
+await import("@/features/kanban/KanbanPage");
+
 const SHOT: KanbanAttachment = {
   attachment_id: "hylla.work@main/attachment/a1",
   file_name: "choice-01.gif",
@@ -55,6 +58,12 @@ const SHOT: KanbanAttachment = {
   author: "orchestrator",
 };
 const SHOT_PATH = "/Users/dev/project/shots/choice-01.gif";
+const NEXT_SHOT: KanbanAttachment = {
+  ...SHOT,
+  attachment_id: "hylla.work@main/attachment/a2",
+  file_name: "choice-02.gif",
+};
+const NEXT_PATH = "/Users/dev/project/shots/choice-02.gif";
 
 function board(): KanbanBoard {
   return {
@@ -68,7 +77,7 @@ function board(): KanbanBoard {
         column: "backlog",
         branch: null,
         body: "",
-        attachments: [SHOT],
+        attachments: [SHOT, NEXT_SHOT],
         version: "v1",
         author: "orchestrator",
         created_seq: 1,
@@ -123,7 +132,14 @@ beforeEach(() => {
         case "hylla_workflow_events":
           return { items: [], truncated: false };
         case "hylla_attachment_trust":
-          return trusted;
+          return args.attachmentId === NEXT_SHOT.attachment_id
+            ? {
+                ...trusted,
+                attachment_id: NEXT_SHOT.attachment_id,
+                file_name: NEXT_SHOT.file_name,
+                path: NEXT_PATH,
+              }
+            : trusted;
         case "hylla_attachment_read":
           reads.push(String(args.attachmentId));
           return args.offset === 0
@@ -151,7 +167,8 @@ const BOARD_TAB: Tab = { id: 1, kind: "kanban", title: "Board", spaceId: "s" };
 
 /**
  * The phone's workspace as the app holds it: its tabs, the one on show, the
- * trail back across them, and opening a file as a new editor tab in front.
+ * trail back across them, and opening a card's file as the app does
+ * (`openCardFile`), in an editor tab in front, or the one already open.
  */
 function Phone({
   onOpenFile,
@@ -160,7 +177,31 @@ function Phone({
 }): ReactElement {
   const [tabs, setTabs] = useState<Tab[]>([BOARD_TAB]);
   const [active, setActive] = useState(1);
-  useTabTrail(active, setActive, (id) => tabs.some((t) => t.id === id));
+  const held = useRef(tabs);
+  held.current = tabs;
+  const trail = useTabTrail(active, setActive, (id) =>
+    held.current.some((t) => t.id === id),
+  );
+  const openTab = (path: string) => {
+    const open = held.current.find(
+      (t) => t.kind === "editor" && t.path === path,
+    );
+    const id = open?.id ?? held.current.length + 1;
+    if (open === undefined) {
+      const tab: Tab = {
+        id,
+        kind: "editor",
+        title: path.split("/").pop() ?? path,
+        path,
+        dirty: false,
+        preview: false,
+        spaceId: "s",
+      };
+      held.current = [...held.current, tab];
+      setTabs(held.current);
+    }
+    setActive(id);
+  };
   const none = () => {};
   return (
     <ThemeProvider>
@@ -193,19 +234,14 @@ function Phone({
         onOpenTerminal={none}
         onOpenFile={(path, linked) => {
           onOpenFile(path, linked);
-          setTabs((t) => [
-            ...t,
-            {
-              id: 2,
-              kind: "editor",
-              title: "choice-01.gif",
-              path,
-              dirty: false,
-              preview: false,
-              spaceId: "s",
+          openAsTheAppDoes(path, linked, {
+            open: openTab,
+            inPlace: trail.inPlace,
+            pathOf: (id) => {
+              const tab = held.current.find((t) => t.id === id);
+              return tab?.kind === "editor" ? tab.path : undefined;
             },
-          ]);
-          setActive(2);
+          });
         }}
       />
     </ThemeProvider>
@@ -214,18 +250,17 @@ function Phone({
 
 async function openCardFile() {
   const onOpenFile = vi.fn<(path: string, linked: LinkedFile) => void>();
-  render(<Phone onOpenFile={onOpenFile} />);
-  const card = await waitFor(
-    () => {
-      const el = document.querySelector<HTMLElement>(
-        '[data-board-card-id="hylla.work@main/card/shots"]',
-      );
-      if (el === null) throw new Error("the board's card is not up yet");
-      return el;
-      // The board is loaded lazily, as the app loads it: the first import is slow.
-    },
-    { timeout: 15_000 },
-  );
+  const { container } = render(<Phone onOpenFile={onOpenFile} />);
+  // Looked for in this render's own tree, never the whole document: a test
+  // that has ended still polls here, and in the document it would find the
+  // next test's card and open its file a second time.
+  const card = await waitFor(() => {
+    const el = container.querySelector<HTMLElement>(
+      '[data-board-card-id="hylla.work@main/card/shots"]',
+    );
+    if (el === null) throw new Error("the board's card is not up yet");
+    return el;
+  });
   fireEvent.click(card);
   const detail = await screen.findByTestId("kanban-card-detail");
   const open = within(detail).getByRole("button", {
@@ -280,5 +315,33 @@ describe("a card's file on the phone (DL-456)", () => {
       expect(screen.queryByTestId("kanban-card-detail")).toBeNull(),
     );
     expect(screen.getByTestId("tabs").dataset.open).toBe("1,2");
+  });
+
+  it("turns to the card's next file in its place: back from it is the card, every file still open (DL-662)", async () => {
+    const onOpenFile = await openCardFile();
+    const tabs = screen.getByTestId("tabs");
+    const pagers = () => screen.getAllByTestId("card-file-pager");
+    // The editor is loaded lazily, as the app loads it: the first import is slow.
+    await screen.findAllByTestId("card-file-pager", {}, { timeout: 15_000 });
+    expect(
+      within(pagers()[0]).getByTestId("card-file-position").textContent,
+    ).toBe("choice-01.gif, 1 of 2");
+    await act(async () => {
+      fireEvent.click(
+        within(pagers()[0]).getByRole("button", { name: "Next file" }),
+      );
+      await vi.waitFor(() => expect(onOpenFile).toHaveBeenCalledTimes(2));
+    });
+    expect(onOpenFile.mock.calls[1][0]).toBe(NEXT_PATH);
+    expect([tabs.dataset.open, tabs.dataset.shown]).toEqual(["1,2,3", "3"]);
+    expect(
+      within(pagers()[1]).getByTestId("card-file-position").textContent,
+    ).toBe("choice-02.gif, 2 of 2");
+
+    // Back from the second file: the card, as from the first.
+    act(() => void goBack());
+    expect(tabs.dataset.shown).toBe("1");
+    expect(screen.getByTestId("kanban-card-detail")).toBeTruthy();
+    expect(tabs.dataset.open).toBe("1,2,3");
   });
 });

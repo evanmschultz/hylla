@@ -5,7 +5,7 @@ import {
 } from "@/modules/terminal/lib/useTerminalSession";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isSerializableTab, serializeTabs } from "./serialize";
-import { saveState, writeNow } from "./store";
+import { saveSpacesNow, saveState } from "./store";
 import { useSpaces } from "./useSpaces";
 
 const DEBOUNCE_MS = 3000;
@@ -82,7 +82,7 @@ export function useSpacePersistence({
       last.current.set(spaceId, { json: "[]", activeTabIndex: 0 });
       writes.push(saveState(spaceId, { tabs: [], activeTabIndex: 0 }));
     }
-    return Promise.allSettled(writes);
+    return Promise.all(writes);
   }, []);
 
   // The view the reader moves to is written at once (DL-660 item 3): iOS ends
@@ -98,7 +98,7 @@ export function useSpacePersistence({
     // Boot hands the view it restored, which the file already holds.
     if (first) return;
     void flush(latest.current)
-      .then(writeNow)
+      .then(saveSpacesNow)
       .catch((e: unknown) => {
         console.error("[hylla] the view on screen was not saved:", e);
       });
@@ -115,7 +115,7 @@ export function useSpacePersistence({
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => {
       timer.current = null;
-      flush(snap);
+      void flush(snap);
     }, DEBOUNCE_MS);
     return () => {
       if (timer.current) clearTimeout(timer.current);
@@ -124,10 +124,17 @@ export function useSpacePersistence({
 
   useEffect(() => {
     if (!enabled) return;
+    // Leaving writes to disk at once: a suspended app runs no timer, so the
+    // store's own delayed save would never come, and a kill loses the tab
+    // last shown. A failed write says so, and the next leave tries again.
+    const durably = () =>
+      flush(latest.current)
+        .then(saveSpacesNow)
+        .catch((e: unknown) => console.error("couldn't save the tabs:", e));
     const onHidden = () => {
-      if (document.visibilityState === "hidden") flush(latest.current);
+      if (document.visibilityState === "hidden") void durably();
     };
-    const onLeave = () => flush(latest.current);
+    const onLeave = () => void durably();
     document.addEventListener("visibilitychange", onHidden);
     window.addEventListener("blur", onLeave);
     window.addEventListener("beforeunload", onLeave);
@@ -135,7 +142,7 @@ export function useSpacePersistence({
       document.removeEventListener("visibilitychange", onHidden);
       window.removeEventListener("blur", onLeave);
       window.removeEventListener("beforeunload", onLeave);
-      flush(latest.current);
+      void flush(latest.current);
     };
   }, [enabled, flush]);
 }

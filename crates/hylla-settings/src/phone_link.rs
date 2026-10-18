@@ -42,6 +42,23 @@ pub struct TailscaleLookup {
     /// Shipped: Tailscale's resolver, reachable only over the tailnet route,
     /// then a TEST-NET-1 address, which can only select the default route.
     pub route_probes: Vec<std::net::SocketAddrV4>,
+    /// Names an address Tailscale when the routing table alone shows it, so a
+    /// CLI that hangs or is missing still leaves the tailnet usable. `None`:
+    /// only Tailscale's own list names one.
+    pub route_claim: Option<RouteClaim>,
+}
+
+/// The rule that reads Tailscale from routes: the tailnet probe leaves from a
+/// shared-space (100.64.0.0/10) address that the default-route probe does not.
+/// An ISP's carrier NAT puts the default route itself in shared space, so both
+/// probes leave from the same address there and nothing is claimed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RouteClaim {
+    /// Reachable only over the tailnet route. Must be one of `route_probes`.
+    pub tailnet_probe: std::net::SocketAddrV4,
+    /// Selects only the default route. Must be one of `route_probes`.
+    pub default_probe: std::net::SocketAddrV4,
 }
 
 /// What a paired phone may always do, whatever `commands` holds: list the
@@ -667,6 +684,8 @@ mod tests {
         unknown["timeout"] = serde_json::json!(5);
         let mut portless = serde_json::to_value(&shipped).expect("json");
         portless["route_probes"] = serde_json::json!(["192.0.2.1"]);
+        let mut claim_unknown = serde_json::to_value(&shipped).expect("json");
+        claim_unknown["route_claim"]["range"] = serde_json::json!("100.64.0.0/10");
         assert_eq!(
             (
                 shipped.clis.is_empty(),
@@ -674,8 +693,27 @@ mod tests {
                 serde_json::from_value::<TailscaleLookup>(zero).is_err(),
                 serde_json::from_value::<TailscaleLookup>(unknown).is_err(),
                 serde_json::from_value::<TailscaleLookup>(portless).is_err(),
+                serde_json::from_value::<TailscaleLookup>(claim_unknown).is_err(),
             ),
-            (false, false, true, true, true)
+            (false, false, true, true, true, true)
+        );
+    }
+
+    /// A claim probe that is not also a route probe is never probed, so the
+    /// shipped claim must name two of the shipped probes, and two different ones.
+    #[test]
+    fn the_shipped_route_claim_names_two_of_the_shipped_probes() {
+        let shipped = shipped_tailscale_lookup().expect("the seed parses");
+        let claim = shipped
+            .route_claim
+            .expect("the seed declares a route claim");
+        assert_eq!(
+            (
+                shipped.route_probes.contains(&claim.tailnet_probe),
+                shipped.route_probes.contains(&claim.default_probe),
+                claim.tailnet_probe == claim.default_probe,
+            ),
+            (true, true, false)
         );
     }
 
@@ -1078,7 +1116,13 @@ mod tests {
             .collect();
         let distinct: BTreeSet<&BTreeSet<String>> = sets.iter().collect();
         let mut before_this = shipped.clone();
-        let added = ["hylla_board_search_retry"].map(|c| before_this.remove(c));
+        let added = [
+            "hylla_link_read",
+            "hylla_link_probe",
+            "hylla_link_candidates",
+            "hylla_link_status",
+        ]
+        .map(|c| before_this.remove(c));
         assert_eq!(
             (
                 sets.len(),
@@ -1087,7 +1131,7 @@ mod tests {
                 added,
                 sets.contains(&before_this),
             ),
-            (17, 17, true, [true; 1], true)
+            (18, 18, true, [true; 4], true)
         );
     }
 

@@ -5,7 +5,8 @@
 //! and offers to send it.
 //!
 //! One folder per markup, named by an id the webview mints:
-//! `original/<file name>` (the file as the desktop sent it), `copies/` (what
+//! `original/<file name>` (the file as the desktop sent it, with the extension
+//! its media type needs added when the name lacks it), `copies/` (what
 //! the viewer saved) and `meta.json` (where the file came from). The meta is
 //! written last, so a folder without one is a stage that never finished.
 
@@ -94,6 +95,51 @@ fn check_name(name: &str) -> Result<(), String> {
     }
 }
 
+/// The name the file is kept under on the phone. The viewer picks how to draw
+/// a file from its extension, so a name whose extension does not match the
+/// media type gets the right one added; the person still sees `file_name`.
+/// A media type with no known extension keeps the name as it is.
+fn staged_name(meta: &MarkupMeta) -> String {
+    let known: &[&str] = match meta.media_type.to_ascii_lowercase().as_str() {
+        "image/png" => &["png"],
+        "image/jpeg" => &["jpg", "jpeg"],
+        "image/heic" => &["heic"],
+        "image/heif" => &["heif", "heic"],
+        "image/gif" => &["gif"],
+        "image/webp" => &["webp"],
+        "application/pdf" => &["pdf"],
+        _ => return meta.file_name.clone(),
+    };
+    let ext = Path::new(&meta.file_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    if known.iter().any(|k| ext.eq_ignore_ascii_case(k)) {
+        meta.file_name.clone()
+    } else {
+        format!("{}.{}", meta.file_name, known[0])
+    }
+}
+
+/// Every extension [`staged_name`] knows, as a copy's name must not keep any
+/// of them.
+const VIEWABLE: &[&str] = &["png", "jpg", "jpeg", "heic", "heif", "gif", "webp", "pdf"];
+
+/// The start of a copy's name: the file's name with every picture or PDF
+/// extension taken off. The copy gets the extension of the type it is written
+/// as, so a HEIC sent as `IMG_1.jpg` must not become `IMG_1.jpg-markup.heic`.
+fn copy_stem(file_name: &str) -> String {
+    let mut stem = file_name;
+    while let Some((rest, ext)) = stem.rsplit_once('.') {
+        // `check_name` refuses a leading dot, so `rest` is never empty.
+        if !VIEWABLE.iter().any(|k| ext.eq_ignore_ascii_case(k)) {
+            break;
+        }
+        stem = rest;
+    }
+    stem.to_owned()
+}
+
 fn io(what: &str, path: &Path, e: &std::io::Error) -> String {
     format!("could not {what} {}: {e}", path.display())
 }
@@ -136,17 +182,34 @@ impl MarkupStore {
         for folder in [&original_dir, &copies] {
             std::fs::create_dir_all(folder).map_err(|e| io("make", folder, &e))?;
         }
-        let original = original_dir.join(&meta.file_name);
-        std::fs::write(&original, bytes).map_err(|e| io("write", &original, &e))?;
+        // Written whole and flushed under a hidden name, then moved into
+        // place: the viewer never opens a file still being written.
+        let original = original_dir.join(staged_name(meta));
+        let part = original_dir.join(format!(".{}.part", meta.file_name));
+        let write = || -> std::io::Result<()> {
+            let mut f = std::fs::File::create(&part)?;
+            std::io::Write::write_all(&mut f, bytes)?;
+            f.sync_all()
+        };
+        write().map_err(|e| io("write", &part, &e))?;
+        std::fs::rename(&part, &original).map_err(|e| io("finish", &original, &e))?;
         let json = serde_json::to_vec(meta).map_err(|e| e.to_string())?;
         let partial = dir.join(format!("{META}.part"));
         std::fs::write(&partial, json).map_err(|e| io("write", &partial, &e))?;
         let done = dir.join(META);
         std::fs::rename(&partial, &done).map_err(|e| io("finish", &done, &e))?;
-        Ok(Staged { original, copies })
+        Ok(Staged {
+            original,
+            copies,
+            stem: copy_stem(&meta.file_name),
+        })
     }
 
     /// Where the viewer reads markup `id`'s file and writes its copies.
+    ///
+    /// A markup staged before staged files carried their media type's
+    /// extension no longer opens: before MVP there is no migration, and its
+    /// copies are still offered and sent as they are.
     ///
     /// # Errors
     /// A malformed id, or a markup that is not kept.
@@ -154,8 +217,9 @@ impl MarkupStore {
         let meta = self.meta(id)?;
         let dir = self.dir(id)?;
         Ok(Staged {
-            original: dir.join(ORIGINAL).join(meta.file_name),
+            original: dir.join(ORIGINAL).join(staged_name(&meta)),
             copies: dir.join(COPIES),
+            stem: copy_stem(&meta.file_name),
         })
     }
 
@@ -279,6 +343,8 @@ pub struct Staged {
     pub original: PathBuf,
     /// The folder the viewer writes copies into.
     pub copies: PathBuf,
+    /// What each copy's name starts with, before `-markup`.
+    pub stem: String,
 }
 
 /// The markup whose viewer is open now, which `markup_pending` leaves alone.
@@ -364,7 +430,9 @@ async fn show<R: Runtime>(app: &AppHandle<R>, staged: &Staged) -> Result<(), Str
     let viewer = app
         .try_state::<tauri_plugin_hylla_markup::Viewer<R>>()
         .ok_or_else(|| NOT_HERE.to_owned())?;
-    viewer.open(&staged.original, &staged.copies).await
+    viewer
+        .open(&staged.original, &staged.copies, &staged.stem)
+        .await
 }
 
 /// A viewer showing a file until the person closes it.
@@ -474,6 +542,59 @@ mod tests {
             "an id is used once"
         );
         assert_eq!(std::fs::read(&staged.original).expect("kept"), b"png");
+    }
+
+    /// The viewer decides how to draw a file from its extension, so the staged
+    /// file always carries one that matches its media type, and nothing half
+    /// written sits beside it. A copy is named from the file's name with every
+    /// picture or PDF extension taken off, so a HEIC sent as `IMG_1.jpg` is
+    /// copied as `IMG_1-markup.heic`, never `IMG_1.jpg-markup.heic`.
+    #[test]
+    fn a_staged_file_carries_the_extension_of_its_media_type() {
+        let scratch = Scratch::new("ext");
+        let store = scratch.store();
+        let typed = |name: &str, media_type: &str| MarkupMeta {
+            media_type: media_type.into(),
+            ..meta(name)
+        };
+        let rows = [
+            ("photo.jpg", "image/jpeg", "photo.jpg", "photo"),
+            ("PHOTO.JPEG", "image/jpeg", "PHOTO.JPEG", "PHOTO"),
+            ("photo", "image/jpeg", "photo.jpg", "photo"),
+            ("IMG_1.jpg", "image/heic", "IMG_1.jpg.heic", "IMG_1"),
+            ("IMG_2.JPG.heic", "image/heic", "IMG_2.JPG.heic", "IMG_2"),
+            ("scan", "application/pdf", "scan.pdf", "scan"),
+            ("a.b.pdf", "application/pdf", "a.b.pdf", "a.b"),
+            ("notes.bin", "text/plain", "notes.bin", "notes.bin"),
+            ("shot", "image/png", "shot.png", "shot"),
+            ("shot.PNG", "IMAGE/PNG", "shot.PNG", "shot"),
+            ("still", "image/heif", "still.heif", "still"),
+            ("still.heic", "image/heif", "still.heic", "still"),
+            ("loop", "image/gif", "loop.gif", "loop"),
+            ("web", "image/webp", "web.webp", "web"),
+            ("web.webp.png", "image/webp", "web.webp.png.webp", "web"),
+        ];
+        for (n, (name, media_type, staged_as, stem)) in rows.into_iter().enumerate() {
+            let id = format!("00000000-0000-4000-8000-{n:012}");
+            let id = id.as_str();
+            let staged = store
+                .stage(id, &typed(name, media_type), b"bytes")
+                .expect("staged");
+            assert_eq!(
+                staged.original.file_name().and_then(|n| n.to_str()),
+                Some(staged_as),
+                "{name} as {media_type}"
+            );
+            assert_eq!(staged.stem, stem, "{name} as {media_type}");
+            assert_eq!(store.staged(id).expect("again"), staged);
+            assert_eq!(std::fs::read(&staged.original).expect("kept"), b"bytes");
+            assert_eq!(store.markup(id).expect("markup").meta.file_name, name);
+            let beside: Vec<_> = std::fs::read_dir(staged.original.parent().expect("dir"))
+                .expect("list")
+                .map(|e| e.expect("entry").file_name())
+                .collect();
+            assert_eq!(beside.len(), 1, "{beside:?}");
+        }
     }
 
     /// A copy the viewer saved survives a relaunch, read whole, until it is

@@ -15,7 +15,8 @@
 
 use anyhow::Context;
 use hylla_settings::{
-    LspCandidate, LspDeclaration, LspReadyFailure, LspReadySignal, LspWorkspace, SettingsDb,
+    LspCandidate, LspDeclaration, LspQueryBounds, LspReadyFailure, LspReadySignal, LspWorkspace,
+    SettingsDb,
 };
 use serde::Serialize;
 
@@ -105,6 +106,12 @@ pub enum LspAction {
         /// restarts a server kept warm. Omit to declare none.
         #[arg(long = "workspace")]
         workspace: Option<String>,
+        /// This server's own limits on a code-navigation query, as JSON
+        /// `{"call_timeout_ms": <ms>, "query_deadline_ms": <ms>, "why"?: "…"}`,
+        /// in place of the session-wide `lsp.session_bounds` ones. Omit to keep
+        /// those.
+        #[arg(long = "query-bounds")]
+        query_bounds: Option<String>,
     },
     /// Removes the registration for a language.
     Remove {
@@ -148,6 +155,9 @@ pub struct LspEntry {
     /// What the server's workspace copy needs and how it is told its
     /// projects; `null` when neither is declared.
     pub workspace: Option<LspWorkspace>,
+    /// The server's own query limits; `null` when it keeps the session-wide
+    /// ones.
+    pub query_bounds: Option<LspQueryBounds>,
 }
 
 /// `hylla lsp`'s typed result, tagged by `action` so `--json` self-describes.
@@ -225,9 +235,17 @@ async fn dispatch(db: &SettingsDb, action: LspAction) -> anyhow::Result<LspRepor
             ready_failures,
             private_home,
             workspace,
+            query_bounds,
         } => {
             // Parsed before any write, so a typo in a blob refuses the whole
             // registration instead of persisting half of it.
+            let query_bounds: Option<LspQueryBounds> = query_bounds
+                .map(|raw| serde_json::from_str(&raw))
+                .transpose()
+                .context(
+                    "--query-bounds: expected {\"call_timeout_ms\": <ms>, \"query_deadline_ms\": \
+                     <ms>, \"why\"?: <text>}",
+                )?;
             let workspace: Option<LspWorkspace> = workspace
                 .map(|raw| serde_json::from_str(&raw))
                 .transpose()
@@ -277,6 +295,7 @@ async fn dispatch(db: &SettingsDb, action: LspAction) -> anyhow::Result<LspRepor
                     ready_failures,
                     private_home,
                     workspace,
+                    query_bounds,
                     ..LspCandidate::new(command, args)
                 }],
                 Some(root_markers),
@@ -331,6 +350,7 @@ fn to_entry(decl: &LspDeclaration) -> LspEntry {
         ready_failures: primary.ready_failures.clone(),
         private_home: primary.private_home,
         workspace: primary.workspace.clone(),
+        query_bounds: primary.query_bounds.clone(),
     }
 }
 
@@ -362,6 +382,7 @@ mod tests {
                 ready_failures: vec![],
                 private_home: false,
                 workspace: None,
+                query_bounds: None,
             },
         )
         .await
@@ -512,6 +533,7 @@ mod tests {
                 ready_failures: vec![],
                 private_home: true,
                 workspace: None,
+                query_bounds: None,
             },
         )
         .await
@@ -678,6 +700,7 @@ mod tests {
                 ready_failures: vec![],
                 private_home: false,
                 workspace: None,
+                query_bounds: None,
             },
         )
         .await
@@ -712,6 +735,7 @@ mod tests {
                 ready_failures: vec![],
                 private_home: false,
                 workspace: None,
+                query_bounds: None,
             },
         )
         .await
@@ -742,6 +766,7 @@ mod tests {
                 ready_failures: vec![],
                 private_home: false,
                 workspace: None,
+                query_bounds: None,
             },
         )
         .await
@@ -770,6 +795,7 @@ mod tests {
             ready_failures: vec![],
             private_home: false,
             workspace: Some(workspace.to_owned()),
+            query_bounds: None,
         };
         let declared = r#"{"linked_dirs":["node_modules"],"projects":{"locate":["cargo","locate-project","--workspace","--message-format","plain"],"option":"/linkedProjects"}}"#;
         let LspReport::Registered(entry) = dispatch(&db, add(declared)).await.expect("add") else {
@@ -797,6 +823,97 @@ mod tests {
             Some(&vec!["node_modules".to_owned()]),
             "a refused declaration replaced the stored one"
         );
+    }
+
+    /// Declared query limits persist exactly and list back; a blob that is
+    /// not that shape, or a zero limit, refuses with nothing written, so the
+    /// server keeps the limits it had.
+    #[tokio::test]
+    async fn declared_query_bounds_round_trip_and_a_bad_or_zero_one_writes_nothing() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let add = |bounds: &str| LspAction::Add {
+            language: "rust".into(),
+            command: "rust-analyzer".into(),
+            args: vec![],
+            root_markers: vec!["Cargo.toml".into()],
+            install_hint: None,
+            initialization_options: None,
+            send_process_id: None,
+            experimental_capabilities: None,
+            ready_signals: vec![],
+            ready_failures: vec![],
+            private_home: false,
+            workspace: None,
+            query_bounds: Some(bounds.to_owned()),
+        };
+        let declared =
+            r#"{"call_timeout_ms":600000,"query_deadline_ms":700000,"why":"slow macro"}"#;
+        let LspReport::Registered(entry) = dispatch(&db, add(declared)).await.expect("add") else {
+            panic!("expected Registered");
+        };
+        let kept = LspQueryBounds {
+            call_timeout_ms: 600_000,
+            query_deadline_ms: 700_000,
+            why: Some("slow macro".into()),
+        };
+        assert_eq!(entry.query_bounds, Some(kept.clone()));
+        for bad in [
+            r#"{"call_timeout_ms":600000}"#,
+            r#"{"call_timeout_ms":"10m","query_deadline_ms":600000}"#,
+            r#"{"call_timeout_ms":600000,"query_deadline_ms":600000,"unknown":1}"#,
+            "not json",
+        ] {
+            let refused = dispatch(&db, add(bad)).await.expect_err(bad);
+            assert!(
+                format!("{refused:#}").contains("--query-bounds"),
+                "{bad}: {refused:#}"
+            );
+        }
+        for zero in [
+            r#"{"call_timeout_ms":0,"query_deadline_ms":600000}"#,
+            r#"{"call_timeout_ms":600000,"query_deadline_ms":0}"#,
+        ] {
+            let refused = dispatch(&db, add(zero)).await.expect_err(zero);
+            assert!(
+                format!("{refused:#}").contains("= 0"),
+                "{zero}: {refused:#}"
+            );
+        }
+        let stored = db.lsp_declaration("rust").await.expect("still declared");
+        assert_eq!(
+            stored.candidates()[0].query_bounds,
+            Some(kept),
+            "a refused declaration replaced the stored one"
+        );
+    }
+
+    /// Through the REAL command tree: `--query-bounds` reaches the action as
+    /// written, and leaving it out declares none.
+    #[test]
+    fn parses_add_with_and_without_query_bounds() {
+        let blob = r#"{"call_timeout_ms":600000,"query_deadline_ms":600000}"#;
+        let bounds_of = |extra: &[&str]| {
+            let mut argv = vec![
+                "hylla",
+                "lsp",
+                "add",
+                "rust",
+                "--command",
+                "rust-analyzer",
+                "--arg",
+                "--root-marker",
+                "Cargo.toml",
+            ];
+            argv.extend_from_slice(extra);
+            match Cli::parse_from(argv).command {
+                Commands::Lsp(LspArgs {
+                    action: LspAction::Add { query_bounds, .. },
+                }) => query_bounds,
+                _ => panic!("expected lsp add"),
+            }
+        };
+        assert_eq!(bounds_of(&["--query-bounds", blob]).as_deref(), Some(blob));
+        assert_eq!(bounds_of(&[]), None);
     }
 
     /// Through the REAL command tree: hyphenated server args survive, and a
@@ -830,10 +947,12 @@ mod tests {
                         ready_failures,
                         private_home,
                         workspace,
+                        query_bounds,
                     },
             }) => {
                 assert!(!private_home);
                 assert_eq!(workspace, None);
+                assert_eq!(query_bounds, None);
                 assert_eq!(install_hint, None);
                 assert_eq!(experimental_capabilities, None);
                 assert!(ready_signals.is_empty() && ready_failures.is_empty());

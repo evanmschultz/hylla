@@ -310,6 +310,7 @@ async fn only_what_changed_since_arrives_and_rebuilds_the_board() {
             card_version: shown(&reader, a.id.as_str()),
             title: Some("a, retitled".into()),
             body: None,
+            links: None,
         },
         evan(),
     )
@@ -522,6 +523,79 @@ async fn the_list_is_light_and_opening_a_card_reads_its_thread_whole() {
         .expect("archive");
     let archived = kanban_card(&work, card.id.as_str()).await.expect("read");
     assert!(archived.free_card.as_ref().is_some_and(|c| c.archived));
+}
+
+/// A link rides the board copy as data beside the text, and the file it
+/// names never does: the light list carries each entry's links, and not one
+/// byte of the linked file.
+#[tokio::test]
+async fn links_ride_the_board_copy_and_the_linked_bytes_never_do() {
+    let dir = tempfile::tempdir().expect("dir");
+    let work = work_on_disk(dir.path()).await;
+    let settings = settings().await;
+    settings
+        .seed_default_attachment_limits()
+        .await
+        .expect("limits");
+    let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
+    let card = work.create_card(new_card("t"), &cols).await.unwrap();
+    let folder = std::fs::canonicalize(dir.path())
+        .expect("canonical")
+        .join("notes");
+    std::fs::create_dir(&folder).expect("folder");
+    const PAYLOAD: &str = "linked-bytes-7d1e0c55\n";
+    let file = folder.join("notes.md");
+    std::fs::write(&file, PAYLOAD.repeat(4)).expect("notes");
+    let pinned = hylla_work::pin_file(
+        &work,
+        &settings,
+        folder.to_str().expect("utf8"),
+        file.to_str().expect("utf8"),
+        Some(hylla_work::LineRange::new(2, 3).expect("range")),
+        None,
+    )
+    .await
+    .expect("pinned by its bytes");
+    let (said, added) = work
+        .entry_with_links(
+            comment("t-1", "see [two lines](./ref/r1)"),
+            &card.id,
+            Vec::new(),
+            hylla_work::EntryMeta::default(),
+            hylla_work::ItemLinks {
+                links: vec![hylla_work::NewLink {
+                    key: "r1".into(),
+                    target: hylla_work::NewLinkTarget::File {
+                        pinned: Box::new(pinned),
+                        lines: Some(hylla_work::LineRange::new(2, 3).expect("range")),
+                    },
+                }],
+                names: hylla_settings::BoardNames::default(),
+            },
+        )
+        .await
+        .expect("a comment with a link");
+
+    let mut reader = Reader::default();
+    let first = sync(&mut reader, &work, &settings).await;
+    let listed = &first.free_cards[0].comments[0];
+    assert_eq!(listed.id, said.id.as_str());
+    assert_eq!(
+        listed.links,
+        vec![crate::dto::KanbanLink {
+            key: "r1".into(),
+            target: crate::dto::KanbanLinkTarget::File {
+                attachment_id: added[0].id.as_str().to_owned(),
+                lines: Some(crate::dto::LinkLines { start: 2, end: 3 }),
+            },
+        }],
+        "the link rides the light list"
+    );
+    let wire = serde_json::to_string(&first).expect("json");
+    assert!(
+        !wire.contains(PAYLOAD.trim_end()),
+        "no byte of the linked file is in the board copy"
+    );
 }
 
 /// A reader that missed writes while away comes back to exactly the board

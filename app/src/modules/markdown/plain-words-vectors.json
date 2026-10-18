@@ -1,0 +1,23 @@
+{
+  "about": "Markdown and the plain words a reader sees it render to, on one line. plainWords.test.ts and hylla-work's plain_words test both read every pair, so the app and the desktop say an item's words the same way.",
+  "pairs": [
+    { "markdown": "Same rule as [the other card](./ref/c1)?", "plain": "Same rule as the other card?" },
+    { "markdown": "See [docs](https://example.com/a_b) and [x](./ref/r1).", "plain": "See docs and x." },
+    { "markdown": "Look: ![the chart](./chart.png) here", "plain": "Look: the chart here" },
+    { "markdown": "!![x](./a.png)", "plain": "!x" },
+    { "markdown": "**One** `two` ~~three~~ _four_", "plain": "One two three four" },
+    { "markdown": "# Heading\n> quoted", "plain": "Heading quoted" },
+    { "markdown": "####### seven", "plain": "# seven" },
+    { "markdown": "> > nested", "plain": "> nested" },
+    { "markdown": "a\r\n## b", "plain": "a b" },
+    { "markdown": "Set file_name in max_bytes_limit", "plain": "Set file_name in max_bytes_limit" },
+    { "markdown": "__init__ and 1_000 and é_é", "plain": "init and 1_000 and é_é" },
+    { "markdown": "  first\n\n  second  ", "plain": "first second" },
+    { "markdown": "Pick [a] or (b)", "plain": "Pick [a] or (b)" },
+    { "markdown": "[a [b](./ref/k)", "plain": "a [b" },
+    { "markdown": "ends [open", "plain": "ends [open" },
+    { "markdown": "[x](no close", "plain": "[x](no close" },
+    { "markdown": "[split\nlabel](./ref/k)", "plain": "[split label](./ref/k)" },
+    { "markdown": "", "plain": "" }
+  ]
+}

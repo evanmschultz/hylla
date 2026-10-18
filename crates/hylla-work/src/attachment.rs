@@ -15,6 +15,34 @@ use sha2::{Digest, Sha256};
 use time::format_description::well_known::Rfc3339;
 
 use crate::WorkError;
+use crate::link::{self, Changed, LinkError, LinkPin, PinnedRead, UnknownReason};
+
+/// A failed read at a commit, as the write of a link reports it.
+fn git_refusal(path: &str, e: hylla_ingest::PinnedGitError) -> WorkError {
+    match e {
+        hylla_ingest::PinnedGitError::LfsPointer { .. } => LinkError::LfsPointer {
+            path: path.to_owned(),
+        }
+        .into(),
+        hylla_ingest::PinnedGitError::TooLarge {
+            size, max_bytes, ..
+        } => WorkError::AttachmentTooLarge {
+            path: path.to_owned(),
+            size,
+            max_bytes,
+        },
+        source => LinkError::Revision {
+            path: path.to_owned(),
+            source,
+        }
+        .into(),
+    }
+}
+
+/// Lowercase hex of a 40-digit object id.
+fn is_object_id(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
 
 const SSH_REFUSAL: &str =
     "it is inside ~/.ssh, which holds private keys; Hylla never attaches anything there";
@@ -107,7 +135,7 @@ impl AttachPolicy {
     /// Why `path` may never be attached, judged by its spelling. Checked on
     /// the path as given AND on where it really leads, so neither a symlink
     /// nor a `..` reaches a refused file by name.
-    fn refusal(&self, path: &Path) -> Option<String> {
+    pub(crate) fn refusal(&self, path: &Path) -> Option<String> {
         if path.file_name().is_some_and(is_env_name) {
             return Some("it is a .env file, which holds secrets; Hylla never attaches one".into());
         }
@@ -388,6 +416,10 @@ pub struct AttachmentFile {
     /// before it was kept, which a reader says rather than guesses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     added_at: Option<String>,
+    /// What a link pinned the file to; absent on a file attached, not
+    /// linked, which is read as it is now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pinned: Option<LinkPin>,
 }
 
 impl AttachmentFile {
@@ -458,6 +490,300 @@ impl AttachmentFile {
             sha256: sha256_hex(&bytes),
             media_type,
             added_at: None,
+            pinned: None,
+        })
+    }
+
+    /// The record for `repo_path` as commit `commit` of the repository at
+    /// `repo_root` holds it, pinned there, and those bytes. The bytes come
+    /// from the commit's tree: whatever the work tree holds is never read.
+    /// `branch` is the branch the link is made on.
+    ///
+    /// Blocking: it reads the blob, once its size is known to be within
+    /// `policy`.
+    ///
+    /// # Errors
+    /// [`WorkError::AttachmentPath`] for a relative or non-UTF-8 root or a
+    /// place `policy` refuses; [`WorkError::AttachmentTooLarge`];
+    /// [`LinkError::LfsPointer`] for a file stored with Git LFS;
+    /// [`LinkError::Revision`] for anything else that stops the read.
+    pub fn probe_git(
+        repo_root: &Path,
+        commit: &str,
+        repo_path: &str,
+        branch: &str,
+        policy: &AttachPolicy,
+    ) -> Result<(Self, Vec<u8>), WorkError> {
+        let full = repo_root.join(repo_path);
+        let refuse = |reason: String| WorkError::AttachmentPath {
+            path: full.display().to_string(),
+            reason,
+        };
+        if !repo_root.is_absolute() {
+            return Err(refuse("the repository path must be absolute".to_owned()));
+        }
+        let root = camino::Utf8Path::from_path(repo_root)
+            .ok_or_else(|| refuse("the path is not valid UTF-8".to_owned()))?;
+        let path = full
+            .to_str()
+            .ok_or_else(|| refuse("the path is not valid UTF-8".to_owned()))?
+            .to_owned();
+        if branch.trim().is_empty() {
+            return Err(refuse("the branch name is empty".to_owned()));
+        }
+        if let Some(reason) = policy.refusal(&full) {
+            return Err(refuse(reason));
+        }
+        if let Some(reason) = ancestor_refusal(&full, &policy.refused_ids()) {
+            return Err(refuse(reason));
+        }
+        let blob = hylla_ingest::blob_at(root, commit, repo_path, policy.max_bytes())
+            .map_err(|e| git_refusal(&path, e))?;
+        let pinned = LinkPin::Git {
+            repo_root: root.as_str().to_owned(),
+            repo_path: repo_path.to_owned(),
+            commit: commit.to_owned(),
+            blob: blob.oid,
+            branch: branch.to_owned(),
+        };
+        let file = Self {
+            size: blob.bytes.len() as u64,
+            sha256: sha256_hex(&blob.bytes),
+            media_type: sniff(&full, &blob.bytes).to_owned(),
+            path,
+            added_at: None,
+            pinned: Some(pinned),
+        };
+        Ok((file, blob.bytes))
+    }
+
+    /// The same record, pinned by its bytes as recorded: a file no commit
+    /// holds. `copied_from` names where a copy came from.
+    #[must_use]
+    pub fn pin_content(self, copied_from: Option<String>) -> Self {
+        Self {
+            pinned: Some(LinkPin::Content {
+                size: self.size,
+                sha256: self.sha256.clone(),
+                copied_from,
+            }),
+            ..self
+        }
+    }
+
+    /// What a link pinned the file to, if it was linked.
+    #[must_use]
+    pub fn pinned(&self) -> Option<&LinkPin> {
+        self.pinned.as_ref()
+    }
+
+    /// Whether `other` pins the same bytes of the same file: one file at one
+    /// commit, or one file by one content hash. A link to either reuses one
+    /// attachment rather than adding a second.
+    #[must_use]
+    pub fn same_pin(&self, other: &Self) -> bool {
+        match (&self.pinned, &other.pinned) {
+            (
+                Some(LinkPin::Git {
+                    repo_root,
+                    repo_path,
+                    commit,
+                    ..
+                }),
+                Some(LinkPin::Git {
+                    repo_root: root,
+                    repo_path: path,
+                    commit: at,
+                    ..
+                }),
+            ) => repo_root == root && repo_path == path && commit == at,
+            (Some(LinkPin::Content { .. }), Some(LinkPin::Content { .. })) => {
+                self.path == other.path && self.size == other.size && self.sha256 == other.sha256
+            }
+            _ => false,
+        }
+    }
+
+    /// The bytes an open shows: a file pinned to a commit is read from that
+    /// commit, never from disk, so a change on disk never refuses it; any
+    /// other file as [`read_verified`](Self::read_verified) reads it. The
+    /// caller has checked trust.
+    ///
+    /// Blocking.
+    ///
+    /// # Errors
+    /// As [`read_verified`](Self::read_verified); for a commit pin,
+    /// [`LinkError::RevisionUnavailable`] when the commit cannot be read and
+    /// [`LinkError::PinMismatch`] for a pin that disagrees with it.
+    pub fn read_as_linked(&self, policy: &AttachPolicy) -> Result<Vec<u8>, WorkError> {
+        if !matches!(self.pinned, Some(LinkPin::Git { .. })) {
+            return self.read_verified(policy);
+        }
+        match self.read_pin(policy)? {
+            PinnedRead::Pinned { bytes, .. } => Ok(bytes),
+            PinnedRead::RevisionUnavailable {
+                commit,
+                reason,
+                detail,
+            } => Err(LinkError::RevisionUnavailable {
+                path: self.path.clone(),
+                commit,
+                reason,
+                detail,
+            }
+            .into()),
+            // A commit pin reads only the two outcomes above.
+            other => Err(LinkError::PinMismatch {
+                path: self.path.clone(),
+                reason: format!("a commit pin read as {other:?}"),
+            }
+            .into()),
+        }
+    }
+
+    /// The file read by its pin. Read in this order, and each step only once
+    /// the one before it passed:
+    ///
+    /// 1. `trust`, the owner's stored decision about this record's path and
+    ///    hash: anything but trusted answers [`PinnedRead::TrustRequired`]
+    ///    with nothing read, not the repository and not the file;
+    /// 2. `policy`: the recorded size, and the places never read;
+    /// 3. the pin: a `Git` pin reads the commit's blob and compares the head
+    ///    of its own branch, never the work tree, the index or status; a
+    ///    `Content` pin reads the file and refuses it if it changed.
+    ///
+    /// Never falls back to the file on disk for a `Git` pin.
+    ///
+    /// Blocking.
+    ///
+    /// # Errors
+    /// [`WorkError::AttachmentTooLarge`], [`WorkError::AttachmentRefused`],
+    /// [`LinkError::NotPinned`] for an attachment no link pinned, and
+    /// [`LinkError::PinMismatch`] for a pin that disagrees with itself or the
+    /// repository.
+    pub fn read_pinned(
+        &self,
+        policy: &AttachPolicy,
+        trust: hylla_settings::FileTrust,
+    ) -> Result<PinnedRead, WorkError> {
+        if trust != hylla_settings::FileTrust::Trusted {
+            return Ok(PinnedRead::TrustRequired { trust });
+        }
+        self.read_pin(policy)
+    }
+
+    /// [`read_pinned`](Self::read_pinned)'s second and third steps, for a
+    /// caller that has already checked trust.
+    fn read_pin(&self, policy: &AttachPolicy) -> Result<PinnedRead, WorkError> {
+        let Some(pin) = &self.pinned else {
+            return Err(LinkError::NotPinned {
+                path: self.path.clone(),
+            }
+            .into());
+        };
+        if self.size > policy.max_bytes() {
+            return Err(WorkError::AttachmentTooLarge {
+                path: self.path.clone(),
+                size: self.size,
+                max_bytes: policy.max_bytes(),
+            });
+        }
+        let path = Path::new(&self.path);
+        let refused = |reason: String| WorkError::AttachmentRefused {
+            path: self.path.clone(),
+            reason,
+        };
+        if let Some(reason) = policy.refusal(path) {
+            return Err(refused(reason));
+        }
+        if let Some(reason) = ancestor_refusal(path, &policy.refused_ids()) {
+            return Err(refused(reason));
+        }
+        match pin {
+            LinkPin::Git {
+                repo_root,
+                repo_path,
+                commit,
+                blob,
+                branch,
+            } => self.read_git(policy, repo_root, repo_path, commit, blob, branch),
+            LinkPin::Content { .. } => Ok(match self.read_verified(policy) {
+                Ok(bytes) => PinnedRead::Pinned {
+                    bytes,
+                    changed: Changed::NotTracked,
+                },
+                Err(WorkError::AttachmentChanged { path }) => PinnedRead::ContentChanged { path },
+                Err(WorkError::AttachmentGone { path, reason }) => {
+                    PinnedRead::ContentGone { path, reason }
+                }
+                Err(other) => return Err(other),
+            }),
+        }
+    }
+
+    /// [`read_pinned`](Self::read_pinned)'s third step for a `Git` pin.
+    fn read_git(
+        &self,
+        policy: &AttachPolicy,
+        repo_root: &str,
+        repo_path: &str,
+        commit: &str,
+        blob: &str,
+        branch: &str,
+    ) -> Result<PinnedRead, WorkError> {
+        let mismatch = |reason: String| LinkError::PinMismatch {
+            path: self.path.clone(),
+            reason,
+        };
+        let root = camino::Utf8Path::new(repo_root);
+        let read = match hylla_ingest::blob_at(root, commit, repo_path, policy.max_bytes()) {
+            Ok(read) => read,
+            Err(hylla_ingest::PinnedGitError::TooLarge {
+                size, max_bytes, ..
+            }) => {
+                return Err(WorkError::AttachmentTooLarge {
+                    path: self.path.clone(),
+                    size,
+                    max_bytes,
+                });
+            }
+            Err(e) => {
+                return match link::revision_reason(&e) {
+                    Some(reason) => Ok(PinnedRead::RevisionUnavailable {
+                        commit: commit.to_owned(),
+                        reason,
+                        detail: e.to_string(),
+                    }),
+                    None => Err(mismatch(e.to_string()).into()),
+                };
+            }
+        };
+        if read.oid != blob {
+            return Err(mismatch(format!(
+                "the commit holds blob {} there, not the pinned {blob}",
+                read.oid
+            ))
+            .into());
+        }
+        if read.bytes.len() as u64 != self.size || sha256_hex(&read.bytes) != self.sha256 {
+            return Err(
+                mismatch("the blob's size or hash is not the recorded one".to_owned()).into(),
+            );
+        }
+        let changed = match hylla_ingest::blob_oid_at_branch_head(root, branch, repo_path) {
+            Ok(Some(today)) if today == blob => Changed::Unchanged,
+            Ok(Some(_)) => Changed::Edited,
+            Ok(None) => Changed::Gone,
+            Err(hylla_ingest::PinnedGitError::BranchGone { .. }) => Changed::Unknown {
+                reason: UnknownReason::BranchGone,
+            },
+            Err(_) => Changed::Unknown {
+                reason: UnknownReason::RepoUnreadable,
+            },
+        };
+        Ok(PinnedRead::Pinned {
+            bytes: read.bytes,
+            changed,
         })
     }
 
@@ -618,6 +944,38 @@ impl AttachmentFile {
             && time::OffsetDateTime::parse(at, &Rfc3339).is_err()
         {
             return Err(format!("attachment time {at:?} is not RFC 3339"));
+        }
+        match &self.pinned {
+            None | Some(LinkPin::Content { .. }) => {}
+            Some(LinkPin::Git {
+                repo_root,
+                repo_path,
+                commit,
+                blob,
+                branch,
+            }) => {
+                if !Path::new(repo_root).is_absolute()
+                    || Path::new(repo_root).join(repo_path) != Path::new(&self.path)
+                {
+                    return Err(format!(
+                        "pinned file {repo_root:?} + {repo_path:?} is not the attachment path {:?}",
+                        self.path
+                    ));
+                }
+                if !is_object_id(commit) || !is_object_id(blob) {
+                    return Err(format!(
+                        "pinned commit {commit:?} or blob {blob:?} is not a 40-digit object id"
+                    ));
+                }
+                if branch.trim().is_empty() {
+                    return Err("pinned branch is empty".to_owned());
+                }
+            }
+        }
+        if let Some(LinkPin::Content { size, sha256, .. }) = &self.pinned
+            && (*size != self.size || *sha256 != self.sha256)
+        {
+            return Err("content pin does not match the recorded size and hash".to_owned());
         }
         checked_media_type(&self.media_type)
             .map(drop)
@@ -784,7 +1142,7 @@ fn read_at_most(file: std::fs::File, limit: u64) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -825,6 +1183,9 @@ fn sniff(path: &Path, bytes: &[u8]) -> &'static str {
     if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         return "image/webp";
     }
+    if let Some(t) = sniff_heif(bytes) {
+        return t;
+    }
     if std::str::from_utf8(bytes).is_ok() {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         return if ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown") {
@@ -834,6 +1195,36 @@ fn sniff(path: &Path, bytes: &[u8]) -> &'static str {
         };
     }
     "application/octet-stream"
+}
+
+/// HEIC and HEIF photos, from the ISO-BMFF `ftyp` box that opens them (ISO/IEC
+/// 23008-12). The MAJOR brand decides: AVIF lists `mif1` among its compatible
+/// brands too, so reading any `mif1` as HEIF would mislabel it. Only under a
+/// plain HEIF major brand do the compatible brands say whether the images
+/// inside are HEVC, which is what makes the file HEIC.
+fn sniff_heif(bytes: &[u8]) -> Option<&'static str> {
+    const HEVC: [&[u8]; 4] = [b"heic", b"heix", b"hevc", b"hevx"];
+    if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
+        return None;
+    }
+    let major = &bytes[8..12];
+    if HEVC.contains(&major) {
+        return Some("image/heic");
+    }
+    if major != b"mif1" && major != b"msf1" {
+        return None;
+    }
+    // Compatible brands start after the minor version and end with the box;
+    // bytes past its declared size belong to the next box.
+    let declared = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let end = usize::try_from(declared).map_or(bytes.len(), |d| d.min(bytes.len()));
+    let compatible = bytes.get(16..end).unwrap_or_default();
+    let (brands, _) = compatible.as_chunks::<4>();
+    if brands.iter().any(|b| HEVC.contains(&b.as_slice())) {
+        Some("image/heic")
+    } else {
+        Some("image/heif")
+    }
 }
 
 /// Paths the caller named, probed off the async runtime.
@@ -1222,6 +1613,77 @@ mod tests {
         }
     }
 
+    /// A file pinned in a repository that lies in a hidden home folder is
+    /// refused at read by the policy in force, though its blob still matches.
+    #[test]
+    fn a_pinned_file_in_a_hidden_home_folder_is_refused_at_read() {
+        use hylla_ingest::testing::git_repo::GitRepo;
+        let dir = tempfile::tempdir().expect("dir");
+        let home = std::fs::canonicalize(dir.path())
+            .expect("canonical")
+            .join("home");
+        let root = home.join(".config").join("project");
+        std::fs::create_dir_all(&root).expect("dirs");
+        let repo = GitRepo::init(&root);
+        let commit = repo.commit("main", None, &[("token.txt", b"token=secret\n")]);
+        let (file, _) = AttachmentFile::probe_git(&root, &commit, "token.txt", "main", &policy())
+            .expect("no home rule yet");
+        assert!(matches!(
+            file.read_pinned(&policy(), hylla_settings::FileTrust::Trusted),
+            Ok(PinnedRead::Pinned { .. })
+        ));
+        let err = file
+            .read_pinned(&with_home(&home), hylla_settings::FileTrust::Trusted)
+            .unwrap_err();
+        assert!(
+            matches!(&err, WorkError::AttachmentRefused { reason, .. } if reason.contains("hidden file or folder")),
+            "{err:?}"
+        );
+        let err = AttachmentFile::probe_git(&root, &commit, "token.txt", "main", &with_home(&home))
+            .unwrap_err();
+        assert!(matches!(err, WorkError::AttachmentPath { .. }), "{err:?}");
+    }
+
+    /// A stored pin that disagrees with its own record is a malformed row.
+    #[test]
+    fn a_pin_that_disagrees_with_its_record_is_refused_as_malformed() {
+        let hash = sha256_hex(b"x");
+        let oid = "a".repeat(40);
+        let record = |pinned: serde_json::Value| -> AttachmentFile {
+            serde_json::from_value(serde_json::json!({
+                "path": "/repo/src/a.rs",
+                "size": 1,
+                "sha256": hash,
+                "media_type": "text/plain",
+                "pinned": pinned,
+            }))
+            .expect("record")
+        };
+        let git = |root: &str, path: &str, commit: &str, branch: &str| {
+            serde_json::json!({ "Git": {
+                "repo_root": root, "repo_path": path, "commit": commit,
+                "blob": oid, "branch": branch,
+            }})
+        };
+        assert_eq!(
+            record(git("/repo", "src/a.rs", &oid, "main")).validate(),
+            Ok(())
+        );
+        for bad in [
+            git("/repo", "src/b.rs", &oid, "main"),
+            git("repo", "src/a.rs", &oid, "main"),
+            git("/repo", "src/a.rs", "HEAD", "main"),
+            git("/repo", "src/a.rs", &oid, " "),
+            serde_json::json!({ "Content": { "size": 2, "sha256": hash } }),
+        ] {
+            assert!(record(bad.clone()).validate().is_err(), "{bad}");
+        }
+        assert_eq!(
+            record(serde_json::json!({ "Content": { "size": 1, "sha256": hash } })).validate(),
+            Ok(())
+        );
+    }
+
     /// The real home folder's token files are refused by their path alone:
     /// nothing there is opened, so the test reads none of the developer's.
     #[test]
@@ -1371,6 +1833,7 @@ mod tests {
                 sha256: sha256_hex(b"KEY=secret"),
                 media_type: "text/plain".to_owned(),
                 added_at: None,
+                pinned: None,
             };
             let err = record.read_verified(&policy()).unwrap_err();
             assert!(
@@ -1497,5 +1960,79 @@ mod tests {
         std::fs::remove_file(&path).expect("remove");
         let gone = file.read_verified(&policy()).unwrap_err();
         assert!(matches!(gone, WorkError::AttachmentGone { .. }), "{gone:?}");
+    }
+
+    /// The first 48 bytes of a real 8x8 HEIC that `sips -s format heic` wrote
+    /// on macOS: the same `ftyp` layout an iPhone photo carries.
+    const SIPS_HEIC: &[u8] = b"\x00\x00\x00\x28ftypheic\x00\x00\x00\x00\
+        mif1MiHEMiPrmiafMiHBheic\x00\x00\x02\xb2meta";
+
+    /// The first 40 bytes of a real AVIF from `sips -s format avif`. It lists
+    /// `mif1` too, so a sniff that read any `mif1` as HEIF would mislabel it.
+    const SIPS_AVIF: &[u8] = b"\x00\x00\x00\x20ftypavif\x00\x00\x00\x00\
+        MiPravifmiafmif1\x00\x00\x01\xe8meta";
+
+    fn ftyp(major: &[u8; 4], compatible: &[&[u8; 4]]) -> Vec<u8> {
+        let size = u32::try_from(16 + 4 * compatible.len()).expect("small box");
+        let mut b = size.to_be_bytes().to_vec();
+        b.extend_from_slice(b"ftyp");
+        b.extend_from_slice(major);
+        b.extend_from_slice(&[0; 4]);
+        for c in compatible {
+            b.extend_from_slice(*c);
+        }
+        b.extend_from_slice(b"\x00\x00\x00\x08meta");
+        b
+    }
+
+    #[test]
+    fn a_heic_photo_is_sniffed_as_heic_by_its_ftyp_brand() {
+        let p = Path::new("IMG_0001");
+        assert_eq!(sniff(p, SIPS_HEIC), "image/heic");
+        for major in [b"heic", b"heix", b"hevc", b"hevx"] {
+            assert_eq!(
+                sniff(p, &ftyp(major, &[b"mif1"])),
+                "image/heic",
+                "{major:?}"
+            );
+        }
+        // A plain HEIF major brand that lists an HEVC brand holds HEVC images.
+        assert_eq!(sniff(p, &ftyp(b"mif1", &[b"mif1", b"heic"])), "image/heic");
+        assert_eq!(sniff(p, &ftyp(b"msf1", &[b"hevc"])), "image/heic");
+    }
+
+    #[test]
+    fn a_webp_is_sniffed_only_with_both_its_riff_and_webp_marks() {
+        let p = Path::new("x");
+        assert_eq!(sniff(p, b"RIFF\x24\x00\x00\x00WEBPVP8 "), "image/webp");
+        assert_ne!(sniff(p, b"RIFX\x24\x00\x00\x00WEBPVP8 "), "image/webp");
+        assert_ne!(sniff(p, b"RIFF\x24\x00\x00\x00WAVEfmt "), "image/webp");
+    }
+
+    #[test]
+    fn a_plain_heif_is_sniffed_as_heif_and_other_iso_bmff_files_are_not() {
+        let p = Path::new("still");
+        assert_eq!(sniff(p, &ftyp(b"mif1", &[b"mif1", b"miaf"])), "image/heif");
+        assert_eq!(sniff(p, &ftyp(b"msf1", &[b"msf1"])), "image/heif");
+        // AVIF and MP4 share the box layout and are neither. An all-ASCII
+        // header falls through to the text rule, so only "not HEIF" is asserted.
+        let not_heif = |b: &[u8]| !sniff(p, b).starts_with("image/hei");
+        assert_eq!(sniff(p, SIPS_AVIF), "application/octet-stream");
+        assert!(not_heif(&ftyp(b"isom", &[b"isom", b"mp41"])));
+        assert!(not_heif(&ftyp(b"avif", &[b"mif1", b"heic"])));
+        // A brand past the box's own size belongs to the next box, not this one.
+        let mut short = ftyp(b"mif1", &[b"mif1"]);
+        short.splice(20..20, *b"heic");
+        short[3] = 20;
+        assert_eq!(sniff(p, &short[..24]), "image/heif");
+        // A box that claims more bytes than the file holds reads what is there.
+        assert_eq!(sniff(p, &SIPS_HEIC[..20]), "image/heic");
+        // Exactly long enough for the major brand, then one byte short of it,
+        // or `ftyp` in the wrong place.
+        assert_eq!(sniff(p, &SIPS_HEIC[..12]), "image/heic");
+        assert!(not_heif(&SIPS_HEIC[..11]));
+        let mut moved = SIPS_HEIC.to_vec();
+        moved.insert(0, 0);
+        assert!(not_heif(&moved));
     }
 }

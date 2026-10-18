@@ -397,11 +397,15 @@ async fn card_answer_impl(
 ) -> Result<CardAnswerOutcome, String> {
     // The files are paths the caller names, the phone included, so each must
     // be inside a folder open in Hylla before the answer is written.
-    crate::attachments::files_authorized(registry, &request.attachments).map_err(|r| r.error)?;
+    crate::attachments::files_authorized(registry, &request.sent_paths()).map_err(|r| r.error)?;
     runner.answer_request(request).await.map_err(|e| match e {
         // A refused file in the person's words: the answer was not written.
         hylla_fe_api::card_answer::CardAnswerError::Attachment(inner) => {
             hylla_fe_api::attachment_save::attachment_save_refusal(&inner).error
+        }
+        // A refused link in the person's words: the answer was not written.
+        hylla_fe_api::card_answer::CardAnswerError::Link(inner) => {
+            hylla_fe_api::card_write::card_write_refusal(&inner).error
         }
         // Who the person picked, refused in their words: nothing was written.
         hylla_fe_api::card_answer::CardAnswerError::Recipients(inner) => {
@@ -2344,6 +2348,7 @@ mod tests {
                 to: Some(vec!["orchestrator".to_owned()]),
                 attachments: Vec::new(),
                 decision: None,
+                links: Vec::new(),
             },
         )
         .await
@@ -2381,6 +2386,7 @@ mod tests {
                 to: Some(vec!["orchestrator".to_owned()]),
                 attachments: Vec::new(),
                 decision: None,
+                links: Vec::new(),
             },
         )
         .await
@@ -2412,6 +2418,7 @@ mod tests {
                 to: Some(vec!["orchestrator".to_owned()]),
                 attachments: Vec::new(),
                 decision: None,
+                links: Vec::new(),
             },
         )
         .await
@@ -2472,6 +2479,7 @@ mod tests {
             to: Some(vec!["orchestrator".to_owned()]),
             attachments: Vec::new(),
             decision: None,
+            links: Vec::new(),
         };
 
         let none_open = WorkspaceRegistry::default();
@@ -2511,6 +2519,56 @@ mod tests {
         .await
         .expect_err("unknown question");
         assert!(err.contains("no question"), "{err}");
+    }
+
+    /// A file an answer links is a path the caller names, the phone's
+    /// included: one outside the folders open in Hylla refuses the answer
+    /// before anything is read or written, as an attached file does.
+    #[tokio::test]
+    async fn card_answer_command_refuses_a_link_outside_the_open_folders() {
+        let (state, _storage, dir) = state().await;
+        let work = test_runner_work(dir.path()).await;
+        let (card_id, question_id) = seed_board_question(&work, "linked").await;
+        let open = tempfile::tempdir().expect("open folder");
+        let registry = WorkspaceRegistry::default();
+        registry
+            .authorize(open.path().canonicalize().expect("real"))
+            .expect("open a folder");
+        let elsewhere = tempfile::tempdir().expect("elsewhere");
+        let secret = elsewhere
+            .path()
+            .canonicalize()
+            .expect("real")
+            .join("id_rsa");
+        std::fs::write(&secret, b"secret").expect("secret");
+        let request = |links: Vec<hylla_fe_api::LinkRequest>| CardAnswerRequest {
+            card_id: card_id.clone(),
+            question_id: question_id.clone(),
+            text: "see [this](./ref/r1)".to_owned(),
+            to: Some(vec!["orchestrator".to_owned()]),
+            attachments: Vec::new(),
+            decision: None,
+            links,
+        };
+
+        let refused = card_answer_impl(
+            state.card_answer(),
+            &registry,
+            request(vec![hylla_fe_api::LinkRequest {
+                key: "r1".to_owned(),
+                target: hylla_fe_api::LinkRequestTarget::File {
+                    path: secret.display().to_string(),
+                    lines: None,
+                    branch: None,
+                },
+            }]),
+        )
+        .await
+        .expect_err("a linked file outside the open folders");
+        assert_eq!(refused, "That file is outside the folders open in Hylla.");
+        card_answer_impl(state.card_answer(), &registry, request(Vec::new()))
+            .await
+            .expect("nothing was written, so the question is still open");
     }
 
     /// A phone installed before `to` existed sends an answer naming no one;

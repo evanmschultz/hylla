@@ -175,6 +175,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-archived-lane.spec.ts": "not-readiness",
   "board-attachments.spec.ts": "not-readiness",
   "board-card.spec.ts": "not-readiness",
+  // A link's preview and full view; its "settled" is an animation, never the graph renderer.
+  "board-link-view.spec.ts": "not-readiness",
   // Its `ready` is the board's Ready column, never the graph renderer.
   "board-card-actions.spec.ts": "not-readiness",
   "board-card-delete.spec.ts": "not-readiness",
@@ -227,9 +229,6 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "cors.spec.ts": "not-readiness",
   "entry-head.ts": "not-readiness",
   "fake-keyboard.ts": "not-readiness",
-  "fixtures/ask-first-desktop-1280x800.pdf": "not-readiness",
-  "fixtures/ask-first-mobile-375x667.pdf": "not-readiness",
-  "fixtures/ask-first-tablet-768x1024.pdf": "not-readiness",
   "fixtures/embedding-declaration.json": "not-readiness",
   "fixtures/make-ask-first.py": "not-readiness",
   "fixtures/make-twelve-pages.py": "not-readiness",
@@ -260,13 +259,19 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "keyring-toast.spec.ts": "not-readiness",
   "launch-command-dialog.spec.ts": "not-readiness",
   "mount/boardFinder.tsx": "not-readiness",
+  // Mounts a card's files with a stand-in desk; it reads no renderer state.
+  "mount/cardFiles.tsx": "not-readiness",
   "mount/cardThread.tsx": "not-readiness",
   "mount/compose.tsx": "not-readiness",
   "mount/editorProbe.tsx": "not-readiness",
   "mount/keyboardBar.tsx": "not-readiness",
+  // Mounts the markup sheet over a real PDF; it reads no renderer state.
+  "mount/markupSheet.tsx": "not-readiness",
   "mount/phoneDrawer.tsx": "not-readiness",
   "mount/phoneFiles.tsx": "not-readiness",
   "mount/phoneNav.tsx": "not-readiness",
+  // Mounts the desktop's editor stack on one file; it reads no renderer state.
+  "mount/plainEditor.tsx": "not-readiness",
   // Mounts the graph page for a removed device; it reads no renderer state.
   "mount/removedSurfaces.tsx": "not-readiness",
   // Mounts the phone tab bar under a page; it reads no renderer state.
@@ -283,12 +288,17 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "palette.ts": "not-readiness",
   "panel-sizes.spec.ts": "not-readiness",
   "phone-board-hold.spec.ts": "not-readiness",
+  // Its `ready` is `document.fonts.ready`, never the graph renderer.
+  "phone-card-files-entropy.spec.ts": "not-readiness",
+  // Its `ready` is `document.fonts.ready`, never the graph renderer.
+  "phone-card-files.spec.ts": "not-readiness",
   "phone-compose.spec.ts": "not-readiness",
   // Its `ready` is `document.fonts.ready`, never the graph renderer.
   "phone-files.spec.ts": "not-readiness",
   "phone-keyboard-bar.spec.ts": "not-readiness",
   "phone-keyboard-typing.spec.ts": "not-readiness",
   "phone-link-refused.spec.ts": "not-readiness",
+  "phone-markup-pdf.spec.ts": "not-readiness",
   "phone-nav.spec.ts": "not-readiness",
   "phone-select-copy.spec.ts": "not-readiness",
   "phone-status-strip.spec.ts": "not-readiness",
@@ -314,6 +324,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "run-workflow.spec.ts": "not-readiness",
   "search.spec.ts": "not-readiness",
   "select-option.ts": "not-readiness",
+  // A node driver for `hylla serve` over stdio; it reads no renderer state.
+  "serve-session.ts": "not-readiness",
   "settings-about.spec.ts": "not-readiness",
   "settings-algo-models.spec.ts": "not-readiness",
   "settings-attachment-limit.spec.ts": "not-readiness",

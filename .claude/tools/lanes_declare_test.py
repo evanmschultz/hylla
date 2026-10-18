@@ -651,7 +651,7 @@ def real_lane(job, bundle, ident, slot, recorded=True, env=None):
         try:
             if recorded:
                 pid, verdict, _ = lanes.launch_app(job, bundle, {"identifier": ident}, data,
-                                                   root, env=env)
+                                                   root, env=env, owner=os.getpid())
             else:
                 app_env, args = focus.lane_env(job, {"HYLLA_DATA_DIR": data, **env}, root)
                 pid = focus.launch(bundle, app_env, os.path.join(path, "app.log"), args=args)

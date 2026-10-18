@@ -5,9 +5,9 @@
 //! lint job if a workflow job stops calling its entry point or runs checks of its own. The one
 //! job that cannot call its entry point says so in its registration ([`Hosted::InlineScript`]).
 //!
-//! Path filters live here and nowhere else. The pre-push hook evaluates them against the local
-//! change set; the workflow's `changes` job evaluates them against the PR by calling
-//! `ci-job select`, so neither side holds a second copy of the list.
+//! Which jobs a change runs is the gate map's answer (`gate_map::HOSTED`, DL-676 item 1): the
+//! workflow's `changes` job asks `cargo xtask gate-plan --github-output`, and `ci-job changed` asks
+//! the same map locally, so no second list exists.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -20,8 +20,8 @@ use anyhow::{Context, Result, bail};
 
 use crate::{
     COVERAGE_FLOOR, act, action_pins, advisory_ignores, case_guard, dep_hygiene, dependency_guard,
-    env_guard, exact_pins, fmt_gate, foundation, licences, prepush, test_doubles_guard, tree_leaks,
-    workflow_drift,
+    env_guard, exact_pins, fmt_gate, foundation, gate_map, licences, prepush, test_doubles_guard,
+    tree_leaks, workflow_drift,
 };
 
 pub const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
@@ -54,43 +54,32 @@ pub const DENY_MANIFESTS: &[&str] = &[
 ];
 /// The vitest projects `frontend-unit` runs.
 pub const VITEST_PROJECTS: &[&str] = &["app", "mobile"];
-/// The workflow job that evaluates path filters for a PR. A meta job, not a check.
+/// The build-only job a merge into main runs to warm the shared cache (DL-676 item 7).
+pub const CACHE_WARM_WORKFLOW: &str = ".github/workflows/cache-warm.yml";
+/// The workflow job that asks the gate map which jobs a pull request runs. A meta job, not a
+/// check.
 pub const SELECTOR_JOB: &str = "changes";
+/// The workflow job that rolls every job's result into one required check, so a job the map
+/// skipped never blocks a merge and a failed or cancelled one always does (DL-676 item 6).
+pub const ROLLUP_JOB: &str = "ci-result";
+/// The roll-up's one script: every result of `needs` must be success or skipped. A failed
+/// `changes` job is among them, so a selector that failed fails the roll-up.
+pub const ROLLUP_SCRIPT: &str = "echo \"results: $RESULTS\"\n\
+     for r in $RESULTS; do\n  \
+     case \"$r\" in success|skipped) ;; *) echo \"a job ended $r\"; exit 1 ;; esac\n\
+     done";
+/// The env line feeding [`ROLLUP_SCRIPT`].
+pub const ROLLUP_RESULTS: &str = "RESULTS: ${{ join(needs.*.result, ' ') }}";
+/// The packages the hosted `test` job runs, as `gate-plan --github-output` writes them: names
+/// separated by spaces, or `--workspace`. Unset or empty runs the whole workspace, so a missing
+/// selection never narrows a run.
+pub const TEST_PACKAGES_ENV: &str = "XTASK_CI_TEST_PACKAGES";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Host {
     Any,
     /// Tauri's Apple WebKit targets: the job's `runs-on` is macOS and it cannot run elsewhere.
     MacOs,
-}
-
-pub enum Filter {
-    Always,
-    /// On a PR the job is skipped only when EVERY changed path is on this list. A path nobody
-    /// listed runs it: an allowlist of what matters misses files read at run time (measured: an
-    /// example config under `docs/` that six Tauri tests read), a denylist of what cannot matter
-    /// only costs runner minutes when it is incomplete.
-    SkipOnlyIf(&'static [Unaffected]),
-}
-
-/// A path shape known not to affect a job.
-pub enum Unaffected {
-    /// Everything under this directory (ends in `/`).
-    Under(&'static str),
-    /// Files under this directory (ends in `/`) with this extension.
-    UnderWithExt(&'static str, &'static str),
-    /// This one root-relative file.
-    File(&'static str),
-}
-
-impl Unaffected {
-    pub fn matches(&self, path: &str) -> bool {
-        match self {
-            Unaffected::Under(dir) => path.starts_with(dir),
-            Unaffected::UnderWithExt(dir, ext) => path.starts_with(dir) && path.ends_with(ext),
-            Unaffected::File(f) => path == *f,
-        }
-    }
 }
 
 pub enum Probe {
@@ -132,7 +121,6 @@ pub struct Job {
     /// judges a pull request, a local run stands as the maintainer and cannot go red, and act has
     /// no pull request to ask the API about.
     pub per_push: bool,
-    pub filter: Filter,
     pub tools: &'static [Tool],
 }
 
@@ -184,32 +172,6 @@ pub const PYTHON: Tool = Tool {
            it first on PATH as python3",
 };
 
-/// What cannot reach the Tauri suites. Each entry is prose or process state that no build
-/// compiles and no test reads — `out_of_tree_reads_are_never_on_the_unaffected_list` scans every
-/// crate those suites build for manifest-relative and `include*!` reads and fails if one lands
-/// here. Deliberately absent: every crate, lockfile, toolchain file, `xtask/` (it defines the
-/// job), `docs/examples/` (read by tests), and root prose a test might check (`SECURITY.md`,
-/// `README.md`).
-pub const TAURI_UNAFFECTED: &[Unaffected] = &[
-    // Markdown prose under docs/; `docs/examples/*.toml` and other data stay selected.
-    Unaffected::UnderWithExt("docs/", ".md"),
-    // Measured evidence and captured transcripts, written after the fact.
-    Unaffected::Under("docs/evidence/"),
-    // Hooks, skills and settings: nothing a Tauri build or test runs. `.claude/tools/` stays
-    // selected: the background launcher runs `focus.py` to park test windows.
-    Unaffected::Under(".claude/hooks/"),
-    Unaffected::Under(".claude/skills/"),
-    Unaffected::File(".claude/settings.json"),
-    // The code-graph index, regenerated from the tree.
-    Unaffected::Under("graphify-out/"),
-    // Governance prose.
-    Unaffected::File("HYLLA.md"),
-    Unaffected::File("CLAUDE.md"),
-    Unaffected::File("SPEC.md"),
-    Unaffected::File("CONTRIBUTING.md"),
-    // The nightly workflow; ci.yml itself stays selected.
-    Unaffected::File(".github/workflows/coverage.yml"),
-];
 /// The crates the Tauri suites build, each with the `CARGO_TARGET_DIR` suffix that keeps it off
 /// the workspace's artifacts. Both are excluded from the workspace, so every `--workspace` tool
 /// is blind to them and whatever reaches them has to name them here.
@@ -225,7 +187,6 @@ pub const JOBS: &[Job] = &[
         host: Host::Any,
         hosted: Hosted::EntryPoint,
         per_push: true,
-        filter: Filter::Always,
         tools: &[
             // Reports, not Runs: the shim exits 0 with empty stdout when the binary behind it
             // dies on load, so only a printed version distinguishes present from unrunnable.
@@ -247,7 +208,6 @@ pub const JOBS: &[Job] = &[
         host: Host::Any,
         hosted: Hosted::EntryPoint,
         per_push: true,
-        filter: Filter::Always,
         tools: &[
             Tool {
                 what: "node",
@@ -277,7 +237,6 @@ pub const JOBS: &[Job] = &[
         host: Host::Any,
         hosted: Hosted::EntryPoint,
         per_push: true,
-        filter: Filter::Always,
         tools: &[
             Tool {
                 what: "node",
@@ -304,7 +263,6 @@ pub const JOBS: &[Job] = &[
         host: Host::Any,
         hosted: Hosted::EntryPoint,
         per_push: true,
-        filter: Filter::Always,
         tools: &[
             Tool {
                 what: "osv-scanner",
@@ -322,7 +280,6 @@ pub const JOBS: &[Job] = &[
         host: Host::Any,
         hosted: Hosted::EntryPoint,
         per_push: true,
-        filter: Filter::Always,
         tools: &[
             NEXTEST,
             Tool {
@@ -356,7 +313,6 @@ pub const JOBS: &[Job] = &[
         host: Host::MacOs,
         hosted: Hosted::EntryPoint,
         per_push: true,
-        filter: Filter::SkipOnlyIf(TAURI_UNAFFECTED),
         // Node and app's vitest: `app/src-tauri/src/modules/remote/link_contract.rs` runs the
         // phone's TypeScript link client against the real desktop it serves, and
         // `mobile/src-tauri/src/markup_contract.rs` its markup client against the real phone
@@ -376,13 +332,51 @@ pub const JOBS: &[Job] = &[
             },
         ],
     },
+    // The browser tier (DL-676 item 3): Playwright's whole matrix against the real devserver,
+    // which `app/playwright.config.ts` builds, seeds with `fixtures/e2e-seed` through the real
+    // ingest and starts. The ingest is language-server first, so the seed needs rust-analyzer.
+    Job {
+        name: E2E,
+        workflow: CI_WORKFLOW,
+        host: Host::Any,
+        hosted: Hosted::EntryPoint,
+        per_push: true,
+        tools: &[
+            Tool {
+                what: "node",
+                probe: Probe::OnPath(&["node"]),
+                hint: "install the Node version app/package.json's engines declare",
+            },
+            // The config's webServer starts Vite through `pnpm dev`.
+            Tool {
+                what: "pnpm",
+                probe: Probe::OnPath(&["pnpm"]),
+                hint: "corepack enable (app/package.json's packageManager pins the version)",
+            },
+            Tool {
+                what: "app/node_modules/.bin/playwright",
+                probe: Probe::File("app/node_modules/.bin/playwright"),
+                hint: "cd app && pnpm install --frozen-lockfile, then \
+                       node_modules/.bin/playwright install chromium webkit",
+            },
+            Tool {
+                what: "app/node_modules/.bin/tsc",
+                probe: Probe::File("app/node_modules/.bin/tsc"),
+                hint: "cd app && pnpm install --frozen-lockfile",
+            },
+            Tool {
+                what: "rust-analyzer",
+                probe: Probe::Runs("rust-analyzer", &["--version"]),
+                hint: "rustup component add rust-analyzer",
+            },
+        ],
+    },
     Job {
         name: "coverage",
         workflow: COVERAGE_WORKFLOW,
         host: Host::Any,
         hosted: Hosted::EntryPoint,
         per_push: false,
-        filter: Filter::Always,
         tools: &[
             NEXTEST,
             Tool {
@@ -392,13 +386,21 @@ pub const JOBS: &[Job] = &[
             },
         ],
     },
+    // By name only: a merge into main runs it, and a local run would only build.
+    Job {
+        name: CACHE_WARM,
+        workflow: CACHE_WARM_WORKFLOW,
+        host: Host::Any,
+        hosted: Hosted::EntryPoint,
+        per_push: false,
+        tools: &[NEXTEST],
+    },
     Job {
         name: dependency_guard::JOB,
         workflow: DEPENDENCY_GUARD_WORKFLOW,
         host: Host::Any,
         hosted: Hosted::InlineScript(dependency_guard::script_problems),
         per_push: false,
-        filter: Filter::Always,
         tools: &[],
     },
     // By name only: it reads GitHub's API, and an advisory published upstream is answered by the
@@ -409,7 +411,6 @@ pub const JOBS: &[Job] = &[
         host: Host::Any,
         hosted: Hosted::EntryPoint,
         per_push: false,
-        filter: Filter::Always,
         tools: &[
             PYTHON,
             Tool {
@@ -423,6 +424,259 @@ pub const JOBS: &[Job] = &[
 
 /// The job that reads upstream repository advisories.
 pub const UPSTREAM_ADVISORIES: &str = "upstream-advisories";
+/// The build-only job on main.
+pub const CACHE_WARM: &str = "cache-warm";
+/// The hosted browser tier.
+pub const E2E: &str = "e2e";
+
+/// The Playwright configs `pnpm test:e2e` runs, in its order: the main matrix, then the board
+/// specs that need a board no other spec writes. No `--project` and no `--grep`: the hosted job
+/// runs every project of each config, the whole matrix (DL-676 item 3).
+pub const E2E_CONFIGS: [&str; 2] = ["playwright.config.ts", "playwright.quiet.config.ts"];
+
+/// The configs retry a failed test once when `CI` is set, and Playwright exits 0 when the retry
+/// passes, so a hosted run would turn a flake silently green. With this flag the run still names
+/// the test "flaky" and exits 1 (measured on 1.61.1: exit 0 without it, 1 with it). A flake is
+/// named, carded and fixed, never passed (DL-600). The retry stays: it is what tells a flake from
+/// a test that fails every time.
+const E2E_FAIL_ON_FLAKY: &str = "--fail-on-flaky-tests";
+
+/// How many hosted jobs the e2e matrix is split across. One 2-core runner cannot finish the whole
+/// matrix inside a job's time limit; each shard is its own runner, and together they still run
+/// every test of both configs. `workflow_drift` holds ci.yml's shard list and each shard's
+/// [`E2E_SHARD_ENV`] to this number.
+pub const E2E_SHARDS: u32 = 6;
+
+/// The one shard a hosted e2e job runs, as `<index>/<total>` (Playwright's `--shard` form).
+/// Unset or empty runs every test unsharded, which is what a local `ci-job e2e` and the local
+/// gate's `GATE_HEAVY=e2e` want: there the run has no job time limit to fit.
+pub const E2E_SHARD_ENV: &str = "XTASK_CI_E2E_SHARD";
+
+/// The shard [`E2E_SHARD_ENV`]'s value names: `Ok(None)` runs unsharded. A value that is not
+/// `<index>/<total>` with `1 <= index <= total` is an error, never the whole run: a typo running
+/// every test on every shard would blow each shard's time limit and say nothing about why.
+fn e2e_shard(value: Option<&str>) -> std::result::Result<Option<(u32, u32)>, String> {
+    let Some(v) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let bad = || format!("{E2E_SHARD_ENV}={v:?} is not `<index>/<total>` with 1 <= index <= total");
+    let (i, n) = v.split_once('/').ok_or_else(bad)?;
+    let (i, n): (u32, u32) = (i.parse().map_err(|_| bad())?, n.parse().map_err(|_| bad())?);
+    if i == 0 || i > n {
+        return Err(bad());
+    }
+    Ok(Some((i, n)))
+}
+
+/// The step a malformed [`E2E_SHARD_ENV`] runs instead of the matrix: it fails, naming the value.
+fn e2e_shard_refused(_: &Path) -> Result<()> {
+    match e2e_shard(std::env::var(E2E_SHARD_ENV).ok().as_deref()) {
+        Err(why) => bail!("{why}"),
+        Ok(_) => bail!("{E2E_SHARD_ENV} changed while the job ran"),
+    }
+}
+
+/// The script the hosted e2e job mirrors without the pnpm indirection.
+const E2E_SCRIPT: &str = "test:e2e";
+/// Where the Playwright config lists the binaries it builds before any server starts.
+const E2E_BINS: &str = "app/tests/e2e-bins.ts";
+
+/// The type-check's arguments, then each `playwright test` call's config and its other arguments.
+type E2eScript = (Vec<String>, Vec<(String, Vec<String>)>);
+
+/// What `pnpm test:e2e` runs, read from its script: the type-check's arguments, then each
+/// `playwright test` call's config in order (no `-c` is Playwright's default config) and any
+/// other argument it passes. A shape this cannot read is an error, never an empty list.
+fn e2e_script_plan(script: &str) -> std::result::Result<E2eScript, String> {
+    let mut tsc = None;
+    let mut runs = Vec::new();
+    for part in script.split(['&', ';', '{', '}']) {
+        let words: Vec<&str> = part.split_whitespace().collect();
+        match words.as_slice() {
+            ["tsc", rest @ ..] => tsc = Some(rest.iter().map(|w| (*w).to_owned()).collect()),
+            ["playwright", "test", rest @ ..] => {
+                let mut config = "playwright.config.ts".to_owned();
+                let mut other = Vec::new();
+                let mut it = rest.iter();
+                while let Some(w) = it.next() {
+                    match *w {
+                        "-c" | "--config" => {
+                            config = it.next().ok_or("`-c` with no config")?.to_string()
+                        }
+                        w => other.push(w.to_owned()),
+                    }
+                }
+                runs.push((config, other));
+            }
+            [first, ..] if first.contains("playwright") || first.contains("tsc") => {
+                return Err(format!("a call this cannot read: {}", part.trim()));
+            }
+            _ => {}
+        }
+    }
+    let tsc = tsc.ok_or("no type-check in the script")?;
+    if runs.is_empty() {
+        return Err("no `playwright test` in the script".to_owned());
+    }
+    Ok((tsc, runs))
+}
+
+/// Where the e2e job's `steps` differ from `script`: the type-check, then the configs in order,
+/// with no run narrowed.
+fn e2e_script_problems(script: &str, steps: &[Step]) -> Vec<String> {
+    let (tsc, runs) = match e2e_script_plan(script) {
+        Ok(p) => p,
+        Err(why) => return vec![format!("app/package.json `{E2E_SCRIPT}`: {why}")],
+    };
+    let mut out = Vec::new();
+    let configs: Vec<&str> = runs.iter().map(|(c, _)| c.as_str()).collect();
+    if configs != E2E_CONFIGS {
+        out.push(format!(
+            "app/package.json `{E2E_SCRIPT}` runs the configs {configs:?}; the hosted e2e job \
+             runs {E2E_CONFIGS:?} (E2E_CONFIGS in xtask/src/ci_job.rs)"
+        ));
+    }
+    for (config, other) in &runs {
+        if !other.is_empty() {
+            out.push(format!(
+                "app/package.json `{E2E_SCRIPT}` narrows {config} with {other:?}; the hosted e2e \
+                 job runs it whole"
+            ));
+        }
+    }
+    let want = format!("tsc {}", tsc.join(" "));
+    if !steps.first().is_some_and(|s| s.label.ends_with(&want)) {
+        out.push(format!(
+            "app/package.json `{E2E_SCRIPT}` type-checks with `{want}`; the hosted e2e job's \
+             first step is {:?}",
+            steps.first().map(|s| &s.label)
+        ));
+    }
+    out
+}
+
+/// Every `buildArgs: [...]` list in `src`, its quoted strings in order.
+fn ts_build_args(src: &str) -> Vec<Vec<String>> {
+    src.split("buildArgs: [")
+        .skip(1)
+        .map(|rest| {
+            let list = rest.split(']').next().unwrap_or_default();
+            list.split('"')
+                .skip(1)
+                .step_by(2)
+                .map(str::to_owned)
+                .collect()
+        })
+        .collect()
+}
+
+/// Where [`E2E_BINARY_BUILDS`] differs from the builds `src` (app/tests/e2e-bins.ts) declares,
+/// or a pinned binary has no build list this reads.
+fn e2e_bins_problems(src: &str) -> Vec<String> {
+    let ts = ts_build_args(src);
+    let ours: Vec<Vec<String>> = E2E_BINARY_BUILDS
+        .iter()
+        .map(|a| a.iter().map(|s| (*s).to_owned()).collect())
+        .collect();
+    let mut out = Vec::new();
+    if ts != ours {
+        out.push(format!(
+            "{E2E_BINS} builds {ts:?}; the cache-warm job builds {ours:?} (E2E_BINARY_BUILDS in \
+             xtask/src/ci_job.rs), so the e2e job's builds are not warm"
+        ));
+    }
+    let pinned = src
+        .split_once("export const PINNED_BINARIES")
+        .and_then(|(_, s)| s.split_once("= ["))
+        .and_then(|(_, s)| s.split("];").next());
+    match pinned {
+        None => out.push(format!(
+            "{E2E_BINS}: no `export const PINNED_BINARIES ... = [ ... ];` list to read"
+        )),
+        Some(list) => {
+            let names: Vec<&str> = list
+                .split(',')
+                .map(str::trim)
+                .filter(|w| !w.is_empty())
+                .collect();
+            if names.len() != ts.len() {
+                out.push(format!(
+                    "{E2E_BINS}: PINNED_BINARIES names {names:?}, and {} buildArgs lists were read",
+                    ts.len()
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// The hosted e2e job and the warm build against what the app declares: `pnpm test:e2e`'s
+/// script and the Playwright config's builds. In `ci-job lint` (workflow drift), because a change
+/// to either file is front end, which runs no xtask test locally or on the pull request (DL-440).
+pub fn e2e_parity_problems(root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let script = std::fs::read_to_string(root.join("app/package.json"))
+        .map_err(|e| e.to_string())
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).map_err(|e| e.to_string()))
+        .and_then(|v| {
+            v["scripts"][E2E_SCRIPT]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("no `{E2E_SCRIPT}` script"))
+        });
+    match (script, job(E2E)) {
+        (Ok(s), Some(j)) => out.extend(e2e_script_problems(&s, &steps(j, root))),
+        (Err(why), _) => out.push(format!("app/package.json: {why}")),
+        (_, None) => out.push(format!("no ci-job named {E2E}")),
+    }
+    match std::fs::read_to_string(root.join(E2E_BINS)) {
+        Ok(src) => out.extend(e2e_bins_problems(&src)),
+        Err(e) => out.push(format!("{E2E_BINS}: {e}")),
+    }
+    out
+}
+
+/// xtask's own build as `cargo xtask` makes it (`.cargo/config.toml`'s alias), so the warm
+/// cache holds the dependencies every `changes` job builds before it can ask the map.
+const XTASK_BUILD: [&str; 4] = ["build", "--locked", "--package", "xtask"];
+
+/// The hosted `test` job's build: one argument list shared by the cache-warm job, so the
+/// artifacts a merge into main caches are the ones a pull request's test build reuses.
+const TEST_BUILD: [&str; 6] = [
+    "nextest",
+    "run",
+    "--locked",
+    "--all-features",
+    "--workspace",
+    "--no-run",
+];
+
+/// The three binaries the e2e job's Playwright config builds before any server starts, with its
+/// arguments (`PINNED_BINARIES` in app/tests/e2e-bins.ts): `-p` with features resolves features
+/// for that package alone, so the workspace test build's units do not cover them, and only a
+/// build with these same arguments warms what the e2e job reuses.
+const E2E_BINARY_BUILDS: [&[&str]; 3] = [
+    &[
+        "build",
+        "-p",
+        "hylla-fe-api",
+        "--features",
+        "devserver",
+        "--bin",
+        "devserver",
+    ],
+    &["build", "-p", "hylla-workflow", "--example", "kanban_demo"],
+    &["build", "-p", "hylla-cli", "--bin", "hylla"],
+];
+
+/// The `-p` arguments for the test job from [`TEST_PACKAGES_ENV`]'s value: `None` runs the
+/// whole workspace. Only a list of names narrows; anything else is the whole workspace.
+fn test_scope(value: Option<&str>) -> Option<Vec<String>> {
+    let v = value
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && *v != "--workspace")?;
+    Some(v.split_whitespace().map(str::to_owned).collect())
+}
 
 pub fn job(name: &str) -> Option<&'static Job> {
     JOBS.iter().find(|j| j.name == name)
@@ -702,37 +956,19 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
             out.into_iter().map(independent).collect()
         }
         // Build and run are separate steps so a log localizes a build-phase death from a hang.
-        "test" => vec![
-            cmd(
-                root,
-                "cargo",
-                &[
-                    "nextest",
-                    "run",
-                    "--locked",
-                    "--all-features",
-                    "--workspace",
-                    "--no-run",
-                ],
-            ),
-            cmd(
-                root,
-                "cargo",
-                &[
-                    "nextest",
-                    "run",
-                    "--locked",
-                    "--all-features",
-                    "--workspace",
-                    "--exclude",
-                    foundation::PACKAGE,
-                    "--no-fail-fast",
-                ],
-            ),
-            // Red by design until the founding ingest lands; the verdict is the known-red ratchet.
-            task("foundation known-red ratchet", foundation_locked),
-            task("tree leaks", tree_leaks::check),
-        ],
+        "test" => test_steps(
+            root,
+            test_scope(std::env::var(TEST_PACKAGES_ENV).ok().as_deref()),
+        ),
+        CACHE_WARM => [&TEST_BUILD[..], &XTASK_BUILD[..]]
+            .into_iter()
+            .chain(E2E_BINARY_BUILDS)
+            .map(|args| cmd(root, "cargo", args))
+            .collect(),
+        E2E => match e2e_shard(std::env::var(E2E_SHARD_ENV).ok().as_deref()) {
+            Ok(shard) => e2e_steps(root, shard),
+            Err(_) => vec![task("e2e shard", e2e_shard_refused)],
+        },
         // Clippy here and nowhere else: the lint job's clippy is `--workspace`, which cannot see a
         // workspace-excluded manifest, so deleting a Tauri crate's composition call leaves a dead
         // `run()` and a green suite. It rides this job because this job already builds both trees.
@@ -801,6 +1037,98 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
     }
 }
 
+/// `pnpm test:e2e` without the script indirection, which has masked an exit status: the e2e
+/// type-check, then each config's whole matrix, or `shard`'s part of it (`None`: all of it). Both
+/// runs always run, as the script's do, so a red main run cannot hide the quiet run's verdict.
+/// Each config is sharded by itself, so every shard runs its part of both and the shards together
+/// run every test of each. A shard the quiet config's few tests do not reach runs none of them and
+/// passes: Playwright 1.61.1 raises "No tests found" only for an unsharded run, so a config that
+/// matched nothing at all is caught by the unsharded local run, not by a shard.
+fn e2e_steps(root: &Path, shard: Option<(u32, u32)>) -> Vec<Step> {
+    let app = root.join("app");
+    let bin = app.join("node_modules/.bin");
+    let shard = shard.map(|(i, n)| format!("--shard={i}/{n}"));
+    let mut out = vec![in_dir(
+        cmd(
+            root,
+            bin.join("tsc"),
+            &["--noEmit", "-p", "tsconfig.e2e.json"],
+        ),
+        app.clone(),
+    )];
+    for config in E2E_CONFIGS {
+        let mut args = vec!["test", "-c", config, E2E_FAIL_ON_FLAKY];
+        args.extend(shard.as_deref());
+        out.push(independent(in_dir(
+            cmd(root, bin.join("playwright"), &args),
+            app.clone(),
+        )));
+    }
+    out.push(task("tree leaks", tree_leaks::check));
+    out
+}
+
+/// The test job's steps for `scope` (`None`: the whole workspace). A narrowed scope runs its
+/// packages alone, a package without tests being a warning rather than a failure, and the
+/// foundation ratchet only when the scope names its package.
+fn test_steps(root: &Path, scope: Option<Vec<String>>) -> Vec<Step> {
+    let mut out = Vec::new();
+    let (packages, foundation_runs): (Vec<String>, bool) = match &scope {
+        None => (Vec::new(), true),
+        Some(names) => (
+            names
+                .iter()
+                .filter(|n| *n != foundation::PACKAGE)
+                .cloned()
+                .collect(),
+            names.iter().any(|n| n == foundation::PACKAGE),
+        ),
+    };
+    if scope.is_none() {
+        out.push(cmd(root, "cargo", &TEST_BUILD));
+        out.push(cmd(
+            root,
+            "cargo",
+            &[
+                "nextest",
+                "run",
+                "--locked",
+                "--all-features",
+                "--workspace",
+                "--exclude",
+                foundation::PACKAGE,
+                "--no-fail-fast",
+            ],
+        ));
+    } else if !packages.is_empty() {
+        let mut p: Vec<&str> = Vec::new();
+        for n in &packages {
+            p.extend(["-p", n.as_str()]);
+        }
+        let head = ["nextest", "run", "--locked", "--all-features"];
+        let build: Vec<&str> = head
+            .iter()
+            .copied()
+            .chain(p.iter().copied())
+            .chain(["--no-run"])
+            .collect();
+        let run: Vec<&str> = head
+            .iter()
+            .copied()
+            .chain(p.iter().copied())
+            .chain(["--no-tests=warn", "--no-fail-fast"])
+            .collect();
+        out.push(cmd(root, "cargo", &build));
+        out.push(cmd(root, "cargo", &run));
+    }
+    if foundation_runs {
+        // Red by design until the founding ingest lands; the verdict is the known-red ratchet.
+        out.push(task("foundation known-red ratchet", foundation_locked));
+    }
+    out.push(task("tree leaks", tree_leaks::check));
+    out
+}
+
 /// Entry point for `cargo xtask ci-job <args>`.
 pub fn run(root: &Path, args: &[String]) -> Result<()> {
     match args.first().map(String::as_str) {
@@ -815,7 +1143,6 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         Some("pre-push") => prepush::run(root),
         Some("act") => act_only(root, &args[1..]),
         Some("release-check") => release_check(root),
-        Some("select") => select_for_workflow(root, &args[1..]),
         Some("list") => {
             for j in JOBS {
                 println!(
@@ -839,7 +1166,7 @@ fn usage() -> String {
     let names: Vec<_> = JOBS.iter().map(|j| j.name).collect();
     format!(
         "usage: cargo xtask ci-job <{}|all|changed [--base <rev>] [--with-act]|act [<job>...]\
-         |lint-no-clippy|pre-push|release-check|list|select --event <e> --base <sha>>",
+         |lint-no-clippy|pre-push|release-check|list>",
         names.join("|")
     )
 }
@@ -1059,97 +1386,6 @@ pub(crate) fn is_executable(p: &Path) -> bool {
     p.is_file() || p.with_extension("exe").is_file() || p.with_extension("cmd").is_file()
 }
 
-/// Whether `job` runs for `changed`: `Err` carries why it does not.
-pub fn selection(job: &Job, changed: &[String]) -> Result<(), String> {
-    match &job.filter {
-        Filter::Always => Ok(()),
-        Filter::SkipOnlyIf(unaffected) => {
-            if changed
-                .iter()
-                .any(|f| !unaffected.iter().any(|u| u.matches(f)))
-            {
-                Ok(())
-            } else {
-                Err("every changed path is on its known-unaffected list".to_owned())
-            }
-        }
-    }
-}
-
-/// Every directory `manifests` reach through `path` dependencies, transitively, as
-/// root-relative prefixes ending in `/`.
-#[cfg(test)]
-pub fn path_dep_closure(root: &Path, manifests: &[&str]) -> Result<BTreeSet<String>> {
-    use std::collections::VecDeque;
-    let workspace_deps = read_toml(&root.join("Cargo.toml"))?
-        .get("workspace")
-        .and_then(|w| w.get("dependencies"))
-        .and_then(|d| d.as_table())
-        .cloned()
-        .unwrap_or_default();
-
-    let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
-    let mut queue: VecDeque<PathBuf> = VecDeque::new();
-    for m in manifests {
-        let dir = Path::new(m)
-            .parent()
-            .with_context(|| format!("manifest {m} has no parent directory"))?
-            .to_path_buf();
-        if seen.insert(dir.clone()) {
-            queue.push_back(dir);
-        }
-    }
-    while let Some(dir) = queue.pop_front() {
-        let manifest = read_toml(&root.join(&dir).join("Cargo.toml"))?;
-        let mut tables: Vec<&toml::Table> = Vec::new();
-        collect_dep_tables(&manifest, &mut tables);
-        if let Some(targets) = manifest.get("target").and_then(|t| t.as_table()) {
-            for cfg in targets.values().filter_map(|v| v.as_table()) {
-                collect_dep_tables(cfg, &mut tables);
-            }
-        }
-        for table in tables {
-            for (name, spec) in table {
-                let rel = if let Some(p) = spec.get("path").and_then(|p| p.as_str()) {
-                    Some(dir.join(p))
-                } else if spec.get("workspace").and_then(|w| w.as_bool()) == Some(true) {
-                    workspace_deps
-                        .get(name)
-                        .and_then(|d| d.get("path"))
-                        .and_then(|p| p.as_str())
-                        .map(PathBuf::from)
-                } else {
-                    None
-                };
-                if let Some(rel) = rel {
-                    let norm = normalize(&rel).with_context(|| {
-                        format!(
-                            "{}: path dependency {name} leaves the workspace",
-                            dir.display()
-                        )
-                    })?;
-                    if seen.insert(norm.clone()) {
-                        queue.push_back(norm);
-                    }
-                }
-            }
-        }
-    }
-    Ok(seen
-        .into_iter()
-        .map(|p| format!("{}/", p.to_string_lossy().replace('\\', "/")))
-        .collect())
-}
-
-#[cfg(test)]
-fn collect_dep_tables<'a>(t: &'a toml::Table, out: &mut Vec<&'a toml::Table>) {
-    for key in ["dependencies", "dev-dependencies", "build-dependencies"] {
-        if let Some(d) = t.get(key).and_then(|d| d.as_table()) {
-            out.push(d);
-        }
-    }
-}
-
 /// The directories holding a vitest project, read from the tracked `files`.
 ///
 /// A project is a dir with a `vitest.config.*` or `vitest.workspace.*`, or a `package.json` or
@@ -1338,7 +1574,8 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
         };
         return both(local, linux);
     };
-    let files = changed_files(root, &[&base])?;
+    let pkgs = gate_map::Packages::load(root)?;
+    let (_, files, plan) = gate_map::plan_since(root, &pkgs, Some(&base))?;
     println!(
         "ci-job changed: {} file(s) differ from {} ({label})",
         files.len(),
@@ -1364,7 +1601,7 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
         );
         return Ok(());
     }
-    let (run, skip) = partition(&files);
+    let (run, skip) = partition(&plan);
     let local = run_jobs(root, &run, &skip);
     let linux = match runner {
         Some(r) => act::run_jobs(root, r, &act::linux_jobs()),
@@ -1426,68 +1663,19 @@ fn release_check(root: &Path) -> Result<()> {
 
 type Partition = (Vec<&'static Job>, Vec<(&'static Job, String)>);
 
-fn partition(files: &[String]) -> Partition {
+/// The per-push jobs the gate map's plan runs, and the rest with why. A per-push job the map does
+/// not select ([`gate_map::NOT_MAPPED`]) always runs, as it does on a pull request.
+fn partition(plan: &gate_map::Plan) -> Partition {
+    let hosted = gate_map::hosted_selection(plan);
     let mut run = Vec::new();
     let mut skip = Vec::new();
     for j in per_push_jobs() {
-        match selection(j, files) {
-            Ok(()) => run.push(j),
-            Err(why) => skip.push((j, why)),
+        match hosted.iter().find(|(name, _)| *name == j.name) {
+            Some((_, Err(why))) => skip.push((j, why.clone())),
+            _ => run.push(j),
         }
     }
     (run, skip)
-}
-
-/// `ci-job select --event <e> --base <sha>`: the hosted `changes` job's decision, as
-/// `GITHUB_OUTPUT` lines on stdout. Anything but a pull request selects every job, so a push to
-/// main always runs them all.
-fn select_for_workflow(root: &Path, args: &[String]) -> Result<()> {
-    let mut event = None;
-    let mut base = None;
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--event" => event = it.next().cloned(),
-            "--base" => base = it.next().cloned(),
-            other => bail!("ci-job select: unexpected argument '{other}'"),
-        }
-    }
-    let event = event.context("ci-job select: --event <github.event_name> is required")?;
-    let filtered: Vec<&Job> = per_push_jobs()
-        .into_iter()
-        .filter(|j| matches!(j.filter, Filter::SkipOnlyIf(_)))
-        .collect();
-    let decisions: Vec<(&Job, bool, String)> = if event != "pull_request" {
-        filtered
-            .into_iter()
-            .map(|j| (j, true, format!("event {event} runs every job")))
-            .collect()
-    } else {
-        let base = base
-            .filter(|b| !b.is_empty())
-            .context("ci-job select: a pull_request needs --base <base sha>")?;
-        let files = changed_files(root, &[&base, "HEAD"])?;
-        eprintln!(
-            "ci-job select: {} file(s) changed since {base}",
-            files.len()
-        );
-        filtered
-            .into_iter()
-            .map(|j| match selection(j, &files) {
-                Ok(()) => (
-                    j,
-                    true,
-                    "a changed path is not known to be unaffected".to_owned(),
-                ),
-                Err(why) => (j, false, why),
-            })
-            .collect()
-    };
-    for (j, on, why) in decisions {
-        eprintln!("ci-job select: {} = {on} ({why})", j.name);
-        println!("{}={on}", j.output_key());
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1498,27 +1686,238 @@ pub(crate) mod tests {
         crate::workspace_root().expect("the test binary runs inside the workspace")
     }
 
-    fn names(_root: &Path, files: &[&str]) -> Vec<&'static str> {
+    /// The per-push jobs the gate map runs for `files`, with no base to compare a root lock
+    /// against.
+    fn names(files: &[&str]) -> Vec<&'static str> {
+        let pkgs = gate_map::Packages::load(&root()).unwrap();
         let files: Vec<String> = files.iter().map(|s| s.to_string()).collect();
-        let (run, _) = partition(&files);
+        let (run, _) = partition(&gate_map::plan(&pkgs, &files));
         run.into_iter().map(|j| j.name).collect()
     }
 
     fn tauri(files: &[&str]) -> bool {
-        names(&root(), files).contains(&"tauri-suites")
+        names(files).contains(&"tauri-suites")
     }
 
     /// `run`'s selection modes; a job named after one would be unreachable.
-    const MODES: [&str; 8] = [
+    const MODES: [&str; 7] = [
         "all",
         "changed",
         "act",
         LINT_NO_CLIPPY,
         "pre-push",
         "release-check",
-        "select",
         "list",
     ];
+
+    fn test_labels(scope: Option<&str>) -> Vec<String> {
+        test_steps(&root(), test_scope(scope))
+            .into_iter()
+            .map(|s| s.label)
+            .collect()
+    }
+
+    /// The selection narrows the hosted test job to its packages; no selection, an empty one or
+    /// `--workspace` runs the whole workspace, so a lost output never narrows a run.
+    #[test]
+    fn the_test_job_runs_the_selected_packages_or_the_whole_workspace() {
+        for whole in [None, Some(""), Some("  "), Some("--workspace")] {
+            let l = test_labels(whole);
+            assert!(
+                l.iter()
+                    .any(|s| s.contains("--workspace --exclude hylla-foundation")),
+                "{whole:?}: {l:?}"
+            );
+            assert!(
+                l.iter().any(|s| s == "foundation known-red ratchet"),
+                "{l:?}"
+            );
+        }
+        let l = test_labels(Some("mapeq hylla-search"));
+        assert!(
+            l.iter().any(|s| s
+                == "cargo nextest run --locked --all-features -p mapeq -p hylla-search \
+                    --no-tests=warn --no-fail-fast"),
+            "{l:?}"
+        );
+        assert!(!l.iter().any(|s| s.contains("--workspace")), "{l:?}");
+        assert!(!l.iter().any(|s| s.contains("ratchet")), "{l:?}");
+        assert_eq!(l.last().map(String::as_str), Some("tree leaks"));
+        // The foundation alone runs its ratchet and no nextest.
+        let l = test_labels(Some("hylla-foundation"));
+        assert_eq!(l, ["foundation known-red ratchet", "tree leaks"]);
+    }
+
+    /// The cache-warm job builds exactly what the test job builds over the whole workspace and
+    /// runs nothing, so a merge into main warms the artifacts a pull request reuses.
+    #[test]
+    fn the_cache_warm_job_builds_the_test_jobs_artifacts_and_runs_nothing() {
+        let warm = labels(CACHE_WARM);
+        assert_eq!(warm.len(), 2 + E2E_BINARY_BUILDS.len(), "{warm:?}");
+        for (label, args) in warm[2..].iter().zip(E2E_BINARY_BUILDS) {
+            assert_eq!(*label, format!("cargo {}", args.join(" ")), "{warm:?}");
+        }
+        assert!(warm[0].ends_with("--no-run"), "{warm:?}");
+        assert!(test_labels(None).contains(&warm[0]), "{warm:?}");
+        // The `changes` job's build: what the `cargo xtask` alias compiles, and no run.
+        assert_eq!(warm[1], "cargo build --locked --package xtask", "{warm:?}");
+        let alias = std::fs::read_to_string(root().join(".cargo/config.toml")).unwrap();
+        assert!(
+            alias.contains("xtask = \"run --quiet --package xtask --\""),
+            "the alias moved; the warm build must build what it runs"
+        );
+        assert!(!per_push_jobs().iter().any(|j| j.name == CACHE_WARM));
+    }
+
+    /// The real tree's e2e job agrees with `pnpm test:e2e` and the Playwright config's builds, and
+    /// `ci-job lint` asks this on every change that is not prose.
+    #[test]
+    fn the_e2e_job_and_the_warm_build_agree_with_the_app() {
+        assert_eq!(e2e_parity_problems(&root()), Vec::<String>::new());
+        let lint = std::fs::read_to_string(root().join("xtask/src/workflow_drift.rs")).unwrap();
+        assert!(lint.contains("ci_job::e2e_parity_problems(root)"));
+    }
+
+    /// The warm job's e2e builds are the ones the Playwright config runs: a binary added to
+    /// `PINNED_BINARIES`, or an argument changed, is a build the warm cache no longer covers.
+    #[test]
+    fn a_pinned_binary_the_warm_job_does_not_build_is_red() {
+        let src = std::fs::read_to_string(root().join("app/tests/e2e-bins.ts")).unwrap();
+        assert_eq!(e2e_bins_problems(&src), Vec::<String>::new());
+        let changed = src.replacen("\"kanban_demo\"]", "\"kanban_demo\", \"--release\"]", 1);
+        assert_ne!(changed, src, "the mutation must apply");
+        let p = e2e_bins_problems(&changed);
+        assert!(p.iter().any(|m| m.contains("--release")), "{p:?}");
+        let added = src.replacen("  HYLLA_CLI,\n];", "  HYLLA_CLI,\n  OTHER,\n];", 1);
+        assert_ne!(added, src, "the mutation must apply");
+        let p = e2e_bins_problems(&added);
+        assert!(p.iter().any(|m| m.contains("PINNED_BINARIES")), "{p:?}");
+        assert!(!e2e_bins_problems("nothing here").is_empty());
+        let read = ts_build_args("a: { buildArgs: [\n \"build\",\n \"-p\", \"x\",\n ] }");
+        assert_eq!(read, [["build", "-p", "x"]]);
+    }
+
+    /// DL-676 item 3: the hosted e2e job runs both configs whole, every project, with nothing
+    /// narrowing the matrix, and a red main run cannot hide the quiet run.
+    #[test]
+    fn the_e2e_job_runs_the_whole_matrix_of_both_configs() {
+        let s = e2e_steps(&root(), None);
+        let labels: Vec<&str> = s.iter().map(|s| s.label.as_str()).collect();
+        assert!(
+            labels[0].ends_with("node_modules/.bin/tsc --noEmit -p tsconfig.e2e.json"),
+            "{labels:?}"
+        );
+        for config in E2E_CONFIGS {
+            let step = s
+                .iter()
+                .find(|s| {
+                    s.label.ends_with(&format!(
+                        "playwright test -c {config} --fail-on-flaky-tests"
+                    ))
+                })
+                .unwrap_or_else(|| panic!("no run of {config} that fails on a flake: {labels:?}"));
+            assert!(step.independent, "{config} stops the job when it fails");
+        }
+        for l in &labels {
+            for narrowing in ["--project", "--grep", "--shard", "--last-failed", "--only"] {
+                assert!(!l.contains(narrowing), "{l} narrows the matrix");
+            }
+        }
+        // Both configs exist, and the main one still runs every viewport project.
+        for config in E2E_CONFIGS {
+            assert!(root().join("app").join(config).is_file(), "{config}");
+        }
+    }
+
+    /// A hosted shard runs its part of BOTH configs, each still failing on a flake and still
+    /// independent, and nothing else narrows the run; the shards' parts are 1..=total of one
+    /// total. A malformed shard value is refused, never read as "run everything".
+    #[test]
+    fn an_e2e_shard_runs_its_part_of_both_configs_and_nothing_narrower() {
+        for i in 1..=E2E_SHARDS {
+            let s = e2e_steps(&root(), Some((i, E2E_SHARDS)));
+            let labels: Vec<&str> = s.iter().map(|s| s.label.as_str()).collect();
+            assert!(labels[0].ends_with("tsc --noEmit -p tsconfig.e2e.json"));
+            for config in E2E_CONFIGS {
+                let want = format!(
+                    "playwright test -c {config} --fail-on-flaky-tests --shard={i}/{E2E_SHARDS}"
+                );
+                let step = s
+                    .iter()
+                    .find(|s| s.label.ends_with(&want))
+                    .unwrap_or_else(|| panic!("shard {i}: no `{want}` in {labels:?}"));
+                assert!(step.independent, "shard {i}: {config} stops the job");
+            }
+            for l in &labels {
+                for narrowing in ["--project", "--grep", "--last-failed", "--only"] {
+                    assert!(!l.contains(narrowing), "{l} narrows the matrix");
+                }
+                assert!(l.matches("--shard").count() <= 1, "{l}");
+            }
+        }
+        assert_eq!(e2e_shard(None), Ok(None));
+        assert_eq!(e2e_shard(Some("")), Ok(None));
+        assert_eq!(e2e_shard(Some(" 2/4 ")), Ok(Some((2, 4))));
+        for bad in ["0/4", "5/4", "4", "a/4", "1/b", "1/0", "-1/4", "1/4/2"] {
+            assert!(e2e_shard(Some(bad)).is_err(), "{bad} was accepted");
+        }
+    }
+
+    /// The hosted e2e job is `pnpm test:e2e` run by xtask (DL-676 item 3), so the two must name
+    /// the same configs in the same order, with nothing narrowing the script's runs either: a
+    /// config added to the script and not to [`E2E_CONFIGS`] would run locally and never on CI.
+    #[test]
+    fn the_e2e_job_runs_exactly_the_configs_pnpm_test_e2e_runs() {
+        let text = std::fs::read_to_string(root().join("app/package.json")).unwrap();
+        let pkg: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let script = pkg["scripts"]["test:e2e"]
+            .as_str()
+            .expect("app/package.json has a test:e2e script")
+            .to_owned();
+        let s = e2e_steps(&root(), None);
+        assert_eq!(e2e_script_problems(&script, &s), Vec::<String>::new());
+        // Each drift is named: a config the job lacks, a reordering, a narrowed run, another
+        // type-check.
+        for (from, to, want) in [
+            (
+                "playwright test -c playwright.quiet.config.ts",
+                "playwright test -c playwright.quiet.config.ts; playwright test -c x.config.ts",
+                "x.config.ts",
+            ),
+            (
+                "{ playwright test;",
+                "{ playwright test --project=desktop;",
+                "--project=desktop",
+            ),
+            (
+                "tsconfig.e2e.json",
+                "tsconfig.other.json",
+                "tsconfig.other.json",
+            ),
+        ] {
+            let mutated = script.replacen(from, to, 1);
+            assert_ne!(mutated, script, "{from}: the mutation must apply");
+            let p = e2e_script_problems(&mutated, &s);
+            assert!(p.iter().any(|m| m.contains(want)), "{from}: {p:?}");
+        }
+        // The reader itself: a third config, a reordering, a default config and a narrowed run
+        // each read as what they are.
+        let read = |s: &str| e2e_script_plan(s).unwrap().1;
+        let third = format!("{script}; playwright test -c playwright.extra.config.ts --project=x");
+        assert_eq!(
+            read(&third).last().unwrap(),
+            &(
+                "playwright.extra.config.ts".to_owned(),
+                vec!["--project=x".to_owned()]
+            )
+        );
+        assert_eq!(read(&third).len(), E2E_CONFIGS.len() + 1);
+        let swapped = "tsc -p e && { playwright test -c b.ts; playwright test; }";
+        let order: Vec<String> = read(swapped).into_iter().map(|(c, _)| c).collect();
+        assert_eq!(order, ["b.ts", "playwright.config.ts"]);
+        assert!(e2e_script_plan("tsc -p e && npx playwright test").is_err());
+        assert!(e2e_script_plan("tsc -p e").is_err());
+    }
 
     /// The local gate's lint drops exactly lint's whole-workspace clippy, which it runs over the
     /// reached packages instead; hosted CI's lint keeps it.
@@ -1587,32 +1986,20 @@ pub(crate) mod tests {
         );
     }
 
+    /// DL-440, DL-675 item 2: a docs-only change runs no job at all; the security scans run
+    /// daily, whatever changed.
     #[test]
-    fn a_docs_only_change_selects_every_job_but_tauri_suites() {
-        assert_eq!(
-            names(&root(), &["docs/HANDOFF.md"]),
-            [
-                "lint",
-                "frontend-static",
-                "frontend-unit",
-                "deps-security",
-                "test"
-            ]
-        );
+    fn a_docs_only_change_selects_no_job() {
+        assert_eq!(names(&["docs/HANDOFF.md"]), Vec::<&str>::new());
+        assert!(names(&["app/pnpm-lock.yaml"]).contains(&"deps-security"));
     }
 
+    /// A source change reaches no manifest or lockfile, so the security scans stay off.
     #[test]
-    fn a_remote_link_change_selects_tauri_suites() {
+    fn a_remote_link_change_selects_its_jobs_and_tauri_suites() {
         assert_eq!(
-            names(&root(), &["crates/hylla-remote-link/src/lib.rs"]),
-            [
-                "lint",
-                "frontend-static",
-                "frontend-unit",
-                "deps-security",
-                "test",
-                "tauri-suites"
-            ]
+            names(&["crates/hylla-remote-link/src/lib.rs"]),
+            ["lint", "frontend-unit", "test", "tauri-suites"]
         );
     }
 
@@ -1628,7 +2015,7 @@ pub(crate) mod tests {
     /// as one deleted.
     #[test]
     fn every_suite_job_ends_with_the_tree_leak_check() {
-        for name in ["test", "tauri-suites", "coverage"] {
+        for name in ["test", "tauri-suites", "coverage", E2E] {
             let s = steps(job(name).unwrap(), &root());
             let last = s.last().unwrap_or_else(|| panic!("{name} runs nothing"));
             assert_eq!(
@@ -2003,11 +2390,18 @@ pub(crate) mod tests {
         }
     }
 
+    /// A front-end file the desktop's or the phone's contract specs import runs the Tauri suite
+    /// that runs those specs; one they do not import runs neither.
     #[test]
     fn app_and_mobile_changes_select_tauri_suites() {
-        for f in ["app/src/App.tsx", "mobile/src-tauri/src/lib.rs"] {
-            assert!(names(&root(), &[f]).contains(&"tauri-suites"), "{f}");
+        for f in [
+            "app/src/lib/remote/rpcFrames.ts",
+            "app/src/features/kanban/markup/phoneMarkupContract.test-support.ts",
+            "mobile/src-tauri/src/lib.rs",
+        ] {
+            assert!(names(&[f]).contains(&"tauri-suites"), "{f}");
         }
+        assert!(!tauri(&["app/src/App.tsx"]));
     }
 
     #[test]
@@ -2023,11 +2417,11 @@ pub(crate) mod tests {
     #[test]
     fn any_path_nobody_listed_selects_tauri_suites() {
         for f in [
-            "crates/hylla-foundation/src/lib.rs",
+            // With no base to compare it against, the root lock reaches everything.
             "Cargo.lock",
+            "rust-toolchain.toml",
             "some/new/dir/file.txt",
             "SECURITY.md",
-            "README.md",
             "xtask/src/ci_job.rs",
             ".github/workflows/ci.yml",
             ".github/actions/language-servers/action.yml",
@@ -2038,35 +2432,20 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn tauri_suites_is_skipped_only_when_every_path_is_unaffected() {
-        let unaffected = [
+    fn tauri_suites_is_skipped_when_nothing_reaches_either_tauri_crate() {
+        let unrelated = [
             "docs/HANDOFF.md",
             "docs/evidence/run.json",
             ".claude/hooks/subagent_gate.py",
             ".claude/settings.json",
             "graphify-out/graph.json",
             "HYLLA.md",
-            ".github/workflows/coverage.yml",
+            "app/src/App.tsx",
         ];
-        assert!(!tauri(&unaffected));
-        let mut mixed = unaffected.to_vec();
+        assert!(!tauri(&unrelated));
+        let mut mixed = unrelated.to_vec();
         mixed.push("app/src/lib/remote/rpc-vectors.json");
         assert!(tauri(&mixed));
-    }
-
-    #[test]
-    fn unaffected_shapes_match_only_their_paths() {
-        let md = Unaffected::UnderWithExt("docs/", ".md");
-        assert!(md.matches("docs/a/b.md"));
-        assert!(!md.matches("docs/a/b.toml"));
-        assert!(!md.matches("app/docs/x.md"));
-        let dir = Unaffected::Under("docs/evidence/");
-        assert!(dir.matches("docs/evidence/x"));
-        assert!(!dir.matches("docs/evidence-old/x"));
-        let file = Unaffected::File("HYLLA.md");
-        assert!(file.matches("HYLLA.md"));
-        assert!(!file.matches("crates/x/HYLLA.md"));
-        assert!(!file.matches("HYLLA.md.bak"));
     }
 
     /// A read a Tauri-built crate performs outside its own directory, found in source.
@@ -2183,53 +2562,35 @@ pub(crate) mod tests {
         out
     }
 
-    fn tauri_manifests() -> Vec<&'static str> {
-        TAURI_MANIFESTS.iter().map(|(m, _)| *m).collect()
-    }
-
-    fn reads_skipped_by(unaffected: &[Unaffected]) -> Vec<String> {
-        let dirs = path_dep_closure(&root(), &tauri_manifests()).unwrap();
-        out_of_tree_reads(&root(), &dirs)
-            .into_iter()
-            .filter(|r| unaffected.iter().any(|u| u.matches(&r.target)))
-            .map(|r| format!("{} reads {}", r.at, r.target))
-            .collect()
-    }
-
+    /// Every tracked file the Tauri crates themselves read outside their own directories selects
+    /// tauri-suites through the one map. An untracked target is a path a test builds at run time.
     #[test]
-    fn out_of_tree_reads_are_never_on_the_unaffected_list() {
-        let dirs = path_dep_closure(&root(), &tauri_manifests()).unwrap();
+    fn every_out_of_tree_read_of_a_tauri_crate_selects_tauri_suites() {
+        let tracked = git(&root(), &["ls-files"]).unwrap().unwrap();
+        let tracked: BTreeSet<&str> = tracked.lines().collect();
+        let dirs: BTreeSet<String> = TAURI_MANIFESTS
+            .iter()
+            .map(|(m, _)| m.trim_end_matches("Cargo.toml").to_owned())
+            .collect();
         let reads = out_of_tree_reads(&root(), &dirs);
-        // Positive controls: the scan sees a manifest-relative read and an include.
-        for want in [
-            "app/tests/e2e/fixtures/embedding-declaration.json",
-            "app/src/lib/remote/rpc-vectors.json",
-        ] {
-            assert!(
-                reads.iter().any(|r| r.target == want),
-                "scan missed {want}: {reads:#?}"
-            );
-        }
-        let job = job("tauri-suites").unwrap();
+        // Positive control: the scan sees an include the desktop compiles in.
+        assert!(
+            reads
+                .iter()
+                .any(|r| r.target == "app/src/lib/remote/rpc-vectors.json"),
+            "scan missed the RPC vectors: {reads:#?}"
+        );
         for r in &reads {
+            if !tracked.contains(r.target.as_str()) {
+                continue;
+            }
             assert!(
-                selection(job, std::slice::from_ref(&r.target)).is_ok(),
-                "{} reads {}, which tauri-suites' unaffected list would skip",
+                tauri(&[r.target.as_str()]),
+                "{} reads {}, and a change to it does not run tauri-suites",
                 r.at,
                 r.target
             );
         }
-    }
-
-    #[test]
-    fn the_read_scan_catches_a_list_that_skips_what_a_test_reads() {
-        let hit = reads_skipped_by(&[Unaffected::Under("app/src/lib/remote/")]);
-        assert!(
-            hit.iter()
-                .any(|h| h.ends_with("reads app/src/lib/remote/rpc-vectors.json")),
-            "{hit:?}"
-        );
-        assert!(reads_skipped_by(TAURI_UNAFFECTED).is_empty());
     }
 
     #[test]
@@ -2239,20 +2600,6 @@ pub(crate) mod tests {
             .map(|(_, s)| s)
             .collect();
         assert_eq!(lits, [r#"a\"b"#, "../x"]);
-    }
-
-    #[test]
-    fn closure_reaches_the_link_crate_and_its_shared_deps() {
-        let closure = path_dep_closure(&root(), &tauri_manifests()).unwrap();
-        for d in [
-            "app/src-tauri/",
-            "mobile/src-tauri/",
-            "crates/hylla-remote-link/",
-            "crates/hylla-fe-api/",
-            "crates/hylla-model/",
-        ] {
-            assert!(closure.contains(d), "{d} missing from {closure:?}");
-        }
     }
 
     #[test]

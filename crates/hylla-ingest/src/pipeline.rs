@@ -2296,8 +2296,15 @@ where
             let scopes: Vec<crate::lsp::session::SessionScope> =
                 lease.sessions().scopes().cloned().collect();
             let ready = Arc::new(
-                ReadyGates::plan(&scopes, &facts, &cs.nodes, &name_starts, &documents)
-                    .map_err(CallEdgeError::from)?,
+                ReadyGates::plan(
+                    &scopes,
+                    &facts,
+                    &cs.nodes,
+                    &name_starts,
+                    &documents,
+                    &self.embedding_units,
+                )
+                .map_err(CallEdgeError::from)?,
             );
             phase.finish(scopes.len());
             // The servers' warm-up runs inside the calls pass: each server is
@@ -5471,6 +5478,13 @@ mod tests {
                 .as_ref()
                 .map(|w| w.restart_on.clone())
                 .unwrap_or_default(),
+            query_bounds: c
+                .query_bounds
+                .as_ref()
+                .map(|b| crate::lsp::detect::QueryBounds {
+                    call_timeout: std::time::Duration::from_millis(b.call_timeout_ms),
+                    query_deadline: std::time::Duration::from_millis(b.query_deadline_ms),
+                }),
         }
     }
 
@@ -5949,37 +5963,54 @@ mod tests {
         impl Shape for Square {\n    fn area(&self) -> f64 {\n        self.side * self.side\n    }\n}\n\n\
         pub fn area_sum(sides: &[f64]) -> f64 {\n    sides.iter().map(|side| side * side).sum()\n}\n";
 
-    /// The real server, given an import no crate provides and a ready deadline
-    /// shorter than its load, never passes the readiness gate: the declared
-    /// deadline fires, the ingest refuses naming the server and the file, and
-    /// nothing is published. WHICH half of the gate was still waiting depends
-    /// on how far the server got in that time, so this asserts neither; the
-    /// scripted-server tests below pin each half.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_real_server_not_ready_by_the_declared_deadline_refuses_the_ingest() {
+    /// A crate whose `src/lib.rs` uses `assist`, which `src/helpers.rs`
+    /// declares, so the readiness gate asks at that use and waits for an
+    /// answer in another file. With `wired` false, `lib.rs` has no
+    /// `mod helpers;`: the import names a module the crate does not have, so
+    /// the real server, however loaded, never answers outside `lib.rs`.
+    fn helpers_crate(wired: bool) -> (TempDir, Utf8PathBuf) {
         let dir = TempDir::new().expect("tempdir");
         let root = utf8_root(&dir);
         std::fs::create_dir(root.join("src")).expect("src dir");
+        let module = if wired { "mod helpers;\n" } else { "" };
         for (path, body) in [
             (
                 "Cargo.toml",
-                "[package]\nname = \"unready\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+                "[package]\nname = \"gated\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n"
+                    .to_owned(),
             ),
             (
                 "src/lib.rs",
-                "use absent_crate::helper;\n\npub fn f() -> i32 {\n    helper()\n}\n",
+                format!(
+                    "{module}use crate::helpers::assist;\n\npub fn f() -> i32 {{\n    assist(1)\n}}\n"
+                ),
+            ),
+            (
+                "src/helpers.rs",
+                "pub fn assist(n: i32) -> i32 {\n    n + 1\n}\n".to_owned(),
             ),
         ] {
             std::fs::write(root.join(path), body).expect("write fixture");
         }
+        (dir, root)
+    }
+
+    /// Ingests `root` with the real rust-analyzer under a declared ready
+    /// deadline, returning the store so a caller can read what was published.
+    async fn ingest_on_rust_analyzer(
+        root: &Utf8Path,
+        artifact: &ArtifactRef,
+        ready_deadline: std::time::Duration,
+    ) -> (
+        SqliteStorage,
+        Result<IngestReport, IngestError<<PdfiumDocLoader as DocLoader>::Error>>,
+    ) {
         let (_ws, workspace) = workspace_base();
-        let artifact = ArtifactRef::new("github.com/me/unready", "main").unwrap();
         let storage = vector_store(crate::testing::dimension()).await;
         let (blobs, _bd) = blob_store();
         let mut bounds = session_bounds(std::time::Duration::from_secs(60));
-        bounds.ready_deadline = std::time::Duration::from_millis(1500);
-        let started = std::time::Instant::now();
-        let error = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        bounds.ready_deadline = ready_deadline;
+        let outcome = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
@@ -5989,9 +6020,24 @@ mod tests {
                     .with_session_bounds(bounds)
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
             )
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
-            .await
-            .expect_err("the server is not ready in time");
+            .ingest(root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await;
+        (storage, outcome)
+    }
+
+    /// The real server whose gate can never open refuses by the declared
+    /// deadline: the ingest names the server, the file and the bound, and
+    /// nothing is published. The gate is held shut by the fixture, never by
+    /// racing the server's load against a short deadline, because a fast
+    /// machine loads rust-analyzer inside any deadline short enough to test.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_real_server_not_ready_by_the_declared_deadline_refuses_the_ingest() {
+        let (_dir, root) = helpers_crate(false);
+        let artifact = ArtifactRef::new("github.com/me/unready", "main").unwrap();
+        let started = std::time::Instant::now();
+        let (storage, outcome) =
+            ingest_on_rust_analyzer(&root, &artifact, std::time::Duration::from_millis(1500)).await;
+        let error = outcome.expect_err("the gate never opens");
         assert!(
             started.elapsed() < std::time::Duration::from_secs(60),
             "a 1.5 s declared ready deadline took {:?}",
@@ -6004,21 +6050,37 @@ mod tests {
             (
                 timed.language.as_str(),
                 timed.command.as_str(),
-                timed.path.as_str()
+                timed.path.as_str(),
+                timed.request.as_str()
             ),
-            ("rust", "rust-analyzer", "src/lib.rs")
+            ("rust", "rust-analyzer", "src/lib.rs", "the readiness probe")
         );
         assert_eq!(
             (timed.bound, timed.after),
             ("ready_deadline_ms", std::time::Duration::from_millis(1500))
         );
-        assert!(timed.cause.contains("not ready"), "{}", timed.cause);
         assert!(
             matches!(
                 Storage::get_artifact(&storage, &artifact).await,
                 Err(StorageError::ArtifactNotFound(_))
             ),
             "a refused ingest published the artifact"
+        );
+    }
+
+    /// The control for the refusal above: the same crate with its module
+    /// declared opens the same gate on the real server, so the refusal comes
+    /// from the unanswerable probe and not from the fixture or the server.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_real_server_ready_by_the_declared_deadline_ingests_the_same_crate() {
+        let (_dir, root) = helpers_crate(true);
+        let artifact = ArtifactRef::new("github.com/me/ready", "main").unwrap();
+        let (storage, outcome) =
+            ingest_on_rust_analyzer(&root, &artifact, std::time::Duration::from_secs(120)).await;
+        outcome.expect("a loaded server answers at the use in another file");
+        assert!(
+            Storage::get_artifact(&storage, &artifact).await.is_ok(),
+            "a ready ingest did not publish the artifact"
         );
     }
 

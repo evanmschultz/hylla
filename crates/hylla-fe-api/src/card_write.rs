@@ -11,15 +11,16 @@
 use hylla_settings::{SettingsDb, SettingsError};
 use hylla_storage::StorageError;
 use hylla_work::{
-    AddressError, Author, CopyOf, DEVELOPER, EntryMeta, NewAttachment, NewCard, NewWorkNode,
-    WorkError, WorkGraph, WorkNode, WorkNodeKind,
+    AddressError, Author, CopyOf, DEVELOPER, EntryMeta, ItemLinks, LineRange, NewAttachment,
+    NewCard, NewLink, NewLinkTarget, NewWorkNode, WorkError, WorkGraph, WorkNode, WorkNodeKind,
 };
 
 use crate::attachment_save::{
     self, AttachmentSaveError, AttachmentSaveRefusal, attachment_save_refusal,
 };
 use crate::dto::{
-    CardCommentRequest, CardCreateRequest, CardWriteOutcome, MarkupCopy, MarkupOriginal,
+    CardCommentRequest, CardCreateRequest, CardWriteOutcome, LinkRequest, LinkRequestTarget,
+    MarkupCopy, MarkupOriginal,
 };
 use crate::work_board::{
     KanbanBoardError, card_writers_of, default_recipients, file_of, trust_own_file,
@@ -74,6 +75,14 @@ pub enum CardWriteError {
     /// The recipients picked were refused, before anything was written.
     #[error(transparent)]
     Recipients(#[from] RecipientError),
+    /// A link names nothing Hylla can link, before anything was written.
+    #[error("link {key:?}: {reason}")]
+    BadLink {
+        /// The link's key.
+        key: String,
+        /// Why.
+        reason: String,
+    },
 }
 
 impl From<AttachmentSaveError> for CardWriteError {
@@ -282,8 +291,246 @@ pub fn card_write_refusal(e: &CardWriteError) -> AttachmentSaveRefusal {
             "That label is not on this board. Pick another.",
             Some(e.to_string()),
         ),
+        CardWriteError::BadLink { .. } => words(
+            "A link in this text points at nothing Hylla can link. Pick it again.",
+            Some(e.to_string()),
+        ),
+        CardWriteError::Work(WorkError::Link(link)) => link_refusal(link, e),
         CardWriteError::Board(_) | CardWriteError::Settings(_) | CardWriteError::Work(_) => {
             words("Hylla could not save this.", Some(e.to_string()))
+        }
+    }
+}
+
+/// A refused link in words the person writing can act on; the full text is
+/// behind "More".
+fn link_refusal(link: &hylla_work::LinkError, e: &CardWriteError) -> AttachmentSaveRefusal {
+    use hylla_work::LinkError as L;
+    let error = match link {
+        L::NotOnCard { .. } => "Only someone already on this card can be tagged. Nothing was sent.",
+        L::LinesOutOfRange { .. } | L::LinesPastPin { .. } | L::BadLines { .. } => {
+            "Those lines are not all in the file. Pick the lines again."
+        }
+        L::LfsPointer { .. } => "Stored with Git LFS: Hylla can't pin its lines.",
+        // Says what to do now with what the person has: no control picks a
+        // branch here.
+        L::NoBranch { .. } => "This folder isn't on a branch. Switch to a branch, then link again.",
+        L::BadKey { .. } | L::DuplicateKey { .. } | L::WrongTarget { .. } => {
+            "A link in this text points at nothing Hylla can link. Pick it again."
+        }
+        _ => "Hylla could not link this file. Select More to see why.",
+    };
+    AttachmentSaveRefusal {
+        error: error.to_owned(),
+        detail: Some(e.to_string()),
+        choose_folder_for: None,
+        open_folder: None,
+        choose_project: false,
+    }
+}
+
+/// The links a person's item on `card` (`None` for a new card) makes, made
+/// ready for its write: each file is pinned where it lies, or copied in when
+/// it is outside the open project, never a duplicate. A file whose bytes a copy
+/// on the card, or one made for an earlier link of this item, already holds
+/// reuses that copy. Answers the links and every copy made, which the caller
+/// removes when the write does not land; a refusal here removes them itself.
+///
+/// With no project open, a file's own folder stands for its project, so a
+/// file in a repository is pinned to that repository's commit.
+///
+/// # Errors
+/// [`CardWriteError::BadLink`] for an id that does not parse; every refusal
+/// pinning or copying a file makes, each before anything is written.
+pub(crate) async fn item_links(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    card: Option<&hylla_model::NodeId>,
+    links: Vec<LinkRequest>,
+) -> Result<(ItemLinks, Vec<std::path::PathBuf>), CardWriteError> {
+    let mut copies = Vec::new();
+    match resolve_item_links(work, settings, card, links, &mut copies).await {
+        Ok(links) => Ok((links, copies)),
+        Err(e) => {
+            remove_copies(&copies);
+            Err(e)
+        }
+    }
+}
+
+/// [`item_links`], noting in `copies` each copy as it is made, so a refusal
+/// part way leaves the caller every copy to remove.
+async fn resolve_item_links(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    card: Option<&hylla_model::NodeId>,
+    links: Vec<LinkRequest>,
+    copies: &mut Vec<std::path::PathBuf>,
+) -> Result<ItemLinks, CardWriteError> {
+    if links.is_empty() {
+        return Ok(ItemLinks::none());
+    }
+    let names = settings.board_names().await?;
+    let project = attachment_save::open_project(work, settings).await?.project;
+    let mut reusable: Vec<hylla_work::AttachmentFile> = match card {
+        Some(card) => work
+            .card_files(card)
+            .await?
+            .into_iter()
+            .filter_map(|node| node.attachment)
+            .collect(),
+        None => Vec::new(),
+    };
+    let mut made = Vec::new();
+    for LinkRequest { key, target } in links {
+        let bad = |reason: String| CardWriteError::BadLink {
+            key: key.clone(),
+            reason,
+        };
+        let node = |id: &str| {
+            crate::parse_node_id(id).map_err(|e| bad(format!("{id:?} is not a node id: {e}")))
+        };
+        let target = match target {
+            LinkRequestTarget::Card { id } => NewLinkTarget::Card(node(&id)?),
+            LinkRequestTarget::Comment { id } => NewLinkTarget::Comment(node(&id)?),
+            LinkRequestTarget::Person { id } => {
+                NewLinkTarget::person(&id).map_err(|e| bad(e.to_string()))?
+            }
+            LinkRequestTarget::File {
+                path,
+                lines,
+                branch,
+            } => {
+                let lines = lines
+                    .map(|l| LineRange::new(l.start, l.end))
+                    .transpose()
+                    .map_err(WorkError::Link)?;
+                let dir = project_of(project.as_deref(), &path).map_err(bad)?;
+                let pinned = hylla_work::pin_file_reusing(
+                    work,
+                    settings,
+                    &dir,
+                    &path,
+                    lines,
+                    branch.as_deref(),
+                    &reusable,
+                )
+                .await
+                .map_err(link_file_refused)?;
+                if pinned.made_copy {
+                    copies.push(std::path::PathBuf::from(pinned.file.path()));
+                    reusable.push(pinned.file.clone());
+                }
+                NewLinkTarget::File {
+                    pinned: Box::new(pinned),
+                    lines,
+                }
+            }
+        };
+        made.push(NewLink { key, target });
+    }
+    Ok(ItemLinks { links: made, names })
+}
+
+/// The folder a linked file's project is judged from: the open project, or,
+/// with none open, the file's own folder.
+fn project_of(open: Option<&str>, path: &str) -> Result<String, String> {
+    match open {
+        Some(project) => Ok(project.to_owned()),
+        None => std::path::Path::new(path)
+            .parent()
+            .and_then(|p| p.to_str())
+            .map(str::to_owned)
+            .ok_or_else(|| format!("{path:?} has no folder")),
+    }
+}
+
+fn link_file_refused(e: hylla_work::new_file::NewFileError) -> CardWriteError {
+    match e {
+        hylla_work::new_file::NewFileError::Work(w) => CardWriteError::Work(w),
+        other => AttachmentSaveError::from(other).into(),
+    }
+}
+
+/// What linking a file would pin, as the line chooser shows it before the
+/// person picks lines, so it can say first what the link will and will not
+/// hold. Nothing is written.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LinkProbe {
+    /// The file's name.
+    pub file_name: String,
+    /// Committed, untracked in the project, or outside it and so to be
+    /// copied in.
+    pub place: hylla_work::FilePlace,
+    /// How many lines the bytes the link would pin hold.
+    pub lines: u64,
+    /// The commit it would be pinned to; absent for a file pinned by its
+    /// bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// The branch "changed since" would compare with; absent for a file
+    /// pinned by its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The folder's `HEAD` is on no branch, so `branch` is the one the
+    /// request named.
+    pub branch_is_fallback: bool,
+    /// The file has edits its commit does not hold, which the link leaves
+    /// out.
+    pub uncommitted_edits: bool,
+}
+
+/// What linking the file `request` names would pin: see [`LinkProbe`].
+///
+/// # Errors
+/// Every refusal a link to the file would meet, the copy's own write aside.
+pub async fn link_probe(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    request: crate::dto::LinkProbeRequest,
+) -> Result<LinkProbe, CardWriteError> {
+    let project = attachment_save::open_project(work, settings).await?.project;
+    let dir = project_of(project.as_deref(), &request.path).map_err(|reason| {
+        CardWriteError::BadLink {
+            key: String::new(),
+            reason,
+        }
+    })?;
+    let pinned = hylla_work::probe_link(
+        work,
+        settings,
+        &dir,
+        &request.path,
+        request.branch.as_deref(),
+    )
+    .await
+    .map_err(link_file_refused)?;
+    let (commit, branch) = match pinned.file.pinned() {
+        Some(hylla_work::LinkPin::Git { commit, branch, .. }) => {
+            (Some(commit.clone()), Some(branch.clone()))
+        }
+        _ => (None, None),
+    };
+    Ok(LinkProbe {
+        file_name: std::path::Path::new(pinned.file.path())
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_owned(),
+        place: pinned.place,
+        lines: pinned.lines,
+        commit,
+        branch,
+        branch_is_fallback: pinned.branch_is_fallback,
+        uncommitted_edits: pinned.uncommitted_edits,
+    })
+}
+
+/// Removes the copies made for links of a write that did not land.
+pub(crate) fn remove_copies(copies: &[std::path::PathBuf]) {
+    for copy in copies {
+        if let Err(e) = hylla_work::new_file::remove_written(copy) {
+            tracing::warn!(path = %copy.display(), "a copy made for a link was left behind: {e}");
         }
     }
 }
@@ -325,9 +572,10 @@ pub async fn card_create(
         addressed::<CardWriteError>(work, settings, author, None, &picked, &text).await?
     };
     let files = attachment_save::probe(work, settings, request.attachments).await?;
+    let (links, copies) = item_links(work, settings, None, request.links).await?;
     let key = request.key;
     let written = work
-        .create_card_with_files(
+        .create_card_with_links(
             NewCard {
                 key: key.clone(),
                 author: author.clone(),
@@ -338,8 +586,12 @@ pub async fn card_create(
             },
             &columns,
             files,
+            links,
         )
         .await;
+    if written.is_err() {
+        remove_copies(&copies);
+    }
     // The send under this key is over, whether it landed now or on an
     // earlier try: a file saved for it that it did not link, one the person
     // took out before sending, goes now.
@@ -443,13 +695,14 @@ pub(crate) async fn card_comment_at(
     for markup in request.markups {
         markup_files(work, settings, markup, &mut files).await?;
     }
+    let (links, copies) = item_links(work, settings, Some(&card.id), request.links).await?;
     let key = request.key;
     // Never this send, wherever the sweep runs: a refused write is tried again
     // from the open sheet with the copy it already uploaded, so that copy must
     // outlive the refusal, and the skip is what keeps it.
     crate::unsent_upload::sweep_others_logged(work, settings, now, &key).await;
     let written = work
-        .entry_with_files(
+        .entry_with_links(
             NewWorkNode {
                 kind: WorkNodeKind::Comment,
                 key: key.clone(),
@@ -460,8 +713,12 @@ pub(crate) async fn card_comment_at(
             &card.id,
             files,
             meta,
+            links,
         )
         .await;
+    if written.is_err() {
+        remove_copies(&copies);
+    }
     // The send under this key is over, whether it landed now or on an
     // earlier try: a file saved for it that it did not link goes now.
     if matches!(&written, Ok(_) | Err(WorkError::AlreadyExists { .. })) {
@@ -529,6 +786,10 @@ async fn trust_all(settings: &SettingsDb, attached: &[WorkNode]) -> Result<(), C
 }
 
 #[cfg(test)]
+#[path = "card_write_links_tests.rs"]
+mod links_tests;
+
+#[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
 
@@ -592,6 +853,7 @@ mod tests {
             column: column.to_owned(),
             to: Some(vec![DEFAULT.to_owned()]),
             attachments: files,
+            links: Vec::new(),
         }
     }
 
@@ -608,6 +870,7 @@ mod tests {
             attachments: Vec::new(),
             markups: Vec::new(),
             label: None,
+            links: Vec::new(),
         }
     }
 
@@ -1088,6 +1351,7 @@ mod tests {
                 attachments: vec![notes.clone()],
                 markups: Vec::new(),
                 label: None,
+                links: Vec::new(),
             },
         )
         .await
@@ -1223,6 +1487,7 @@ mod tests {
             attachments: files,
             markups: Vec::new(),
             label: None,
+            links: Vec::new(),
         };
         let e = card_comment(
             &work,

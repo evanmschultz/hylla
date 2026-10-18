@@ -65,11 +65,10 @@ ruled[3]{id,what,why,revisit}:
 ## Open questions blocking specific units (answer before/during owning lane)
 
 ```toon
-open_q[8]{id,q,owning_lane,needed_for}:
+open_q[7]{id,q,owning_lane,needed_for}:
   OQ1,"RESOLVED (DL-10 2026-07-13): NO license file in repo (GitLab API verified), CC0 unconfirmed → do NOT bundle; fetch-at-use ingester + citation","weights","closed — design constraint recorded in DL-10"
   OQ2,"veracity propagation edge family: containment vs analogy (retracted paper → concepts grounded in it)","weights","EG1 design; SPEC silent today"
   OQ3,"CLOSED: the retraction value map is the fixed map in crates/hylla-ingest/src/retraction/apply.rs veracity_for (DL-257; values in RM28). Conflicting notices resolve deterministically (select_winner: latest date, then source priority). Declarable constants and grading beyond the fixed map = RM28","weights","closed"
-  OQ4,"RESOLVED (DL-10): non-versioned external_ids(scheme,value,node_id) registry + dormant retraction_sources side-table, two-sided lazy join; veracity on paper-root only at MVP","weights+ingest","closed — design in DL-10"
   OQ5,"RESOLVED (DL-10): 3 categories / 14 modes verified from arXiv 2503.13657v3 HTML; exact strings in DL-10 = W8 classifier enum","workflow-engine","closed"
   OQ6,"RESOLVED (DL-10): tillsyn RESTART docs mined — MCP naming/event taxonomy/step_key/cache-key/kanban-fold carried into DL-10; daemon/PTY/mobile/Store dropped","workflow-engine","closed"
   OQ7,"audit.db retention default window (§14.5 audit.retention config key)","workflow-engine","RESOLVED (dev 2026-07-13): default = 30d, settable, 'forever' allowed"
@@ -128,24 +127,14 @@ ci_watch[1]{id,what,why,unblocked_by}:
 ## Environment / housekeeping (small, forgettable — hence here)
 
 ```toon
-env[8]{id,what,why_open,action}:
-  HK1,"push policy","RESOLVED (DL-24): standing consent — push main after each green group; main synced 2026-07-13","close at next ledger prune"
+env[6]{id,what,why_open,action}:
   HK2,"nightly routine via /schedule (Fable rollout item 6)","never set up","dev opts in"
   HK3,"/code-review ultra milestone size-gate thresholds (rollout item 7)","unconfirmed","confirm at first milestone review"
   HK4,"memory-file prune of superseded Go-era handoffs (rollout item 8)","dev-run rm required","dev runs rm"
-  HK5,"RESOLVED 2026-07-18: typescript-language-server installed globally by dev","closed","prune row at next ledger sweep"
   HK6,"graph has 2 self-loop edges (doc concept extraction; was 3, incremental 2026-07-13 update)","cosmetic health-check flag","next full graph rebuild — verify gone, then close row"
   HK7,"workspace load-flake class (BROADENED 2026-07-19): hylla-harness timeout_kills_process_and_all_descendants + concurrency_is_bounded_by_the_semaphore, hylla-cli lagom_compat hylla_serve_tolerates_lagoms_double_initialize_probe (10s serve-spawn), PLUS hylla-ingest xfile_ingest real-bage tests (aliased_reexported_member_path_never_binds_unrelated_top_level_fn, attribute_item_never_binds_a_same_named_import) + hylla-concept handlers_sqlite link_corpus/submit tests — ALL hit the 45s×2=90s terminate-after under full-workspace parallel load (esp. when a graphify rebuild runs concurrently), PASS isolated (the two xfile tests = 8.2s/0.03s alone; QA-observed 2026-07-17 ×2 + 2026-07-19 ×3). ROOT CAUSE = CPU oversubscription, NOT hangs/slow tests. HARD LESSON: never run concurrent cargo nextest invocations, and expect timeouts if the post-commit graphify rebuild overlaps the gate.","timing-sensitive under CPU contention; nextest hang guard (45s×2) already in place","if recurrence: raise slow-timeout period (45s->90s) for the real-SQLite/bage crates, or nextest test-groups w/ bounded concurrency for hylla-ingest/hylla-concept; run the pre-push gate on a quiet machine w/ no graphify rebuild in flight"
   HK8,"recurring hazard (DL-100): stale target/debug/deps state (nlink 65535) strands hylla test-list children at macOS _dyld_start; signature and remedy live in HYLLA.md §11","not a code-test failure; the old workspace cache remains undeleted","run gates against the standing gate dir; delete/rotate the old cache only with explicit approval"
 ```
-
-## Wave-0-scheduled (NOT deferred — listed so nothing slips between docs)
-
-RUSTSEC/GHSA sweep on rquickjs before DEPENDENCIES pin · R2–R5 settle from existing plan recs ·
-E-fixes (fe-api prod storage-adapter dep → devserver bin; bin [features] carving; EMBEDDING_DIM=8 →
-configurable) · petgraph dead-dep check in hylla-search · hylla-mcp gdd.rs:253 temp_dir
-prod-vs-test check · SPEC amendments batch. Lane-complete per HYLLA.md §10 (R3/R4/R5,
-EMBEDDING_DIM) — prune this block at 4-lane merge (main code still hardcoded until then).
 
 ## Audit follow-ups (from 2026-07-12 quality audit; too deep for Wave 0/1 — do not lose)
 
@@ -181,7 +170,7 @@ pending) · human-in-the-loop curation surface.
 ## W9/G14 closeout residuals (2026-07-14, DL-39; all agent-caught, none blocking)
 
 ```toon
-w9g14_residuals[10]{id,what,why_deferred,unblocked_by}:
+w9g14_residuals[9]{id,what,why_deferred,unblocked_by}:
   WG1,"CLOSED: eviction closes incident edge windows (apply.rs close_incident_edges on the evict path). Re-open only for an independently demonstrated residual case","read-side endpoint-existence defenses (read_node_at/node_exists_at) remain in place","a demonstrated residual"
   WG2,"CLOSED: lagom's ArgPolicy::Forbid refuses a call carrying an argument by name; the authority compiler forbids version_pin and version_range on every pair-shaped tool, and verify_authority_pins checks the forbids. A full-triple tool's version_range stays the ceiling's to declare, bounded server-side by authority_gate (upper <= pin)","—","re-open only for a demonstrated residual"
   WG3,"AFTER MVP (DL-417): codex mcp_tool_call parses to Raw; omp text mode emits no tool events — audit tool-call counts undercount for those harnesses","H5 parser-normalization unit, out of W9 scope; claude stream-json path is complete","parser unit any wave; audit agent reads full stream regardless"
@@ -190,7 +179,6 @@ w9g14_residuals[10]{id,what,why_deferred,unblocked_by}:
   WG6,"historical vector retrieval: node_embeddings HAS version_start/version_end (vector.rs), but MCP vector search is HEAD-only and refuses a historical pin, version_range and cursor. Do NOT re-plan the version-column migration","the read-side historical query is unbuilt; the refusal is loud, not silent","a vector read path that honours temporal pins"
   WG7,"Wm/Wg tools' READ legs not in the B5 conformance sweep (R/RProjection only)","write-leg authority = G14-C (GDD group); their reads funnel through resolve_authority already","G14-C lands the write contract + sweep extension"
   WG8,"B5 behavioral legs exercise the shared resolve_authority funnel, not each tool body — a future R tool with correct schema but a funnel-skipping body escapes behavioral detection","rmcp client feature absent from pin (no per-tool JSON-RPC round-trip in-crate); schema leg + U5 parity + review remain the catch","G12 no-builtin-tools e2e + potential rmcp client-feature test dep"
-  WG9,"RESOLVED as a measured goal rather than a hard limit: the full-CLI and slim-sidecar size goals are owned by HYLLA.md §3 (DL-314); Q4 owns the slim-sidecar rebaseline","Q3 xtask regression tripwire LANDED; the checkpoint passes with single-digit-percent headroom — re-derive the current figure from `cargo xtask size`, never from this row","closed as a measured full-CLI goal; Q4 owns the slim-sidecar feature matrix/rebaseline under DL-111"
   WG10,"Engine<WorkflowAgentSpawner> literal-Engine live e2e impossible from hylla-harness (EventEmitter needs hylla-settings dep)","spawner keystone e2e covers mint->isolate->spawn->promote->GC; Engine wrapper covered by e2e_golden vs real subprocesses","add hylla-settings dev-dep to hylla-harness if literal Engine-level live e2e is wanted"
 ```
 
@@ -614,26 +602,6 @@ confusion from a corpus that exists after a refused serve.
 
 ---
 
-## AF45 — RESOLVED. One content-embedding resolver, tolerance moved to the call site
-
-**Closed by MD-24, byte-verified by two independent lenses.** `rg -n 'fn
-resolve_content_embedding_runtime' crates/` returns exactly ONE definition,
-`crates/hylla-ingest/src/content_runtime.rs:239`. The CLI's second implementation is gone, and
-`hylla ingest` now resolves through the same cascade its corpus width came from
-(`crates/hylla-cli/src/cmd/common.rs` → `crates/hylla-cli/src/cmd/ingest.rs:274`).
-
-**The asymmetry that made this hard is preserved, and is now visible.** Absent-width tolerance was
-the whole reason two resolvers existed: `hylla ingest` defers a missing declaration to the pipeline
-guard, which produces the better error because it carries the eligible-node count, while `hylla
-serve` cannot defer since a server has no later guard to reach. That difference is real and stays.
-What changed is WHERE it lives — it is a `match` at the CLI call site rather than an `Option` in the
-resolver's shape, so a reader sees one contract and one deliberate exception instead of two
-functions that quietly disagree.
-
-**Falsifiable, and this is the line that went stale before:** the `rg` above returning more than one
-definition, or either entry point resolving through a cascade other than the one its corpus width
-came from.
-
 ## AF46 — a `null` embedding report means "no vectors" OR "cannot decode", and the caller cannot tell
 
 **Byte-verified 2026-08-27.** `crates/hylla-ingest/src/report.rs:276-284` — `invalid_utf8()` returns
@@ -986,7 +954,7 @@ they ruled most important, with no measurement yet showing the join is free.
 **Falsifiable:** a measured range query over an interned schema matching or beating the
 non-interned one at corpus scale, after `ANALYZE`.
 
-## AF60 — the settings refusal names a field the operator cannot see
+## AF62 — the settings refusal names a field the operator cannot see
 
 `app/src/settings/sections/EmbeddingRoutePanel.tsx:453`. When a concurrent writer moves only a
 timeout, the refusal says the value was *"Replaced on screen"* and names `Request timeout` — but both
@@ -998,7 +966,7 @@ inside it, or word the refusal so it does not claim visibility. Measured by the 
 an executed probe (removed, tree restored). Ranked low only because it needs a concurrent writer to
 appear at all; it is a Rule Zero defect — a surface saying something untrue.
 
-## AF61 — the effort-domain prose guard is a total, so a listed file can contribute nothing
+## AF63 — the effort-domain prose guard is a total, so a listed file can contribute nothing
 
 `crates/hylla-config/tests/effort_domain_is_one_domain.rs:168-173`. The anti-vacuity check asserts
 `checked >= PROSE.len()` ACROSS the set rather than per file, so a file in `PROSE` that holds no tier

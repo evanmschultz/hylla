@@ -56,6 +56,9 @@ pub struct Reaped {
     /// The watcher that keeps the app's windows parked through the machine's
     /// declared window hook ([`keep_parked`]); stopped with the app.
     parker: Option<Child>,
+    /// The `open -W` that launched the app and waits for it to end; stopped
+    /// with the app.
+    waiter: Option<Child>,
     /// Where the app's stdout and stderr go, and whether this launch made the
     /// file, so the drop removes it.
     log: Option<PathBuf>,
@@ -125,6 +128,12 @@ impl Reaped {
             // that fails here means it is already gone; either way nothing is left running.
             let _ = parker.kill();
             let _ = parker.wait();
+        }
+        if let Some(mut waiter) = self.waiter.take() {
+            // It ends by itself once the app has; a kill that fails means it
+            // already did.
+            let _ = waiter.kill();
+            let _ = waiter.wait();
         }
     }
 
@@ -255,8 +264,9 @@ impl Drop for Reaped {
             // ended only when the file it runs is inside this launch's own
             // folders, so no other test's process and nothing of the
             // developer's is ever reached.
-            let mut roots = vec![wrapper.clone()];
-            roots.extend(self.made_home.clone());
+            // Resolved, as `ps` names a process's file.
+            let mut roots = vec![resolved(wrapper)];
+            roots.extend(self.made_home.as_deref().map(resolved));
             roots.extend(self.data_dir.clone());
             let logged: Vec<(u32, String)> = logged_daemon_pids(&self.output())
                 .into_iter()
@@ -299,18 +309,30 @@ pub const DAEMON_PROGRAM: &str = "hylla-sessions";
 /// its daemon program, its app executable as an older build ran the daemon,
 /// or any other file this launch put there. Called once the app has ended.
 pub fn daemon_pids(wrapper: &Path) -> Vec<u32> {
-    let macos = wrapper.join("Contents/MacOS");
+    let macos = resolved(&wrapper.join("Contents/MacOS"));
     let (ours, _) = owned_by(&running(), &[macos]);
     ours
 }
 
 /// Pids whose executable is exactly `exe`, never a prefix or substring match.
+/// `exe` is resolved first: `ps` gives the path a process was started from,
+/// and LaunchServices starts a bundle from its resolved path (macOS's `/var`
+/// is `/private/var`), so a path reached through a link would never match the
+/// app it names.
 pub fn pids_running(exe: &Path) -> Vec<u32> {
+    // A file already removed has no resolved form; no process can then run
+    // from the resolved path either, so the literal one is all there is.
+    let exe = resolved(exe);
     let want = exe.to_string_lossy();
     running()
         .into_iter()
         .filter_map(|(pid, comm)| (comm == want).then_some(pid))
         .collect()
+}
+
+/// `path` with every link resolved, or as given when it no longer exists.
+fn resolved(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Every process as (pid, the path of the file it runs).
@@ -471,7 +493,10 @@ pub fn shared_dir() -> &'static Path {
         };
         let dir = root.join(SHARED_DIR);
         std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("create {}: {e}", dir.display()));
-        dir
+        // Resolved, so every wrapper path names its executable as `ps` does:
+        // the system temp dir sits behind a symlink on macOS, and a scratch
+        // root may too.
+        std::fs::canonicalize(&dir).unwrap_or_else(|e| panic!("resolve {}: {e}", dir.display()))
     })
 }
 
@@ -835,6 +860,29 @@ pub fn wrap(bin: &Path, id: &str) -> PathBuf {
 /// test there, this waits its turn ([`claim`]).
 #[cfg(target_os = "macos")]
 pub fn launch_as(bin: &Path, env: &[(&str, String)], log: Option<&Path>, id: &str) -> Reaped {
+    launch_looking(bin, env, log, id, FirstLook::AtOnce)
+}
+
+/// When a launch first looks for its app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstLook {
+    /// As soon as `open` has launched it: every launch but a test of this one.
+    AtOnce,
+    /// Only once the app has ended. A test of the launch itself waits so: it
+    /// stands for a machine on which the app is gone before the first look,
+    /// as a launch refused before its event loop exists is on a fast one.
+    OnceEnded,
+}
+
+/// [`launch_as`], first looking for the app as `first_look` says.
+#[cfg(target_os = "macos")]
+pub fn launch_looking(
+    bin: &Path,
+    env: &[(&str, String)],
+    log: Option<&Path>,
+    id: &str,
+    first_look: FirstLook,
+) -> Reaped {
     let launched = Instant::now();
     assert!(is_launch_id(id), "{id:?} is not a launch's own bundle id");
     let id = id.to_owned();
@@ -858,7 +906,9 @@ pub fn launch_as(bin: &Path, env: &[(&str, String)], log: Option<&Path>, id: &st
         }
     };
     let mut open = Command::new("open");
-    open.args(["-g", "-n", "-a"]).arg(&wrapper);
+    // `-W`: `open` stays until the app it launched ends, so its end is the
+    // one sign of an app that ended before LaunchServices ever listed its pid.
+    open.args(["-g", "-n", "-W", "-a"]).arg(&wrapper);
     open.arg("--stdout").arg(&out).arg("--stderr").arg(&out);
     for (key, value) in env.iter().chain(&own.vars) {
         open.arg("--env").arg(format!("{key}={value}"));
@@ -873,7 +923,31 @@ pub fn launch_as(bin: &Path, env: &[(&str, String)], log: Option<&Path>, id: &st
     }
     // The app reads its first folder argument as the one it opens on.
     open.arg("--args").arg(&own.workspace);
-    let status = open.status().expect("run open");
+    // Its output goes to the log, beside the app's: an `open` that fails
+    // says why there.
+    let open_log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&out)
+        .unwrap_or_else(|e| panic!("{}: {e}", out.display()));
+    let open_err = open_log.try_clone().expect("share the launch log");
+    let mut waiter = open
+        .stdin(Stdio::null())
+        .stdout(open_log)
+        .stderr(open_err)
+        .spawn()
+        .expect("run open");
+    if first_look == FirstLook::OnceEnded {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while waiter.try_wait().expect("wait on open").is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "{} did not end within 60s",
+                bin.display()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
     let mut app = Reaped {
         pid: None,
         child: None,
@@ -882,26 +956,45 @@ pub fn launch_as(bin: &Path, env: &[(&str, String)], log: Option<&Path>, id: &st
         made_home: own.made,
         data_dir: data_dir_in(env),
         parker: None,
+        waiter: None,
         log: Some(out.clone()),
         made_log,
         launched,
         claim: Some(claim),
     };
-    assert!(status.success(), "open -g {}: {status}", bin.display());
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
+        // Read before the pids: an `open` that has ended means the app has, so
+        // no pid read after it can be a start this loop would miss.
+        let ended = waiter.try_wait().expect("wait on open");
         match app_pids(&id).as_slice() {
             [pid] => {
                 app.pid = Some(*pid);
                 app.parker = Some(keep_parked(*pid, &out));
+                app.waiter = Some(waiter);
                 return app;
             }
-            [] => assert!(
-                Instant::now() < deadline,
-                "{} did not start within 60s; its stdout and stderr:\n{}",
-                bin.display(),
-                app.output()
-            ),
+            [] => {
+                if let Some(status) = ended {
+                    // Started and already gone, or never started: both are
+                    // the caller's to judge from what it wrote; neither is
+                    // worth a wait. `open` ends nonzero only when it could not
+                    // launch at all.
+                    assert!(
+                        status.success(),
+                        "open -g {}: {status}; its output and the app's:\n{}",
+                        bin.display(),
+                        app.output()
+                    );
+                    return app;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "{} did not start within 60s; its stdout and stderr:\n{}",
+                    bin.display(),
+                    app.output()
+                );
+            }
             many => panic!("one launch started {} apps as {id}: {many:?}", many.len()),
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -1016,6 +1109,7 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
         made_home: own.made,
         data_dir: data_dir_in(env),
         parker: None,
+        waiter: None,
         log: log.map(Path::to_path_buf),
         made_log: false,
         launched,
@@ -1089,8 +1183,9 @@ pub fn wrap_in(bin: &Path, dir: &Path, id: &str) -> PathBuf {
     }
     let macos = wrapper.join("Contents/MacOS");
     std::fs::create_dir_all(&macos).expect("create the wrapper");
-    // First, so a wrapper left half made by a copy that failed still reads as
-    // this suite's and the next launch replaces it.
+    // Written before the executable, so a copy that fails part way leaves a
+    // wrapper the next launch knows as ours and replaces, never one that
+    // blocks every later run of this test.
     std::fs::write(&plist_path, plist).expect("write Info.plist");
     let exe = macos.join("hylla-app");
     std::fs::copy(bin, &exe)

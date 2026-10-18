@@ -132,6 +132,12 @@
             "override": "The board's columns, card kinds, entry labels and colours, all the person's to change."
           }
         },
+        "hylla_board_entry_get": {
+          "presence": "keep",
+          "description": {
+            "override": "One comment, question, answer or outcome by its id (entry_id), with the key of its card; related entries by id only."
+          }
+        },
         "hylla_board_get": {
           "presence": "keep",
           "description": {
@@ -162,6 +168,12 @@
             "override": "Attaches files on this machine to a board card or to something on it: recorded by path, size and hash, never copied."
           }
         },
+        "hylla_card_children": {
+          "presence": "keep",
+          "description": {
+            "override": "A card's child cards by key, title and column, never their text; paged with limit and cursor."
+          }
+        },
         "hylla_card_comment": {
           "presence": "drop",
           "description": "passthrough"
@@ -175,7 +187,7 @@
         "hylla_card_edit": {
           "presence": "keep",
           "description": {
-            "override": "Changes a board card's title or text; the earlier text stays in its history."
+            "override": "Changes a board card's title or text; the earlier text stays in its history. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself, by the card_id hylla_board_get returns."
           }
         },
         "hylla_card_get": {
@@ -434,6 +446,12 @@
       "lagom_policy": 1,
       "default_presence": "drop",
       "tools": {
+        "hylla_board_entry_get": {
+          "presence": "keep",
+          "description": {
+            "override": "Reads one comment, question, answer or outcome on this step's card by its id (entry_id); related entries by id only."
+          }
+        },
         "hylla_card_ack": {
           "presence": "keep",
           "description": {
@@ -443,25 +461,25 @@
         "hylla_card_ask": {
           "presence": "keep",
           "description": {
-            "override": "Asks an open question on this step's card."
+            "override": "Asks an open question on this step's card. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself, by the card_id hylla_card_get returns."
           }
         },
         "hylla_card_comment": {
           "presence": "keep",
           "description": {
-            "override": "Appends a comment to this step's card."
+            "override": "Appends a comment to this step's card. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself, by the card_id hylla_card_get returns."
           }
         },
         "hylla_card_get": {
           "presence": "keep",
           "description": {
-            "override": "Reads this step's card: its body, comments, questions and outcome."
+            "override": "Reads this step's card: its body, comments, questions and outcome. The reply's card_id is your own card's key, the one a link to your card names."
           }
         },
         "hylla_card_outcome": {
           "presence": "keep",
           "description": {
-            "override": "Records this step's outcome on its card."
+            "override": "Records this step's outcome on its card. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself, by the card_id hylla_card_get returns."
           }
         }
       }

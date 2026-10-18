@@ -75,19 +75,32 @@ import {
   type CardDecision,
   type HyllaClient,
   HyllaClientError,
+  type KanbanAttachment,
   type KanbanCard,
   type KanbanColumn,
   type KanbanEntry,
   type KanbanFreeCard,
+  type KanbanLink,
   type KanbanQuestion,
   type SavedAttachment,
 } from "@/lib/hylla";
+import { requestQuestion } from "@/lib/questionLink";
 import { linkRemoved, onLinkRemoved } from "@/lib/remote/linkStatus";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { KEYBOARD_BAR } from "@/mobile/KeyboardKeysBar";
-import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
-import type { HeadingLevel } from "@/modules/markdown/MarkdownText";
+import {
+  linkedFile as fileLinkedAt,
+  filesOfCard,
+  type LinkedFile,
+  linkFile,
+} from "@/modules/editor/lib/linkedFiles";
+import type { LinkPreview as LinkPreviewOpen } from "@/modules/markdown/linkSpace";
+import {
+  AtNamesContext,
+  type HeadingLevel,
+} from "@/modules/markdown/MarkdownText";
+import { plainWords } from "@/modules/markdown/plainWords";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { useTap } from "@/modules/terminal/lib/useTap";
 import {
@@ -117,8 +130,10 @@ import {
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
+import { toast } from "sonner";
 import {
   AttachmentContext,
+  type AttachmentHost,
   AttachmentList,
   type AttachmentStore,
   CardFileOpen,
@@ -126,10 +141,18 @@ import {
   LINK_NOTE,
   type Opening,
 } from "./Attachments";
-import { columnLabel, isBoardCard, questionText } from "./board";
+import {
+  cardAttachments,
+  columnLabel,
+  isBoardCard,
+  linkTargetWhat,
+  questionText,
+} from "./board";
 import { BoardNamesContext } from "./boardNames";
 import {
   CardText,
+  LinkOpenerContext,
+  LinkPreviewerContext,
   rendersDifferently,
   type ShownAs,
   ShownAsSwitch,
@@ -146,15 +169,30 @@ import {
   typesAName,
 } from "./Composer";
 import { CopyText } from "./CopyText";
+import { everyFile, filesAsListed } from "./cardFiles";
 import { DeliveryLine } from "./Delivery";
 import { EntryDetails } from "./EntryDetails";
 import { detailsWhat } from "./itemDetails";
+import { useKeptLinks } from "./keptLinks";
 import {
   answerToKey,
   commentToKey,
   keepRecipients,
   readKeptRecipients,
 } from "./keptRecipients";
+import {
+  type LinkedFileOpening,
+  type LinkedLines,
+  LinkFullView,
+  LinkPreview,
+} from "./LinkedFile";
+import { linksInText } from "./LinkPicker";
+import {
+  LinkRow,
+  LinkRowContext,
+  type LinkRowHost,
+  useLinkStatus,
+} from "./LinkRow";
 import { BOARD_DOWN, FEED_DOWN, LoadError } from "./LoadError";
 import {
   DesktopMarkupSheet,
@@ -173,6 +211,7 @@ import {
   currentName,
   defaultRecipients,
   nextAfterSend,
+  onCard,
   recipientChoices,
   replyRecipients,
   respondAllDiffers,
@@ -193,6 +232,7 @@ import { WritesOffNote } from "./WritesOff";
 export type DetailCard = KanbanCard | KanbanFreeCard;
 
 const NO_COLUMNS: readonly KanbanColumn[] = [];
+const NO_CARDS: readonly DetailCard[] = [];
 const NO_NAMES: readonly string[] = [];
 const NO_ALIASES: Aliases = {};
 const NONE_SENT: Readonly<Record<string, KanbanEntry>> = {};
@@ -390,7 +430,13 @@ function Entry({
         hidden={folded}
         className="flex flex-col gap-1.5 pr-2 pb-1.5"
       >
-        <CardText text={entry.body} shownAs={shownAs} under={under} />
+        <CardText
+          text={entry.body}
+          shownAs={shownAs}
+          under={under}
+          links={entry.links}
+        />
+        <LinkRow links={entry.links} of={kind} />
         <AttachmentList attachments={entry.attachments} />
         <DeliveryLine item={entry} />
       </div>
@@ -463,11 +509,23 @@ const QUESTION_LEVEL = 4;
  * A board card's own text, with the switch to its raw text under it where
  * its Markdown shows differently.
  */
-function CardBody({ text }: { text: string }): ReactElement {
+function CardBody({
+  text,
+  links,
+}: {
+  text: string;
+  links: KanbanLink[] | undefined;
+}): ReactElement {
   const [shownAs, setShownAs] = useState<ShownAs>("rendered");
   return (
     <div className="flex flex-col gap-1.5">
-      <CardText text={text} shownAs={shownAs} under={TITLE_LEVEL} />
+      <CardText
+        text={text}
+        shownAs={shownAs}
+        under={TITLE_LEVEL}
+        links={links}
+      />
+      <LinkRow links={links} of="card" />
       {rendersDifferently(text) && (
         <div className="flex justify-end">
           <ShownAsSwitch
@@ -707,6 +765,7 @@ function AnswerForm({
   const [state, setState] = useState<AnswerState>({ kind: "idle" });
   // Files saved on the desktop for this reply, sent with it.
   const [files, setFiles] = useState<SavedAttachment[]>([]);
+  const [links, setLinks] = useKeptLinks(answerDraftKey(cardId, question.id));
   // Whoever asked and the default recipients, until the person picks others;
   // what they pick is kept with the text.
   const toKey = answerToKey(cardId, question.id);
@@ -767,7 +826,7 @@ function AnswerForm({
               text,
               to,
             )
-          : files.length === 0
+          : files.length === 0 && linksInText(text, links).length === 0
             ? await client.kanbanCardAnswer(cardId, question.id, text, to)
             : await client.kanbanCardAnswer(
                 cardId,
@@ -775,6 +834,7 @@ function AnswerForm({
                 text,
                 to,
                 files.map((f) => f.path),
+                linksInText(text, links),
               );
       // Sent: the one moment the kept copy goes, and the text with it, so
       // the answered question never reads as still holding text to send.
@@ -782,6 +842,7 @@ function AnswerForm({
       keepRecipients(toKey, null);
       setText("");
       setFiles([]);
+      setLinks([]);
       setState({ kind: "answered" });
       if (decision !== undefined) {
         const shown = question.settings_request?.changes.length ?? 0;
@@ -998,6 +1059,8 @@ function AnswerForm({
       previewOf="your reply"
       previewUnder={QUESTION_LEVEL}
       maxLines={COMPOSER_MAX_LINES}
+      // A settings decision carries words only.
+      linking={asks ? undefined : { links, setLinks, cardId }}
       boxRef={boxRef}
       notices={notices}
       refused={refused}
@@ -1083,6 +1146,105 @@ function focusLinkedQuestion(
   else focusComposerBox(box);
   item.scrollIntoView?.({ block: "center" });
   return true;
+}
+
+/** Opens a linked file's pinned lines: previewed, or full size. */
+type OpenLinked = (opening: LinkedFileOpening) => void;
+
+/** The card's file a file link names, or `undefined` when it is not on it. */
+function linkedFile(
+  card: DetailCard,
+  link: KanbanLink,
+): { file: KanbanAttachment; lines: LinkedLines } | undefined {
+  const target = link.target;
+  if (target.kind !== "file") return undefined;
+  const file = cardAttachments(card).find(
+    (a) => a.attachment_id === target.attachment_id,
+  );
+  return file === undefined ? undefined : { file, lines: target.lines };
+}
+
+/**
+ * What pressing a link in the card's text does. A card or a comment opens by
+ * the board's one linked jump, as a tapped push does, so the way back and the
+ * "not on the board" notice are the same. A file opens full size at its
+ * pinned lines, read by its pin, asking first where it must. A person is not
+ * a link, and a file not on the card opens nothing.
+ */
+function linkOpener(
+  card: DetailCard,
+  openLinked: OpenLinked,
+): (link: KanbanLink) => ((from: HTMLElement) => void) | null {
+  return (link) => {
+    const target = link.target;
+    switch (target.kind) {
+      case "card":
+      case "comment":
+        return () => requestQuestion(target.id, linkTargetWhat(target));
+      case "file": {
+        const found = linkedFile(card, link);
+        return found === undefined
+          ? null
+          : (from) =>
+              openLinked({
+                attachment: found.file,
+                lines: found.lines,
+                from,
+                how: "press",
+              });
+      }
+      case "person":
+        return null;
+    }
+  };
+}
+
+/** What Space on a link of the card previews: only a file on the card. */
+function linkPreviewer(
+  card: DetailCard,
+  openLinked: OpenLinked,
+): (link: KanbanLink) => LinkPreviewOpen | null {
+  return (link) => {
+    const found = linkedFile(card, link);
+    return found === undefined
+      ? null
+      : (from, how) =>
+          openLinked({ attachment: found.file, lines: found.lines, from, how });
+  };
+}
+
+/**
+ * What the open card gives everything in it: its files, how its links open,
+ * what its link rows name them by, and who is on it.
+ */
+function CardHost({
+  files,
+  openLink,
+  previewLink,
+  linkRows,
+  namesOnCard,
+  children,
+}: {
+  files: AttachmentHost;
+  openLink: ((link: KanbanLink) => ((from: HTMLElement) => void) | null) | null;
+  previewLink: ((link: KanbanLink) => LinkPreviewOpen | null) | null;
+  linkRows: LinkRowHost | null;
+  namesOnCard: ((name: string) => boolean) | null;
+  children: ReactNode;
+}): ReactElement {
+  return (
+    <AttachmentContext.Provider value={files}>
+      <LinkOpenerContext.Provider value={openLink}>
+        <LinkPreviewerContext.Provider value={previewLink}>
+          <LinkRowContext.Provider value={linkRows}>
+            <AtNamesContext.Provider value={namesOnCard}>
+              {children}
+            </AtNamesContext.Provider>
+          </LinkRowContext.Provider>
+        </LinkPreviewerContext.Provider>
+      </LinkOpenerContext.Provider>
+    </AttachmentContext.Provider>
+  );
 }
 
 /** A field: a touch on one gives it focus, and the keyboard follows it. */
@@ -1339,6 +1501,7 @@ function QuestionItem({
     question.caused_by !== null ||
     detail !== null ||
     (question.attachments?.length ?? 0) > 0 ||
+    (question.links?.length ?? 0) > 0 ||
     !open ||
     sent !== null ||
     !replying;
@@ -1365,6 +1528,7 @@ function QuestionItem({
             text={headline}
             shownAs={shownAs}
             under={SECTION_LEVEL}
+            links={question.links}
           />
         </h3>
       ) : null}
@@ -1408,7 +1572,7 @@ function QuestionItem({
                   onClick={(e) => jumpTo(e, questionDomId(priorIndex))}
                   className="rounded-sm text-primary underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-ring"
                 >
-                  {questionText(questions[priorIndex]).headline}
+                  {plainWords(questionText(questions[priorIndex]).headline)}
                 </a>
               </>
             )}
@@ -1417,7 +1581,12 @@ function QuestionItem({
         {detail !== null && (
           <More title="Full question" ofId={headingId}>
             <div className="flex flex-col gap-1.5">
-              <CardText text={detail} shownAs={shownAs} under={SECTION_LEVEL} />
+              <CardText
+                text={detail}
+                shownAs={shownAs}
+                under={SECTION_LEVEL}
+                links={question.links}
+              />
               {switchToRaw !== null && (
                 <div className="flex justify-end">{switchToRaw}</div>
               )}
@@ -1431,6 +1600,7 @@ function QuestionItem({
             open={open}
           />
         )}
+        <LinkRow links={question.links} of="question" />
         <AttachmentList attachments={question.attachments} />
         <DeliveryLine item={question} />
         {!open && (
@@ -1579,6 +1749,7 @@ function CommentForm({
 }): ReactElement {
   const [text, setText, draftSent] = useFieldDraft(commentDraftKey(cardId));
   const [files, setFiles] = useState<SavedAttachment[]>([]);
+  const [links, setLinks] = useKeptLinks(commentDraftKey(cardId));
   // Kept until the comment is saved, so sending again never saves it twice.
   const [key, setKey] = useState(newKey);
   const [sending, setSending] = useState(false);
@@ -1600,10 +1771,13 @@ function CommentForm({
         text,
         sentTo,
         files.map((f) => f.path),
+        [],
+        linksInText(text, links),
       );
       draftSent();
       setText("");
       setFiles([]);
+      setLinks([]);
       setKey(newKey());
       onSaved(made.node_id, sentTo);
     } catch (err) {
@@ -1637,6 +1811,7 @@ function CommentForm({
       previewOf="your comment"
       previewUnder={SECTION_LEVEL}
       maxLines={COMPOSER_MAX_LINES}
+      linking={{ links, setLinks, cardId }}
       refused={
         failure !== null && (
           <SendRefused
@@ -2348,7 +2523,8 @@ export function keptOn(card: DetailCard): KeptText[] | null {
     )
       asked.push({
         questionId: question.id,
-        headline: questionText(question).headline,
+        // Shown as plain words, never rendered, so a link is its label.
+        headline: plainWords(questionText(question).headline),
         text,
       });
   }
@@ -2559,6 +2735,18 @@ function replyTarget(
   return card.questions.find(open) ?? null;
 }
 
+/** A turn on the phone from one of the card's files to another (DL-662). */
+interface Turn {
+  /** The card's files as listed when the person turned. */
+  files: readonly KanbanAttachment[];
+  /** The control turned with, owed focus once the file opens. */
+  focus: string | undefined;
+  /** Tells the file turned from that this turn is over. */
+  over: () => void;
+  /** The open this turn asked for, so ending it ends only that open. */
+  opening: Opening;
+}
+
 /**
  * Fills the box it is placed in: the board's own area, which the board gives
  * up while a card is shown. Renders nothing while no card is.
@@ -2612,8 +2800,11 @@ export function KanbanCardDetail({
   recipientsDefault = NO_NAMES,
   participants = NO_NAMES,
   aliases = NO_ALIASES,
+  boardCards = NO_CARDS,
   barEnd,
 }: {
+  /** Every card the board holds, to name a link to another card by. */
+  boardCards?: readonly DetailCard[];
   /**
    * Why no change can be made now (the computer cannot be reached); null
    * when changes can be made. Said in the reply box's place, and every
@@ -2670,18 +2861,62 @@ export function KanbanCardDetail({
   // One store per open card: its blobs are released when the card closes.
   const [store, setStore] = useState<AttachmentStore | null>(null);
   const [opening, setOpening] = useState<Opening | null>(null);
+  // On the phone: the card's files as listed when the person turned from one
+  // of them, and the control turned with, while the file turned to opens
+  // (DL-662).
+  const turning = useRef<Turn | null>(null);
+  const endTurn = (): void => {
+    const turn = turning.current;
+    turning.current = null;
+    turn?.over();
+  };
+  // The files this card opened on the phone, each with its card. Unlinked
+  // from the card when it closes: a way through the files of a card no
+  // longer open would lead nowhere.
+  const cardLinks = useRef(new Map<string, LinkedFile>());
+  // A linked file's pinned lines, previewed or full size.
+  const [linked, setLinked] = useState<{
+    opening: LinkedFileOpening;
+    view: "preview" | "full";
+  } | null>(null);
   // Counts the person's answers to "trust this file?" while the card is open.
   const [answers, setAnswers] = useState(0);
   useEffect(() => {
     setOpening(null);
+    setLinked(null);
+    // A turn on another card, or none: over either way.
+    const ended = turning.current;
+    turning.current = null;
+    ended?.over();
     if (cardId === null) return;
     const opened = createAttachmentStore(client);
     setStore(opened);
+    const links = cardLinks.current;
     return () => {
+      const left = turning.current;
+      turning.current = null;
+      left?.over();
       opened.dispose();
       setStore((s) => (s === opened ? null : s));
+      for (const [path, l] of links) {
+        if (fileLinkedAt(path) === l) {
+          linkFile(path, {
+            mediaType: l.mediaType,
+            read: l.read,
+            attachment: l.attachment,
+            cardId: l.cardId,
+          });
+        }
+      }
+      links.clear();
     };
   }, [client, cardId]);
+  // A file of this card shown without it, as after a relaunch, is linked to
+  // it again once it opens: the file turns through the card's files again,
+  // with Mark up, and back from it is this card (DL-662, DL-664).
+  const relinkRef = useRef<
+    ((path: string, a: KanbanAttachment) => void) | null
+  >(null);
 
   // What this reader sent from a card, by question (`QuestionItem`). Keyed by
   // card, as the message above is.
@@ -2854,6 +3089,35 @@ export function KanbanCardDetail({
   };
 
   const cardFiles = card?.attachments ?? [];
+  const openLink = useMemo(
+    () =>
+      card === null
+        ? null
+        : linkOpener(card, (opening) => setLinked({ opening, view: "full" })),
+    [card],
+  );
+  // Space previews like Finder on the desktop; the phone opens by a tap.
+  const previewLink = useMemo(
+    () =>
+      card === null || isPhoneBuild()
+        ? null
+        : linkPreviewer(card, (opening) =>
+            setLinked({ opening, view: "preview" }),
+          ),
+    [card],
+  );
+  const linkStatus = useLinkStatus(client, card);
+  const linkRows = useMemo<LinkRowHost | null>(
+    () =>
+      card === null ? null : { card, board: boardCards, status: linkStatus },
+    [card, boardCards, linkStatus],
+  );
+  // Worked out from the card as it is now, so a name that joins later marks
+  // the words already written (C5.5).
+  const namesOnCard = useMemo(
+    () => (card === null ? null : onCard(card, aliases)),
+    [card, aliases],
+  );
   const workingFolder = useWorkingFolder((s) => s.folder);
   // The project files are said from: where new ones are saved, else the
   // folder being worked in.
@@ -2930,6 +3194,22 @@ export function KanbanCardDetail({
   // Re-decided when the keyboard or a turn resizes the panel, and when the
   // card's header or answer box may have changed.
   const [panel, setPanel] = useState<HTMLElement | null>(null);
+  // After every render: the card lists its files only once they are drawn,
+  // and the order they are drawn in is the order the file turns through.
+  useEffect(() => {
+    if (card === null || panel === null || !isPhoneBuild()) return;
+    const waiting = filesOfCard(card.id).filter(
+      ([, l]) => l.card === undefined,
+    );
+    if (waiting.length === 0) return;
+    const listed = filesAsListed(panel, everyFile(card));
+    if (listed.length === 0) return;
+    for (const [path, l] of waiting) {
+      const id = l.attachment?.attachment_id;
+      const a = listed.find((f) => f.attachment_id === id);
+      if (a !== undefined) relinkRef.current?.(path, a);
+    }
+  });
   const [cardBody, setCardBody] = useState<HTMLDivElement | null>(null);
   // Said on the card's status line, as its other news is.
   const arriving = useArrivingComments(card, cardBody, (cardId, text) =>
@@ -3054,6 +3334,82 @@ export function KanbanCardDetail({
           cardWords,
           titleId,
         );
+  // A card file is read by id, over this card's client: the phone has no path
+  // to a desktop file, and both devices then read it the same way. On the
+  // phone it carries the card, whose files its view turns through, with
+  // Apple's markup a button there (DL-662, DL-664).
+  const linkedOf = (path: string, a: KanbanAttachment): LinkedFile => {
+    const read = () => client.attachmentRead(a.attachment_id, a.size);
+    if (!isPhoneBuild()) return { mediaType: a.media_type, read };
+    const turned = turning.current;
+    turning.current = null;
+    turned?.over();
+    const files = turned?.files ?? filesAsListed(panel, everyFile(card));
+    // The turn made from this file, so leaving it ends only that one.
+    let mine: Turn | null = null;
+    const linked: LinkedFile = {
+      mediaType: a.media_type,
+      read,
+      attachment: a,
+      cardId: card.id,
+      card: {
+        attachment: a,
+        files,
+        turned: turned !== null,
+        focus: turned?.focus,
+        // One open at a time: a turn made while another is under way takes
+        // its place, and that one is over.
+        open: (next, from, focus) =>
+          new Promise<void>((over) => {
+            const before = turning.current;
+            const opening = { attachment: next, opener: from };
+            mine = { files, focus, over, opening };
+            turning.current = mine;
+            before?.over();
+            setOpening(opening);
+          }),
+        stop: () => {
+          const left = mine;
+          if (left === null || turning.current !== left) return;
+          setOpening((now) => (now === left.opening ? null : now));
+          endTurn();
+        },
+        markUp: canMarkUp(a.media_type)
+          ? () => void useMarkupStore.getState().begin(client, card.id, a)
+          : undefined,
+        status: () => <MarkupStatus cardId={card.id} />,
+      },
+    };
+    cardLinks.current.set(path, linked);
+    return linked;
+  };
+  relinkRef.current = (path, a) => {
+    // A relink is no turn: a turn under way stays with the file it is for.
+    const turn = turning.current;
+    turning.current = null;
+    linkFile(path, linkedOf(path, a));
+    turning.current = turn;
+  };
+  // Today's file, where every file opens (DL-651 item 4): never the linked
+  // version. The desktop only: the phone has no way to read today's file.
+  const openCurrent = (a: KanbanAttachment): (() => void) | undefined =>
+    onOpenFile === undefined || isPhoneBuild()
+      ? undefined
+      : () => {
+          client.attachmentTrust(a.attachment_id).then(
+            (trust) => {
+              setLinked(null);
+              onOpenFile(trust.path, {
+                mediaType: a.media_type,
+                read: () => client.attachmentRead(a.attachment_id, a.size),
+              });
+            },
+            (e: unknown) =>
+              toast.error(
+                `Couldn't open the current ${a.file_name}: ${e instanceof Error ? e.message : String(e)}`,
+              ),
+          );
+        };
   // A marked copy landed on a new comment: said where a comment's is.
   const markupSent = (nodeId: string): void => {
     setSaved({ cardId: card.id, text: "Marked copy sent." });
@@ -3062,15 +3418,19 @@ export function KanbanCardDetail({
     onAnswered();
   };
   return (
-    <AttachmentContext.Provider
-      value={{
+    <CardHost
+      openLink={openLink}
+      previewLink={previewLink}
+      linkRows={linkRows}
+      namesOnCard={namesOnCard}
+      files={{
         store,
         open: (attachment, opener) => setOpening({ attachment, opener }),
         answers,
         answered: () => setAnswers((n) => n + 1),
         project,
         // Off the phone a copy is marked up in Preview (DL-585 item 3); on
-        // the phone a file is marked up as it opens.
+        // the phone, from the file's own viewer (DL-664).
         markUp: isPhoneBuild()
           ? undefined
           : (a) => void useDesktopMarkup.getState().begin(client, card.id, a),
@@ -3274,7 +3634,7 @@ export function KanbanCardDetail({
                 testId="kanban-card-details"
                 startsOpen={!startsFolded(openOn, "details")}
               >
-                <CardBody text={card.body} />
+                <CardBody text={card.body} links={card.links} />
               </More>
             )}
             {/* In the part that scrolls, so it never takes the thread's or the
@@ -3559,28 +3919,35 @@ export function KanbanCardDetail({
           <CardFileOpen
             opening={opening}
             onOpenFile={
-              onOpenFile &&
-              ((path, a) =>
-                // By id, over this card's client: the phone has no path to a
-                // desktop file, and both devices then read it the same way.
-                onOpenFile(path, {
-                  mediaType: a.media_type,
-                  read: () => client.attachmentRead(a.attachment_id, a.size),
-                }))
+              onOpenFile && ((path, a) => onOpenFile(path, linkedOf(path, a)))
             }
-            // On the phone a picture or PDF opens full screen in Apple's
-            // viewer, with its markup tools on a copy (DL-577, DL-585).
-            onMarkup={
-              isPhoneBuild()
-                ? {
-                    takes: canMarkUp,
-                    open: (a) =>
-                      void useMarkupStore.getState().begin(client, card.id, a),
-                  }
-                : undefined
-            }
-            onDone={() => setOpening(null)}
+            onDone={() => {
+              setOpening(null);
+              // A turn the person declined, or that failed, is over.
+              endTurn();
+            }}
           />
+          {linked !== null &&
+            (linked.view === "preview" ? (
+              <LinkPreview
+                key={linked.opening.attachment.attachment_id}
+                client={client}
+                opening={linked.opening}
+                onClose={() => setLinked(null)}
+                onFull={() =>
+                  setLinked({ opening: linked.opening, view: "full" })
+                }
+                onOpenCurrent={openCurrent(linked.opening.attachment)}
+              />
+            ) : (
+              <LinkFullView
+                key={linked.opening.attachment.attachment_id}
+                client={client}
+                opening={linked.opening}
+                onClose={() => setLinked(null)}
+                onOpenCurrent={openCurrent(linked.opening.attachment)}
+              />
+            ))}
           <PhoneMarkupSheet
             client={client}
             cardId={card.id}
@@ -3603,6 +3970,6 @@ export function KanbanCardDetail({
           />
         </section>
       </BoardNamesContext.Provider>
-    </AttachmentContext.Provider>
+    </CardHost>
   );
 }

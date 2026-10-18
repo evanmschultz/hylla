@@ -2,13 +2,13 @@
 
 import { createHyllaClient } from "@/lib/hylla";
 import { ThemeProvider } from "@/modules/theme";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   cleanup,
   render as renderInto,
   screen,
   waitFor,
 } from "@testing-library/react";
-import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorPane } from "./EditorPane";
@@ -124,6 +124,7 @@ describe("a picture opened from a card, in the editor (DL-456)", () => {
           return {
             pageCount: 0,
             page: () => new Promise(() => {}),
+            text: async () => [],
             close() {},
           };
         }}
@@ -148,6 +149,40 @@ describe("a picture opened from a card, in the editor (DL-456)", () => {
     await screen.findByTestId("editor-pdf");
     expect(container.querySelector(".cm-content")).toBeNull();
     expect(reads).toEqual(["attachment-3"]);
+  });
+
+  // The phone's own camera writes HEIC. The card's thumbnail drew it while
+  // the viewer said "Binary file": the viewer only knew the PNG family.
+  it.each([
+    ["/Users/someone/project/shots/6-photo.heic", "image/heic"],
+    ["/Users/someone/project/shots/6-photo.HEIF", "image/heif"],
+  ])("on the phone, shows a card's %s as a picture", async (path, type) => {
+    vi.stubEnv("MODE", "mobile");
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    linkFile(path, {
+      mediaType: type,
+      read: () => client.attachmentRead("attachment-4", PNG.byteLength),
+    });
+    render(<EditorPane path={path} />);
+    const name = path.split("/").pop() ?? path;
+    const img = await screen.findByRole("img", { name });
+    expect(img.getAttribute("src")).toBe("blob:hylla/choice-01");
+    expect(screen.queryByText("Binary file")).toBeNull();
+    expect(reads).toEqual(["attachment-4"]);
+  });
+
+  // The type read off the bytes is the truth; a name may carry no extension.
+  it("shows a card's file as a picture by its sniffed type, whatever its name", async () => {
+    vi.stubEnv("MODE", "mobile");
+    const path = "/Users/someone/project/shots/IMG_0042";
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    linkFile(path, {
+      mediaType: "image/heic",
+      read: () => client.attachmentRead("attachment-5", PNG.byteLength),
+    });
+    render(<EditorPane path={path} />);
+    await screen.findByRole("img", { name: "IMG_0042" });
+    expect(screen.queryByText("Binary file")).toBeNull();
   });
 
   it("on the phone, says it cannot show a picture no card links", async () => {

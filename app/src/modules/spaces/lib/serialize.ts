@@ -1,4 +1,10 @@
+import type { KanbanAttachment } from "@/lib/hylla";
 import { VIEW_NAME } from "@/lib/viewNames";
+import {
+  relinkCardFile,
+  savedAttachment,
+} from "@/modules/editor/lib/cardFileLink";
+import { linkedFile } from "@/modules/editor/lib/linkedFiles";
 import { givenTitle, sessionName } from "@/modules/tabs/lib/sessionName";
 import { tabMirroring } from "@/modules/tabs/lib/shellTabs";
 import {
@@ -62,9 +68,23 @@ export type SerializedTab =
        */
       sessionTitle?: string;
     }
-  | { kind: "editor"; path: string }
+  /**
+   * `attachment`: the card's file it was read by, read by that id again.
+   * `cardId`: the card it was opened from, opened again under it.
+   */
+  | {
+      kind: "editor";
+      path: string;
+      attachment?: KanbanAttachment;
+      cardId?: string;
+    }
   | { kind: "preview"; url: string }
-  | { kind: "markdown"; path: string }
+  | {
+      kind: "markdown";
+      path: string;
+      attachment?: KanbanAttachment;
+      cardId?: string;
+    }
   | { kind: "feature"; feature: FeatureKind }
   /** The Welcome screen: a relaunch shows it again where it was, never a shell. */
   | { kind: "home" }
@@ -167,11 +187,19 @@ function serializeTab(tab: Tab, ptyOf: PtyOf): SerializedTab | null {
         ...(tab.sessionTitle && { sessionTitle: tab.sessionTitle }),
       };
     case "editor":
-      return { kind: "editor", path: tab.path };
+    case "markdown": {
+      const link = linkedFile(tab.path);
+      const attachment = link?.attachment;
+      const cardId = link?.cardId;
+      return {
+        kind: tab.kind,
+        path: tab.path,
+        ...(attachment !== undefined && { attachment }),
+        ...(attachment !== undefined && cardId !== undefined && { cardId }),
+      };
+    }
     case "preview":
       return { kind: "preview", url: tab.url };
-    case "markdown":
-      return { kind: "markdown", path: tab.path };
     case "graph":
     case "kanban":
       return { kind: "feature", feature: tab.kind };
@@ -299,6 +327,16 @@ function mirrorTab(
   };
 }
 
+/**
+ * A card's file is read again by the attachment id it was read by; a saved
+ * record that is no attachment leaves the file to be read as any other.
+ */
+function relink(path: string, saved: unknown, cardId: unknown): void {
+  const a = savedAttachment(saved);
+  if (a === null) return;
+  relinkCardFile(path, a, typeof cardId === "string" ? cardId : undefined);
+}
+
 function hydrateTab(
   s: SerializedTab,
   spaceId: string,
@@ -373,6 +411,7 @@ function hydrateTab(
       } satisfies TerminalTab;
     }
     case "editor":
+      relink(s.path, s.attachment, s.cardId);
       return {
         id: allocId(),
         kind: "editor",
@@ -393,6 +432,7 @@ function hydrateTab(
         url: s.url,
       } satisfies PreviewTab;
     case "markdown":
+      relink(s.path, s.attachment, s.cardId);
       return {
         id: allocId(),
         kind: "markdown",

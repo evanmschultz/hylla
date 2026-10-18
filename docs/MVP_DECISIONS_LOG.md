@@ -19791,3 +19791,457 @@ a write separate from the edit; a no-change edit adds a version or a thread line
 
 Broken if: a terminal is hidden from, or refused to, a paired phone because another device opened it;
 any per-terminal phone owner survives in the code or the docs.
+
+## DL-657 · THE PHONE STAYS ON THE TERMINAL IT CHOSE; THE DEVICE THAT OPENS A TERMINAL HOLDS IT FIRST (orchestrator-ruled 2026-10-16, card 8e951b6c; reads DL-653 and the "both live" ruling of 2026-09-19)
+
+1. A phone showing a terminal it opened or picked from the list stays on it, through desktop tab
+   switches, desktop quits and relaunches. Only the phone's "On screen" choice follows the tab the
+   desktop shows; that is what the choice means.
+2. Opening a terminal counts as interacting with it, so the device that opened it holds control
+   first. The other side shows its usual "has control" state until it types or taps.
+
+Broken if: a phone that picked a terminal is moved to another without the person asking; a terminal
+the phone just opened says the desktop has control.
+
+## DL-658 · AGENT LINKS: PINNED TO THE COMMIT THEY ARE MADE AT, ON EVERY BOARD WRITE, TAUGHT EVERYWHERE THE AGENT LOOKS (orchestrator-ruled 2026-10-16, card 6d2d4f68; reads DL-644 items 4 and 8 and DL-650; amends the links plan's MCP section)
+
+1. An agent's file link pins the commit HEAD is at when the link is made, as a person's does. The
+   plan's optional `commit` parameter is dropped: DL-644 item 4 says "pinned to the git commit it
+   was made at", and a link to an older commit is not that.
+2. Every MCP tool that writes an item DL-650 names (card body, comment, question, answer, outcome)
+   takes `links`, the batch tools' items included. One rule for every write, no exceptions to learn.
+3. The linking text reaches an agent wherever it reads tool docs: the tool description, the `links`
+   argument's description, and the tool-level text of every shipped lagom policy that overrides a
+   board tool's description. A test reads a sealed agent's real `tools/list` and finds it.
+4. The plan's "real agent makes a correct link from the docs alone" probe runs as a Claude Code
+   workflow agent over the lane's MCP server, transcript kept. Not headless `claude -p`, which
+   bills the API key.
+
+Broken if: an agent can pin a link to a commit other than HEAD's; a board write that DL-650 names has
+no `links`; a sealed agent's `tools/list` carries no linking text; the probe is skipped or run through
+`claude -p`.
+
+## DL-659 · "ON SCREEN" MARKS WHAT THE DEVICE ITSELF SHOWS; NO FOLLOW MODE IS OWED; A FORGOTTEN TERMINAL IS ANNOUNCED BY THE TERMINAL SERVICE (orchestrator-ruled 2026-10-16, card 8e951b6c; amends DL-657 item 1; reads DL-656)
+
+1. DL-657 item 1's second sentence ("only the phone's 'On screen' choice follows the tab the desktop
+   shows") rested on a choice that does not exist. Round 9 read the code: "On screen" marks the
+   terminal the device itself shows, on the phone and on the desktop, and nothing follows anything.
+   No ruling of the developer's asks for a follow mode. The sentence is struck; nothing is owed for
+   it. A phone moves only when its person taps. A "follow the computer" choice would be a new feature
+   for the developer to ask for.
+2. When a terminal leaves the terminal service's list by any path (closed by an agent over MCP after
+   its shell ended, forgotten, closed by a phone), every desktop and phone list learns at once
+   (DL-656). The service owns the list, so the service announces each add and remove to every
+   listener; the app does not infer it from its own connections. Built as its own card after the
+   sessiond lane lands, with the lane's ignored test as its first red.
+3. The `/ws` terminal route has no shipped caller (two independent reads). It is removed with its
+   test-only client on that same card, after one more refutation pass at removal time.
+
+Broken if: a phone moves to another terminal without its person tapping; a terminal an agent closes
+stays listed on any device; `/ws` ships with no caller.
+
+## DL-660 · CONTROL OUTLIVES A RECONNECT; A CLOSED TERMINAL STAYS CLOSED; THE PHONE REOPENS WHERE IT WAS (orchestrator-ruled 2026-10-16, card 8e951b6c; reads DL-645, DL-656, DL-657 item 2)
+
+1. Who holds control of a terminal is the terminal's state, kept with it in the session daemon. A
+   desktop relaunch, a phone reopen or a dropped link does not hand control to anyone. It moves only
+   when a person types or taps on the other side (DL-657 item 2: the opener holds it first).
+2. A terminal closed from any device is closed everywhere: no list on any device shows it, and no
+   relaunch brings it back as a new shell. A desktop tab whose shell ended may say so until the
+   person dismisses it; it never restarts on its own.
+3. Reopening or unlocking the phone app returns to what it showed last (its terminal, or the board).
+   It does not jump to the board.
+
+Broken if: a reconnect alone moves control; a terminal closed from the phone reappears on any list or
+after a relaunch; the phone app opens on the board when it last showed a terminal.
+
+## DL-661 · A TAB NOBODY CLOSED IS NEVER DROPPED SILENTLY (orchestrator-ruled 2026-10-16, card 8e951b6c; reads DL-660 item 2)
+
+1. DL-660 item 2 covers a terminal a person CLOSED. Only that terminal leaves every list and every
+   saved layout.
+2. A saved tab whose shell is gone for any other reason (the Mac restarted, the terminal service
+   stopped or could not be read) stays. It says plainly that its shell ended and why, and offers to
+   start a new shell. It never restarts on its own and never vanishes without a word.
+3. When the app cannot read which shells are live, it changes no saved tab and says it could not
+   read them (fail loud).
+4. A phone-opened terminal shows "Connecting…" until its first screen arrives; control (DL-657 item
+   2) is shown once it is live.
+
+Broken if: a launch after a restart or a failed read leaves fewer tabs than were saved, with no
+message; a tab nobody closed starts a shell by itself.
+
+## DL-662 · ON A PHONE, AN OPEN FILE SWIPES TO THE CARD'S NEXT FILE; BACK FROM THE FIRST RETURNS TO THE CARD (dev-ruled 2026-10-16, card b103be83 "Q: do links look right?"; reads DL-556 item 4, DL-575)
+
+His words: "when the attachments are open, I can't swipe between them. Swiping left and right
+should move through them, and if you are on the first one, swiping left goes back to card. The
+swipe left being like a browser back isn't working at all yet."
+
+1. With a card's file open full screen on a phone, a sideways swipe moves to the card's next or
+   previous file, in the order the card lists them, as Photos does.
+2. The back swipe (a browser's back) on the first file returns to the card, where the person was.
+   Back works everywhere the phone has a back arrow (DL-556 item 4: swipe-back stays); today it
+   does not work at all, which is a defect, not a design.
+3. A zoomed-in file pans first; a swipe only changes file once the view is at its edge, so zoom and
+   swipe never fight (DL-575).
+
+Broken if: an open file cannot swipe to the card's other files; the back swipe does nothing on any
+phone screen that has a back arrow; a swipe meant to pan a zoomed file changes file.
+
+## DL-663 · A TEST APP'S DOCK TILE IS FINE WHILE IT WORKS; IT IS GONE THE MOMENT NOTHING NEEDS IT (dev-ruled 2026-10-16, card 0dccb2f2; keeps DL-630)
+
+His words: "the tiles don't matter, it is that they need to be cleaned up as soon as they aren't
+needed. That seems simpler than the less option. If it is, just do that, don't waste time chasing
+something when the simple use right there!"
+
+1. DL-630 stands: lane and test apps keep a Dock icon while they run, so their windows park on D.
+2. Every lane and test app quits as soon as nothing needs it: when its test ends (pass, fail,
+   timeout or crash), and when the agent or job that started it ends. Release is tied to its owner,
+   never to a timer.
+3. The simplest mechanism wins; no pooling of identities.
+
+Broken if: a lane or test app is still running after the test or agent that started it has ended.
+
+## DL-664 · ON A PHONE, EVERY CARD FILE OPENS IN HYLLA'S OWN VIEWER; APPLE'S MARKUP IS A BUTTON (dev-ruled 2026-10-16, card 861fc357, answer "1. That is the simplest to build right?"; amends DL-585 item 8, carries out DL-662)
+
+1. Pictures (PNG, JPEG, HEIC/HEIF) and PDFs on a phone open in Hylla's own full-screen viewer, as
+   text and code already do, so one viewer swipes between all of a card's files and goes back to
+   the card (DL-662). It pinches and pans (DL-575).
+2. Markup (DL-577) stays Apple's: a "Mark up" button in the viewer opens Apple's markup on that file;
+   saving works as DL-585 rules. Apple's viewer is no longer what a tap on a file opens; DL-585 item
+   8 (Done or a swipe closes it) now applies only inside markup.
+
+Broken if: a tap on a card picture or PDF on a phone opens Apple's viewer; markup is no longer
+reachable from an open picture or PDF.
+
+## DL-665 · SUB-CARDS SHOW INSIDE THEIR PARENT WITH A STATUS BUBBLE; THE NARROWER RULE WINS; A RUNNING APPLET IS SEPARATE FROM ITS SOURCE (dev-ruled 2026-10-16, card dd6e5d83, "Yes to both! Go!"; carries out DL-642; orchestrator and planner agreed on the card)
+
+1. Cards are cards all the way down, joined by pointers; only the view changes. By default a
+   sub-card shows inside its parent, and the parent carries a status bubble counting its children
+   by column. Showing sub-cards as their own board cards (with a chip naming the parent) is a view
+   the person can turn on. Attach and detach change the relationship, never the child's identity,
+   from the screen and from MCP alike.
+2. Moving a parent never moves its children: each child keeps its own column, and the bubble counts
+   them.
+3. When rules at two levels disagree, the narrower place's rule wins, and a conflict errors loudly
+   and clearly. An agent may only make a rule stricter; loosening one needs the developer's yes.
+4. A running applet is modelled separately from the code project that made it, with an explicit link
+   between them. Running it, or attaching its card, grants no access to that source; an applet agent
+   edits the source only under a declared authority naming that project and branch (DL-340, DL-343).
+
+Broken if: a sub-card is shown only as its own board card with no way to see it inside its parent;
+a parent shows no count of its children's status; moving a parent moves a child; a looser outer
+rule overrides a narrower one silently; running an applet grants edit access to its source.
+
+## DL-666 · ONLY WHAT CHANGED IS REDONE: A CONTENT EMBEDDING FOLLOWS ITS OWN BYTES; STRUCTURAL IS FAST; EMBEDDINGS RUN AT API SPEED; SUMMARY PROPAGATION IS REDESIGNED (dev-ruled 2026-10-16, card 2adbf359; answers the DL-629 review's question a; amends DL-348 item 3 for summaries, design owed)
+
+His words, in part: "What you are describing is for summaries, NOT embeddings. Embeddings don't
+change for the content … ONLY the nodes that had their specific code get changed get updated … we
+can't redo things that didn't change!!! And those steps NEED to be FAST AND CHEAP!!! Structural needs
+to be STUPID fast, and the ONLY thing slowing embeddings is api speed … It is ONLY summaries that
+gets the limitations because they need the context from below."
+
+1. **A content embedding depends on its node's own content and nothing else.** A node gets a new
+   version (its window closes, a new node with new edges opens) and a new content vector ONLY when
+   its own content changed. A node whose content did not change is not re-versioned and not
+   re-embedded, whatever changed around it.
+2. **What changed is decided by git for git-tracked files and by byte comparison otherwise.** A
+   dirty git tree is still refused (DL-234 family), except files Hylla ignores or temporarily
+   ignores.
+3. **Structural ingest must be very fast**, and only changed files and what links into them are
+   asked of the language servers (DL-640 item 2).
+4. **Content embeddings need no context and start as soon as structural ingest succeeds**, all of
+   them at once, limited only by the provider; back off only when a response says to. No embedding
+   or summary runs if structural ingest failed.
+5. **Summaries:** the blanket rule "a change re-summarises everything above it" (DL-348 item 3) is
+   wasteful and will be replaced by a declared decision step: a user-chosen, small, fast model
+   judges, with a confidence score and declared escalation (to a configured agent or the person),
+   whether a node's summary is still accurate after a change below it or in an external dependency
+   it uses; and which children or files feed a container's summary at all (e.g. a Makefile need
+   not). Where no new summary is needed, no new version is made and nothing above is touched. The
+   design is owed by the planner and the developer on its own card; until it is ruled, the
+   current summary behaviour stays and this lane does not change it.
+6. Non-code and non-git sources follow later; git-tracked code comes first.
+
+Broken if: an update re-embeds or re-versions a node whose own content did not change; embeddings
+wait on anything but a successful structural ingest and the provider; a change outside git is
+missed by the byte comparison.
+
+## DL-667 · THE SUMMARY CHECKER'S UNCERTAINTY IS DECLARED POLICY, FULLY CONFIGURABLE IN MVP; THE SHIPPED DEFAULT REGENERATES (dev-ruled 2026-10-16, card 35f40e8a; orchestrator and planner joint question; carries out DL-666 item 5 in part)
+
+His words: "Default is regenerate above threshold, configurable!!! But, we also ship the full
+configurable set in mvp, users decide what the threshold is, and when it regenerates vs escalates.
+We build the infrastructure, users decide what to do with it and they can have it escalate to an
+agent, or them directly, or both!"
+
+1. A user-declared checker judges whether a summary is still accurate and returns still valid,
+   update needed or uncertain, with evidence and a confidence.
+2. The whole policy ships configurable in MVP: the person sets the confidence threshold, and when
+   to regenerate versus escalate, and where escalation goes: a configured agent, the person, or
+   both.
+3. The shipped default (a user-editable definition, never compiled in) is, in his words,
+   "regenerate above threshold, configurable". No number is chosen. What the score measures and
+   which side of the threshold regenerates are defined in the design before anything is built,
+   never assumed. A failed check or missing evidence never marks a summary fresh; it follows the
+   declared regenerate or escalate action.
+4. Hylla builds the infrastructure and enforces the declaration; it chooses no model or number.
+
+Broken if: any part of the policy is compiled in or missing from MVP; an uncertain or failed check
+marks a summary fresh by default; escalation cannot reach both an agent and the person.
+
+## DL-668 · THE SUMMARY CHECKER RETURNS A VERDICT AND A CONFIDENCE IN THAT VERDICT; REUSE NEEDS A CONFIDENT "STILL VALID" (dev-ruled 2026-10-16, card 75960cc4, option B; supersedes DL-667 item 3's "regenerate above threshold" wording)
+
+His words: "I would rather update what I said and make sure we update everything, so we stay
+consistent with best practices and established norms than fit something based off of my sloppy
+telling of my idea … The point is we do what is common, established, best practices for this kind of
+thing so no human or agent needs to rethink things to understand it, and we make sure all our docs
+and plans and code match!"
+
+1. The checker returns a verdict (still valid, update needed or uncertain), a confidence in that
+   stated verdict, and its evidence. Higher confidence means more certainty, never "more need".
+2. A summary is reused only when the verdict is still valid, the evidence is sufficient and the
+   confidence meets the user-declared reuse threshold.
+3. Otherwise the user-editable policy decides: regenerate, or escalate to a configured agent, the
+   person, or both; it may act on verdict and confidence together. The shipped default regenerates
+   whenever reuse is not justified. A failed check or missing evidence never certifies freshness.
+4. No number is chosen. A model's self-reported confidence is not a calibrated guarantee; decisions
+   are tested on fixtures for false "still valid" before any threshold is called reliable.
+5. DL-667 stands otherwise: the whole policy is configurable in MVP and nothing is compiled in.
+
+Broken if: a summary is reused without a confident still-valid verdict; a high confidence is read as
+need to regenerate; a failed or evidence-free check keeps a summary as fresh; the policy cannot
+choose regenerate versus escalate.
+
+## DL-669 · HOW DL-666 IS CARRIED OUT: BOUNDED DECLARED CONCURRENCY, EDGES CLOSE AND REOPEN, VECTORS FOLLOW THE ACTIVE CONFIG, A CONTAINER'S OWN CONTENT (orchestrator-ruled 2026-10-16 with the planner, card 812b0ade; reads DL-666, DL-217, DL-348 items 6 and 8, DL-640, HYLLA.md §3 and §8)
+
+1. "Limited only by the provider" (DL-666 item 4) is carried out as declared, bounded and
+   cancellable concurrency that backs off on real pressure from the provider, the system (file
+   handles, timeouts) or the language servers. No default number or back-off algorithm is ruled by
+   this entry; both are declarations.
+2. An edge whose endpoint re-versions closes and reopens (DL-217 as ruled). Byte positions leave a
+   node's identity but stay stored, with history, for GDD and the language servers.
+3. When the active embedding configuration changes, every node visible to a read that lacks a vector
+   for that configuration is re-embedded; historical vectors keep their real provenance ("unknown"
+   where it was never recorded) and stay readable by as-of and pinned reads.
+4. A container's change key is its own bytes with its children's spans left out, defined per language
+   unit rule; this is a key only, never a change to stored or reproducible content, and no fallback
+   hashes the whole span under the name "own content".
+5. DL-666 is the outcome of the DL-629 review for the change-key, vector-store, position and
+   embedding-scheduling work; slot anchors and interstitial ids stay held for that review. How a
+   kept summary is tied to changed dependency context, without falsifying history, is designed on
+   the summary card (DL-666 item 5) before the slices that touch it are built.
+
+Broken if: embedding work is unbounded or cannot be cancelled; an edge keeps pointing at a closed
+version; a config change leaves an open node without a searchable vector; a child's edit changes its
+container's key.
+
+## DL-670 · THE PHONE COPY'S PROJECT AND APPLET CHOICES SHIP NOW, ACCEPTING ONLY "ALL" (dev-ruled 2026-10-16, card 20e05762, answer "Ok"; carries out DL-635 item 2)
+
+1. The per-device phone-copy settings for project and applet ship now and accept only "all"; any
+   other value is refused by name.
+2. Real choices are added when projects (DL-643) and applets exist, on a linked card.
+3. Column and lazy/full choices ship now, unaffected.
+
+Broken if: a project or applet value other than "all" is accepted before projects or applets exist.
+
+## DL-671 · THE REMOTE DEVELOPMENT HOST IS BUILT LATER ON ITS OWN CARD, AND RECONSIDERED FOR MVP BEFORE RELEASE (dev-ruled 2026-10-16, card 3845d04a; narrows DL-635 item 3 for the phone-copy lane only)
+
+His words: "Later, but, prerelease card needs this info a planner needs it so we can decide on
+making remote possible, as I feel it will be impactful as mvp. But, it doesn't delay our current
+work."
+
+1. The phone-copy lane does not build the remote-development-host side of DL-635 item 3; a linked
+   card does, once remote hosts exist.
+2. This is not a post-MVP deferral: whether remote hosts are in MVP is decided in the full planning
+   session, from a prerelease checklist item and the planning document.
+3. Nothing current waits on it.
+
+Broken if: remote development hosts are dropped from MVP without that planning-session decision; the
+phone-copy lane is held for them.
+
+## DL-672 · OUR STYLE IS ABOUT 80% ASD-STE100, THE KARPATHY WAY, STATED BRIEFLY IN BOTH PROJECTS' CLAUDE.MD (dev-ruled, card ebbf625e; recorded 2026-10-16 from the docs audit, card 48944c51; carries out DL-623 item 3)
+
+His words on card ebbf625e: "karpathy art-ste 100 (80%) … clear and briefly said in the claude md's
+for both projects". The two writing guides in `.hylla/attachments` say "about 80% ASD-STE100, as
+suggested by Andrej Karpathy on October 2, 2026" and that it "does not claim formal compliance".
+
+1. DL-623 item 3's ASD-STE100 default means about 80% of it: short sentences, one idea each, common
+   words, active voice, plain verbs; full formal compliance is not claimed.
+2. It is stated briefly in `main/CLAUDE.md` and in valv's `CLAUDE.md`, and in HYLLA.md and
+   CONTRIBUTING.md where contributors and agents load it.
+3. DL-623 item 3's scope stands: users may change or remove it in their own prompts, and Hylla never
+   overrides a user's CLAUDE.md, AGENTS.md or agent files.
+
+Broken if: a CLAUDE.md, HYLLA.md or CONTRIBUTING.md that agents or contributors load does not state
+the style; the style is claimed as formal ASD-STE100 compliance.
+
+## DL-673 · INGEST REFUSES A REPO WITH UNCOMMITTED CHANGES, EXCEPT HYLLA-IGNORED FILES (dev-ruled 2026-10-16, card 625c2d17, answer "B"; supersedes DL-611 item 2, confirms DL-666 item 2)
+
+1. Ingest refuses, loudly and before any write, while files it would include have uncommitted
+   changes. Files Hylla ignores or temporarily ignores do not count.
+2. The ingest `allow_dirty` escape hatch is retired on every ingest surface (CLI, MCP, app). A GDD
+   permission with a similar name is judged on its own surface, never removed by name.
+3. Committed-object reads (DL-611) stay the mechanism; if every ingest input, language servers
+   included, is later proven tied to the declared commit, the developer may revisit this.
+
+Broken if: an ingest of a repo with uncommitted included changes proceeds; an ingest surface still
+accepts `allow_dirty`.
+
+## DL-674 · THE PROTOTYPE GRAPH IS TEMPORARY; HYLLA'S GRAPH LOOK IS PICKED BY THE DEVELOPER FROM OPTIONS, OVER ROUNDS OF SCREENSHOTS (dev-ruled 2026-10-17, card 106e050e; card 89d1c7c0 carries it)
+
+His words: "this can't be what we do"; "as I use this version and accept it, temporarily. I still
+expect the final to go through extensive rounds of us talking about screenshots of examples and so
+on to get it right!"; "I NEED to see many options to pick."
+
+1. Using the planning prototype's graph is temporary use, never acceptance of how Hylla's graph
+   looks or behaves.
+2. No graph look or interaction is built into Hylla until he picks it from several real options,
+   shown as screenshots on the board, desktop and phone, over as many rounds as it takes.
+3. The glow he liked is amplified, never reduced (restating his earlier ask); earlier visual
+   evidence is compared before it changes.
+4. Zoom and pan never grab a node or edge by accident; things minimize well.
+5. Candidates only, to show as options, not ruled: no modal for node or edge info; double-click on
+   desktop and long-press on iOS to show a node's or edge's info and its connected nodes.
+
+Broken if: a graph look or interaction ships in Hylla without his pick from shown options; the
+prototype is cited as accepted design; the glow is reduced.
+
+## DL-675 · WORK LANDS ON MAIN THROUGH A PULL REQUEST, NEVER A DIRECT PUSH; CI ON IT RUNS ONLY WHAT THE CHANGE NEEDS (dev-ruled 2026-10-17, card 00c02a05, answer "Yes"; supersedes DL-436 item 2's direct push; card da64e06f carries it)
+
+His words: "Push to main should. But we shouldn't be pushing to main right?… wouldn't that actually
+be best practices?" Asked on card 00c02a05, he answered "Yes".
+
+1. Every landing batch goes to main as ONE pull request. Nobody pushes straight to main, and main's
+   protection is never bypassed.
+2. CI on the pull request runs only the jobs its changed paths need, from the same change map the
+   local gate uses (`cargo xtask gate-plan`, DL-440). An unknown path still runs everything.
+3. The pull request merges only when its checks are green. A merge into main does not re-run
+   the whole CI.
+4. The local gate (`GATE_RESULT: PASS`) still runs before the pull request is opened. The two checks
+   of DL-436 item 2 stay: the local gate first, then hosted CI, watched.
+5. The nightly runs stay as they are until he rules on their cost (card da64e06f).
+6. Until the change-only CI and the pull-request flow are built, pushes keep the DL-436 item 2 route,
+   and each one is named on card da64e06f.
+
+Broken if: a commit reaches main without a pull request after the flow is built; main's protection
+is bypassed; CI on a pull request runs a job its changed paths cannot affect; a red pull request
+merges.
+
+## DL-676 · THE LOCAL GATE IS LIGHT AND CHANGE-ONLY; THE PULL REQUEST'S CI RUNS THE HEAVY TIERS; REVIEWS 0; A BUILD-ONLY CACHE WARM ON MAIN (dev-ruled 2026-10-17, card ab854c2b, answer "Yes to all"; amends DL-440 and DL-602 item 1; carries out DL-675; card da64e06f builds it)
+
+His words: "should we lower the prepush gate stuff so it doesn't over load my system and we rely more
+on gh… I would want the repo to expect contributors and even myself to do it locally before
+remote… I just want the race to mvp to speed up."
+
+1. Local and hosted checks select their work from ONE change map (`xtask/src/gate_map.rs`). The
+   second map in `xtask/src/ci_job.rs` goes. An unknown path still selects everything.
+2. The local gate, run before a pull request, is light: format, clippy and unit tests of the changed
+   crates, the changed area's front-end unit tests, and the typecheck. Contributors and the
+   maintainer run it before anything goes remote.
+3. The pull request's CI runs the same, plus the heavy tiers: the macOS Tauri suites, the e2e matrix,
+   the foundation tests and the security scans. The full e2e matrix of DL-602 item 1 moves there.
+4. A lane's independent check has already run its tests on its tree; the local gate does not run them
+   again on the same tree.
+5. A root `Cargo.toml` or `Cargo.lock` change selects only the crates whose resolved dependencies
+   changed, from the resolve graph; toolchain, profile, lint, member and patch changes still select
+   everything.
+6. The ruleset on main requires 0 approving reviews (GitHub forbids self-approval and he is the
+   only code owner). The required checks stay, plus one roll-up check, `ci-result`, so a skipped
+   job never blocks a merge.
+7. A merge into main runs one build-only job that warms the shared cache; it runs no tests.
+
+Broken if: the local gate and CI select from different maps; the local gate runs a heavy tier that
+the pull request's CI owns; a lock change selects every crate when the resolve graph shows fewer;
+a skipped job blocks a merge; a merge into main runs tests.
+
+## DL-677 · A PHONE CARD FILE IS TRULY FULL SCREEN, ZOOMS BY PINCH ALONE, ASKS NO TRUST INSIDE A TRUSTED FOLDER, OPENS EACH KIND IN HYLLA'S OWN VIEWER, AND CAN BE SEARCHED (dev-ruled 2026-10-17, card 63aadc07; restates DL-428, DL-459, DL-575 and DL-664 after the build broke them)
+
+His words: "It is supposed to be full screen and look nice like before, you just press the image and
+get the options for markup and so on. Not some weird screen the contains the image in a smaller
+screen. And why the hell do I still need to trust every fucking attachment… files are supposed to
+use the vs code model… for the pinch zoom, you just pinch and zoom. Not some buttons. It should be
+like any file viewer iOS normal… I need to see how a pdf and Md and code file work… we are supposed
+to be opening them in the normal hylla app file viewer and editor. Also, search within file is
+needed. And if embeddings enrichment was done in the file, that should be an option for searching
+within the file, and or within the attachments."
+
+1. An open card file fills the whole screen, edge to edge, as in Photos or Files. No frame, no
+   smaller inner view. A tap shows or hides the controls (Mark up and the others); the file never
+   shrinks to make room for them.
+2. Zoom is a pinch and a double tap, as in any iOS viewer. No zoom buttons.
+3. Trust is the VS Code model on every surface (DL-428, DL-459): a file inside a trusted folder
+   never asks. A card's attachments live in the repo (DL-473), so they never ask when that repo is
+   trusted. A per-attachment trust prompt is a defect.
+4. A PDF, a Markdown file and a code file open in Hylla's normal file viewer and editor, the same
+   one the app uses elsewhere, in the same swipe set (DL-662, DL-664). He sees screenshots of each
+   before it is called done.
+5. Search within the open file is required: find text, with next and previous.
+6. Where the file was ingested with embeddings, the search also offers meaning search, within the
+   file and across the card's attachments. Without embeddings the option is absent and says why.
+
+Broken if: an open card file is shown inside a smaller frame; zoom needs a button; a file inside a
+trusted folder asks for trust; a PDF, Markdown or code file opens in a different viewer from the
+app's own; no search within the open file; meaning search is missing where embeddings exist, or
+offered where they do not.
+
+## DL-678 · A CODE UNIT OWNS THE ATTRIBUTES AND DECORATORS ITS LANGUAGE ATTACHES TO IT (orchestrator ruling 2026-10-17 with the planner, card 812b0ade, under DL-337 item 10; a technical ownership fix inside DL-348, not a scope change)
+
+The ingest plan's question D1 asked whether declaration-owned attributes and decorators (Rust
+`#[...]`, Python `@...`, Java and TypeScript annotations) belong to the unit they decorate. They
+can change behaviour, so leaving them out of a unit is not cosmetic.
+
+1. Where the language's semantics attach an attribute or decorator to a declaration, it travels
+   with that unit: its bytes are part of the unit's content, and an edit span over the unit
+   includes it.
+2. Three declared, per-language controls govern it: whether those bytes are embedded, whether
+   they enter the unit's change key, and whether they are inside the edit span. Embedding them
+   while leaving them out of the change key is refused, because the embedding would then go
+   stale silently.
+3. Doc comments keep their own rule (DL-423); this ruling does not reopen it.
+
+Broken if: a decorator or attribute that the language attaches to a unit is stored outside it; a
+change to one does not re-key its unit when the declaration says it should; embed-on with key-off is
+accepted.
+
+## DL-679 · A SESSION STARTS SMALL; MEMORY, PLANNING AND DEFERRED ITEMS BECOME SMALL BOARD CARDS WITH ONE HOME PER FACT, AFTER A PROVEN NARROW READ (dev-ruled 2026-10-17, card ca331c05, answer "Yes"; orch and planner agreed on card f5b23011)
+
+His words: "Filling context simply starting is NOT something we can have… we could easily add a column
+that is memory, and one for planning… as long as getting things from a nested card can get only that
+nested bit instead of the whole card… agents can get only the specific thing they need fast and
+easy and reducing tokens… keeping it clean and organized and up to date and not stale."
+
+1. A session starts with only what it cannot act without: authority, safety, board communication,
+   its role's limits, and how to find the rest. Machine detail and the large memory index are
+   fetched on demand, by fixed triggers (e.g. machine rules before any build or app action). A
+   required read that fails blocks that action; moving a rule never makes it optional.
+2. Memory, open planning and deferred items become atomic board cards, one home per fact, each
+   with a stable id, subject, scope, a source or ruling link, and links to related cards. A parent
+   card is a short index, never a copy of its children. Never two editable copies of one fact.
+   Constitution detail moves only after its authority and history are agreed; files keep git
+   history, cards keep their own.
+3. First, prove the narrow read: reading a child card returns only that child, not its parent's or
+   siblings' text or the whole thread; search finds a piece without returning all its text; a
+   second agent tries to refute it. If the narrow read is missing, the smallest change to add it
+   comes to him first.
+4. Measured: cold start and compact-then-resume per role, counting tool schemas, auto-loaded files,
+   replayed items and requested reads separately. Budget: a cold start under 70k tokens and under
+   15% of the session's compact window. A budget is never met by cutting rules or dropping unread
+   items.
+5. Order: the narrow-read probe, cold-start measurements, memory moved first, measure again, then
+   the rest.
+
+Broken if: a session's cold start exceeds the budget; a required rule is skipped because its read
+failed; a fact has two editable homes; a child-card read returns its parent's or siblings' bodies;
+content moves before the narrow read is proven.
+
+## DL-680 · ONE TRUSTED-FOLDERS LIST FOR OPENING AND EDITING; A FOLDER'S "DON'T TRUST" BEATS AN OLD PER-FILE "TRUSTED" (dev-ruled 2026-10-17, card eaadf6e4, answer "1. A … 2. A"; reads DL-428, DL-459, DL-534, DL-677)
+
+His words: "1. A. But if no agent has the edit stuff tools from lagom then it doesn't matter. So your
+warning doesn't even need to be said. 2. A"
+
+1. One trusted-folders list serves both opening files and the edit consent gate. Trusting a folder
+   to open a file needs no extra warning about edits: whether an agent can edit is decided by the
+   tools lagom grants it, not by this list alone.
+2. When a folder is marked "don't trust", that wins over any earlier per-file "trusted" answer for a
+   file inside it. A file the person attached themselves still always opens (DL-534).
+
+Broken if: a separate "may open" list appears; a file under a folder marked "don't trust" opens on
+an old per-file answer that was not the person's own attach.

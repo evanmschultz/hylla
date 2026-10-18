@@ -7,6 +7,11 @@ import {
   requestQuestion,
   useOpenBoardOnLinkedQuestion,
 } from "@/lib/questionLink";
+import {
+  askedCard,
+  askForCard,
+  forgetLinkedFiles,
+} from "@/modules/editor/lib/linkedFiles";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
@@ -395,6 +400,30 @@ describe("back goes where the reader came from", () => {
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(screen.queryByTestId("kanban-card-detail")).toBeNull();
     expect(page?.isConnected).toBe(true);
+  });
+});
+
+describe("the card under a file brought back by a relaunch (S9)", () => {
+  afterEach(() => forgetLinkedFiles());
+
+  it("opens the card a shown file asks for, so back from the file is that card", async () => {
+    renderBoard();
+    await screen.findByRole("button", { name: /Beta asks one thing/ });
+    act(() => askForCard(BETA.id));
+    const card = await screen.findByTestId("kanban-card-detail");
+    expect(card.getAttribute("data-card-id")).toBe(BETA.id);
+    // Asked once: the board does not open it again after the person leaves.
+    expect(askedCard()).toBeNull();
+  });
+
+  it("leaves a card the person has open as it is", async () => {
+    renderBoard();
+    await open(/Alpha card/);
+    act(() => askForCard(BETA.id));
+    await waitFor(() => expect(askedCard()).toBeNull());
+    expect(
+      screen.getByTestId("kanban-card-detail").getAttribute("data-card-id"),
+    ).toBe(ALPHA.id);
   });
 });
 

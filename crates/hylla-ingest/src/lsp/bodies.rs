@@ -182,15 +182,20 @@ pub async fn build(
     let mut asked: BTreeSet<NodeId> = BTreeSet::new();
     for answer in answers {
         let found = answer.output.map_err(|e| {
-            e.not_ready(&answer.language, &answer.command, root)
-                .map_or_else(
-                    || DeclaredBodyError::Query {
-                        language: answer.language.clone(),
-                        command: answer.command.clone(),
-                        cause: e.to_string(),
-                    },
-                    DeclaredBodyError::NotReady,
-                )
+            e.not_ready(
+                &answer.language,
+                &answer.command,
+                root,
+                answer.query_bounds.is_some(),
+            )
+            .map_or_else(
+                || DeclaredBodyError::Query {
+                    language: answer.language.clone(),
+                    command: answer.command.clone(),
+                    cause: e.to_string(),
+                },
+                DeclaredBodyError::NotReady,
+            )
         })?;
         if let Some(plan) = queries.get(&answer.language) {
             asked.extend(plan.queries.iter().map(|q| q.node.clone()));
@@ -285,12 +290,23 @@ fn definitions(
         symbols::QueryProgress::new("declared bodies", scope.label(), plan.queries.len());
     for query in &plan.queries {
         progress.tick();
-        for at in client.definition(
-            root.join(&query.path).as_str(),
-            query.document.text(),
-            query.line,
-            query.character,
-        )? {
+        // The position is a body-less declaration's own name in the project,
+        // which a loaded server always resolves to itself at least; a refusal
+        // there is a wrong position or a broken server, so it fails the pass.
+        for at in client
+            .definition(
+                root.join(&query.path).as_str(),
+                query.document.text(),
+                query.line,
+                query.character,
+            )
+            .map_err(PassFailure::asked_at(
+                "declared bodies",
+                &query.path,
+                query.line,
+                query.character,
+            ))?
+        {
             found.push(Answer {
                 of: query.node.clone(),
                 of_path: query.path.clone(),

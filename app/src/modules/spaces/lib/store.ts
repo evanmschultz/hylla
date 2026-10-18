@@ -58,8 +58,11 @@ export async function saveState(id: string, state: SpaceState): Promise<void> {
   await store.set(stateKey(id), state);
 }
 
-/** Writes what is set to the file now, where the phone would wait to. */
-export async function writeNow(): Promise<void> {
+/**
+ * Writes the phone's file now, not after the store's own wait: iOS suspends
+ * an app going to the background, and a kill then loses what still waited.
+ */
+export async function saveSpacesNow(): Promise<void> {
   await store.save();
 }
 

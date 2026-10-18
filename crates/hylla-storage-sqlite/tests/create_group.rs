@@ -73,11 +73,54 @@ fn anchored_group(
     band: i64,
     anchors: BTreeMap<NodeId, VeracityAnchor>,
 ) -> CasExpectation {
+    moving_group(gated, band, anchors, BTreeMap::new())
+}
+
+fn moving_group(
+    gated: &str,
+    band: i64,
+    anchors: BTreeMap<NodeId, VeracityAnchor>,
+    moves: BTreeMap<NodeId, String>,
+) -> CasExpectation {
     CasExpectation {
         node_id: id(gated),
         expected_version_start: Snapshot::committed(band).expect("committed"),
-        intent: CasIntent::CreateGroup { anchors },
+        intent: CasIntent::CreateGroup { anchors, moves },
     }
+}
+
+/// A `refers_to` edge, the kind an edited card moves.
+fn refers(from: &str, to: &str, band: i64) -> Edge {
+    Edge {
+        relation_kind: Some("refers_to".into()),
+        ..link(from, to, band)
+    }
+}
+
+/// `edge` as its open row, closed at `band`.
+fn closed_at(edge: Edge, band: i64) -> Edge {
+    Edge {
+        version: edge
+            .version
+            .close(Snapshot::committed(band).expect("committed"))
+            .expect("close"),
+        ..edge
+    }
+}
+
+/// Every `refers_to` row from `segment`, as `(to, open)`, sorted.
+fn refers_rows(path: &std::path::Path, segment: &str) -> Vec<(String, bool)> {
+    let conn = rusqlite::Connection::open(path).expect("verification connection");
+    let mut stmt = conn
+        .prepare(
+            "SELECT to_id, version_end IS NULL FROM edges
+             WHERE from_id = ?1 AND relation_kind = 'refers_to' ORDER BY to_id, version_start",
+        )
+        .expect("prepare");
+    stmt.query_map([id(segment).as_str()], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("rows")
 }
 
 /// The anchor naming `node` as it was written.
@@ -552,4 +595,172 @@ async fn a_malformed_anchored_group_is_refused_before_any_write() {
         assert_eq!(node_rows(&path, segment), 0, "{segment}");
     }
     assert_eq!(node_rows(&path, "column"), 1, "the anchor is untouched");
+}
+
+/// A card, three nodes it may refer to, and its edge to the first, all at
+/// band 1; returns the card as written.
+async fn card_referring_to_t1(storage: &SqliteStorage) -> Node {
+    let card = node("card", "links t1", 1);
+    storage
+        .apply(batch(
+            vec![
+                card.clone(),
+                node("t1", "one", 1),
+                node("t2", "two", 1),
+                node("t3", "three", 1),
+            ],
+            vec![refers("card", "t1", 1)],
+        ))
+        .await
+        .expect("seed");
+    card
+}
+
+/// An edit of the card at band 2: its new version and its thread line.
+fn card_edit(edges: Vec<Edge>) -> ChangeSet {
+    let mut all = vec![link("line", "card", 2)];
+    all.extend(edges);
+    batch(
+        vec![
+            node("line", "Edited the links.", 2),
+            node("card", "links t2", 2),
+        ],
+        all,
+    )
+}
+
+fn moves_of(segment: &str) -> BTreeMap<NodeId, String> {
+    BTreeMap::from([(id(segment), "refers_to".to_owned())])
+}
+
+/// An edited node opens and closes the edges of the kind it names in the same
+/// write as its new version: the edge to t1 closes and one to t2 opens.
+#[tokio::test]
+async fn an_edit_moves_the_edges_of_its_named_kind_in_the_same_write() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("group-moves.db");
+    let storage = opened(&path).await;
+    let card = card_referring_to_t1(&storage).await;
+
+    storage
+        .apply_cas(
+            card_edit(vec![
+                refers("card", "t2", 2),
+                closed_at(refers("card", "t1", 1), 2),
+            ]),
+            moving_group(
+                "line",
+                2,
+                BTreeMap::from([anchor_of(&card)]),
+                moves_of("card"),
+            ),
+        )
+        .await
+        .expect("the edit and its edges land");
+
+    assert_eq!(
+        refers_rows(&path, "card"),
+        vec![
+            (id("t1").as_str().to_owned(), false),
+            (id("t2").as_str().to_owned(), true),
+        ]
+    );
+    assert_eq!(open_rows(&path, "card"), 1);
+    assert_eq!(node_rows(&path, "line"), 1);
+}
+
+/// Every other edge from an existing node is still refused, and a move that
+/// does not match the rows refuses the whole edit: nothing lands.
+#[tokio::test]
+async fn an_edit_moves_nothing_it_did_not_name() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("group-moves-refused.db");
+    let storage = opened(&path).await;
+    let card = card_referring_to_t1(&storage).await;
+    let anchors = || BTreeMap::from([anchor_of(&card)]);
+
+    let malformed = [
+        (
+            "another kind from the edited node",
+            vec![link("card", "t2", 2)],
+            moves_of("card"),
+        ),
+        (
+            "an edited node that names no move",
+            vec![refers("card", "t2", 2)],
+            BTreeMap::new(),
+        ),
+        (
+            "a move named for a node the write does not edit",
+            vec![refers("card", "t2", 2)],
+            BTreeMap::from([
+                (id("card"), "refers_to".to_owned()),
+                (id("t3"), "refers_to".to_owned()),
+            ]),
+        ),
+        (
+            "an edge opened at another band",
+            vec![refers("card", "t2", 3)],
+            moves_of("card"),
+        ),
+        (
+            "an edge closed at another band",
+            vec![closed_at(refers("card", "t1", 1), 3)],
+            moves_of("card"),
+        ),
+    ];
+    for (what, edges, moves) in malformed {
+        let err = storage
+            .apply_cas(card_edit(edges), moving_group("line", 2, anchors(), moves))
+            .await
+            .expect_err(what);
+        assert!(
+            matches!(
+                &err,
+                SqliteError::CasDrift {
+                    cause: CasDriftCause::MalformedIntent,
+                    ..
+                }
+            ),
+            "{what}: {err:?}"
+        );
+    }
+
+    let drifted = [
+        (
+            "an edge opened that is already open",
+            vec![refers("card", "t1", 2)],
+        ),
+        (
+            "an edge closed that is not open",
+            vec![closed_at(refers("card", "t3", 1), 2)],
+        ),
+    ];
+    for (what, edges) in drifted {
+        let err = storage
+            .apply_cas(
+                card_edit(edges),
+                moving_group("line", 2, anchors(), moves_of("card")),
+            )
+            .await
+            .expect_err(what);
+        assert!(
+            matches!(
+                &err,
+                SqliteError::CasDrift {
+                    cause: CasDriftCause::AnchorDrift,
+                    ..
+                }
+            ),
+            "{what}: {err:?}"
+        );
+    }
+
+    assert_eq!(
+        refers_rows(&path, "card"),
+        vec![(id("t1").as_str().to_owned(), true)],
+        "the card's edges are as they were"
+    );
+    assert_eq!(node_rows(&path, "card"), 1, "the card is untouched");
+    assert_eq!(node_rows(&path, "line"), 0);
 }

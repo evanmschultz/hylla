@@ -1095,7 +1095,9 @@ pub fn preflight() -> Result<Runner> {
 }
 
 /// The job carries its own workflow path: a name looked up against one hardcoded file silently
-/// runs nothing when the job lives elsewhere.
+/// runs nothing when the job lives elsewhere. The event is `workflow_dispatch`, which every
+/// workflow holding a per-push job declares and which selects every job; none of them runs on
+/// `push` (DL-676 item 7).
 pub fn act_args(
     job: &Job,
     arch: &str,
@@ -1103,7 +1105,7 @@ pub fn act_args(
     build_jobs: Option<u64>,
 ) -> Vec<String> {
     let mut a: Vec<String> = [
-        "push",
+        "workflow_dispatch",
         "-j",
         job.name,
         "-W",
@@ -1675,7 +1677,8 @@ mod tests {
                 "frontend-static",
                 "frontend-unit",
                 "deps-security",
-                "test"
+                "test",
+                "e2e"
             ]
         );
         assert!(crate::ci_job::job("tauri-suites").is_some_and(|j| j.host == Host::MacOs));

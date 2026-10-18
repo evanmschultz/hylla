@@ -1,8 +1,8 @@
 /**
  * Marking up a file from a card on the phone (DL-577, DL-585): the phone's
  * own commands (`mobile/src-tauri/src/markup.rs`). The file is kept on the
- * phone, opened full screen in Apple's viewer with its markup tools, and
- * every marked copy the viewer saves stays on the phone until it is sent or
+ * phone, opened full screen straight into drawing with Apple's PencilKit
+ * tools (DL-664), and every marked copy the screen saves stays on the phone until it is sent or
  * the person discards it, across a kill and a relaunch.
  */
 
