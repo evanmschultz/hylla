@@ -31,7 +31,7 @@ env:
 jobs:
     upstream-advisories:
         name: upstream repository advisories
-        runs-on: ubuntu-latest
+        runs-on: ubuntu-24.04
         timeout-minutes: 20
         steps:
             - name: Checkout
