@@ -6,7 +6,7 @@ import {
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import {
   refusalText,
-  retryAfterMs,
+  standHeldRefusal,
   whoHasIt,
 } from "@/modules/sidebar/lib/desktopSession";
 import * as React from "react";
@@ -16,7 +16,7 @@ import {
   clearHeldRefusal,
   heldRefusal,
   onHeldRefusals,
-  sayHeldRefusal,
+  renewHeldRefusal,
 } from "./lib/heldRefusal";
 import { useTerminalOwnerSlot } from "./lib/keysSlot";
 import {
@@ -45,8 +45,16 @@ export function TerminalOwnerCursor({
   onLose,
   inStrip = true,
   live,
+  surface,
 }: {
   pty: number | null;
+  /**
+   * The desktop pane this cursor marks. A click on it before any cover is up
+   * (the owner word still on its way) asks for control as a click on the
+   * cover does, so a click inside another device's opener hold is refused in
+   * words like any other (DL-685 item 1).
+   */
+  surface?: React.RefObject<HTMLElement | null>;
   /**
    * Who is on the link now, where this app can read it (the desktop). A
    * device with control that is not on it still has control (DL-660), and is
@@ -81,7 +89,7 @@ export function TerminalOwnerCursor({
   const setRefused = React.useCallback(
     (refusal: unknown) => {
       if (pty === null) return;
-      sayHeldRefusal(pty, refusalText(refusal), retryAfterMs(String(refusal)));
+      standHeldRefusal(pty, refusal);
     },
     [pty],
   );
@@ -107,18 +115,45 @@ export function TerminalOwnerCursor({
     setState({ held: "nobody" });
     let drawn = "";
     let mine = false;
-    return watchTerminalOwner(pty, (next) => {
-      // A renewal repeats the same word; only a real change answers the tap.
-      const key = JSON.stringify(next);
-      if (key === drawn) return;
-      drawn = key;
-      if (mine && next.held === "them") onLoseRef.current?.();
-      mine = next.held === "me";
-      setState(next);
-      // Control came here: no hold stands between this device and the shell.
-      if (next.held === "me") clearHeldRefusal(pty);
-    });
+    return watchTerminalOwner(
+      pty,
+      (next) => {
+        // A renewal repeats the same word; only a real change answers the tap.
+        const key = JSON.stringify(next);
+        if (key === drawn) return;
+        drawn = key;
+        if (mine && next.held === "them") onLoseRef.current?.();
+        mine = next.held === "me";
+        setState(next);
+        // Control came here: no hold stands between this device and the shell.
+        if (next.held === "me") clearHeldRefusal(pty);
+      },
+      // A typist still typing still holds: a refusal it caused stays true.
+      (word) => {
+        if (word?.holder)
+          renewHeldRefusal(pty, word.holder.connection, word.holdMs);
+      },
+    );
   }, [pty]);
+
+  // A desktop click before any cover is up. Only while another device is on
+  // the link: with none, nobody else can hold the terminal, and the computer
+  // is not asked about every click.
+  const desktopClick =
+    !touch &&
+    !isPhoneBuild() &&
+    state.held === "nobody" &&
+    live !== undefined &&
+    sharedWithAnotherDevice(live);
+  React.useEffect(() => {
+    const el = surface?.current;
+    if (pty === null || !desktopClick || !el) return;
+    const ask = () => {
+      takeTerminal(pty).catch((refusal: unknown) => setRefused(refusal));
+    };
+    el.addEventListener("pointerdown", ask, true);
+    return () => el.removeEventListener("pointerdown", ask, true);
+  }, [pty, desktopClick, surface, setRefused]);
 
   if (pty === null || state.held === "nobody") return null;
 
@@ -257,11 +292,13 @@ export function LeafOwnerCursor({
   onTap,
   onLose,
   inStrip,
+  surface,
 }: {
   leafId: number;
   onTap?: () => void;
   onLose?: () => void;
   inStrip?: boolean;
+  surface?: React.RefObject<HTMLElement | null>;
 }): React.ReactElement | null {
   const pty = React.useSyncExternalStore(
     React.useCallback((cb) => subscribePtyId(leafId, cb), [leafId]),
@@ -278,6 +315,7 @@ export function LeafOwnerCursor({
       onLose={onLose}
       inStrip={inStrip}
       live={live}
+      surface={surface}
     />
   );
 }

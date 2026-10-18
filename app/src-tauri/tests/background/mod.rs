@@ -311,6 +311,53 @@ impl Drop for Reaped {
 /// app's executable as the bundle does.
 pub const DAEMON_PROGRAM: &str = "hylla-sessions";
 
+/// How long a new executable file may take to start for the first time. Before
+/// its first run macOS checks each new file, one at a time, and a wrapper's
+/// executable is new at every launch ([`wrap_in`]): under a whole real-app
+/// tier the queue of files waiting to be checked is many launches long.
+pub const FIRST_START: Duration = Duration::from_secs(60);
+
+/// Runs `exe` once with `args`, a command that does nothing and ends, and waits
+/// up to [`FIRST_START`] for it to end well. A test that times a program's own
+/// start runs this first, so the time macOS takes to check a new file is paid
+/// here, under the bound every launch has, and never counted as the program's.
+pub fn admit(exe: &Path, args: &[&str]) {
+    let started = Instant::now();
+    let mut run = Command::new(exe)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap_or_else(|e| panic!("run {}: {e}", exe.display()));
+    let deadline = started + FIRST_START;
+    loop {
+        if let Some(status) = run.try_wait().expect("wait on the first run") {
+            assert!(
+                status.success(),
+                "{} {args:?} ended {status} on its first run",
+                exe.display()
+            );
+            eprintln!(
+                "{} first ran and ended in {:?}",
+                exe.display(),
+                started.elapsed()
+            );
+            return;
+        }
+        if Instant::now() >= deadline {
+            // Best effort: a kill or wait that fails leaves nothing more to do.
+            let _ = run.kill();
+            let _ = run.wait();
+            panic!(
+                "{} {args:?} did not end within {FIRST_START:?} of its first run",
+                exe.display()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// Pids of every process running a file inside `wrapper`, whatever its name:
 /// its daemon program, its app executable as an older build ran the daemon,
 /// or any other file this launch put there. Called once the app has ended.
@@ -969,7 +1016,7 @@ pub fn launch_looking(
         launched,
         claim: Some(claim),
     };
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + FIRST_START;
     loop {
         // Read before the pids: an `open` that has ended means the app has, so
         // no pid read after it can be a start this loop would miss.
@@ -1005,7 +1052,7 @@ pub fn launch_looking(
             }
             Look::NotYet => assert!(
                 Instant::now() < deadline,
-                "{} did not start within 60s; its stdout and stderr:\n{}\nopen said:\n{}",
+                "{} did not start within {FIRST_START:?}; its stdout and stderr:\n{}\nopen said:\n{}",
                 bin.display(),
                 app.output(),
                 std::fs::read_to_string(&open_out).unwrap_or_default()

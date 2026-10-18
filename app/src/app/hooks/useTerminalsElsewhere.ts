@@ -54,17 +54,21 @@ export function useTerminalsOpenedElsewhere(
   useEffect(() => {
     if (!enabled) return;
     return takeOpenedElsewhere((opened: OpenedElsewhere) => {
-      const kept =
-        opened.replaces === undefined
-          ? null
-          : keptLeafFor(tabsRef.current, opened.replaces, endedNotice);
-      if (kept !== null) {
-        fillKeptLeaf(kept, opened.id);
-      } else {
-        adoptRef.current(opened.id);
-      }
-      // Its name is the service's, the same the phone shows.
-      void refreshTerminalNames();
+      // Its name is the service's, the same the phone shows, read before the
+      // tab is made: a tab drawn first by its number and a frame later by its
+      // folder and program would be a name that changed (DL-685 item 3). A
+      // read that fails leaves the number, which the next read replaces.
+      void refreshTerminalNames().then(() => {
+        const kept =
+          opened.replaces === undefined
+            ? null
+            : keptLeafFor(tabsRef.current, opened.replaces, endedNotice);
+        if (kept !== null) {
+          fillKeptLeaf(kept, opened.id);
+        } else {
+          adoptRef.current(opened.id);
+        }
+      });
     });
   }, [enabled, tabsRef]);
 }

@@ -1947,10 +1947,11 @@ describe("useTerminalSession writes that fail", () => {
 
   /**
    * DL-686 item 1: a desktop keystroke inside a phone's opener hold is refused
-   * with the words a refused click gets. The cover over that terminal says
-   * them; with no cover up the pane does, never the desktop's raw line.
+   * with the words a refused click gets. They stand on the terminal, which the
+   * cover over it says; never as a line in the pane, which would outlive the
+   * hold in the scrollback, red, under a terminal the person since took.
    */
-  it("a keystroke inside another device's opener hold is said on the cover, or in the pane", async () => {
+  it("a keystroke inside another device's opener hold is said on the cover, never in the pane", async () => {
     const HELD =
       'session_held: pty 41 was just opened by "iPhone" (connection 3); held_for=opened; retry_after_ms=900';
     const { leafId } = await mountRefusing(() => HELD);
@@ -1967,12 +1968,20 @@ describe("useTerminalSession writes that fail", () => {
     } finally {
       off();
     }
+    // With no cover up yet: the words stand on the terminal for the cover
+    // that comes, and the pane stays the shell's own.
+    const { heldRefusal, clearHeldRefusal } = await import("./heldRefusal");
+    clearHeldRefusal(41);
     termOf(leafId).type("s");
-    const shown = await shownIn(leafId);
-    expect(shown).toContain(
-      "[hylla] iPhone just opened this terminal. Try again.",
+    await waitFor(() =>
+      expect(heldRefusal(41)).toBe(
+        "iPhone just opened this terminal. Try again.",
+      ),
     );
+    const shown = await shownIn(leafId);
+    expect(shown).not.toContain("[hylla]");
     expect(shown).not.toContain("session_held");
+    clearHeldRefusal(41);
   });
 
   /**

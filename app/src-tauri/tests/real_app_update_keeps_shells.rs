@@ -389,6 +389,38 @@ async fn real_app_an_update_waits_for_unsaved_files_and_names_who_asked() {
     .await;
 }
 
+/// The daemon `child` serving `socket`, once it does; on none within 20s,
+/// panics with whether it still runs, what the system lists it as, and what it
+/// wrote to `said`.
+fn old_daemon(
+    socket: &Path,
+    child: &mut std::process::Child,
+    said: &Path,
+) -> hylla_sessions::Identity {
+    let within = Duration::from_secs(20);
+    let deadline = Instant::now() + within;
+    loop {
+        if let Ok(found) = identify(socket, ASK) {
+            return found;
+        }
+        if Instant::now() >= deadline {
+            let status = child.try_wait();
+            let ps = std::process::Command::new("ps")
+                .args(["-o", "pid=,stat=,time=,etime=,comm=", "-p"])
+                .arg(child.id().to_string())
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                .unwrap_or_else(|e| format!("<ps: {e}>"));
+            panic!(
+                "the old daemon: not within {within:?}. Ended: {status:?}. ps (pid, state, \
+                 cpu time, elapsed, program):\n{ps}It wrote:\n{}",
+                std::fs::read_to_string(said).unwrap_or_else(|e| format!("<{e}>"))
+            );
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 /// The first update to a build with the daemon's own program: the daemon an
 /// older build ran as the app itself (its executable behind `sessions-daemon`)
 /// holds a shell, the app's executable becomes a new file, and the relaunched
@@ -414,7 +446,16 @@ async fn real_app_a_daemon_an_older_build_ran_as_the_app_moves_to_its_own_progra
             }
         }
     }
-    // As an older build started it; this build's app never does.
+    // The wrapper's executable is a new file, which macOS checks before its
+    // first run, one file at a time: under a whole tier that wait is many
+    // launches long, and it is not the daemon starting. Paid here, under the
+    // bound every launch has, so the wait below times the daemon alone.
+    background::admit(&app_exe, &[hylla_sessions::serve::APP_ARG, "--help"]);
+    // As an older build started it; this build's app never does. What it says
+    // goes to a file of its own, so a daemon that never serves says why.
+    let said = data.path().join("old-daemon.log");
+    let said_to = std::fs::File::create(&said).expect("the old daemon's log");
+    let spawned = Instant::now();
     let mut old = Old(std::process::Command::new(&app_exe)
         .arg(hylla_sessions::serve::APP_ARG)
         .args(["serve", "--socket"])
@@ -428,11 +469,11 @@ async fn real_app_a_daemon_an_older_build_ran_as_the_app_moves_to_its_own_progra
             "5000",
         ])
         .stdin(std::process::Stdio::null())
+        .stderr(said_to)
         .spawn()
         .expect("start a daemon as the app"));
-    let before = until("the old daemon", Duration::from_secs(20), || {
-        identify(&socket, ASK).ok()
-    });
+    let before = old_daemon(&socket, &mut old.0, &said);
+    println!("the old daemon served after {:?}", spawned.elapsed());
     assert!(
         listed_name(before.pid).ends_with("/hylla-app"),
         "the old daemon is listed as {:?}",

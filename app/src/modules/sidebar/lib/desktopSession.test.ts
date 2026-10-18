@@ -821,7 +821,12 @@ describe("desktop session over the phone's link", () => {
       shown.includes("typing for"),
       painted.join(""),
     ]).toEqual([
-      { device: "iPad", heldFor: "opened", retryAfterMs: 1000 },
+      {
+        device: "iPad",
+        connection: 4,
+        heldFor: "opened",
+        retryAfterMs: 1000,
+      },
       true,
       false,
       "",

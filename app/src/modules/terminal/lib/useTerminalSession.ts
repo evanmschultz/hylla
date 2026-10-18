@@ -10,8 +10,7 @@ import {
   type DesktopSessionInfo,
   listDesktopSessions,
   parseHeld,
-  refusalText,
-  retryAfterMs,
+  standHeldRefusal,
 } from "@/modules/sidebar/lib/desktopSession";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -26,7 +25,6 @@ import {
 import type { BlockMode } from "../block/lib/modeMachine";
 import { clockMark, commandForgotten } from "./commandClock";
 import { DormantRing } from "./dormantRing";
-import { sayHeldRefusal } from "./heldRefusal";
 import { keptNoticeOf } from "./keptTabs";
 import { applyTypedModifiers } from "./keyBar";
 import { launchCommandFault } from "./launchCommand";
@@ -311,19 +309,13 @@ function writeFailed(
     return;
   }
   // A keystroke inside another device's opener hold (DL-686 item 1) is said on
-  // the cover, in a refused click's words; with no cover up, in the pane too.
-  // It stands on the terminal for its hold either way, so a cover that comes
-  // up a moment later, over the pane's line, still says it.
+  // the cover, in a refused click's words. It stands on the terminal for its
+  // hold, so a cover that comes up a moment later still says it. Never a line
+  // in the pane: that stays in the scrollback, red, long after the hold, under
+  // a terminal the person has since taken.
   if (parseHeld(String(e)) !== null) {
-    const words = refusalText(e);
-    sayHeldRefusal(pty.id, words, retryAfterMs(String(e)));
-    if (sayTypingRefused(pty.id, String(e))) return;
-    if (s.writeFault === words) return;
-    s.writeFault = words;
-    deliverPtyBytes(
-      leafId,
-      textEncoder.encode(`\r\n\x1b[31m[hylla] ${words}\x1b[0m\r\n`),
-    );
+    standHeldRefusal(pty.id, e);
+    sayTypingRefused(pty.id, String(e));
     return;
   }
   const link = isLinkFailure(e);

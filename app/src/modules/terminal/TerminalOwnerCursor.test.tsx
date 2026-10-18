@@ -302,6 +302,109 @@ describe("the terminal ownership cursor", () => {
   });
 
   /**
+   * A tap refused while the computer types is true for as long as the computer
+   * goes on typing: each of its keystrokes renews the hold past the wait the
+   * refusal first named. The words stay while that burst lasts, and go once it
+   * is over, as the hold does.
+   */
+  it("keeps a typing refusal while the typist's burst goes on, and takes it down after", async () => {
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "terminal_take") {
+        throw `session_held: pty ${PTY} is being typed on by "this Mac" (connection 0); held_for=typing; retry_after_ms=150`;
+      }
+      return null;
+    });
+    const owner = await import("./lib/terminalOwner");
+    // This view as a phone: the computer's own connection is another's.
+    owner.rememberMyConnection(5);
+    await shown();
+    const typing = { ...word(0, "this Mac"), holdMs: 300 };
+    emit({ payload: typing });
+    const blur = await screen.findByTestId("terminal-owner-blur");
+
+    fireEvent.click(blur);
+    await screen.findByTestId("terminal-owner-refused");
+    // The computer goes on typing: a renewal every 100 ms, for 600 ms.
+    const during: (string | null)[] = [];
+    for (let i = 0; i < 6; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      emit({ payload: typing });
+      during.push(
+        screen.queryByTestId("terminal-owner-refused")?.textContent ?? null,
+      );
+    }
+    await vi.waitFor(
+      () => expect(screen.queryByTestId("terminal-owner-refused")).toBeNull(),
+      { timeout: 2_000 },
+    );
+
+    expect(during).toEqual(
+      Array(6).fill("Your computer is typing. Try again."),
+    );
+  });
+
+  /**
+   * DL-685 item 1: a click on the desktop's terminal inside a phone's opener
+   * hold is refused with the true words, even when it lands before the cover
+   * is up (the owner word still on its way). The click asks the computer as a
+   * click on the cover does, and the cover that comes up says the refusal.
+   */
+  it("refuses a desktop click that lands before the cover, and the cover says why", async () => {
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "terminal_take") {
+        throw `session_held: pty ${PTY} was just opened by "iPhone" (connection 3); held_for=opened; retry_after_ms=900`;
+      }
+      return null;
+    });
+    const mod = await import("./TerminalOwnerCursor");
+    const surface = { current: null as HTMLDivElement | null };
+    render(
+      <div ref={surface} data-testid="pane">
+        <mod.TerminalOwnerCursor
+          pty={PTY}
+          surface={surface}
+          live={[{ connection: 3, deviceId: "d", label: "iPhone" }]}
+        />
+      </div>,
+    );
+    await vi.waitFor(() =>
+      expect(ipc.listening(OWNER_EVENT)).toBeGreaterThan(0),
+    );
+
+    fireEvent.pointerDown(screen.getByTestId("pane"));
+    await vi.waitFor(() => expect(takes()).toHaveLength(1));
+    emit({ payload: word(3) });
+    const refused = await screen.findByTestId("terminal-owner-refused");
+
+    expect(refused.textContent).toBe(
+      "iPhone just opened this terminal. Try again.",
+    );
+    (await import("./lib/heldRefusal")).clearHeldRefusal(PTY);
+  });
+
+  /**
+   * With no other device on the link, a click on the desktop's own terminal is
+   * just a click: nobody else can hold it, so the computer is not asked.
+   */
+  it("asks nothing of a desktop click while no device is on the link", async () => {
+    const mod = await import("./TerminalOwnerCursor");
+    const surface = { current: null as HTMLDivElement | null };
+    render(
+      <div ref={surface} data-testid="pane">
+        <mod.TerminalOwnerCursor pty={PTY} surface={surface} live={[]} />
+      </div>,
+    );
+    await vi.waitFor(() =>
+      expect(ipc.listening(OWNER_EVENT)).toBeGreaterThan(0),
+    );
+
+    fireEvent.pointerDown(screen.getByTestId("pane"));
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(takes()).toEqual([]);
+  });
+
+  /**
    * The cover and the band above it say one refusal: the one standing on the
    * terminal, with one clock. Typing the band says was not sent shows on the
    * cover in the same words, a refused tap is the band's too, and both go

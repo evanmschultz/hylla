@@ -289,10 +289,13 @@ const takes = new Set<(w: Ownership) => void>();
  * that lost control stays blurred until someone uses the terminal, and the
  * desktop's own typing is never refused, so a phone gone quiet in another room
  * never leaves the Mac unusable — only marked until its next keystroke.
+ * `heard` gets every word as it comes, renewals included, which `draw` never
+ * sees apart: a renewal changes nobody's control, only how long a burst runs.
  */
 export function watchTerminalOwner(
   pty: number,
   draw: (state: OwnerState) => void,
+  heard?: (word: Ownership | null) => void,
 ): () => void {
   let told = false;
   let last: Ownership | null = null;
@@ -305,6 +308,7 @@ export function watchTerminalOwner(
   const stop = watchOwnership(pty, (word) => {
     told = true;
     last = word;
+    heard?.(word);
     draw(stateOf(word));
   });
 
@@ -320,8 +324,8 @@ const typingRefusals = new Set<(pty: number, refusal: string) => boolean>();
 /**
  * A keystroke on `pty` the desktop refused with a hold (DL-686 item 1): the
  * cover over that terminal says so in the words a refused click gets. True
- * when a view showed it; false leaves the caller to say it another way, so it
- * is never silent.
+ * when a view showed it. With no cover up, the refusal standing on the
+ * terminal (`heldRefusal.ts`) is what the cover says once it comes up.
  */
 export function sayTypingRefused(pty: number, refusal: string): boolean {
   let shown = false;

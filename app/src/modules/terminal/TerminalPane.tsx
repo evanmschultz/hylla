@@ -272,6 +272,7 @@ export const TerminalPane = memo(
                 leafId={leafId}
                 onTap={() => focusLeafInput(leafId)}
                 inStrip={visible && focused}
+                surface={containerRef}
               />
             </UnlessEnded>
             <ShellEnded leafId={leafId} />
@@ -402,6 +403,7 @@ export const TerminalPane = memo(
               leafId={leafId}
               onTap={() => session.focus()}
               inStrip={visible && focused}
+              surface={surfaceRef}
             />
           </UnlessEnded>
         )}

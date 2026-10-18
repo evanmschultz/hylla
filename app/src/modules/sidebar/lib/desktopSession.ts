@@ -36,6 +36,8 @@ export type HeldFor = "typing" | "opened";
 export type Held = {
   /** The holder's device, as the desktop labels its connection. */
   device: string;
+  /** The holder's connection, as the desktop numbers it. */
+  connection: number;
   /** Read from the `held_for` field, never from the words for a person. */
   heldFor: HeldFor;
   /** How long until the same bytes go through. */
@@ -55,10 +57,10 @@ const HELD_FOR: readonly string[] = [
  */
 export function parseHeld(refusal: string): Held | null {
   const m =
-    /^session_held: pty \d+ [a-z ]+ by ("(?:[^"\\]|\\.)*") \(connection \d+\); held_for=([a-z_]+); retry_after_ms=(\d+)\s*$/.exec(
+    /^session_held: pty \d+ [a-z ]+ by ("(?:[^"\\]|\\.)*") \(connection (\d+)\); held_for=([a-z_]+); retry_after_ms=(\d+)\s*$/.exec(
       refusal,
     );
-  if (!m || !HELD_FOR.includes(m[2])) return null;
+  if (!m || !HELD_FOR.includes(m[3])) return null;
   let device: string;
   try {
     device = String(JSON.parse(m[1]));
@@ -67,9 +69,28 @@ export function parseHeld(refusal: string): Held | null {
   }
   return {
     device,
-    heldFor: m[2] as HeldFor,
-    retryAfterMs: Number(m[3]),
+    connection: Number(m[2]),
+    heldFor: m[3] as HeldFor,
+    retryAfterMs: Number(m[4]),
   };
+}
+
+/**
+ * `refusal` standing on terminal `pty` in `words`, for as long as the hold it
+ * names, renewed while its holder goes on typing (`heldRefusal.ts`).
+ */
+export function standHeldRefusal(
+  pty: number,
+  refusal: unknown,
+  words: string = refusalText(refusal),
+): void {
+  const held = parseHeld(String(refusal));
+  sayHeldRefusal(
+    pty,
+    words,
+    held?.retryAfterMs ?? null,
+    held?.connection ?? null,
+  );
 }
 
 /** The holder's device named by a `session_held:` refusal, or null. */
@@ -475,7 +496,7 @@ export function desktopSession(device: string): {
     if (holdBand !== null) dropBand(holdBand, ptyId);
     clearHeldRefusal(ptyId);
   };
-  const sayHoldBand = (refusal: string, holdMs: number) => {
+  const sayHoldBand = (refusal: string) => {
     takeDownHoldBand();
     if (ptyId === null) return;
     const pty = ptyId;
@@ -501,7 +522,7 @@ export function desktopSession(device: string): {
       band.text = text;
       sayTerminalNotice(`pty:${pty}`, text, null);
     });
-    sayHeldRefusal(pty, words, holdMs);
+    standHeldRefusal(pty, refusal, words);
   };
 
   /**
@@ -622,7 +643,7 @@ export function desktopSession(device: string): {
           return;
         }
         if (wait !== null) {
-          sayHoldBand(refusal, wait);
+          sayHoldBand(refusal);
           return;
         }
         waiting.length = 0;
