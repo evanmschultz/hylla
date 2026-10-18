@@ -20456,3 +20456,21 @@ opens a pull request; two builders share a lane; more than two Rust lanes run at
 Broken if: a link cannot reach a sibling comment, a sub-card or another card; the picker offers or a
 resolve returns a target the reader may not see; a picker search or link resolve reads a target
 without the one access check; a test of that check is missing.
+
+## DL-692 · APPLE PENCIL: INK AND CONVERT, IPAD ONLY, AN APPLET TEMPLATE ABILITY (dev-ruled 2026-10-18, card 867ceaa0, comment "This will be a part of applets template abilities btw, so it is more than for cards and file edits, like writing into an Md! iPad only is expected. No scribble. Ink and convert, with option to attach and store the raw one, default it just gets rid of it after conversion.")
+
+1. **Handwriting is an applet template ability**, not a card feature. Any applet built from a template
+   may offer it: card text, comments, answers, and file edits such as writing into a Markdown file.
+2. **iPad only.** Apple Pencil runs on iPad; the iPhone build does not offer it.
+3. **No Scribble.** The user writes on an ink pad, then presses Convert. The converted text is shown
+   for checking and editing before it is sent; only the text goes to the board database or the file,
+   exactly as if typed.
+4. **The raw ink is discarded after conversion by default.** An option keeps it and attaches it to
+   what was written.
+5. Text recognition uses Apple's own on-device frameworks (PencilKit for ink, Vision for text), in a
+   Swift plugin of our own. **Math notation** (Greek letters, integrals, fractions, exponents) is an
+   open question on the card: Vision gives no 2D math structure, so it needs a recognizer, and any new
+   dependency needs his approval (DL-382).
+
+Broken if: handwriting is wired to cards only; the iPhone offers it; Scribble is the input path; raw
+ink is kept without the option set; converted text is sent without a chance to check it.
