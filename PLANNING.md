@@ -5483,8 +5483,8 @@ The terminal lane does not wait on projects, except names, the project filter an
   - This section is about applets. NOT a choice.
   - Applet = a small app you build yourself, like a crossword or a learning quiz. It runs inside Hylla on the phone or the Mac.
   - Ruled: an applet is its own project (DL-343 item 3). Applets are MVP 'in full', with examples and templates (DL-419 item 4). Hylla refuses an applet that breaks the phone's rules, loudly, before it reaches the phone (DL-437 items 1-2).
-  - Today: no applet code exists.
-  - 6 decisions. Read A1 first (what record an applet is). A2, A3, A4 and A6 build on it. A5 waits on P8.
+  - The playable comparison comes before the applet design session (DL-682). Read A0 for that bounded prototype, then A1 for source and runtime identity.
+  - A2, A3, A4 and A6 keep their unresolved choices. A5 waits on P8. The prototype does not settle them or complete the ruled applet scope.
   - Needs you: A2 part 2 (what 'in full' includes) and A3 (is applet data a graph).
   - A6 is the list parked for the later applet design session.
 - **Open — the second, play-only app** (no box yet; links A1-A6 and [S9](#s9)):
@@ -5499,6 +5499,24 @@ The terminal lane does not wait on projects, except names, the project filter an
   - *manifest*: the applet's own list of what it is and what it needs.
   - *sync*: keeping phone and Mac data the same.
   - *debaters*: three agents that argued every decision: Foundation (fewest fixed rules), Path (shortest road to daily use), Person (you, on Mac and phone).
+
+<a id="a0"></a>
+### A0 · Agent-made views and applets: playable comparison
+
+- **Ruled (DL-682):** templates filled from JSON or MCP and custom applets are both first-class. Templates give a fast, consistent presentation path. Custom applets permit bespoke behaviour. Hylla's components are offered, never required.
+- **View:** a trusted template plus schema-checked data. The payload contains no executable code; strings display as text. A view does not count as an MVP applet example.
+- **Applet:** custom executable code, with declared rights and an enforced execution boundary. Its runtime stays separate from its source project; a link or runtime grant gives no source-edit authority (DL-665).
+- **First comparison:** [A4](#a4), the offline crossword and reconnect question, in three forms from one fact table:
+  1. Short text plus a figure.
+  2. A custom explorer that lets the person construct and step through a clash.
+  3. In-app procedural motion, with play, pause, step and captions.
+- **Change test:** flip the scenario assumption that the Mac never writes phone-owned data. A checker separate from the generator identifies every stale part. Each dependent explanation must update or be flagged stale. This is a scenario comparison, not a selected sync policy.
+- **Order and platforms:** the prototype precedes the applet design session; this changes DL-419's order, not its scope. Custom code runs on desktop first. The phone first gets template views and motion through Hylla's controls. Phone custom code follows enforced and tested phone rules and trust checks (DL-437, DL-420); phone applets remain MVP. The prototype does not decide [A2](#a2) Part 2's in-app page-host scope.
+- **Host-owned safety:** generated content cannot draw Hylla's authoritative controls, mark its own checks passed or hide a failure. Failed checks leave the host's failure notice visible. Template data checks do not replace the executable applet boundary.
+- **Editable checks:** a11y, contrast and similar default checks are editable by the person; agents may only tighten them (DL-665). A pass means “automated checks passed”, not “accessible”. Real desktop and phone use still decides, with the required automated checks actually run.
+- **Motion and video:** in-app procedural motion comes first; no new dependencies is the target. Narrated or exported video needs a later developer decision. Any keys use Valv.
+- **Lifetime:** ending a session, keeping a result, saving an applet and deleting are separate acts. Closing a view deletes neither source nor input. [A3](#a3)'s save-storage scope and [A4](#a4)'s allowed writers need agreement before durable state is built.
+- **Still owed:** several real applet examples and templates, the learning-app example, phone applets and the required offline behaviour. This comparison is neither applet-host acceptance nor completion of that scope.
 
 <a id="a1"></a>
 ### A1 · What an applet is
@@ -5628,6 +5646,7 @@ The terminal lane does not wait on projects, except names, the project filter an
 ### A4 · Applet sync
 
 - **In short:** What is asked: how does applet data stay the same on phone and Mac, when the phone saves offline?
+  - [A0](#a0)'s comparison uses this question (DL-682). Its fact table and changed-assumption test expose the choices; they do not approve owner split or another sync policy.
   - Your requirement: a crossword-type applet works on the phone OFFLINE (card 6015ec56).
   - Ruled: SQLite files do not merge (DL-301). A desktop applet may sync with the phone only in ways the phone's rules allow (DL-437 item 4).
   - Example: you fill in half the crossword on a train with no link. Later the phone reconnects. What happens to those answers?
