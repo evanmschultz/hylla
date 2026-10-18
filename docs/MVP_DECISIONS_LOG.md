@@ -20380,3 +20380,133 @@ terminal shows over another.
 Broken if: a keystroke inside another device's opener hold takes control; a close notice does not name
 its terminal, or shows over a screen that does not name its own; a notice about a terminal that was
 not on screen shows over another; the phone shows "your computer" for a paired computer.
+
+## DL-687 · THE `[[` PICKER HAS MODES — FILE, CARD, COMMENT; PEOPLE ARE PICKED ONLY WITH "@"; A COMMENT IS CHOSEN INSIDE ITS CARD, AS LINES ARE INSIDE A FILE (dev-ruled 2026-10-18, card 22d48faa, answer "Didn't we address this with taking people being @ … the picker and search should have a simpler filter, like a swipe between modes to pick, file, card, or comment. Comment and card would basically be its own and comment would be similar to the line number things for files"; amends DL-644 item 3; reads DL-681)
+
+1. **People leave the `[[` picker.** A person or agent is picked only with "@" (DL-681). `[[` links a
+   file, a card or a comment.
+2. **The picker has one mode at a time: File, Card or Comment**, switched by a swipe on the phone and by
+   a simple tab row (keyboard reachable) on the desktop. Search runs inside the mode shown.
+3. **A comment is chosen inside its card**, the way lines are chosen inside a file (DL-644 item 4):
+   pick the card, then pick the comment in it. The link names both.
+
+Broken if: `[[` offers a person; the picker mixes kinds in one list; a mode cannot be reached by
+keyboard; a comment link does not name its card.
+
+## DL-688 · A RECIPIENT ADDED TO A CARD LATER IS TOLD ONCE AND SEES THE WHOLE THREAD; ONE REMOVED HEARS NOTHING MORE (orchestrator-ruled 2026-10-18 under DL-337 item 10, card a124b248; carries out DL-681 item 6)
+
+1. Adding a recipient to an existing card sends them **one** notice naming who added them, and from
+   then on they hear the card's new items as any recipient does. They read the whole thread, as
+   everyone on the card can; old items are not re-sent one by one.
+2. Removing a recipient stops further notices to them. What they were already sent stays theirs.
+3. Every add and remove writes a history line naming who did it, from the screen and from MCP alike.
+
+Broken if: an added recipient gets every old item re-sent, or nothing at all; a removed recipient
+keeps hearing new items; a recipient change leaves no history line.
+
+## DL-689 · "UPDATE WITHOUT ASKING" SETTING (OFF BY DEFAULT, ON FOR HIM); UNSAVED EDITS, CARD DRAFTS AND COMMENT DRAFTS SURVIVE AN UPDATE (dev-ruled 2026-10-18, card 3aa8568a, answer "Yes, A. Also, do the same with cards and comments!"; amends DL-645 item 2)
+
+1. A declared setting, "Update without asking", is off by default; it is on for him. With it on,
+   an update-now from the install tool quits with no question. It is never silent: the new app says
+   which version and who asked, and the phone gets a push saying so (DL-645 item 2 still holds
+   otherwise).
+2. With it on, an update never waits on unsaved work. Every unsaved file edit, every unsent card draft
+   and every unsent comment or answer draft is kept in Hylla's own recovery store, never written into
+   the person's files or sent. After the update each one reopens as it was, unsaved or unsent, with a
+   notice.
+3. With it off, DL-645 item 2 stands: the update waits and asks.
+
+Broken if: an unattended update loses an unsaved edit or a draft; a kept edit is written into the
+file or a kept draft is sent without the person; an update with the setting on asks or waits; one
+with it off quits past unsaved work; the update is not announced after it.
+
+## DL-690 · TWO BUILDERS: AN ANTHROPIC (OPUS) BUILDER AND AN OPENAI BUILDER, ONE RUST SLOT EACH, ORCH STAYS THE ONLY COMMITTER (dev-ruled 2026-10-18, card acd60621, answer "1. Ok 2. … I don't think we need the cross family right now … 3. Cool … 4. Yes 5. Yes"; amends DL-392)
+
+1. **Two builder sessions, both in Claude Code:** an Anthropic builder on Opus, and an OpenAI builder
+   through the ocx proxy. The OpenAI builder takes well-specified, test-anchored work: flake fixes,
+   test gaps, tooling and CI, dependency upkeep, mechanical refactors, front-end fixes with a clear
+   screenshot target. The Anthropic builder takes design-heavy or risky work: storage, ingest, trust
+   and security, the terminal daemon, new features from rulings, anything touching a ruling's scope.
+   This amends DL-392 for the OpenAI builder's lanes only; every other workflow agent stays on Opus.
+2. **No cross-family check for now.** Each lane keeps its own independent check, in its own family.
+   Cross-family review is a Hylla workflow users can set up; it is not our process today.
+3. **One Rust slot each** (the two-slot limit of DL-431 stands); up to three front-end lanes shared;
+   the load rule (DL-600 item 1) holds.
+4. **Every lane has its own branch, worktree and build dirs** (`lanes.py`); two builders never share a
+   lane. The orchestrator stays the only one who commits, lands and opens pull requests (HYLLA §6).
+5. **Ready is the queue.** The orchestrator tags each card for one builder; a builder takes it by
+   moving it to Running. Builders talk on the board.
+
+Broken if: an OpenAI builder lane takes design-heavy or ruling-scope work; a builder commits, lands or
+opens a pull request; two builders share a lane; more than two Rust lanes run at once.
+
+## DL-691 · LINKS GO ANYWHERE ON THE BOARD THE WRITER CAN SEE, AND ARE LEVEL LOCKED BY CONSTRUCTION (dev-ruled 2026-10-18, card cde59c87, answer "Right, and the links can be from a comment to the details in its card or another comment on that card or a sub card and or across other things throughout the board. Level locked obviously. So make sure we are building it so it we don't risk forgetting the level locking when we add the levels to the board!"; extends DL-687)
+
+1. A comment is picked inside its card (DL-687 stands). A link may go from a comment to its own
+   card's details, to another comment on that card, to a sub-card, or to any card, comment or file
+   elsewhere on the board.
+2. **Links are level locked.** A link never shows, offers or opens anything above the level the
+   reader may see. The picker offers only what the writer may see; a reader who may not see a
+   target sees that a link exists and nothing of what it points at.
+3. **Level locking is built so it cannot be forgotten.** Every picker search and every link resolve
+   goes through one access check, keyed on the reader, before any target is read. While the board
+   has one level, that check exists and is tested. When levels come, adding them changes only that
+   check; no picker, resolver or render path holds its own visibility logic.
+
+Broken if: a link cannot reach a sibling comment, a sub-card or another card; the picker offers or a
+resolve returns a target the reader may not see; a picker search or link resolve reads a target
+without the one access check; a test of that check is missing.
+
+## DL-692 · APPLE PENCIL: INK AND CONVERT, IPAD ONLY, AN APPLET TEMPLATE ABILITY (dev-ruled 2026-10-18, card 867ceaa0, comment "This will be a part of applets template abilities btw, so it is more than for cards and file edits, like writing into an Md! iPad only is expected. No scribble. Ink and convert, with option to attach and store the raw one, default it just gets rid of it after conversion.")
+
+1. **Handwriting is an applet template ability**, not a card feature. Any applet built from a template
+   may offer it: card text, comments, answers, and file edits such as writing into a Markdown file.
+2. **iPad only.** Apple Pencil runs on iPad; the iPhone build does not offer it.
+3. **No Scribble.** The user writes on an ink pad, then presses Convert. The converted text is shown
+   for checking and editing before it is sent; only the text goes to the board database or the file,
+   exactly as if typed.
+4. **The raw ink is discarded after conversion by default.** An option keeps it and attaches it to
+   what was written.
+5. Text recognition uses Apple's own on-device frameworks (PencilKit for ink, Vision for text), in a
+   Swift plugin of our own. **Math notation** (Greek letters, integrals, fractions, exponents) is an
+   open question on the card: Vision gives no 2D math structure, so it needs a recognizer, and any new
+   dependency needs his approval (DL-382).
+
+Broken if: handwriting is wired to cards only; the iPhone offers it; Scribble is the input path; raw
+ink is kept without the option set; converted text is sent without a chance to check it.
+
+## DL-693 · EVERY iOS CHANGE IS RUN AND CHECKED ON AN iPAD TOO (dev-ruled 2026-10-18, card a1577d54, comment "We are ALWAYS supposed to be running and checking iPad when doing iOS work!")
+
+1. **The iOS app is one universal build** (iPhone and iPad, `TARGETED_DEVICE_FAMILY = "1,2"`). Every lane
+   that touches the iOS app proves its change on an iPad simulator as well as an iPhone simulator:
+   run, used as a person would, screenshots read (Rule Zero item 3).
+2. A lane's proof and its independent check both name the iPad run. A missing iPad run makes the check
+   NOT READY.
+3. iPad-only abilities (DL-692) are proven on the iPad; shared screens are proven on both.
+
+Broken if: an iOS lane lands with only iPhone evidence; a check passes with no iPad run named.
+
+## DL-694 · A DEFAULT RECIPIENT REMOVED FROM A CARD STOPS HEARING THAT CARD (dev-ruled 2026-10-18, card 98c8ff21, answer "rec"; reconciles DL-688 item 2 with DL-554 item 1)
+
+1. **A card's own recipient list wins for that card** (the narrower level wins, DL-665 item 3). A
+   declared default recipient removed from one card hears nothing more from that card: the "To" row
+   of every later item on it starts without that name.
+2. It still receives every other card, as DL-554 item 1 says. Adding it back to the card is one tick,
+   and is recorded like any recipient change (DL-688).
+
+Broken if: a removed default is pre-ticked on that card's next item; the removal hides the default
+from other cards.
+
+## DL-695 · THE DEVELOPER IS NOTIFIED ONLY WHEN SOMETHING NEEDS HIM (dev-ruled 2026-10-18, card 5c830163, "I want my setup to only send me notifications when things actually need me!")
+
+1. **His phone and desktop are told only about:** a card entering a needs-human column, a question to
+   him, an answer to a question he asked, and an escalation. Status, progress, reviews between
+   agents, and moves of cards that do not need him notify nobody but the sessions they are addressed to.
+2. **Every agent follows it now** (CLAUDE.md): a write that neither asks him nor answers him is addressed
+   to a session or sent silent.
+3. **The product enforces it as a declared default**, editable by the user: a write with no recipient
+   from an agent does not reach his phone unless it is one of the kinds in item 1. It amends DL-554
+   item 1 (defaults receive everything) for agent writes only; his own items and the needs-human path are
+   unchanged.
+
+Broken if: a status comment on a running card reaches his phone; a question to him does not.
