@@ -20588,3 +20588,22 @@ card's own question stays open after all its questions are answered.
 Broken if: an agent's tool list is narrowed only by a deny list after this is built; access to a card does
 not reach its nested cards; read-only access allows a write anywhere below; visibility ships as a flat
 interim before levels.
+
+## DL-701 · NESTED CARDS LOOK AS IN THE MOCKUP: ONE-LINE COLLAPSED ROWS, THE SHARED HEADER, ONE LEVEL PER VIEW, STATE COLOUR FROM THE THEME (dev-ruled 2026-10-18, card 595410f3, answers "Yes" ×3 and "The new images look great do that. Also, make sure the color by 'state' using the theme like you showed in the mockup image is done at the same time!"; mockup `mock-1-design.png` attached there; refines DL-665 and DL-684)
+
+1. **A sub-card starts collapsed**, remembered per card and per device. Collapsed: one line (chevron,
+   title, state chip). Expanded: the same header component as a board tile. Opening goes to that card's own
+   full view.
+2. **Every level shows only its immediate sub-cards**: the board, and each opened card, to any depth. An
+   opened card's top is the board header component, with a breadcrumb showing where it sits.
+3. **A collapsed parent shows its counts per column**; expanded, every sub-card shows, Done included.
+4. **Each header has a state chip** (the column, in words, with a dot) changeable in place; it moves only
+   that card, and on failure keeps the true column and shows the error.
+5. **Colour by state from the theme**: every card (tile, sub-card row, opened card) has a left bar in its
+   column's theme colour, and the column is always named in words too.
+6. **"Also show sub-cards in their own columns"** is a switch beside Columns, additive: a sub-card stays in
+   its parent and also shows in its own column, as the same card.
+7. An open question or an unsent draft inside a sub-card is never hidden by collapse (DL-625).
+
+Broken if: an opened card lists grandchildren; a collapsed row hides an open question; the switch moves
+sub-cards out instead of adding; state is shown by colour alone.
