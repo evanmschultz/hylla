@@ -20403,3 +20403,19 @@ keyboard; a comment link does not name its card.
 
 Broken if: an added recipient gets every old item re-sent, or nothing at all; a removed recipient
 keeps hearing new items; a recipient change leaves no history line.
+
+## DL-689 · "UPDATE WITHOUT ASKING" SETTING (OFF BY DEFAULT, ON FOR HIM); UNSAVED EDITS, CARD DRAFTS AND COMMENT DRAFTS SURVIVE AN UPDATE (dev-ruled 2026-10-18, card 3aa8568a, answer "Yes, A. Also, do the same with cards and comments!"; amends DL-645 item 2)
+
+1. A declared setting, "Update without asking", is off by default; it is on for him. With it on,
+   an update-now from the install tool quits with no question. It is never silent: the new app says
+   which version and who asked, and the phone gets a push saying so (DL-645 item 2 still holds
+   otherwise).
+2. With it on, an update never waits on unsaved work. Every unsaved file edit, every unsent card draft
+   and every unsent comment or answer draft is kept in Hylla's own recovery store, never written into
+   the person's files or sent. After the update each one reopens as it was, unsaved or unsent, with a
+   notice.
+3. With it off, DL-645 item 2 stands: the update waits and asks.
+
+Broken if: an unattended update loses an unsaved edit or a draft; a kept edit is written into the
+file or a kept draft is sent without the person; an update with the setting on asks or waits; one
+with it off quits past unsaved work; the update is not announced after it.
