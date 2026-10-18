@@ -1622,3 +1622,101 @@ async fn cards_queued_in_one_column_under_a_brief_lock_all_land_within_the_polic
     }
     assert_eq!(order.len(), QUEUED_CARDS, "{order:?}");
 }
+
+/// A card's own recipients change after it is made (DL-681 item 6), each
+/// add and remove with a thread line naming who did it (DL-688 item 3). The
+/// line never goes to whom it adds or removes: the card itself is an added
+/// recipient's one notice, and a removed one hears nothing more. One who
+/// already received the card and is added back is told by the line, once.
+/// The list it already has writes nothing; a card changed since it was read
+/// is refused.
+#[tokio::test]
+async fn a_cards_recipients_change_with_a_line_naming_who() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let c = card(&s, "r", "backlog").await;
+    assert!(c.to.is_empty());
+
+    let added = board
+        .set_recipients(
+            &now(&s, &c).await,
+            &developer(),
+            vec!["planner".to_owned(), "builder".to_owned()],
+        )
+        .await
+        .expect("added");
+    assert_eq!(added.to, ["planner", "builder"]);
+    let said = lines(&s, &c).await;
+    assert_eq!(said.len(), 1, "one line");
+    assert_eq!(said[0].author.as_str(), "developer");
+    assert_eq!(said[0].body, "Added planner and builder.");
+    assert_eq!(
+        said[0].change,
+        Some(BoardChange::Recipients {
+            added: vec!["planner".to_owned(), "builder".to_owned()],
+            removed: Vec::new(),
+        })
+    );
+    assert_eq!(said[0].to, ["orchestrator"], "the defaults hear of it");
+
+    let swapped = board
+        .set_recipients(
+            &added,
+            &developer(),
+            vec!["planner".to_owned(), "orchestrator".to_owned()],
+        )
+        .await
+        .expect("swapped");
+    assert_eq!(swapped.to, ["planner", "orchestrator"]);
+    let said = lines(&s, &c).await;
+    assert_eq!(said[1].body, "Added orchestrator. Removed builder.");
+    assert!(
+        said[1].to.is_empty(),
+        "never to whom it adds or removes: {:?}",
+        said[1].to
+    );
+
+    let same = board
+        .set_recipients(
+            &swapped,
+            &developer(),
+            vec!["planner".to_owned(), "orchestrator".to_owned()],
+        )
+        .await
+        .expect("no change");
+    assert_eq!(same.to, swapped.to);
+    assert_eq!(lines(&s, &c).await.len(), 2, "the same list writes nothing");
+
+    let stale = board
+        .set_recipients(&added, &agent(), vec!["planner".to_owned()])
+        .await
+        .expect_err("a card changed since it was read");
+    assert!(
+        matches!(&stale, BoardControlError::Work(e) if matches!(**e, WorkError::Drift { .. })),
+        "{stale:?}"
+    );
+
+    // builder received the card before being removed: added back, the line
+    // is their one notice, since the card is theirs already.
+    s.work
+        .record_receipt(
+            &c.id,
+            &Author::new("builder").expect("author"),
+            hylla_work::ReceiptStage::Received,
+        )
+        .await
+        .expect("receipt");
+    let back = board
+        .set_recipients(
+            &swapped,
+            &agent(),
+            vec!["planner".to_owned(), "builder".to_owned()],
+        )
+        .await
+        .expect("added back");
+    let said = lines(&s, &c).await;
+    assert_eq!(said[2].author.as_str(), "orchestrator");
+    assert_eq!(said[2].body, "Added builder. Removed orchestrator.");
+    assert_eq!(said[2].to, ["builder"], "told once, by the line");
+    assert_eq!(back.to, ["planner", "builder"]);
+}

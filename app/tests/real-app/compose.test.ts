@@ -690,19 +690,10 @@ describe.skipIf(WEBDRIVER === undefined)(
             )
             .then((found) => (found ? wd.find("[data-realapp-fit]") : null)),
         );
-        await wd.click(opener);
-        const fold = await wd.until("the box's fold", () =>
-          wd.find(`${form} [data-testid="composer-fold"]`),
-        );
-        if (
-          (await wd.run<string | null>(
-            `return document.querySelector(arguments[0] + ' [data-testid="composer-fold"]')?.getAttribute("aria-expanded") ?? null;`,
-            form,
-          )) === "false"
-        )
-          await wd.click(fold);
-        // Names no one here is called: the desktop refuses it, at length,
-        // and keeps the text.
+        // Names no one here is called, kept as picked on this device, as a
+        // draft picked for sessions since gone keeps them: the desktop
+        // refuses the send, at length, and keeps the text. A typed `@name`
+        // is plain text and refuses nothing (DL-681 item 2).
         const names = [
           "alpha-reviewer",
           "bravo-builder",
@@ -715,7 +706,24 @@ describe.skipIf(WEBDRIVER === undefined)(
           "india-researcher",
           "juliet-verifier",
         ];
-        const ping = `Ping ${names.map((n) => `@${n}`).join(" ")} please.`;
+        await wd.run(
+          `const id = document.querySelector("[data-realapp-fit]").getAttribute("data-board-card-id");
+           localStorage.setItem("hylla:field-draft:board-comment-to:" + encodeURIComponent(id), arguments[0]);
+           return true;`,
+          JSON.stringify(names),
+        );
+        await wd.click(opener);
+        const fold = await wd.until("the box's fold", () =>
+          wd.find(`${form} [data-testid="composer-fold"]`),
+        );
+        if (
+          (await wd.run<string | null>(
+            `return document.querySelector(arguments[0] + ' [data-testid="composer-fold"]')?.getAttribute("aria-expanded") ?? null;`,
+            form,
+          )) === "false"
+        )
+          await wd.click(fold);
+        const ping = `Ping ${names.join(" ")} please.`;
         await wd.type(
           await wd.until("the comment box", () => wd.find(`${form} textarea`)),
           ping,
@@ -855,6 +863,13 @@ describe.skipIf(WEBDRIVER === undefined)(
       } finally {
         await leaveBox(form);
         await wd.setSize(was.width, was.height);
+        // The names kept for this card go with this case: the cases after it
+        // write to the defaults.
+        await wd.run(
+          `for (const k of Object.keys(localStorage))
+             if (k.startsWith("hylla:field-draft:board-comment-to:")) localStorage.removeItem(k);
+           return true;`,
+        );
       }
       await press("Back", '[data-testid="kanban-card-back"]');
     }, 120_000);

@@ -109,11 +109,11 @@ pub enum RecipientError {
         /// The person's own name.
         name: String,
     },
-    /// Names no session or person on the board has, picked or typed as
-    /// `@name`, so nothing would ever read them (DL-534 item 7, DL-619).
+    /// Picked names no session or person on the board has, so nothing would
+    /// ever read them (DL-534 item 7).
     #[error("no session or person on this board is called {}", names.join(", "))]
     Unknown {
-        /// Every such name as given, picked first; a typed one carries `@`.
+        /// Every such name as given, in the order picked.
         names: Vec<String>,
     },
 }
@@ -146,14 +146,8 @@ pub fn recipient_refusal(e: &RecipientError) -> AttachmentSaveRefusal {
         RecipientError::ToSelf { name } => {
             format!("You cannot send this to yourself. Remove {name}.")
         }
-        RecipientError::Unknown { names } if names.iter().all(|n| !n.starts_with('@')) => {
-            format!(
-                "No one here is called {}. Pick from the list.",
-                either_of(names)
-            )
-        }
         RecipientError::Unknown { names } => format!(
-            "No one here is called {}. Fix the name or pick from the list. Nothing was sent.",
+            "No one here is called {}. Pick from the list.",
             either_of(names)
         ),
     };
@@ -207,8 +201,8 @@ pub(crate) async fn unpicked_recipients(
 }
 
 /// The current names a write by `person` on `card_id` (a new card when
-/// `None`) goes to: each of `picked`, then each `@name` typed in `text`
-/// (DL-619 item 1). Every name must be a bound session, the person, a
+/// `None`) goes to: each of `picked`, and nothing read out of the text
+/// (DL-681 item 2). Every name must be a bound session, the person, a
 /// declared default or a writer on the card, through its aliases.
 ///
 /// # Errors
@@ -221,7 +215,6 @@ pub(crate) async fn addressed<E>(
     person: &Author,
     card_id: Option<&str>,
     picked: &[String],
-    text: &str,
 ) -> Result<Vec<String>, E>
 where
     E: From<KanbanBoardError> + From<RecipientError>,
@@ -231,7 +224,7 @@ where
         .await
         .map_err(KanbanBoardError::from)?;
     let others = known_others(work, settings, card_id).await?;
-    let to = hylla_work::address(&names, &others, person.as_str(), picked, text)
+    let to = hylla_work::address(&names, &others, person.as_str(), picked)
         .map_err(RecipientError::from)?;
     if to.is_empty() {
         return Err(RecipientError::NoneChosen.into());
@@ -307,7 +300,9 @@ pub fn card_write_refusal(e: &CardWriteError) -> AttachmentSaveRefusal {
 fn link_refusal(link: &hylla_work::LinkError, e: &CardWriteError) -> AttachmentSaveRefusal {
     use hylla_work::LinkError as L;
     let error = match link {
-        L::NotOnCard { .. } => "Only someone already on this card can be tagged. Nothing was sent.",
+        L::NotOnCard { .. } => {
+            "Only someone on this card, or someone this goes to, can be mentioned. Nothing was sent."
+        }
         L::LinesOutOfRange { .. } | L::LinesPastPin { .. } | L::BadLines { .. } => {
             "Those lines are not all in the file. Pick the lines again."
         }
@@ -393,8 +388,21 @@ async fn resolve_item_links(
         let target = match target {
             LinkRequestTarget::Card { id } => NewLinkTarget::Card(node(&id)?),
             LinkRequestTarget::Comment { id } => NewLinkTarget::Comment(node(&id)?),
-            LinkRequestTarget::Person { id } => {
-                NewLinkTarget::person(&id).map_err(|e| bad(e.to_string()))?
+            LinkRequestTarget::Person { name, id } => {
+                let found = hylla_work::mention_id(settings, &names, &name)
+                    .await?
+                    .ok_or_else(|| bad(format!("no one on this board is called {name:?}")))?;
+                if let Some(given) = id {
+                    match NewLinkTarget::person(&given).map_err(|e| bad(e.to_string()))? {
+                        NewLinkTarget::Person(same) if same == found => {}
+                        _ => {
+                            return Err(bad(format!(
+                                "{name:?} writes under {found}, not {given}; pick them again"
+                            )));
+                        }
+                    }
+                }
+                NewLinkTarget::Person(found)
             }
             LinkRequestTarget::File {
                 path,
@@ -429,6 +437,8 @@ async fn resolve_item_links(
         };
         made.push(NewLink { key, target });
     }
+    // Read again: a mention may have made the id its person writes under.
+    let names = settings.board_names().await?;
     Ok(ItemLinks { links: made, names })
 }
 
@@ -565,11 +575,10 @@ pub async fn card_create(
         None if private => Vec::new(),
         None => unpicked_recipients(settings, author, None).await?,
     };
-    let text = format!("{}\n{}", request.title, request.body);
-    let to = if private && picked.is_empty() && hylla_work::typed_mentions(&text).is_empty() {
+    let to = if private && picked.is_empty() {
         Vec::new()
     } else {
-        addressed::<CardWriteError>(work, settings, author, None, &picked, &text).await?
+        addressed::<CardWriteError>(work, settings, author, None, &picked).await?
     };
     let files = attachment_save::probe(work, settings, request.attachments).await?;
     let (links, copies) = item_links(work, settings, None, request.links).await?;
@@ -664,19 +673,10 @@ pub(crate) async fn card_comment_at(
         None if private => Vec::new(),
         None => unpicked_recipients(settings, author, None).await?,
     };
-    let to = if private && picked.is_empty() && hylla_work::typed_mentions(&request.text).is_empty()
-    {
+    let to = if private && picked.is_empty() {
         Vec::new()
     } else {
-        addressed::<CardWriteError>(
-            work,
-            settings,
-            author,
-            Some(&request.card_id),
-            &picked,
-            &request.text,
-        )
-        .await?
+        addressed::<CardWriteError>(work, settings, author, Some(&request.card_id), &picked).await?
     };
     hylla_work::check_entry_label(settings, request.label.as_deref()).await?;
     // Sent to someone, so it notifies them (DL-582 item 1).
@@ -1011,48 +1011,43 @@ mod tests {
         assert_eq!(mine.to, to(&["orch"]));
     }
 
-    /// A typed `@name` addresses that session beside the picked names; a
-    /// typed name nobody has refuses the write, with nothing written.
+    /// Nothing is read out of the text (DL-681 item 2): an `@` the person
+    /// typed and did not pick is plain text. A known name typed after `@`
+    /// adds no one, an unknown one refuses nothing, and an email address
+    /// saves exactly as typed, in a card and in a comment alike. Only the
+    /// picked names are sent to.
     #[tokio::test]
-    async fn a_typed_mention_addresses_its_session() {
+    async fn an_at_sign_in_the_text_never_addresses_or_refuses() {
         let (work, settings) = (work().await, settings().await);
         settings
             .board_identity_bind("valv", "u-valv")
             .await
             .expect("valv bound");
         let column = a_column(&settings).await;
-        let made = card_create(
-            &work,
-            &settings,
-            &person(),
-            create("k-at", "Mentions", &column, vec![]),
-        )
-        .await
-        .expect("card");
+        let typed = "Mail evan@example.com or @valv, cc @ghost and @valvé; see @types/node";
+        let mut request = create("k-at", "Ask @valv", &column, vec![]);
+        request.body = typed.to_owned();
+        request.to = Some(to(&[DEFAULT]));
+        let made = card_create(&work, &settings, &person(), request)
+            .await
+            .expect("an unpicked @ refuses nothing");
         let mut request = comment_to(&made.card_id, "c-at", &[DEFAULT]);
-        request.text = "@valv can you look?".to_owned();
+        request.text = typed.to_owned();
         let said = card_comment(&work, &settings, &person(), request)
             .await
-            .expect("a typed known name is sent");
-        let mut request = comment_to(&made.card_id, "c-ghost", &[DEFAULT]);
-        request.text = "@ghost can you look?".to_owned();
-        let e = card_comment(&work, &settings, &person(), request)
-            .await
-            .expect_err("nobody has that name");
-        assert!(matches!(e, CardWriteError::Recipients(_)), "{e:?}");
+            .expect("an unpicked @ refuses nothing");
 
         let card = kanban_card(&work, &made.card_id)
             .await
             .expect("read")
             .free_card
             .expect("card");
-        assert_eq!(
-            card.comments.len(),
-            1,
-            "the refused comment was not written"
-        );
+        assert_eq!(card.title, "Ask @valv");
+        assert_eq!(card.body, typed, "the text saves untouched");
+        assert_eq!(card.to, to(&[DEFAULT]), "only the picked names");
         assert_eq!(card.comments[0].id, said.node_id);
-        assert_eq!(card.comments[0].to, to(&[DEFAULT, "valv"]));
+        assert_eq!(card.comments[0].body, typed);
+        assert_eq!(card.comments[0].to, to(&[DEFAULT]), "only the picked names");
     }
 
     /// A client built before `to` existed sends none. Its card and comment go
@@ -1816,15 +1811,9 @@ mod tests {
             ),
             (
                 CardWriteError::Recipients(RecipientError::Unknown {
-                    names: vec!["@stranger".to_owned()],
+                    names: vec!["ghost".to_owned(), "media".to_owned(), "valvé".to_owned()],
                 }),
-                "No one here is called @stranger. Fix the name or pick from the list. Nothing was sent.",
-            ),
-            (
-                CardWriteError::Recipients(RecipientError::Unknown {
-                    names: vec!["ghost".to_owned(), "@media".to_owned(), "@valvé".to_owned()],
-                }),
-                "No one here is called ghost, @media or @valvé. Fix the name or pick from the list. Nothing was sent.",
+                "No one here is called ghost, media or valvé. Pick from the list.",
             ),
             (
                 CardWriteError::Recipients(RecipientError::ToSelf {

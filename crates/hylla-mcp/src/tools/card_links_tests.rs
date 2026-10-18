@@ -288,6 +288,7 @@ async fn card_and_comment_links_name_what_they_point_at() {
                 key: "m".into(),
                 target: LinkTargetDto::Comment {
                     node_id: first.node_id.clone(),
+                    card_id: Some(CARD.into()),
                 },
             },
         ]
@@ -461,6 +462,7 @@ async fn an_edit_replaces_the_cards_links_and_one_without_keeps_them() {
         title: None,
         body: Some(body.into()),
         links,
+        to: None,
     };
     orch.run_card_edit(edit(
         "[notes](./ref/n)",

@@ -1,5 +1,8 @@
 /**
- * The `[[` picker and its line chooser (DL-644 items 3, 4 and 7).
+ * The `[[` picker and its line chooser (DL-644 items 3, 4 and 7), one mode
+ * at a time: File, Card or Comment (DL-687). People are picked with "@",
+ * never here. A comment is picked inside its card, as lines are inside a
+ * file.
  *
  * The query lives in cmdk's own combobox, so its keys and its ARIA are
  * cmdk's: the composer's box only says it has a list to offer. Picking
@@ -11,7 +14,6 @@ import { Button } from "@/components/ui/button";
 import {
   Command,
   CommandEmpty,
-  CommandGroup,
   CommandInput,
   CommandItem,
   CommandList,
@@ -22,7 +24,7 @@ import type {
   HyllaClient,
   LinkCandidate,
   LinkCandidates,
-  LinkCounts,
+  LinkMode,
   LinkProbe,
   LinkRequest,
   LinkRequestTarget,
@@ -31,7 +33,6 @@ import {
   Comment01Icon,
   File01Icon,
   Note01Icon,
-  UserIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -39,6 +40,7 @@ import {
   type KeyboardEvent,
   type ReactElement,
   type SetStateAction,
+  type TouchEvent,
   useCallback,
   useEffect,
   useId,
@@ -54,6 +56,8 @@ export interface ComposerLinking {
   setLinks: Dispatch<SetStateAction<LinkRequest[]>>;
   /** The card being written on; absent while a new card is written. */
   cardId?: string;
+  /** Its title, as a link to one of its own comments names it. */
+  cardTitle?: string;
   /** The column a new card is made in, which decides private cards. */
   column?: string;
 }
@@ -142,30 +146,43 @@ function baseName(path: string): string {
   return path.split("/").pop() || path;
 }
 
+/** A card's title as a pick names it. */
+function cardWords(title: string): string {
+  return title.trim() === "" ? "Untitled card" : title;
+}
+
 /** The words a picked target is written with. */
 function labelOf(c: LinkCandidate): string {
   switch (c.kind) {
     case "file":
       return baseName(c.relative);
     case "card":
-      return c.title.trim() === "" ? "Untitled card" : c.title;
+      return cardWords(c.title);
     case "comment":
       return `${ENTRY_WORD[c.entry] ?? "Comment"} by ${c.author}`;
-    case "person":
-      return `@${c.name}`;
   }
 }
 
 function rowValue(c: LinkCandidate): string {
-  switch (c.kind) {
-    case "file":
-      return `file:${c.path}`;
-    case "person":
-      return `person:${c.name}`;
-    default:
-      return `${c.kind}:${c.id}`;
-  }
+  return c.kind === "file" ? `file:${c.path}` : `${c.kind}:${c.id}`;
 }
+
+/** The modes, in the order the tab row shows them and a swipe moves. */
+const MODES: { mode: LinkMode; word: string; empty: string }[] = [
+  { mode: "file", word: "File", empty: "No file matches." },
+  { mode: "card", word: "Card", empty: "No card matches." },
+  { mode: "comment", word: "Comment", empty: "No comment matches." },
+];
+
+/** The mode `by` steps from `mode`, stopping at either end. */
+function stepMode(mode: LinkMode, by: number): LinkMode {
+  const at = MODES.findIndex((m) => m.mode === mode);
+  const next = Math.min(MODES.length - 1, Math.max(0, at + by));
+  return MODES[next]?.mode ?? mode;
+}
+
+/** How far a finger must move across, px, for a swipe to change the mode. */
+const SWIPE_PX = 60;
 
 /** The look the app's other focus rings use (`LinkRow`'s chips). */
 const RING = "focus-visible:outline-2 focus-visible:outline-ring";
@@ -193,15 +210,12 @@ function Row({
   busy: boolean;
   onPick: (c: LinkCandidate) => void;
 }): ReactElement {
-  const noId = c.kind === "person" && c.id === undefined;
   const icon =
     c.kind === "file"
       ? File01Icon
       : c.kind === "card"
         ? Note01Icon
-        : c.kind === "comment"
-          ? Comment01Icon
-          : UserIcon;
+        : Comment01Icon;
   // A file by its name, its folder beside it: a whole path in a narrow list
   // broke the name mid-word.
   const detail =
@@ -209,17 +223,10 @@ function Row({
       ? c.relative.slice(0, -baseName(c.relative).length).replace(/\/$/, "")
       : c.kind === "card"
         ? c.column
-        : c.kind === "comment"
-          ? c.first_line
-          : c.kind === "person"
-            ? noId
-              ? "No id for this name yet"
-              : c.why.join(", ")
-            : null;
+        : c.first_line;
   return (
     <CommandItem
       value={rowValue(c)}
-      disabled={noId}
       onSelect={() => onPick(c)}
       aria-busy={busy || undefined}
       className={`${phone ? "min-h-12" : "min-h-9 py-1"} aria-busy:cursor-progress`}
@@ -228,13 +235,7 @@ function Row({
       <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
         {/* Breaks between words, as the link row's names do; a word breaks
             only when it is wider than the list. */}
-        <span className="min-w-0 [overflow-wrap:break-word]">
-          {c.kind === "file"
-            ? baseName(c.relative)
-            : c.kind === "person"
-              ? c.name
-              : labelOf(c)}
-        </span>
+        <span className="min-w-0 [overflow-wrap:break-word]">{labelOf(c)}</span>
         {detail !== null && detail !== "" && (
           <span className="min-w-0 text-small text-muted-foreground [overflow-wrap:break-word]">
             {detail}
@@ -244,21 +245,6 @@ function Row({
     </CommandItem>
   );
 }
-
-const GROUPS: {
-  kind: LinkCandidate["kind"];
-  heading: string;
-  count: keyof LinkCounts;
-}[] = [
-  { kind: "file", heading: "Files", count: "files" },
-  { kind: "card", heading: "Cards", count: "cards" },
-  { kind: "comment", heading: "Comments on this card", count: "comments" },
-  {
-    kind: "person",
-    heading: "People and agents on this card",
-    count: "people",
-  },
-];
 
 /** The words an error carries, or a plain line when it carries none. */
 function wordsOf(e: unknown): string {
@@ -488,13 +474,14 @@ export function LinkPicker({
   listMax?: number | null;
 }): ReactElement {
   const [query, setQuery] = useState("");
-  // `q` is the query the page answers, which the box may have moved past.
+  // `q` is the query the page answers, which the box may have moved past;
+  // `k` the list it is of, a mode and, in Comment mode, the card picked.
   const [shown, setPage] = useState<{
     n: number;
     q: string;
+    k: string;
     page: LinkCandidates;
   } | null>(null);
-  const page = shown?.page ?? null;
   const [failed, setFailed] = useState<string | null>(null);
   const [file, setFile] = useState<Extract<
     LinkCandidate,
@@ -504,25 +491,51 @@ export function LinkPicker({
   const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
   const input = useRef<HTMLInputElement | null>(null);
   const { cardId, column } = linking;
+  // One mode at a time (DL-687 item 2); Card first, which needs no project.
+  const [mode, setModeShown] = useState<LinkMode>("card");
+  // In Comment mode, the card whose comments are listed, once picked; until
+  // then the list is of cards (DL-687 item 3).
+  const [inCard, setInCard] = useState<{ id: string; title: string } | null>(
+    null,
+  );
+  const tabs = useRef<Map<LinkMode, HTMLButtonElement>>(new Map());
+  const setMode = (next: LinkMode, focusTab = false): void => {
+    if (next !== mode) {
+      setModeShown(next);
+      setInCard(null);
+      setGone(new Set());
+      setRefused(null);
+    }
+    if (focusTab) tabs.current.get(next)?.focus();
+  };
   const ask = useCallback(
     (q: string, cursor?: number) =>
       client.linkCandidates({
+        // Comment mode lists cards until one is picked, then its comments.
+        mode: mode === "comment" && inCard === null ? "card" : mode,
+        ...(mode === "comment" && inCard !== null
+          ? { in_card: inCard.id }
+          : {}),
         ...(cardId === undefined ? {} : { card_id: cardId }),
         ...(cardId === undefined && column !== undefined ? { column } : {}),
         query: q,
         ...(cursor === undefined ? {} : { cursor }),
         limit: PAGE_LIMIT,
       }),
-    [client, cardId, column],
+    [client, cardId, column, mode, inCard],
   );
+  const listKey = `${mode}:${inCard?.id ?? ""}`;
+  // A page of another list is never shown under this one's tab.
+  const page = shown !== null && shown.k === listKey ? shown.page : null;
   // Only the newest ask's answer is shown.
   const asked = useRef(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `listKey` changes with `ask`.
   useEffect(() => {
     const n = ++asked.current;
     ask(query).then(
       (p) => {
         if (n !== asked.current) return;
-        setPage({ n, q: query, page: p });
+        setPage({ n, q: query, k: listKey, page: p });
         setFailed(null);
       },
       (e: unknown) => {
@@ -604,13 +617,15 @@ export function LinkPicker({
       setFile(c);
       return;
     }
-    if (c.kind === "person") {
-      if (c.id === undefined) return;
-      onPick(labelOf(c), { kind: "person", id: c.id });
+    if (c.kind === "comment") {
+      // The link names both, in its words as in its data.
+      const on = inCard === null ? "" : ` on ${cardWords(inCard.title)}`;
+      onPick(`${labelOf(c)}${on}`, { kind: "comment", id: c.id });
       return;
     }
-    if (c.kind === "comment") {
-      onPick(labelOf(c), { kind: "comment", id: c.id });
+    // In Comment mode a card opens its comments, as a file opens its lines.
+    if (mode === "comment") {
+      openCard({ id: c.id, title: c.title });
       return;
     }
     // Read now: the list was asked before, and a card archived since would
@@ -639,17 +654,71 @@ export function LinkPicker({
       });
   };
 
-  // Escape goes back from the line chooser to the list, and closes the list.
-  // The card under the box closes on Escape too; this one is the picker's.
+  // Escape goes back from the line chooser, or from a card's comments, to the
+  // list, and closes the list. The card under the box closes on Escape too;
+  // this one is the picker's.
   const onEscape = (e: KeyboardEvent<HTMLDivElement>): void => {
     if (e.key !== "Escape") return;
     e.preventDefault();
     e.stopPropagation();
     if (file !== null) setFile(null);
+    else if (inCard !== null) backToCards();
     else onClose(query);
   };
-  // The rows on screen answer an older query until the new page lands.
-  const searching = shown !== null && shown.q !== query && failed === null;
+  const backToCards = (): void => {
+    setInCard(null);
+    input.current?.focus();
+  };
+  // Into a card's comments with the search emptied: the words that found the
+  // card name the card, not the comment wanted in it.
+  const openCard = (card: { id: string; title: string }): void => {
+    setInCard(card);
+    setQuery("");
+    setRefused(null);
+  };
+  // The rows on screen answer an older query, or another list, until the new
+  // page lands.
+  const searching =
+    shown !== null &&
+    (shown.q !== query || shown.k !== listKey) &&
+    failed === null;
+  // The tab row's keys, as tabs take them: the arrows, Home and End move the
+  // mode and its tab takes focus.
+  const onTabKey = (e: KeyboardEvent<HTMLDivElement>): void => {
+    const to =
+      e.key === "ArrowLeft"
+        ? stepMode(mode, -1)
+        : e.key === "ArrowRight"
+          ? stepMode(mode, 1)
+          : e.key === "Home"
+            ? MODES[0]?.mode
+            : e.key === "End"
+              ? MODES[MODES.length - 1]?.mode
+              : undefined;
+    if (to === undefined) return;
+    e.preventDefault();
+    setMode(to, true);
+  };
+  // On the phone a swipe across the picker moves between the modes; one
+  // mostly down the list is a scroll, and changes nothing.
+  const swipeFrom = useRef<{ x: number; y: number } | null>(null);
+  const onTouchStart = (e: TouchEvent<HTMLDivElement>): void => {
+    const t = e.touches[0];
+    swipeFrom.current =
+      phone && t !== undefined && file === null
+        ? { x: t.clientX, y: t.clientY }
+        : null;
+  };
+  const onTouchEnd = (e: TouchEvent<HTMLDivElement>): void => {
+    const from = swipeFrom.current;
+    const t = e.changedTouches[0];
+    swipeFrom.current = null;
+    if (from === null || t === undefined) return;
+    const dx = t.clientX - from.x;
+    const dy = t.clientY - from.y;
+    if (Math.abs(dx) < SWIPE_PX || Math.abs(dx) < 2 * Math.abs(dy)) return;
+    setMode(stepMode(mode, dx < 0 ? 1 : -1));
+  };
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
     if (e.key === "Backspace" && query === "" && e.target === input.current) {
       e.preventDefault();
@@ -663,7 +732,7 @@ export function LinkPicker({
       e.key === "Enter" &&
       !e.nativeEvent.isComposing &&
       e.target === input.current &&
-      (shown === null || shown.q !== input.current.value)
+      (shown === null || shown.q !== input.current.value || shown.k !== listKey)
     ) {
       e.preventDefault();
     }
@@ -686,13 +755,78 @@ export function LinkPicker({
   const total =
     page === null ? 0 : page.total - (page.items.length - items.length);
   const more = Math.min(PAGE_LIMIT, total - items.length);
+  // In Comment mode the card being written on is offered first: its own
+  // comments are the ones most often linked. The server never offers it,
+  // since a card links itself nowhere.
+  const thisCard =
+    mode === "comment" &&
+    inCard === null &&
+    cardId !== undefined &&
+    query.trim() === "";
+  const empty =
+    page === null && failed === null
+      ? "Looking…"
+      : mode === "file" && page !== null && page.project === undefined
+        ? "Open a project to link its files."
+        : (MODES.find((m) => m.mode === mode)?.empty ?? "Nothing matches.");
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: Escape is the picker's from anywhere in it.
+    // biome-ignore lint/a11y/noStaticElementInteractions: Escape is the picker's from anywhere in it, and a swipe on the phone moves its mode.
     <div
       data-link-picker=""
+      data-link-mode={mode}
       className="rounded-2xl border bg-popover text-popover-foreground"
       onKeyDown={onEscape}
+      onTouchStart={onTouchStart}
+      onTouchEnd={onTouchEnd}
     >
+      {/* Outside cmdk, whose root takes the arrow keys for its rows. */}
+      {file === null && (
+        <div
+          role="tablist"
+          aria-label="Link to what"
+          className="flex flex-wrap gap-1 border-b p-1"
+          onKeyDown={onTabKey}
+        >
+          {MODES.map(({ mode: m, word }) => (
+            <Button
+              key={m}
+              ref={(el) => {
+                if (el === null) tabs.current.delete(m);
+                else tabs.current.set(m, el);
+              }}
+              type="button"
+              role="tab"
+              variant={m === mode ? "secondary" : "ghost"}
+              size={phone ? "touch" : "sm"}
+              aria-selected={m === mode}
+              tabIndex={m === mode ? 0 : -1}
+              data-link-mode-tab={m}
+              onClick={() => setMode(m)}
+              // As wide as its word, the three sharing what is left: equal
+              // thirds pushed "Comment" past the picker's edge in a narrow
+              // pane, where the row now wraps rather than run off it.
+              className={`flex-auto px-2 ${RING}`}
+            >
+              {word}
+            </Button>
+          ))}
+        </div>
+      )}
+      {file === null && inCard !== null && (
+        <div className="flex flex-wrap items-center gap-2 px-2 pt-2">
+          <Button
+            type="button"
+            variant="outline"
+            size={phone ? "touch" : "sm"}
+            onClick={backToCards}
+          >
+            Back to cards
+          </Button>
+          <p className="min-w-0 text-label font-bold [overflow-wrap:anywhere]">
+            Comments on {cardWords(inCard.title)}
+          </p>
+        </div>
+      )}
       {file !== null ? (
         // Outside cmdk: its root takes the arrow keys, Home and End, which a
         // number field needs for itself.
@@ -732,8 +866,10 @@ export function LinkPicker({
               }}
               placeholder="Search to link"
               // Brought into view clear of the composer's held label line,
-              // as its box is.
-              className={`${RING} scroll-mt-[var(--composer-top,0px)]`}
+              // as its box is, with the mode tabs above it in sight too: the
+              // phone brought the field up as it took focus, and the tabs
+              // went under the held line.
+              className={`${RING} ${phone ? "scroll-mt-[calc(var(--composer-top,0px)+3.75rem)]" : "scroll-mt-[calc(var(--composer-top,0px)+3rem)]"}`}
             />
           </div>
           {close}
@@ -749,39 +885,33 @@ export function LinkPicker({
               : { maxHeight: `min(18rem, ${listMax}px)` }
           }
         >
-          <CommandEmpty>
-            {page === null && failed === null ? "Looking…" : "Nothing matches."}
-          </CommandEmpty>
-          {GROUPS.map(({ kind, heading, count }) => {
-            const of = items.filter((c) => c.kind === kind);
-            // A group the page shows only some of says so, as the list does.
-            const left = (page?.items ?? []).filter(
-              (c) => c.kind === kind && gone.has(rowValue(c)),
-            ).length;
-            const matching = (page?.counts[count] ?? of.length) - left;
-            return of.length === 0 ? null : (
-              <CommandGroup
-                key={kind}
-                heading={
-                  matching > of.length
-                    ? `${heading} · ${of.length} of ${matching}`
-                    : heading
-                }
-              >
-                {of.map((c) => (
-                  <Row
-                    key={rowValue(c)}
-                    c={c}
-                    phone={phone}
-                    busy={
-                      checking !== null && rowValue(checking) === rowValue(c)
-                    }
-                    onPick={pick}
-                  />
-                ))}
-              </CommandGroup>
-            );
-          })}
+          {!thisCard && <CommandEmpty>{empty}</CommandEmpty>}
+          {thisCard && (
+            <CommandItem
+              value="this-card"
+              onSelect={() =>
+                openCard({
+                  id: cardId,
+                  title: linking.cardTitle ?? "this card",
+                })
+              }
+              className={`${phone ? "min-h-12" : "min-h-9 py-1"}`}
+            >
+              <Mark icon={Note01Icon} />
+              <span className="min-w-0 [overflow-wrap:break-word]">
+                This card
+              </span>
+            </CommandItem>
+          )}
+          {items.map((c) => (
+            <Row
+              key={rowValue(c)}
+              c={c}
+              phone={phone}
+              busy={checking !== null && rowValue(checking) === rowValue(c)}
+              onPick={pick}
+            />
+          ))}
         </CommandList>
       </Command>
       {file === null && (failed ?? refused) !== null && (

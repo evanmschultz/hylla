@@ -341,6 +341,7 @@ async fn a_card_edit_carries_its_links() {
             title: None,
             body: Some(body.to_owned()),
             links,
+            to: None,
         }
     };
     let card = || async {
@@ -505,6 +506,7 @@ async fn a_card_edit_holds_what_it_links_and_the_same_edit_writes_nothing() {
         title: None,
         body: None,
         links: Some(links),
+        to: None,
     };
     let link = LinkRequest {
         key: "c".to_owned(),
@@ -734,6 +736,7 @@ async fn a_link_says_its_items_kind_and_a_refusal_says_a_link_by_its_label() {
                 target: KanbanLinkTarget::Comment {
                     id: asked.id.as_str().to_owned(),
                     entry: Some(crate::dto::KanbanLinkedEntry::Question),
+                    card_id: Some(card.as_str().to_owned()),
                 },
             },
             KanbanLink {
@@ -741,6 +744,7 @@ async fn a_link_says_its_items_kind_and_a_refusal_says_a_link_by_its_label() {
                 target: KanbanLinkTarget::Comment {
                     id: first.node_id.clone(),
                     entry: Some(crate::dto::KanbanLinkedEntry::Comment),
+                    card_id: Some(card.as_str().to_owned()),
                 },
             },
         ]
@@ -1222,8 +1226,12 @@ async fn a_refused_link_leaves_nothing_behind() {
         "{past:?}"
     );
 
-    // The item being written does not put planner on the card; the
-    // outside file it also links was copied in, and goes with the refusal.
+    // tester is not on the card and this is not sent to them; the outside
+    // file it also links was copied in, and goes with the refusal.
+    w.settings
+        .board_identity_bind("tester", "7f000000-0000-4000-8000-000000000001")
+        .await
+        .expect("tester");
     let notes = w.outside.join("notes.md");
     std::fs::write(&notes, numbered(18)).expect("notes");
     let tagged = w
@@ -1235,14 +1243,15 @@ async fn a_refused_link_leaves_nothing_behind() {
                 LinkRequest {
                     key: "p".to_owned(),
                     target: LinkRequestTarget::Person {
-                        id: PLANNER.to_owned(),
+                        name: "tester".to_owned(),
+                        id: None,
                     },
                 },
             ],
         )
         .await;
     let Err(e) = tagged else {
-        panic!("planner is not on the card before this comment");
+        panic!("tester is not on the card, nor sent this comment");
     };
     assert!(
         matches!(
@@ -1253,7 +1262,7 @@ async fn a_refused_link_leaves_nothing_behind() {
     );
     assert_eq!(
         card_write_refusal(&e).error,
-        "Only someone already on this card can be tagged. Nothing was sent."
+        "Only someone on this card, or someone this goes to, can be mentioned. Nothing was sent."
     );
     let folder = w.repo.root().join(".hylla/attachments");
     let left: Vec<_> = match std::fs::read_dir(&folder) {
@@ -1269,21 +1278,112 @@ async fn a_refused_link_leaves_nothing_behind() {
     assert!(w.comments().await.is_empty());
     assert_eq!(w.attachment_count().await, 0);
 
-    w.comment("c3", &["planner"], Vec::new())
-        .await
-        .expect("a comment to planner");
     w.comment(
         "c4",
         &["planner"],
         vec![LinkRequest {
             key: "p".to_owned(),
             target: LinkRequestTarget::Person {
-                id: PLANNER.to_owned(),
+                name: "planner".to_owned(),
+                id: Some(PLANNER.to_owned()),
             },
         }],
     )
     .await
-    .expect("planner is on the card now");
+    .expect("a comment mentions whom it is sent to");
+    let wrong = w
+        .comment(
+            "c5",
+            &["planner"],
+            vec![LinkRequest {
+                key: "p".to_owned(),
+                target: LinkRequestTarget::Person {
+                    name: "planner".to_owned(),
+                    id: Some("6c1f2d3e-4b5a-4978-8a6b-5c4d3e2f1a0b".to_owned()),
+                },
+            }],
+        )
+        .await;
+    assert!(
+        matches!(wrong, Err(CardWriteError::BadLink { .. })),
+        "a name and an id that are not one person: {wrong:?}"
+    );
+}
+
+/// A mention of a declared default recipient that has never bound a session
+/// or written is by an id made for them then, kept, and the one their own
+/// writes later use (DL-681 item 2: a mention has a name and an id).
+#[tokio::test]
+async fn a_mention_of_a_recipient_with_no_id_yet_makes_their_one_id() {
+    let w = world().await;
+    w.settings
+        .board_recipients_set(&hylla_settings::BoardRecipients {
+            default: vec!["planner".to_owned(), "valv".to_owned()],
+        })
+        .await
+        .expect("valv is a declared recipient");
+    assert_eq!(
+        w.settings.board_names().await.expect("names").id_of("valv"),
+        None,
+        "valv has no id yet"
+    );
+    w.comment(
+        "c1",
+        &["valv"],
+        vec![LinkRequest {
+            key: "v".to_owned(),
+            target: LinkRequestTarget::Person {
+                name: "valv".to_owned(),
+                id: None,
+            },
+        }],
+    )
+    .await
+    .expect("a mention of whom it is sent to");
+    let kept = w
+        .settings
+        .board_author_id("valv", "never-minted")
+        .await
+        .expect("valv's id");
+    assert_ne!(kept, "never-minted", "the mention made valv's id");
+    let read = crate::work_board::kanban_card_now(&w.work, &w.settings, &w.card_id)
+        .await
+        .expect("read")
+        .free_card
+        .expect("card");
+    assert_eq!(
+        read.comments[0].links[0].target,
+        KanbanLinkTarget::Person {
+            id: kept,
+            name: Some("valv".to_owned()),
+        },
+        "a name and its id"
+    );
+    let ghost = w
+        .comment(
+            "c2",
+            &["planner"],
+            vec![LinkRequest {
+                key: "g".to_owned(),
+                target: LinkRequestTarget::Person {
+                    name: "ghost".to_owned(),
+                    id: None,
+                },
+            }],
+        )
+        .await;
+    assert!(
+        matches!(ghost, Err(CardWriteError::BadLink { .. })),
+        "a name the board does not know mints nothing: {ghost:?}"
+    );
+    assert_eq!(
+        w.settings
+            .board_names()
+            .await
+            .expect("names")
+            .id_of("ghost"),
+        None
+    );
 }
 
 /// A tag is stored by id only, so the screen can say who it is only if the
@@ -1300,7 +1400,8 @@ async fn a_tag_reads_with_the_name_its_person_goes_by() {
         vec![LinkRequest {
             key: "p".to_owned(),
             target: LinkRequestTarget::Person {
-                id: PLANNER.to_owned(),
+                name: "planner".to_owned(),
+                id: None,
             },
         }],
     )
@@ -1341,4 +1442,122 @@ async fn a_tag_reads_with_the_name_its_person_goes_by() {
         .find(|c| c.id == w.card_id)
         .expect("the card on the board");
     assert_eq!(light.comments[1].links, tagged, "the board's list");
+}
+
+/// The person changes who a card goes to from the screen (DL-681 item 6):
+/// each name is checked as a pick is, a line names who changed what (DL-688
+/// item 3), a card may go to no one, and a change made with the title, text
+/// or links is refused with nothing changed.
+#[tokio::test]
+async fn the_person_changes_who_a_card_goes_to() {
+    let w = world().await;
+    let read = || async {
+        crate::work_board::kanban_card(&w.work, &w.card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card")
+    };
+    let edit = |to: &[&str], version: String| crate::dto::CardEditRequest {
+        card_id: w.card_id.clone(),
+        card_version: version,
+        title: None,
+        body: None,
+        links: None,
+        to: Some(to.iter().map(|s| (*s).to_owned()).collect()),
+    };
+    let limits = limits();
+    let change = |request| {
+        crate::board_control::kanban_card_edit(&w.work, &w.settings, &limits, request, person())
+    };
+
+    let before = read().await;
+    assert_eq!(before.to, ["builder"]);
+    change(edit(&["builder", "planner"], before.version))
+        .await
+        .expect("planner added");
+    let added = read().await;
+    assert_eq!(added.to, ["builder", "planner"]);
+    let line = added.comments.last().expect("a line");
+    assert_eq!(
+        (line.author.as_str(), line.body.as_str()),
+        ("developer", "Added planner.")
+    );
+    assert_eq!(
+        line.change.as_ref().and_then(|c| c["action"].as_str()),
+        Some("recipients")
+    );
+
+    let ghost = change(edit(&["ghost"], added.version.clone()))
+        .await
+        .expect_err("no one is called ghost");
+    assert!(
+        matches!(ghost, crate::work_board::CardChangeError::Recipients(_)),
+        "{ghost:?}"
+    );
+    let mut mixed = edit(&["planner"], added.version.clone());
+    mixed.title = Some("New title".to_owned());
+    let mixed = change(mixed).await.expect_err("one change per line");
+    assert!(
+        matches!(
+            mixed,
+            crate::work_board::CardChangeError::RecipientsWithText
+        ),
+        "{mixed:?}"
+    );
+    assert_eq!(read().await.to, ["builder", "planner"], "nothing changed");
+
+    change(edit(&[], added.version)).await.expect("to no one");
+    let none = read().await;
+    assert!(none.to.is_empty());
+    assert_eq!(
+        none.comments.last().map(|l| l.body.as_str()),
+        Some("Removed builder and planner.")
+    );
+
+    // A card an agent made for the person: the person keeps themself on it
+    // and adds another. Only the card's maker can never be one it goes to.
+    let made = w
+        .work
+        .create_card(
+            hylla_work::NewCard {
+                key: "for-me".to_owned(),
+                author: Author::new("planner").expect("author"),
+                title: "For the person".to_owned(),
+                column: "todo".to_owned(),
+                body: String::new(),
+                to: vec!["developer".to_owned()],
+            },
+            &hylla_work::DeclaredColumns::new(["todo"]).expect("columns"),
+        )
+        .await
+        .expect("an agent's card");
+    let theirs = || async {
+        crate::work_board::kanban_card(&w.work, made.id.as_str())
+            .await
+            .expect("read")
+            .free_card
+            .expect("card")
+    };
+    let mine = |to: &[&str], version: String| crate::dto::CardEditRequest {
+        card_id: made.id.as_str().to_owned(),
+        ..edit(to, version)
+    };
+    change(mine(&["developer", "builder"], theirs().await.version))
+        .await
+        .expect("the person keeps themself and adds builder");
+    let kept = theirs().await;
+    assert_eq!(kept.to, ["developer", "builder"]);
+    let maker = change(mine(&["planner"], kept.version))
+        .await
+        .expect_err("a card never goes to its maker");
+    assert!(
+        matches!(
+            maker,
+            crate::work_board::CardChangeError::Recipients(
+                crate::card_write::RecipientError::ToSelf { .. }
+            )
+        ),
+        "{maker:?}"
+    );
 }

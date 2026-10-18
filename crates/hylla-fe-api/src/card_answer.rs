@@ -658,7 +658,6 @@ impl CardAnswerRunner {
             &self.developer,
             Some(card_id),
             &to,
-            text,
         )
         .await?;
         if decision == CardDecision::Approve {
@@ -843,7 +842,6 @@ impl CardAnswerRunner {
             &self.developer,
             Some(card_id),
             &picked,
-            text,
         )
         .await?;
         let files = attachment_save::probe(&self.work, &self.settings, attachments).await?;

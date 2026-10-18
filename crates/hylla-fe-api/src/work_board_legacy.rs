@@ -322,7 +322,7 @@ async fn read_board_entry(
                     &thread.questions,
                     &thread.outcomes,
                 ),
-                to: origin.node.to.clone(),
+                to: card.to.clone(),
                 sent_at: origin.node.sent_at.clone(),
                 id: id.as_str().to_owned(),
                 title,

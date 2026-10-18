@@ -241,18 +241,12 @@ describe("the comment box's recipients", () => {
     );
   });
 
-  it("send with no one picked when the text types an @name, and leave the name to the desktop (DL-619 item 1)", async () => {
+  it("never send with no one picked, whatever @name the text types: nothing is read out of it (DL-681 item 2)", async () => {
     const c = panel(boardCard());
     fireEvent.click(screen.getByRole("button", { name: "Remove lead" }));
     expect(chips()).toEqual([]);
     await sendComment("@planner can you look?");
-    expect(c.comment).toHaveBeenCalledWith(
-      CARD,
-      expect.any(String),
-      "@planner can you look?",
-      [],
-      [],
-    );
+    expect(c.comment).not.toHaveBeenCalled();
   });
 
   // A kept pick the board no longer offers, as a session gone quiet, is
@@ -732,16 +726,15 @@ describe("writing in a short window", () => {
   });
 });
 
-describe("a typed name nobody has", () => {
+describe("a picked name nobody has any more", () => {
   it("is refused with every unknown name said, the text kept, and no stale 'Comment saved.' above it", async () => {
     let tries = 0;
     const comment = vi.fn(() => {
       tries += 1;
       if (tries === 2)
         throw {
-          error:
-            "No one here is called @media or @ghost. Fix the name or pick from the list. Nothing was sent.",
-          detail: "no session or person on this board is called @media, @ghost",
+          error: "No one here is called media or ghost. Pick from the list.",
+          detail: "no session or person on this board is called media, ghost",
         };
       return {
         node_id: "hylla.work@main/comment/new",
@@ -760,7 +753,7 @@ describe("a typed name nobody has", () => {
     await sendComment("Ask @media and @ghost.");
     const form = screen.getByTestId("kanban-comment-form");
     const alert = await within(form).findByRole("alert");
-    expect(alert.textContent).toContain("@media or @ghost");
+    expect(alert.textContent).toContain("media or ghost");
     // Over the box it is about, where a pinned area keeps it in sight; under
     // Send it went below the area's foot.
     expect(alert.closest("[data-composer-alerts]")).not.toBeNull();
@@ -821,7 +814,7 @@ describe("who it goes to is kept with the text", () => {
     panel(boardCard());
     expect(chips()).toEqual([]);
     expect(screen.getByTestId("composer-to-none").textContent).toBe(
-      "Pick who gets this, or type @name.",
+      "Pick who gets this, or type @ to pick a name.",
     );
   });
 

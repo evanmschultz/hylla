@@ -387,7 +387,8 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
     const comment = workWrite("hylla_card_comment", {
       card_key: key,
       author: "realapp-builder",
-      body: `The read refuses a file that changed: see [attachment.rs L540–585](./ref/r1). @${ORCH} please check the size limit.`,
+      // A mention is its person link; the typed `@${ORCH}` is only words.
+      body: `The read refuses a file that changed: see [attachment.rs L540–585](./ref/r1). [@${REVIEWER}](./ref/p1) and @${ORCH}, please check the size limit.`,
       links: [
         {
           key: "r1",
@@ -486,7 +487,7 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
         ],
         people: [REVIEWER],
         note: true,
-        marked: [`@${ORCH}`],
+        marked: [`@${REVIEWER}`],
       });
 
       // The file tree off, so a narrow window gives the card most of its room.
@@ -1070,6 +1071,17 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       expect(await axeAll(form)).toEqual([]);
       await looks("picker-open", "[data-link-picker]");
 
+      // Files are one of the picker's modes (DL-687): its File tab.
+      await wd.click(
+        await wd.until("the File tab", () =>
+          wd.find('[data-link-picker] [role="tab"][data-link-mode-tab="file"]'),
+        ),
+      );
+      await wd.until("the File tab chosen", () =>
+        wd.run<boolean | null>(
+          `return document.querySelector('[data-link-picker]')?.getAttribute("data-link-mode") === "file" || null;`,
+        ),
+      );
       await wd.type(
         await wd.until("the query", () => wd.find(query)),
         "attachment",

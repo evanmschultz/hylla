@@ -19,7 +19,12 @@ import {
 } from "@/components/ui/sheet";
 import { openPdf, type PdfEngine } from "@/features/kanban/pdf/pdfEngine";
 import { useFieldDraft } from "@/lib/fieldDraft";
-import type { HyllaClient, MarkupCopySend, SavedAttachment } from "@/lib/hylla";
+import type {
+  HyllaClient,
+  LinkRequest,
+  MarkupCopySend,
+  SavedAttachment,
+} from "@/lib/hylla";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { useTap } from "@/modules/terminal/lib/useTap";
 import {
@@ -37,8 +42,8 @@ import {
   type SendFailure,
   SendRefused,
   sendFailure,
-  typesAName,
 } from "../Composer";
+import { linksInText } from "../LinkPicker";
 
 /** One marked copy shown in the sheet. */
 export interface SheetCopy {
@@ -231,6 +236,8 @@ export function MarkupSheet({
 }: MarkupSheetProps): ReactElement {
   const [text, setText, draftSent] = useFieldDraft(markupDraftKey(markupId));
   const [to, setTo] = useState<string[]>(() => [...defaultTo]);
+  // What the text links and mentions, sent beside it (DL-644, DL-681).
+  const [links, setLinks] = useState<LinkRequest[]>([]);
   const [files, setFiles] = useState<SavedAttachment[]>([]);
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<SendFailure | null>(null);
@@ -244,7 +251,7 @@ export function MarkupSheet({
 
   const send = async (): Promise<void> => {
     if (inFlight.current || !sendable) return;
-    if (to.length === 0 && !typesAName(text)) return;
+    if (to.length === 0) return;
     inFlight.current = true;
     setSending(true);
     setFailure(null);
@@ -257,6 +264,7 @@ export function MarkupSheet({
         [...to],
         files.map((f) => f.path),
         uploaded.current,
+        linksInText(text, links),
       );
       draftSent();
       onSent(made.node_id);
@@ -313,6 +321,7 @@ export function MarkupSheet({
             testId="markup-comment-form"
             label="Comment"
             recipients={{ picked: to, choices, onChange: setTo }}
+            linking={{ links, setLinks, cardId }}
             text={text}
             setText={setText}
             files={files}

@@ -241,9 +241,10 @@ pub(crate) fn kanban_links(links: Vec<hylla_work::Link>) -> Vec<crate::dto::Kanb
                 T::Card { id } => KanbanLinkTarget::Card {
                     id: id.as_str().to_owned(),
                 },
-                T::Comment { id } => KanbanLinkTarget::Comment {
+                T::Comment { id, card } => KanbanLinkTarget::Comment {
                     entry: linked_entry(&id),
                     id: id.as_str().to_owned(),
+                    card_id: card.map(|c| c.as_str().to_owned()),
                 },
                 T::File { attachment, lines } => KanbanLinkTarget::File {
                     attachment_id: attachment.as_str().to_owned(),
@@ -1341,8 +1342,9 @@ fn board_entry(
                 .ok_or_else(|| corrupt(&id, "card tied to no run carries no title"))?;
             let thread = card_thread(head, &id)?;
             let archived = card.archived;
-            // The card's first version carries who it was sent to and when:
-            // a move or an edit rewrites the row but never re-sends it.
+            // The card's first version carries when it was sent: a move or an
+            // edit rewrites the row but never re-sends it. Who it goes to is
+            // the card's own now, which a recipients change sets.
             let free = KanbanFreeCard {
                 attachments: attachments(head, &id)?,
                 receipts: receipts(head, &id)?,
@@ -1352,7 +1354,7 @@ fn board_entry(
                     &thread.questions,
                     &thread.outcomes,
                 ),
-                to: origin.node.to.clone(),
+                to: card.to.clone(),
                 sent_at: origin.node.sent_at.clone(),
                 id: id.as_str().to_owned(),
                 position: if archived {
@@ -2153,6 +2155,16 @@ pub enum CardChangeError {
     /// A link the new text makes was refused; nothing was changed.
     #[error(transparent)]
     Link(Box<crate::card_write::CardWriteError>),
+    /// A name the card's recipients were changed to was refused; nothing
+    /// was changed.
+    #[error(transparent)]
+    Recipients(crate::card_write::RecipientError),
+    /// The card's recipients were changed in the same edit as its title,
+    /// text or links; each needs its own line in the thread.
+    #[error(
+        "Change who the card goes to on its own, not with its title, text or links. Nothing was changed."
+    )]
+    RecipientsWithText,
     /// Reading the declared columns failed.
     #[error(transparent)]
     Board(KanbanBoardError),
@@ -2190,6 +2202,18 @@ pub enum CardChangeError {
         #[source]
         source: hylla_settings::BoardNameClaimError,
     },
+}
+
+impl From<KanbanBoardError> for CardChangeError {
+    fn from(e: KanbanBoardError) -> Self {
+        Self::Board(e)
+    }
+}
+
+impl From<crate::card_write::RecipientError> for CardChangeError {
+    fn from(e: crate::card_write::RecipientError) -> Self {
+        Self::Recipients(e)
+    }
 }
 
 impl CardChangeError {

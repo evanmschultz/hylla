@@ -98,10 +98,7 @@ import {
   linkFile,
 } from "@/modules/editor/lib/linkedFiles";
 import type { LinkPreview as LinkPreviewOpen } from "@/modules/markdown/linkSpace";
-import {
-  AtNamesContext,
-  type HeadingLevel,
-} from "@/modules/markdown/MarkdownText";
+import type { HeadingLevel } from "@/modules/markdown/MarkdownText";
 import { plainWords } from "@/modules/markdown/plainWords";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { useTap } from "@/modules/terminal/lib/useTap";
@@ -154,6 +151,7 @@ import {
   questionText,
 } from "./board";
 import { BoardNamesContext } from "./boardNames";
+import { CardRecipients } from "./CardRecipients";
 import {
   CardText,
   LinkOpenerContext,
@@ -171,7 +169,6 @@ import {
   type SendFailure,
   SendRefused,
   sendFailure,
-  typesAName,
 } from "./Composer";
 import { CopyText } from "./CopyText";
 import { everyFile, filesAsListed } from "./cardFiles";
@@ -216,7 +213,6 @@ import {
   currentName,
   defaultRecipients,
   nextAfterSend,
-  onCard,
   recipientChoices,
   replyRecipients,
   respondAllDiffers,
@@ -815,7 +811,7 @@ function AnswerForm({
   const inFlight = useRef(false);
   const submit = async (decision?: CardDecision): Promise<void> => {
     if (inFlight.current || !sendable || closed) return;
-    if (to.length === 0 && !typesAName(text)) return;
+    if (to.length === 0) return;
     // A settings request is answered by a decision, never by words alone.
     if (asks !== (decision !== undefined)) return;
     inFlight.current = true;
@@ -1220,21 +1216,19 @@ function linkPreviewer(
 
 /**
  * What the open card gives everything in it: its files, how its links open,
- * what its link rows name them by, and who is on it.
+ * and what its link rows name them by.
  */
 function CardHost({
   files,
   openLink,
   previewLink,
   linkRows,
-  namesOnCard,
   children,
 }: {
   files: AttachmentHost;
   openLink: ((link: KanbanLink) => ((from: HTMLElement) => void) | null) | null;
   previewLink: ((link: KanbanLink) => LinkPreviewOpen | null) | null;
   linkRows: LinkRowHost | null;
-  namesOnCard: ((name: string) => boolean) | null;
   children: ReactNode;
 }): ReactElement {
   return (
@@ -1242,9 +1236,7 @@ function CardHost({
       <LinkOpenerContext.Provider value={openLink}>
         <LinkPreviewerContext.Provider value={previewLink}>
           <LinkRowContext.Provider value={linkRows}>
-            <AtNamesContext.Provider value={namesOnCard}>
-              {children}
-            </AtNamesContext.Provider>
+            {children}
           </LinkRowContext.Provider>
         </LinkPreviewerContext.Provider>
       </LinkOpenerContext.Provider>
@@ -1763,7 +1755,7 @@ function CommentForm({
   const sendable = text.trim() !== "" && !sending;
   const send = async (): Promise<void> => {
     if (inFlight.current || !sendable) return;
-    if (to.length === 0 && !typesAName(text)) return;
+    if (to.length === 0) return;
     inFlight.current = true;
     setSending(true);
     setFailure(null);
@@ -3415,12 +3407,6 @@ export function KanbanCardDetail({
       card === null ? null : { card, board: boardCards, status: linkStatus },
     [card, boardCards, linkStatus],
   );
-  // Worked out from the card as it is now, so a name that joins later marks
-  // the words already written (C5.5).
-  const namesOnCard = useMemo(
-    () => (card === null ? null : onCard(card, aliases)),
-    [card, aliases],
-  );
   const workingFolder = useWorkingFolder((s) => s.folder);
   // The project files are said from: where new ones are saved, else the
   // folder being worked in.
@@ -3751,7 +3737,6 @@ export function KanbanCardDetail({
       openLink={openLink}
       previewLink={previewLink}
       linkRows={linkRows}
-      namesOnCard={namesOnCard}
       files={{
         store,
         open: (attachment, opener) => setOpening({ attachment, opener }),
@@ -4034,6 +4019,19 @@ export function KanbanCardDetail({
                 />
               </div>
               {isBoardCard(card) && <DeliveryLine item={card} />}
+              {/* Who the card goes to can change after it is made (DL-681
+                  item 6); the thread records each change. */}
+              {isBoardCard(card) && !removed && (
+                <CardRecipients
+                  key={`${card.id}\n${card.version}`}
+                  card={card}
+                  choices={choices}
+                  aliases={aliases}
+                  client={client}
+                  phone={isPhoneBuild()}
+                  onChanged={afterMove}
+                />
+              )}
             </div>
             {/* The files the card was made with, or that an agent put on the
               card itself. A file the person adds goes with a comment, below,

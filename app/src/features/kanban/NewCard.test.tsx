@@ -288,7 +288,7 @@ describe("a new card", () => {
     }
     expect(create.hasAttribute("aria-disabled")).toBe(true);
     expect(within(form).getByTestId("composer-to-none").textContent).toBe(
-      "Pick who gets this, or type @name.",
+      "Pick who gets this, or type @ to pick a name.",
     );
     fireEvent.keyDown(within(form).getByLabelText("Details"), {
       key: "Enter",
@@ -383,7 +383,7 @@ describe("a new card", () => {
     expect(within(menu).queryAllByRole("menuitem")).toEqual([]);
   });
 
-  it("lets a typed @name address it with no one picked, and leaves the name to the desktop (DL-619 item 1)", async () => {
+  it("never wakes Create for a typed @name: nothing is read out of the text (DL-681 item 2)", () => {
     const d = desk();
     const { form } = open(d.client);
     fireEvent.change(within(form).getByLabelText("Title"), {
@@ -395,18 +395,44 @@ describe("a new card", () => {
       );
     }
     const create = within(form).getByRole("button", { name: "Create card" });
-    expect(create.hasAttribute("aria-disabled")).toBe(true);
     fireEvent.change(within(form).getByLabelText("Details"), {
       target: { value: "@planner can you take this?" },
     });
-    expect(create.hasAttribute("aria-disabled")).toBe(false);
+    expect(create.hasAttribute("aria-disabled")).toBe(true);
     fireEvent.click(create);
+    expect(d.calls("hylla_card_create")).toEqual([]);
+  });
+
+  it("picks with @ in Details: the name joins To and goes with the card as a mention its own recipients may hold (DL-681 items 1 and 5)", async () => {
+    const d = desk();
+    const { form } = open(d.client, ["lead"], {
+      participants: ["lead", "planner"],
+    });
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "Plan" },
+    });
+    const details = within(form).getByLabelText(
+      "Details",
+    ) as HTMLTextAreaElement;
+    details.focus();
+    for (const ch of "Ask @pl") {
+      fireEvent.change(details, { target: { value: details.value + ch } });
+    }
+    expect(
+      within(screen.getByRole("listbox", { name: "Who to mention" }))
+        .getAllByRole("option")
+        .map((o) => o.textContent),
+    ).toEqual(["planner"]);
+    fireEvent.keyDown(details, { key: "Enter" });
+    expect(details.value).toBe("Ask [@planner](./ref/r1) ");
+    fireEvent.click(within(form).getByRole("button", { name: "Create card" }));
     await waitFor(() =>
       expect(d.calls("hylla_card_create")).toEqual([
         {
           request: expect.objectContaining({
-            to: [],
-            body: "@planner can you take this?",
+            body: "Ask [@planner](./ref/r1) ",
+            to: ["lead", "planner"],
+            links: [{ key: "r1", target: { kind: "person", name: "planner" } }],
           }),
         },
       ]),

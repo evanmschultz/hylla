@@ -247,6 +247,15 @@ fn ordinal(position: usize) -> usize {
     position.saturating_add(1)
 }
 
+/// Names as a sentence says them: "a", "a and b", "a, b and c".
+fn spoken_list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 /// The board in one work graph and one `settings.db`.
 pub struct Board<'a> {
     work: &'a WorkGraph,
@@ -642,6 +651,90 @@ impl<'a> Board<'a> {
                 .change_card_with_links(card, change, line, &columns.declared()?, links)
                 .await?),
         }
+    }
+
+    /// Changes who `card` itself goes to, to `to`, each a current name the
+    /// caller has checked (DL-681 item 6). A thread line names who made the
+    /// change and each name added and removed (DL-688 item 3).
+    ///
+    /// The line never goes to whom it adds: the card itself, now addressed to
+    /// them, is their one notice (DL-688 item 1). One added back who already
+    /// received the card is told by the line instead, since the card is
+    /// theirs already. Nor does it go to whom it removes, who hear nothing
+    /// more (DL-688 item 2). Giving the names the card already goes to
+    /// writes nothing.
+    ///
+    /// # Errors
+    /// [`WorkError::NotABoardCard`], [`WorkError::BadRecipient`],
+    /// [`WorkError::Drift`], or storage failure.
+    pub async fn set_recipients(
+        &self,
+        card: &WorkNode,
+        by: &Author,
+        to: Vec<String>,
+    ) -> Result<WorkNode, BoardControlError> {
+        let column = Self::column_of(card)?.to_owned();
+        let names = self.settings.board_names().await?;
+        let current = |name: &String| names.current(name).to_owned();
+        let mut next: Vec<String> = Vec::new();
+        for name in to.iter().map(current) {
+            if !next.contains(&name) {
+                next.push(name);
+            }
+        }
+        let was: Vec<String> = card.to.iter().map(current).collect();
+        let added: Vec<String> = next.iter().filter(|n| !was.contains(n)).cloned().collect();
+        let removed: Vec<String> = was.iter().filter(|n| !next.contains(n)).cloned().collect();
+        if added.is_empty() && removed.is_empty() {
+            return Ok(self.work.node(&card.id).await?);
+        }
+        let columns = board_columns(self.settings).await?;
+        let private = columns.is_private(&column);
+        let mut line_to: Vec<String> = self
+            .recipients(by, !private)
+            .await?
+            .into_iter()
+            .filter(|n| {
+                let n = names.current(n);
+                !added.iter().any(|a| a == n) && !removed.iter().any(|r| r == n)
+            })
+            .collect();
+        if !private {
+            let receipts = self
+                .work
+                .receipts_of(std::slice::from_ref(&card.id))
+                .await?;
+            let received = |name: &str| {
+                receipts.get(&card.id).is_some_and(|list| {
+                    list.iter().any(|r| {
+                        names.current(&r.to) == name && r.stage == crate::ReceiptStage::Received
+                    })
+                })
+            };
+            for name in &added {
+                if received(name) && !line_to.contains(name) {
+                    line_to.push(name.clone());
+                }
+            }
+        }
+        let mut said = Vec::new();
+        if !added.is_empty() {
+            said.push(format!("Added {}.", spoken_list(&added)));
+        }
+        if !removed.is_empty() {
+            said.push(format!("Removed {}.", spoken_list(&removed)));
+        }
+        let line = ChangeLine {
+            author: by.clone(),
+            body: said.join(" "),
+            change: BoardChange::Recipients { added, removed },
+            to: line_to,
+        };
+        let change = CardChange {
+            to: Some(next),
+            ..CardChange::default()
+        };
+        self.write(card, change, Vec::new(), line, &columns).await
     }
 
     /// Sets `card`'s kind, its colour, or both; `Some(None)` clears one. A
