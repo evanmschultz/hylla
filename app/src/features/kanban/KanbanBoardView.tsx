@@ -225,7 +225,8 @@ function ChildBubble({
           className="max-w-full gap-1 font-normal"
         >
           <span className="min-w-0 truncate">{c.label}</span>
-          <span className="font-bold tabular-nums">{c.count}</span>
+          {/* At rest: a count of sub-cards asks for no attention (DL-598 item 4). */}
+          <span className="tabular-nums">{c.count}</span>
         </Badge>
       ))}
     </span>
