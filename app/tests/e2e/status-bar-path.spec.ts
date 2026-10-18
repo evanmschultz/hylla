@@ -250,12 +250,25 @@ test("at every width the folders fold before the file name is cut", async ({
   await bar(page, 1280, { filePath: path });
   const cutWhileFolders: number[] = [];
   let seen = 0;
-  for (let width = 1280; width >= 200; width -= 8) {
+  const at = async (width: number) => {
     await page.setViewportSize({ width, height: 600 });
     // Each fold is a resize, then a render, then a measure: four frames.
-    const at = await drawn(page, "[aria-current=page]", 4);
-    if (at.nameCut && at.fold !== "2") cutWhileFolders.push(width);
-    if (at.nameCut) seen++;
+    const drawnAt = await drawn(page, "[aria-current=page]", 4);
+    if (drawnAt.nameCut && drawnAt.fold !== "2") cutWhileFolders.push(width);
+    if (drawnAt.nameCut) seen++;
+    return drawnAt.fold;
+  };
+  let before = await at(1280);
+  for (let width = 1272; width >= 200; width -= 8) {
+    const fold = await at(width);
+    // The path folds within a few pixels of where the name is first cut, a
+    // band an 8 px step can step over on one font and land in on another.
+    // Each width between the two folds is drawn too.
+    if (fold !== before) {
+      for (let px = width + 7; px > width; px--) await at(px);
+      await at(width);
+    }
+    before = fold;
   }
   expect(cutWhileFolders, "widths where the name was cut first").toEqual([]);
   // The sweep reached widths narrow enough to cut it.
