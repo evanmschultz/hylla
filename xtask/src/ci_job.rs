@@ -441,6 +441,41 @@ pub const E2E_CONFIGS: [&str; 2] = ["playwright.config.ts", "playwright.quiet.co
 /// a test that fails every time.
 const E2E_FAIL_ON_FLAKY: &str = "--fail-on-flaky-tests";
 
+/// How many hosted jobs the e2e matrix is split across. One 2-core runner cannot finish the whole
+/// matrix inside a job's time limit; each shard is its own runner, and together they still run
+/// every test of both configs. `workflow_drift` holds ci.yml's shard list and each shard's
+/// [`E2E_SHARD_ENV`] to this number.
+pub const E2E_SHARDS: u32 = 6;
+
+/// The one shard a hosted e2e job runs, as `<index>/<total>` (Playwright's `--shard` form).
+/// Unset or empty runs every test unsharded, which is what a local `ci-job e2e` and the local
+/// gate's `GATE_HEAVY=e2e` want: there the run has no job time limit to fit.
+pub const E2E_SHARD_ENV: &str = "XTASK_CI_E2E_SHARD";
+
+/// The shard [`E2E_SHARD_ENV`]'s value names: `Ok(None)` runs unsharded. A value that is not
+/// `<index>/<total>` with `1 <= index <= total` is an error, never the whole run: a typo running
+/// every test on every shard would blow each shard's time limit and say nothing about why.
+fn e2e_shard(value: Option<&str>) -> std::result::Result<Option<(u32, u32)>, String> {
+    let Some(v) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let bad = || format!("{E2E_SHARD_ENV}={v:?} is not `<index>/<total>` with 1 <= index <= total");
+    let (i, n) = v.split_once('/').ok_or_else(bad)?;
+    let (i, n): (u32, u32) = (i.parse().map_err(|_| bad())?, n.parse().map_err(|_| bad())?);
+    if i == 0 || i > n {
+        return Err(bad());
+    }
+    Ok(Some((i, n)))
+}
+
+/// The step a malformed [`E2E_SHARD_ENV`] runs instead of the matrix: it fails, naming the value.
+fn e2e_shard_refused(_: &Path) -> Result<()> {
+    match e2e_shard(std::env::var(E2E_SHARD_ENV).ok().as_deref()) {
+        Err(why) => bail!("{why}"),
+        Ok(_) => bail!("{E2E_SHARD_ENV} changed while the job ran"),
+    }
+}
+
 /// The script the hosted e2e job mirrors without the pnpm indirection.
 const E2E_SCRIPT: &str = "test:e2e";
 /// Where the Playwright config lists the binaries it builds before any server starts.
@@ -928,33 +963,10 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
             .chain(E2E_BINARY_BUILDS)
             .map(|args| cmd(root, "cargo", args))
             .collect(),
-        // `pnpm test:e2e` without the script indirection, which has masked an exit status: the
-        // e2e type-check, then each config's whole matrix. Both runs always run, as the script's
-        // do, so a red main run cannot hide the quiet run's verdict.
-        E2E => {
-            let app = root.join("app");
-            let bin = app.join("node_modules/.bin");
-            let mut out = vec![in_dir(
-                cmd(
-                    root,
-                    bin.join("tsc"),
-                    &["--noEmit", "-p", "tsconfig.e2e.json"],
-                ),
-                app.clone(),
-            )];
-            for config in E2E_CONFIGS {
-                out.push(independent(in_dir(
-                    cmd(
-                        root,
-                        bin.join("playwright"),
-                        &["test", "-c", config, E2E_FAIL_ON_FLAKY],
-                    ),
-                    app.clone(),
-                )));
-            }
-            out.push(task("tree leaks", tree_leaks::check));
-            out
-        }
+        E2E => match e2e_shard(std::env::var(E2E_SHARD_ENV).ok().as_deref()) {
+            Ok(shard) => e2e_steps(root, shard),
+            Err(_) => vec![task("e2e shard", e2e_shard_refused)],
+        },
         // Clippy here and nowhere else: the lint job's clippy is `--workspace`, which cannot see a
         // workspace-excluded manifest, so deleting a Tauri crate's composition call leaves a dead
         // `run()` and a green suite. It rides this job because this job already builds both trees.
@@ -1021,6 +1033,37 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
         )],
         other => unreachable!("job {other} is registered without steps"),
     }
+}
+
+/// `pnpm test:e2e` without the script indirection, which has masked an exit status: the e2e
+/// type-check, then each config's whole matrix, or `shard`'s part of it (`None`: all of it). Both
+/// runs always run, as the script's do, so a red main run cannot hide the quiet run's verdict.
+/// Each config is sharded by itself, so every shard runs its part of both and the shards together
+/// run every test of each. A shard the quiet config's few tests do not reach runs none of them and
+/// passes: Playwright 1.61.1 raises "No tests found" only for an unsharded run, so a config that
+/// matched nothing at all is caught by the unsharded local run, not by a shard.
+fn e2e_steps(root: &Path, shard: Option<(u32, u32)>) -> Vec<Step> {
+    let app = root.join("app");
+    let bin = app.join("node_modules/.bin");
+    let shard = shard.map(|(i, n)| format!("--shard={i}/{n}"));
+    let mut out = vec![in_dir(
+        cmd(
+            root,
+            bin.join("tsc"),
+            &["--noEmit", "-p", "tsconfig.e2e.json"],
+        ),
+        app.clone(),
+    )];
+    for config in E2E_CONFIGS {
+        let mut args = vec!["test", "-c", config, E2E_FAIL_ON_FLAKY];
+        args.extend(shard.as_deref());
+        out.push(independent(in_dir(
+            cmd(root, bin.join("playwright"), &args),
+            app.clone(),
+        )));
+    }
+    out.push(task("tree leaks", tree_leaks::check));
+    out
 }
 
 /// The test job's steps for `scope` (`None`: the whole workspace). A narrowed scope runs its
@@ -1756,7 +1799,7 @@ pub(crate) mod tests {
     /// narrowing the matrix, and a red main run cannot hide the quiet run.
     #[test]
     fn the_e2e_job_runs_the_whole_matrix_of_both_configs() {
-        let s = steps(job(E2E).unwrap(), &root());
+        let s = e2e_steps(&root(), None);
         let labels: Vec<&str> = s.iter().map(|s| s.label.as_str()).collect();
         assert!(
             labels[0].ends_with("node_modules/.bin/tsc --noEmit -p tsconfig.e2e.json"),
@@ -1784,6 +1827,40 @@ pub(crate) mod tests {
         }
     }
 
+    /// A hosted shard runs its part of BOTH configs, each still failing on a flake and still
+    /// independent, and nothing else narrows the run; the shards' parts are 1..=total of one
+    /// total. A malformed shard value is refused, never read as "run everything".
+    #[test]
+    fn an_e2e_shard_runs_its_part_of_both_configs_and_nothing_narrower() {
+        for i in 1..=E2E_SHARDS {
+            let s = e2e_steps(&root(), Some((i, E2E_SHARDS)));
+            let labels: Vec<&str> = s.iter().map(|s| s.label.as_str()).collect();
+            assert!(labels[0].ends_with("tsc --noEmit -p tsconfig.e2e.json"));
+            for config in E2E_CONFIGS {
+                let want = format!(
+                    "playwright test -c {config} --fail-on-flaky-tests --shard={i}/{E2E_SHARDS}"
+                );
+                let step = s
+                    .iter()
+                    .find(|s| s.label.ends_with(&want))
+                    .unwrap_or_else(|| panic!("shard {i}: no `{want}` in {labels:?}"));
+                assert!(step.independent, "shard {i}: {config} stops the job");
+            }
+            for l in &labels {
+                for narrowing in ["--project", "--grep", "--last-failed", "--only"] {
+                    assert!(!l.contains(narrowing), "{l} narrows the matrix");
+                }
+                assert!(l.matches("--shard").count() <= 1, "{l}");
+            }
+        }
+        assert_eq!(e2e_shard(None), Ok(None));
+        assert_eq!(e2e_shard(Some("")), Ok(None));
+        assert_eq!(e2e_shard(Some(" 2/4 ")), Ok(Some((2, 4))));
+        for bad in ["0/4", "5/4", "4", "a/4", "1/b", "1/0", "-1/4", "1/4/2"] {
+            assert!(e2e_shard(Some(bad)).is_err(), "{bad} was accepted");
+        }
+    }
+
     /// The hosted e2e job is `pnpm test:e2e` run by xtask (DL-676 item 3), so the two must name
     /// the same configs in the same order, with nothing narrowing the script's runs either: a
     /// config added to the script and not to [`E2E_CONFIGS`] would run locally and never on CI.
@@ -1795,7 +1872,7 @@ pub(crate) mod tests {
             .as_str()
             .expect("app/package.json has a test:e2e script")
             .to_owned();
-        let s = steps(job(E2E).unwrap(), &root());
+        let s = e2e_steps(&root(), None);
         assert_eq!(e2e_script_problems(&script, &s), Vec::<String>::new());
         // Each drift is named: a config the job lacks, a reordering, a narrowed run, another
         // type-check.
