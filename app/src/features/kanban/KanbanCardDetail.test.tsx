@@ -1303,6 +1303,7 @@ describe("deleting a card", () => {
       "Move right",
       "Move to…",
       "Pin to top",
+      "Put under a card…",
       "Archive…",
       "Delete…",
     ]);

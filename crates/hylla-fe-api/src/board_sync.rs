@@ -280,6 +280,7 @@ pub async fn kanban_board_since(
         recipients_default: differs(&held.recipients, &recipients_now).then_some(recipients),
         looks: differs(&held.looks, &looks_now).then_some(KanbanBoardLooks {
             archived_lane_shown: looks.archived_lane_shown,
+            sub_cards_separate: looks.sub_cards_separate,
             card_kinds: looks.card_kinds,
             entry_labels: looks.entry_labels,
             colours: looks.colours,

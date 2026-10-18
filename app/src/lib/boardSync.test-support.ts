@@ -132,6 +132,7 @@ export function wholeChanges(
     recipients_default: board.recipients_default ?? [],
     looks: {
       archived_lane_shown: board.archived_lane_shown ?? false,
+      sub_cards_separate: board.sub_cards_separate ?? false,
       card_kinds: board.card_kinds ?? [],
       entry_labels: board.entry_labels ?? [],
       colours: board.colours ?? [],

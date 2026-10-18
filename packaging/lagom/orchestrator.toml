@@ -1,6 +1,6 @@
 # lagom projection: "orchestrator" — a hand-launched session that reads the kanban
-# board and the corpus on ONE artifact+branch, and moves, pins, edits, styles, archives,
-# unarchives, deletes and attaches files to board cards, and changes a board column with
+# board and the corpus on ONE artifact+branch, and moves, pins, edits, styles, re-parents,
+# archives, unarchives, deletes and attaches files to board cards, and changes a board column with
 # the person's yes to that change. It writes nothing to the corpus.
 #
 # Never wire this file directly: mint it with `hylla policy mint --serve unbound`, which
@@ -69,6 +69,10 @@ description = "Changes a board card's title or text; the earlier text stays in i
 [tools.hylla_card_style]
 presence = "keep"
 description = "Sets a board card's declared kind or colour."
+
+[tools.hylla_card_reparent]
+presence = "keep"
+description = "Puts a board card under another card, or takes it out with parent_card_key \"\"; only the parent link changes, and a loop is refused."
 
 [tools.hylla_card_history]
 presence = "keep"

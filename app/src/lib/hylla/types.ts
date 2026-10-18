@@ -968,8 +968,9 @@ export interface KanbanEntry {
   notify?: boolean | null;
   /**
    * The board change a `board_change` line records: `action` (moved,
-   * reordered, pinned, unpinned, archived, restored, edited, styled) and its
-   * details.
+   * reordered, pinned, unpinned, archived, restored, edited, styled,
+   * reparented) and its details. A `reparented` line names the card it left
+   * (`from`) and the one it went under (`to`), each absent for none.
    */
   change?: ({ action: string } & Record<string, unknown>) | null;
   author: string;
@@ -1558,6 +1559,11 @@ export interface KanbanBoard {
   archived_count?: number;
   /** Whether the person shows the Archived lane; it ships hidden. */
   archived_lane_shown?: boolean;
+  /**
+   * Whether sub-cards show as their own cards, each with a chip naming its
+   * parent, rather than inside their parent; it ships off.
+   */
+  sub_cards_separate?: boolean;
   /** The kinds a card may be, each with its colour. */
   card_kinds?: KanbanTag[];
   /** The labels a thread entry may carry, each with its colour. */
@@ -1733,6 +1739,11 @@ export interface KanbanFreeCard {
   thread_held?: boolean;
   /** What the card's own text links to, as {@link KanbanEntry.links}. */
   links?: KanbanLink[];
+  /**
+   * The node id of the card this one is under (DL-665 item 1). Absent for a
+   * card under no other.
+   */
+  parent?: string;
 }
 
 /** The fingerprints of the board's declarations a reader holds. */
@@ -1761,6 +1772,8 @@ export interface KanbanBoardSinceRequest {
 /** The board's kinds, labels, colours and Archived lane switch. */
 export interface KanbanBoardLooks {
   archived_lane_shown: boolean;
+  /** As {@link KanbanBoard.sub_cards_separate}; absent from an older desktop. */
+  sub_cards_separate?: boolean;
   card_kinds: KanbanTag[];
   entry_labels: KanbanTag[];
   colours: string[];

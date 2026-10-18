@@ -9,15 +9,20 @@
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import type { KanbanBoard, KanbanCard, KanbanFreeCard } from "@/lib/hylla";
+import type {
+  KanbanBoard,
+  KanbanCard,
+  KanbanFreeCard,
+  KanbanTag,
+} from "@/lib/hylla";
 import { cn } from "@/lib/utils";
 import { PinIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   Fragment,
   type ReactElement,
-  type ReactNode,
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
   type PointerEvent as ReactPointerEvent,
   useId,
   useLayoutEffect,
@@ -26,7 +31,14 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { LinkMark } from "./Attachments";
-import { attachmentCount, layoutBoard } from "./board";
+import {
+  attachmentCount,
+  childCounts,
+  columnLabel,
+  layoutBoard,
+  type Nesting,
+  nestBoard,
+} from "./board";
 import {
   DEFAULT_SORT,
   MATCH_MARK,
@@ -175,34 +187,194 @@ interface CardMover {
   dragging: string | null;
 }
 
+/** A parent's sub-cards counted by column, as its tile shows them. */
+type ChildCount = { column: string; label: string; count: number };
+
+/** What a card's name adds for its sub-cards, counted by column. */
+function childWords(counts: readonly ChildCount[]): string {
+  const total = counts.reduce((n, c) => n + c.count, 0);
+  if (total === 0) return "";
+  const each = counts.map((c) => `${c.count} in ${c.label}`).join(", ");
+  return `, ${total} sub-card${total === 1 ? "" : "s"}: ${each}`;
+}
+
+/**
+ * The bubble on a parent: how many sub-cards it has in each column, in the
+ * columns' order. Drawn only; the card's name says it.
+ */
+function ChildBubble({
+  counts,
+}: {
+  counts: readonly ChildCount[];
+}): ReactElement {
+  return (
+    <span
+      aria-hidden
+      data-sub-card-counts=""
+      className="flex max-w-full flex-wrap items-center gap-1"
+    >
+      {/* Said in words, so the counts never read as the card's own column. */}
+      <span className="text-small font-normal text-muted-foreground">
+        Sub-cards
+      </span>
+      {counts.map((c) => (
+        <Badge
+          key={c.column}
+          variant="outline"
+          data-sub-card-count={c.column}
+          className="max-w-full gap-1 font-normal"
+        >
+          <span className="min-w-0 truncate">{c.label}</span>
+          <span className="font-bold tabular-nums">{c.count}</span>
+        </Badge>
+      ))}
+    </span>
+  );
+}
+
+/**
+ * What a board card shows of itself wherever it is drawn, on its own tile or
+ * as a row inside its parent: nesting changes only where a card shows, never
+ * what it says (DL-684 item 4).
+ */
+interface CardMarks {
+  pinned: boolean;
+  /** Where the search found it outside its own text. */
+  mark?: MatchMark;
+  /** Its open questions. */
+  open: number;
+  /** Its files, its thread's included. */
+  files: number;
+  /** Its declared kind, in the words the board shows; `null` for none. */
+  kind: string | null;
+  /** One of the board's colours; `null` for none. */
+  colour: string | null;
+}
+
+function cardMarks(
+  card: KanbanFreeCard,
+  mark: MatchMark | undefined,
+  kinds: readonly KanbanTag[],
+): CardMarks {
+  const kind =
+    card.kind === undefined || card.kind === null
+      ? null
+      : (kinds.find((k) => k.name === card.kind)?.label ?? card.kind);
+  return {
+    pinned: card.pinned === true,
+    mark,
+    open: card.questions.filter((q) => q.answers.length === 0).length,
+    files: attachmentCount(card),
+    kind,
+    colour: card.colour ?? null,
+  };
+}
+
+const filesWords = (files: number): string =>
+  `${files} linked file${files === 1 ? "" : "s"}`;
+
+/** What a card's name adds for its marks after "pinned", which leads. */
+function restWords(m: CardMarks): string {
+  return `${markWords(m.mark)}${m.open > 0 ? `, ${m.open} open question${m.open === 1 ? "" : "s"}` : ""}${m.files > 0 ? `, ${filesWords(m.files)}` : ""}${m.kind === null ? "" : `, kind ${m.kind}`}${m.colour === null ? "" : `, colour ${m.colour}`}`;
+}
+
+/** A card's marks, drawn only: its name says them. */
+function MarkBadges({ m }: { m: CardMarks }): ReactElement | null {
+  if (m.mark === undefined && m.open === 0 && m.files === 0 && m.kind === null)
+    return null;
+  return (
+    <span className="flex max-w-full flex-wrap gap-1">
+      {m.mark !== undefined && <FoundMark mark={m.mark} />}
+      {m.open > 0 && (
+        <Badge variant="secondary" aria-hidden data-open-questions="">
+          {m.open} open
+        </Badge>
+      )}
+      {m.files > 0 && (
+        <Badge variant="outline" aria-hidden data-testid="kanban-card-files">
+          <LinkMark size={12} />
+          {filesWords(m.files)}
+        </Badge>
+      )}
+      {m.kind !== null && (
+        <Badge
+          variant="outline"
+          aria-hidden
+          data-card-kind-mark=""
+          className="max-w-full"
+        >
+          <span className="min-w-0 wrap-anywhere">{m.kind}</span>
+        </Badge>
+      )}
+    </span>
+  );
+}
+
+/** A card's title, led by the pin while it is pinned. */
+function CardTitle({
+  title,
+  pinned,
+}: {
+  title: string;
+  pinned: boolean;
+}): ReactElement {
+  return (
+    // Capped to the card and breakable anywhere: an unbroken title would
+    // otherwise size the line past the card's border.
+    <span className="flex max-w-full items-start gap-1">
+      {pinned && (
+        <HugeiconsIcon
+          icon={PinIcon}
+          size={14}
+          aria-hidden="true"
+          data-pinned-mark=""
+          className="mt-1 shrink-0 text-primary"
+        />
+      )}
+      <span className="min-w-0 max-w-full wrap-anywhere">{title}</span>
+    </span>
+  );
+}
+
 /** A card tied to no run: its title leads, and open questions read as words,
  * since a board card exists to ask the developer something. */
 function BoardCard({
   card,
   unseen,
   mark,
+  kinds = NO_KINDS,
   onOpenCard,
   mover,
+  counts = NO_COUNTS,
+  under = null,
 }: {
   card: KanbanFreeCard;
   unseen: boolean;
   mark?: MatchMark;
+  /** The board's declared card kinds, which name a card's kind. */
+  kinds?: readonly KanbanTag[];
   onOpenCard?: OpenCard;
   mover?: CardMover;
+  /** Its sub-cards counted by column; empty for none. */
+  counts?: readonly ChildCount[];
+  /**
+   * The title of the card it is under, while it stands on its own rather
+   * than inside that card; `null` otherwise.
+   */
+  under?: string | null;
 }): ReactElement {
-  const open = card.questions.filter((q) => q.answers.length === 0).length;
-  const files = attachmentCount(card);
-  const filesText = `${files} linked file${files === 1 ? "" : "s"}`;
+  const marks = cardMarks(card, mark, kinds);
   const authorId = useId();
   const hintId = useId();
-  const pinned = card.pinned === true;
+  const pinned = marks.pinned;
   return (
     <button
       type="button"
       data-board-card-id={card.id}
       data-pinned={pinned ? "" : undefined}
+      data-card-colour={marks.colour ?? undefined}
       data-dragging={mover?.dragging === card.id ? "" : undefined}
-      aria-label={`Open ${card.title}${pinned ? ", pinned" : ""}${markWords(mark)}${open > 0 ? `, ${open} open question${open === 1 ? "" : "s"}` : ""}${files > 0 ? `, ${filesText}` : ""}${unseen ? NEW_WORDS : ""}`}
+      aria-label={`Open ${card.title}${pinned ? ", pinned" : ""}${under === null ? "" : `, under ${under}`}${restWords(marks)}${childWords(counts)}${unseen ? NEW_WORDS : ""}`}
       aria-describedby={mover ? `${authorId} ${hintId}` : authorId}
       onClick={(e) => {
         if (mover?.takeClick()) return;
@@ -221,47 +393,104 @@ function BoardCard({
       )}
     >
       {unseen && <UnseenBubble />}
-      {/* Capped to the card and breakable anywhere: an unbroken title would
-          otherwise size the line past the card's border. */}
-      <span className="flex max-w-full items-start gap-1">
-        {pinned && (
-          <HugeiconsIcon
-            icon={PinIcon}
-            size={14}
-            aria-hidden="true"
-            data-pinned-mark=""
-            className="mt-1 shrink-0 text-primary"
-          />
-        )}
-        <span className="min-w-0 max-w-full wrap-anywhere">{card.title}</span>
-      </span>
+      <CardTitle title={card.title} pinned={pinned} />
+      {under !== null && (
+        // Wraps rather than cuts: on a narrow screen a cut chip hides which
+        // card it is under.
+        <span
+          aria-hidden
+          data-parent-chip=""
+          className="max-w-full rounded-2xl border border-primary/40 px-2 text-small font-normal wrap-anywhere text-foreground"
+        >
+          Under {under}
+        </span>
+      )}
       <CardAuthor id={authorId} author={card.author} />
+      {counts.length > 0 && <ChildBubble counts={counts} />}
       {mover && (
         <span id={hintId} className="sr-only">
           {MOVE_HINT}
         </span>
       )}
-      {(mark !== undefined || open > 0 || files > 0) && (
-        <span className="flex flex-wrap gap-1">
-          {mark !== undefined && <FoundMark mark={mark} />}
-          {open > 0 && (
-            <Badge variant="secondary" aria-hidden>
-              {open} open
-            </Badge>
-          )}
-          {files > 0 && (
-            <Badge
-              variant="outline"
-              aria-hidden
-              data-testid="kanban-card-files"
-            >
-              <LinkMark size={12} />
-              {filesText}
-            </Badge>
-          )}
-        </span>
-      )}
+      <MarkBadges m={marks} />
     </button>
+  );
+}
+
+const NO_COUNTS: readonly ChildCount[] = [];
+const NO_KINDS: readonly KanbanTag[] = [];
+
+/**
+ * The sub-cards drawn inside a parent's tile, each a button that opens it,
+ * naming the column it is in: a sub-card keeps its own column (DL-665
+ * item 4) and its own marks (DL-684 item 4). Only the tile's direct
+ * sub-cards: each row counts its own in its bubble, and the card's detail
+ * shows the whole tree (DL-684 item 6). Never a drag source or a drop place:
+ * a sub-card moves from its own card, or in the separate view.
+ */
+function SubCardRows({
+  parent,
+  nesting,
+  board,
+  seen,
+  marks,
+  onOpenCard,
+}: {
+  parent: KanbanFreeCard;
+  nesting: Nesting;
+  board: KanbanBoard;
+  seen?: ReadonlySet<string>;
+  marks?: ReadonlyMap<string, MatchMark>;
+  onOpenCard?: OpenCard;
+}): ReactElement | null {
+  const rows = nesting.inside.get(parent.id) ?? [];
+  if (rows.length === 0) return null;
+  const kinds = board.card_kinds ?? NO_KINDS;
+  return (
+    <ul
+      aria-label={`Sub-cards of ${parent.title}`}
+      data-sub-cards={parent.id}
+      className="ml-2 flex flex-col gap-1 border-l-2 border-primary/40 pl-2"
+    >
+      {rows.map((child) => {
+        const unseen = seen !== undefined && unseenOn(child, seen);
+        const where = columnLabel(board.columns, child.column);
+        const counts = childCounts(
+          board.columns,
+          nesting.children.get(child.id) ?? [],
+        );
+        const m = cardMarks(child, marks?.get(child.id), kinds);
+        return (
+          <li key={child.id} className="flex flex-col gap-1">
+            <button
+              type="button"
+              data-sub-card-id={child.id}
+              data-sub-card-column={child.column}
+              data-attention={unseen ? "" : undefined}
+              data-pinned={m.pinned ? "" : undefined}
+              data-card-colour={m.colour ?? undefined}
+              aria-label={`Open ${child.title}, sub-card in ${where}${m.pinned ? ", pinned" : ""}${restWords(m)}${childWords(counts)}${unseen ? NEW_WORDS : ""}`}
+              onClick={(e) => onOpenCard?.(child.id, e.currentTarget)}
+              className={cn(
+                "relative flex min-h-(--touch-target) w-full flex-col items-start gap-0.5 rounded-md border bg-background px-2 py-1 text-left text-body text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
+                unseen && "font-bold",
+              )}
+            >
+              {unseen && <UnseenBubble />}
+              <CardTitle title={child.title} pinned={m.pinned} />
+              <span
+                aria-hidden
+                className="max-w-full text-small font-normal wrap-anywhere text-muted-foreground"
+              >
+                In {where}
+              </span>
+              {counts.length > 0 && <ChildBubble counts={counts} />}
+              <MarkBadges m={m} />
+            </button>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -400,10 +629,29 @@ export function KanbanBoardView({
   onOpenCard?: OpenCard;
 }): ReactElement {
   const layout = layoutBoard(board, runId);
-  const columns = layoutBoard(
-    shown ?? viewBoard(board, runId, DEFAULT_SORT, NO_FILTER).board,
-    runId,
-  ).columns.filter((c) => onlyColumn === null || c.name === onlyColumn);
+  const shownBoard =
+    shown ?? viewBoard(board, runId, DEFAULT_SORT, NO_FILTER).board;
+  const shownColumns = layoutBoard(shownBoard, runId).columns;
+  const drawnColumns = shownColumns.filter(
+    (c) => onlyColumn === null || c.name === onlyColumn,
+  );
+  // Sub-cards sit inside their parent's tile unless the person shows them
+  // as their own cards (DL-665 items 1-2).
+  const nesting = nestBoard(
+    board,
+    shownColumns.flatMap((c) => c.boardCards),
+    new Set(shownColumns.flatMap((c) => c.boardCards.map((k) => k.id))),
+    new Set(drawnColumns.map((c) => c.name)),
+    board.sub_cards_separate === true,
+  );
+  // A column counts every card whose column it is, nested inside a parent
+  // shown elsewhere or not (DL-684 item 5).
+  const columns = drawnColumns.map((c) => ({
+    ...c,
+    count: c.cards.length + c.boardCards.length,
+    boardCards: c.boardCards.filter((k) => !nesting.nested.has(k.id)),
+  }));
+  const kinds = board.card_kinds ?? NO_KINDS;
   const strip = useRef<HTMLDivElement | null>(null);
   const moving = useCardMover(strip, onMoveCard, onNotMoved, board.free_cards);
   const { dragging } = moving;
@@ -465,7 +713,7 @@ export function KanbanBoardView({
           dragging === null && "snap-x snap-mandatory",
         )}
       >
-        {columns.map(({ name, label, cards, boardCards }) => (
+        {columns.map(({ name, label, cards, boardCards, count }) => (
           <section
             key={name}
             // The id is what cards and specs join on; the label is what a
@@ -482,28 +730,55 @@ export function KanbanBoardView({
               <span data-column-label="" className="text-section">
                 {label}
               </span>
-              <ColumnCount
-                name={name}
-                count={cards.length + boardCards.length}
-              />
+              <ColumnCount name={name} count={count} />
             </div>
             {/* The padding holds a bubble that sits out over a card's
                 corner, which the scroller would otherwise cut off. */}
             <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-1">
-              {boardCards.map((card) => (
-                <Fragment key={card.id}>
-                  {landing?.column === name && landing.before === card.id && (
-                    <DropLine />
-                  )}
+              {boardCards.map((card) => {
+                const parent = nesting.parents.get(card.id);
+                const tile = (
                   <BoardCard
                     card={card}
                     unseen={seen !== undefined && unseenOn(card, seen)}
                     mark={marks?.get(card.id)}
+                    kinds={kinds}
                     onOpenCard={onOpenCard}
                     mover={mover}
+                    counts={childCounts(
+                      board.columns,
+                      nesting.children.get(card.id) ?? [],
+                    )}
+                    under={parent === undefined ? null : parent.title}
                   />
-                </Fragment>
-              ))}
+                );
+                const inside = nesting.inside.get(card.id) ?? [];
+                return (
+                  <Fragment key={card.id}>
+                    {landing?.column === name && landing.before === card.id && (
+                      <DropLine />
+                    )}
+                    {inside.length === 0 ? (
+                      tile
+                    ) : (
+                      <div
+                        data-board-tile={card.id}
+                        className="flex flex-col gap-1"
+                      >
+                        {tile}
+                        <SubCardRows
+                          parent={card}
+                          nesting={nesting}
+                          board={board}
+                          seen={seen}
+                          marks={marks}
+                          onOpenCard={onOpenCard}
+                        />
+                      </div>
+                    )}
+                  </Fragment>
+                );
+              })}
               {landing?.column === name && landing.before === null && (
                 <DropLine />
               )}

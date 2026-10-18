@@ -89,6 +89,19 @@ describe("where the phone keeps a desktop's board", () => {
     expect((await store?.load())?.copy.at).toBe(6);
   });
 
+  it("drops a copy saved before cards carried their parent, so the next answer is the whole board", async () => {
+    const files: Record<string, Record<string, unknown>> = {
+      [PHONE_STORE]: { ...offline },
+      [boardCacheFile(DESKTOP)]: { board: { copy: { at: 9 }, savedAt: "x" } },
+    };
+    mockPhoneShell({ files });
+    const store = phoneBoardCopyStore(DESKTOP);
+    expect(await store?.load()).toBeNull();
+    expect(files[boardCacheFile(DESKTOP)]).toEqual({});
+    await store?.save(copyAt(10), "2026-10-12T00:00:00.000Z");
+    expect((await store?.load())?.copy.at).toBe(10);
+  });
+
   it("fails a load and a save with why, when the declaration cannot be honoured", async () => {
     const files: Record<string, Record<string, unknown>> = {
       [PHONE_STORE]: { ...offline, [KEY_OPENED_THREADS]: "last_viewed" },

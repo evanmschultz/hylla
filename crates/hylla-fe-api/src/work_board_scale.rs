@@ -358,6 +358,30 @@ pub(crate) async fn seed_board(work: &WorkGraph, free: usize, files: &std::path:
             work.archive_card(&card, author("developer")).await.unwrap();
         }
     }
+    // Some cards are put under the card three before them after both exist,
+    // the way a person or an agent nests cards later. Each holds no comment:
+    // the per-card read lists a thread by id, not in the order it was
+    // written, so a keyed comment beside the line would sort apart.
+    for i in (8..free).step_by(12) {
+        let id = |n: usize| {
+            work.id_for(WorkNodeKind::Card, &format!("card-{n}"))
+                .unwrap()
+        };
+        let child = work.node(&id(i)).await.unwrap();
+        work.reparent_card(
+            &child,
+            Some(&id(i - 3)),
+            hylla_work::ChangeLine {
+                author: author("developer"),
+                body: "Put under another card.".into(),
+                change: hylla_work::BoardChange::Pinned,
+                to: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+        seeded.thread_nodes += 1;
+    }
     for r in 0..free.div_ceil(50) {
         let run = work
             .create(
@@ -547,6 +571,10 @@ async fn the_batched_read_equals_the_per_card_read_on_a_small_board() {
         .unwrap();
     pretty_assertions::assert_eq!(new, old);
     assert!(new.free_cards.iter().any(|c| !c.attachments.is_empty()));
+    assert!(
+        new.free_cards.iter().any(|c| c.parent.is_some()),
+        "the parity covers cards under another"
+    );
     assert!(
         new.free_cards
             .iter()

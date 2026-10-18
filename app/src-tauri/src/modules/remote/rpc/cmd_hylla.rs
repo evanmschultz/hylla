@@ -219,9 +219,11 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_card_restore("request"),
         settings_cmds::hylla_card_pin("request"),
         settings_cmds::hylla_card_style("request"),
+        settings_cmds::hylla_card_reparent("request"),
         settings_cmds::hylla_card_history("cardId"),
         settings_cmds::hylla_board_column("request"),
         settings_cmds::hylla_board_archived_lane("request"),
+        settings_cmds::hylla_board_sub_cards("request"),
         settings_cmds::hylla_board_session_remove("request"),
         settings_cmds::hylla_board_tag("request"),
         settings_cmds::hylla_workflow_upsert("definition"),
@@ -1657,6 +1659,16 @@ mod tests {
         let d = seen(settings_cmds::hylla_card_style(st(), from(&style)).await);
         assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
         pairs.push(("hylla_card_style", r, d));
+        let reparent = json!({
+            "card_id": "hylla.work@main/card/no-such-card", "card_version": "",
+            "parent_id": "hylla.work@main/card/no-such-parent",
+        });
+        let r = p
+            .call("hylla_card_reparent", json!({"request": reparent}))
+            .await;
+        let d = seen(settings_cmds::hylla_card_reparent(st(), from(&reparent)).await);
+        assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
+        pairs.push(("hylla_card_reparent", r, d));
         let r = p
             .call(
                 "hylla_card_history",
@@ -1683,6 +1695,13 @@ mod tests {
         let d = seen(settings_cmds::hylla_board_archived_lane(st(), from(&lane)).await);
         assert_eq!(r, Ok(json!({"shown": true})));
         pairs.push(("hylla_board_archived_lane", r, d));
+        let view = json!({"separate": true});
+        let r = p
+            .call("hylla_board_sub_cards", json!({"request": view}))
+            .await;
+        let d = seen(settings_cmds::hylla_board_sub_cards(st(), from(&view)).await);
+        assert_eq!(r, Ok(json!({"separate": true})));
+        pairs.push(("hylla_board_sub_cards", r, d));
         let session = json!({"name": "no-such-session"});
         let r = p
             .call("hylla_board_session_remove", json!({"request": session}))

@@ -323,7 +323,7 @@ describe("the card's one actions control", () => {
     ).toBe(false);
   });
 
-  it("opens Move left and right, Move to…, Archive… and Delete…", async () => {
+  it("opens Move left and right, Move to…, Put under a card…, Archive… and Delete…", async () => {
     open();
     fireEvent.keyDown(actions(), { key: "Enter" });
     const menu = await screen.findByRole("menu");
@@ -336,6 +336,7 @@ describe("the card's one actions control", () => {
       "Move right to Done",
       "Move to…",
       "Pin to top",
+      "Put under a card…",
       "Archive…",
       "Delete…",
     ]);
