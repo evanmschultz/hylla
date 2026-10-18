@@ -212,7 +212,7 @@ describe("the terminal ownership cursor", () => {
   it("says so when the desktop refuses the take", async () => {
     invoke.mockImplementation(async (cmd: string) => {
       if (cmd === "terminal_take") {
-        throw 'session_held: pty 9 is being typed on by "this Mac" (connection 0); retry_after_ms=300';
+        throw 'session_held: pty 9 is being typed on by "this Mac" (connection 0); held_for=typing; retry_after_ms=300';
       }
       return null;
     });
@@ -243,7 +243,7 @@ describe("the terminal ownership cursor", () => {
     const own = thisDevice();
     invoke.mockImplementation(async (cmd: string) => {
       if (cmd === "terminal_take") {
-        throw `session_held: pty ${PTY} is being typed on by ${JSON.stringify(own)} (connection 4); retry_after_ms=300`;
+        throw `session_held: pty ${PTY} is being typed on by ${JSON.stringify(own)} (connection 4); held_for=typing; retry_after_ms=300`;
       }
       return null;
     });
@@ -266,10 +266,38 @@ describe("the terminal ownership cursor", () => {
 
     expect([
       refusalText(
-        'session_held: pty 1 is being typed on by "iPad" (connection 4); retry_after_ms=9',
+        'session_held: pty 1 is being typed on by "iPad" (connection 4); held_for=typing; retry_after_ms=9',
       ),
       refusalText("terminal_take: pty 1 is not attached by this connection"),
     ]).toEqual([
+      "iPad is typing. Try again.",
+      "Could not take control. Try again.",
+    ]);
+  });
+
+  /**
+   * Inside the hold of the device that just opened a terminal nobody has
+   * typed, so the refusal says the terminal was just opened there. The reason
+   * is the desktop's `held_for` field, never read from the words around it.
+   */
+  it("says a terminal was just opened, not typed in, inside its opener's hold", async () => {
+    const { thisDevice } = await import("@/modules/sidebar/lib/desktopSession");
+    const { refusalText } = await import("./TerminalOwnerCursor");
+    const held = (device: string, why: string) =>
+      `session_held: pty 1 was just opened by ${JSON.stringify(device)} (connection 4); held_for=${why}; retry_after_ms=380`;
+
+    expect([
+      refusalText(held("this Mac", "opened")),
+      refusalText(held("iPad", "opened")),
+      refusalText(held(thisDevice(), "opened")),
+      // The field decides, whatever the words say.
+      refusalText(held("iPad", "typing")),
+      // A reason this app does not know is no reason it may guess at.
+      refusalText(held("iPad", "napping")),
+    ]).toEqual([
+      "Desktop just opened this terminal. Try again.",
+      "iPad just opened this terminal. Try again.",
+      "Someone else just opened this terminal. Try again.",
       "iPad is typing. Try again.",
       "Could not take control. Try again.",
     ]);

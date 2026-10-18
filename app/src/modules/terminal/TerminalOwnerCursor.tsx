@@ -5,8 +5,8 @@ import {
 } from "@/lib/remote/phoneLink";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import {
-  heldBy,
   heldByOther,
+  parseHeld,
   whoHasIt,
 } from "@/modules/sidebar/lib/desktopSession";
 import * as React from "react";
@@ -30,10 +30,16 @@ import { CoverOnTouch, TerminalCover } from "./TerminalCover";
  */
 export function refusalText(refusal: unknown): string {
   const text = String(refusal);
-  if (heldBy(text) === null) return "Could not take control. Try again.";
+  const held = parseHeld(text);
+  if (held === null) return "Could not take control. Try again.";
   const who = heldByOther(text);
-  if (who === null) return "Someone else is typing. Try again.";
-  return `${who === DESKTOP_DEVICE ? DESKTOP_NAME : who} is typing. Try again.`;
+  const name =
+    who === null ? "Someone else" : who === DESKTOP_DEVICE ? DESKTOP_NAME : who;
+  // Inside an opener's hold nobody has typed: say what is true.
+  if (held.heldFor === "opened") {
+    return `${name} just opened this terminal. Try again.`;
+  }
+  return `${name} is typing. Try again.`;
 }
 
 export { whoHasIt };

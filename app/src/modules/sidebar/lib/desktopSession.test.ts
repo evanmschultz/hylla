@@ -42,6 +42,7 @@ import {
   heldBy,
   heldByOther,
   listDesktopSessions,
+  parseHeld,
   pastWaitLimit,
   thisDevice,
 } from "./desktopSession";
@@ -56,8 +57,9 @@ function mine() {
   return { cols: 80, rows: 24, typingWaitLimitMs: 10_000 };
 }
 
+/** `Held`'s Display in `src-tauri/src/modules/remote/share.rs`. */
 function held(ms: number): string {
-  return `session_held: pty ${PTY} is being typed on by "this Mac" (connection 0); retry_after_ms=${ms}`;
+  return `session_held: pty ${PTY} is being typed on by "this Mac" (connection 0); held_for=typing; retry_after_ms=${ms}`;
 }
 
 function typedBytes(): string[] {
@@ -606,6 +608,44 @@ describe("desktop session over the phone's link", () => {
   });
 
   /**
+   * A hold the opener of a terminal makes is no typing, so a keystroke it
+   * outlasts is dropped under words that say the terminal was just opened.
+   * The reason is the refusal's `held_for` field.
+   */
+  it("says the terminal was just opened, not typed in, when it drops the typing", async () => {
+    vi.useFakeTimers();
+    const opened = `session_held: pty ${PTY} was just opened by "iPad" (connection 4); held_for=opened; retry_after_ms=1000`;
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.reject(opened),
+    );
+    const { connection } = session();
+    const painted: string[] = [];
+    connection.on("frame", (f) => {
+      if (f.kind === "output") painted.push(new TextDecoder().decode(f.data));
+    });
+    connection.attach(PTY);
+    await settle();
+
+    connection.sendInput("x");
+    await vi.advanceTimersByTimeAsync(30_000);
+    await settle();
+
+    const shown = painted.join("");
+    expect([
+      parseHeld(opened),
+      shown.includes("iPad just opened this terminal"),
+      shown.includes("typing for"),
+    ]).toEqual([
+      { device: "iPad", heldFor: "opened", retryAfterMs: 1000 },
+      true,
+      false,
+    ]);
+    vi.useRealTimers();
+  });
+
+  /**
    * The desktop labels CONNECTIONS, not devices, so the holder it names can be
    * a phone that reconnected or a second view from this one — carrying the
    * reader's own name. A line telling you your own phone holds the terminal is
@@ -633,7 +673,7 @@ describe("desktop session over the phone's link", () => {
 
   it("never names this reader's own device as the holder", async () => {
     const own = thisDevice();
-    const byMe = `session_held: pty ${PTY} is being typed on by ${JSON.stringify(own)} (connection 4); retry_after_ms=9`;
+    const byMe = `session_held: pty ${PTY} is being typed on by ${JSON.stringify(own)} (connection 4); held_for=typing; retry_after_ms=9`;
 
     expect([heldBy(byMe), heldByOther(byMe), heldByOther(held(9))]).toEqual([
       own,
@@ -644,7 +684,7 @@ describe("desktop session over the phone's link", () => {
 
   it("says someone else, not this phone's own name, when it drops the typing", async () => {
     const own = thisDevice();
-    const byMe = `session_held: pty ${PTY} is being typed on by ${JSON.stringify(own)} (connection 4); retry_after_ms=11000`;
+    const byMe = `session_held: pty ${PTY} is being typed on by ${JSON.stringify(own)} (connection 4); held_for=typing; retry_after_ms=11000`;
     tauri.invoke.mockImplementation((cmd: string) =>
       cmd === "remote_pty_attach"
         ? Promise.resolve(mine())

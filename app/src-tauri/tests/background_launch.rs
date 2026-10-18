@@ -726,6 +726,43 @@ fn a_leftover_wrapper_of_the_same_id_leaves_the_binary_whole() {
     );
 }
 
+/// A wrapper already holding the binary's bytes keeps its files, so macOS,
+/// which checks each new app file before it runs, one at a time across the
+/// machine, has nothing new to check; a binary that changed is copied anew.
+#[cfg(unix)]
+#[test]
+fn a_wrapper_holding_the_same_bytes_is_kept_and_a_changed_binary_is_copied() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (bin, _) = fake_binary(dir.path());
+    let id = "app.hylla.test.bg-kept";
+    let ino = |w: &Path, name: &str| {
+        std::fs::metadata(w.join("Contents/MacOS").join(name))
+            .expect("a wrapped file")
+            .ino()
+    };
+    let first = background::wrap_in(&bin, dir.path(), id);
+    let before = (
+        ino(&first, "hylla-app"),
+        ino(&first, background::DAEMON_PROGRAM),
+    );
+    let again = background::wrap_in(&bin, dir.path(), id);
+    let kept = (
+        ino(&again, "hylla-app"),
+        ino(&again, background::DAEMON_PROGRAM),
+    );
+    std::fs::write(&bin, b"a rebuilt app").expect("rebuild the binary");
+    let rebuilt = background::wrap_in(&bin, dir.path(), id);
+    assert_eq!(
+        (
+            kept,
+            ino(&rebuilt, "hylla-app") != before.0,
+            std::fs::read(rebuilt.join("Contents/MacOS/hylla-app")).expect("read the copy"),
+        ),
+        (before, true, b"a rebuilt app".to_vec()),
+    );
+}
+
 /// Every variable through which a program finds a home names the launch's
 /// own, so the app reaches nothing of the developer's through any of them.
 #[test]

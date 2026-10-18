@@ -205,7 +205,11 @@ fn held_off_notice(held: &share::Held) -> Vec<u8> {
         .chars()
         .filter(|c| !c.is_control())
         .collect();
-    format!("{CAN}\r\n\x1b[31m[hylla] {who} is typing. Your typing was not sent.\x1b[0m\r\n")
+    let did = match held.why {
+        share::HeldWhy::Typing => "is typing",
+        share::HeldWhy::Opened => "just opened this terminal",
+    };
+    format!("{CAN}\r\n\x1b[31m[hylla] {who} {did}. Your typing was not sent.\x1b[0m\r\n")
         .into_bytes()
 }
 
@@ -907,6 +911,30 @@ mod tests {
                 super::past_wait_limit(Duration::from_millis(10_001), limit),
             ),
             (false, false, true)
+        );
+    }
+
+    /// The notice says what the holder did: an opener's hold is no typing.
+    #[test]
+    fn a_held_off_notice_says_typing_only_when_someone_typed() {
+        let held = |why| super::share::Held {
+            id: 1,
+            holder: super::share::Holder {
+                device: "iPad".to_owned(),
+                connection: 4,
+                key: "phone-1".to_owned(),
+            },
+            retry_after: Duration::from_millis(100),
+            why,
+        };
+        let said = |why| String::from_utf8(super::held_off_notice(&held(why))).expect("utf-8");
+        assert_eq!(
+            (
+                said(super::share::HeldWhy::Typing).contains("iPad is typing."),
+                said(super::share::HeldWhy::Opened).contains("iPad just opened this terminal."),
+                said(super::share::HeldWhy::Opened).contains("is typing"),
+            ),
+            (true, true, false),
         );
     }
 

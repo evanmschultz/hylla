@@ -1071,11 +1071,11 @@ mod tests {
         );
         let elsewhere = dir.path().join("another-program");
         std::fs::copy(&newer, &elsewhere).expect("the newer program");
-        let mut reap = Reap(Vec::new());
+        let mut reap = Reap::of(dir.path());
         let theirs = serve_real(&elsewhere, link.socket(), &[], &mut reap);
         assert_eq!(theirs.protocol, ours + 1, "{theirs:?}");
         let shell = open_shell(link.socket(), theirs.protocol, "desktop-3");
-        reap.0.push(shell.pid);
+        reap.push(shell.pid);
 
         let err = link.list().expect_err("another version");
         assert_eq!(
@@ -1193,10 +1193,10 @@ mod tests {
             dir.path().join("Hylla"),
             program.clone(),
         );
-        let mut reap = Reap(Vec::new());
+        let mut reap = Reap::of(dir.path());
         let old = serve_real(&program, link.socket(), &[], &mut reap);
         let shell = open_shell(link.socket(), old.protocol, "desktop-5");
-        reap.0.push(shell.pid);
+        reap.push(shell.pid);
 
         // The update: a new file where the old program was, one that fails.
         std::fs::remove_file(&program).expect("remove the older program");
@@ -1320,7 +1320,7 @@ mod tests {
             .envs(env.iter().copied())
             .stdin(Stdio::null());
         let daemon = serve.spawn().expect("start the daemon");
-        reap.0.push(daemon.id());
+        reap.push(daemon.id());
         record_exit(daemon);
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -1410,14 +1410,65 @@ mod tests {
         true
     }
 
-    /// Ends the daemons a test started, whoever started them, once it leaves.
-    struct Reap(Vec<u32>);
+    /// Ends the daemons a test started, whoever started them, once it leaves,
+    /// a panic included: each pid it was told of, and every process running
+    /// a file from the test's folder. A service a move started runs from that
+    /// folder, so it is ended though the test never learned its pid; left
+    /// running, it would outlive the folder and serve nothing, ever.
+    struct Reap {
+        pids: Vec<u32>,
+        roots: Vec<PathBuf>,
+    }
+
+    impl Reap {
+        /// For a test whose daemons run their program from `dir`.
+        fn of(dir: &Path) -> Self {
+            Self {
+                pids: Vec::new(),
+                roots: spellings(dir),
+            }
+        }
+
+        fn push(&mut self, pid: u32) {
+            self.pids.push(pid);
+        }
+    }
 
     impl Drop for Reap {
         fn drop(&mut self) {
-            for pid in &self.0 {
-                // SAFETY: kill(2) on a daemon this test's own program started.
-                unsafe { libc::kill(*pid as libc::pid_t, libc::SIGKILL) };
+            let kill = |pid: u32| {
+                // SAFETY: kill(2) on a process this test's own program started.
+                unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+            };
+            self.pids.iter().copied().for_each(kill);
+            // Until none is left: a move under way when the test left may
+            // start its new service after the first look.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let left = running_from(&self.roots);
+                if left.is_empty() {
+                    return;
+                }
+                let unnoted: Vec<u32> = left
+                    .iter()
+                    .copied()
+                    .filter(|pid| !self.pids.contains(pid))
+                    .collect();
+                if !unnoted.is_empty() {
+                    eprintln!(
+                        "ending daemons the test never noted, from {:?}: {unnoted:?}",
+                        self.roots
+                    );
+                }
+                left.into_iter().for_each(kill);
+                if Instant::now() >= deadline {
+                    eprintln!(
+                        "processes still run from {:?} 5 s after the test",
+                        self.roots
+                    );
+                    return;
+                }
+                thread::sleep(Duration::from_millis(50));
             }
         }
     }
@@ -1443,7 +1494,7 @@ mod tests {
             dir.path().join("Hylla"),
             program.clone(),
         );
-        let mut reap = Reap(Vec::new());
+        let mut reap = Reap::of(dir.path());
         let before = serve_real(&program, link.socket(), &[], &mut reap);
         assert_eq!(before.protocol, hylla_sessions::PROTOCOL - 1, "{before:?}");
         // A shell in it, opened as the older build's app opened one: its own
@@ -1457,7 +1508,7 @@ mod tests {
         let listed = link.list().expect("the terminals, once moved");
         let after =
             hylla_sessions::identify(link.socket(), link.timeout()).expect("the new daemon");
-        reap.0.push(after.pid);
+        reap.push(after.pid);
         assert_eq!(link.take_notice(), None, "the move was said to fail");
         assert_eq!(
             (after.protocol, after.pid != before.pid),
@@ -1472,7 +1523,7 @@ mod tests {
             [("desktop-5", shell.pid, true)]
         );
         assert!(alive(shell.pid), "the shell died in the move");
-        reap.0.push(shell.pid);
+        reap.push(shell.pid);
     }
 
     /// A service from before the closed record cannot say which terminals a
@@ -1493,14 +1544,14 @@ mod tests {
             dir.path().join("Hylla"),
             program.clone(),
         );
-        let mut reap = Reap(Vec::new());
+        let mut reap = Reap::of(dir.path());
         let fault = [(
             hylla_config::sessions_env::SESSIONS_TEST_FAULT_VAR,
             hylla_sessions::daemon::NO_LIST_CLOSED_FAULT,
         )];
         let old = serve_real(&program, link.socket(), &fault, &mut reap);
         let shell = open_shell(link.socket(), old.protocol, "desktop-5");
-        reap.0.push(shell.pid);
+        reap.push(shell.pid);
         assert!(
             matches!(
                 hylla_sessions::list_closed(link.socket(), link.timeout()),
@@ -1558,14 +1609,14 @@ mod tests {
             dir.path().join("Hylla"),
             program.clone(),
         );
-        let mut reap = Reap(Vec::new());
+        let mut reap = Reap::of(dir.path());
         let env: Vec<(&str, &str)> = faults
             .map(|f| (hylla_config::sessions_env::SESSIONS_TEST_FAULT_VAR, f))
             .into_iter()
             .collect();
         let old = serve_real(&program, link.socket(), &env, &mut reap);
         let shell = open_shell(link.socket(), old.protocol, "desktop-5");
-        reap.0.push(shell.pid);
+        reap.push(shell.pid);
         std::fs::remove_file(&program).expect("remove the older program");
         std::fs::copy(&current, &program).expect("this version's program");
         Updated {
@@ -1586,7 +1637,7 @@ mod tests {
         let mut u = updated(Some("old-dies-before-fds"));
         u.link.list().expect("a new service, holding nothing");
         if let Ok(now) = hylla_sessions::identify(u.link.socket(), u.link.timeout()) {
-            u.reap.0.push(now.pid);
+            u.reap.push(now.pid);
         }
         assert_eq!(
             killed_by(u.old.pid, Duration::from_secs(5)),
@@ -1610,7 +1661,7 @@ mod tests {
         let mut u = updated(Some("old-dies-after-fds"));
         let listed = u.link.list().expect("the new service");
         let now = hylla_sessions::identify(u.link.socket(), u.link.timeout()).expect("serving");
-        u.reap.0.push(now.pid);
+        u.reap.push(now.pid);
         assert_ne!(now.pid, u.old.pid);
         assert_eq!(
             killed_by(u.old.pid, Duration::from_secs(5)),
@@ -1629,6 +1680,72 @@ mod tests {
             u.link.take_notice(),
             None,
             "nothing ended, so nothing is said"
+        );
+    }
+
+    /// `dir` as it was given and resolved, while it exists: `ps` names a
+    /// process by the path it was started from, which may be either.
+    fn spellings(dir: &Path) -> Vec<PathBuf> {
+        let mut roots = vec![dir.to_path_buf()];
+        roots.extend(std::fs::canonicalize(dir).ok().filter(|real| real != dir));
+        roots
+    }
+
+    /// Every process running a file inside one of `roots`: a daemon of a
+    /// test's own runs its program from the test's folder, and the shells it
+    /// holds run `/bin/sh`.
+    fn running_from(roots: &[PathBuf]) -> Vec<u32> {
+        let out = Command::new("ps")
+            .args(["-axww", "-o", "pid=,comm="])
+            .output()
+            .expect("run ps");
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|line| {
+                let (pid, comm) = line.trim_start().split_once(' ')?;
+                let exe = Path::new(comm.trim());
+                let inside = roots
+                    .iter()
+                    .any(|root| root.is_absolute() && exe.starts_with(root) && exe != root);
+                inside.then(|| pid.parse().ok()).flatten()
+            })
+            .filter(|pid| *pid > 1)
+            .collect()
+    }
+
+    /// A test that panics partway through a move leaves no daemon behind:
+    /// the new service the move started is ended with the test, though the
+    /// test never learned its pid. Its folder is gone after the test, so a
+    /// daemon left running would serve nothing, ever, and hold its shells.
+    #[test]
+    fn a_test_that_panics_mid_move_leaves_no_daemon_running() {
+        let dir = Mutex::new(Vec::new());
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let u = updated(None);
+            *dir.lock().unwrap() = spellings(u._dir.path());
+            u.link.list().expect("the move to this version");
+            let moved = hylla_sessions::identify(u.link.socket(), u.link.timeout())
+                .expect("the new service serves");
+            assert_ne!(moved.pid, u.old.pid, "nothing moved");
+            panic!("the test fails here, before it could note the new service");
+        }));
+        let dir = dir.into_inner().unwrap();
+        assert!(panicked.is_err(), "the test did not panic");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut left = running_from(&dir);
+        while !left.is_empty() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+            left = running_from(&dir);
+        }
+        // Ended here either way, so a red run leaves nothing behind either.
+        for pid in &left {
+            // SAFETY: kill(2) on a daemon this test's own program started.
+            unsafe { libc::kill(*pid as libc::pid_t, libc::SIGKILL) };
+        }
+        assert_eq!(
+            left,
+            Vec::<u32>::new(),
+            "daemons outlived the test in {dir:?}"
         );
     }
 

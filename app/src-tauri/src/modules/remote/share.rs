@@ -476,18 +476,50 @@ pub(super) struct Held {
     /// After this, the same bytes go through untouched — which is why the
     /// refused side resends rather than telling anyone to press anything.
     pub retry_after: Duration,
+    /// What the holder did, so whatever the refused side says is true.
+    pub why: HeldWhy,
 }
 
-/// `session_held:` leads, and the wait is machine-readable, so the refused
-/// side resends itself instead of surfacing a refusal anyone must clear.
+/// Why a holder holds a session off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HeldWhy {
+    /// It is mid-burst.
+    Typing,
+    /// It opened the terminal and has not typed since (DL-657 item 2).
+    Opened,
+}
+
+impl HeldWhy {
+    /// The `held_for=` field: the reason as the refused side reads it.
+    fn field(self) -> &'static str {
+        match self {
+            Self::Typing => "typing",
+            Self::Opened => "opened",
+        }
+    }
+
+    /// The same reason in words, for a log or a person.
+    fn words(self) -> &'static str {
+        match self {
+            Self::Typing => "is being typed on by",
+            Self::Opened => "was just opened by",
+        }
+    }
+}
+
+/// `session_held:` leads, and the reason and the wait are machine-readable
+/// fields, so the refused side resends itself instead of surfacing a refusal
+/// anyone must clear, and says what is true when it does say something.
 impl std::fmt::Display for Held {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "session_held: pty {} is being typed on by {:?} (connection {}); retry_after_ms={}",
+            "session_held: pty {} {} {:?} (connection {}); held_for={}; retry_after_ms={}",
             self.id,
+            self.why.words(),
             self.holder.device,
             self.holder.connection,
+            self.why.field(),
             self.retry_after.as_millis()
         )
     }
@@ -519,6 +551,11 @@ fn claim_as(id: u32, me: &Holder, hold: Duration, now: Instant, opening: bool) -
                     id,
                     holder: typist.holder.clone(),
                     retry_after: hold - quiet,
+                    why: if typist.opening {
+                        HeldWhy::Opened
+                    } else {
+                        HeldWhy::Typing
+                    },
                 });
             }
         }
@@ -1274,6 +1311,50 @@ pub(crate) mod tests {
         release(id, 2);
     }
 
+    /// Inside an opener's hold nobody has typed, so a refusal there says the
+    /// terminal was just opened, and says it as a field the refused side reads
+    /// without parsing words meant for a person.
+    #[test]
+    fn a_refusal_inside_an_openers_hold_says_it_was_opened_not_typed_in() {
+        let opened = pty();
+        let typed = pty();
+        let desktop_opened = pty();
+        let t0 = Instant::now();
+        assert_eq!(claim_as(opened, &phone(1), HOLD, t0, true), Ok(()));
+        assert_eq!(claim_at(typed, &phone(1), HOLD, t0), Ok(()));
+        used_locally(desktop_opened, t0, None, true);
+
+        let in_open = claim_at(opened, &phone(2), HOLD, t0 + ms(100)).expect_err("held");
+        let in_burst = claim_at(typed, &phone(2), HOLD, t0 + ms(100)).expect_err("held");
+        let in_desktop_open =
+            claim_at(desktop_opened, &phone(2), HOLD, t0 + ms(100)).expect_err("held");
+
+        assert_eq!(
+            (
+                in_open.why,
+                in_burst.why,
+                in_desktop_open.why,
+                in_open.to_string(),
+                in_burst.to_string(),
+            ),
+            (
+                HeldWhy::Opened,
+                HeldWhy::Typing,
+                HeldWhy::Opened,
+                format!(
+                    "session_held: pty {opened} was just opened by \"phone 1\" (connection 1); \
+                     held_for=opened; retry_after_ms=300"
+                ),
+                format!(
+                    "session_held: pty {typed} is being typed on by \"phone 1\" (connection 1); \
+                     held_for=typing; retry_after_ms=300"
+                ),
+            ),
+        );
+        release(opened, 1);
+        release(typed, 1);
+    }
+
     #[test]
     fn a_refusal_names_the_holder_and_the_wait_so_the_refused_side_can_resend_itself() {
         let id = pty();
@@ -1921,6 +2002,27 @@ pub(crate) mod tests {
                 "export const DESKTOP_DEVICE = {DESKTOP_DEVICE:?};"
             )),
             "{} must declare DESKTOP_DEVICE as {DESKTOP_DEVICE:?}",
+            view.display()
+        );
+    }
+
+    /// The views read why a refusal holds them off from its `held_for` field
+    /// and know only the reasons they list, so every reason this side writes
+    /// is tied to their list from here, the side that owns the reasons.
+    #[test]
+    fn the_views_know_every_reason_a_refusal_carries() {
+        let view = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../src/modules/sidebar/lib/desktopSession.ts");
+        let source = std::fs::read_to_string(&view).expect("the view that reads a refusal");
+        let missing: Vec<&str> = [HeldWhy::Typing, HeldWhy::Opened]
+            .into_iter()
+            .map(HeldWhy::field)
+            .filter(|field| !source.contains(&format!("\"{field}\"")))
+            .collect();
+        assert_eq!(
+            (missing, source.contains("held_for=")),
+            (Vec::<&str>::new(), true),
+            "{} must read held_for and list every reason",
             view.display()
         );
     }

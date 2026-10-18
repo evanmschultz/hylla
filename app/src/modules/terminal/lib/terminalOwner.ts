@@ -72,12 +72,14 @@ const redraws = new Set<() => void>();
 const rereads = new Set<() => void>();
 
 /**
- * A new connection is a reconnect: the desktop moves this device's control
- * onto it as it attaches (DL-660), and its word saying so may have gone with
- * the old link or been read before the attach, so every view asks again.
+ * A new connection, the first included, is where the desktop may have just
+ * given this device control: as it attaches a terminal this device opened
+ * (DL-657), or by moving its control onto a reconnect (DL-660). The word
+ * saying so may have gone with an old link, landed before a view listened,
+ * or been read before the attach, so every view asks again.
  */
 export function rememberMyConnection(connection: number): void {
-  const moved = mine !== null && mine !== connection;
+  const moved = mine !== connection;
   mine = connection;
   for (const redraw of redraws) redraw();
   if (moved) for (const reread of rereads) reread();

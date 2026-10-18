@@ -388,11 +388,13 @@ describe("the ownership cursor", () => {
 
     // The link comes back and is read before the new attach: the word still
     // names the old connection.
-    link.setLinkStatus("lost");
-    link.setLinkStatus("live");
     const reads = () =>
       invoke.mock.calls.filter((c) => c[0] === "terminal_owner").length;
+    // The mount read, and the read on learning the first connection.
     await vi.waitFor(() => expect(reads()).toBe(2));
+    link.setLinkStatus("lost");
+    link.setLinkStatus("live");
+    await vi.waitFor(() => expect(reads()).toBe(3));
     // The new attach: the desktop has moved control onto connection 12, and
     // its word about that went with the old link.
     invoke.mockImplementation(async (cmd: string) =>
@@ -400,13 +402,41 @@ describe("the ownership cursor", () => {
     );
     owner.rememberMyConnection(12);
 
-    await vi.waitFor(() => expect(reads()).toBe(3));
+    await vi.waitFor(() => expect(reads()).toBe(4));
     await vi.waitFor(() => expect(drawn(seen)).toEqual({ held: "me" }));
     expect(seen).not.toContainEqual({
       held: "them",
       device: "Desktop",
       connection: 0,
     });
+    stop();
+  });
+
+  /**
+   * A phone opens a terminal and its view reads the owner at once, before its
+   * attach: nobody has it yet, so the read says so. The attach gives the phone
+   * control (DL-657), and the word saying so can reach the phone before its
+   * listener is up. Its first connection is no reconnect, but it is the
+   * first moment the phone can read its own control, so it reads again.
+   */
+  it("shows a phone its control of a terminal it just opened", async () => {
+    phoneBuild();
+    invoke.mockImplementation(async (cmd: string) =>
+      cmd === "terminal_owner" ? word(null) : null,
+    );
+    const { seen, stop, owner } = await watching();
+    const reads = () =>
+      invoke.mock.calls.filter((c) => c[0] === "terminal_owner").length;
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    // The attach has given this phone control; its word went unheard.
+    invoke.mockImplementation(async (cmd: string) =>
+      cmd === "terminal_owner" ? word(7, "iPhone", null) : null,
+    );
+
+    owner.rememberMyConnection(7);
+
+    await vi.waitFor(() => expect(reads()).toBe(2));
+    await vi.waitFor(() => expect(drawn(seen)).toEqual({ held: "me" }));
     stop();
   });
 });

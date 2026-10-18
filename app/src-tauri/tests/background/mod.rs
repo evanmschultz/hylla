@@ -63,6 +63,9 @@ pub struct Reaped {
     /// file, so the drop removes it.
     log: Option<PathBuf>,
     made_log: bool,
+    /// What `open` itself wrote, kept apart from the app's output; removed
+    /// by the drop.
+    open_log: Option<PathBuf>,
     /// When the launch began, so its exit is looked for no further back.
     launched: Instant,
     /// The claim on the id ([`claim`]), let go only after the drop has ended
@@ -208,7 +211,7 @@ fn launchd_exit(id: &str, pid: u32, since: Duration) -> String {
                     "<log show failed, {}: {}>",
                     out.status,
                     String::from_utf8_lossy(&out.stderr).trim()
-                )
+                );
             }
             Err(e) => return format!("<log show could not run: {e}>"),
         }
@@ -296,6 +299,9 @@ impl Drop for Reaped {
             let _ = std::fs::remove_dir_all(home);
         }
         if let (true, Some(log)) = (self.made_log, &self.log) {
+            let _ = std::fs::remove_file(log);
+        }
+        if let Some(log) = &self.open_log {
             let _ = std::fs::remove_file(log);
         }
     }
@@ -538,7 +544,7 @@ pub fn claim(dir: &Path, id: &str, wait: Duration) -> Result<Claim, String> {
             Ok(()) => break,
             Err(TryLockError::WouldBlock) => {}
             Err(TryLockError::Error(e)) => {
-                return Err(format!("lock the claim {}: {e}", path.display()))
+                return Err(format!("lock the claim {}: {e}", path.display()));
             }
         }
         let holder = std::fs::read_to_string(&path).unwrap_or_default();
@@ -923,14 +929,14 @@ pub fn launch_looking(
     }
     // The app reads its first folder argument as the one it opens on.
     open.arg("--args").arg(&own.workspace);
-    // Its output goes to the log, beside the app's: an `open` that fails
-    // says why there.
-    let open_log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&out)
-        .unwrap_or_else(|e| panic!("{}: {e}", out.display()));
-    let open_err = open_log.try_clone().expect("share the launch log");
+    // Its own output goes to a file of its own, so what the app wrote can be
+    // told from what `open` wrote: an `open` that fails says why there.
+    let open_out = PathBuf::from(format!("{}.open", out.display()));
+    let open_log =
+        std::fs::File::create(&open_out).unwrap_or_else(|e| panic!("{}: {e}", open_out.display()));
+    let open_err = open_log.try_clone().expect("share the open log");
+    let written = || std::fs::metadata(&out).map_or(0, |m| m.len());
+    let before = written();
     let mut waiter = open
         .stdin(Stdio::null())
         .stdout(open_log)
@@ -959,6 +965,7 @@ pub fn launch_looking(
         waiter: None,
         log: Some(out.clone()),
         made_log,
+        open_log: Some(open_out.clone()),
         launched,
         claim: Some(claim),
     };
@@ -967,7 +974,13 @@ pub fn launch_looking(
         // Read before the pids: an `open` that has ended means the app has, so
         // no pid read after it can be a start this loop would miss.
         let ended = waiter.try_wait().expect("wait on open");
-        match app_pids(&id).as_slice() {
+        // Once the app has ended, LaunchServices may list it, pid and all, for
+        // a moment more: only a pid still running is its app.
+        let pids: Vec<u32> = app_pids(&id)
+            .into_iter()
+            .filter(|pid| ended.is_none() || signal("-0", *pid))
+            .collect();
+        match pids.as_slice() {
             [pid] => {
                 app.pid = Some(*pid);
                 app.parker = Some(keep_parked(*pid, &out));
@@ -978,21 +991,33 @@ pub fn launch_looking(
                 if let Some(status) = ended {
                     // Started and already gone, or never started: both are
                     // the caller's to judge from what it wrote; neither is
-                    // worth a wait. `open` ends nonzero only when it could not
-                    // launch at all.
+                    // worth a wait. `open` also ends nonzero for an app that
+                    // ended before it could start watching it, so an app that
+                    // wrote something ran, whatever `open` says.
+                    let said = std::fs::read_to_string(&open_out).unwrap_or_default();
+                    let ran = written() > before;
                     assert!(
-                        status.success(),
-                        "open -g {}: {status}; its output and the app's:\n{}",
+                        status.success() || ran,
+                        "open -g {}: {status}, and the app wrote nothing. open said:\n{said}\nthe \
+                         app's output:\n{}",
                         bin.display(),
                         app.output()
                     );
+                    if !status.success() {
+                        eprintln!(
+                            "open -g {} ended {status} after its app ran and ended: {}",
+                            bin.display(),
+                            said.trim()
+                        );
+                    }
                     return app;
                 }
                 assert!(
                     Instant::now() < deadline,
-                    "{} did not start within 60s; its stdout and stderr:\n{}",
+                    "{} did not start within 60s; its stdout and stderr:\n{}\nopen said:\n{}",
                     bin.display(),
-                    app.output()
+                    app.output(),
+                    std::fs::read_to_string(&open_out).unwrap_or_default()
                 );
             }
             many => panic!("one launch started {} apps as {id}: {many:?}", many.len()),
@@ -1112,6 +1137,7 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
         waiter: None,
         log: log.map(Path::to_path_buf),
         made_log: false,
+        open_log: None,
         launched,
         claim: None,
     }
@@ -1163,13 +1189,28 @@ fn beside(bin: &Path) -> PathBuf {
 /// its executable, and a file with several links is named by whichever link
 /// was last looked up, so one test removing its wrapper while another's
 /// launch waits to be assessed gets that launch killed by Gatekeeper. On APFS
-/// [`std::fs::copy`] clones, so the file costs no space. A leftover wrapper of
-/// the same id is removed first, so nothing is ever written through a name
-/// that may reach `bin`.
+/// [`std::fs::copy`] clones, so the file costs no space.
+///
+/// A leftover wrapper of the same id whose files already hold `bin`'s bytes,
+/// each a file of its own, is kept as it is. macOS checks every NEW app file
+/// before it runs, one file at a time across the machine, and a check of the
+/// 338 MB app takes seconds; a fresh copy per launch put every launch of a run
+/// in that one line, so a launch waited behind every other suite's copies
+/// (measured: 0.6 s alone, 15-54 s in its suite). Any other leftover is
+/// removed first, so nothing is ever written through a name that may reach
+/// `bin`.
 pub fn wrap_in(bin: &Path, dir: &Path, id: &str) -> PathBuf {
     let wrapper = dir.join(format!("{id}.app"));
     let plist_path = wrapper.join("Contents/Info.plist");
     let plist = info_plist(id);
+    let macos = wrapper.join("Contents/MacOS");
+    let exe = macos.join("hylla-app");
+    // The daemon's own program sits beside the app's executable, as in the
+    // bundle; the app opens no terminal without it.
+    let program = bin
+        .parent()
+        .expect("a binary has a parent")
+        .join(DAEMON_PROGRAM);
     if wrapper.symlink_metadata().is_ok() {
         let ours = !wrapper.is_symlink()
             && std::fs::read_to_string(&plist_path).is_ok_and(|text| text == plist);
@@ -1178,24 +1219,21 @@ pub fn wrap_in(bin: &Path, dir: &Path, id: &str) -> PathBuf {
             "{} exists and is not a wrapper this suite made; refusing",
             wrapper.display()
         );
+        if holds_its_own_copy(&exe, bin)
+            && holds_its_own_copy(&macos.join(DAEMON_PROGRAM), &program)
+        {
+            return wrapper;
+        }
         std::fs::remove_dir_all(&wrapper)
             .unwrap_or_else(|e| panic!("remove the leftover {}: {e}", wrapper.display()));
     }
-    let macos = wrapper.join("Contents/MacOS");
     std::fs::create_dir_all(&macos).expect("create the wrapper");
     // Written before the executable, so a copy that fails part way leaves a
     // wrapper the next launch knows as ours and replaces, never one that
     // blocks every later run of this test.
     std::fs::write(&plist_path, plist).expect("write Info.plist");
-    let exe = macos.join("hylla-app");
     std::fs::copy(bin, &exe)
         .unwrap_or_else(|e| panic!("clone {} into the wrapper: {e}", bin.display()));
-    // The daemon's own program sits beside the app's executable, as in the
-    // bundle; the app opens no terminal without it.
-    let program = bin
-        .parent()
-        .expect("a binary has a parent")
-        .join(DAEMON_PROGRAM);
     std::fs::copy(&program, macos.join(DAEMON_PROGRAM)).unwrap_or_else(|e| {
         panic!(
             "clone the daemon's program {} into the wrapper: {e}",
@@ -1203,6 +1241,36 @@ pub fn wrap_in(bin: &Path, dir: &Path, id: &str) -> PathBuf {
         )
     });
     wrapper
+}
+
+/// What an install does to the wrapper of `id`: its next launch puts every
+/// file in it anew, at the same paths, as new files, though the bytes may be
+/// the same. Only a wrapper this suite made is removed.
+pub fn as_if_updated(id: &str) {
+    assert!(is_launch_id(id), "{id:?} is not a launch's own bundle id");
+    let wrapper = shared_dir().join(format!("{id}.app"));
+    if wrapper.symlink_metadata().is_err() {
+        return;
+    }
+    let ours = !wrapper.is_symlink()
+        && std::fs::read_to_string(wrapper.join("Contents/Info.plist"))
+            .is_ok_and(|text| text == info_plist(id));
+    assert!(
+        ours,
+        "{} is not a wrapper this suite made; refusing",
+        wrapper.display()
+    );
+    std::fs::remove_dir_all(&wrapper)
+        .unwrap_or_else(|e| panic!("remove {} for the update: {e}", wrapper.display()));
+}
+
+/// Whether `copy` is a regular file of its own, one link and no symlink,
+/// holding exactly `source`'s bytes: a wrapper file that may be kept.
+pub fn holds_its_own_copy(copy: &Path, source: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    copy.symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_file() && m.nlink() == 1)
+        && same_bytes(copy, source)
 }
 
 fn info_plist(id: &str) -> String {

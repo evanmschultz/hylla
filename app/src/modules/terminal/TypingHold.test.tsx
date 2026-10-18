@@ -10,7 +10,7 @@ ipc.answer = (cmd, args) => invoke(cmd, args);
 
 const PTY = 9;
 /** `Held`'s Display in `src-tauri/src/modules/remote/share.rs`. */
-const HELD = `session_held: pty ${PTY} is being typed on by "this Mac" (connection 0); retry_after_ms=200`;
+const HELD = `session_held: pty ${PTY} is being typed on by "this Mac" (connection 0); held_for=typing; retry_after_ms=200`;
 /** `remote_pty_attach`'s reply: the desktop's size and its declared resend bound. */
 const ATTACHED = { cols: 80, rows: 24, typingWaitLimitMs: 10_000 };
 

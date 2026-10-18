@@ -16,22 +16,52 @@ import { sessionName } from "@/modules/tabs/lib/sessionName";
 import { rememberMyConnection } from "@/modules/terminal/lib/terminalOwner";
 import { invoke, transformCallback } from "@tauri-apps/api/core";
 
+/** Why the desktop holds a terminal off: `HeldWhy` in `share.rs`. */
+export type HeldFor = "typing" | "opened";
+
+/** The desktop's `session_held:` refusal (`Held` in `share.rs`), read. */
+export type Held = {
+  /** The holder's device, as the desktop labels its connection. */
+  device: string;
+  /** Read from the `held_for` field, never from the words for a person. */
+  heldFor: HeldFor;
+  /** How long until the same bytes go through. */
+  retryAfterMs: number;
+};
+
+const HELD_FOR: readonly string[] = [
+  "typing",
+  "opened",
+] satisfies readonly HeldFor[];
+
 /**
- * The holder's device named by the desktop's `session_held:` refusal
- * (`Held` in `share.rs`), or null for any other refusal. The name is a Rust
- * `{:?}` string, which JSON reads for every name a device can declare.
+ * The desktop's `session_held:` refusal, or null for any other refusal. A
+ * reason this app does not know is no hold it may guess at, so it is null
+ * too. The name is a Rust `{:?}` string, which JSON reads for every name a
+ * device can declare.
  */
-export function heldBy(refusal: string): string | null {
+export function parseHeld(refusal: string): Held | null {
   const m =
-    /^session_held: pty \d+ is being typed on by ("(?:[^"\\]|\\.)*")/.exec(
+    /^session_held: pty \d+ [a-z ]+ by ("(?:[^"\\]|\\.)*") \(connection \d+\); held_for=([a-z_]+); retry_after_ms=(\d+)\s*$/.exec(
       refusal,
     );
-  if (!m) return null;
+  if (!m || !HELD_FOR.includes(m[2])) return null;
+  let device: string;
   try {
-    return String(JSON.parse(m[1]));
+    device = String(JSON.parse(m[1]));
   } catch {
-    return m[1].slice(1, -1);
+    device = m[1].slice(1, -1);
   }
+  return {
+    device,
+    heldFor: m[2] as HeldFor,
+    retryAfterMs: Number(m[3]),
+  };
+}
+
+/** The holder's device named by a `session_held:` refusal, or null. */
+export function heldBy(refusal: string): string | null {
+  return parseHeld(refusal)?.device ?? null;
 }
 
 /**
@@ -53,9 +83,7 @@ export function heldByOther(refusal: string): string | null {
  * nothing is shown and nothing is pressed, the same bytes go again.
  */
 export function retryAfterMs(refusal: string): number | null {
-  const m = /retry_after_ms=(\d+)\s*$/.exec(refusal);
-  if (m === null || heldBy(refusal) === null) return null;
-  return Number(m[1]);
+  return parseHeld(refusal)?.retryAfterMs ?? null;
 }
 
 /**
@@ -502,8 +530,11 @@ export function desktopSession(device: string): {
         }
         const waited = waitedMs;
         if (wait !== null) {
+          const who = heldByOther(refusal) ?? "someone else";
           dropWaiting(
-            `${heldByOther(refusal) ?? "someone else"} has been typing for ${Math.round(waited / 1000)}s`,
+            parseHeld(refusal)?.heldFor === "opened"
+              ? `${who} just opened this terminal and has held it for ${Math.round(waited / 1000)}s`
+              : `${who} has been typing for ${Math.round(waited / 1000)}s`,
           );
           return;
         }
