@@ -20245,3 +20245,32 @@ warning doesn't even need to be said. 2. A"
 
 Broken if: a separate "may open" list appears; a file under a folder marked "don't trust" opens on
 an old per-file answer that was not the person's own attach.
+
+## DL-681 · "@" PICKS A RECIPIENT, AS STRUCTURED DATA, NEVER PARSED FROM TEXT; A DRAFT'S RECIPIENTS ARE ON THE CARD; A CARD'S RECIPIENTS CAN CHANGE LATER (dev-ruled 2026-10-18, card 311968a3, answer "1. A, but … Choice 2 and three, yes and yes"; amends DL-644 item 5; reads DL-638 item 3, DL-644 items 1-2)
+
+His words: "A, but it CANNOT be that we parse it in the backend we had before that broke being able to
+type emails … typing @, if you keep typing and it the key doesn't match a known recipient for that
+level it removes the picker so it doesn't slow typing things like emails. It's needs to be fast and
+intuitive and unobtrusive."
+
+1. **Typing "@" opens a recipient picker.** Picking a name adds that person or agent to the
+   recipients and shows the name highlighted in the text. `[[` stays for links and tags. This
+   replaces DL-644 item 5, where the at-sign only highlighted a name.
+2. **Nothing is ever parsed out of the text, in the backend or anywhere.** The front end sends each
+   mention as structured data beside the Markdown: the name and its id, as links and recipients
+   already travel (DL-638 item 3, DL-644 item 2). Agents send the same structure through MCP. The
+   text only displays it. An "@" that was not picked is plain text, so an email address types and
+   saves untouched.
+3. **The picker gets out of the way.** As soon as the typed text after "@" matches no known
+   recipient at that level, the picker closes, and typing goes on with no delay.
+4. **A person can jump to where they are mentioned.** Navigation to the exact section is owed; the
+   planner needs it.
+5. **On a card being written, its recipients count as "on the card"** (DL-644 item 1), so `[[` can
+   tag them.
+6. **A card's own recipients can be changed after it is made**, with a history line, from the
+   screen and from MCP.
+
+Broken if: an "@" is read back out of saved text; an email address changes or is refused because
+of an "@"; the picker stays open on text that matches no recipient, or slows typing; a mention has no
+structured name and id; a draft's recipients cannot be tagged; a card's recipients cannot change
+after it is made.
