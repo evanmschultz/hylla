@@ -429,10 +429,14 @@ pub const CACHE_WARM: &str = "cache-warm";
 /// The hosted browser tier.
 pub const E2E: &str = "e2e";
 
-/// The Playwright configs `pnpm test:e2e` runs, in its order: the main matrix, then the board
-/// specs that need a board no other spec writes. No `--project` and no `--grep`: the hosted job
+/// The Playwright configs `pnpm test:e2e` runs, in its order: the main matrix, the quiet board,
+/// and the stale list. No `--project` and no `--grep`: the hosted job
 /// runs every project of each config, the whole matrix (DL-676 item 3).
-pub const E2E_CONFIGS: [&str; 2] = ["playwright.config.ts", "playwright.quiet.config.ts"];
+pub const E2E_CONFIGS: [&str; 3] = [
+    "playwright.config.ts",
+    "playwright.quiet.config.ts",
+    "playwright.stale.config.ts",
+];
 
 /// The configs retry a failed test once when `CI` is set, and Playwright exits 0 when the retry
 /// passes, so a hosted run would turn a flake silently green. With this flag the run still names
@@ -443,7 +447,7 @@ const E2E_FAIL_ON_FLAKY: &str = "--fail-on-flaky-tests";
 
 /// How many hosted jobs the e2e matrix is split across. One 2-core runner cannot finish the whole
 /// matrix inside a job's time limit; each shard is its own runner, and together they still run
-/// every test of both configs. `workflow_drift` holds ci.yml's shard list and each shard's
+/// every test of every config. `workflow_drift` holds ci.yml's shard list and each shard's
 /// [`E2E_SHARD_ENV`] to this number.
 pub const E2E_SHARDS: u32 = 6;
 
@@ -1036,10 +1040,10 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
 }
 
 /// `pnpm test:e2e` without the script indirection, which has masked an exit status: the e2e
-/// type-check, then each config's whole matrix, or `shard`'s part of it (`None`: all of it). Both
-/// runs always run, as the script's do, so a red main run cannot hide the quiet run's verdict.
-/// Each config is sharded by itself, so every shard runs its part of both and the shards together
-/// run every test of each. A shard the quiet config's few tests do not reach runs none of them and
+/// type-check, then each config's whole matrix, or `shard`'s part of it (`None`: all of it).
+/// Runs are independent, so one red run cannot hide another run's verdict.
+/// Each config is sharded by itself, so every shard runs its part of each and the shards together
+/// run every test of each. A shard a small config's tests do not reach runs none of them and
 /// passes: Playwright 1.61.1 raises "No tests found" only for an unsharded run, so a config that
 /// matched nothing at all is caught by the unsharded local run, not by a shard.
 fn e2e_steps(root: &Path, shard: Option<(u32, u32)>) -> Vec<Step> {
@@ -1795,10 +1799,10 @@ pub(crate) mod tests {
         assert_eq!(read, [["build", "-p", "x"]]);
     }
 
-    /// DL-676 item 3: the hosted e2e job runs both configs whole, every project, with nothing
-    /// narrowing the matrix, and a red main run cannot hide the quiet run.
+    /// DL-676 item 3: the hosted e2e job runs every config whole, every project, with nothing
+    /// narrowing the matrix, and one red run cannot hide another run.
     #[test]
-    fn the_e2e_job_runs_the_whole_matrix_of_both_configs() {
+    fn the_e2e_job_runs_the_whole_matrix_of_every_config() {
         let s = e2e_steps(&root(), None);
         let labels: Vec<&str> = s.iter().map(|s| s.label.as_str()).collect();
         assert!(
@@ -1821,17 +1825,17 @@ pub(crate) mod tests {
                 assert!(!l.contains(narrowing), "{l} narrows the matrix");
             }
         }
-        // Both configs exist, and the main one still runs every viewport project.
+        // Every config exists, and the main one still runs every viewport project.
         for config in E2E_CONFIGS {
             assert!(root().join("app").join(config).is_file(), "{config}");
         }
     }
 
-    /// A hosted shard runs its part of BOTH configs, each still failing on a flake and still
+    /// A hosted shard runs its part of every config, each still failing on a flake and still
     /// independent, and nothing else narrows the run; the shards' parts are 1..=total of one
     /// total. A malformed shard value is refused, never read as "run everything".
     #[test]
-    fn an_e2e_shard_runs_its_part_of_both_configs_and_nothing_narrower() {
+    fn an_e2e_shard_runs_its_part_of_every_config_and_nothing_narrower() {
         for i in 1..=E2E_SHARDS {
             let s = e2e_steps(&root(), Some((i, E2E_SHARDS)));
             let labels: Vec<&str> = s.iter().map(|s| s.label.as_str()).collect();
@@ -1861,6 +1865,24 @@ pub(crate) mod tests {
         }
     }
 
+    /// A lost config status would let the local gate pass a failed browser run.
+    #[test]
+    fn the_e2e_script_returns_failure_for_each_failed_config() {
+        let text = std::fs::read_to_string(root().join("app/package.json")).unwrap();
+        let pkg: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let script = pkg["scripts"]["test:e2e"].as_str().unwrap();
+        for failed in 0..=E2E_CONFIGS.len() {
+            let probe = format!(
+                "calls=0; tsc() {{ return 0; }}; playwright() {{ calls=$((calls + 1)); test \"$calls\" -ne {failed}; }}; {script}"
+            );
+            let status = std::process::Command::new("sh")
+                .args(["-c", &probe])
+                .status()
+                .expect("run the package script's exit logic");
+            assert_eq!(status.success(), failed == 0, "failed config {failed}");
+        }
+    }
+
     /// The hosted e2e job is `pnpm test:e2e` run by xtask (DL-676 item 3), so the two must name
     /// the same configs in the same order, with nothing narrowing the script's runs either: a
     /// config added to the script and not to [`E2E_CONFIGS`] would run locally and never on CI.
@@ -1877,6 +1899,11 @@ pub(crate) mod tests {
         // Each drift is named: a config the job lacks, a reordering, a narrowed run, another
         // type-check.
         for (from, to, want) in [
+            (
+                "playwright test -c playwright.stale.config.ts;",
+                "",
+                "playwright.stale.config.ts",
+            ),
             (
                 "playwright test -c playwright.quiet.config.ts",
                 "playwright test -c playwright.quiet.config.ts; playwright test -c x.config.ts",

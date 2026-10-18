@@ -467,6 +467,16 @@ pub const RULES: &[Rule] = &[
         why: "the real-app specs",
     },
     Rule {
+        pat: Pat::File("app/tests/global-setup.ts"),
+        effects: &[T(Tier::FrontendStatic), T(Tier::E2e)],
+        why: "the Playwright global setup",
+    },
+    Rule {
+        pat: Pat::File("app/tests/stale-setup.ts"),
+        effects: &[T(Tier::FrontendStatic), T(Tier::E2e)],
+        why: "the stale-list Playwright setup",
+    },
+    Rule {
         pat: Pat::Under("app/tests/"),
         effects: &[T(Tier::FrontendStatic), VitestRelated(Project::App)],
         why: "app tests run by vitest",
@@ -2955,6 +2965,16 @@ mod tests {
         // Control: an app page no contract spec reaches runs no Tauri suite.
         let page = outputs(&pkgs, &of(&pkgs, &["app/index.html"]));
         assert_eq!(page["tauri_suites"], "false", "{page:?}");
+    }
+
+    /// A browser setup change must run the browser tier, not only static checks.
+    #[test]
+    fn playwright_setup_changes_run_e2e() {
+        let pkgs = real();
+        for file in ["app/tests/global-setup.ts", "app/tests/stale-setup.ts"] {
+            let plan = of(&pkgs, &[file]);
+            assert!(run_set(&plan).contains("e2e"), "{file}");
+        }
     }
 
     /// DL-675 item 2 for the security scans: a pull request runs them only when it changes what
