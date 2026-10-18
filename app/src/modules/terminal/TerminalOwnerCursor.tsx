@@ -5,7 +5,7 @@ import {
 } from "@/lib/remote/phoneLink";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import {
-  heldByOther,
+  holderWord,
   parseHeld,
   whoHasIt,
 } from "@/modules/sidebar/lib/desktopSession";
@@ -14,8 +14,6 @@ import { createPortal } from "react-dom";
 import { useTerminalOwnerSlot } from "./lib/keysSlot";
 import {
   DESKTOP_CONNECTION,
-  DESKTOP_DEVICE,
-  DESKTOP_NAME,
   type OwnerState,
   takeTerminal,
   watchTerminalOwner,
@@ -32,9 +30,7 @@ export function refusalText(refusal: unknown): string {
   const text = String(refusal);
   const held = parseHeld(text);
   if (held === null) return "Could not take control. Try again.";
-  const who = heldByOther(text);
-  const name =
-    who === null ? "Someone else" : who === DESKTOP_DEVICE ? DESKTOP_NAME : who;
+  const name = holderWord(text) ?? "Someone else";
   // Inside an opener's hold nobody has typed: say what is true.
   if (held.heldFor === "opened") {
     return `${name} just opened this terminal. Try again.`;

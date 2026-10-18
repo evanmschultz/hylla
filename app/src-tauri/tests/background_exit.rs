@@ -391,6 +391,47 @@ fn a_launch_whose_app_ends_before_it_is_seen_says_it_ended() {
     }
 }
 
+/// An `open` that cannot launch the app at all fails the launch, saying what
+/// `open` said, even though `open` wrote that complaint: only the app's own
+/// output shows that it ran. Here the wrapped file is not executable, so no
+/// app ever starts and `open` ends nonzero with its complaint.
+#[test]
+fn an_open_that_launches_nothing_fails_though_open_wrote_why() {
+    let here = std::env::current_exe().expect("this suite's binary");
+    let deps = here.parent().expect("a suite sits in a deps dir");
+    let build = tempfile::Builder::new()
+        .prefix("launches-nothing")
+        .tempdir_in(deps)
+        .expect("a build dir beside this suite");
+    let bin = build.path().join("not-an-app");
+    std::fs::write(&bin, b"plain text, mode 0644: nothing can run it\n").expect("the file");
+    std::fs::write(build.path().join(background::DAEMON_PROGRAM), b"").expect("a daemon file");
+    let id = background::site("hylla-app::background_exit", "launches-nothing", 0).id;
+    let failed = std::panic::catch_unwind(|| {
+        drop(background::launch_looking(
+            &bin,
+            &[],
+            None,
+            &id,
+            background::FirstLook::AtOnce,
+        ));
+    });
+    let said = match failed {
+        Ok(()) => panic!("a launch that started no app read as one that ran and ended"),
+        Err(panic) => panic
+            .downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_else(|| "<a panic with no message>".to_owned()),
+    };
+    assert!(
+        said.contains("the app wrote nothing") && said.contains("open said:\n") && {
+            let (_, open) = said.split_once("open said:\n").expect("checked");
+            !open.trim_start().starts_with("the app's output")
+        },
+        "the launch did not fail as one that launched nothing, naming open's words:\n{said}"
+    );
+}
+
 fn alive(pid: u32) -> bool {
     let pid = libc::pid_t::try_from(pid).expect("a pid fits pid_t");
     // SAFETY: kill(2) with signal 0 only checks the pid; it touches no memory.

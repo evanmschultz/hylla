@@ -2006,23 +2006,62 @@ pub(crate) mod tests {
         );
     }
 
+    /// The quoted names in the TypeScript array literal `const <name>` opens
+    /// in `source`; `None` when `source` declares no such array.
+    fn ts_string_array(source: &str, name: &str) -> Option<Vec<String>> {
+        let at = source.find(&format!("const {name}"))?;
+        let rest = &source[at..];
+        let open = rest.find("= [")? + "= [".len();
+        let close = open + rest[open..].find(']')?;
+        Some(
+            rest[open..close]
+                .split(',')
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(|item| item.trim_matches('"').to_owned())
+                .collect(),
+        )
+    }
+
+    /// The array reader takes each quoted name, and no name from beyond the
+    /// array or from another one.
+    #[test]
+    fn the_array_reader_takes_only_the_named_arrays_names() {
+        let source = "const OTHER = [\"x\"];\nconst HELD_FOR: readonly string[] = [\n  \"typing\",\n  \"opened\",\n] satisfies readonly HeldFor[];\nconst AFTER = [\"y\"];";
+        assert_eq!(
+            (
+                ts_string_array(source, "HELD_FOR"),
+                ts_string_array(source, "MISSING")
+            ),
+            (Some(vec!["typing".to_owned(), "opened".to_owned()]), None)
+        );
+    }
+
     /// The views read why a refusal holds them off from its `held_for` field
-    /// and know only the reasons they list, so every reason this side writes
-    /// is tied to their list from here, the side that owns the reasons.
+    /// and know only the reasons in their `HELD_FOR` list, so that list is
+    /// tied to every reason this side writes, both ways, from here, the side
+    /// that owns the reasons: a reason the views lack would read as no hold,
+    /// and one this side never writes is dead.
     #[test]
     fn the_views_know_every_reason_a_refusal_carries() {
+        const EVERY: [HeldWhy; 2] = [HeldWhy::Typing, HeldWhy::Opened];
+        // A new reason fails to build here until it joins EVERY.
+        let _ = |why: HeldWhy| match why {
+            HeldWhy::Typing => EVERY[0],
+            HeldWhy::Opened => EVERY[1],
+        };
         let view = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../src/modules/sidebar/lib/desktopSession.ts");
         let source = std::fs::read_to_string(&view).expect("the view that reads a refusal");
-        let missing: Vec<&str> = [HeldWhy::Typing, HeldWhy::Opened]
-            .into_iter()
-            .map(HeldWhy::field)
-            .filter(|field| !source.contains(&format!("\"{field}\"")))
-            .collect();
+        let mut listed = ts_string_array(&source, "HELD_FOR")
+            .unwrap_or_else(|| panic!("{} declares no HELD_FOR list", view.display()));
+        listed.sort_unstable();
+        let mut written: Vec<String> = EVERY.map(|why| why.field().to_owned()).to_vec();
+        written.sort_unstable();
         assert_eq!(
-            (missing, source.contains("held_for=")),
-            (Vec::<&str>::new(), true),
-            "{} must read held_for and list every reason",
+            (listed, source.contains("held_for=")),
+            (written, true),
+            "{} must read held_for and list exactly the reasons this side writes",
             view.display()
         );
     }

@@ -13,7 +13,11 @@ import {
   sayLinkNotice,
 } from "@/lib/remote/linkStatus";
 import { sessionName } from "@/modules/tabs/lib/sessionName";
-import { rememberMyConnection } from "@/modules/terminal/lib/terminalOwner";
+import {
+  DESKTOP_DEVICE,
+  DESKTOP_NAME,
+  rememberMyConnection,
+} from "@/modules/terminal/lib/terminalOwner";
 import { invoke, transformCallback } from "@tauri-apps/api/core";
 
 /** Why the desktop holds a terminal off: `HeldWhy` in `share.rs`. */
@@ -75,6 +79,15 @@ export function heldBy(refusal: string): string | null {
 export function heldByOther(refusal: string): string | null {
   const who = heldBy(refusal);
   return who === null || who === thisDevice() ? null : who;
+}
+
+/**
+ * `heldByOther` in the reader's words: the desktop's own label for itself
+ * is a Rust string, and every view names the desktop by its own word.
+ */
+export function holderWord(refusal: string): string | null {
+  const who = heldByOther(refusal);
+  return who === DESKTOP_DEVICE ? DESKTOP_NAME : who;
 }
 
 /**
@@ -530,7 +543,7 @@ export function desktopSession(device: string): {
         }
         const waited = waitedMs;
         if (wait !== null) {
-          const who = heldByOther(refusal) ?? "someone else";
+          const who = holderWord(refusal) ?? "someone else";
           dropWaiting(
             parseHeld(refusal)?.heldFor === "opened"
               ? `${who} just opened this terminal and has held it for ${Math.round(waited / 1000)}s`

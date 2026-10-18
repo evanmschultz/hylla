@@ -487,6 +487,71 @@ fn a_listed_app_with_no_pid_yet_is_not_running() {
     }
 }
 
+/// LaunchServices lists a quit app under its id, pid and all, for a moment
+/// after the process is gone. Before a launch, such a pid is an app that
+/// already quit: neither one to end nor a stranger to refuse for. Only a
+/// running pid that runs something other than the wrapper is refused.
+#[test]
+fn a_launch_passes_a_listed_app_that_already_quit() {
+    // 40 quit; 41 runs from the wrapper; 42 runs something else.
+    let alive = |pid| pid != 40;
+    assert_eq!(
+        background::leftovers(vec![40], &[], &alive),
+        Ok(vec![]),
+        "a quit app read as a stranger"
+    );
+    assert_eq!(
+        background::leftovers(vec![40, 41], &[41], &alive),
+        Ok(vec![41])
+    );
+    assert_eq!(
+        background::leftovers(vec![40, 41, 42], &[41], &alive),
+        Err(vec![42])
+    );
+    assert_eq!(
+        background::still_running(vec![40, 41, 42], &alive),
+        vec![41, 42]
+    );
+}
+
+/// A launch's look for its app. Once `open` has ended, LaunchServices may
+/// still list the app that ended, pid and all: read as the launch's app, that
+/// pid would be watched and signalled after the system gave it to another
+/// process. A running pid is the app whether or not `open` has ended.
+#[test]
+fn a_launch_looks_past_a_listed_app_that_already_ended() {
+    use background::Look;
+    // 40 ended; 41 and 42 run.
+    let alive = |pid| pid != 40;
+    assert_eq!(
+        background::look(vec![40], true, &alive),
+        Look::Gone,
+        "an app that ended read as running"
+    );
+    assert_eq!(background::look(vec![40], false, &alive), Look::NotYet);
+    assert_eq!(background::look(vec![], true, &alive), Look::Gone);
+    assert_eq!(background::look(vec![], false, &alive), Look::NotYet);
+    assert_eq!(background::look(vec![40, 41], true, &alive), Look::App(41));
+    assert_eq!(background::look(vec![41], false, &alive), Look::App(41));
+    assert_eq!(
+        background::look(vec![41, 42], false, &alive),
+        Look::Many(vec![41, 42])
+    );
+}
+
+/// `open -W` also ends nonzero for an app that ended before it could start
+/// watching it, so an app whose own log grew ran, and its launch says it
+/// ended; an `open` that failed with the app silent is a failed launch.
+#[test]
+fn a_nonzero_open_after_the_app_ran_is_a_launch_that_ended() {
+    assert!(background::open_ended_well(true, false));
+    assert!(
+        background::open_ended_well(false, true),
+        "open ended nonzero after its app ran, and the launch called it failed"
+    );
+    assert!(!background::open_ended_well(false, false));
+}
+
 /// launchd's own lines from a gate run where a test app died before serving
 /// WebDriver, with its neighbours: the reason is read for that job and pid
 /// alone.
@@ -726,40 +791,36 @@ fn a_leftover_wrapper_of_the_same_id_leaves_the_binary_whole() {
     );
 }
 
-/// A wrapper already holding the binary's bytes keeps its files, so macOS,
-/// which checks each new app file before it runs, one at a time across the
-/// machine, has nothing new to check; a binary that changed is copied anew.
+/// Every launch's wrapper holds new files, even where a leftover of the same
+/// id already holds the same bytes: macOS's check of each new app file
+/// spaces a run's launches out, and with kept files every app of a real-app
+/// run started at once and some failed their own setup.
 #[cfg(unix)]
 #[test]
-fn a_wrapper_holding_the_same_bytes_is_kept_and_a_changed_binary_is_copied() {
+fn every_wrap_makes_new_files_even_for_the_same_bytes() {
     use std::os::unix::fs::MetadataExt;
     let dir = tempfile::tempdir().expect("tempdir");
     let (bin, _) = fake_binary(dir.path());
-    let id = "app.hylla.test.bg-kept";
-    let ino = |w: &Path, name: &str| {
-        std::fs::metadata(w.join("Contents/MacOS").join(name))
-            .expect("a wrapped file")
-            .ino()
-    };
+    let id = "app.hylla.test.bg-fresh";
+    let file = |w: &Path, name: &str| w.join("Contents/MacOS").join(name);
+    let ino = |p: &Path| std::fs::metadata(p).expect("a wrapped file").ino();
     let first = background::wrap_in(&bin, dir.path(), id);
-    let before = (
-        ino(&first, "hylla-app"),
-        ino(&first, background::DAEMON_PROGRAM),
-    );
+    // Held open, so neither number can be handed to a new file meanwhile.
+    let held = [
+        std::fs::File::open(file(&first, "hylla-app")).expect("the first copy"),
+        std::fs::File::open(file(&first, background::DAEMON_PROGRAM)).expect("its program"),
+    ];
+    let before = held
+        .each_ref()
+        .map(|f| f.metadata().expect("a held file").ino());
     let again = background::wrap_in(&bin, dir.path(), id);
-    let kept = (
-        ino(&again, "hylla-app"),
-        ino(&again, background::DAEMON_PROGRAM),
-    );
-    std::fs::write(&bin, b"a rebuilt app").expect("rebuild the binary");
-    let rebuilt = background::wrap_in(&bin, dir.path(), id);
-    assert_eq!(
-        (
-            kept,
-            ino(&rebuilt, "hylla-app") != before.0,
-            std::fs::read(rebuilt.join("Contents/MacOS/hylla-app")).expect("read the copy"),
-        ),
-        (before, true, b"a rebuilt app".to_vec()),
+    let after = [
+        ino(&file(&again, "hylla-app")),
+        ino(&file(&again, background::DAEMON_PROGRAM)),
+    ];
+    assert!(
+        before[0] != after[0] && before[1] != after[1],
+        "a wrapper of the same bytes was kept: {before:?} then {after:?}"
     );
 }
 

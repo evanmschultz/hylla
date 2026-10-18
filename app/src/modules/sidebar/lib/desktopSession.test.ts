@@ -41,6 +41,7 @@ import {
   desktopSession,
   heldBy,
   heldByOther,
+  holderWord,
   listDesktopSessions,
   parseHeld,
   pastWaitLimit,
@@ -642,6 +643,39 @@ describe("desktop session over the phone's link", () => {
       true,
       false,
     ]);
+    vi.useRealTimers();
+  });
+
+  /**
+   * The desktop names itself in a refusal by a Rust label; dropped typing
+   * names it by the word every view uses for it, as a refused take does
+   * (`refusalText`, which reads the same `holderWord`).
+   */
+  it("names the desktop Desktop when it drops typing the desktop held off", async () => {
+    vi.useFakeTimers();
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.reject(held(1000)),
+    );
+    const { connection } = session();
+    const painted: string[] = [];
+    connection.on("frame", (f) => {
+      if (f.kind === "output") painted.push(new TextDecoder().decode(f.data));
+    });
+    connection.attach(PTY);
+    await settle();
+
+    connection.sendInput("x");
+    await vi.advanceTimersByTimeAsync(30_000);
+    await settle();
+
+    const shown = painted.join("");
+    expect([
+      shown.includes("Desktop has been typing for"),
+      shown.includes("this Mac"),
+      holderWord(held(1000)),
+    ]).toEqual([true, false, "Desktop"]);
     vi.useRealTimers();
   });
 

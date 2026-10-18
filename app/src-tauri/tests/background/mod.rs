@@ -974,53 +974,43 @@ pub fn launch_looking(
         // Read before the pids: an `open` that has ended means the app has, so
         // no pid read after it can be a start this loop would miss.
         let ended = waiter.try_wait().expect("wait on open");
-        // Once the app has ended, LaunchServices may list it, pid and all, for
-        // a moment more: only a pid still running is its app.
-        let pids: Vec<u32> = app_pids(&id)
-            .into_iter()
-            .filter(|pid| ended.is_none() || signal("-0", *pid))
-            .collect();
-        match pids.as_slice() {
-            [pid] => {
-                app.pid = Some(*pid);
-                app.parker = Some(keep_parked(*pid, &out));
+        match look(app_pids(&id), ended.is_some(), &|pid| signal("-0", pid)) {
+            Look::App(pid) => {
+                app.pid = Some(pid);
+                app.parker = Some(keep_parked(pid, &out));
                 app.waiter = Some(waiter);
                 return app;
             }
-            [] => {
-                if let Some(status) = ended {
-                    // Started and already gone, or never started: both are
-                    // the caller's to judge from what it wrote; neither is
-                    // worth a wait. `open` also ends nonzero for an app that
-                    // ended before it could start watching it, so an app that
-                    // wrote something ran, whatever `open` says.
-                    let said = std::fs::read_to_string(&open_out).unwrap_or_default();
-                    let ran = written() > before;
-                    assert!(
-                        status.success() || ran,
-                        "open -g {}: {status}, and the app wrote nothing. open said:\n{said}\nthe \
-                         app's output:\n{}",
-                        bin.display(),
-                        app.output()
-                    );
-                    if !status.success() {
-                        eprintln!(
-                            "open -g {} ended {status} after its app ran and ended: {}",
-                            bin.display(),
-                            said.trim()
-                        );
-                    }
-                    return app;
-                }
+            Look::Gone => {
+                let status = ended.expect("only an ended open reads as gone");
+                // Started and already gone, or never started: both are the
+                // caller's to judge from what it wrote; neither is worth a
+                // wait.
+                let said = std::fs::read_to_string(&open_out).unwrap_or_default();
                 assert!(
-                    Instant::now() < deadline,
-                    "{} did not start within 60s; its stdout and stderr:\n{}\nopen said:\n{}",
+                    open_ended_well(status.success(), written() > before),
+                    "open -g {}: {status}, and the app wrote nothing. open said:\n{said}\nthe \
+                     app's output:\n{}",
                     bin.display(),
-                    app.output(),
-                    std::fs::read_to_string(&open_out).unwrap_or_default()
+                    app.output()
                 );
+                if !status.success() {
+                    eprintln!(
+                        "open -g {} ended {status} after its app ran and ended: {}",
+                        bin.display(),
+                        said.trim()
+                    );
+                }
+                return app;
             }
-            many => panic!("one launch started {} apps as {id}: {many:?}", many.len()),
+            Look::NotYet => assert!(
+                Instant::now() < deadline,
+                "{} did not start within 60s; its stdout and stderr:\n{}\nopen said:\n{}",
+                bin.display(),
+                app.output(),
+                std::fs::read_to_string(&open_out).unwrap_or_default()
+            ),
+            Look::Many(many) => panic!("one launch started {} apps as {id}: {many:?}", many.len()),
         }
         std::thread::sleep(Duration::from_millis(250));
     }
@@ -1036,24 +1026,23 @@ pub fn launch_looking(
 /// under it.
 #[cfg(target_os = "macos")]
 fn end_leftover(dir: &Path, id: &str) {
-    let running = app_pids(id);
-    if running.is_empty() {
+    let alive = |pid| signal("-0", pid);
+    let listed = app_pids(id);
+    if listed.is_empty() {
         return;
     }
     let exe = dir
         .join(format!("{id}.app"))
         .join("Contents/MacOS/hylla-app");
-    let ours = pids_running(&exe);
-    let foreign: Vec<u32> = running
-        .iter()
-        .copied()
-        .filter(|pid| !ours.contains(pid))
-        .collect();
-    assert!(
-        foreign.is_empty(),
-        "{id} already runs as {foreign:?}, not from {}; refusing",
-        exe.display()
-    );
+    let running = leftovers(listed, &pids_running(&exe), &alive).unwrap_or_else(|foreign| {
+        panic!(
+            "{id} already runs as {foreign:?}, not from {}; refusing",
+            exe.display()
+        )
+    });
+    if running.is_empty() {
+        return;
+    }
     eprintln!(
         "LEFTOVER: {id} already runs as {running:?} from {}, left by a killed run of this \
          test; ending it before this launch",
@@ -1069,7 +1058,7 @@ fn end_leftover(dir: &Path, id: &str) {
     }
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        let left = app_pids(id);
+        let left = still_running(app_pids(id), &alive);
         if left.is_empty() {
             eprintln!("LEFTOVER: {running:?} ended; launching {id}");
             return;
@@ -1079,6 +1068,75 @@ fn end_leftover(dir: &Path, id: &str) {
             "{id} still runs as {left:?} 30s after its leftover was ended"
         );
         std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Of the pids LaunchServices lists, those `alive` says still run. It lists a
+/// quit app, pid and all, for a moment after the process is gone, and a pid
+/// that is gone is no app at all.
+pub fn still_running(listed: Vec<u32>, alive: &dyn Fn(u32) -> bool) -> Vec<u32> {
+    listed.into_iter().filter(|pid| alive(*pid)).collect()
+}
+
+/// What one look for a launch's app found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Look {
+    /// One app runs under the id: this launch's.
+    App(u32),
+    /// `open` has ended and no app runs under the id: it started and ended,
+    /// or never started.
+    Gone,
+    /// Nothing runs under the id yet, and `open` still waits on its app.
+    NotYet,
+    /// Several apps run under the id at once.
+    Many(Vec<u32>),
+}
+
+/// [`Look`] from the pids LaunchServices lists under the id, whether `open`
+/// (which ends once its app has) had ended before they were read, and which
+/// pids still run. Only a running pid is an app: a quit one stays listed for
+/// a moment, and read as the app it would be signalled in its place.
+pub fn look(listed: Vec<u32>, open_ended: bool, alive: &dyn Fn(u32) -> bool) -> Look {
+    match still_running(listed, alive).as_slice() {
+        [pid] => Look::App(*pid),
+        [] if open_ended => Look::Gone,
+        [] => Look::NotYet,
+        many => Look::Many(many.to_vec()),
+    }
+}
+
+/// Whether an `open` that ended with no app running ended as a launch may.
+/// `open` also ends nonzero for an app that ended before it could start
+/// watching it, so an app whose own log grew ran, whatever `open` says. The
+/// log is the app's alone: `open` writes to a file of its own, or its own
+/// complaint would read as the app having run.
+pub fn open_ended_well(open_succeeded: bool, app_log_grew: bool) -> bool {
+    open_succeeded || app_log_grew
+}
+
+/// What a launch does about the pids LaunchServices lists under its id
+/// before it starts: `Ok` with the running ones to end, all running from the
+/// launch's own wrapper (`from_wrapper`), or `Err` with the running ones that
+/// run anything else. A listed pid that no longer runs is neither: it is an
+/// app that already quit.
+///
+/// # Errors
+/// A running pid under the id runs something other than the wrapper.
+pub fn leftovers(
+    listed: Vec<u32>,
+    from_wrapper: &[u32],
+    alive: &dyn Fn(u32) -> bool,
+) -> Result<Vec<u32>, Vec<u32>> {
+    let running = still_running(listed, alive);
+    let foreign: Vec<u32> = running
+        .iter()
+        .copied()
+        .filter(|pid| !from_wrapper.contains(pid))
+        .collect();
+    if foreign.is_empty() {
+        Ok(running)
+    } else {
+        Err(foreign)
     }
 }
 
@@ -1191,14 +1249,13 @@ fn beside(bin: &Path) -> PathBuf {
 /// launch waits to be assessed gets that launch killed by Gatekeeper. On APFS
 /// [`std::fs::copy`] clones, so the file costs no space.
 ///
-/// A leftover wrapper of the same id whose files already hold `bin`'s bytes,
-/// each a file of its own, is kept as it is. macOS checks every NEW app file
-/// before it runs, one file at a time across the machine, and a check of the
-/// 338 MB app takes seconds; a fresh copy per launch put every launch of a run
-/// in that one line, so a launch waited behind every other suite's copies
-/// (measured: 0.6 s alone, 15-54 s in its suite). Any other leftover is
-/// removed first, so nothing is ever written through a name that may reach
-/// `bin`.
+/// Every launch copies anew, at the same path, even when a leftover of the
+/// same id holds the same bytes: macOS checks each new app file before it
+/// runs, one file at a time, which spaces a suite's launches out. Kept files
+/// let every app of a real-app run start at once, and LaunchServices, under
+/// that load, lost the release of a held app's activation policy, so apps
+/// failed their own setup. A leftover is removed first, so nothing is ever
+/// written through a name that may reach `bin`.
 pub fn wrap_in(bin: &Path, dir: &Path, id: &str) -> PathBuf {
     let wrapper = dir.join(format!("{id}.app"));
     let plist_path = wrapper.join("Contents/Info.plist");
@@ -1219,11 +1276,6 @@ pub fn wrap_in(bin: &Path, dir: &Path, id: &str) -> PathBuf {
             "{} exists and is not a wrapper this suite made; refusing",
             wrapper.display()
         );
-        if holds_its_own_copy(&exe, bin)
-            && holds_its_own_copy(&macos.join(DAEMON_PROGRAM), &program)
-        {
-            return wrapper;
-        }
         std::fs::remove_dir_all(&wrapper)
             .unwrap_or_else(|e| panic!("remove the leftover {}: {e}", wrapper.display()));
     }
@@ -1241,36 +1293,6 @@ pub fn wrap_in(bin: &Path, dir: &Path, id: &str) -> PathBuf {
         )
     });
     wrapper
-}
-
-/// What an install does to the wrapper of `id`: its next launch puts every
-/// file in it anew, at the same paths, as new files, though the bytes may be
-/// the same. Only a wrapper this suite made is removed.
-pub fn as_if_updated(id: &str) {
-    assert!(is_launch_id(id), "{id:?} is not a launch's own bundle id");
-    let wrapper = shared_dir().join(format!("{id}.app"));
-    if wrapper.symlink_metadata().is_err() {
-        return;
-    }
-    let ours = !wrapper.is_symlink()
-        && std::fs::read_to_string(wrapper.join("Contents/Info.plist"))
-            .is_ok_and(|text| text == info_plist(id));
-    assert!(
-        ours,
-        "{} is not a wrapper this suite made; refusing",
-        wrapper.display()
-    );
-    std::fs::remove_dir_all(&wrapper)
-        .unwrap_or_else(|e| panic!("remove {} for the update: {e}", wrapper.display()));
-}
-
-/// Whether `copy` is a regular file of its own, one link and no symlink,
-/// holding exactly `source`'s bytes: a wrapper file that may be kept.
-pub fn holds_its_own_copy(copy: &Path, source: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt as _;
-    copy.symlink_metadata()
-        .is_ok_and(|m| m.file_type().is_file() && m.nlink() == 1)
-        && same_bytes(copy, source)
 }
 
 fn info_plist(id: &str) -> String {

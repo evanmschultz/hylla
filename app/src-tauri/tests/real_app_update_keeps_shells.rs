@@ -300,7 +300,6 @@ async fn update(bin: &Path, kill_daemon: bool) -> Result<String, String> {
     // files at the old paths, as an install leaves them. The quit app's hold
     // on its id goes first, or the relaunch would wait on this test itself.
     first.release_id();
-    background::as_if_updated(&id);
     let second = background::launch_as(bin, &env, None, &id);
     let verdict = shell_moved(&socket, &program, &before);
     drop(second);
@@ -455,7 +454,6 @@ async fn real_app_a_daemon_an_older_build_ran_as_the_app_moves_to_its_own_progra
 
     // The update: the wrapper is made again, so the app's executable is a new
     // file at the old path, and the daemon's own program sits beside it.
-    background::as_if_updated(&id);
     let app = RealApp::launch_as(&bin.display().to_string(), data.path(), &id).await;
     // A terminal makes the app reach its daemon, and moving it comes first.
     open_terminal(&app).await;

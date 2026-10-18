@@ -165,6 +165,24 @@ describe.skipIf(!declared)("an update with a file unsaved", () => {
         ? true
         : null,
     );
+    // The shipped auto save also saves when the window loses focus, and this
+    // window, behind the developer's work, loses it whenever another app's
+    // window moves: the file would be saved under the test, and the update
+    // would find nothing unsaved. Unsaved is this test's premise, so it says
+    // so in the app's own settings.
+    const off = await wd.invoke("hylla_app_store_set", {
+      store: "settings",
+      key: "editorAutoSaveMode",
+      value: "off",
+    });
+    expect(off, "auto save turned off").toHaveProperty("ok");
+    expect(
+      await wd.invoke("plugin:event|emit", {
+        event: "hylla://prefs-changed",
+        payload: { key: "editorAutoSaveMode", value: "off" },
+      }),
+      "the windows told",
+    ).toHaveProperty("ok");
   }, 60_000);
 
   afterAll(async () => {
@@ -230,6 +248,28 @@ describe.skipIf(!declared)("an update with a file unsaved", () => {
         : null,
     );
 
+  /**
+   * Waits until the app itself counts the file as unsaved: the tab says so,
+   * from the same state the update reads. The editor shows a keystroke
+   * before that state has it, and a request asked in between finds nothing
+   * unsaved and quits the app. Then checks nothing saved it meanwhile, so a
+   * quit after this is the app's own fault, never the test's timing.
+   */
+  async function untilUnsaved(onDisk: string): Promise<void> {
+    await wd.until("the tab to say the file is unsaved", async () =>
+      (await wd.run<boolean>(
+        `return [...document.querySelectorAll(".sr-only")].some((s) =>
+           s.textContent === "Unsaved changes" && s.parentElement?.textContent.includes("notes.txt"));`,
+      ))
+        ? true
+        : null,
+    );
+    expect(
+      readFileSync(file, "utf8"),
+      "the file was saved before the update was asked",
+    ).toBe(onDisk);
+  }
+
   it("holds a socket request while the file is unsaved, refuses it on Not now, and quits once saved", async () => {
     const TREE_ROW = (p: string) => `[role="tree"] [data-fs-path="${p}"]`;
     await wd.click(
@@ -244,6 +284,7 @@ describe.skipIf(!declared)("an update with a file unsaved", () => {
     const editor = await wd.until("the editor", () => wd.find(".cm-content"));
     await wd.type(editor, "edited ");
     await editorHas("edited");
+    await untilUnsaved("first line\n");
 
     // Asked on the socket: the app holds the update, and the asker hears so.
     const first = askToUpdate();
@@ -288,18 +329,16 @@ describe.skipIf(!declared)("an update with a file unsaved", () => {
     await wd.until("the panel to go", async () =>
       (await waitingPanel()) === null ? true : null,
     );
-    // Pressing "Not now" moves the focus out of the editor, which the shipped
-    // auto save ("onFocusChange") may save on: either way nothing is lost.
+    // With auto save off, the change is still there, unsaved, to save.
     await editorHas("edited");
-    expect(["first line\n", "edited first line\n"]).toContain(
-      readFileSync(file, "utf8"),
-    );
+    expect(readFileSync(file, "utf8")).toBe("first line\n");
     expect(outcomes()).toEqual(["accepted", "waiting", "declined"]);
 
     // Changed again and asked again, then saved: the asker is answered yes,
     // and the app quits.
     await wd.type(editor, "again ");
     await editorHas("again");
+    await untilUnsaved("first line\n");
     const second = askToUpdate();
     expect(await pageAnswer()).toBe("held");
     await wd.until("the asker to hear it waits again", async () =>
