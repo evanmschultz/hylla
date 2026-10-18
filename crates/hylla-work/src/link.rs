@@ -7,7 +7,7 @@
 //! refuse rather than show other lines. A file outside the project is copied
 //! in first, as attaching already does.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -265,22 +265,60 @@ pub fn carries_links(kind: WorkNodeKind) -> bool {
 /// a link to a person is always by id.
 #[must_use]
 pub fn people_on(thread: &[WorkNode], names: &BoardNames) -> BTreeSet<Uuid> {
-    let mut people = BTreeSet::new();
-    for node in thread {
-        if let Some(id) = node.author.id().and_then(|id| Uuid::parse_str(id).ok()) {
-            people.insert(id);
-        }
-        for name in std::iter::once(node.author.as_str()).chain(node.to.iter().map(String::as_str))
-        {
-            if let Some(id) = names
-                .identity(name)
-                .and_then(|i| Uuid::parse_str(&i.uuid).ok())
-            {
-                people.insert(id);
-            }
-        }
+    ids_on(thread, names).map(|(_, id, _)| id).collect()
+}
+
+/// The id to link each person on a card whose whole thread is `thread` by,
+/// keyed by the name they go by now, so an old name and its current one are
+/// one person: the id `names` gives them now, else the last id any of their
+/// names wrote under. Every id here is one [`people_on`] holds, so a link
+/// made from it is accepted; a person with no id anywhere is absent, as they
+/// are there.
+#[must_use]
+pub fn person_ids_on(thread: &[WorkNode], names: &BoardNames) -> BTreeMap<String, Uuid> {
+    let mut wrote = BTreeMap::new();
+    let mut bound = BTreeMap::new();
+    for (name, id, source) in ids_on(thread, names) {
+        let current = names.current(name).to_owned();
+        match source {
+            IdSource::Wrote => wrote.insert(current, id),
+            IdSource::Bound => bound.insert(current, id),
+        };
     }
-    people
+    wrote.extend(bound);
+    wrote
+}
+
+/// Where a name's id on a card came from.
+enum IdSource {
+    /// The id stored on an item the name wrote.
+    Wrote,
+    /// The id the board gives the name now.
+    Bound,
+}
+
+/// Each name on `thread` with an id it holds, in thread order: one rule for
+/// what a person link is checked against and what the picker offers.
+fn ids_on<'a>(
+    thread: &'a [WorkNode],
+    names: &'a BoardNames,
+) -> impl Iterator<Item = (&'a str, Uuid, IdSource)> + 'a {
+    thread.iter().flat_map(move |node| {
+        let wrote = node
+            .author
+            .id()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .map(|id| (node.author.as_str(), id, IdSource::Wrote));
+        let bound = std::iter::once(node.author.as_str())
+            .chain(node.to.iter().map(String::as_str))
+            .filter_map(move |name| {
+                names
+                    .id_of(name)
+                    .and_then(|id| Uuid::parse_str(id).ok())
+                    .map(|id| (name, id, IdSource::Bound))
+            });
+        wrote.into_iter().chain(bound)
+    })
 }
 
 /// What a linked file's bytes are pinned to.
