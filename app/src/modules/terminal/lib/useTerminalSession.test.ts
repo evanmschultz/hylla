@@ -1946,6 +1946,36 @@ describe("useTerminalSession writes that fail", () => {
   });
 
   /**
+   * DL-686 item 1: a desktop keystroke inside a phone's opener hold is refused
+   * with the words a refused click gets. The cover over that terminal says
+   * them; with no cover up the pane does, never the desktop's raw line.
+   */
+  it("a keystroke inside another device's opener hold is said on the cover, or in the pane", async () => {
+    const HELD =
+      'session_held: pty 41 was just opened by "iPhone" (connection 3); held_for=opened; retry_after_ms=900';
+    const { leafId } = await mountRefusing(() => HELD);
+    const { onTypingRefused } = await import("./terminalOwner");
+    const covered: [number, string][] = [];
+    const off = onTypingRefused((pty, refusal) => {
+      covered.push([pty, refusal]);
+      return true;
+    });
+    try {
+      termOf(leafId).type("l");
+      await waitFor(() => expect(covered).toEqual([[41, HELD]]));
+      expect(await shownIn(leafId)).not.toContain("[hylla]");
+    } finally {
+      off();
+    }
+    termOf(leafId).type("s");
+    const shown = await shownIn(leafId);
+    expect(shown).toContain(
+      "[hylla] iPhone just opened this terminal. Try again.",
+    );
+    expect(shown).not.toContain("session_held");
+  });
+
+  /**
    * A mirrored terminal whose attach has ended refuses the keystroke in plain
    * words. Read out behind a generic heading and an error's type name, they
    * are words a reader has to decode before they can act.

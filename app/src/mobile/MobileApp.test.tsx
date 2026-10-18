@@ -849,6 +849,36 @@ describe("mobile entry", () => {
     expect(document.body.textContent).not.toContain(PINNED.host);
   });
 
+  // DL-686 item 3: a paired computer is named by the name it gave, kept from
+  // the first time it said it, on the lock screen too, where no link is up.
+  it("locked, the lock screen names a paired computer by its kept name, never your computer", async () => {
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    link.lock = { locked: true, enabled: true };
+    mockPhoneShell({
+      files: {
+        [PHONE_STORE]: {
+          computer_names: { [PINNED.fingerprint]: "Mac-104", other: "Old" },
+        },
+      },
+      link,
+      answer: (cmd) => {
+        if (cmd === "plugin:app|name") return "Hylla Dev";
+        return undefined;
+      },
+    });
+    const App = await freshMobileApp();
+    render(<App />);
+
+    await screen.findByRole("heading", { name: /hylla is locked/i });
+    expect(document.body.textContent).toContain(
+      "Unlock to reach Hylla on Mac-104.",
+    );
+    expect(document.body.textContent?.toLowerCase()).not.toContain(
+      "your computer",
+    );
+  });
+
   // The lock screen draws before the app, whose theme follows the device. A
   // switch to light while it shows must reach it: left dark, the status bar
   // turns light and its black clock sits on black.
@@ -1229,8 +1259,9 @@ describe("phone boot", () => {
     await waitFor(() =>
       expect(socket.calls.map((c) => c.cmd)).toContain("remote_sessions"),
     );
+    // The computer's name is asked before the app draws (DL-686 item 3).
     const remote = socket.calls.map((c) => c.cmd);
-    expect(remote[0]).toBe("get_launch_dir");
+    expect(remote.slice(0, 2)).toEqual(["desktop_name", "get_launch_dir"]);
     for (const cmd of [
       "pty_open",
       "pty_detach_all",
@@ -1241,6 +1272,30 @@ describe("phone boot", () => {
       expect(refused(), cmd).not.toContain(cmd);
     }
     expect(screen.queryByText(/insecure: plaintext/i)).toBe(null);
+  }, 90_000);
+
+  /**
+   * DL-686 item 3: the computer's own name is learned on the first link,
+   * before the app draws, and kept by its fingerprint, so the first screen
+   * and every later one (the lock screen too) name it.
+   */
+  it("learns the computer's name before the app draws, and keeps it", async () => {
+    desktop.name = "Mac-104";
+    const socket = await bootPaired();
+    const { knownDesktopName } = await import(
+      "@/modules/terminal/lib/desktopName"
+    );
+    expect(knownDesktopName()).toBe("Mac-104");
+    expect(socket.calls[0]?.cmd).toBe("desktop_name");
+    const { phoneStore } = await import("./phoneStore");
+    await waitFor(async () =>
+      expect(await phoneStore().get("computer_names")).toEqual({
+        [PINNED.fingerprint]: "Mac-104",
+      }),
+    );
+    expect(document.body.textContent?.toLowerCase()).not.toContain(
+      "your computer",
+    );
   }, 90_000);
 
   /**

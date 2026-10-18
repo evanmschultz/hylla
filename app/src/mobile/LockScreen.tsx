@@ -1,5 +1,9 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import {
+  computerWord,
+  useKnownDesktopName,
+} from "@/modules/terminal/lib/desktopName";
 import { LockIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type * as React from "react";
@@ -27,8 +31,10 @@ export function LockScreen({
   onUnlock,
   removed = false,
 }: Props): React.ReactElement {
-  // A person knows their computer, not its address; the computer's own name
-  // comes over the link, which the lock keeps shut.
+  // A person knows their computer, not its address. Its own name comes over
+  // the link, which the lock keeps shut, so the one kept from pairing is said
+  // (DL-686 item 3).
+  const computer = useKnownDesktopName();
   return (
     <main className="flex flex-1 flex-col items-center justify-center gap-6 overflow-y-auto p-6">
       <HugeiconsIcon icon={LockIcon} size={32} aria-hidden="true" />
@@ -36,11 +42,12 @@ export function LockScreen({
         <h1 className="text-page">Hylla is locked</h1>
         {removed ? (
           <p className="text-body text-muted-foreground">
-            Your computer removed this device. Unlock to pair again.
+            {computerWord(true, computer)} removed this device. Unlock to pair
+            again.
           </p>
         ) : (
           <p className="text-body text-muted-foreground">
-            Unlock to reach Hylla on your computer.
+            Unlock to reach Hylla on {computerWord(false, computer)}.
           </p>
         )}
       </header>

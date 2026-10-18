@@ -109,6 +109,10 @@ enum Input {
     /// The main window's minimise button pressed, as a click on it presses
     /// it: the window goes to the Dock.
     MinimizeWindow,
+    /// The main window given another frame by something outside the app, as
+    /// a window manager tiling a window that comes back from the Dock does.
+    /// In AppKit's points, origin at the bottom left of the main screen.
+    SetFrame { x: f64, y: f64, w: f64, h: f64 },
     /// What AppKit says of the app's windows: whether the app is active, and
     /// for each webview window, front to back, its label and whether it is
     /// minimised, visible and key.
@@ -1106,6 +1110,20 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                     "app_active": active.as_bool(),
                     "pressed": "minimize",
                     "miniaturized": done.as_bool(),
+                });
+            }
+            Input::SetFrame { x, y, w, h } => {
+                let to = Rect {
+                    origin: Point { x: *x, y: *y },
+                    size: Size {
+                        width: *w,
+                        height: *h,
+                    },
+                };
+                let _: () = msg_send![window, setFrame: to, display: Bool::YES];
+                let now: Rect = msg_send![window, frame];
+                return serde_json::json!({
+                    "frame": [now.origin.x, now.origin.y, now.size.width, now.size.height],
                 });
             }
             Input::WindowState => return window_state(app, ns_app, active.as_bool()),

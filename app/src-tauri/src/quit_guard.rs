@@ -109,6 +109,85 @@ pub fn page_gone(label: &str) {
     }
 }
 
+/// What the window-state store held as a quit was asked: where it goes, and
+/// its bytes.
+type Kept = (std::path::PathBuf, Vec<u8>);
+static KEPT_FRAMES: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
+
+fn kept_frames() -> std::sync::MutexGuard<'static, Option<Kept>> {
+    KEPT_FRAMES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Before a quit brings the main window back to ask: the frames the person
+/// left the windows at, saved now. A window back from the Dock may be given
+/// another frame by something outside the app, a tiling window manager among
+/// them, and the store would keep that one; an answered quit puts these back
+/// instead. Kept for every quit, whether or not the window reads as in the
+/// Dock yet: AppKit may already be bringing it back by the time a quit is
+/// handled, and a frame changed while the question shows is never the
+/// person's.
+pub fn keep_frames_before_asking<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    flags: tauri_plugin_window_state::StateFlags,
+) {
+    use tauri::Manager as _;
+    use tauri_plugin_window_state::AppHandleExt as _;
+    *kept_frames() = None;
+    // A minimised window is skipped by the store, which keeps the frame it had
+    // before the Dock; any other window is saved as it is now.
+    let kept = app
+        .save_window_state(flags)
+        .map_err(|e| e.to_string())
+        .and_then(|()| app.path().app_config_dir().map_err(|e| e.to_string()))
+        .map(|dir| dir.join(app.filename()))
+        .and_then(|path| {
+            std::fs::read(&path)
+                .map(|bytes| (path.clone(), bytes))
+                .map_err(|e| format!("{}: {e}", path.display()))
+        });
+    match kept {
+        Ok(kept) => {
+            log::info!(
+                "quit: the window frames from before the question are kept from {}",
+                kept.0.display()
+            );
+            *kept_frames() = Some(kept);
+        }
+        Err(e) => log::error!(
+            "quit: the window's frame before the question was not kept, so it may open \
+             again at the frame it was given to ask: {e}"
+        ),
+    }
+}
+
+/// The person kept the app open: the window as it is now is theirs.
+pub fn forget_kept_frames() {
+    *kept_frames() = None;
+}
+
+/// At exit, after the window-state store wrote what it saw: an answered quit
+/// leaves the frames from before its question.
+pub fn put_kept_frames_back() {
+    if !QUITTING.load(Ordering::SeqCst) {
+        return;
+    }
+    let Some((path, bytes)) = kept_frames().take() else {
+        return;
+    };
+    match std::fs::write(&path, bytes) {
+        Ok(()) => log::info!(
+            "quit: the window frames from before the question are back in {}",
+            path.display()
+        ),
+        Err(e) => log::error!(
+            "quit: the window's frame from before the question was not put back in {}: {e}",
+            path.display()
+        ),
+    }
+}
+
 /// The person answered Quit: nothing asks again, and the app exits through
 /// its own path, which runs the cleanup `RunEvent::Exit` runs.
 pub fn quit_now<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
@@ -256,6 +335,9 @@ mod macos {
         let Some(app) = APP.get() else {
             return TERMINATE_NOW;
         };
+        // Here, inside AppKit's own handling of the quit, before the window
+        // is brought back and given any other frame.
+        super::keep_frames_before_asking(app, crate::WINDOW_STATE_FLAGS);
         match app.emit_to(MAIN, ASK_EVENT, reason.word()) {
             Ok(()) => {
                 // After AppKit's own handling of this quit returns: the

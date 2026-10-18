@@ -91,6 +91,23 @@ export function holderWord(refusal: string): string | null {
 }
 
 /**
+ * What a refused take or keystroke says: short, and never silent. Named only
+ * where the name is not this reader's own — a line telling you your own phone
+ * holds the terminal is worse than one that names nobody.
+ */
+export function refusalText(refusal: unknown): string {
+  const text = String(refusal);
+  const held = parseHeld(text);
+  if (held === null) return "Could not take control. Try again.";
+  const name = holderWord(text) ?? "Someone else";
+  // Inside an opener's hold nobody has typed: say what is true.
+  if (held.heldFor === "opened") {
+    return `${name} just opened this terminal. Try again.`;
+  }
+  return `${name} is typing. Try again.`;
+}
+
+/**
  * Milliseconds the desktop says the other side keeps the session, or null for
  * a refusal that is not a wait. This is what makes a hold self-clearing:
  * nothing is shown and nothing is pressed, the same bytes go again.

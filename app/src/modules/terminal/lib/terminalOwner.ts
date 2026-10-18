@@ -314,6 +314,31 @@ export function watchTerminalOwner(
   };
 }
 
+/** Views that show a refused keystroke for the terminal they cover. */
+const typingRefusals = new Set<(pty: number, refusal: string) => boolean>();
+
+/**
+ * A keystroke on `pty` the desktop refused with a hold (DL-686 item 1): the
+ * cover over that terminal says so in the words a refused click gets. True
+ * when a view showed it; false leaves the caller to say it another way, so it
+ * is never silent.
+ */
+export function sayTypingRefused(pty: number, refusal: string): boolean {
+  let shown = false;
+  for (const show of [...typingRefusals]) shown = show(pty, refusal) || shown;
+  return shown;
+}
+
+/** Hears every refused keystroke until the returned call. */
+export function onTypingRefused(
+  show: (pty: number, refusal: string) => boolean,
+): () => void {
+  typingRefusals.add(show);
+  return () => {
+    typingRefusals.delete(show);
+  };
+}
+
 /**
  * Takes the terminal by pointer, which is a person saying with a tap what a
  * keystroke says. NEVER reached from a hotkey: ownership moves on bytes going

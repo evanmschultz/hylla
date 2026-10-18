@@ -60,6 +60,11 @@ export interface QuitClient {
   endingTerminals(): Promise<number>;
   /** Quits, the person having said so. */
   quit(): Promise<void>;
+  /**
+   * The person said Cancel: the window they kept is theirs as it is now, so
+   * the app forgets the frame it kept from before the question.
+   */
+  cancelled(): Promise<void>;
 }
 
 export const tauriQuitClient: QuitClient = {
@@ -73,6 +78,7 @@ export const tauriQuitClient: QuitClient = {
   ready: () => invoke<void>("app_quit_guard_ready"),
   endingTerminals: () => invoke<number>("pty_quit_ends"),
   quit: () => invoke<void>("app_quit"),
+  cancelled: () => invoke<void>("app_quit_cancelled"),
 };
 
 /**
@@ -86,6 +92,8 @@ export function useAppCloseGuard(
   const [pendingAppClose, setPendingAppClose] =
     useState<AppCloseBlocker | null>(null);
   const live = useRef(true);
+  /** A question is open and unanswered. */
+  const asking = useRef(false);
 
   const ask = useCallback(
     async (reason: QuitReason) => {
@@ -101,6 +109,7 @@ export function useAppCloseGuard(
         (t) => t.kind === "editor" && t.dirty,
       ).length;
       if (live.current) {
+        asking.current = true;
         setPendingAppClose({
           reason,
           dirtyEditors,
@@ -150,6 +159,7 @@ export function useAppCloseGuard(
   }, [enabled, client, ask]);
 
   const confirmAppClose = useCallback(() => {
+    asking.current = false;
     setPendingAppClose(null);
     client.quit().catch((e) => {
       console.error("quit failed:", e);
@@ -157,7 +167,19 @@ export function useAppCloseGuard(
     });
   }, [client]);
 
-  const cancelAppClose = useCallback(() => setPendingAppClose(null), []);
+  const cancelAppClose = useCallback(() => {
+    setPendingAppClose(null);
+    // The dialog closing after Quit, or a second close of one Cancel, is no
+    // Cancel: only a question still open is answered here.
+    if (!asking.current) return;
+    asking.current = false;
+    client.cancelled().catch((e) => {
+      console.error("quit cancel not told:", e);
+      toast.error("Hylla may open at an old window size", {
+        description: String(e),
+      });
+    });
+  }, [client]);
 
   return { pendingAppClose, confirmAppClose, cancelAppClose };
 }

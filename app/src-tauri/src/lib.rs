@@ -2063,6 +2063,17 @@ fn app_quit(app: tauri::AppHandle) {
     quit_guard::quit_now(&app);
 }
 
+/// The person answered Cancel: the window they kept is theirs as it is now.
+#[tauri::command]
+fn app_quit_cancelled() {
+    quit_guard::forget_kept_frames();
+}
+
+/// What the window-state store saves and restores. Not VISIBLE: the front end
+/// shows the window after first paint, so the user never sees a transparent
+/// window-shadow flash on Windows/Linux.
+const WINDOW_STATE_FLAGS: StateFlags = StateFlags::all().difference(StateFlags::VISIBLE);
+
 /// Why the phone link is not working right now, or `null`. The launch's own
 /// fault is announced before any window listens, so a window reads it here.
 #[tauri::command]
@@ -2429,12 +2440,9 @@ pub fn run() {
     let mut app = builder
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_process::init())
-        // Skip restoring VISIBLE: the front end shows the window after first
-        // paint so the user never sees a transparent window-shadow flash on
-        // Windows/Linux.
         .plugin(
             tauri_plugin_window_state::Builder::new()
-                .with_state_flags(StateFlags::all() & !StateFlags::VISIBLE)
+                .with_state_flags(WINDOW_STATE_FLAGS)
                 .build(),
         )
         .plugin(tauri_plugin_autostart::Builder::new().build())
@@ -2604,6 +2612,9 @@ pub fn run() {
                 code: None, api, ..
             } if LAUNCH_REFUSED.load(Ordering::SeqCst) => api.prevent_exit(),
             tauri::RunEvent::Exit => {
+                // After the window-state plugin saved what it saw: this
+                // callback runs after every plugin's.
+                quit_guard::put_kept_frames_back();
                 if let Some(state) = app.try_state::<lsp::LspState>() {
                     state.kill_all();
                 }
@@ -2768,6 +2779,7 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         app_update_answer,
         app_quit_guard_ready,
         app_quit,
+        app_quit_cancelled,
         remote_connections,
         terminal_owner,
         terminal_take,

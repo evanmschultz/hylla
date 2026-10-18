@@ -4791,6 +4791,78 @@ mod tests {
         );
     }
 
+    /// The opener's hold binds every device alike, keystrokes as well as clicks
+    /// (DL-685 item 1, DL-686 item 1). Inside a phone's hold on a terminal it
+    /// just opened, the desktop's keystroke through its own write path and its
+    /// click through `terminal_take` are both refused with the words a phone
+    /// gets there; the keystroke reaches no shell and neither takes control.
+    /// Past the hold, both go through.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_desktop_keystroke_or_click_inside_a_phones_opener_hold_takes_nothing() {
+        use crate::modules::pty::test_support::desktop_write;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let server = testing::serve(
+            &declared_holding(
+                Some("pty_open,pty_close,remote_pty_attach,terminal_owner,plugin:event|*"),
+                &BOUNDS,
+                "1500",
+            ),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut opener = phone(&server).await;
+        let pty = open_pty(&mut opener, 1).await;
+        let mut seen = Viewer::default();
+        let mut attached = ask(&mut opener, &mut seen, attach_to(2, pty, "iphone")).await;
+        let mine = attach_connection(&mut attached).expect("the attach names its connection");
+        let words = format!(
+            "session_held: pty {pty} was just opened by \"iphone\" (connection {mine}); \
+             held_for=opened; retry_after_ms="
+        );
+        let key_in_hold = desktop_write(pty, b"echo in$((1+1))hold\r");
+        let after_key = owner_now(pty);
+        let click_in_hold = crate::terminal_take(pty);
+        let after_click = owner_now(pty);
+
+        tokio::time::sleep(Duration::from_millis(1600)).await;
+        let key_after_hold = desktop_write(pty, b"echo af$((2+2))ter\r");
+        watch_until(&mut opener, &mut seen, |g| {
+            occurrences(&g.output(), b"af4ter") >= 1 || !g.stray.is_empty()
+        })
+        .await;
+        let ran_in_hold = occurrences(&seen.output(), b"in2hold");
+        let after_hold = owner_now(pty);
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
+            .expect("the desktop closes it");
+        let iphone = Some(("iphone".to_owned(), mine));
+        let refused_so =
+            |r: &Result<(), String>| r.as_ref().err().is_some_and(|e| e.starts_with(&words));
+        assert_eq!(
+            (
+                refused_so(&key_in_hold),
+                after_key,
+                refused_so(&click_in_hold),
+                after_click,
+                ran_in_hold,
+                key_after_hold,
+                after_hold,
+            ),
+            (
+                true,
+                iphone.clone(),
+                true,
+                iphone,
+                0,
+                Ok(()),
+                Some(("this Mac".to_owned(), 0)),
+            ),
+            "key {key_in_hold:?}\nclick {click_in_hold:?}"
+        );
+    }
+
     /// Control is the device's, not the link's (DL-660). A phone killed and
     /// opened again comes back on a new connection and attaches only the
     /// terminal on its screen; every OTHER terminal it holds must be on that

@@ -972,7 +972,7 @@ mod tests {
         let (mut tx, phone, reader) = collect_output(ws);
         // The desktop's own keystroke holds the viewer off for longer than
         // the declared wait.
-        super::share::typed_locally(ID);
+        super::share::typed_locally(ID).expect("the desktop types");
 
         tx.send(input(b"held-x\n")).await.expect("the viewer types");
         wait_for(
@@ -1016,7 +1016,7 @@ mod tests {
         attach(&mut ws, ID).await.expect("the viewer attaches");
         let (mut tx, _phone, reader) = collect_output(ws);
         // The desktop is mid-burst for the next 30 s.
-        super::share::typed_locally(ID);
+        super::share::typed_locally(ID).expect("the desktop types");
 
         tx.send(input(b"\x1b[<64;7;3M"))
             .await
@@ -1290,7 +1290,7 @@ mod tests {
         attach(&mut second, ID).await.expect("the second attaches");
         // The desktop's own keystroke holds every viewer off for 30 s, so the
         // second viewer's input can only pile up.
-        super::share::typed_locally(ID);
+        super::share::typed_locally(ID).expect("the desktop types");
 
         // Two fill the declared queue; the third is the one with nowhere to go.
         for _ in 0..3 {

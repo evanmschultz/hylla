@@ -22,6 +22,7 @@ import type { PhoneLinkError } from "@/lib/remote/nativeLink";
 import type { RpcClient } from "@/lib/remote/rpcClient";
 import { getName } from "@tauri-apps/api/app";
 import * as React from "react";
+import { learnComputerName } from "./computerName";
 import {
   type DesktopClient,
   type DialOptions,
@@ -649,6 +650,10 @@ export function PhoneDesktop({
           if (live) setPush(notice);
         });
       link.onClose((reason) => down(reason.message, reason.close));
+      // Before the app first draws: its first screen names the computer as
+      // the computer names itself, never "your computer" (DL-686 item 3).
+      if (!mountedRef.current) await learnComputerName(desktop.fingerprint);
+      if (!live) return;
       if (!mountedRef.current) {
         const DesktopApp = await appLoader.current();
         if (!live) return;
@@ -685,6 +690,11 @@ export function PhoneDesktop({
       dialled?.close();
     };
   }, [desktop.host, desktop.fingerprint, generation, paused, noteFault]);
+  // A link up after the app drew, as after a cold start over the saved board,
+  // keeps the name the computer says too.
+  React.useEffect(() => {
+    if (state.kind === "live") void learnComputerName(desktop.fingerprint);
+  }, [state.kind, desktop.fingerprint]);
 
   // A cold start with the desktop away: once a dial has failed, the App
   // mounts over the board saved on this device, which says it is the saved

@@ -75,6 +75,8 @@ export class FakeDesktop {
   partBytes = 262_144;
   /** What `rpc_routes` lists for this phone; empty keeps its pin as it is. */
   routes: string[] = [];
+  /** The computer's own name, as `desktop_name` answers it. */
+  name: string | null = null;
 
   constructor() {
     this.link.onSend = (frame) => {
@@ -125,6 +127,11 @@ export class FakeDesktop {
   private answer(call: PhoneFrame): DesktopFrame {
     const { id } = call;
     switch (call.cmd) {
+      // `desktop_name` in `src-tauri/src/lib.rs`; unset, refused as an older
+      // computer's command list refuses it.
+      case "desktop_name":
+        if (this.name === null) break;
+        return { kind: "OK_JSON", id, value: this.name };
       case "get_launch_dir":
         return { kind: "OK_JSON", id, value: "/work" };
       // `listen` and `unlisten` in `src-tauri/src/modules/remote/rpc/events.rs`.

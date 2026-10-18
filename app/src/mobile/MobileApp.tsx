@@ -9,6 +9,7 @@ import { getName } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import * as React from "react";
 import { forgetSavedBoard, phoneBoardCopyStore } from "./boardCache";
+import { loadKeptComputerName } from "./computerName";
 import { RPC_PATH } from "./desktopLink";
 import { LockScreen, PrivacyCover } from "./LockScreen";
 import { localNetworkFix } from "./localNetwork";
@@ -357,6 +358,9 @@ export function MobileApp(): React.ReactElement {
         // Before the first paint of the paired screen, so a removed phone
         // never shows "Connecting" on the way to saying so.
         const removed = desktop ? await removedBy(desktop.fingerprint) : false;
+        // Before the first paint too: the lock screen and the first screen
+        // name the computer as it named itself (DL-686 item 3).
+        if (desktop) await loadKeptComputerName(desktop.fingerprint);
         if (!live) return;
         setState(
           desktop

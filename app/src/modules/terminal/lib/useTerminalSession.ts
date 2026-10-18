@@ -9,6 +9,8 @@ import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import {
   type DesktopSessionInfo,
   listDesktopSessions,
+  parseHeld,
+  refusalText,
 } from "@/modules/sidebar/lib/desktopSession";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -94,7 +96,12 @@ import {
   setSlotFocused,
 } from "./rendererPool";
 import { applySoftKeyboard, subscribeSoftKeyboard } from "./softKeyboard";
-import { ownedByAnother, type Screen, watchOwnership } from "./terminalOwner";
+import {
+  ownedByAnother,
+  type Screen,
+  sayTypingRefused,
+  watchOwnership,
+} from "./terminalOwner";
 import { selectedText } from "./textLayer";
 
 type Callbacks = {
@@ -299,6 +306,19 @@ function writeFailed(
   if (s.disposed || (s.pty !== null && s.pty !== pty)) return;
   if (isPtyGone(e)) {
     terminalGone(leafId, s);
+    return;
+  }
+  // A keystroke inside another device's opener hold (DL-686 item 1) is said on
+  // the cover, in a refused click's words; with no cover up, in the pane.
+  if (parseHeld(String(e)) !== null) {
+    if (sayTypingRefused(pty.id, String(e))) return;
+    const words = refusalText(e);
+    if (s.writeFault === words) return;
+    s.writeFault = words;
+    deliverPtyBytes(
+      leafId,
+      textEncoder.encode(`\r\n\x1b[31m[hylla] ${words}\x1b[0m\r\n`),
+    );
     return;
   }
   const link = isLinkFailure(e);

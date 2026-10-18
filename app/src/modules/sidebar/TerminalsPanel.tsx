@@ -133,7 +133,8 @@ export function TerminalsPanel({
                   >
                     <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
                       <span className="min-w-0 break-words">{labelFor(t)}</span>
-                      {sessions.length > 0 ? (
+                      {sessions.length > 0 &&
+                      sessions.map(sessionName).join(", ") !== labelFor(t) ? (
                         <span className="text-small font-normal text-muted-foreground">
                           {sessions.map(sessionName).join(", ")}
                         </span>

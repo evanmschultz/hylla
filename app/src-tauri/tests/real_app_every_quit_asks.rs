@@ -370,8 +370,9 @@ async fn main_frame(app: &RealApp, report: &Path) -> serde_json::Value {
 }
 
 /// A quit asked from a minimised window brings it back to ask, and that must
-/// not change the window: the app opens again at the size and place the
-/// person left it at, not at whatever size it was given to show the question.
+/// not change the window: the app saves, for its next launch, the size the
+/// person left it at, not whatever size something outside the app gave it
+/// while the question showed.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_a_quit_from_a_minimised_window_keeps_its_frame() {
@@ -382,7 +383,20 @@ async fn real_app_a_quit_from_a_minimised_window_keeps_its_frame() {
     let app = RealApp::launch(&bin, data.path()).await;
     let pid = app.app.pid.expect("the app's pid");
     armed(&app).await;
+    // The person's own frame, not the one a first launch opens at: a relaunch
+    // that read nothing saved would open at that one, and pass.
+    let opened = main_frame(&app, &report).await;
+    let first = |i: usize| opened[i].as_f64().expect("a frame number");
+    app.native_input(
+        &report,
+        serde_json::json!({
+            "kind": "set_frame",
+            "x": first(0) + 40.0, "y": first(1) + 30.0, "w": first(2) - 60.0, "h": first(3) - 40.0,
+        }),
+    )
+    .await;
     let before = main_frame(&app, &report).await;
+    assert_ne!(before, opened, "the window kept the frame it opened at");
     let minimised = app
         .native_input(&report, serde_json::json!({ "kind": "minimize_window" }))
         .await;
@@ -391,7 +405,29 @@ async fn real_app_a_quit_from_a_minimised_window_keeps_its_frame() {
     asked(&app, pid, what, cmd_q, &report)
         .await
         .unwrap_or_else(|why| panic!("{why}"));
+    // What a tiling window manager does to a window back from the Dock: it
+    // gives it a tile's frame while the question shows.
+    let at = |i: usize| before[i].as_f64().expect("a frame number");
+    let tiled = app
+        .native_input(
+            &report,
+            serde_json::json!({
+                "kind": "set_frame",
+                "x": at(0), "y": at(1), "w": at(2) - 120.0, "h": at(3) + 90.0,
+            }),
+        )
+        .await;
     let asking = main_frame(&app, &report).await;
+    assert_ne!(asking, before, "the window took no tile's frame: {tiled}");
+    let scale = app
+        .try_run_async_with(
+            "const done = arguments[arguments.length - 1]; done(window.devicePixelRatio);",
+            serde_json::json!([]),
+        )
+        .await
+        .ok()
+        .and_then(|s| s.as_f64())
+        .expect("the page's pixel ratio");
     // The app ends while it answers, so the press may hear nothing back.
     let pressed = app
         .try_run_async_with(
@@ -410,16 +446,48 @@ async fn real_app_a_quit_from_a_minimised_window_keeps_its_frame() {
     until("the app to quit", Duration::from_secs(30), || {
         (!alive(pid)).then_some(())
     });
-    let mut reaped = app.end().await;
-    reaped.pid = None;
-    drop(reaped);
-
-    let again = RealApp::launch(&bin, data.path()).await;
-    armed(&again).await;
-    let after = main_frame(&again, &report).await;
-    drop(again.end().await);
-    println!("{what}: before {before}; asking {asking}; opened again {after}");
-    assert_eq!(after, before, "the window came back at another frame");
+    // What the app saved at exit is what the next launch opens at. Read from
+    // the store rather than from a relaunched window: a window manager may
+    // tile a window as it opens, and that frame is the manager's, not the
+    // app's. Under the app's configured identifier, whatever bundle id it ran
+    // as, in the home this launch had.
+    let reaped = app.end().await;
+    let stores: Vec<serde_json::Value> =
+        std::fs::read_dir(reaped.home().join("Library/Application Support"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|d| std::fs::read(d.path().join(".window-state.json")).ok())
+            .filter_map(|bytes| serde_json::from_slice(&bytes).ok())
+            .collect();
+    let [store] = stores.as_slice() else {
+        panic!("not one window-state store in the app's home: {stores:?}");
+    };
+    let saved = (
+        store["main"]["width"].as_f64(),
+        store["main"]["height"].as_f64(),
+    );
+    // What the app said of the frames it kept, for a failure to be read by.
+    let said: Vec<String> = std::fs::read_dir(reaped.home().join("Library/Logs"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|d| std::fs::read_to_string(d.path().join("Hylla.log")).ok())
+        .flat_map(|log| {
+            log.lines()
+                .filter(|l| l.contains("quit:"))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    println!(
+        "{what}: before {before}; asking {asking}; saved at exit {store}; the app said {said:?}"
+    );
+    assert_eq!(
+        saved,
+        (Some(at(2) * scale), Some(at(3) * scale)),
+        "the size saved at exit is the one the question showed at, not the person's"
+    );
 }
 
 /// Cmd-Q, sent as the key a person presses, asks; Quit then ends the app,

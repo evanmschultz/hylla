@@ -234,6 +234,32 @@ describe("the terminal ownership cursor", () => {
   });
 
   /**
+   * DL-686 item 1: a keystroke refused inside another device's opener hold is
+   * said on this terminal's cover in the words a refused click gets; one about
+   * another terminal is not this cover's to say.
+   */
+  it("says a refused keystroke on its own terminal's cover, and only there", async () => {
+    await shown();
+    emit({ payload: word(3) });
+    await screen.findByTestId("terminal-owner-blur");
+    const { sayTypingRefused } = await import("./lib/terminalOwner");
+    const refusal = (pty: number) =>
+      `session_held: pty ${pty} was just opened by "iPhone" (connection 3); held_for=opened; retry_after_ms=900`;
+
+    const elsewhere = sayTypingRefused(PTY + 1, refusal(PTY + 1));
+    const quiet = screen.queryByTestId("terminal-owner-refused");
+    const here = sayTypingRefused(PTY, refusal(PTY));
+    const refused = await screen.findByTestId("terminal-owner-refused");
+
+    expect([elsewhere, quiet, here, refused.textContent]).toEqual([
+      false,
+      null,
+      true,
+      "iPhone just opened this terminal. Try again.",
+    ]);
+  });
+
+  /**
    * DL-685 item 4: the computer has one name on every line a person reads —
    * the list, the cover and a refusal — its own name once it has said it.
    */

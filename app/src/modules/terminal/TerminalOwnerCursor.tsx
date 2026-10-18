@@ -4,11 +4,7 @@ import {
   usePhoneLink,
 } from "@/lib/remote/phoneLink";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
-import {
-  holderWord,
-  parseHeld,
-  whoHasIt,
-} from "@/modules/sidebar/lib/desktopSession";
+import { refusalText, whoHasIt } from "@/modules/sidebar/lib/desktopSession";
 import * as React from "react";
 import { createPortal } from "react-dom";
 import { computerWord, useDesktopName } from "./lib/desktopName";
@@ -16,30 +12,14 @@ import { useTerminalOwnerSlot } from "./lib/keysSlot";
 import {
   DESKTOP_CONNECTION,
   type OwnerState,
+  onTypingRefused,
   takeTerminal,
   watchTerminalOwner,
 } from "./lib/terminalOwner";
 import { ptyIdForLeaf, subscribePtyId } from "./lib/useTerminalSession";
 import { CoverOnTouch, TerminalCover } from "./TerminalCover";
 
-/**
- * What a refused take says: short, and never silent. Named only where the name
- * is not this reader's own — a line telling you your own phone holds the
- * terminal is worse than one that names nobody.
- */
-export function refusalText(refusal: unknown): string {
-  const text = String(refusal);
-  const held = parseHeld(text);
-  if (held === null) return "Could not take control. Try again.";
-  const name = holderWord(text) ?? "Someone else";
-  // Inside an opener's hold nobody has typed: say what is true.
-  if (held.heldFor === "opened") {
-    return `${name} just opened this terminal. Try again.`;
-  }
-  return `${name} is typing. Try again.`;
-}
-
-export { whoHasIt };
+export { refusalText, whoHasIt };
 
 /**
  * Who has this terminal, drawn over the terminal and nothing else: every other
@@ -86,6 +66,18 @@ export function TerminalOwnerCursor({
   // Heard without watching again: a new function each render is no new pty.
   const onLoseRef = React.useRef(onLose);
   onLoseRef.current = onLose;
+
+  // Only while the cover is up: a refusal with nothing drawn to carry it is
+  // said in the pane instead.
+  const covered = state.held === "them";
+  React.useEffect(() => {
+    if (pty === null || !covered) return;
+    return onTypingRefused((about, refusal) => {
+      if (about !== pty) return false;
+      setRefused(refusalText(refusal));
+      return true;
+    });
+  }, [pty, covered]);
 
   React.useEffect(() => {
     if (pty === null) return;

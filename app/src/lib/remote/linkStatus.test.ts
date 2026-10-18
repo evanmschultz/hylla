@@ -91,22 +91,26 @@ describe("notices about one terminal", () => {
     expect(linkNotices()).toEqual(["No terminal started."]);
   });
 
-  // The tab on screen closes: the screen that follows is not the person
-  // moving, so the words about it stay over that one until they do move.
-  it("about a tab closing on screen, stay over the next screen until the person moves", () => {
-    setTerminalOnScreen(3);
+  // DL-686 item 2: the tab on screen closes. One line names it, sits over the
+  // tab the person lands on, and names that tab too; the screen that follows
+  // is not the person moving, so the line stays until they do move.
+  it("about a tab closing on screen, names it and the tab landed on, until the person moves", () => {
+    setTerminalOnScreen(3, "zsh 10");
     sayTerminalInfo("gone:3", "Closed “zsh 10”.", 3, true);
-    setTerminalOnScreen(4);
-    expect(linkInfos()).toEqual(["Closed “zsh 10”."]);
-    setTerminalOnScreen(5);
+    setTerminalOnScreen(4, "zsh 4");
+    expect(linkInfos()).toEqual(["Closed “zsh 10”. Now on “zsh 4”."]);
+    setTerminalOnScreen(5, "zsh 5");
     expect(linkInfos()).toEqual([]);
   });
 
-  it("about a tab out of sight, go when the person moves", () => {
-    setTerminalOnScreen(3);
+  // DL-686 item 2, the v18 case: the computer closes a terminal the phone
+  // does not show. Its line never shows over the one on screen, nor later.
+  it("about a tab out of sight, never shows over the one on screen", () => {
+    setTerminalOnScreen(4, "zsh 4");
+    sayTerminalInfo("gone:2", "Closed “zsh 2”.", 2, true);
     sayTerminalNotice("gone:8", GONE, 8, true);
-    expect(linkNotices()).toEqual([GONE]);
-    setTerminalOnScreen(4);
-    expect(linkNotices()).toEqual([]);
+    expect([linkInfos(), linkNotices()]).toEqual([[], []]);
+    setTerminalOnScreen(5, "zsh 5");
+    expect([linkInfos(), linkNotices()]).toEqual([[], []]);
   });
 });

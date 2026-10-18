@@ -413,12 +413,12 @@ fn write_by_id(sessions: &Sessions, id: u32, bytes: &[u8]) -> Result<(), String>
         log::warn!("pty_write: unknown id={id}");
         "no session".to_string()
     })?;
-    // Recorded, never checked: a phone attached to this session must not
-    // interleave into the burst, and nothing may delay the keyboard the user
-    // is sitting at.
+    // Recorded, so a phone attached to this session never interleaves into the
+    // burst. Never delayed by a phone's typing; refused only inside a phone's
+    // opener hold, which binds every device alike (DL-686 item 1).
     let typed = crate::modules::remote::is_interaction(bytes);
     if typed {
-        crate::modules::remote::typed_locally(id);
+        crate::modules::remote::typed_locally(id)?;
     }
     write_input(&session, bytes, typed).map_err(|e| {
         // EPIPE is expected if the child already exited.

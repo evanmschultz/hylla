@@ -757,14 +757,17 @@ fn after_wheel_step(input: &[u8]) -> Option<&[u8]> {
     }
 }
 
-/// The machine's own keystrokes, which never travel through `claim` because
-/// nothing may delay or refuse the keyboard the user is sitting at.
-pub(crate) fn typed_locally(id: u32) {
-    typed_locally_at(id, Instant::now(), declared_hold());
+/// The machine's own keystrokes. They never wait out another side's typing,
+/// since nothing may delay the keyboard the user is sitting at; but the
+/// opener's hold binds every device alike, keystrokes too (DL-686 item 1), so
+/// inside another device's hold on a terminal it just opened the keystroke is
+/// refused with the words a phone gets there, and goes nowhere.
+pub(crate) fn typed_locally(id: u32) -> Result<(), String> {
+    typed_locally_at(id, Instant::now(), declared_hold()).map_err(|held| held.to_string())
 }
 
-fn typed_locally_at(id: u32, now: Instant, hold: Option<Duration>) {
-    used_locally(id, now, hold, false);
+fn typed_locally_at(id: u32, now: Instant, hold: Option<Duration>) -> Result<(), Held> {
+    desktop_uses(id, now, hold)
 }
 
 /// A desktop window opening terminal `id` (DL-657 item 2): the desktop holds
@@ -808,6 +811,12 @@ pub fn take(id: u32) -> Result<(), String> {
 }
 
 fn take_at(id: u32, now: Instant, hold: Option<Duration>) -> Result<(), Held> {
+    desktop_uses(id, now, hold)
+}
+
+/// The desktop using `id` by click or keystroke: refused only inside another
+/// device's opener hold, and otherwise the desktop's from now.
+fn desktop_uses(id: u32, now: Instant, hold: Option<Duration>) -> Result<(), Held> {
     let mut typists = typists();
     if let (Some(hold), Some(typist)) = (hold, typists.get(&id)) {
         let quiet = now.saturating_duration_since(typist.last);
@@ -1233,7 +1242,7 @@ pub(crate) mod tests {
             "another phone took it by attaching"
         );
 
-        typed_locally_at(id, t0 + ms(5), Some(HOLD));
+        typed_locally_at(id, t0 + ms(5), Some(HOLD)).expect("the desktop types");
         assert_eq!(
             read(ms(6)).and_then(|(_, owner)| owner),
             Some(DESKTOP_CONNECTION)
@@ -1261,7 +1270,7 @@ pub(crate) mod tests {
             "a restored owner held the floor"
         );
         let restored_late = pty();
-        typed_locally_at(restored_late, Instant::now(), Some(HOLD));
+        typed_locally_at(restored_late, Instant::now(), Some(HOLD)).expect("the desktop types");
         restore_owner(restored_late, "phone-7f3a", "iPhone");
         assert_eq!(
             owner_of(restored_late)
@@ -1304,8 +1313,8 @@ pub(crate) mod tests {
         assert_eq!(claim_at(id, &phone, HOLD, t0 + ms(300)), Ok(()));
         release_with(id, 4, Some(HOLD));
         rebind(id, &enrolled(9, "phone-7f3a"));
-        typed_locally_at(id, t0 + ms(1000), Some(HOLD));
-        typed_locally_at(id, t0 + ms(1100), Some(HOLD));
+        typed_locally_at(id, t0 + ms(1000), Some(HOLD)).expect("the desktop types");
+        typed_locally_at(id, t0 + ms(1100), Some(HOLD)).expect("the desktop types");
 
         assert_eq!(
             kept(id),
@@ -1477,7 +1486,7 @@ pub(crate) mod tests {
     fn desktop_typing_holds_a_phone_off_and_the_phone_takes_over_once_it_stops() {
         let id = pty();
         let t0 = Instant::now();
-        typed_locally_at(id, t0, None);
+        typed_locally_at(id, t0, None).expect("the desktop types");
 
         let during = claim_at(id, &phone(7), HOLD, t0 + Duration::from_millis(100));
         let after = claim_at(id, &phone(7), HOLD, t0 + Duration::from_millis(500));
@@ -1578,7 +1587,7 @@ pub(crate) mod tests {
             claim_at(id, &phone(1), HOLD, t0 + Duration::from_millis(220)),
             Ok(())
         );
-        typed_locally_at(id, t0 + Duration::from_secs(9), Some(HOLD));
+        typed_locally_at(id, t0 + Duration::from_secs(9), Some(HOLD)).expect("the desktop types");
 
         assert_eq!(
             heard.about(id),
@@ -1602,7 +1611,7 @@ pub(crate) mod tests {
         let (heard, _turn) = Heard::listening();
         used_locally(opened_here, t0, Some(HOLD), true);
         let phone_in_hold = claim_at(opened_here, &phone(5), HOLD, t0 + ms(10));
-        typed_locally_at(opened_here, t0 + ms(20), Some(HOLD));
+        typed_locally_at(opened_here, t0 + ms(20), Some(HOLD)).expect("the desktop types");
         assert_eq!(claim_as(opened_there, &phone(6), HOLD, t0, true), Ok(()));
         let desktop_tap_in_hold = claim_at(opened_there, &desktop(), HOLD, t0 + ms(10));
         let phone_after_hold = claim_at(opened_here, &phone(5), HOLD, t0 + HOLD + ms(30));
@@ -2035,7 +2044,7 @@ pub(crate) mod tests {
         let mac_while_phone = desktop_resize_held(id, 120, 40);
         let quiet = owner_of_at(id, t0 + Duration::from_secs(9))
             .map(|o| (o.holder, o.owner.map(|h| h.connection), sized_by(id)));
-        typed_locally_at(id, t0 + Duration::from_secs(9), Some(HOLD));
+        typed_locally_at(id, t0 + Duration::from_secs(9), Some(HOLD)).expect("the desktop types");
         let given_back = sized_by(id);
         let mac_after = desktop_resize_held(id, 120, 40);
 
@@ -2190,7 +2199,7 @@ pub(crate) mod tests {
         let id = pty();
         let (heard, _turn) = Heard::listening();
 
-        typed_locally_at(id, Instant::now(), None);
+        typed_locally_at(id, Instant::now(), None).expect("the desktop types");
 
         assert_eq!(heard.about(id), Vec::new());
         release(id, DESKTOP_CONNECTION);
@@ -2381,7 +2390,8 @@ pub(crate) mod tests {
                     });
                     s.spawn(|| {
                         gate.wait();
-                        typed_locally_at(id, Instant::now(), Some(HOLD));
+                        // A phone that typed holds the desktop off for nothing.
+                        typed_locally_at(id, Instant::now(), Some(HOLD)).expect("the desktop types")
                     });
                 });
                 if heard.last_about(id) != holder_of(id).map(|h| h.connection) {

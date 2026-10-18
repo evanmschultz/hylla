@@ -218,20 +218,34 @@ export function onLinkInfos(fn: () => void): () => void {
 }
 
 /*
- * Notices and infos about ONE terminal (DL-685 item 5). Each names its
- * terminal, and each goes when the person moves to another one, so a line
- * about one terminal never stays over another. `over` is the screen a line
- * sits over: the tab on screen when it was said, or "next" for a line about
- * the tab on screen as it closes, whose screen is the one that follows.
+ * Notices and infos about ONE terminal (DL-685 item 5, DL-686 item 2). Each
+ * names its terminal and shows only over that terminal: a line about a tab
+ * that is not on screen is never shown, and a line goes when the person moves
+ * to another tab. `over` is the screen a line sits over: the tab on screen
+ * when it was said, or "next" for a line about the tab on screen as it
+ * closes, whose screen is the one the person lands on. That line then names
+ * the tab landed on too, so the reader knows which terminal is under it.
+ *
+ * `screen` is undefined until a build says what is on screen: one that never
+ * does shows every line, as it has no screen to keep a line off.
  */
-let screen: number | null = null;
+let screen: number | null | undefined;
 const aboutTerminal = new Map<string, number | "next" | null>();
 
+/** Said of the tab a closed terminal's screen landed on. */
+export function landedWords(name: string): string {
+  return `Now on “${name}”.`;
+}
+
 /**
- * The tab the person has on screen. A move to another one takes down every
- * line about a terminal said over the one they left.
+ * The tab the person has on screen, and the name it is shown by. A move to
+ * another one takes down every line about a terminal said over the one they
+ * left.
  */
-export function setTerminalOnScreen(tab: number | null): void {
+export function setTerminalOnScreen(
+  tab: number | null,
+  name: string | null = null,
+): void {
   if (tab === screen) return;
   screen = tab;
   let notice = false;
@@ -239,6 +253,19 @@ export function setTerminalOnScreen(tab: number | null): void {
   for (const [source, over] of [...aboutTerminal]) {
     if (over === "next") {
       aboutTerminal.set(source, tab);
+      if (name !== null) {
+        const said = notices.get(source) ?? infos.get(source);
+        if (said !== undefined) {
+          const named = `${said} ${landedWords(name)}`;
+          if (notices.has(source)) {
+            notices.set(source, named);
+            notice = true;
+          } else {
+            infos.set(source, named);
+            info = true;
+          }
+        }
+      }
       continue;
     }
     if (over === tab) continue;
@@ -250,8 +277,21 @@ export function setTerminalOnScreen(tab: number | null): void {
   if (info) infosChanged();
 }
 
-function overFor(tab: number | null, closing: boolean): number | "next" | null {
-  return closing && tab !== null && tab === screen ? "next" : screen;
+/** Where a line about `tab` sits, or null where it is not shown at all. */
+function overFor(
+  tab: number | null,
+  closing: boolean,
+): { over: number | "next" | null } | null {
+  if (screen === undefined) return { over: null };
+  if (tab !== null && tab !== screen) return null;
+  return { over: closing && tab !== null ? "next" : screen };
+}
+
+/** Takes down `source`'s line about a terminal that is not on screen. */
+function unsay(source: string): void {
+  aboutTerminal.delete(source);
+  if (notices.delete(source)) noticesChanged();
+  if (infos.delete(source)) infosChanged();
 }
 
 /**
@@ -265,7 +305,12 @@ export function sayTerminalNotice(
   tab: number | null,
   closing = false,
 ): void {
-  aboutTerminal.set(source, overFor(tab, closing));
+  const at = overFor(tab, closing);
+  if (at === null) {
+    unsay(source);
+    return;
+  }
+  aboutTerminal.set(source, at.over);
   sayLinkNotice(source, text);
 }
 
@@ -276,7 +321,12 @@ export function sayTerminalInfo(
   tab: number | null,
   closing = false,
 ): void {
-  aboutTerminal.set(source, overFor(tab, closing));
+  const at = overFor(tab, closing);
+  if (at === null) {
+    unsay(source);
+    return;
+  }
+  aboutTerminal.set(source, at.over);
   sayLinkInfo(source, text);
 }
 

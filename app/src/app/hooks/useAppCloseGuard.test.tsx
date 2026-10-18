@@ -46,6 +46,9 @@ function desktop(ending: () => Promise<number>) {
     quit: vi.fn(async () => {
       told.push("quit");
     }),
+    cancelled: async () => {
+      told.push("cancelled");
+    },
   };
   /** The Mac's own quit, carrying its reason. */
   const systemQuit = (reason: QuitReason) => {
@@ -87,6 +90,8 @@ describe("useAppCloseGuard", () => {
         endingTerminals: 1,
         countError: undefined,
       });
+      // The Cancel button, then the dialog closing: one Cancel.
+      act(() => result.current.cancelAppClose());
       act(() => result.current.cancelAppClose());
       expect(result.current.pendingAppClose).toBeNull();
     }
@@ -105,9 +110,14 @@ describe("useAppCloseGuard", () => {
       countError: undefined,
     });
     await act(async () => second.result.current.confirmAppClose());
+    // The dialog closing after Quit is no Cancel.
+    act(() => second.result.current.cancelAppClose());
     expect(quiet.told).toContain("quit");
     expect(second.result.current.pendingAppClose).toBeNull();
     expect(told).not.toContain("quit");
+    // Each Cancel tells the app, so it forgets the frame kept for a quit.
+    expect(told.filter((t) => t === "cancelled")).toHaveLength(2);
+    expect(quiet.told).not.toContain("cancelled");
   });
 
   it("still asks when the terminal count fails, and says why", async () => {
