@@ -20607,3 +20607,16 @@ interim before levels.
 
 Broken if: an opened card lists grandchildren; a collapsed row hides an open question; the switch moves
 sub-cards out instead of adding; state is shown by colour alone.
+
+## DL-702 · BUILDERS RUN THE MUTATION TOOLS FIRST; CHECKERS RUN THEM AGAIN AND JUDGE THE BUILDER'S CALLS (dev-ruled 2026-10-18, card 935b8776, "the agent that builds needs to run them, same as the ones that check it right? And the checkers make sure the builders set them up right"; carries out DL-581 and DL-587)
+
+1. **The builder runs cargo-mutants and StrykerJS on its own changed code** before hand-back, and reports
+   each surviving mutant as "test added" or "equivalent, because …".
+2. **The checker runs them again independently**, judges the builder's survivor calls, and adds aimed hand
+   breaks only for what the tools cannot reach: device and real-app behaviour, wiring outside mutated code
+   (CI lists, native plugins, CSS, gate filters), and paths with no test.
+3. **The checker also checks how the builder worked**: red before green, the lane's rules, the gate tiers
+   the change touches, screenshots read, and no refusal routed around.
+
+Broken if: a hand-back has no mutation report; a check mutates by hand what a tool covers; a survivor is
+called equivalent without a reason.
