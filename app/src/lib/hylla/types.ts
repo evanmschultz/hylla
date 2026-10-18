@@ -1031,7 +1031,12 @@ export type KanbanLinkTarget =
    * A person or an agent, by board identity, with the name the board knew
    * them by at this read; no name when no identity holds the id.
    */
-  | { kind: "person"; id: string; name?: string };
+  | { kind: "person"; id: string; name?: string }
+  /**
+   * Something the reader may not see (DL-691 item 2): the link is there, and
+   * nothing of what it points at is said.
+   */
+  | { kind: "unseen" };
 
 /** Which thread item a link names — mirror of `hylla_fe_api::KanbanLinkedEntry`. */
 export type KanbanLinkedEntry = "comment" | "question" | "answer" | "outcome";

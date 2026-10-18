@@ -408,9 +408,16 @@ describe.skipIf(!declared)(
       ).toEqual([PEER]);
       await shot("at-2-narrowed");
       await key("\r", KVK_RETURN);
+      // The box shows the name, highlighted, never the link it stands for.
       await wd.until("the mention in the box", async () =>
-        (await boxValue()) === `ask [@${PEER}](./ref/r1) ` ? true : null,
+        (await boxValue()) === `ask @${PEER} ` ? true : null,
       );
+      expect(
+        await wd.run<string[]>(
+          `return [...document.querySelectorAll(arguments[0] + " [data-mention-shown]")].map((m) => m.textContent);`,
+          FORM,
+        ),
+      ).toEqual([`@${PEER}`]);
       expect(await offered()).toBeNull();
       expect(
         await wd.run<string[]>(
@@ -435,6 +442,7 @@ describe.skipIf(!declared)(
 
       const read = await cardRead(card.id);
       const comment = read.comments.find((c) => c.body.includes("please"));
+      expect(comment?.body).toBe(`ask [@${PEER}](./ref/r1) please look.`);
       expect(comment?.to).toContain(PEER);
       expect(comment?.links).toEqual([
         {
@@ -658,11 +666,15 @@ describe.skipIf(!declared)(
       await tick(PEER);
       await save();
       await line(`Removed ${PEER}.`);
+      // Written to everyone the card now goes to, read back from the card:
+      // had the removal done nothing, this comment would reach the peer.
+      const after = (await cardRead(card.id)).to;
+      expect(after).toEqual(["developer"]);
       workWrite("hylla_card_comment", {
         card_key: card.key,
         author: ORCH,
         body: "After the removal.",
-        to: ["developer"],
+        to: after,
       });
       await wd.until("the later comment", () => entry("After the removal."));
       await new Promise((r) => setTimeout(r, 4 * POLL_MS));

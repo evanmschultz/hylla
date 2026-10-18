@@ -13,7 +13,8 @@ use hylla_model::{ModelError, NodeId, Snapshot};
 use hylla_settings::{FileTrust, SettingsDb, SettingsError, TrustDecision};
 use hylla_storage::StorageError;
 use hylla_work::{
-    Author, WorkEdgeKind, WorkError, WorkGraph, WorkHead, WorkNode, WorkNodeKind, WorkNodeVersion,
+    Author, Sight, Subject, WorkEdgeKind, WorkError, WorkGraph, WorkHead, WorkNode, WorkNodeKind,
+    WorkNodeVersion,
 };
 
 use crate::dto::{
@@ -229,37 +230,68 @@ fn linked_entry(id: &NodeId) -> Option<crate::dto::KanbanLinkedEntry> {
     }
 }
 
-/// An item's links as the board shows them.
-pub(crate) fn kanban_links(links: Vec<hylla_work::Link>) -> Vec<crate::dto::KanbanLink> {
+/// An item's links as the board shows them to the reader `seen` answers for:
+/// each target passes it before anything of the target is said, and one the
+/// reader may not see shows only that a link is there (DL-691 items 2-3).
+///
+/// # Errors
+/// What `seen` fails with.
+pub(crate) fn kanban_links(
+    links: Vec<hylla_work::Link>,
+    seen: impl Fn(Subject<'_>) -> Result<bool, WorkError>,
+) -> Result<Vec<crate::dto::KanbanLink>, WorkError> {
     use crate::dto::{KanbanLink, KanbanLinkTarget, LinkLines};
     use hylla_work::LinkTarget as T;
     links
         .into_iter()
-        .map(|link| KanbanLink {
-            key: link.key,
-            target: match link.target {
-                T::Card { id } => KanbanLinkTarget::Card {
-                    id: id.as_str().to_owned(),
+        .map(|link| {
+            let subject = match &link.target {
+                T::Card { id } => Subject::Card(id),
+                T::Comment { id, .. } => Subject::Entry(id),
+                T::File { attachment, .. } => Subject::Attachment(attachment),
+                T::Person { .. } => Subject::Person,
+            };
+            if !seen(subject)? {
+                return Ok(KanbanLink {
+                    key: link.key,
+                    target: KanbanLinkTarget::Unseen,
+                });
+            }
+            Ok(KanbanLink {
+                key: link.key,
+                target: match link.target {
+                    T::Card { id } => KanbanLinkTarget::Card {
+                        id: id.as_str().to_owned(),
+                    },
+                    T::Comment { id, card } => KanbanLinkTarget::Comment {
+                        entry: linked_entry(&id),
+                        id: id.as_str().to_owned(),
+                        card_id: card.map(|c| c.as_str().to_owned()),
+                    },
+                    T::File { attachment, lines } => KanbanLinkTarget::File {
+                        attachment_id: attachment.as_str().to_owned(),
+                        lines: lines.map(|l| LinkLines {
+                            start: l.start,
+                            end: l.end,
+                        }),
+                    },
+                    T::Person { id } => KanbanLinkTarget::Person {
+                        id: id.to_string(),
+                        name: None,
+                    },
                 },
-                T::Comment { id, card } => KanbanLinkTarget::Comment {
-                    entry: linked_entry(&id),
-                    id: id.as_str().to_owned(),
-                    card_id: card.map(|c| c.as_str().to_owned()),
-                },
-                T::File { attachment, lines } => KanbanLinkTarget::File {
-                    attachment_id: attachment.as_str().to_owned(),
-                    lines: lines.map(|l| LinkLines {
-                        start: l.start,
-                        end: l.end,
-                    }),
-                },
-                T::Person { id } => KanbanLinkTarget::Person {
-                    id: id.to_string(),
-                    name: None,
-                },
-            },
+            })
         })
         .collect()
+}
+
+/// [`kanban_links`] for the person's own read of `head`.
+fn person_links(
+    head: &WorkHead,
+    links: Vec<hylla_work::Link>,
+) -> Result<Vec<crate::dto::KanbanLink>, WorkError> {
+    let sight = Sight::person();
+    kanban_links(links, |subject| sight.sees(head, None, subject))
 }
 
 /// Names each person a link tags by the name the board knows them by now:
@@ -348,7 +380,7 @@ fn entry(head: &WorkHead, node: WorkNode) -> Result<KanbanEntry, KanbanBoardErro
         to: node.to,
         sent_at: node.sent_at,
         settings_decision: settings_decision(node.settings_approval.as_ref()),
-        links: kanban_links(node.links),
+        links: person_links(head, node.links)?,
     })
 }
 
@@ -965,6 +997,15 @@ pub async fn link_read(
     attachment_id: &str,
 ) -> Result<LinkRead, KanbanBoardError> {
     let id = attachment_node_id(attachment_id)?;
+    // A link opens only what its reader may see, asked of the one access
+    // check before the file is read (DL-691 item 3); one it may not is
+    // said as no attachment at all.
+    let head = work.head().await?;
+    if !Sight::person().sees(&head, None, Subject::Attachment(&id))? {
+        return Err(KanbanBoardError::Work(WorkError::UnknownAttachment {
+            id: attachment_id.to_owned(),
+        }));
+    }
     let limits = settings
         .attachment_limits()
         .await?
@@ -1213,7 +1254,7 @@ fn card_thread(head: &WorkHead, card: &NodeId) -> Result<CardThread, KanbanBoard
                     answers,
                     to: node.to,
                     sent_at: node.sent_at,
-                    links: kanban_links(node.links),
+                    links: person_links(head, node.links)?,
                 });
             }
             // The work graph admits `on` only from the three kinds above.
@@ -1380,7 +1421,7 @@ fn board_entry(
                 archived,
                 touched_seq,
                 thread_held: true,
-                links: kanban_links(card.links),
+                links: person_links(head, card.links)?,
                 parent,
             };
             // Archived means off the board, into the Archived lane; the card

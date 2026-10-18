@@ -137,7 +137,7 @@ function Harness({
       previewUnder={3}
       maxLines={6}
       withoutFiles
-      linking={{ links, setLinks, cardId: "card-1" }}
+      linking={{ links, setLinks, cardId: "card-1", cardTitle: "Card one" }}
     />
   );
 }

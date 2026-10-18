@@ -61,8 +61,8 @@ use hylla_model::{NodeId, NodeQuery, Snapshot};
 use hylla_work::settings_request::DecisionsAhead;
 use hylla_work::{
     Author, Board, BoardChange, BoardControlError, CorpusRef, CorpusTarget, EntryMeta, NewCard,
-    NewQuestion, NewWorkNode, WorkEdgeKind, WorkError, WorkGraph, WorkHead, WorkLimits, WorkNode,
-    WorkNodeKind,
+    NewQuestion, NewWorkNode, Place, Reader, Sight, Subject, WorkEdgeKind, WorkError, WorkGraph,
+    WorkHead, WorkLimits, WorkNode, WorkNodeKind,
 };
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
@@ -1713,6 +1713,9 @@ pub enum LinkTargetDto {
         #[serde(skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
+    /// Something the caller may not see (DL-691 item 2): the link is there,
+    /// and nothing of what it points at is said.
+    Unseen,
 }
 
 /// What `links` means on every board write that takes it, served as that argument's description.
@@ -2693,9 +2696,10 @@ fn entry_kind(node: &WorkNode) -> &'static str {
     }
 }
 
-/// Whether the caller may see the card `id`: `false` for one in the person's
-/// own columns, which no agent sees (DL-574 item 3).
-type Shows<'a> = &'a dyn Fn(&NodeId) -> bool;
+/// Whether the caller may see a subject: the one access check, which no
+/// agent passes for what is on a card in the person's own columns (DL-574
+/// item 3, DL-691 item 3).
+type Shows<'a> = &'a dyn Fn(Subject<'_>) -> Result<bool, WorkError>;
 
 /// The board change `node` records, as an agent reads it. A parent the
 /// caller cannot see is left out, and `hidden` names which end it was, so no
@@ -2708,7 +2712,11 @@ fn change_wire(node: &WorkNode, shows: Shows<'_>) -> Result<Option<serde_json::V
     let mut hidden = Vec::new();
     if let BoardChange::Reparented { from, to } = &mut change {
         for (end, id) in [("from", from), ("to", to)] {
-            if id.as_ref().is_some_and(|id| !shows(id)) {
+            let unseen = match id.as_ref() {
+                Some(card) => !shows(Subject::Card(card))?,
+                None => false,
+            };
+            if unseen {
                 *id = None;
                 hidden.push(end);
             }
@@ -2726,20 +2734,14 @@ fn change_wire(node: &WorkNode, shows: Shows<'_>) -> Result<Option<serde_json::V
     Ok(Some(value))
 }
 
-/// The [`Shows`] answer for a read pinned at `head`: a card is hidden while
-/// its column, as pending decisions leave it, is one of `private`. A card no
-/// longer on the board carries nothing private.
+/// The [`Shows`] answer for a read pinned at `head`: the one access check
+/// (DL-691 item 3), each card's column as pending decisions leave it.
 fn shows_in<'a>(
     head: &'a WorkHead,
     ahead: &'a DecisionsAhead,
-    private: &'a BTreeSet<String>,
-) -> impl Fn(&NodeId) -> bool + 'a {
-    move |id: &NodeId| match head.node(id) {
-        Ok(card) => !ahead
-            .column_of(id, card.column.as_deref())
-            .is_some_and(|c| private.contains(c)),
-        Err(_) => true,
-    }
+    sight: &'a Sight,
+) -> impl Fn(Subject<'_>) -> Result<bool, WorkError> + 'a {
+    move |subject| sight.sees(head, Some(ahead), subject)
 }
 
 fn entry(
@@ -2751,10 +2753,10 @@ fn entry(
     let change = change_wire(&node, shows)?;
     // A parent the agent may not see is named only as a private card, and
     // every other by its title now (DL-684 items 2-3).
-    let body = node.words(|id| head.line_name(id, shows(id)))?;
+    let body = node.words(|id| head.line_name(id, shows(Subject::Card(id))?))?;
     Ok(WorkEntryDto {
         attachments: attachments_on(head, &node.id)?,
-        links: link_dtos(head, names, &node.links)?,
+        links: link_dtos(head, names, &node.links, shows)?,
         node_id: node.id.to_string(),
         kind: entry_kind(&node).to_owned(),
         label: node.label,
@@ -2950,7 +2952,7 @@ fn card_view(
                         work_refs: targets_from(head, &node.id, WorkEdgeKind::RefersTo)?,
                         refs: node.refs.iter().map(CorpusRefWire::of).collect(),
                         attachments: attachments_on(head, &node.id)?,
-                        links: link_dtos(head, names, &node.links)?,
+                        links: link_dtos(head, names, &node.links, shows)?,
                         node_id: node.id.to_string(),
                         author: node.author.as_str().to_owned(),
                         title: node.title,
@@ -2982,7 +2984,7 @@ fn card_view(
         .into_iter()
         .find(|e| e.kind == WorkEdgeKind::ChildOf)
     {
-        Some(parent) if shows(&parent.to) => Some(head.key(&parent.to)?.to_owned()),
+        Some(parent) if shows(Subject::Card(&parent.to))? => Some(head.key(&parent.to)?.to_owned()),
         Some(_) | None => None,
     };
     let counts = ThreadCounts {
@@ -3006,7 +3008,7 @@ fn card_view(
         work_refs: targets_from(head, &card.id, WorkEdgeKind::RefersTo)?,
         refs: card.refs.iter().map(CorpusRefWire::of).collect(),
         attachments: attachments_on(head, &card.id)?,
-        links: link_dtos(head, names, &card.links)?,
+        links: link_dtos(head, names, &card.links, shows)?,
         card_id: card_key.to_owned(),
         node_id: card.id.to_string(),
         author: card.author.as_str().to_owned(),
@@ -3113,24 +3115,28 @@ impl HyllaServer {
             }
             Err(source) => return Err(CardToolError::work(tool, source)),
         };
-        if let Some(column) = &node.column
-            && self.private_columns(tool).await?.contains(column)
-        {
+        if !self.sight(tool).await?.sees_place(Place::Card {
+            column: node.column.as_deref(),
+        }) {
             return Err(not_found());
         }
         Ok(node)
     }
 
-    /// The columns whose cards are the person's alone, read now. A serve with
-    /// no `settings.db` declares no columns, so it knows of none.
-    async fn private_columns(&self, tool: &'static str) -> Result<BTreeSet<String>, CardToolError> {
+    /// What this serve's caller, an agent, sees: the one access check
+    /// (DL-691 item 3), over the columns whose cards are the person's alone,
+    /// read now. A serve with no `settings.db` declares no columns, so it
+    /// knows of none.
+    async fn sight(&self, tool: &'static str) -> Result<Sight, CardToolError> {
         let Ok(db) = self.settings_db() else {
-            return Ok(BTreeSet::new());
+            return Ok(Sight::new(Reader::Agent, BTreeSet::new()));
         };
-        Ok(hylla_work::board_columns(db)
-            .await
-            .map_err(|source| CardToolError::settings(tool, source))?
-            .private())
+        Ok(Sight::of(
+            Reader::Agent,
+            &hylla_work::board_columns(db)
+                .await
+                .map_err(|source| CardToolError::settings(tool, source))?,
+        ))
     }
 
     /// One card with its thread. An agent reads the card it is pinned to, by
@@ -3205,7 +3211,7 @@ impl HyllaServer {
             .as_deref()
             .and_then(|column| order.position(column, &card.id));
         let names = self.names_for_links(TOOL).await?;
-        let private = self.private_columns(TOOL).await?;
+        let sight = self.sight(TOOL).await?;
         let mut view = card_view(
             &head,
             names.as_ref(),
@@ -3213,7 +3219,7 @@ impl HyllaServer {
             &card.id,
             first.window.version_start,
             position,
-            &shows_in(&head, &ahead, &private),
+            &shows_in(&head, &ahead, &sight),
         )
         .map_err(work_err)?;
         // Decisions land first, so `counts.open_questions` is true either way.
@@ -3298,13 +3304,13 @@ impl HyllaServer {
             (None, Some(d)) => d.card.clone(),
             (None, None) => return Err(not_found()),
         };
-        let card = match head.node(&card_id) {
-            Ok(card) if card.kind == WorkNodeKind::Card => card,
+        match head.node(&card_id) {
+            Ok(card) if card.kind == WorkNodeKind::Card => {}
             Ok(_) | Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound { .. })) => {
                 return Err(not_found());
             }
             Err(other) => return Err(work_err(other)),
-        };
+        }
         let key = head.key(&card_id).map_err(work_err)?.to_owned();
         // The boundary, before any content: the card the caller reaches, and
         // not one in the person's columns as every board read places it.
@@ -3313,10 +3319,10 @@ impl HyllaServer {
             Err(CardToolError::CardOutsidePin { .. }) => return Err(not_found()),
             Err(other) => return Err(other),
         }
-        let private = self.private_columns(TOOL).await?;
-        if ahead
-            .column_of(&card_id, card.column.as_deref())
-            .is_some_and(|c| private.contains(c))
+        let sight = self.sight(TOOL).await?;
+        if !sight
+            .sees(&head, Some(&ahead), Subject::Card(&card_id))
+            .map_err(work_err)?
         {
             return Err(not_found());
         }
@@ -3365,7 +3371,7 @@ impl HyllaServer {
                         &head,
                         names.as_ref(),
                         node,
-                        &shows_in(&head, &ahead, &private),
+                        &shows_in(&head, &ahead, &sight),
                     )
                     .map_err(work_err)?,
                     title,
@@ -3431,11 +3437,17 @@ impl HyllaServer {
         let parent = self.existing_card(work, TOOL, &key).await?;
         let head = work.head().await.map_err(work_err)?;
         let ahead = self.decisions_ahead(TOOL, work, &head).await?;
-        let private = self.private_columns(TOOL).await?;
+        let sight = self.sight(TOOL).await?;
         // A `child_of` edge opens when the child is made or put under this
         // card, so their order is the order the children came under it.
         let mut readable = Vec::new();
         for id in head.sources_into(&parent.id, WorkEdgeKind::ChildOf) {
+            if !sight
+                .sees(&head, Some(&ahead), Subject::Card(&id))
+                .map_err(work_err)?
+            {
+                continue;
+            }
             let child = head.node(&id).map_err(work_err)?;
             if child.kind != WorkNodeKind::Card {
                 continue;
@@ -3449,9 +3461,6 @@ impl HyllaServer {
             let column = ahead
                 .column_of(&id, child.column.as_deref())
                 .map(str::to_owned);
-            if column.as_deref().is_some_and(|c| private.contains(c)) {
-                continue;
-            }
             readable.push(CardChildDto {
                 card_id: child_key,
                 node_id: id.to_string(),
@@ -3724,16 +3733,16 @@ impl HyllaServer {
         ahead.reorder(&head, &mut order).map_err(work_err)?;
         // The person's own columns are not an agent's to see: their cards are
         // neither listed nor counted.
-        let private = self.private_columns(TOOL).await?;
+        let sight = self.sight(TOOL).await?;
         let mut visible = Vec::new();
         for id in head.ids_of(WorkNodeKind::Card) {
-            let card = head.node(&id).map_err(work_err)?;
-            if ahead
-                .column_of(&id, card.column.as_deref())
-                .is_some_and(|c| private.contains(c))
+            if !sight
+                .sees(&head, Some(&ahead), Subject::Card(&id))
+                .map_err(work_err)?
             {
                 continue;
             }
+            let card = head.node(&id).map_err(work_err)?;
             let key = head.key(&id).map_err(work_err)?.to_owned();
             visible.push((key, card));
         }
@@ -3774,7 +3783,7 @@ impl HyllaServer {
         // spends it.
         let limit = params.limit.map(|l| l as usize);
         let mut cards = Vec::with_capacity(shown.len());
-        let shows = shows_in(&head, &ahead, &private);
+        let shows = shows_in(&head, &ahead, &sight);
         for (key, card) in shown {
             let full = limit.is_some_and(|limit| cards.len() >= limit);
             if full && params.changed_since.is_none() {
@@ -5949,15 +5958,36 @@ impl HyllaServer {
             None => Vec::new(),
         };
         let mut project: Option<Option<String>> = None;
+        // Every target passes the one access check, keyed on the caller,
+        // before it is read (DL-691 item 3).
+        let sight = self.sight(tool).await?;
+        let head = work.head().await.map_err(work_err)?;
         for LinkWire { key, target } in wire {
             let bad = |reason: String| CardToolError::BadLink {
                 tool,
                 key: key.clone(),
                 reason,
             };
+            let unseen_as = |subject: Subject<'_>, said: String| -> Result<(), CardToolError> {
+                if sight.sees(&head, None, subject).map_err(work_err)? {
+                    Ok(())
+                } else {
+                    Err(bad(said))
+                }
+            };
             let target = match target {
                 LinkTargetWire::Card { card_id } => {
                     let reached = self.reached(tool, Some(&card_id))?.to_owned();
+                    if let Ok(id) = work.id_for(WorkNodeKind::Card, &reached)
+                        && !sight
+                            .sees(&head, None, Subject::Card(&id))
+                            .map_err(work_err)?
+                    {
+                        return Err(CardToolError::CardNotFound {
+                            tool,
+                            card_id: reached,
+                        });
+                    }
                     hylla_work::NewLinkTarget::Card(
                         self.existing_card(work, tool, &reached).await?.id,
                     )
@@ -5968,6 +5998,10 @@ impl HyllaServer {
                     // is or where it lives.
                     let unseen = || bad(format!("no comment has the id {node_id:?}"));
                     let id = super::search::parse_node_id(node_id.clone());
+                    unseen_as(
+                        Subject::Entry(&id),
+                        format!("no comment has the id {node_id:?}"),
+                    )?;
                     let node = match work.node(&id).await {
                         Ok(node) if node.kind.is_entry() => node,
                         Ok(_)
@@ -5994,6 +6028,10 @@ impl HyllaServer {
                     hylla_work::NewLinkTarget::Comment(id)
                 }
                 LinkTargetWire::Person { name } => {
+                    unseen_as(
+                        Subject::Person,
+                        format!("no one on this board goes by {name:?}"),
+                    )?;
                     let id = hylla_work::mention_id(settings, &done.links.names, &name)
                         .await
                         .map_err(|source| CardToolError::settings(tool, source))?
@@ -6009,6 +6047,7 @@ impl HyllaServer {
                     lines,
                     branch,
                 } => {
+                    unseen_as(Subject::ProjectFile, format!("{path:?} cannot be linked"))?;
                     let lines = lines
                         .map(|l| hylla_work::LineRange::new(l.start, l.end))
                         .transpose()
@@ -6114,11 +6153,13 @@ async fn entry_card(work: &WorkGraph, node: &WorkNode) -> Result<Option<NodeId>,
 }
 
 /// `links` as an agent reads them: a card by its key, a person with the name `names` knows them
-/// by now, when it knows one.
+/// by now, when it knows one. Each target passes `shows`, the one access check, before anything
+/// of it is read; one the caller may not see reads as unseen (DL-691 items 2-3).
 fn link_dtos(
     head: &WorkHead,
     names: Option<&hylla_settings::BoardNames>,
     links: &[hylla_work::Link],
+    shows: Shows<'_>,
 ) -> Result<Vec<LinkDto>, WorkError> {
     let span = |l: &hylla_work::LineRange| LinkSpan {
         start: l.start,
@@ -6127,6 +6168,18 @@ fn link_dtos(
     links
         .iter()
         .map(|link| {
+            let subject = match &link.target {
+                hylla_work::LinkTarget::Card { id } => Subject::Card(id),
+                hylla_work::LinkTarget::Comment { id, .. } => Subject::Entry(id),
+                hylla_work::LinkTarget::File { attachment, .. } => Subject::Attachment(attachment),
+                hylla_work::LinkTarget::Person { .. } => Subject::Person,
+            };
+            if !shows(subject)? {
+                return Ok(LinkDto {
+                    key: link.key.clone(),
+                    target: LinkTargetDto::Unseen,
+                });
+            }
             let target = match &link.target {
                 hylla_work::LinkTarget::Card { id } => LinkTargetDto::Card {
                     card_id: head.key(id)?.to_owned(),

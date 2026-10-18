@@ -2136,6 +2136,9 @@ pub enum KanbanLinkTarget {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
+    /// Something the reader may not see (DL-691 item 2): the link exists,
+    /// and nothing of what it points at is said.
+    Unseen,
 }
 
 /// Which thread item a link names.

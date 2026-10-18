@@ -49,18 +49,29 @@ import {
   useState,
 } from "react";
 
-/** What a composer that links needs from its caller. */
-export interface ComposerLinking {
+/**
+ * What a composer that links needs from its caller. A card being written on
+ * comes with its title, so a link to one of its own comments names it.
+ */
+export type ComposerLinking = {
   /** The links picked into the text so far. */
   links: LinkRequest[];
   setLinks: Dispatch<SetStateAction<LinkRequest[]>>;
-  /** The card being written on; absent while a new card is written. */
-  cardId?: string;
-  /** Its title, as a link to one of its own comments names it. */
-  cardTitle?: string;
   /** The column a new card is made in, which decides private cards. */
   column?: string;
-}
+} & (
+  | {
+      /** The card being written on. */
+      cardId: string;
+      /** Its title, as a link to one of its own comments names it. */
+      cardTitle: string;
+    }
+  | {
+      /** A new card being written: there is no card yet. */
+      cardId?: undefined;
+      cardTitle?: undefined;
+    }
+);
 
 /** The most one page asks for; the page still says how many match. */
 const PAGE_LIMIT = 50;

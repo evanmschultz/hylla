@@ -6,7 +6,7 @@
 //! page that holds fewer than match is never mistaken for all of them.
 
 use hylla_settings::{FileTrust, SettingsDb, SettingsError};
-use hylla_work::{Changed, WorkError, WorkGraph};
+use hylla_work::{Changed, Sight, Subject, WorkError, WorkGraph, WorkHead};
 use serde::{Deserialize, Serialize};
 
 use crate::dto::{KanbanEntry, KanbanFreeCard};
@@ -220,34 +220,35 @@ pub async fn link_candidates(
         Some(card_id) => Some(free_card(work, card_id).await?),
         None => None,
     };
-    let private_here = match (&here, &request.column) {
-        (Some(card), _) => columns.is_private(&card.column),
-        (None, Some(column)) => columns.is_private(column),
-        (None, None) => false,
-    };
+    // Offered is only what every reader of the text being written sees: the
+    // one access check decides, before any target is read (DL-691 item 3).
+    let sight = Sight::of_text_in(
+        here.as_ref()
+            .map(|card| card.column.as_str())
+            .or(request.column.as_deref()),
+        &columns,
+    );
+    let head = work.head().await?;
 
     let (all, project) = match request.mode {
+        LinkMode::File if !sight.sees(&head, None, Subject::ProjectFile)? => (Vec::new(), None),
         LinkMode::File => file_candidates(work, settings, &query).await?,
-        LinkMode::Card => (
-            card_candidates(work, &query, here.as_ref(), |column| {
-                private_here || !columns.is_private(column)
-            })
-            .await?,
-            None,
-        ),
+        LinkMode::Card => (card_candidates(&head, &sight, &query, here.as_ref())?, None),
         LinkMode::Comment => {
             let in_card = request.in_card.as_deref().ok_or(LinksError::NoCardChosen)?;
+            // Said as a card that is not there, so the refusal shows nothing
+            // a card the reader may not see holds.
+            let not_there = || LinksError::NotACard {
+                card_id: in_card.to_owned(),
+            };
+            let id = crate::parse_node_id(in_card).map_err(|_| not_there())?;
+            if !sight.sees(&head, None, Subject::Card(&id))? {
+                return Err(not_there());
+            }
             let card = match &here {
                 Some(card) if card.id == in_card => card.clone(),
                 _ => free_card(work, in_card).await?,
             };
-            if columns.is_private(&card.column) && !private_here {
-                // Said as a card that is not there, so the refusal shows
-                // nothing a private card holds.
-                return Err(LinksError::NotACard {
-                    card_id: in_card.to_owned(),
-                });
-            }
             (comment_candidates(&card, &query), None)
         }
     };
@@ -353,32 +354,32 @@ async fn file_candidates(
 }
 
 /// The board's open cards that match `query`, best first, never `here`, the
-/// card being written on, and only those in a column `shows` lets through.
-async fn card_candidates(
-    work: &WorkGraph,
+/// card being written on, and only those `sight` sees, each asked before its
+/// title is read.
+fn card_candidates(
+    head: &WorkHead,
+    sight: &Sight,
     query: &str,
     here: Option<&KanbanFreeCard>,
-    shows: impl Fn(&str) -> bool,
 ) -> Result<Vec<LinkCandidate>, LinksError> {
-    let mut cards: Vec<(u8, String, String, String)> = work
-        .nodes_of(hylla_work::WorkNodeKind::Card)
-        .await?
-        .into_iter()
-        .filter(|c| !c.archived)
+    let mut cards: Vec<(u8, String, String, String)> = Vec::new();
+    for id in head.ids_of(hylla_work::WorkNodeKind::Card) {
         // A link from a card to itself goes nowhere it is not already.
-        .filter(|c| here.is_none_or(|h| h.id != c.id.as_str()))
-        .filter_map(|c| {
-            let column = c.column?;
-            let title = c.title.unwrap_or_default();
-            Some((
-                rank(query, &title, "")?,
-                title,
-                c.id.as_str().to_owned(),
-                column,
-            ))
-        })
-        .filter(|(_, _, _, column)| shows(column))
-        .collect();
+        if here.is_some_and(|h| h.id == id.as_str())
+            || !sight.sees(head, None, Subject::Card(&id))?
+        {
+            continue;
+        }
+        let c = head.node(&id)?;
+        if c.archived {
+            continue;
+        }
+        let Some(column) = c.column else { continue };
+        let title = c.title.unwrap_or_default();
+        if let Some(at) = rank(query, &title, "") {
+            cards.push((at, title, id.as_str().to_owned(), column));
+        }
+    }
     cards.sort();
     Ok(cards
         .into_iter()
@@ -389,12 +390,15 @@ async fn card_candidates(
 /// The entries on `card` that match `query`, best first: its comments, each
 /// question with its answers, and its outcomes, each naming the card.
 fn comment_candidates(card: &KanbanFreeCard, query: &str) -> Vec<LinkCandidate> {
+    // As the reader sees it render: a link or a mention is its words, never
+    // its `./ref/<key>`.
+    let first_line = |text: &str| hylla_work::plain_words(text.lines().next().unwrap_or_default());
     let entry = |e: &KanbanEntry, kind: &str| LinkCandidate::Comment {
         id: e.id.clone(),
         card_id: card.id.clone(),
         entry: kind.to_owned(),
         author: e.author.clone(),
-        first_line: e.body.lines().next().unwrap_or_default().to_owned(),
+        first_line: first_line(&e.body),
     };
     let mut entries: Vec<LinkCandidate> = Vec::new();
     for c in &card.comments {
@@ -408,8 +412,8 @@ fn comment_candidates(card: &KanbanFreeCard, query: &str) -> Vec<LinkCandidate> 
             author: q.author.clone(),
             first_line: q
                 .title
-                .clone()
-                .unwrap_or_else(|| q.body.lines().next().unwrap_or_default().to_owned()),
+                .as_deref()
+                .map_or_else(|| first_line(&q.body), hylla_work::plain_words),
         });
         for a in &q.answers {
             entries.push(entry(a, "answer"));

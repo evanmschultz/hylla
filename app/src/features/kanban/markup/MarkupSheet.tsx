@@ -60,6 +60,8 @@ export interface SheetCopy {
 export interface MarkupSheetProps {
   client: HyllaClient;
   cardId: string;
+  /** The card's title, as a link to one of its own comments names it. */
+  cardTitle: string;
   /** The file the copies were made from. */
   originalName: string;
   copies: readonly SheetCopy[];
@@ -220,6 +222,7 @@ function CopyPicture({
 export function MarkupSheet({
   client,
   cardId,
+  cardTitle,
   originalName,
   copies,
   choices,
@@ -321,7 +324,7 @@ export function MarkupSheet({
             testId="markup-comment-form"
             label="Comment"
             recipients={{ picked: to, choices, onChange: setTo }}
-            linking={{ links, setLinks, cardId }}
+            linking={{ links, setLinks, cardId, cardTitle }}
             text={text}
             setText={setText}
             files={files}

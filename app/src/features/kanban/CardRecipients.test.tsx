@@ -67,15 +67,18 @@ function panel(
     version: "v8",
     archived: false,
   }),
+  card: KanbanFreeCard = boardCard(),
+  aliases: Record<string, string> = {},
 ) {
   const d = desktop({ hylla_card_edit: edit });
   const onMoved = vi.fn();
   render(
     <KanbanCardDetail
-      card={boardCard()}
+      card={card}
       person="developer"
       recipientsDefault={["lead"]}
       participants={["lead", "planner", "valv"]}
+      aliases={aliases}
       client={d.client}
       onAnswered={vi.fn()}
       onClose={vi.fn()}
@@ -109,6 +112,40 @@ describe("who a card goes to", () => {
     expect(
       screen.queryByRole("group", { name: "Who gets this card" }),
     ).toBeNull();
+  });
+
+  it("never offers the card's maker, by any of its names: a card never reaches who made it, and the desktop refuses it", () => {
+    const edit: Answer = () => ({
+      card_id: CARD,
+      column: "todo",
+      version: "v8",
+      archived: false,
+    });
+    panel(edit, { ...boardCard(), author: "planner" });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Change who gets this card" }),
+    );
+    let group = screen.getByRole("group", { name: "Who gets this card" });
+    expect(
+      within(group).queryByRole("checkbox", { name: "planner" }),
+    ).toBeNull();
+    expect(within(group).getByRole("checkbox", { name: "lead" })).toBeTruthy();
+    cleanup();
+
+    // Made under an older name of one now offered under its current name.
+    panel(
+      edit,
+      { ...boardCard(), author: "orchestrator" },
+      { orchestrator: "valv" },
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Change who gets this card" }),
+    );
+    group = screen.getByRole("group", { name: "Who gets this card" });
+    expect(within(group).queryByRole("checkbox", { name: "valv" })).toBeNull();
+    expect(
+      within(group).getByRole("checkbox", { name: "planner" }),
+    ).toBeTruthy();
   });
 
   it("saves nothing when nothing changed, and Cancel puts the names back", async () => {

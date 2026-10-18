@@ -18,6 +18,7 @@ mod notice;
 mod search;
 /// Settings changes an agent asks for, decided by the person.
 pub mod settings_request;
+mod sight;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -49,6 +50,7 @@ pub use search::{
     MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
 };
 pub use settings_request::{AskedChange, SettingsApproval, SettingsCall};
+pub use sight::{Place, Reader, Sight, Subject};
 
 use camino::Utf8Path;
 use futures::TryStreamExt;

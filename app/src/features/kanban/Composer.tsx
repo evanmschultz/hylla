@@ -77,6 +77,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -93,6 +94,7 @@ import {
   opensPicker,
   putInBox,
 } from "./LinkPicker";
+import { MentionMirror } from "./MentionMirror";
 import {
   MentionList,
   mentionMatches,
@@ -100,6 +102,12 @@ import {
   mentionQuery,
   opensMention,
 } from "./MentionPicker";
+import {
+  fromShown,
+  mentionWords,
+  putMention,
+  viewMentions,
+} from "./mentionView";
 
 /** Marks every composer, so the card treats typing in any of them alike. */
 export const COMPOSER = "[data-composer]";
@@ -1684,8 +1692,18 @@ export function Composer({
     }
     wasSending.current = sending;
   }, [sending, text, phone]);
+  // The box shows each picked mention as its name; `text` keeps its link
+  // (`mentionView.ts`). Every place in the box is a place in `view.shown`.
+  const linkList = linking?.links;
+  const view = useMemo(
+    () => viewMentions(text, linkList ?? []),
+    [text, linkList],
+  );
+  const fromBox = (value: string): string => fromShown(text, view, value);
+  // The names' highlight lies under the box, so the box goes clear.
+  const highlighted = view.spans.length > 0 && !previewing;
   const mark = (m: MarkdownMark) => (): void => {
-    if (box.current !== null) setText(applyMark(box.current, m));
+    if (box.current !== null) setText(fromBox(applyMark(box.current, m)));
   };
   // Where the `[[` that opened the picker starts, while it is open.
   const [linkAt, setLinkAt] = useState<number | null>(null);
@@ -1703,7 +1721,9 @@ export function Composer({
   // Older names find the one they lead to, as the "To" list's names do.
   const mentionAliases = useBoardNames().aliases;
   const mentionQueryNow =
-    mention === null ? null : mentionQuery(text, mention.at, mention.caret);
+    mention === null
+      ? null
+      : mentionQuery(view.shown, mention.at, mention.caret);
   const mentionNames =
     mentionQueryNow === null
       ? NO_NAMES
@@ -1743,7 +1763,7 @@ export function Composer({
       linking !== undefined &&
       linkAt === null &&
       typedKey &&
-      opensPicker(text, next, caret)
+      opensPicker(view.shown, next, caret)
     ) {
       setMention(null);
       setLinkAt(caret - 2);
@@ -1752,7 +1772,7 @@ export function Composer({
       recipients !== undefined &&
       linkAt === null &&
       typedKey &&
-      opensMention(text, next, caret) &&
+      opensMention(view.shown, next, caret) &&
       mentionChoices.length > 0
     ) {
       setMention({ at: caret - 1, caret });
@@ -1760,7 +1780,7 @@ export function Composer({
     } else {
       followMention(next, caret);
     }
-    setText(next);
+    setText(fromBox(next));
   };
   const onBoxSelect = (e: { currentTarget: HTMLTextAreaElement }): void => {
     const b = e.currentTarget;
@@ -1773,10 +1793,14 @@ export function Composer({
     const from = mention.at;
     const to = Math.max(from + 1, mention.caret);
     setMention(null);
-    const key = nextKey(linking.links, b.value);
+    const key = nextKey(linking.links, text);
     const spaced = /\s/.test(b.value[to] ?? "") ? "" : " ";
+    const words = mentionWords(name);
     b.focus();
-    setText(putInBox(b, from, to, `${linkMarkdown(`@${name}`, key)}${spaced}`));
+    // The box takes the name as one typed edit, so one Undo takes it out;
+    // the text keeps the link the name stands for.
+    putInBox(b, from, to, `${words}${spaced}`);
+    setText(putMention(text, view, from, to, linkMarkdown(words, key), spaced));
     linking.setLinks((was) => [
       ...was,
       { key, target: { kind: "person", name } },
@@ -1828,7 +1852,7 @@ export function Composer({
   const pickLink = (label: string, target: LinkRequestTarget): void => {
     const b = box.current;
     if (b === null || linking === undefined || linkAt === null) return;
-    const key = nextKey(linking.links, b.value);
+    const key = nextKey(linking.links, text);
     const [from, to] = linkSpan(b, linkAt);
     // Where the `[[` went, the link starts a word of its own: run on to the
     // text before it, its label read as part of that word.
@@ -1836,7 +1860,9 @@ export function Composer({
     setLinkAt(null);
     b.focus();
     setText(
-      putInBox(b, from, to, `${apart ? " " : ""}${linkMarkdown(label, key)}`),
+      fromBox(
+        putInBox(b, from, to, `${apart ? " " : ""}${linkMarkdown(label, key)}`),
+      ),
     );
     linking.setLinks((was) => [...was, { key, target }]);
   };
@@ -1848,7 +1874,7 @@ export function Composer({
     b.focus();
     const [, after] = linkSpan(b, at);
     if (query === "") b.setSelectionRange(after, after);
-    else setText(putInBox(b, after, after, query));
+    else setText(fromBox(putInBox(b, after, after, query)));
   };
   // Declared on the box and its preview only: a field beside them, such as a
   // new card's title, is plain text and gets no Markdown keys.
@@ -2585,14 +2611,19 @@ export function Composer({
         hidden={fold?.folded === true}
         className="flex flex-col gap-1.5"
       >
-        <div ref={declareKeys} data-composer-box="" className="flex flex-col">
+        <div
+          ref={declareKeys}
+          data-composer-box=""
+          className="relative flex flex-col"
+        >
+          {highlighted && <MentionMirror box={box} view={view} />}
           <Textarea
             id={boxId}
             ref={attachBox}
             aria-labelledby={
               namedBy === undefined ? undefined : `${boxId}-to ${namedBy.id}`
             }
-            value={text}
+            value={view.shown}
             // Held while its text is sent, never disabled: WebKit moves focus
             // off a focused box that is disabled, to the page, and enabling
             // it again brings none back, so on the phone the keyboard and the
@@ -2639,7 +2670,7 @@ export function Composer({
             // Brought into view clear of the pinned label line and "To" row.
             // Held, its words are not faded: they stay readable at AA while
             // they send, and Send's own label already says it is sending.
-            className="min-h-0 scroll-mt-[var(--composer-top,0px)] px-4 aria-busy:cursor-progress"
+            className={`min-h-0 scroll-mt-[var(--composer-top,0px)] px-4 aria-busy:cursor-progress ${highlighted ? "relative bg-transparent" : ""}`}
             hidden={previewing}
           />
           {previewing && (

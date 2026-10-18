@@ -12,7 +12,8 @@ use hylla_settings::{SettingsDb, SettingsError};
 use hylla_storage::StorageError;
 use hylla_work::{
     AddressError, Author, CopyOf, DEVELOPER, EntryMeta, ItemLinks, LineRange, NewAttachment,
-    NewCard, NewLink, NewLinkTarget, NewWorkNode, WorkError, WorkGraph, WorkNode, WorkNodeKind,
+    NewCard, NewLink, NewLinkTarget, NewWorkNode, Reader, Sight, Subject, WorkError, WorkGraph,
+    WorkNode, WorkNodeKind,
 };
 
 use crate::attachment_save::{
@@ -376,6 +377,10 @@ async fn resolve_item_links(
             .collect(),
         None => Vec::new(),
     };
+    // Every target passes the one access check, keyed on the person writing,
+    // before it is resolved (DL-691 item 3).
+    let sight = Sight::of(Reader::Person, &hylla_work::board_columns(settings).await?);
+    let head = work.head().await?;
     let mut made = Vec::new();
     for LinkRequest { key, target } in links {
         let bad = |reason: String| CardWriteError::BadLink {
@@ -385,10 +390,28 @@ async fn resolve_item_links(
         let node = |id: &str| {
             crate::parse_node_id(id).map_err(|e| bad(format!("{id:?} is not a node id: {e}")))
         };
+        // Said as an id that names nothing, so a refusal shows nothing of
+        // what the writer may not see.
+        let seen = |subject: Subject<'_>, id: &str| -> Result<(), CardWriteError> {
+            if sight.sees(&head, None, subject)? {
+                Ok(())
+            } else {
+                Err(bad(format!("nothing on the board has the id {id:?}")))
+            }
+        };
         let target = match target {
-            LinkRequestTarget::Card { id } => NewLinkTarget::Card(node(&id)?),
-            LinkRequestTarget::Comment { id } => NewLinkTarget::Comment(node(&id)?),
+            LinkRequestTarget::Card { id } => {
+                let card = node(&id)?;
+                seen(Subject::Card(&card), &id)?;
+                NewLinkTarget::Card(card)
+            }
+            LinkRequestTarget::Comment { id } => {
+                let entry = node(&id)?;
+                seen(Subject::Entry(&entry), &id)?;
+                NewLinkTarget::Comment(entry)
+            }
             LinkRequestTarget::Person { name, id } => {
+                seen(Subject::Person, &name)?;
                 let found = hylla_work::mention_id(settings, &names, &name)
                     .await?
                     .ok_or_else(|| bad(format!("no one on this board is called {name:?}")))?;
@@ -409,6 +432,7 @@ async fn resolve_item_links(
                 lines,
                 branch,
             } => {
+                seen(Subject::ProjectFile, &path)?;
                 let lines = lines
                     .map(|l| LineRange::new(l.start, l.end))
                     .transpose()

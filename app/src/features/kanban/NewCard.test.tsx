@@ -424,7 +424,8 @@ describe("a new card", () => {
         .map((o) => o.textContent),
     ).toEqual(["planner"]);
     fireEvent.keyDown(details, { key: "Enter" });
-    expect(details.value).toBe("Ask [@planner](./ref/r1) ");
+    // The box shows the name; the card's text keeps the link it stands for.
+    expect(details.value).toBe("Ask @planner ");
     fireEvent.click(within(form).getByRole("button", { name: "Create card" }));
     await waitFor(() =>
       expect(d.calls("hylla_card_create")).toEqual([

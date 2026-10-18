@@ -178,7 +178,7 @@ describe("typing @ in the box", () => {
     fireEvent.keyDown(box, { key: "ArrowUp" });
     fireEvent.keyDown(box, { key: "Enter" });
     expect(list()).toBeNull();
-    expect(box.value).toBe("Ask [@planner](./ref/r1) ");
+    expect(box.value).toBe("Ask @planner ");
     expect(chips(form)).toEqual(["lead", "planner"]);
     typeKeys(box, "please look.");
     await send(form);
@@ -199,7 +199,7 @@ describe("typing @ in the box", () => {
     const down = fireEvent.mouseDown(option);
     expect(down).toBe(false);
     fireEvent.click(option);
-    expect(box.value).toBe("[@valv](./ref/r1) ");
+    expect(box.value).toBe("@valv ");
     expect(chips(form)).toEqual(["lead", "valv"]);
     expect(document.activeElement).toBe(box);
   });
@@ -291,9 +291,7 @@ describe("typing @ in the box", () => {
     }) as unknown as typeof document.execCommand;
     try {
       fireEvent.keyDown(box, { key: "Enter" });
-      expect(inserts).toEqual([
-        { text: "[@planner](./ref/r1) ", from: 4, to: 9 },
-      ]);
+      expect(inserts).toEqual([{ text: "@planner ", from: 4, to: 9 }]);
     } finally {
       // biome-ignore lint/suspicious/noExplicitAny: jsdom has no execCommand of its own.
       delete (document as any).execCommand;
@@ -304,7 +302,7 @@ describe("typing @ in the box", () => {
     const { box, form, sent } = panel();
     typeKeys(box, "Ask @plan");
     fireEvent.keyDown(box, { key: "Enter" });
-    expect(box.value).toBe("Ask [@planner](./ref/r1) ");
+    expect(box.value).toBe("Ask @planner ");
     fireEvent.change(box, { target: { value: "Ask planner." } });
     await send(form);
     expect(sent()[0]).toMatchObject({ text: "Ask planner." });
@@ -336,6 +334,47 @@ describe("typing @ in the box", () => {
     expect(sendButton.getAttribute("aria-disabled")).toBe("true");
     await send(form);
     expect(sent()).toHaveLength(0);
+  });
+
+  it("shows a pick as the name, highlighted, never as link syntax; the link still sends", async () => {
+    const { box, form, sent } = panel();
+    typeKeys(box, "Ask @plan");
+    fireEvent.keyDown(box, { key: "Enter" });
+    typeKeys(box, "and @va");
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(box.value).toBe("Ask @planner and @valv ");
+    expect(box.value).not.toMatch(/\]\(|\.\/ref\/|\[/);
+    const marks = [...form.querySelectorAll("[data-mention-shown]")];
+    expect(marks.map((m) => m.textContent)).toEqual(["@planner", "@valv"]);
+    expect(marks.every((m) => m.closest("[aria-hidden='true']"))).toBe(true);
+    typeKeys(box, "now.");
+    await send(form);
+    expect(sent()[0]).toMatchObject({
+      text: "Ask [@planner](./ref/r1) and [@valv](./ref/r2) now.",
+      links: [
+        { key: "r1", target: { kind: "person", name: "planner" } },
+        { key: "r2", target: { kind: "person", name: "valv" } },
+      ],
+    });
+  });
+
+  it("an edit before a mention keeps it; one inside its name makes it plain words", async () => {
+    const { box, form, sent } = panel();
+    typeKeys(box, "@plan");
+    fireEvent.keyDown(box, { key: "Enter" });
+    typeKeys(box, "look");
+    fireEvent.change(box, { target: { value: `Hi ${box.value}` } });
+    expect(box.value).toBe("Hi @planner look");
+    expect(
+      [...form.querySelectorAll("[data-mention-shown]")].map(
+        (m) => m.textContent,
+      ),
+    ).toEqual(["@planner"]);
+    fireEvent.change(box, { target: { value: "Hi @plaXnner look" } });
+    expect(form.querySelectorAll("[data-mention-shown]")).toHaveLength(0);
+    await send(form);
+    expect(sent()[0]).toMatchObject({ text: "Hi @plaXnner look" });
+    expect(sent()[0].links ?? []).toEqual([]);
   });
 
   it("types fast past an @ that matches no one, losing no key", () => {

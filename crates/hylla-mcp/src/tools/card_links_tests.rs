@@ -660,6 +660,109 @@ async fn a_comment_on_a_private_card_cannot_be_linked() {
     );
 }
 
+/// A link to a card, and to a comment on it, made while the card was open, reads back as unseen
+/// once its column is the person's alone: the link is there, and nothing of what it points at is
+/// said to an agent, not its key and not its id (DL-691 item 2).
+#[tokio::test]
+async fn a_link_to_what_turned_private_reads_as_unseen() {
+    let w = World::new().await;
+    w.settings
+        .board_column_add("mine", None)
+        .await
+        .expect("a column");
+    let work = WorkGraph::open_at(&w.work_db, &cascade(STORAGE_WRITE_DEFAULTS_TOML))
+        .await
+        .expect("work.db");
+    let secret = work
+        .create_card(
+            NewCard {
+                key: "secret-card".into(),
+                author: Author::new("developer").expect("author"),
+                title: "Mine".into(),
+                column: "mine".into(),
+                body: "b".into(),
+                to: Vec::new(),
+            },
+            &hylla_work::DeclaredColumns::new(["mine"]).expect("columns"),
+        )
+        .await
+        .expect("a card in it");
+    let said = work
+        .create_entry(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "secret-comment".into(),
+                author: Author::new("developer").expect("author"),
+                body: "mine".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, secret.id.clone())],
+            EntryMeta::default(),
+        )
+        .await
+        .expect("a comment on it");
+    let orch = w.orch().await;
+    orch.run_card_comment(comment(
+        "[that card](./ref/c) and [that comment](./ref/m) and [here](./ref/h)",
+        vec![
+            link(
+                "c",
+                LinkTargetWire::Card {
+                    card_id: "secret-card".into(),
+                },
+            ),
+            link(
+                "m",
+                LinkTargetWire::Comment {
+                    node_id: said.id.to_string(),
+                },
+            ),
+            link(
+                "h",
+                LinkTargetWire::Card {
+                    card_id: CARD.into(),
+                },
+            ),
+        ],
+    ))
+    .await
+    .expect("linked while the card was open");
+    w.settings
+        .board_column_set_private("mine", true)
+        .await
+        .expect("private");
+
+    let card = w.card(&orch).await;
+    let linked = card
+        .comments
+        .iter()
+        .find(|c| !c.links.is_empty())
+        .expect("the linking comment");
+    assert_eq!(
+        linked.links,
+        vec![
+            LinkDto {
+                key: "c".into(),
+                target: LinkTargetDto::Unseen,
+            },
+            LinkDto {
+                key: "m".into(),
+                target: LinkTargetDto::Unseen,
+            },
+            LinkDto {
+                key: "h".into(),
+                target: LinkTargetDto::Card {
+                    card_id: CARD.into(),
+                    node_id: card.node_id.clone(),
+                },
+            },
+        ]
+    );
+    let read = serde_json::to_string(&linked.links).expect("json");
+    assert!(!read.contains("secret"), "{read}");
+    assert!(!read.contains(&said.id.to_string()), "{read}");
+}
+
 /// A file from outside the project is copied in to be linked; when a later link in the same write
 /// is refused, the copy goes again: no file is left in the project and nothing is attached.
 #[tokio::test]

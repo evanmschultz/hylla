@@ -1720,3 +1720,36 @@ async fn a_cards_recipients_change_with_a_line_naming_who() {
     assert_eq!(said[2].to, ["builder"], "told once, by the line");
     assert_eq!(back.to, ["planner", "builder"]);
 }
+
+/// A declared default recipient taken off a card hears nothing more, even
+/// though every line on the board goes to the defaults (DL-688 item 2). The
+/// one removing them is someone else, so only the removal keeps them off the
+/// line.
+#[tokio::test]
+async fn a_default_recipient_removed_from_a_card_is_not_sent_the_line() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let c = card(&s, "d", "backlog").await;
+    let both = board
+        .set_recipients(
+            &now(&s, &c).await,
+            &developer(),
+            vec!["orchestrator".to_owned(), "planner".to_owned()],
+        )
+        .await
+        .expect("added");
+    assert_eq!(both.to, ["orchestrator", "planner"]);
+
+    let without = board
+        .set_recipients(&both, &developer(), vec!["planner".to_owned()])
+        .await
+        .expect("removed");
+    assert_eq!(without.to, ["planner"]);
+    let said = lines(&s, &c).await;
+    assert_eq!(said[1].body, "Removed orchestrator.");
+    assert!(
+        !said[1].to.iter().any(|n| n == "orchestrator"),
+        "the removed default hears nothing more: {:?}",
+        said[1].to
+    );
+}

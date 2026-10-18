@@ -54,11 +54,14 @@ export function CardRecipients({
   const [draft, setDraft] = useState<string[]>(now);
   const [saving, setSaving] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
-  // Every name offered, and any the card goes to that is offered no more.
+  // Every name offered, and any the card goes to that is offered no more;
+  // never who made it, by any name: a card never reaches its maker, and the
+  // desktop refuses that name.
+  const maker = currentName(card.author, { aliases });
   const offered = [
     ...choices.map((n) => currentName(n, { aliases })),
     ...now,
-  ].filter((n, i, all) => all.indexOf(n) === i);
+  ].filter((n, i, all) => n !== maker && all.indexOf(n) === i);
   const begin = (): void => {
     setDraft(now);
     setRefused(null);

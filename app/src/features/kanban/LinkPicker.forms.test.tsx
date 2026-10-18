@@ -87,7 +87,21 @@ function hostCard(): KanbanFreeCard {
 
 /** The cards the picker offers, those whose title holds the query. */
 function candidates({ request }: Record<string, unknown>): LinkCandidates {
-  const query = (request as { query: string }).query.toLowerCase();
+  const asked = request as { query: string; mode?: string; in_card?: string };
+  if (asked.mode === "comment" && asked.in_card === CARD) {
+    const items = [
+      {
+        kind: "comment" as const,
+        id: "hylla.work@main/comment/own",
+        card_id: CARD,
+        entry: "comment" as const,
+        author: "planner",
+        first_line: "On the host card.",
+      },
+    ];
+    return { mode: "comment", items, start: 0, total: items.length };
+  }
+  const query = asked.query.toLowerCase();
   const items = [
     { kind: "card" as const, id: TARGET, title: "Target card", column: "todo" },
     { kind: "card" as const, id: OTHER, title: "Other card", column: "todo" },
@@ -175,6 +189,39 @@ function boxOf(form: HTMLElement): HTMLTextAreaElement {
   const boxes = within(form).getAllByRole("textbox");
   return boxes[boxes.length - 1] as HTMLTextAreaElement;
 }
+
+/** Types `[[`, picks this card in the Comment mode, then its one comment. */
+async function linkOwnComment(form: HTMLElement): Promise<string> {
+  const box = boxOf(form);
+  box.focus();
+  typeInBox(box, "[[");
+  await within(form).findByRole("combobox", { name: "Link to" });
+  fireEvent.click(within(form).getByRole("tab", { name: "Comment" }));
+  fireEvent.click(
+    await within(form).findByRole("option", { name: /This card/ }),
+  );
+  fireEvent.click(
+    await within(form).findByRole("option", { name: /On the host card/ }),
+  );
+  await waitFor(() => expect(box.value).toContain("](./ref/"));
+  return box.value;
+}
+
+describe("a comment linked on its own card", () => {
+  it("names the card by its title in the comment box, never as 'this card'", async () => {
+    const d = desk();
+    panel(d.client);
+    const text = await linkOwnComment(commentForm());
+    expect(text).toBe("[Comment by planner on Host](./ref/r1)");
+  });
+
+  it("names the card by its title in the reply box too", async () => {
+    const d = desk();
+    panel(d.client);
+    const text = await linkOwnComment(screen.getByTestId("kanban-answer-form"));
+    expect(text).toBe("[Comment by planner on Host](./ref/r1)");
+  });
+});
 
 describe("what each form sends with a picked link", () => {
   it("a comment sends the link it picked", async () => {

@@ -382,6 +382,30 @@ async fn the_picker_offers_cards_and_comments_by_the_rules() {
     )
     .await
     .expect("comment");
+    // A mention in its first line: offered as the words it renders to.
+    card_comment(
+        &w.work,
+        &w.settings,
+        &person(),
+        CardCommentRequest {
+            card_id: open.clone(),
+            key: "c2".to_owned(),
+            text: "[@planner](./ref/p) see this\nmore".to_owned(),
+            to: Some(vec!["planner".to_owned()]),
+            attachments: Vec::new(),
+            markups: Vec::new(),
+            label: None,
+            links: vec![LinkRequest {
+                key: "p".to_owned(),
+                target: LinkRequestTarget::Person {
+                    name: "planner".to_owned(),
+                    id: None,
+                },
+            }],
+        },
+    )
+    .await
+    .expect("a comment with a mention");
 
     let cards = |page: &LinkCandidates| -> Vec<String> {
         page.items
@@ -449,6 +473,11 @@ async fn the_picker_offers_cards_and_comments_by_the_rules() {
                     if entry == "comment" && first_line == "the plan is ready"
                         && author == "developer" && *card_id == open)),
             "{writing_on:?}: {comments:?}"
+        );
+        assert!(
+            comments.items.iter().any(|c| matches!(c,
+                LinkCandidate::Comment { first_line, .. } if first_line == "@planner see this")),
+            "a mention reads as its words, never its link: {comments:?}"
         );
     }
     assert!(

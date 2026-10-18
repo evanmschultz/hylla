@@ -715,6 +715,7 @@ const DOCK_WHAT = "comment box";
  */
 function AnswerForm({
   cardId,
+  cardTitle,
   question,
   headingId,
   client,
@@ -729,6 +730,8 @@ function AnswerForm({
   choices,
 }: {
   cardId: string;
+  /** The card's title, as a link to one of its own comments names it. */
+  cardTitle: string;
   question: KanbanQuestion;
   /** Who the reply goes to unless the person picks otherwise. */
   defaultTo: readonly string[];
@@ -1061,7 +1064,7 @@ function AnswerForm({
       previewUnder={QUESTION_LEVEL}
       maxLines={COMPOSER_MAX_LINES}
       // A settings decision carries words only.
-      linking={asks ? undefined : { links, setLinks, cardId }}
+      linking={asks ? undefined : { links, setLinks, cardId, cardTitle }}
       boxRef={boxRef}
       notices={notices}
       refused={refused}
@@ -1194,7 +1197,9 @@ function linkOpener(
                 how: "press",
               });
       }
+      // A person is not a link; what the reader may not see opens nothing.
       case "person":
+      case "unseen":
         return null;
     }
   };
@@ -1715,6 +1720,7 @@ export function commentDraftKey(cardId: string): string {
  */
 function CommentForm({
   cardId,
+  cardTitle,
   client,
   onSaved,
   onSending,
@@ -1725,6 +1731,8 @@ function CommentForm({
   choices,
 }: {
   cardId: string;
+  /** The card's title, as a link to one of its own comments names it. */
+  cardTitle: string;
   client: HyllaClient;
   /** The comment landed, as this node, to `sentTo`, so the board is stale. */
   onSaved: (nodeId: string, sentTo: readonly string[]) => void;
@@ -1808,7 +1816,7 @@ function CommentForm({
       previewOf="your comment"
       previewUnder={SECTION_LEVEL}
       maxLines={COMPOSER_MAX_LINES}
-      linking={{ links, setLinks, cardId }}
+      linking={{ links, setLinks, cardId, cardTitle }}
       refused={
         failure !== null && (
           <SendRefused
@@ -4212,6 +4220,7 @@ export function KanbanCardDetail({
                 <AnswerForm
                   key={replyTo.id}
                   cardId={card.id}
+                  cardTitle={title}
                   question={replyTo}
                   headingId={replyName?.id ?? titleId}
                   client={client}
@@ -4231,6 +4240,7 @@ export function KanbanCardDetail({
                 <CommentForm
                   key={card.id}
                   cardId={card.id}
+                  cardTitle={title}
                   client={client}
                   boxRef={dockBox}
                   dock={dock()}
@@ -4291,6 +4301,7 @@ export function KanbanCardDetail({
           <PhoneMarkupSheet
             client={client}
             cardId={card.id}
+            cardTitle={title}
             choices={choices}
             defaultTo={commentRecipients}
             onSent={markupSent}
@@ -4298,6 +4309,7 @@ export function KanbanCardDetail({
           <DesktopMarkupSheet
             client={client}
             cardId={card.id}
+            cardTitle={title}
             choices={choices}
             defaultTo={commentRecipients}
             onSent={markupSent}
