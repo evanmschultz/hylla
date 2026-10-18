@@ -62,6 +62,16 @@ pub struct Job {
     pub if_expr: Option<String>,
     pub body: String,
     pub steps: Vec<Step>,
+    /// The job's `strategy:` block, when it has one.
+    pub strategy: Option<Strategy>,
+}
+
+/// A job's `strategy:`: its own keys, and the keys directly under `matrix:` with their values as
+/// written (a block value below a key reads as empty).
+#[derive(Clone, Debug, Default)]
+pub struct Strategy {
+    pub keys: Vec<(String, String)>,
+    pub matrix: Vec<(String, String)>,
 }
 
 #[derive(Debug, Default)]
@@ -383,11 +393,49 @@ fn parse_job(id: &str, ls: &[Line<'_>]) -> Result<Job> {
             "if" => job.if_expr = Some(unquote(value)),
             "runs-on" => job.runs_on = Some(unquote(value)),
             "steps" => job.steps = parse_steps(body)?,
+            "strategy" => job.strategy = Some(parse_strategy(body)?),
             _ => {}
         }
         i += 1 + body.len();
     }
     Ok(job)
+}
+
+/// The `key: value` lines of `ls` at its first significant indent, each with its block below.
+fn mapping<'b, 'a>(ls: &'b [Line<'a>]) -> Result<Vec<(String, String, &'b [Line<'a>])>> {
+    let Some(ki) = ls.iter().find(|l| l.significant()).map(|l| l.indent) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < ls.len() {
+        let l = &ls[i];
+        if !l.significant() || l.indent > ki {
+            i += 1;
+            continue;
+        }
+        let text = match action_pins::comment_at(l.text) {
+            Some(c) => l.text[..c].trim_end(),
+            None => l.text,
+        };
+        let (key, value) =
+            split_key(text).with_context(|| format!("line {}: expected `key:`", l.no))?;
+        let body = block(ls, i, ki);
+        out.push((key.to_owned(), value.to_owned(), body));
+        i += 1 + body.len();
+    }
+    Ok(out)
+}
+
+fn parse_strategy(ls: &[Line<'_>]) -> Result<Strategy> {
+    let mut s = Strategy::default();
+    for (key, value, body) in mapping(ls)? {
+        if key == "matrix" {
+            s.matrix = mapping(body)?.into_iter().map(|(k, v, _)| (k, v)).collect();
+        }
+        s.keys.push((key, value));
+    }
+    Ok(s)
 }
 
 fn parse_steps(ls: &[Line<'_>]) -> Result<Vec<Step>> {
@@ -469,6 +517,76 @@ const TEST_PACKAGES_OUTPUT: &str = "test_packages";
 
 fn test_packages_env() -> String {
     format!("{TEST_PACKAGES_ENV}: ${{{{ needs.{SELECTOR_JOB}.outputs.{TEST_PACKAGES_OUTPUT} }}}}")
+}
+
+/// The env line each e2e shard's entry step reads its `<index>/<total>` through.
+fn e2e_shard_env() -> String {
+    format!(
+        "{}: ${{{{ matrix.shard }}}}/{}",
+        ci_job::E2E_SHARD_ENV,
+        ci_job::E2E_SHARDS
+    )
+}
+
+/// Problems with the hosted e2e job's sharding. Its matrix is one key, `shard`, listing exactly
+/// `1..=E2E_SHARDS`: a shard missing from the list is a part of the matrix no runner runs, and an
+/// extra key, `include` or `exclude` reshapes the shards out of this rule's sight. The total each
+/// shard is handed is the same number, or some tests run twice and others never. `fail-fast` is
+/// off so one red shard cannot cancel the others' verdicts, and the name carries the total so a
+/// stale one is visible. The roll-up needing `e2e` covers every shard: a matrix job's result is
+/// all of its shards'.
+fn e2e_shard_problems(file: &str, job: &Job) -> Vec<String> {
+    let n = ci_job::E2E_SHARDS;
+    let mut out = Vec::new();
+    let mut say = |what: String| {
+        out.push(format!(
+            "{file}: job `{}` {what} (E2E_SHARDS = {n} in xtask/src/ci_job.rs)",
+            job.id
+        ))
+    };
+    let list: Vec<String> = (1..=n).map(|i| i.to_string()).collect();
+    let want_matrix = vec![("shard".to_owned(), format!("[{}]", list.join(", ")))];
+    match &job.strategy {
+        None => say("must shard by a `strategy:` matrix".to_owned()),
+        Some(s) => {
+            if s.matrix != want_matrix {
+                say(format!(
+                    "must carry exactly `matrix: {{ shard: {} }}`, found {:?}",
+                    want_matrix[0].1, s.matrix
+                ));
+            }
+            let fail_fast = s.keys.iter().find(|(k, _)| k == "fail-fast");
+            if fail_fast.map(|(_, v)| v.as_str()) != Some("false") {
+                say("must set `fail-fast: false`, so one red shard never cancels the rest".into());
+            }
+            let other: Vec<&str> = s
+                .keys
+                .iter()
+                .map(|(k, _)| k.as_str())
+                .filter(|k| !["fail-fast", "matrix"].contains(k))
+                .collect();
+            if !other.is_empty() {
+                say(format!("must not set {other:?} in its strategy"));
+            }
+        }
+    }
+    let env = e2e_shard_env();
+    let env_lines: Vec<&str> = job
+        .body
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with(&format!("{}:", ci_job::E2E_SHARD_ENV)))
+        .collect();
+    if env_lines != [env.as_str()] {
+        say(format!(
+            "must pass `{env}` to its entry point once, found {env_lines:?}"
+        ));
+    }
+    let name = format!("name: e2e (Playwright · shard ${{{{ matrix.shard }}}}/{n})");
+    if !job.body.lines().any(|l| l.trim() == name) {
+        say(format!("must be named `{name}`"));
+    }
+    out
 }
 
 /// The exact `if:` the roll-up carries: it runs whatever its needs ended as.
@@ -653,6 +771,9 @@ pub fn problems(file: &str, wf: &Workflow) -> Vec<String> {
             }
         }
         out.extend(host_problem(file, job));
+        if job.id == ci_job::E2E && ci_job::job(ci_job::E2E).is_some_and(|j| j.workflow == file) {
+            out.extend(e2e_shard_problems(file, job));
+        }
         let refs_selector = job
             .if_expr
             .as_deref()
@@ -1376,6 +1497,114 @@ mod tests {
         let p = mutated(CI_WORKFLOW, "\n    ci-result:\n", "\n    rollup:\n");
         assert!(
             p.iter().any(|m| m.contains("need the `ci-result` roll-up")),
+            "{p:?}"
+        );
+    }
+
+    /// The e2e matrix is split across shard jobs, and every way a shard can drop out of the
+    /// verdict is red: the roll-up not needing `e2e`, a shard missing from the matrix, a total
+    /// that disagrees with E2E_SHARDS, a matrix reshaped by another key or `include`, fail-fast
+    /// cancelling the other shards, the env line gone, and a stale name.
+    #[test]
+    fn every_e2e_shard_counts_toward_the_roll_up() {
+        let job = |src: &str| {
+            parse(src)
+                .unwrap()
+                .jobs
+                .into_iter()
+                .find(|j| j.id == ci_job::E2E)
+                .unwrap()
+        };
+        let real_e2e = job(&real(CI_WORKFLOW));
+        assert_eq!(
+            e2e_shard_problems(CI_WORKFLOW, &real_e2e),
+            Vec::<String>::new()
+        );
+        let s = real_e2e
+            .strategy
+            .as_ref()
+            .expect("the e2e job has a strategy");
+        assert_eq!(
+            s.matrix,
+            [("shard".to_owned(), "[1, 2, 3, 4, 5, 6]".to_owned())],
+            "the parser reads the matrix"
+        );
+        assert_eq!(
+            ci_job::E2E_SHARDS,
+            6,
+            "the mutations below are written for 6"
+        );
+
+        let p = mutated(CI_WORKFLOW, "            - e2e\n", "");
+        assert!(
+            p.iter()
+                .any(|m| m.contains("`ci-result` must `needs: e2e`")),
+            "{p:?}"
+        );
+        for (from, to, want) in [
+            (
+                "shard: [1, 2, 3, 4, 5, 6]",
+                "shard: [1, 2, 3]",
+                "exactly `matrix",
+            ),
+            (
+                "shard: [1, 2, 3, 4, 5, 6]",
+                "shard: [1, 2, 3, 4, 5, 6, 7]",
+                "exactly `matrix",
+            ),
+            (
+                "                shard: [1, 2, 3, 4, 5, 6]\n",
+                "                shard: [1, 2, 3, 4, 5, 6]\n                include:\n                    \
+                 - shard: 7\n",
+                "exactly `matrix",
+            ),
+            (
+                "                shard: [1, 2, 3, 4, 5, 6]\n",
+                "                shard: [1, 2, 3, 4, 5, 6]\n                os: [a, b]\n",
+                "exactly `matrix",
+            ),
+            (
+                "            fail-fast: false\n",
+                "            fail-fast: true\n",
+                "`fail-fast: false`",
+            ),
+            ("            fail-fast: false\n", "", "`fail-fast: false`"),
+            (
+                "            fail-fast: false\n",
+                "            fail-fast: false\n            max-parallel: 1\n",
+                "must not set [\"max-parallel\"]",
+            ),
+            (
+                "XTASK_CI_E2E_SHARD: ${{ matrix.shard }}/6",
+                "XTASK_CI_E2E_SHARD: ${{ matrix.shard }}/5",
+                "must pass `XTASK_CI_E2E_SHARD",
+            ),
+            (
+                "              env:\n                  XTASK_CI_E2E_SHARD: ${{ matrix.shard }}/6\n",
+                "",
+                "must pass `XTASK_CI_E2E_SHARD",
+            ),
+            (
+                "name: e2e (Playwright · shard ${{ matrix.shard }}/6)",
+                "name: e2e (Playwright · shard ${{ matrix.shard }}/5)",
+                "must be named",
+            ),
+        ] {
+            let p = mutated(CI_WORKFLOW, from, to);
+            assert!(
+                p.iter()
+                    .any(|m| m.contains("job `e2e`") && m.contains(want)),
+                "{from:?} -> {to:?}: {p:?}"
+            );
+        }
+        let p = mutated(
+            CI_WORKFLOW,
+            "        strategy:\n            fail-fast: false\n            matrix:\n                \
+             shard: [1, 2, 3, 4, 5, 6]\n",
+            "",
+        );
+        assert!(
+            p.iter().any(|m| m.contains("must shard by a `strategy:`")),
             "{p:?}"
         );
     }
