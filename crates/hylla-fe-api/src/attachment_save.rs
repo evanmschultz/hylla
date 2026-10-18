@@ -2298,4 +2298,117 @@ mod tests {
             .expect("an agent's file in a trusted repo opens without asking");
         assert_eq!(bytes, b"\x89PNG\r\n\x1a\ntheirs");
     }
+
+    /// DL-680 item 2: a folder marked "don't trust" beats an older per-file
+    /// "trusted" answer for a file in it, and the file is not read; the
+    /// person's own attach in that folder still opens (DL-534).
+    #[tokio::test]
+    async fn a_denied_folder_holds_back_an_old_answer_but_not_the_persons_attach() {
+        let (_root, repo) = repo();
+        let (work, settings, uploads) = (work().await, settings().await, Uploads::default());
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).expect("cols");
+        let person = Author::new("developer").expect("author");
+        let card = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "k".to_owned(),
+                    author: person.clone(),
+                    title: "Shots".to_owned(),
+                    column: "todo".to_owned(),
+                    body: String::new(),
+                    to: Vec::new(),
+                },
+                &cols,
+            )
+            .await
+            .expect("card");
+        let save = |name: &'static str, bytes: &'static [u8]| {
+            whole(&uploads, &work, &settings, &repo, name, bytes)
+        };
+        let mine = save("mine.png", b"\x89PNG\r\n\x1a\nmine")
+            .await
+            .expect("saved");
+        let theirs = save("theirs.png", b"\x89PNG\r\n\x1a\ntheirs")
+            .await
+            .expect("saved");
+        let folder = Path::new(&theirs.path)
+            .parent()
+            .expect("a folder")
+            .to_str()
+            .expect("utf8")
+            .to_owned();
+        assert_eq!(
+            Path::new(&mine.path).parent(),
+            Some(Path::new(&folder)),
+            "both files in one folder, or this proves nothing"
+        );
+
+        // An agent links a file; an older build kept a per-file "trusted"
+        // answer about it, which opens it while no folder says otherwise.
+        let policy = work.attach_policy(AttachPolicy::new(
+            settings
+                .attachment_limits()
+                .await
+                .expect("limits")
+                .expect("declared")
+                .max_bytes,
+        ));
+        let file = AttachmentFile::probe(Path::new(&theirs.path), None, &policy).expect("probe");
+        let agent = Author::new("research-agent").expect("agent");
+        let linked = work
+            .attach(&card.id, agent, file.clone())
+            .await
+            .expect("link");
+        settings
+            .file_trust_set(
+                file.path(),
+                file.sha256(),
+                hylla_settings::TrustDecision::Trusted,
+            )
+            .await
+            .expect("old answer");
+        let state = |id: String| {
+            let (work, settings) = (&work, &settings);
+            async move {
+                crate::work_board::attachment_trust(work, settings, &id)
+                    .await
+                    .expect("facts")
+                    .state
+            }
+        };
+        assert_eq!(state(linked.id.as_str().to_owned()).await, "trusted");
+
+        // The person attaches their own file in the same folder.
+        let added = card_attach(
+            &work,
+            &settings,
+            &person,
+            card.id.as_str(),
+            None,
+            vec![mine.path.clone()],
+        )
+        .await
+        .expect("attach");
+        let own = added[0].attachment_id.clone();
+
+        // The folder is marked "don't trust".
+        settings
+            .trust_set(
+                &folder,
+                hylla_settings::TrustKind::Dir,
+                hylla_settings::TrustDecision::Denied,
+            )
+            .await
+            .expect("deny the folder");
+        assert_eq!(state(linked.id.as_str().to_owned()).await, "denied");
+        assert!(matches!(
+            crate::work_board::attachment_read(&work, &settings, linked.id.as_str()).await,
+            Err(KanbanBoardError::AttachmentUntrusted(_))
+        ));
+        assert_eq!(state(own.clone()).await, "trusted");
+        let (_, bytes) = crate::work_board::attachment_read(&work, &settings, &own)
+            .await
+            .expect("the person's own file opens under a denied folder");
+        assert_eq!(bytes, b"\x89PNG\r\n\x1a\nmine");
+    }
 }

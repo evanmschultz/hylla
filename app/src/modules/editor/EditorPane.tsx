@@ -30,6 +30,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -43,7 +44,9 @@ import {
 import { useFocusAutoSave } from "./lib/autoSave";
 import {
   clampTextZoom,
+  FIND_ROOM_VAR,
   type FileFinder,
+  findRoomOf,
   useCardFileFull,
   useOfferEdit,
   useOfferFinder,
@@ -135,6 +138,53 @@ function editable(on: boolean) {
 // A caret drawn where nothing can be typed reads as a field that ignores the
 // keyboard; a tap that focused the words would otherwise leave one blinking.
 const NO_CARET = EditorView.theme({ ".cm-cursorLayer": { display: "none" } });
+
+/**
+ * Room for Find's bar over a card's file (`FIND_ROOM_VAR`): the code can
+ * scroll its last line above the bar, and a hit brought into view is kept
+ * above it. Outside a card's file the room is 0 and nothing changes.
+ */
+const FIND_ROOM = [
+  EditorView.theme({
+    ".cm-content": {
+      // The editor's own 4 px under the last line, plus the bar's room.
+      paddingBottom: `calc(0.25rem + var(${FIND_ROOM_VAR}, 0rem))`,
+    },
+  }),
+  EditorView.scrollMargins.of((view) => ({ bottom: findRoomOf(view.dom) })),
+];
+
+/**
+ * Where the first line whose top is in view starts: the place to put a
+ * caret that must not scroll the code. A line cut off at the top is passed
+ * over, so the caret is never above the view.
+ */
+export function firstLineInView(view: EditorView, covered = 0): number {
+  const top = Math.max(
+    0,
+    view.scrollDOM.getBoundingClientRect().top + covered - view.documentTop,
+  );
+  const block = view.lineBlockAtHeight(top);
+  if (block.top >= top - 1 || block.to >= view.state.doc.length) {
+    return block.from;
+  }
+  return view.lineBlockAtHeight(block.bottom + 1).from;
+}
+
+/**
+ * How much of the top of the code the controls of a card's file cover while
+ * they show, in px; 0 when they are hidden or the code is not in one.
+ */
+function coveredByControls(view: EditorView): number {
+  const file = view.dom.closest('[data-controls="shown"]');
+  const bar = file?.querySelector('[data-testid="card-file-controls"]');
+  if (bar == null) return 0;
+  return Math.max(
+    0,
+    bar.getBoundingClientRect().bottom -
+      view.scrollDOM.getBoundingClientRect().top,
+  );
+}
 
 function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -438,6 +488,7 @@ export const EditorPane = memo(
         })),
         ...buildSharedExtensions(),
         findMarks,
+        FIND_ROOM,
         indentCompartment.of(DEFAULT_INDENT),
         languageCompartment.of([]),
         lspCompartment.of([]),
@@ -735,12 +786,33 @@ export const EditorPane = memo(
       inCardFile && media !== "pdf" && doc.status === "ready",
     );
     const wasEditing = useRef(editing);
-    useEffect(() => {
+    // Edit and Done change the code's size (a field is drawn at the phone's
+    // floor for fields, `phoneInputs.css`), so the line at the top would
+    // become another; the first line read under the controls is put back
+    // there. Read in a layout effect, before the editor measures the new
+    // size: its line heights are still those of the code being read.
+    // biome-ignore lint/correctness/useExhaustiveDependencies: runs again once the editor exists, as the view is read off a ref
+    useLayoutEffect(() => {
       const view = cmRef.current?.view;
       if (!view) return;
+      const turned = inCardFile && editing !== wasEditing.current;
+      const covered = turned ? coveredByControls(view) : 0;
+      const reading = turned ? firstLineInView(view, covered) : null;
       view.dispatch({
         effects: editCompartment.reconfigure(editable(editing)),
       });
+      if (reading !== null) {
+        view.dispatch({
+          // The caret starts on the line being read: left where it was, it
+          // could be far off screen, and the field taking focus scrolls to it
+          // (seen on the simulator).
+          ...(editing ? { selection: { anchor: reading } } : {}),
+          effects: EditorView.scrollIntoView(reading, {
+            y: "start",
+            yMargin: covered,
+          }),
+        });
+      }
       // Edit is pressed to type: the caret and the keyboard come with it.
       // Focus a tap left on the words is moved off and back, so the bar over
       // the keyboard sees a field take focus. Done puts the keyboard away.

@@ -57,6 +57,8 @@ export interface CardFileView {
 
 export const CardFileFull = createContext<CardFileView | null>(null);
 
+export { FIND_ROOM_VAR, findRoomOf } from "@/lib/findInDom";
+
 /** The smallest and largest a pinch makes words in a card's text file. */
 export const TEXT_ZOOM_MIN = 0.75;
 export const TEXT_ZOOM_MAX = 4;

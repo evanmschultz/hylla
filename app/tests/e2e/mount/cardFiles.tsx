@@ -54,8 +54,23 @@ const PLAN_TEXT =
 const CODE_TEXT =
   'export function viewer(name: string): string {\n  // The viewer opens every file the card lists.\n  return "viewer " + name;\n}\n';
 
+/**
+ * Longer than any screen, with the one "zebra" on the very last line: Find
+ * brings that hit to the end of the file, where the bar floats over it.
+ */
+const LONG_CODE = `${Array.from(
+  { length: 120 },
+  (_, i) => `const line${i + 1} = ${i + 1};`,
+).join("\n")}\n// The last line names a zebra.`;
+const LONG_MARKDOWN = `# A long plan\n\n${Array.from(
+  { length: 60 },
+  (_, i) => `Paragraph ${i + 1} of the plan, long enough to wrap.`,
+).join("\n\n")}\n\nThe last paragraph names a zebra.\n`;
+
 /** What the desktop's file read answers for a card file by its name. */
 function desktopText(path: string): string | null {
+  if (path.endsWith("/long.ts")) return LONG_CODE;
+  if (path.endsWith("/long.md")) return LONG_MARKDOWN;
   if (path.endsWith(".txt")) return NOTES_TEXT;
   if (path.endsWith(".md")) return PLAN_TEXT;
   if (path.endsWith(".ts")) return CODE_TEXT;
@@ -94,10 +109,11 @@ const doc = (name: string, body: string): CardFile => ({
 });
 
 /**
- * Which card the spec drives: the three kinds, one file, ten mixed, or the
- * four DL-677 names (a picture, a PDF, a Markdown file and a code file).
+ * Which card the spec drives: the three kinds, one file, ten mixed, the
+ * four DL-677 names (a picture, a PDF, a Markdown file and a code file), or
+ * files longer than the screen whose last line holds a hit.
  */
-export type CardSet = "three" | "one" | "ten" | "four";
+export type CardSet = "three" | "one" | "ten" | "four" | "long";
 
 const SETS: Record<CardSet, CardFile[]> = {
   // Added in this order; the card lists its pictures first.
@@ -109,6 +125,11 @@ const SETS: Record<CardSet, CardFile[]> = {
     png("tall-picture.png"),
   ],
   one: [png("tall-picture.png")],
+  long: [
+    doc("long.ts", LONG_CODE),
+    doc("long.md", LONG_MARKDOWN),
+    pdf("twelve-pages.pdf"),
+  ],
   ten: [
     pdf("twelve-pages.pdf"),
     text(NOTES),

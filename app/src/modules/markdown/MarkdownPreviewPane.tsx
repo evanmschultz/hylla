@@ -3,6 +3,7 @@ import { cn } from "@/lib/utils";
 import {
   clampTextZoom,
   domFinder,
+  FIND_ROOM_VAR,
   scaleTextRoles,
   useCardFileFull,
   useOfferFinder,
@@ -127,7 +128,9 @@ export function MarkdownPreviewPane({ path, visible, onSetView }: Props) {
               : {
                   touchAction: "pan-x pan-y",
                   paddingTop: "calc(var(--safe-top, 0px) + 1rem)",
-                  paddingBottom: "calc(var(--safe-bottom, 0px) + 1rem)",
+                  // Room under the last line for Find's bar while it is
+                  // open, so a hit there scrolls above it.
+                  paddingBottom: `calc(var(--safe-bottom, 0px) + 1rem + var(${FIND_ROOM_VAR}, 0px))`,
                 }
           }
           {...(full === null ? {} : gestures)}

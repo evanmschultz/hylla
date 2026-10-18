@@ -73,13 +73,51 @@ export function clearHits(): void {
   reg.delete(FIND_HIGHLIGHT_CURRENT);
 }
 
-/** Brings `range` to the middle of the view that scrolls it. */
+/**
+ * How tall the Find bar floating over the bottom of a card's file is, in px;
+ * 0 while Find is closed. Set on the full-screen file, so every view inside
+ * reads it: each leaves this much room under its last line and keeps the
+ * current hit above it.
+ */
+export const FIND_ROOM_VAR = "--find-room";
+
+/** `FIND_ROOM_VAR` as `el` inherits it; 0 outside a card's file. */
+export function findRoomOf(el: Element): number {
+  const room = Number.parseFloat(
+    getComputedStyle(el).getPropertyValue(FIND_ROOM_VAR),
+  );
+  return Number.isFinite(room) && room > 0 ? room : 0;
+}
+
+/** The nearest box above `el` that scrolls up and down. */
+function scrollerOf(el: Element): HTMLElement | null {
+  for (let at = el.parentElement; at !== null; at = at.parentElement) {
+    const y = getComputedStyle(at).overflowY;
+    if ((y === "auto" || y === "scroll") && at.scrollHeight > at.clientHeight) {
+      return at;
+    }
+  }
+  return null;
+}
+
+/**
+ * Brings `range` to the middle of the view that scrolls it, and above the
+ * Find bar over the bottom of a card's file: centred, a hit near the end of
+ * the file can still land under the bar, which covers the bottom of it.
+ */
 export function revealRange(range: Range): void {
   const holder =
     range.startContainer instanceof Element
       ? range.startContainer
       : range.startContainer.parentElement;
-  holder?.scrollIntoView?.({ block: "center", inline: "nearest" });
+  if (holder === null) return;
+  holder.scrollIntoView?.({ block: "center", inline: "nearest" });
+  const room = findRoomOf(holder);
+  const scroller = room > 0 ? scrollerOf(holder) : null;
+  if (scroller === null) return;
+  const clear = scroller.getBoundingClientRect().bottom - room;
+  const below = range.getBoundingClientRect().bottom - clear;
+  if (below > 0) scroller.scrollTop += below;
 }
 
 /** `at` stepped by `by` through `count` hits, wrapping at either end. */

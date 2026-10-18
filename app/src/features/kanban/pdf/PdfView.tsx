@@ -14,7 +14,10 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { More } from "@/components/ui/fold-more";
 import { useViewZoom } from "@/lib/useViewZoom";
-import { useOfferFinder } from "@/modules/editor/lib/cardFileView";
+import {
+  FIND_ROOM_VAR,
+  useOfferFinder,
+} from "@/modules/editor/lib/cardFileView";
 import {
   type CSSProperties,
   type MouseEvent,
@@ -493,7 +496,9 @@ function Pages({
             ? {
                 paddingInline: 0,
                 paddingTop: "var(--safe-top, 0px)",
-                paddingBottom: "var(--safe-bottom, 0px)",
+                // Room under the last page for Find's bar while it is open,
+                // so a hit there scrolls above it.
+                paddingBottom: `calc(var(--safe-bottom, 0px) + var(${FIND_ROOM_VAR}, 0px))`,
               }
             : { paddingInline: GUTTER }
         }

@@ -12,8 +12,10 @@
 //! cannot give: a remembered "Don't open" (DL-428 item 2), and the trust a
 //! person gives a file by attaching it themselves (DL-534 item 1), which must
 //! not widen to the whole folder it came from. A per-file answer is about one
-//! path with one content hash; new content at that path drops it.
-//! [`SettingsDb::file_open_trust`] is the one rule that combines the two.
+//! path with one content hash; new content at that path drops it. A folder
+//! marked "don't trust" beats any per-file "trusted" except the person's own
+//! attach (DL-680 item 2). [`SettingsDb::file_open_trust`] is the one rule
+//! that combines them.
 //!
 //! An answer is made only by a person in the app; an agent's attach grants
 //! nothing.
@@ -157,22 +159,53 @@ impl SettingsDb {
         sha256: &str,
         decision: TrustDecision,
     ) -> Result<(), SettingsError> {
-        let canon = normalize_abs_gated(path.as_ref())?;
+        self.write_file_decision(path.as_ref(), sha256, decision, false)
+            .await
+    }
+
+    /// Records that the person attached the file at `path` with content
+    /// `sha256` themselves (DL-534 item 1): it opens wherever it lives, even
+    /// under a folder marked "don't trust" (DL-680 item 2), and that trust
+    /// never widens to its folder. Replaces any earlier decision for that path.
+    ///
+    /// THIS IS THE PERSON'S OWN ACT. Only a surface a person attaches on may
+    /// call it; an agent's attach records nothing.
+    ///
+    /// # Errors
+    /// As [`file_trust_set`](Self::file_trust_set).
+    pub async fn file_trust_own_attach(
+        &self,
+        path: impl AsRef<Utf8Path>,
+        sha256: &str,
+    ) -> Result<(), SettingsError> {
+        self.write_file_decision(path.as_ref(), sha256, TrustDecision::Trusted, true)
+            .await
+    }
+
+    async fn write_file_decision(
+        &self,
+        path: &Utf8Path,
+        sha256: &str,
+        decision: TrustDecision,
+        own_attach: bool,
+    ) -> Result<(), SettingsError> {
+        let canon = normalize_abs_gated(path)?;
         let token = stored_token(decision, &canon)?;
         let params = vec![
             Value::Text(canon.into_string()),
             Value::Text(checked_sha256(sha256)?.to_owned()),
             Value::Text(token.to_owned()),
             Value::Text(util::now_rfc3339()?),
+            Value::Integer(i64::from(own_attach)),
         ];
         execute_with_lock_retry(
             || {
                 self.conn().execute(
-                    "INSERT INTO file_trust (path, sha256, decision, decided_at)
-                     VALUES (?1, ?2, ?3, ?4)
+                    "INSERT INTO file_trust (path, sha256, decision, decided_at, own_attach)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
                      ON CONFLICT(path) DO UPDATE SET
                         sha256 = excluded.sha256, decision = excluded.decision,
-                        decided_at = excluded.decided_at",
+                        decided_at = excluded.decided_at, own_attach = excluded.own_attach",
                     params.clone(),
                 )
             },
@@ -182,13 +215,39 @@ impl SettingsDb {
         Ok(())
     }
 
+    /// Whether the per-file row for `path` with content `sha256` is the
+    /// person's own attach; `false` when there is no such row.
+    async fn is_own_attach(&self, path: &Utf8Path, sha256: &str) -> Result<bool, SettingsError> {
+        let canon = normalize_abs_gated(path)?;
+        let mut rows = self
+            .conn()
+            .query(
+                "SELECT own_attach FROM file_trust
+                 WHERE path = ?1 AND sha256 = ?2 AND decision = 'trusted'",
+                [canon.as_str(), checked_sha256(sha256)?],
+            )
+            .await
+            .seal()?;
+        let Some(row) = rows.next() else {
+            return Ok(false);
+        };
+        let own: i64 = row.get(0).seal()?;
+        Ok(own == 1)
+    }
+
     /// Whether the owner trusts the file at `path` with content `sha256` to be
-    /// opened. A per-file answer about these bytes wins, since a file is
-    /// narrower than any folder around it: a remembered "Don't open" holds
-    /// inside a trusted folder, and a file the person attached themselves
-    /// opens wherever it lives. Without one, the deepest trusted-folders row
-    /// above the file decides. With neither, [`FileTrust::Changed`] when the
-    /// file was decided on with other content, else [`FileTrust::Unknown`].
+    /// opened, in this order:
+    /// 1. A remembered "Don't open" about these bytes holds, even inside a
+    ///    trusted folder (DL-428 item 2).
+    /// 2. A file the person attached themselves opens wherever it lives
+    ///    (DL-534 item 1, DL-680 item 2).
+    /// 3. The deepest trusted-folders row above the file decides, so a folder
+    ///    marked "don't trust" beats an older per-file "trusted" answer
+    ///    (DL-680 item 2).
+    /// 4. With no folder row, that older per-file "trusted" answer holds.
+    ///
+    /// With none of these, [`FileTrust::Changed`] when the file was decided on
+    /// with other content, else [`FileTrust::Unknown`].
     ///
     /// # Errors
     /// As [`file_trust_check`](Self::file_trust_check) and
@@ -200,7 +259,10 @@ impl SettingsDb {
     ) -> Result<FileTrust, SettingsError> {
         let path = path.as_ref();
         let own = self.file_trust_check(path, sha256).await?;
-        if matches!(own, FileTrust::Trusted | FileTrust::Denied) {
+        if own == FileTrust::Denied {
+            return Ok(own);
+        }
+        if own == FileTrust::Trusted && self.is_own_attach(path, sha256).await? {
             return Ok(own);
         }
         Ok(match self.trust_check(path).await? {
@@ -479,9 +541,7 @@ mod tests {
     #[tokio::test]
     async fn a_file_the_person_attached_opens_and_trusts_no_folder() {
         let db = db().await;
-        db.file_trust_set("/v/mine.png", A, TrustDecision::Trusted)
-            .await
-            .unwrap();
+        db.file_trust_own_attach("/v/mine.png", A).await.unwrap();
         assert_eq!(
             db.file_open_trust("/v/mine.png", A).await.unwrap(),
             FileTrust::Trusted
@@ -493,6 +553,66 @@ mod tests {
         assert_eq!(
             db.trust_check("/v/mine.png").await.unwrap(),
             TrustDecision::Unknown
+        );
+    }
+
+    /// DL-680 item 2: a folder marked "don't trust" beats an older per-file
+    /// "trusted" answer for a file inside it; with no folder row, the old
+    /// answer still holds.
+    #[tokio::test]
+    async fn a_denied_folder_beats_an_old_per_file_trusted_answer() {
+        let db = db().await;
+        db.file_trust_set("/d/old.pdf", A, TrustDecision::Trusted)
+            .await
+            .unwrap();
+        assert_eq!(
+            db.file_open_trust("/d/old.pdf", A).await.unwrap(),
+            FileTrust::Trusted,
+            "no folder row: the old answer holds"
+        );
+        db.trust_set("/d", TrustKind::Dir, TrustDecision::Denied)
+            .await
+            .unwrap();
+        assert_eq!(
+            db.file_open_trust("/d/old.pdf", A).await.unwrap(),
+            FileTrust::Denied
+        );
+    }
+
+    /// DL-680 item 2 with DL-534: the person's own attach opens even under a
+    /// folder marked "don't trust"; a later "Don't open" still holds it back.
+    #[tokio::test]
+    async fn an_own_attach_opens_under_a_denied_folder() {
+        let db = db().await;
+        db.trust_set("/d", TrustKind::Dir, TrustDecision::Denied)
+            .await
+            .unwrap();
+        db.file_trust_own_attach("/d/mine.pdf", A).await.unwrap();
+        assert_eq!(
+            db.file_open_trust("/d/mine.pdf", A).await.unwrap(),
+            FileTrust::Trusted
+        );
+        // New bytes at that path are not what the person attached.
+        assert_eq!(
+            db.file_open_trust("/d/mine.pdf", B).await.unwrap(),
+            FileTrust::Denied
+        );
+        // A "Don't open" replaces the attach's trust, and the attach mark
+        // goes with it.
+        db.file_trust_set("/d/mine.pdf", A, TrustDecision::Denied)
+            .await
+            .unwrap();
+        assert_eq!(
+            db.file_open_trust("/d/mine.pdf", A).await.unwrap(),
+            FileTrust::Denied
+        );
+        db.file_trust_set("/d/mine.pdf", A, TrustDecision::Trusted)
+            .await
+            .unwrap();
+        assert_eq!(
+            db.file_open_trust("/d/mine.pdf", A).await.unwrap(),
+            FileTrust::Denied,
+            "a per-file trusted that is not an attach does not beat the folder"
         );
     }
 

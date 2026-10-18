@@ -50,7 +50,7 @@ async function mount(
   page: Page,
   notch: boolean,
   turnMs = 0,
-  set: "three" | "four" = "three",
+  set: "three" | "four" | "long" = "three",
 ): Promise<void> {
   await installTauriStub(page);
   await page.goto("/kanban.html", { waitUntil: "load" });
@@ -64,14 +64,23 @@ async function mount(
 
 type Point = { x: number; y: number };
 
-/** One finger down at `from`, slid to `to`, and lifted: the browser's own touch. */
-async function drag(page: Page, from: Point, to: Point): Promise<void> {
+/**
+ * One finger down at `from`, slid to `to`, and lifted: the browser's own
+ * touch. `landed` runs once the finger is down, before it moves.
+ */
+async function drag(
+  page: Page,
+  from: Point,
+  to: Point,
+  landed?: () => Promise<void>,
+): Promise<void> {
   const cdp: CDPSession = await page.context().newCDPSession(page);
   const at = (p: Point) => [{ x: p.x, y: p.y, id: 1 }];
   await cdp.send("Input.dispatchTouchEvent", {
     type: "touchStart",
     touchPoints: at(from),
   });
+  await landed?.();
   const steps = 12;
   for (let i = 1; i <= steps; i += 1) {
     await cdp.send("Input.dispatchTouchEvent", {
@@ -729,13 +738,198 @@ test("DL-677: a picture, a PDF, a Markdown file and a code file each fill the sc
   );
   const edge = await view.getByTestId("card-file-body").boundingBox();
   if (!edge) throw new Error("no file view");
-  await drag(
-    page,
-    { x: 4, y: edge.y + edge.height / 2 },
-    { x: 200, y: edge.y + edge.height / 2 },
-  );
+  const y = edge.y + edge.height / 2;
+  // On the device the editor redraws the line under the finger as the swipe
+  // begins, so the node the touch landed on leaves the page and the rest of
+  // the touch never reaches the page's own listener. Done here as the editor
+  // does it: the node under the finger is replaced by a copy once it is down.
+  let replaced = "";
+  await drag(page, { x: 4, y }, { x: 200, y }, async () => {
+    replaced = await page.evaluate(
+      ({ x, y }) => {
+        const under = document.elementFromPoint(x, y);
+        if (under === null || under === document.body) return "";
+        under.replaceWith(under.cloneNode(true));
+        return under.className || under.tagName;
+      },
+      { x: 4, y },
+    );
+  });
+  expect(replaced, "a node under the finger was replaced").not.toBe("");
   await expect(card(page)).toBeVisible();
 });
+
+/**
+ * Where the current Find hit is drawn and where the bar over the bottom of
+ * the file begins, in the page's px: the code's boxed hit, or the marked
+ * range in rendered words and a PDF's words.
+ */
+async function hitAgainstBar(
+  view: Locator,
+): Promise<{ top: number; bottom: number; bar: number; screen: number }> {
+  return view.evaluate((el) => {
+    const boxed = el.querySelector(".cm-hylla-find-current");
+    let hit: DOMRect | undefined = boxed?.getBoundingClientRect();
+    if (hit === undefined) {
+      const reg = (
+        CSS as unknown as { highlights: Map<string, Iterable<Range>> }
+      ).highlights;
+      const [range] = [...(reg.get("hylla-find-current") ?? [])];
+      hit = range?.getBoundingClientRect();
+    }
+    const bar = el.querySelector('[data-testid="card-file-bottom"]');
+    if (hit === undefined || bar === null) throw new Error("no hit or bar");
+    return {
+      top: hit.top,
+      bottom: hit.bottom,
+      bar: bar.getBoundingClientRect().top,
+      screen: window.innerHeight,
+    };
+  });
+}
+
+/** The current hit is drawn in full above Find's bar, and on screen. */
+async function hitAboveBar(view: Locator, what: string): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const at = await hitAgainstBar(view);
+        return at.top >= 0 && at.bottom <= at.bar && at.bar < at.screen;
+      },
+      {
+        message: `${what}: the current hit above the Find bar`,
+        timeout: 10_000,
+      },
+    )
+    .toBe(true);
+}
+
+test("Find keeps a hit on a file's last line above its bar: code, rendered Markdown and a PDF, at 393 x 852", async ({
+  page,
+}, info) => {
+  chromiumPhoneOnly(info);
+  await page.setViewportSize({ width: 393, height: 852 });
+  await mount(page, true, 0, "long");
+  await scrollToLongFiles(page);
+  await tap(
+    page,
+    page.getByRole("button", { name: /^Open linked file long\.ts/ }),
+  );
+
+  // The code: the one hit is the last line of a file far longer than the
+  // screen, so the editor is scrolled to its very end.
+  let view = file(page, "long.ts");
+  await expect(view.locator(".cm-content")).toContainText("const line1 ");
+  await find(page, view, "zebra");
+  await found(view, "1 of 1");
+  await hitAboveBar(view, "code");
+  await picture(page, info, "find-room-1-code");
+  await tap(page, view.getByRole("button", { name: "Close find" }));
+  // Edit keeps the place being read: the caret starts on a line in view,
+  // and the code does not jump back to where the caret was before.
+  const scroller = view.locator(".cm-scroller");
+  // The number of the first line whose top is in view under the controls.
+  // Edit draws the code at the size of a field, so the line the person reads
+  // must stay there; a part line may round either way, so one is allowed.
+  const controls = view.getByTestId("card-file-controls");
+  const reading = () =>
+    scroller.evaluate((el) => {
+      const bar = el
+        .closest("section")
+        ?.querySelector('[data-testid="card-file-controls"]');
+      const top = Math.max(
+        el.getBoundingClientRect().top,
+        bar?.getBoundingClientRect().bottom ?? 0,
+      );
+      const line = [...el.querySelectorAll(".cm-line")].find(
+        (l) => l.getBoundingClientRect().top >= top - 1,
+      );
+      return Number(/line(\d+)/.exec(line?.textContent ?? "")?.[1] ?? -1);
+    });
+  await reveal(page, view);
+  const readAt = await reading();
+  expect(readAt, "read far down the file").toBeGreaterThan(60);
+  await tap(page, view.getByRole("button", { name: "Edit long.ts" }));
+  await expect(view.locator(".cm-content")).toBeFocused();
+  await page.waitForTimeout(300);
+  expect(
+    Math.abs((await reading()) - readAt),
+    `the code stayed at line ${readAt}`,
+  ).toBeLessThanOrEqual(1);
+  const caretLine = view.locator(".cm-activeLine");
+  const [lineBox, scrollBox, barBox] = await Promise.all([
+    caretLine.boundingBox(),
+    scroller.boundingBox(),
+    controls.boundingBox(),
+  ]);
+  if (!lineBox || !scrollBox || !barBox) {
+    throw new Error("no caret line, scroller or controls");
+  }
+  // Under the controls, never behind them; within part of a pixel, as the
+  // line is drawn on a fractional row.
+  expect(lineBox.y, "the caret on a line in view").toBeGreaterThanOrEqual(
+    barBox.y + barBox.height - 2,
+  );
+  expect(lineBox.y + lineBox.height).toBeLessThanOrEqual(
+    scrollBox.y + scrollBox.height,
+  );
+  await picture(page, info, "find-room-1b-code-editing");
+  await tap(page, view.getByRole("button", { name: "Done editing long.ts" }));
+  // Done keeps it too, though the code goes back to its reading size.
+  await page.waitForTimeout(300);
+  expect(
+    Math.abs((await reading()) - readAt),
+    `still at line ${readAt} after Done`,
+  ).toBeLessThanOrEqual(1);
+  await reveal(page, view);
+  await tap(page, view.getByRole("button", { name: "Next file" }));
+
+  // Rendered Markdown, its last paragraph.
+  view = file(page, "long.md");
+  await expect(
+    view.getByRole("heading", { name: "A long plan" }),
+  ).toBeVisible();
+  await find(page, view, "zebra");
+  await found(view, "1 of 1");
+  await hitAboveBar(view, "rendered Markdown");
+  await picture(page, info, "find-room-2-markdown");
+  await tap(page, view.getByRole("button", { name: "Close find" }));
+  await reveal(page, view);
+  await tap(page, view.getByRole("button", { name: "Next file" }));
+
+  // The PDF: the last line of its last page.
+  view = file(page, "twelve-pages.pdf");
+  await expect(
+    view.locator('[data-pdf-page="1"][data-drawn="drawn"]'),
+  ).toHaveCount(1, { timeout: 30_000 });
+  await find(page, view, "page 12, line 23");
+  await found(view, "1 of 1");
+  await expect(
+    view.locator('[data-pdf-page="12"][data-drawn="drawn"]'),
+  ).toHaveCount(1, { timeout: 30_000 });
+  await hitAboveBar(view, "PDF");
+  await picture(page, info, "find-room-3-pdf");
+});
+
+/** Scrolls the long card with a finger until its code file is in view. */
+async function scrollToLongFiles(page: Page): Promise<void> {
+  const thumb = page.getByRole("button", {
+    name: /^Open linked file long\.ts/,
+  });
+  const box = await cardBody(page).boundingBox();
+  if (!box) throw new Error("no card");
+  for (let i = 0; i < 8 && !(await inView(thumb, cardBody(page))); i += 1) {
+    await drag(
+      page,
+      { x: box.x + box.width / 2, y: box.y + box.height * 0.8 },
+      { x: box.x + box.width / 2, y: box.y + box.height * 0.3 },
+    );
+    await page.waitForTimeout(300);
+  }
+  expect(await inView(thumb, cardBody(page)), "the code file in view").toBe(
+    true,
+  );
+}
 
 test("an editor not opened from a card draws its code at exactly the size set, and follows a new one", async ({
   page,

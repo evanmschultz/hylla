@@ -563,11 +563,12 @@ pub(crate) async fn trust_own_file(
     settings: &SettingsDb,
     file: &hylla_work::AttachmentFile,
 ) -> Result<(), SettingsError> {
-    record_file_trust(settings, file, TrustDecision::Trusted).await
+    settings
+        .file_trust_own_attach(file.path(), file.sha256())
+        .await
 }
 
-/// Records a per-file answer about `file`: the person's own attach, or a
-/// "Don't open". See [`file_trust`].
+/// Records a per-file "Don't open" about `file`. See [`file_trust`].
 async fn record_file_trust(
     settings: &SettingsDb,
     file: &hylla_work::AttachmentFile,

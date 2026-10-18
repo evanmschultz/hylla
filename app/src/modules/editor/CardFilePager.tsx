@@ -38,11 +38,13 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
+  type CSSProperties,
   type ReactElement,
   type ReactNode,
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -53,6 +55,7 @@ import { CardFileHome } from "./lib/cardFileHome";
 import {
   CardFileFull,
   type CardFileView,
+  FIND_ROOM_VAR,
   type FileFinder,
 } from "./lib/cardFileView";
 import { askForCard, type CardFiles, useLinkedFile } from "./lib/linkedFiles";
@@ -190,6 +193,25 @@ function FullScreenFile({
     setFinding(false);
     findButton.current?.focus();
   };
+  // While Find is open its bar floats over the bottom of the file, so the
+  // file is told how tall it is (`FIND_ROOM_VAR`): each view leaves that much
+  // room under its last line and keeps a hit above it, so a hit on the last
+  // line is never under the bar.
+  const bottom = useRef<HTMLDivElement>(null);
+  const [findRoom, setFindRoom] = useState(0);
+  useLayoutEffect(() => {
+    const el = bottom.current;
+    if (!finding || el === null) {
+      setFindRoom(0);
+      return;
+    }
+    const measure = () => setFindRoom(el.getBoundingClientRect().height);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [finding]);
   const slotHost = (
     <div ref={setSlot} className="flex items-center justify-center" />
   );
@@ -204,6 +226,7 @@ function FullScreenFile({
       // The whole screen, the app's own bars included, as Photos takes it;
       // with the keyboard up, the part above the keyboard.
       className="fixed inset-x-0 top-[var(--vv-top,0px)] z-40 h-[var(--vv-height,100dvh)] overflow-hidden bg-background"
+      style={{ [FIND_ROOM_VAR]: `${findRoom}px` } as CSSProperties}
     >
       <div
         ref={attachBody}
@@ -269,6 +292,7 @@ function FullScreenFile({
         {status}
       </div>
       <div
+        ref={bottom}
         data-testid="card-file-bottom"
         className={cn(bar(visible), "bottom-0 border-t border-border/60")}
         style={{ paddingBottom: "var(--safe-bottom, 0px)" }}
