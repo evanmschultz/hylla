@@ -20366,3 +20366,17 @@ sub-card disappears because its parent is not shown.
 Broken if: a click inside another device's opener hold takes control; an `exit`ed shell's tab stays or
 returns; closing a terminal renames others; a device has two names on screen; a notice about one
 terminal shows over another.
+
+## DL-686 · DL-685 MADE PRECISE: KEYSTROKES TOO; A CLOSE NOTICE NAMES ITS TERMINAL; THE PHONE KEEPS THE COMPUTER'S NAME FROM PAIRING (orchestrator-ruled 2026-10-18 under DL-337 item 10, card 8e951b6c; amends DL-685)
+
+1. DL-685 item 1 covers **keystrokes as well as taps and clicks**, from every device. Its "Broken if"
+   reads: a tap, click or keystroke inside another device's opener hold takes control.
+2. When the terminal **on screen** closes, one notice names it and shows over the terminal the person
+   lands on, which the screen also names; the notice goes when the person next moves. A notice about
+   any other terminal never shows over the one on screen.
+3. The phone keeps the computer's own name from pairing and uses it from the first screen, so it never
+   shows a second word for the same computer.
+
+Broken if: a keystroke inside another device's opener hold takes control; a close notice does not name
+its terminal, or shows over a screen that does not name its own; a notice about a terminal that was
+not on screen shows over another; the phone shows "your computer" for a paired computer.
