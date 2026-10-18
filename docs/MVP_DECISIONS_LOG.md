@@ -20392,3 +20392,14 @@ not on screen shows over another; the phone shows "your computer" for a paired c
 
 Broken if: `[[` offers a person; the picker mixes kinds in one list; a mode cannot be reached by
 keyboard; a comment link does not name its card.
+
+## DL-688 · A RECIPIENT ADDED TO A CARD LATER IS TOLD ONCE AND SEES THE WHOLE THREAD; ONE REMOVED HEARS NOTHING MORE (orchestrator-ruled 2026-10-18 under DL-337 item 10, card a124b248; carries out DL-681 item 6)
+
+1. Adding a recipient to an existing card sends them **one** notice naming who added them, and from
+   then on they hear the card's new items as any recipient does. They read the whole thread, as
+   everyone on the card can; old items are not re-sent one by one.
+2. Removing a recipient stops further notices to them. What they were already sent stays theirs.
+3. Every add and remove writes a history line naming who did it, from the screen and from MCP alike.
+
+Broken if: an added recipient gets every old item re-sent, or nothing at all; a removed recipient
+keeps hearing new items; a recipient change leaves no history line.
