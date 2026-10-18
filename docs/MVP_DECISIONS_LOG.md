@@ -20380,3 +20380,15 @@ terminal shows over another.
 Broken if: a keystroke inside another device's opener hold takes control; a close notice does not name
 its terminal, or shows over a screen that does not name its own; a notice about a terminal that was
 not on screen shows over another; the phone shows "your computer" for a paired computer.
+
+## DL-687 · THE `[[` PICKER HAS MODES — FILE, CARD, COMMENT; PEOPLE ARE PICKED ONLY WITH "@"; A COMMENT IS CHOSEN INSIDE ITS CARD, AS LINES ARE INSIDE A FILE (dev-ruled 2026-10-18, card 22d48faa, answer "Didn't we address this with taking people being @ … the picker and search should have a simpler filter, like a swipe between modes to pick, file, card, or comment. Comment and card would basically be its own and comment would be similar to the line number things for files"; amends DL-644 item 3; reads DL-681)
+
+1. **People leave the `[[` picker.** A person or agent is picked only with "@" (DL-681). `[[` links a
+   file, a card or a comment.
+2. **The picker has one mode at a time: File, Card or Comment**, switched by a swipe on the phone and by
+   a simple tab row (keyboard reachable) on the desktop. Search runs inside the mode shown.
+3. **A comment is chosen inside its card**, the way lines are chosen inside a file (DL-644 item 4):
+   pick the card, then pick the comment in it. The link names both.
+
+Broken if: `[[` offers a person; the picker mixes kinds in one list; a mode cannot be reached by
+keyboard; a comment link does not name its card.
