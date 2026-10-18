@@ -2083,7 +2083,7 @@ pub enum KanbanLinkTarget {
         /// Their board identity, a UUID.
         id: String,
         /// The name the board knows them by at this read, so a rename shows
-        /// on old items too; absent when no identity holds the id.
+        /// on old items too; absent when no name writes under the id now.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },

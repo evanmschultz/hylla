@@ -40,7 +40,7 @@ pub use head::{BoardOrder, WorkHead, added_order};
 pub use link::{
     Changed, FilePlace, ItemLinks, LINK_KEY_MAX_CHARS, LineRange, Link, LinkError, LinkPin,
     LinkTarget, NewLink, NewLinkTarget, PinnedFile, PinnedRead, RevisionReason, UnknownReason,
-    carries_links, changes_since, check_link_keys, line_count, people_on, pin_file,
+    carries_links, changes_since, check_link_keys, line_count, people_on, person_ids_on, pin_file,
     pin_file_reusing, plain_words, probe_link,
 };
 pub use notice::{NewNotice, Notice, NoticeKind, NoticeRecord, NoticeSource};
@@ -5537,6 +5537,18 @@ impl WorkGraph {
         names: &hylla_settings::BoardNames,
     ) -> Result<std::collections::BTreeSet<Uuid>, WorkError> {
         Ok(people_on(&self.card_thread(card).await?, names))
+    }
+
+    /// The id to link each name on `card` by now: see [`person_ids_on`].
+    ///
+    /// # Errors
+    /// Malformed row or storage failure.
+    pub async fn person_ids_on_card(
+        &self,
+        card: &NodeId,
+        names: &hylla_settings::BoardNames,
+    ) -> Result<std::collections::BTreeMap<String, Uuid>, WorkError> {
+        Ok(person_ids_on(&self.card_thread(card).await?, names))
     }
 
     /// Every attachment on `card` now: the card's own and each on an item in

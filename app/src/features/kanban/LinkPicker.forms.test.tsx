@@ -92,7 +92,12 @@ function candidates({ request }: Record<string, unknown>): LinkCandidates {
     { kind: "card" as const, id: TARGET, title: "Target card", column: "todo" },
     { kind: "card" as const, id: OTHER, title: "Other card", column: "todo" },
   ].filter((c) => c.title.toLowerCase().includes(query));
-  return { items, start: 0, total: items.length };
+  return {
+    items,
+    start: 0,
+    total: items.length,
+    counts: { people: 0, comments: 0, cards: items.length, files: 0 },
+  };
 }
 
 function desk() {

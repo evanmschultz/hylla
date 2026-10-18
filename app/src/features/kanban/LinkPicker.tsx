@@ -22,6 +22,7 @@ import type {
   HyllaClient,
   LinkCandidate,
   LinkCandidates,
+  LinkCounts,
   LinkProbe,
   LinkRequest,
   LinkRequestTarget,
@@ -244,11 +245,19 @@ function Row({
   );
 }
 
-const GROUPS: { kind: LinkCandidate["kind"]; heading: string }[] = [
-  { kind: "file", heading: "Files" },
-  { kind: "card", heading: "Cards" },
-  { kind: "comment", heading: "Comments on this card" },
-  { kind: "person", heading: "People and agents on this card" },
+const GROUPS: {
+  kind: LinkCandidate["kind"];
+  heading: string;
+  count: keyof LinkCounts;
+}[] = [
+  { kind: "file", heading: "Files", count: "files" },
+  { kind: "card", heading: "Cards", count: "cards" },
+  { kind: "comment", heading: "Comments on this card", count: "comments" },
+  {
+    kind: "person",
+    heading: "People and agents on this card",
+    count: "people",
+  },
 ];
 
 /** The words an error carries, or a plain line when it carries none. */
@@ -696,12 +705,15 @@ export function LinkPicker({
           {close}
         </div>
       ) : null}
+      {/* Its own height, never the picker's: in a column that sizes the
+          picker, a full-height list pushed the "Showing" line below the
+          picker, over the fields after it. */}
       <Command
         label="Link to"
         shouldFilter={false}
         hidden={file !== null}
         onKeyDown={onKeyDown}
-        className="rounded-2xl"
+        className="h-auto rounded-2xl"
       >
         <div className="flex items-center gap-1">
           <div className="min-w-0 flex-1">
@@ -727,10 +739,22 @@ export function LinkPicker({
           <CommandEmpty>
             {page === null && failed === null ? "Looking…" : "Nothing matches."}
           </CommandEmpty>
-          {GROUPS.map(({ kind, heading }) => {
+          {GROUPS.map(({ kind, heading, count }) => {
             const of = items.filter((c) => c.kind === kind);
+            // A group the page shows only some of says so, as the list does.
+            const left = (page?.items ?? []).filter(
+              (c) => c.kind === kind && gone.has(rowValue(c)),
+            ).length;
+            const matching = (page?.counts[count] ?? of.length) - left;
             return of.length === 0 ? null : (
-              <CommandGroup key={kind} heading={heading}>
+              <CommandGroup
+                key={kind}
+                heading={
+                  matching > of.length
+                    ? `${heading} · ${of.length} of ${matching}`
+                    : heading
+                }
+              >
                 {of.map((c) => (
                   <Row
                     key={rowValue(c)}
