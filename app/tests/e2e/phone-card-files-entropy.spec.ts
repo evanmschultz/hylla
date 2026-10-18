@@ -31,17 +31,20 @@ function chromiumPhoneOnly(info: TestInfo): void {
   );
 }
 
-/** `turnMs`: how long each turn waits on the desktop before its file opens. */
+/**
+ * `turn`: how long each turn waits on the desktop before its file opens, or
+ * `"held"` until the spec answers it (`window.__answerTurn`).
+ */
 async function mount(
   page: Page,
   set: "three" | "one" | "ten" | "four",
-  turnMs = 0,
+  turn: number | "held" = 0,
 ): Promise<void> {
   await installTauriStub(page);
   await page.goto("/kanban.html", { waitUntil: "load" });
   await page.addScriptTag({
     type: "module",
-    content: `import { mountCardFiles } from "/tests/e2e/mount/cardFiles.tsx"; mountCardFiles(false, ${JSON.stringify(set)}, ${turnMs});`,
+    content: `import { mountCardFiles } from "/tests/e2e/mount/cardFiles.tsx"; mountCardFiles(false, ${JSON.stringify(set)}, ${JSON.stringify(turn)});`,
   });
   await expect(page.getByTestId("phone-card")).toBeVisible({ timeout: 30_000 });
   await page.evaluate(() => document.fonts.ready);
@@ -109,10 +112,20 @@ const shown = (page: Page) =>
 const card = (page: Page) => page.getByTestId("phone-card");
 const cardBody = (page: Page) => page.getByTestId("phone-card-body");
 
-/** Exactly one file on show, and it says `label`. */
-async function showing(page: Page, label: string): Promise<Locator> {
+/**
+ * Exactly one file on show and no turn waiting. A turn names the file it goes
+ * to at once, on the file it leaves, so the place reads right before that
+ * file is on show: whatever is read from the view then is the old file's.
+ */
+async function settled(page: Page): Promise<Locator> {
   await expect(shown(page)).toHaveCount(1);
-  const view = shown(page).first();
+  await expect(page.getByTestId("card-file-opening")).toHaveCount(0);
+  return shown(page).first();
+}
+
+/** Exactly one file on show, no turn waiting, and it says `label`. */
+async function showing(page: Page, label: string): Promise<Locator> {
+  const view = await settled(page);
   await expect(view.getByTestId("card-file-position")).toHaveText(label);
   return view;
 }
@@ -191,8 +204,7 @@ test("fast swipes both ways leave one file on show, its place true, and back is 
     await swipe(page, now, way, 3);
   }
   await page.waitForTimeout(800);
-  await expect(shown(page)).toHaveCount(1);
-  view = shown(page).first();
+  view = await settled(page);
   const label = await view.getByTestId("card-file-position").textContent();
   expect(label, "a real place").toMatch(/^.+, [123] of 3$/);
   // Its heading names the file its place names.
@@ -306,9 +318,6 @@ test("a card with one file: 1 of 1, no turn either way but back to the card", as
   await expect(card(page)).toBeVisible();
 });
 
-/** How long a turn waits here: long enough to press Back inside it. */
-const SLOW_TURN_MS = 1500;
-
 for (const [way, size] of [
   ["upright", { width: 375, height: 667 }],
   ["on its side", { width: 667, height: 375 }],
@@ -318,7 +327,9 @@ for (const [way, size] of [
   }, info) => {
     chromiumPhoneOnly(info);
     await page.setViewportSize(size);
-    await mount(page, "ten", SLOW_TURN_MS);
+    // Held until answered: Back lands while the turn waits however slow the
+    // machine is, never only when it beats a clock.
+    await mount(page, "ten", "held");
     await tap(
       page,
       page.getByRole("button", { name: "Open linked file tall-picture.png" }),
@@ -334,8 +345,8 @@ for (const [way, size] of [
     await view.getByRole("button", { name: "Back" }).tap();
     await expect(card(page)).toBeVisible();
     await picture(page, info, `look-back-midturn-${size.width}x${size.height}`);
-    // Past the time the desktop answers: still the card, nothing opened.
-    await page.waitForTimeout(SLOW_TURN_MS + 1000);
+    // The desktop answers after: still the card, nothing opened.
+    await answerTurn(page);
     await expect(card(page)).toBeVisible();
     await expect(shown(page)).toHaveCount(0);
     expect(await page.evaluate(() => window.__cardFiles)).toEqual([
@@ -349,9 +360,25 @@ for (const [way, size] of [
     await notes.evaluate((el) => el.scrollIntoView({ block: "center" }));
     await tap(page, notes);
     view = await showing(page, "notes.txt, 5 of 10");
-    await page.waitForTimeout(SLOW_TURN_MS + 1000);
+    await answerTurn(page);
     view = await showing(page, "notes.txt, 5 of 10");
     await expect(view.getByTestId("card-file-opening")).toHaveCount(0);
+
+    // The answer is what opens a turn's file, so its absence above is the
+    // stop's doing: a turn nobody ended opens when answered.
+    await swipe(page, view, "next");
+    await expect(view.getByTestId("card-file-opening")).toBeVisible();
+    await answerTurn(page);
+    await showing(page, "todo.txt, 6 of 10");
+  });
+}
+
+/** The desktop's answer to a held turn (`mount(…, "held")`). */
+async function answerTurn(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    if (window.__answerTurn === undefined)
+      throw new Error("no held turn was ever made");
+    window.__answerTurn();
   });
 }
 
@@ -385,22 +412,18 @@ test("zoomed, a diagonal drag and swipes against the edge pan; Mark up then a sw
     await swipe(page, shown(page).first(), "next", 3);
   }
   await page.waitForTimeout(800);
-  view = shown(page).first();
+  view = await settled(page);
   await expect(view.getByTestId("card-file-position")).toHaveText(
     /^(tall-picture\.png, 1|twelve-pages\.pdf, 2|notes\.txt, 3) of 3$/,
   );
   // Back to the picture, then Mark up, then a swipe: the swipe still turns.
-  while (
-    (await shown(page)
-      .first()
-      .getByTestId("card-file-position")
-      .textContent()) !== "tall-picture.png, 1 of 3"
-  ) {
-    await reveal(page, shown(page).first());
-    await tap(
-      page,
-      shown(page).first().getByRole("button", { name: "Previous file" }),
-    );
+  // Each step reads the file on show only once its turn is over; at most two.
+  for (let step = 0; step < 3; step += 1) {
+    view = await settled(page);
+    const place = await view.getByTestId("card-file-position").textContent();
+    if (place === "tall-picture.png, 1 of 3") break;
+    await reveal(page, view);
+    await tap(page, view.getByRole("button", { name: "Previous file" }));
   }
   view = await showing(page, "tall-picture.png, 1 of 3");
   // Back to fit by a double tap, which undoes the zoom.
