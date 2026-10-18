@@ -20439,3 +20439,20 @@ with it off quits past unsaved work; the update is not announced after it.
 
 Broken if: an OpenAI builder lane takes design-heavy or ruling-scope work; a builder commits, lands or
 opens a pull request; two builders share a lane; more than two Rust lanes run at once.
+
+## DL-691 · LINKS GO ANYWHERE ON THE BOARD THE WRITER CAN SEE, AND ARE LEVEL LOCKED BY CONSTRUCTION (dev-ruled 2026-10-18, card cde59c87, answer "Right, and the links can be from a comment to the details in its card or another comment on that card or a sub card and or across other things throughout the board. Level locked obviously. So make sure we are building it so it we don't risk forgetting the level locking when we add the levels to the board!"; extends DL-687)
+
+1. A comment is picked inside its card (DL-687 stands). A link may go from a comment to its own
+   card's details, to another comment on that card, to a sub-card, or to any card, comment or file
+   elsewhere on the board.
+2. **Links are level locked.** A link never shows, offers or opens anything above the level the
+   reader may see. The picker offers only what the writer may see; a reader who may not see a
+   target sees that a link exists and nothing of what it points at.
+3. **Level locking is built so it cannot be forgotten.** Every picker search and every link resolve
+   goes through one access check, keyed on the reader, before any target is read. While the board
+   has one level, that check exists and is tested. When levels come, adding them changes only that
+   check; no picker, resolver or render path holds its own visibility logic.
+
+Broken if: a link cannot reach a sibling comment, a sub-card or another card; the picker offers or a
+resolve returns a target the reader may not see; a picker search or link resolve reads a target
+without the one access check; a test of that check is missing.
