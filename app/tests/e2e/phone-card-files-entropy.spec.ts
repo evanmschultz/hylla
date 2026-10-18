@@ -6,6 +6,7 @@ import {
   type TestInfo,
   test,
 } from "@playwright/test";
+import { collectPageErrors } from "./console-collectors";
 import { picture } from "./picture";
 import { installTauriStub } from "./tauri-stub";
 
@@ -460,8 +461,7 @@ test("DL-677 used carelessly: tap mashing, pinch floods, Find with junk, and swi
   page,
 }, info) => {
   chromiumPhoneOnly(info);
-  const faults: string[] = [];
-  page.on("pageerror", (e) => faults.push(e.message));
+  const faults = collectPageErrors(page);
   await mount(page, "four");
   await tap(
     page,
