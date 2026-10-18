@@ -20550,3 +20550,19 @@ without an independent check.
 3. **Text handwriting (DL-692) goes now**, without math.
 
 Broken if: math recognition is built into the board for MVP; the math add-on is added unpinned.
+
+## DL-699 · BATCH ANSWERING IS AN ANSWER SHEET: QUICK CHOICES PER QUESTION, ONE SEND (dev-ruled 2026-10-18, card c6ddbc76, answers "C", "Rec", "Rec"; fills the batch send DL-482 expects)
+
+1. **A card with several open questions offers an answer sheet**: one row per question with Yes, No,
+   Write… and Skip (a settings request's row: Approve, Deny, Skip), a "Set all to Yes" fill, a summary
+   ("2 yes, 1 written, 0 skipped") and one Send. Nothing is preselected; the fill never sends.
+2. **Each question still gets its own answer record**, sent one by one in order, so per-change approvals
+   (columns, settings) keep working. Each row reports Sent, Checking or Failed with its reason; a partial
+   send is said loudly, with Retry. Choices are kept as the existing per-question drafts.
+3. **No sends the word "no"** as the answer.
+4. **The card's own question (made from the card text) is not a row**; answering every separate question
+   on the card closes it too.
+5. Keyboard and screen reader: one radio group per question, a spoken summary, Send last.
+
+Broken if: a batch writes one answer for several questions; the fill sends; a failed row is silent; the
+card's own question stays open after all its questions are answered.
