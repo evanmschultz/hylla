@@ -20510,3 +20510,19 @@ from other cards.
    unchanged.
 
 Broken if: a status comment on a running card reaches his phone; a question to him does not.
+
+## DL-696 · MEMORY, PLANNING AND DEFERRED ARE BOARD COLUMNS; SEARCH RETURNS THE BRIEFEST LIST (dev-ruled 2026-10-18, card 07d8d937, "I don't see the memories and planning columns … searching memories and the like would happen in those columns and if needs be look at archive, but never as a rule.. and when searching … it should return a list of the briefest of information about them and then agents expand as needed"; carries out DL-679)
+
+1. **Memory, Planning and Deferred are columns**, on his board and in the shipped default board (an
+   editable default, not hard-coded meanings).
+2. **Only what is accurate and current moves in.** Most memory and MD content is stale: it is deleted,
+   never moved and never archived. The archive holds old board items only.
+3. **Agents search those columns** for memory, planning and deferred items, and look in the archive only
+   when a task needs it, never as a rule.
+4. **A search returns the briefest list**: title and one line per card. An agent opens only what it needs,
+   so context stays light.
+5. **The board is kept clean**: one home per fact, an owner, a last-verified date, and a rule for re-check
+   or archive, so the board does not rot as the MD files did.
+
+Broken if: stale MD content lands on the board or in the archive; a search returns card bodies by
+default; agents read the archive by default; the columns exist only on his board, not in the default.
