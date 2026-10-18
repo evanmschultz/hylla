@@ -353,7 +353,7 @@ fn attach(limits: &SessionLimits, args: Args, out: Outbound) -> Result<Reply, St
     if first_view_of_opener(id, connection) {
         // Refused only while another side is already typing into it; that
         // side keeps it, exactly as it would against a keystroke.
-        if let Err(held) = share::claim(id, &me, limits.typing_hold()) {
+        if let Err(held) = share::claim_opened(id, &me, limits.typing_hold()) {
             log::info!("remote rpc: opener of pty {id} not given control: {held}");
         }
     } else {

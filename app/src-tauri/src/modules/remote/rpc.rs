@@ -4550,6 +4550,8 @@ mod tests {
                 .map(|h| (h.device, h.connection))
         };
         let after_open = owner();
+        // Holding is not typing: no end is told the opener types.
+        let typing = super::super::share::owner_of(pty).and_then(|o| o.holder);
 
         let mut other = phone(&server).await;
         let mut theirs = Viewer::default();
@@ -4564,8 +4566,8 @@ mod tests {
 
         let expected = mine.map(|c| ("iphone".to_owned(), c));
         assert_eq!(
-            (mine.is_some(), after_open, after_other),
-            (true, expected.clone(), expected),
+            (mine.is_some(), after_open, typing, after_other),
+            (true, expected.clone(), None, expected),
             "attach {attached:?}"
         );
     }
@@ -4642,6 +4644,108 @@ mod tests {
                 Some(serde_json::json!({"device": "this Mac", "connection": 0}))
             ),
             "attach {attached:?}\nasked {asked:?}"
+        );
+    }
+
+    /// Opens a terminal as a desktop window does, through the real `open`.
+    async fn desktop_opens(app: &tauri::App<tauri::test::MockRuntime>) -> u32 {
+        use tauri::Manager as _;
+        let request = crate::modules::pty::OpenRequest {
+            cols: 80,
+            rows: 24,
+            cwd: None,
+            workspace: None,
+            blocks: Some(false),
+            shell: Some("/bin/sh".to_owned()),
+            replay_ring_bytes: Some(65_536),
+            page: Some((
+                tauri::ipc::Channel::new(|_| Ok(())),
+                tauri::ipc::Channel::new(|_| Ok(())),
+            )),
+            replaces: None,
+        };
+        crate::modules::pty::open(
+            app.handle().clone(),
+            &app.state::<crate::modules::pty::PtyState>(),
+            &app.state::<crate::modules::workspace::WorkspaceRegistry>(),
+            request,
+        )
+        .await
+        .expect("the desktop window opens a terminal")
+        .id
+    }
+
+    fn owner_now(pty: u32) -> Option<(String, u64)> {
+        super::super::share::owner_of(pty)
+            .and_then(|o| o.owner)
+            .map(|h| (h.device, h.connection))
+    }
+
+    /// Opening is using (DL-657 item 2), so for one hold after a desktop
+    /// window opens a terminal the desktop keeps it: a phone's tap or write
+    /// in that hold is held off, never a take, and control stays the
+    /// desktop's on both ends until the hold has run out (DL-660).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_phone_tap_or_write_inside_the_openers_hold_takes_nothing() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let server = testing::serve(
+            &declaration(Some(
+                "pty_write,pty_close,remote_pty_attach,terminal_owner,terminal_take,plugin:event|*",
+            )),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let pty = desktop_opens(&app).await;
+        let mut ip = phone(&server).await;
+        let mut seen = Viewer::default();
+        ask(&mut ip, &mut seen, attach_to(1, pty, "iphone")).await;
+        // Nobody typed: the phone reads the desktop as holding it, not typing.
+        let read = ask(
+            &mut ip,
+            &mut seen,
+            with_args(4, "terminal_owner", serde_json::json!({"id": pty})),
+        )
+        .await;
+        let reads = match &read {
+            DesktopFrame::OkJson { value, .. } => {
+                Some((value["owner"].clone(), value["holder"].clone()))
+            }
+            _ => None,
+        };
+        let tapped = ask(
+            &mut ip,
+            &mut seen,
+            with_args(2, "terminal_take", serde_json::json!({"id": pty})),
+        )
+        .await;
+        let after_tap = owner_now(pty);
+        let wrote = ask(&mut ip, &mut seen, typed(3, pty, b"echo x\n")).await;
+        let after_write = owner_now(pty);
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
+            .expect("the desktop closes it");
+        let desktop = Some(("this Mac".to_owned(), 0));
+        assert_eq!(
+            (
+                reads,
+                held_by(&tapped, "this Mac"),
+                after_tap,
+                held_by(&wrote, "this Mac"),
+                after_write
+            ),
+            (
+                Some((
+                    serde_json::json!({"device": "this Mac", "connection": 0}),
+                    serde_json::Value::Null
+                )),
+                true,
+                desktop.clone(),
+                true,
+                desktop
+            ),
+            "tap {tapped:?}\nwrite {wrote:?}"
         );
     }
 

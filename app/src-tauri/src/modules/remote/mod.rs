@@ -40,7 +40,8 @@ pub use server::{
     PENDING_HANDSHAKES_KEY, RECORD_BUCKETS_KEY,
 };
 pub(crate) use share::{
-    desktop_resize_held, is_interaction, restore_owner as restore_terminal_owner, typed_locally,
+    desktop_resize_held, is_interaction, opened_locally, restore_owner as restore_terminal_owner,
+    typed_locally,
 };
 #[cfg(test)]
 pub(crate) use share::{forget_control, holder_of as control_of, phone_attached};

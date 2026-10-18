@@ -439,14 +439,25 @@ struct Typist {
     /// daemon kept from before this launch. It still has control (DL-660), but
     /// holds nobody off.
     resting: bool,
+    /// It opened the terminal and has not typed since (DL-657 item 2): it
+    /// holds the other side off for one hold, as a typist does, but nobody is
+    /// typing, so neither end is told anyone is.
+    opening: bool,
+}
+
+impl Typist {
+    /// Whether the ends are told this holder is typing now.
+    fn typing(&self) -> bool {
+        !self.resting && !self.opening
+    }
 }
 
 /// Whether `me` typing into `id` is news to the other end: someone else had
-/// it, or its holder was resting and so was drawn as not typing.
+/// it, or its holder was drawn as not typing.
 fn is_change(typists: &HashMap<u32, Typist>, id: u32, me: &Holder) -> bool {
     typists
         .get(&id)
-        .is_none_or(|t| t.holder != *me || t.resting)
+        .is_none_or(|t| t.holder != *me || !t.typing())
 }
 
 /// Per session, so two devices can drive two different terminals but never
@@ -489,6 +500,16 @@ pub(super) fn claim(id: u32, me: &Holder, hold: Duration) -> Result<(), Held> {
 }
 
 fn claim_at(id: u32, me: &Holder, hold: Duration, now: Instant) -> Result<(), Held> {
+    claim_as(id, me, hold, now, false)
+}
+
+/// [`claim`] by the device that just opened `id`, as its first view of it:
+/// it holds the terminal as a typist does, and nobody is told it types.
+pub(super) fn claim_opened(id: u32, me: &Holder, hold: Duration) -> Result<(), Held> {
+    claim_as(id, me, hold, Instant::now(), true)
+}
+
+fn claim_as(id: u32, me: &Holder, hold: Duration, now: Instant, opening: bool) -> Result<(), Held> {
     let mut typists = typists();
     if let Some(typist) = typists.get(&id) {
         if typist.holder.connection != me.connection && !typist.resting {
@@ -503,7 +524,7 @@ fn claim_at(id: u32, me: &Holder, hold: Duration, now: Instant) -> Result<(), He
         }
     }
     let changed = is_change(&typists, id, me);
-    let told = mark(&mut typists, id, me, now, Some(hold));
+    let told = mark(&mut typists, id, me, now, Some(hold), opening);
     if changed {
         follow(&typists, id);
     }
@@ -520,13 +541,15 @@ fn claim_at(id: u32, me: &Holder, hold: Duration, now: Instant) -> Result<(), He
 /// same lock this writes the holder through.
 /// `hold` is None only where no bind is declared, and then nothing is
 /// announced: with no link there is no second end, and the one end holds
-/// everything it can see.
+/// everything it can see. `opening`: `me` opened the terminal rather than
+/// typed into it.
 fn mark(
     typists: &mut HashMap<u32, Typist>,
     id: u32,
     me: &Holder,
     now: Instant,
     hold: Option<Duration>,
+    opening: bool,
 ) -> bool {
     let changed = is_change(typists, id, me);
     let before = typists.get(&id);
@@ -547,6 +570,7 @@ fn mark(
             last: now,
             told: kept,
             resting: false,
+            opening,
         },
     );
     if moved {
@@ -617,7 +641,7 @@ fn keeper() -> MutexGuard<'static, std::sync::mpsc::Sender<(u32, String, String)
 fn announce(typists: &HashMap<u32, Typist>, id: u32, hold: Duration) {
     let typist = typists.get(&id);
     tell(Ownership {
-        holder: typist.filter(|t| !t.resting).map(|t| t.holder.clone()),
+        holder: typist.filter(|t| t.typing()).map(|t| t.holder.clone()),
         ..ownership(id, typist.map(|t| t.holder.clone()), hold)
     });
 }
@@ -645,7 +669,7 @@ fn owner_of_at(id: u32, now: Instant) -> Option<Ownership> {
     let hold = declared_hold()?;
     let typists = typists();
     let typist = typists.get(&id)?;
-    let busy = !typist.resting && now.saturating_duration_since(typist.last) < hold;
+    let busy = typist.typing() && now.saturating_duration_since(typist.last) < hold;
     Some(Ownership {
         holder: busy.then(|| typist.holder.clone()),
         ..ownership(id, Some(typist.holder.clone()), hold)
@@ -703,10 +727,21 @@ pub(crate) fn typed_locally(id: u32) {
 }
 
 fn typed_locally_at(id: u32, now: Instant, hold: Option<Duration>) {
+    used_locally(id, now, hold, false);
+}
+
+/// A desktop window opening terminal `id` (DL-657 item 2): the desktop holds
+/// it first, and holds a phone off for one hold as its typing would, yet
+/// nobody is typing, so no end is told the desktop is.
+pub(crate) fn opened_locally(id: u32) {
+    used_locally(id, Instant::now(), declared_hold(), true);
+}
+
+fn used_locally(id: u32, now: Instant, hold: Option<Duration>, opening: bool) {
     let me = desktop();
     let mut typists = typists();
     let changed = is_change(&typists, id, &me);
-    let told = mark(&mut typists, id, &me, now, hold);
+    let told = mark(&mut typists, id, &me, now, hold, opening);
     if changed {
         follow(&typists, id);
     }
@@ -766,6 +801,7 @@ pub(crate) fn restore_owner(id: u32, key: &str, label: &str) {
             last: now,
             told: now,
             resting: true,
+            opening: false,
         },
     );
     if let Some(hold) = declared_hold() {
@@ -1377,6 +1413,60 @@ pub(crate) mod tests {
             ],
         );
         release(id, DESKTOP_CONNECTION);
+    }
+
+    /// The side that opens a terminal holds it (DL-657 item 2) and holds the
+    /// other side off for one hold, but nobody is typing: both ends are told
+    /// it owns the terminal and that no one types, until it really types.
+    #[test]
+    fn an_opener_holds_the_terminal_for_a_hold_and_is_never_said_to_type() {
+        let opened_here = pty();
+        let opened_there = pty();
+        let t0 = Instant::now();
+        let (heard, _turn) = Heard::listening();
+        used_locally(opened_here, t0, Some(HOLD), true);
+        let phone_in_hold = claim_at(opened_here, &phone(5), HOLD, t0 + ms(10));
+        typed_locally_at(opened_here, t0 + ms(20), Some(HOLD));
+        assert_eq!(claim_as(opened_there, &phone(6), HOLD, t0, true), Ok(()));
+        let desktop_tap_in_hold = claim_at(opened_there, &desktop(), HOLD, t0 + ms(10));
+        let phone_after_hold = claim_at(opened_here, &phone(5), HOLD, t0 + HOLD + ms(30));
+        let words = |id: u32| {
+            heard
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .filter(|o| o.pty == id)
+                .map(|o| {
+                    (
+                        o.owner.as_ref().map(|h| h.connection),
+                        o.holder.as_ref().map(|h| h.connection),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            (
+                phone_in_hold.map_err(|h| h.holder.connection),
+                desktop_tap_in_hold.map_err(|h| h.holder.connection),
+                phone_after_hold,
+                words(opened_here),
+                words(opened_there),
+            ),
+            (
+                Err(DESKTOP_CONNECTION),
+                Err(6),
+                Ok(()),
+                vec![
+                    (Some(DESKTOP_CONNECTION), None),
+                    (Some(DESKTOP_CONNECTION), Some(DESKTOP_CONNECTION)),
+                    (Some(5), Some(5)),
+                ],
+                vec![(Some(6), None)],
+            ),
+        );
+        release(opened_here, 5);
+        release(opened_there, 6);
     }
 
     /// A link that goes away mid-burst frees the typing floor and SAYS so,

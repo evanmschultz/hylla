@@ -363,7 +363,7 @@ pub(crate) async fn open<R: tauri::Runtime>(
     // phone attaching it finds it the desktop's. A phone's opener takes it
     // at its first attach instead, once its device label is known.
     if asked_by_a_window {
-        crate::modules::remote::typed_locally(id);
+        hold_opened(&state.sessions, id);
     }
     log::info!("pty opened id={id} cols={cols} rows={rows} by a window: {asked_by_a_window}");
     tell_listed(&told, id);
@@ -374,6 +374,19 @@ pub(crate) async fn open<R: tauri::Runtime>(
         }
     }
     Ok(opened)
+}
+
+/// The desktop holds terminal `id` it just opened. A shell already gone,
+/// reaped or kept as ended, has nothing to hold, and no end is told of it.
+fn hold_opened(sessions: &Sessions, id: u32) {
+    let running = sessions
+        .read()
+        .unwrap()
+        .get(&id)
+        .is_some_and(|s| !s.exited.load(Ordering::Acquire));
+    if running {
+        crate::modules::remote::opened_locally(id);
+    }
 }
 
 // Input is the latency-critical path: raw body + id header skips JSON
@@ -1336,6 +1349,13 @@ pub async fn pty_shells_read(
     app: tauri::AppHandle,
     state: tauri::State<'_, PtyState>,
 ) -> Result<Detached, String> {
+    shells_read(app, &state).await
+}
+
+async fn shells_read<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: &PtyState,
+) -> Result<Detached, String> {
     let sessions = state.sessions.clone();
     let next_id = state.next_id.clone();
     let adopted = state.adopted.clone();
@@ -1366,7 +1386,8 @@ pub async fn pty_shells_read(
 /// lost connection and say "lost" again. A shell the service still runs is
 /// taken back on a new connection, live; one it no longer runs says so; a
 /// service that still does not answer fails the read, so no tab changes
-/// (DL-661 item 3).
+/// (DL-661 item 3). A shell let go of here and not taken back is kept as it
+/// was, lost, so no tab is left holding nothing while the shell runs on.
 #[cfg(unix)]
 fn retake_lost(
     link: &'static daemon::Link,
@@ -1381,32 +1402,37 @@ fn retake_lost(
         .filter(|(_, s)| session::is_lost(s))
         .map(|(&id, s)| (id, s.clone()))
         .collect();
-    let mut back = false;
+    // Every answer first: a service that fails one question changes nothing.
+    let mut answered = Vec::with_capacity(lost.len());
     for (id, s) in lost {
         let Some((_, name)) = s.held() else {
             continue;
         };
-        match link.running(name) {
-            Ok(true) => {
-                // Let go of here, so the adoption below takes it in afresh.
-                sessions.write().unwrap().remove(&id);
-                back = true;
-            }
-            Ok(false) => {
-                session::lock_sink(&s.sink).ended =
-                    Some(session::Gone::Lost(session::GONE_WORDS.to_owned()))
-            }
-            Err(why) => {
-                return Err(format!(
-                    "the terminal service did not answer whether terminal {id}'s shell runs: {why}"
-                ))
-            }
+        let runs = link.running(name).map_err(|why| {
+            format!("the terminal service did not answer whether terminal {id}'s shell runs: {why}")
+        })?;
+        answered.push((id, s, runs));
+    }
+    let mut let_go = Vec::new();
+    for (id, s, runs) in answered {
+        if runs {
+            // Let go of here, so the adoption below takes it in afresh.
+            sessions.write().unwrap().remove(&id);
+            let_go.push((id, s));
+        } else {
+            session::lock_sink(&s.sink).ended =
+                Some(session::Gone::Lost(session::GONE_WORDS.to_owned()));
         }
     }
-    if back {
-        adopt_from(link, sessions, next_id, adopt)?;
+    if let_go.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    let taken = adopt_from(link, sessions, next_id, adopt);
+    let mut map = sessions.write().unwrap();
+    for (id, s) in let_go {
+        map.entry(id).or_insert(s);
+    }
+    taken
 }
 
 /// The terminals a person closed, and why any other saved shell is gone.
@@ -2886,6 +2912,36 @@ mod tests {
                 .count()
         }
 
+        /// A window that opens a terminal holds it (DL-657 item 2), but a
+        /// shell already gone when the open ends has nothing to hold: no end
+        /// may be told the desktop holds, or types into, a terminal that ended.
+        #[test]
+        fn a_shell_gone_by_the_end_of_its_open_is_held_by_nobody() {
+            use crate::modules::remote::control_of;
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let mut ends = CommandBuilder::new("/bin/sh");
+            ends.args(["-c", "exit 3"]);
+            let (_, exit) = exits();
+            let (_, data) = recording();
+            let gone = try_open(link, &map, 36, &ends, Some((data, exit)), Lost::default())
+                .expect("the daemon starts the shell");
+            wait_for("the shell to end", || gone.exited.load(Ordering::Acquire));
+            hold_opened(&map, 36);
+            let (_, data) = recording();
+            let (_, exit) = quiet();
+            let live = open_in(link, &map, 37, data, exit);
+            hold_opened(&map, 37);
+            let held = (control_of(36), control_of(37).map(|h| h.connection));
+            live.kill().expect("end the shell");
+            assert_eq!(held, (None, Some(0)));
+            for id in [36, 37] {
+                if let Some(s) = map.write().unwrap().remove(&id) {
+                    close_session(id, s);
+                }
+            }
+        }
+
         /// The list every surface reads: each terminal by id, with what is in
         /// its foreground and where, from the real daemon. A name given to one
         /// is kept by the daemon, so the next launch, and any other app or
@@ -4360,6 +4416,102 @@ mod tests {
             );
             let closed = map.write().unwrap().remove(&27).expect("held");
             close_session(27, closed);
+        }
+
+        /// A desktop app as the read sees one: its terminals, and, when
+        /// `fanout`, the phone link's settings, which taking a shell in reads.
+        fn desktop_app(fanout: bool) -> tauri::App<tauri::test::MockRuntime> {
+            let mut builder = tauri::test::mock_builder().manage(PtyState::default());
+            if fanout {
+                let link = hylla_settings::shipped_phone_link().expect("the seed parses");
+                let bounds = crate::phone_link::FanoutBounds::default();
+                bounds.follow(Some(&link));
+                builder = builder.manage(bounds);
+            }
+            builder
+                .build(tauri::test::mock_context(tauri::test::noop_assets()))
+                .expect("the mock app builds")
+        }
+
+        /// A terminal of `app`'s on the app's own service whose connection is
+        /// lost while its shell runs on, after it has shown `before`.
+        fn lost_but_running(app: &tauri::App<tauri::test::MockRuntime>, id: u32) -> Arc<Session> {
+            use tauri::Manager as _;
+            let link = daemon::link().expect("the app's service");
+            let state = app.state::<PtyState>();
+            // The launch's own adoption has run, as it has by any Try again.
+            *state.adopted.lock().unwrap() = true;
+            let (page, data) = recording();
+            let (_, exit) = quiet();
+            let lost = Lost::default();
+            let first = open_telling(link, &state.sessions, id, data, exit, lost.clone());
+            type_into(&state.sessions, id, "echo be$((1+1))fore\n");
+            wait_for("the shell", || has(&page, "be2fore"));
+            lose_connection(link, id, &lost);
+            first
+        }
+
+        /// Item K2 through the read a pane's Try again runs (the command's
+        /// own body): a lost shell the service still runs comes back live,
+        /// and typing reaches it.
+        #[test]
+        fn try_again_through_the_pages_read_takes_back_a_lost_shell() {
+            use tauri::Manager as _;
+            const ID: u32 = 4_100_001;
+            let app = desktop_app(true);
+            let _first = lost_but_running(&app, ID);
+            let state = app.state::<PtyState>();
+            let read = tauri::async_runtime::block_on(shells_read(app.handle().clone(), &state));
+            let (again, data) = recording();
+            let (_, exit) = quiet();
+            let got = reattach(&state.sessions, ID, data, exit).expect("reattach");
+            let typed = write_by_id(&state.sessions, ID, b"echo ba$((1+2))ck\n");
+            wait_for("typing to reach the shell again", || has(&again, "ba3ck"));
+            assert_eq!(
+                (
+                    read.map(|d| d.live.contains(&ID)),
+                    got.exited,
+                    got.lost,
+                    typed
+                ),
+                (Ok(true), None, None, Ok(())),
+            );
+            let closed = state.sessions.write().unwrap().remove(&ID).expect("held");
+            close_session(ID, closed);
+        }
+
+        /// A read that lets go of a lost shell to take it back, and then
+        /// cannot, must not leave it held by nobody: its tab would lose the
+        /// shell the service still runs. It keeps it as it was, lost, says
+        /// why, and the next Try again asks again.
+        #[test]
+        fn a_read_that_cannot_take_a_lost_shell_back_keeps_it() {
+            use tauri::Manager as _;
+            const ID: u32 = 4_100_002;
+            // No phone link settings: taking the shell in fails, as it would
+            // with them unreadable.
+            let app = desktop_app(false);
+            let _first = lost_but_running(&app, ID);
+            let state = app.state::<PtyState>();
+            let read = tauri::async_runtime::block_on(shells_read(app.handle().clone(), &state));
+            let held = state
+                .sessions
+                .read()
+                .unwrap()
+                .get(&ID)
+                .map(|s| session::is_lost(s));
+            let runs = daemon::link()
+                .expect("the app's service")
+                .running(&daemon::session_name(ID));
+            assert!(
+                read.as_ref()
+                    .is_err_and(|e| e.contains("phone link settings"))
+                    && held == Some(true)
+                    && runs == Ok(true),
+                "read {read:?}, held {held:?}, runs {runs:?}"
+            );
+            let closed = state.sessions.write().unwrap().remove(&ID).expect("held");
+            close_session(ID, closed);
         }
 
         /// A connection dropped while the daemon still runs the shell is not
