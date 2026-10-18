@@ -20496,3 +20496,17 @@ Broken if: an iOS lane lands with only iPhone evidence; a check passes with no i
 
 Broken if: a removed default is pre-ticked on that card's next item; the removal hides the default
 from other cards.
+
+## DL-695 · THE DEVELOPER IS NOTIFIED ONLY WHEN SOMETHING NEEDS HIM (dev-ruled 2026-10-18, card 5c830163, "I want my setup to only send me notifications when things actually need me!")
+
+1. **His phone and desktop are told only about:** a card entering a needs-human column, a question to
+   him, an answer to a question he asked, and an escalation. Status, progress, reviews between
+   agents, and moves of cards that do not need him notify nobody but the sessions they are addressed to.
+2. **Every agent follows it now** (CLAUDE.md): a write that neither asks him nor answers him is addressed
+   to a session or sent silent.
+3. **The product enforces it as a declared default**, editable by the user: a write with no recipient
+   from an agent does not reach his phone unless it is one of the kinds in item 1. It amends DL-554
+   item 1 (defaults receive everything) for agent writes only; his own items and the needs-human path are
+   unchanged.
+
+Broken if: a status comment on a running card reaches his phone; a question to him does not.

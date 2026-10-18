@@ -17,6 +17,11 @@
 > answer or action, move it to where its work is (Running, Ready, Backlog or Done). One short card
 > per ask, titled `Q: <what>`, saying what it unblocks and what to reply, pointing to the detail card.
 >
+> **NOTIFY HIM ONLY WHEN IT NEEDS HIM (DL-695).** A comment, card or move notifies the developer
+> only when it asks him something or answers his question. Every other write is addressed to the
+> session it is for (`to: ["orch"]` and so on) or sent with `notify: false`. Status goes on the card,
+> silently.
+>
 > **SEARCH THE BOARD BEFORE YOU ASK OR CREATE.** A top-level session (orchestrator, planner,
 > builders) searches with `hylla_board_search` mode `mixed`, so a card is found by meaning as well as
 > by its words. A subagent searches by keyword only; `.claude/hooks/board_write_guard.py` refuses
