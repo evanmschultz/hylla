@@ -46,6 +46,25 @@ async function mount(page: Page): Promise<void> {
   await expect(
     page.locator(".hylla-term-text [data-term-row]").nth(1),
   ).toHaveText(LINES[1]);
+  // Precondition: the cell was measured on the face the page draws now, not
+  // on a fallback shown while the font loaded. The text's spacing is sized
+  // from that measure, so a stale one moves every word off its cells.
+  const measure = await page.evaluate(() => {
+    const term = window.__term;
+    const said = (term as unknown as { _core: { _charSizeService: Box } })._core
+      ._charSizeService.width;
+    const span = document.createElement("span");
+    span.style.cssText =
+      "position:fixed;left:-99999px;top:0;visibility:hidden;white-space:pre;font-kerning:none;font-variant-ligatures:none;";
+    span.style.fontFamily = term.options.fontFamily ?? "";
+    span.style.fontSize = `${term.options.fontSize}px`;
+    span.textContent = "W".repeat(32);
+    document.body.append(span);
+    const now = span.getBoundingClientRect().width / 32;
+    span.remove();
+    return { said, now };
+  });
+  expect(measure.said, JSON.stringify(measure)).toBe(measure.now);
 }
 
 type Box = { left: number; top: number; width: number; height: number };

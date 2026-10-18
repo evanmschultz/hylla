@@ -1,15 +1,20 @@
-//! `cargo xtask gate-plan`: which tiers of the local gate a change set can affect (DL-440).
+//! `cargo xtask gate-plan`: which tiers a change set can affect, for the local gate AND for hosted
+//! CI (DL-440, DL-675 item 2, DL-676 item 1). This is the one change map.
 //!
 //! The map is declared here and nowhere else: [`RULES`], an ordered path table, plus [`READS`],
 //! the files a package's tests read from outside its own directory. The Cargo half comes from
 //! `cargo metadata`: a changed path inside a Rust package selects that package and every package
-//! that depends on it through a path dependency, across all three Cargo graphs.
+//! that depends on it through a path dependency, across all three Cargo graphs. A root
+//! `Cargo.lock` or `Cargo.toml` change selects only what its resolve or its inheritance reaches
+//! (`cargo_delta`, DL-676 item 5).
 //!
 //! A path no rule names selects every tier, so an unknown change is never under-tested. A tier is
 //! skipped only when the map says so, and the plan names every skipped tier with its reason.
 //!
 //! The local gate recipe (`docs/constitution/gate.md` §2.1) evaluates `--shell` and runs only what
-//! the plan selects. Hosted CI does not read this map: its own path filters live in `ci_job.rs`.
+//! the plan selects, minus the heavy tiers a hosted job runs on the pull request ([`HEAVY`],
+//! DL-676 items 2-3). Hosted CI's `changes` job reads `--github-output`: each job of [`HOSTED`]
+//! runs when one of its tiers is selected.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -17,7 +22,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
-use crate::ci_job;
+use crate::{cargo_delta, ci_job, gate_stamp, ts_imports};
 
 /// One tier of the local gate recipe. Each name is the word the recipe passes to `runs`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -185,6 +190,11 @@ pub enum Effect {
     VitestFile(Project, &'static str),
     /// The project's whole suite.
     VitestFull(Project),
+    /// The root lock: the workspace members whose resolved dependencies changed.
+    RootLock,
+    /// The root manifest: the members inheriting a changed `[workspace.dependencies]` entry, and
+    /// everything for any other change.
+    RootManifest,
     Everything,
 }
 
@@ -195,7 +205,8 @@ pub struct Rule {
 }
 
 use Effect::{
-    Everything, Owner, PackageAt, Prose, Tier as T, VitestFile, VitestFull, VitestRelated,
+    Everything, Owner, PackageAt, Prose, RootLock, RootManifest, Tier as T, VitestFile, VitestFull,
+    VitestRelated,
 };
 
 /// The map. The FIRST matching rule decides; a path no rule matches selects every tier.
@@ -205,6 +216,18 @@ pub const RULES: &[Rule] = &[
         pat: Pat::File("docs/constitution/gate.md"),
         effects: &[T(Tier::ToolSuites)],
         why: "lanes_test reads the gate recipe out of it",
+    },
+    // The scanners' configuration: lint's advisory-ignores check reads both, and the hosted
+    // deps-security job selects itself by path (`PATH_JOBS`).
+    Rule {
+        pat: Pat::File("deny.toml"),
+        effects: &[T(Tier::Lint)],
+        why: "cargo-deny's configuration, read by lint's advisory-ignores check",
+    },
+    Rule {
+        pat: Pat::File("osv-scanner.toml"),
+        effects: &[T(Tier::Lint)],
+        why: "osv-scanner's configuration, read by lint's advisory-ignores check",
     },
     Rule {
         pat: Pat::Under("docs/evidence/"),
@@ -255,6 +278,18 @@ pub const RULES: &[Rule] = &[
         pat: Pat::File("README.md"),
         effects: &[Prose],
         why: "project prose; READS routes the tests that read it",
+    },
+    // The root lock and manifest reach what their resolve or inheritance reaches; what cannot be
+    // compared reaches everything. `rust-toolchain.toml` has no rule, so it reaches everything.
+    Rule {
+        pat: Pat::File("Cargo.lock"),
+        effects: &[RootLock],
+        why: "the workspace's resolve graph",
+    },
+    Rule {
+        pat: Pat::File("Cargo.toml"),
+        effects: &[RootManifest],
+        why: "the workspace manifest",
     },
     // The gate and hosted CI are defined here; a change to either is judged by everything.
     Rule {
@@ -312,6 +347,27 @@ pub const RULES: &[Rule] = &[
         pat: Pat::File("crates/hylla-settings/seed/phone_link_full_app.json"),
         effects: &[Owner, T(Tier::ToolSuites)],
         why: "the shipped list declare reads and puts on the real desktop",
+    },
+    // `licence lists current` (frontend-static) reads both Tauri graphs through cargo metadata.
+    Rule {
+        pat: Pat::File("app/src-tauri/Cargo.lock"),
+        effects: &[Owner, VitestFull(Project::App), T(Tier::FrontendStatic)],
+        why: "the desktop's resolve; the About page's licence lists are checked against it",
+    },
+    Rule {
+        pat: Pat::File("app/src-tauri/Cargo.toml"),
+        effects: &[Owner, VitestFull(Project::App), T(Tier::FrontendStatic)],
+        why: "the desktop's manifest; the About page's licence lists are checked against it",
+    },
+    Rule {
+        pat: Pat::File("mobile/src-tauri/Cargo.lock"),
+        effects: &[Owner, VitestFull(Project::App), T(Tier::FrontendStatic)],
+        why: "the phone's resolve; the About page's licence lists are checked against it",
+    },
+    Rule {
+        pat: Pat::File("mobile/src-tauri/Cargo.toml"),
+        effects: &[Owner, VitestFull(Project::App), T(Tier::FrontendStatic)],
+        why: "the phone's manifest; the About page's licence lists are checked against it",
     },
     // The Tauri crates' configs and assets are read by front-end tests as well.
     Rule {
@@ -512,7 +568,9 @@ pub struct Package {
     pub deps: Vec<String>,
 }
 
-pub struct Packages(pub Vec<Package>);
+/// Every package of the three graphs, and the front-end files a Tauri suite runs mapped to that
+/// crate's directory (`ts_imports::contract_reads`).
+pub struct Packages(pub Vec<Package>, pub BTreeMap<String, BTreeSet<String>>);
 
 impl Packages {
     /// Every package of the three graphs, from `cargo metadata --no-deps`.
@@ -545,7 +603,7 @@ impl Packages {
                 .with_context(|| format!("parsing cargo metadata for {manifest}"))?;
             out.extend(packages_from_metadata(&root, *graph, &doc)?);
         }
-        Ok(Packages(out))
+        Ok(Packages(out, ts_imports::contract_reads(&root)?))
     }
 
     /// The package whose directory holds `path`: the deepest one, since packages may nest.
@@ -743,10 +801,383 @@ pub const COVERAGE_OFF_PUSH: &str = "nightly on GitHub and before a release (`ca
 const FOUNDATION: &str = "hylla-foundation";
 const CLI: &str = "hylla-cli";
 const FE_API: &str = "hylla-fe-api";
+const XTASK: &str = "xtask";
 
-/// The plan for `changed`, repo-relative paths. Pure: the tests drive it with any path set.
+/// The tiers that run a suite. Tree-leaks runs after them, since any could write into the tree.
+const SUITES: [Tier; 12] = [
+    Tier::Tests,
+    Tier::GateTests,
+    Tier::Doctests,
+    Tier::Coverage,
+    Tier::Foundation,
+    Tier::ToolSuites,
+    Tier::VitestApp,
+    Tier::VitestMobile,
+    Tier::TauriTest,
+    Tier::MobileTest,
+    Tier::RealApp,
+    Tier::E2e,
+];
+
+/// Each hosted CI job the map selects, and the tiers whose selection runs it. A pull request runs
+/// the job when any of its tiers is selected (DL-675 item 2).
+pub const HOSTED: &[(&str, &[Tier])] = &[
+    ("lint", &[Tier::Lint, Tier::Clippy]),
+    ("test", &[Tier::Tests, Tier::GateTests, Tier::Foundation]),
+    (
+        "tauri-suites",
+        &[
+            Tier::TauriClippy,
+            Tier::TauriTest,
+            Tier::MobileClippy,
+            Tier::MobileTest,
+        ],
+    ),
+    ("frontend-static", &[Tier::FrontendStatic]),
+    ("frontend-unit", &[Tier::VitestApp, Tier::VitestMobile]),
+    // The full browser matrix on Linux runners against the real devserver (DL-676 item 3). One
+    // job id for all its shards (`ci_job::E2E_SHARDS`): the map selects or skips them together,
+    // since each shard runs part of the same tier.
+    ("e2e", &[Tier::E2e]),
+];
+
+/// A hosted job the changed paths select by themselves, with no tier between: the security scans
+/// judge manifests, lockfiles and their own configuration, which no gate tier models. A change the
+/// map cannot place still runs it, since every job runs then.
+pub struct PathJob {
+    pub job: &'static str,
+    /// A file with one of these names, in any directory.
+    pub names: &'static [&'static str],
+    /// These exact paths, and everything under one that ends in `/`.
+    pub paths: &'static [&'static str],
+    /// What the paths above are: the skip reason reads "no changed path is <why>".
+    pub why: &'static str,
+}
+
+impl PathJob {
+    pub fn selects(&self, path: &str) -> bool {
+        let file = path.rsplit('/').next().unwrap_or(path);
+        self.names.contains(&file)
+            || self
+                .paths
+                .iter()
+                .any(|p| path == *p || (p.ends_with('/') && path.starts_with(p)))
+    }
+}
+
+/// DL-675 item 2: a pull request whose paths cannot change what the scans read does not run them.
+/// The scheduled daily run is any other event, so it selects every job and still catches an
+/// advisory published with no change.
+pub const PATH_JOBS: &[PathJob] = &[PathJob {
+    job: "deps-security",
+    names: &[
+        "Cargo.toml",
+        "Cargo.lock",
+        "package.json",
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml",
+    ],
+    paths: &["osv-scanner.toml", "deny.toml", ".github/"],
+    why: "a dependency manifest, a lockfile, the scanners' configuration or a workflow",
+}];
+
+/// Every hosted job the map selects: by tier ([`HOSTED`]) or by path ([`PATH_JOBS`]).
+pub fn mapped_jobs() -> Vec<&'static str> {
+    HOSTED
+        .iter()
+        .map(|(j, _)| *j)
+        .chain(PATH_JOBS.iter().map(|j| j.job))
+        .collect()
+}
+
+/// The hosted jobs the map does not select, each with when it runs instead.
+pub const NOT_MAPPED: &[(&str, &str)] = &[
+    ("coverage", "nightly and on dispatch (DL-591 item 2)"),
+    (
+        "dependency-guard",
+        "every pull request: it judges the dependency change itself",
+    ),
+    ("upstream-advisories", "weekly and on dispatch"),
+    (
+        "cache-warm",
+        "a merge into main: it builds the test artifacts and runs no test (DL-676 item 7)",
+    ),
+];
+
+/// The tiers no hosted job runs, each with why: the local gate is their only gate.
+pub const LOCAL_ONLY: &[(Tier, &str)] = &[
+    (
+        Tier::OwnedPins,
+        "network-bound against our owned packages' remotes",
+    ),
+    (
+        Tier::LocalOnly,
+        "the machine-path scan of this host's paths",
+    ),
+    (Tier::Discovery, "the hosted test job builds before it runs"),
+    (Tier::Doctests, "no hosted job runs doctests"),
+    (
+        Tier::Coverage,
+        "the nightly coverage workflow, not a pull request",
+    ),
+    (Tier::Size, "a report that never fails"),
+    (
+        Tier::ToolSuites,
+        "they drive this Mac's lanes and devices (DL-533 item 5)",
+    ),
+    (Tier::RealApp, REAL_APP_LOCAL),
+    (Tier::TreeLeaks, "every hosted suite job ends with its own"),
+];
+
+/// Why real-app stays in the local gate though it is heavy: it launches the macOS desktop app and
+/// drives it through AppKit, which no hosted Linux job can do.
+pub const REAL_APP_LOCAL: &str = "it drives the macOS desktop app, so it stays local";
+
+/// The tiers too heavy for the local gate (DL-676 items 2-3). One a hosted job runs is skipped
+/// locally and left to the pull request's CI; one no hosted job runs stays local, since a check no
+/// gate runs is not one. `--heavy` runs any of them here on demand.
+pub const HEAVY: &[Tier] = &[
+    Tier::TauriTest,
+    Tier::MobileTest,
+    Tier::RealApp,
+    Tier::E2e,
+    Tier::Foundation,
+    Tier::Coverage,
+];
+
+/// The hosted job that runs `t`, if one does.
+pub fn hosted_job(t: Tier) -> Option<&'static str> {
+    HOSTED
+        .iter()
+        .find(|(_, tiers)| tiers.contains(&t))
+        .map(|(job, _)| *job)
+}
+
+/// Parses `--heavy`: comma-separated heavy tier names, or `all`.
+pub fn parse_heavy(s: &str) -> Result<BTreeSet<Tier>> {
+    let mut out = BTreeSet::new();
+    for w in s.split(',').map(str::trim).filter(|w| !w.is_empty()) {
+        if w == "all" {
+            out.extend(HEAVY.iter().copied());
+            continue;
+        }
+        match HEAVY.iter().find(|t| t.name() == w) {
+            Some(t) => {
+                out.insert(*t);
+            }
+            None => {
+                let names: Vec<&str> = HEAVY.iter().map(|t| t.name()).collect();
+                bail!(
+                    "gate-plan: --heavy takes all or {}, not '{w}'",
+                    names.join(", ")
+                );
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// What the local gate runs: the map's decisions, minus each heavy tier a hosted job runs on the
+/// pull request unless `heavy` asks for it here, and minus each tier `stamp` says a passing gate
+/// already ran on this exact tree (DL-676 item 4). Tree-leaks follows the suites that remain.
+pub fn local_decisions(
+    p: &Plan,
+    heavy: &BTreeSet<Tier>,
+    stamp: Option<&gate_stamp::Stamp>,
+) -> Vec<(Tier, Result<String, String>)> {
+    let mut out: Vec<(Tier, Result<String, String>)> = p
+        .decisions
+        .iter()
+        .map(|(t, r)| {
+            let stamped = stamp
+                .filter(|_| r.is_ok() && !heavy.contains(t))
+                .and_then(|s| s.passed(t.name()).map(|pass| (s, pass)));
+            let r = if let Some((s, pass)) = stamped {
+                Err(format!(
+                    "passed on this exact tree {} by gate {} at {} (stamp {})",
+                    short(&s.tree),
+                    pass.gate,
+                    short(&pass.head),
+                    s.path.display()
+                ))
+            } else if heavy.contains(t) {
+                Ok(format!(
+                    "requested by --heavy; the map: {}",
+                    match r {
+                        Ok(w) | Err(w) => w,
+                    }
+                ))
+            } else if !HEAVY.contains(t) {
+                r.clone()
+            } else {
+                match (r, hosted_job(*t)) {
+                    (Ok(w), Some(job)) => Err(format!(
+                        "on the pull request's CI ({job}): {w}; GATE_HEAVY={} runs it here",
+                        t.name()
+                    )),
+                    (Ok(w), None) => Ok(format!(
+                        "{w} (heavy, but {})",
+                        LOCAL_ONLY
+                            .iter()
+                            .find(|(l, _)| l == t)
+                            .map_or("no hosted job runs it", |(_, why)| *why)
+                    )),
+                    (Err(w), _) => Err(w.clone()),
+                }
+            };
+            (*t, r)
+        })
+        .collect();
+    let ran: Vec<&str> = out
+        .iter()
+        .filter(|(t, r)| SUITES.contains(t) && r.is_ok())
+        .map(|(t, _)| t.name())
+        .collect();
+    let leaks = if ran.is_empty() {
+        Err(Tier::TreeLeaks.selected_by().to_owned())
+    } else {
+        Ok(format!("after {}", ran.join(", ")))
+    };
+    for (t, r) in &mut out {
+        if *t == Tier::TreeLeaks {
+            *r = leaks.clone();
+        }
+    }
+    out
+}
+
+/// Each hosted job the map selects ([`HOSTED`], then [`PATH_JOBS`]): whether the plan runs it, and
+/// why.
+pub fn hosted_selection(p: &Plan) -> Vec<(&'static str, Result<String, String>)> {
+    let by_tier = HOSTED.iter().map(|(job, tiers)| {
+        let hit = p
+            .decisions
+            .iter()
+            .filter(|(t, _)| tiers.contains(t))
+            .find_map(|(t, r)| r.as_ref().ok().map(|w| format!("{}: {w}", t.name())));
+        let names: Vec<&str> = tiers.iter().map(|t| t.name()).collect();
+        (
+            *job,
+            hit.ok_or_else(|| format!("the map selects none of {}", names.join(", "))),
+        )
+    });
+    let by_path = PATH_JOBS.iter().map(|j| {
+        let hit = match &p.everything {
+            Some(why) => Some(format!("every job: {why}")),
+            None => p
+                .routes
+                .iter()
+                .find(|(path, _)| j.selects(path))
+                .map(|(path, _)| format!("{path}: {}", j.why)),
+        };
+        (
+            j.job,
+            hit.ok_or_else(|| format!("no changed path is {}", j.why)),
+        )
+    });
+    by_tier.chain(by_path).collect()
+}
+
+/// The packages the hosted `test` job runs, space-separated, or `--workspace` when every tier
+/// runs. Its own selection decides whether it runs at all.
+pub fn test_packages(pkgs: &Packages, p: &Plan) -> String {
+    if p.everything.is_some() {
+        return "--workspace".to_owned();
+    }
+    let on = |t: Tier| p.decisions.iter().any(|(d, r)| *d == t && r.is_ok());
+    let mut names: BTreeSet<&str> = BTreeSet::new();
+    if on(Tier::Tests) {
+        names.extend(
+            p.workspace(pkgs)
+                .iter()
+                .map(|x| x.name.as_str())
+                .filter(|n| *n != FOUNDATION),
+        );
+    }
+    if on(Tier::GateTests) {
+        names.insert(XTASK);
+    }
+    if on(Tier::Foundation) {
+        names.insert(FOUNDATION);
+    }
+    names.into_iter().collect::<Vec<_>>().join(" ")
+}
+
+/// The `GITHUB_OUTPUT` lines for a workflow's `changes` job: `<job>=true|false` per mapped job
+/// ([`mapped_jobs`]), keyed as `ci_job::Job::output_key` keys it, then `test_packages`.
+pub fn github_output(pkgs: &Packages, p: &Plan) -> Vec<String> {
+    let mut out: Vec<String> = hosted_selection(p)
+        .into_iter()
+        .map(|(job, r)| format!("{}={}", job.replace('-', "_"), r.is_ok()))
+        .collect();
+    out.push(format!("test_packages={}", test_packages(pkgs, p)));
+    out
+}
+
+/// What a root `Cargo.lock` and `Cargo.toml` change reaches, compared against the base. Each half
+/// is the package names it reaches, or why it reaches everything.
+pub struct RootDelta {
+    pub lock: Result<BTreeSet<String>, String>,
+    pub manifest: Result<BTreeSet<String>, String>,
+}
+
+pub const ROOT_LOCK: &str = "Cargo.lock";
+pub const ROOT_MANIFEST: &str = "Cargo.toml";
+
+impl RootDelta {
+    /// Nothing to compare against: either file changing reaches everything.
+    pub fn unknown(why: &str) -> RootDelta {
+        RootDelta {
+            lock: Err(why.to_owned()),
+            manifest: Err(why.to_owned()),
+        }
+    }
+
+    /// Both halves against `base` (a revision), the head being the working tree. Never fails:
+    /// whatever cannot be read reaches everything, and says why.
+    pub fn compute(root: &Path, base: &str, pkgs: &Packages) -> RootDelta {
+        let both = |file: &str| -> Result<(String, String), String> {
+            let old = ci_job::git(root, &["show", &format!("{base}:{file}")])
+                .map_err(|e| format!("{file}: {e:#}"))?
+                .ok_or_else(|| format!("{file} is absent at the base {base}"))?;
+            let new = std::fs::read_to_string(root.join(file))
+                .map_err(|e| format!("{file} cannot be read in the tree: {e}"))?;
+            Ok((old, new))
+        };
+        let lock = both(ROOT_LOCK).and_then(|(old, new)| {
+            cargo_delta::lock_reaches(&old, &new)
+                .map_err(|e| format!("{ROOT_LOCK} cannot be compared: {e:#}"))
+        });
+        let manifest = both(ROOT_MANIFEST).and_then(|(old, new)| {
+            let deps = cargo_delta::manifest_changed_deps(&old, &new)?;
+            let mut out = BTreeSet::new();
+            for p in pkgs.0.iter().filter(|p| p.graph == Graph::Workspace) {
+                let path = root.join(&p.dir).join("Cargo.toml");
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                let inherits = cargo_delta::inherited(&text)
+                    .map_err(|e| format!("{}: {e:#}", path.display()))?;
+                if !inherits.is_disjoint(&deps) {
+                    out.insert(p.name.clone());
+                }
+            }
+            Ok(out)
+        });
+        RootDelta { lock, manifest }
+    }
+}
+
+/// The plan for `changed`, repo-relative paths, with no base to compare the root lock against.
+/// Pure: the tests drive it with any path set.
+#[cfg(test)]
 pub fn plan(pkgs: &Packages, changed: &[String]) -> Plan {
-    plan_with(pkgs, changed, READS)
+    plan_with(
+        pkgs,
+        changed,
+        READS,
+        &RootDelta::unknown("no base to compare it against"),
+        None,
+    )
 }
 
 fn force(why: String, everything: &mut Option<String>) {
@@ -755,8 +1186,22 @@ fn force(why: String, everything: &mut Option<String>) {
 
 type Reads = [(&'static str, &'static str)];
 
-fn plan_with(pkgs: &Packages, changed: &[String], reads: &Reads) -> Plan {
-    let mut everything: Option<String> = None;
+/// The workspace package named `name`, for a name the root lock or manifest reached.
+fn workspace_package(pkgs: &Packages, name: &str) -> Option<usize> {
+    pkgs.0
+        .iter()
+        .position(|p| p.name == name && p.graph == Graph::Workspace)
+}
+
+/// `forced` selects every tier whatever changed, naming why.
+pub fn plan_with(
+    pkgs: &Packages,
+    changed: &[String],
+    reads: &Reads,
+    delta: &RootDelta,
+    forced: Option<String>,
+) -> Plan {
+    let mut everything: Option<String> = forced;
     let mut roots: BTreeSet<usize> = BTreeSet::new();
     let mut direct: BTreeSet<usize> = BTreeSet::new();
     let mut hit: BTreeMap<Tier, String> = BTreeMap::new();
@@ -803,6 +1248,59 @@ fn plan_with(pkgs: &Packages, changed: &[String], reads: &Reads) -> Plan {
                     None => {
                         force(format!("{path}: no package owns it"), &mut everything);
                         said.push("no owning package: every tier".to_owned());
+                    }
+                },
+                // The lock's walk already holds every workspace dependent, and the Tauri graphs
+                // resolve from their own locks, so its packages are not widened further.
+                RootLock => match &delta.lock {
+                    Ok(names) => {
+                        for n in names {
+                            match workspace_package(pkgs, n) {
+                                Some(i) => {
+                                    direct.insert(i);
+                                }
+                                None => force(
+                                    format!(
+                                        "{path}: it reaches {n}, which is no workspace package"
+                                    ),
+                                    &mut everything,
+                                ),
+                            }
+                        }
+                        said.push(format!(
+                            "{} package(s) whose resolved dependencies changed",
+                            names.len()
+                        ));
+                    }
+                    Err(why) => {
+                        force(format!("{path}: {why}"), &mut everything);
+                        said.push("every tier".to_owned());
+                    }
+                },
+                // An inheriting member's dependents build it too, the Tauri crates included.
+                RootManifest => match &delta.manifest {
+                    Ok(names) => {
+                        for n in names {
+                            match workspace_package(pkgs, n) {
+                                Some(i) => {
+                                    roots.insert(i);
+                                }
+                                None => force(
+                                    format!(
+                                        "{path}: it reaches {n}, which is no workspace package"
+                                    ),
+                                    &mut everything,
+                                ),
+                            }
+                        }
+                        said.push(format!(
+                            "{} package(s) inheriting a changed workspace dependency",
+                            names.len()
+                        ));
+                    }
+                    Err(why) => {
+                        force(format!("{path}: {why}"), &mut everything);
+                        said.push("every tier".to_owned());
                     }
                 },
                 PackageAt(dir) => match pkgs.at(dir) {
@@ -862,6 +1360,19 @@ fn plan_with(pkgs: &Packages, changed: &[String], reads: &Reads) -> Plan {
                         &mut everything,
                     );
                 }
+            }
+        }
+        // A Tauri suite runs this file through its vitest contract project.
+        for dir in pkgs.1.get(path).into_iter().flatten() {
+            match pkgs.at(dir) {
+                Some(i) => {
+                    roots.insert(i);
+                    said.push(format!("run by {}'s contract specs", pkgs.0[i].name));
+                }
+                None => force(
+                    format!("{path}: a contract spec names {dir}, which holds no package"),
+                    &mut everything,
+                ),
             }
         }
         let prose = is_prose(rule) && readers.is_empty();
@@ -1005,24 +1516,9 @@ fn plan_with(pkgs: &Packages, changed: &[String], reads: &Reads) -> Plan {
         };
         decisions.push((t, run.ok_or_else(|| t.selected_by().to_owned())));
     }
-    // After every suite, since any of them could have written into the tree.
-    let suites = [
-        Tier::Tests,
-        Tier::GateTests,
-        Tier::Doctests,
-        Tier::Coverage,
-        Tier::Foundation,
-        Tier::ToolSuites,
-        Tier::VitestApp,
-        Tier::VitestMobile,
-        Tier::TauriTest,
-        Tier::MobileTest,
-        Tier::RealApp,
-        Tier::E2e,
-    ];
     let ran: Vec<&str> = decisions
         .iter()
-        .filter(|(t, r)| suites.contains(t) && r.is_ok())
+        .filter(|(t, r)| SUITES.contains(t) && r.is_ok())
         .map(|(t, _)| t.name())
         .collect();
     if !ran.is_empty() {
@@ -1052,11 +1548,24 @@ fn sh_array(name: &str, words: &[String]) -> String {
     format!("{name}=({})", w.join(" "))
 }
 
-/// The plan as bash assignments for the gate recipe to `eval`. `GATE_PLAN_DONE=1` is the last
-/// line, so a truncated plan is told apart from a complete one.
-pub fn shell(root: &Path, pkgs: &Packages, p: &Plan) -> Vec<String> {
-    let mut out = Vec::new();
-    for (t, r) in &p.decisions {
+type Decisions = [(Tier, Result<String, String>)];
+
+/// The plan as bash assignments for the gate recipe to `eval`, with `decisions` (the local ones,
+/// [`local_decisions`]) deciding each tier. `GATE_TREE` is the clean tree the run starts on, empty
+/// when the checkout has changes, for the stamp a passing run records. `GATE_PLAN_DONE=1` is the
+/// last line, so a truncated plan is told apart from a complete one.
+pub fn shell(
+    root: &Path,
+    pkgs: &Packages,
+    p: &Plan,
+    decisions: &Decisions,
+    tree: &Result<String, String>,
+) -> Vec<String> {
+    let mut out = vec![format!(
+        "GATE_TREE={}",
+        sh_quote(tree.as_deref().unwrap_or(""))
+    )];
+    for (t, r) in decisions {
         let var = t.name().replace('-', "_");
         let (on, why) = match r {
             Ok(w) => (1, w),
@@ -1117,8 +1626,15 @@ pub fn shell(root: &Path, pkgs: &Packages, p: &Plan) -> Vec<String> {
     out
 }
 
-/// The human report, for stderr and for a lane reading what it owes.
-pub fn report(pkgs: &Packages, p: &Plan, base: &str, changed: usize) -> Vec<String> {
+/// The human report, for stderr and for a lane reading what it owes: each tier as `decisions`
+/// decides it, then what hosted CI runs on a pull request with this change.
+pub fn report(
+    pkgs: &Packages,
+    p: &Plan,
+    base: &str,
+    changed: usize,
+    decisions: &Decisions,
+) -> Vec<String> {
     let mut out = vec![format!(
         "gate-plan: {changed} changed path(s) against {base}"
     )];
@@ -1138,12 +1654,23 @@ pub fn report(pkgs: &Packages, p: &Plan, base: &str, changed: usize) -> Vec<Stri
             ws.join(" ")
         }
     ));
-    for (t, r) in &p.decisions {
+    for (t, r) in decisions {
         match r {
             Ok(w) => out.push(format!("  RUN   {:<16} {w}", t.name())),
             Err(w) => out.push(format!("  SKIP  {:<16} {w}", t.name())),
         }
     }
+    out.push("gate-plan: hosted CI on a pull request:".to_owned());
+    for (job, r) in hosted_selection(p) {
+        match r {
+            Ok(w) => out.push(format!("  RUN   {job:<16} {w}")),
+            Err(w) => out.push(format!("  SKIP  {job:<16} {w}")),
+        }
+    }
+    for (job, when) in NOT_MAPPED {
+        out.push(format!("  ALSO  {job:<16} {when}"));
+    }
+    out.push(format!("  test packages: {}", test_packages(pkgs, p)));
     out
 }
 
@@ -1162,21 +1689,96 @@ pub fn changed_paths(root: &Path, base: &str) -> Result<Vec<String>> {
     Ok(set.into_iter().collect())
 }
 
-const USAGE: &str = "usage: cargo xtask gate-plan [--base <rev> | --path <p>...] [--shell] | --backend [--path <p>...]";
+const USAGE: &str = "usage: cargo xtask gate-plan [--base <rev>] [--path <p>...] \
+     [--shell [--heavy <tier,...|all>] [--no-stamps] | --github-output [--event <github event>]] \
+     | --backend [--path <p>...] \
+     | --record --tree <tree id or ''> --gate <GATE_NAME> --tiers <tier,...>";
 
-/// `cargo xtask gate-plan [--base <rev> | --path <p>...] [--shell]`. `--path` asks the map about
-/// named paths instead of the change set: for reading the map, never for gating, which is why the
-/// recipe never passes it. `--backend` prints `shared` or `lane`, a tab, and why, for the named
-/// paths: `lanes.py gate-backend` asks it about the tree's diff against the base's TIP, a
-/// different change set from the plan's merge-base one.
+/// The plan for the change set since `base`'s merge-base with HEAD (the working tree included),
+/// the root lock and manifest compared against that merge-base. `None` when there is no base:
+/// every tier runs. Returns the report's label, the changed paths, and the plan.
+pub fn plan_since(
+    root: &Path,
+    pkgs: &Packages,
+    base: Option<&str>,
+) -> Result<(String, Vec<String>, Plan)> {
+    let Some(rev) = base else {
+        let p = plan_with(
+            pkgs,
+            &[],
+            READS,
+            &RootDelta::unknown("no base"),
+            Some("no upstream and no origin/main to compare against".to_owned()),
+        );
+        return Ok(("nothing: no base".to_owned(), Vec::new(), p));
+    };
+    let mb = ci_job::git(root, &["merge-base", "HEAD", rev])?
+        .with_context(|| format!("gate-plan: no merge-base between HEAD and {rev}"))?;
+    let changed = changed_paths(root, &mb)?;
+    let delta = delta_for(root, &mb, pkgs, &changed);
+    let p = plan_with(pkgs, &changed, READS, &delta, None);
+    Ok((format!("{rev} (merge-base {})", short(&mb)), changed, p))
+}
+
+/// The root delta, computed only when the root lock or manifest is among `changed`.
+fn delta_for(root: &Path, base: &str, pkgs: &Packages, changed: &[String]) -> RootDelta {
+    if changed.iter().any(|c| c == ROOT_LOCK || c == ROOT_MANIFEST) {
+        RootDelta::compute(root, base, pkgs)
+    } else {
+        RootDelta::unknown("not changed")
+    }
+}
+
+/// `cargo xtask gate-plan`. `--path` asks the map about named paths instead of the change set:
+/// for reading the map, never for gating, which is why the recipe never passes it; with `--base`
+/// as well, the root lock and manifest are compared against that revision. `--shell` prints the
+/// recipe's assignments, `--heavy` running heavy tiers locally on demand. `--github-output`
+/// prints hosted CI's selection; `--event` other than `pull_request` selects every job.
+/// `--backend` prints `shared` or `lane`, a tab, and why, for the named paths:
+/// `lanes.py gate-backend` asks it about the tree's diff against the base's TIP, a different
+/// change set from the plan's merge-base one. `--shell` skips a tier a passing gate ran on this
+/// exact tree unless `--no-stamps`; `--record` is how the recipe records such a pass
+/// (`gate_stamp`).
 pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let mut base_arg: Option<String> = None;
     let mut paths: Vec<String> = Vec::new();
     let mut shell_out = false;
+    let mut github = false;
+    let mut event: Option<String> = None;
+    let mut heavy: BTreeSet<Tier> = BTreeSet::new();
     let mut backend = false;
+    let mut no_stamps = false;
+    let mut record = false;
+    let mut tree: Option<String> = None;
+    let mut gate: Option<String> = None;
+    let mut tiers: Option<String> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
+            "--no-stamps" => no_stamps = true,
+            "--record" => record = true,
+            // Empty is meaningful for these three: a dirty start, or a gate that ran no tier.
+            "--tree" => {
+                tree = Some(
+                    it.next()
+                        .context("gate-plan: --tree needs a value")?
+                        .clone(),
+                )
+            }
+            "--gate" => {
+                gate = Some(
+                    it.next()
+                        .context("gate-plan: --gate needs a value")?
+                        .clone(),
+                )
+            }
+            "--tiers" => {
+                tiers = Some(
+                    it.next()
+                        .context("gate-plan: --tiers needs a value")?
+                        .clone(),
+                )
+            }
             "--base" => {
                 base_arg = Some(
                     it.next()
@@ -1192,12 +1794,46 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                     .clone(),
             ),
             "--shell" => shell_out = true,
+            "--heavy" => heavy.extend(parse_heavy(
+                it.next().context("gate-plan: --heavy needs tier names")?,
+            )?),
+            "--github-output" => github = true,
+            "--event" => {
+                event = Some(
+                    it.next()
+                        .filter(|e| !e.is_empty())
+                        .context("gate-plan: --event needs the GitHub event name")?
+                        .clone(),
+                )
+            }
             "--backend" => backend = true,
             other => bail!("gate-plan: unexpected argument '{other}'\n{USAGE}"),
         }
     }
-    if base_arg.is_some() && !paths.is_empty() {
-        bail!("gate-plan: --base and --path are two different change sets; pass one\n{USAGE}");
+    if record {
+        let (Some(tree), Some(gate), Some(tiers)) = (tree, gate, tiers) else {
+            bail!("gate-plan: --record needs --tree, --gate and --tiers\n{USAGE}");
+        };
+        if shell_out || github || backend || base_arg.is_some() || !paths.is_empty() {
+            bail!("gate-plan: --record takes only --tree, --gate and --tiers\n{USAGE}");
+        }
+        gate_stamp::record(root, &tree, &gate, &[tiers])?;
+        return Ok(());
+    }
+    if tree.is_some() || gate.is_some() || tiers.is_some() {
+        bail!("gate-plan: --tree, --gate and --tiers go with --record\n{USAGE}");
+    }
+    if no_stamps && !shell_out {
+        bail!("gate-plan: --no-stamps shapes the local gate's --shell plan\n{USAGE}");
+    }
+    if shell_out && github {
+        bail!("gate-plan: --shell and --github-output are two outputs; pass one\n{USAGE}");
+    }
+    if !heavy.is_empty() && !shell_out {
+        bail!("gate-plan: --heavy shapes the local gate's --shell plan\n{USAGE}");
+    }
+    if event.is_some() && !github {
+        bail!("gate-plan: --event selects hosted jobs, with --github-output\n{USAGE}");
     }
     if backend {
         if base_arg.is_some() || shell_out {
@@ -1219,41 +1855,101 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         );
     }
     let pkgs = Packages::load(root)?;
-    let (label, changed) = match base_arg {
-        _ if !paths.is_empty() => ("the paths named by --path".to_owned(), Some(paths)),
-        Some(rev) => {
-            let mb = ci_job::git(root, &["merge-base", "HEAD", &rev])?
-                .with_context(|| format!("gate-plan: no merge-base between HEAD and {rev}"))?;
-            (
-                format!("{rev} (merge-base {})", short(&mb)),
-                Some(changed_paths(root, &mb)?),
-            )
+    let (label, n, p) = match (&event, base_arg.as_deref()) {
+        (Some(e), _) if e != "pull_request" => {
+            let p = plan_with(
+                &pkgs,
+                &[],
+                READS,
+                &RootDelta::unknown("not compared"),
+                Some(format!("event {e} runs every job")),
+            );
+            (format!("event {e}"), 0, p)
         }
-        None => match ci_job::local_base(root)? {
-            Some((label, mb)) => (
-                format!("{label} (merge-base {})", short(&mb)),
-                Some(changed_paths(root, &mb)?),
-            ),
-            None => ("nothing: no upstream and no origin/main".to_owned(), None),
-        },
-    };
-    let p = match &changed {
-        Some(c) => plan(&pkgs, c),
-        None => {
-            let mut p = plan(&pkgs, &["<no base>".to_owned()]);
-            p.routes.clear();
-            p
+        _ if !paths.is_empty() => {
+            let delta = match base_arg.as_deref() {
+                Some(rev) => delta_for(root, rev, &pkgs, &paths),
+                None => RootDelta::unknown("no --base to compare it against"),
+            };
+            let p = plan_with(&pkgs, &paths, READS, &delta, None);
+            ("the paths named by --path".to_owned(), paths.len(), p)
+        }
+        (Some(_), None) => bail!("gate-plan: a pull_request event needs --base <base sha>"),
+        (_, Some(rev)) => {
+            let (label, changed, p) = plan_since(root, &pkgs, Some(rev))?;
+            (label, changed.len(), p)
+        }
+        (None, None) => {
+            let base = ci_job::local_base(root)?;
+            let (label, changed, p) =
+                plan_since(root, &pkgs, base.as_ref().map(|(_, mb)| mb.as_str()))?;
+            let label = match &base {
+                Some((name, _)) => format!("{name}, {label}"),
+                None => label,
+            };
+            (label, changed.len(), p)
         }
     };
-    for line in report(&pkgs, &p, &label, changed.as_ref().map_or(0, Vec::len)) {
+    let (tree, stamp, local) = local_plan(root, &p, &heavy, shell_out, no_stamps)?;
+    for line in report(&pkgs, &p, &label, n, &local) {
         eprintln!("{line}");
     }
     if shell_out {
-        for line in shell(root, &pkgs, &p) {
+        match (&tree, &stamp) {
+            (Ok(t), Some(s)) => eprintln!(
+                "gate-plan: tree {} is stamped by {} passing run(s){}",
+                short(t),
+                s.passes.len(),
+                if no_stamps {
+                    "; --no-stamps runs it all"
+                } else {
+                    ""
+                }
+            ),
+            (Ok(t), None) => eprintln!("gate-plan: tree {} carries no stamp", short(t)),
+            (Err(why), _) => eprintln!("gate-plan: no stamp applies: {why}"),
+        }
+        for line in shell(root, &pkgs, &p, &local, &tree) {
+            println!("{line}");
+        }
+    }
+    if github {
+        for line in github_output(&pkgs, &p) {
             println!("{line}");
         }
     }
     Ok(())
+}
+
+type LocalPlan = (
+    Result<String, String>,
+    Option<gate_stamp::Stamp>,
+    Vec<(Tier, Result<String, String>)>,
+);
+
+/// The checkout's tree, the stamp the plan honours, and each tier's local decision, as `run`
+/// reports and prints them.
+fn local_plan(
+    root: &Path,
+    p: &Plan,
+    heavy: &BTreeSet<Tier>,
+    shell_out: bool,
+    no_stamps: bool,
+) -> Result<LocalPlan> {
+    // Stamps shape only the local gate: hosted CI never reads this machine's records.
+    let (tree, stamp) = if shell_out {
+        gate_stamp::current(root)?
+    } else {
+        (Err("not the local gate".to_owned()), None)
+    };
+    let stamp = honoured_stamp(stamp, no_stamps);
+    let local = local_decisions(p, heavy, stamp.as_ref());
+    Ok((tree, stamp, local))
+}
+
+/// The stamp the plan honours: none under `--no-stamps`, which asks for every selected tier.
+fn honoured_stamp(stamp: Option<gate_stamp::Stamp>, no_stamps: bool) -> Option<gate_stamp::Stamp> {
+    stamp.filter(|_| !no_stamps)
 }
 
 fn short(sha: &str) -> &str {
@@ -1384,7 +2080,7 @@ mod tests {
             assert!(!runs.contains("local-only") && runs.contains("tool-suites"));
             assert!(!runs.contains("gate-tests") && runs.contains("tests"));
             assert_eq!(p.app, Vitest::Full);
-            let sh = shell(&root(), &pkgs, &p);
+            let sh = shell(&root(), &pkgs, &p, &p.decisions, &Err("a test".to_owned()));
             assert!(
                 sh.contains(&"GATE_SCOPE=('--workspace')".to_owned()),
                 "{sh:?}"
@@ -1686,7 +2382,8 @@ mod tests {
             &pkgs,
             &["crates/mapeq/src/lib.rs", "app/src/it's $(odd).ts"],
         );
-        let mut script = shell(&root(), &pkgs, &p).join("\n");
+        let mut script =
+            shell(&root(), &pkgs, &p, &p.decisions, &Err("a test".to_owned())).join("\n");
         script.push_str(
             "\nprintf '%s\\n' \"$GATE_PLAN_DONE\" \"$GATE_RUN_clippy\" \"$GATE_RUN_tool_suites\" \
              \"${GATE_SCOPE[@]}\" -- \"${GATE_VITEST_APP[@]}\"\n",
@@ -1891,7 +2588,13 @@ mod tests {
             }
             let p = &pkgs.0[r.reader];
             checked.insert(r.target.clone());
-            let plan = plan_with(&pkgs, std::slice::from_ref(&r.target), &[]);
+            let plan = plan_with(
+                &pkgs,
+                std::slice::from_ref(&r.target),
+                &[],
+                &RootDelta::unknown("not compared"),
+                None,
+            );
             let routed = plan.everything.is_some()
                 || pkgs
                     .dependents_closure(&BTreeSet::from([r.reader]))
@@ -1957,14 +2660,23 @@ mod tests {
             seen += 1;
             let i = r.reader;
             let p = &pkgs.0[i];
-            let plan = plan_with(pkgs, std::slice::from_ref(&r.target), table);
+            let plan = plan_with(
+                pkgs,
+                std::slice::from_ref(&r.target),
+                table,
+                &RootDelta::unknown("not compared"),
+                None,
+            );
             if plan.everything.is_some() {
                 continue;
             }
             if p.dir == "xtask/" {
-                // The gate-tests tier runs xtask's suite for every change that is neither
-                // prose nor front end. Those two run no cargo test (DL-440); hosted CI's
-                // test job still runs xtask's suite on every push.
+                // The gate-tests tier runs xtask's suite for every change that is neither prose
+                // nor front end, which run no cargo test (DL-440), and the pull request's test job
+                // runs only the packages the map reaches. So a front-end file xtask's TESTS read is
+                // not re-read on a front-end-only change; a check that must hold on one belongs in
+                // `ci-job lint`, which runs for every change that is not prose (as
+                // `ci_job::e2e_parity_problems` does).
                 continue;
             }
             // A test-only read reaches the reader alone; anything else, and every compiled-in
@@ -2064,6 +2776,659 @@ mod tests {
             "a file the tests write into a temp repository",
         ),
     ];
+
+    /// One map: every hosted job is either selected by the map or named as not selected, never
+    /// both, and every tier either selects a hosted job or is named as local only. A job or a tier
+    /// added without a place here is red.
+    #[test]
+    fn every_hosted_job_and_every_tier_has_one_place_in_the_map() {
+        let mapped: BTreeSet<&str> = mapped_jobs().into_iter().collect();
+        assert_eq!(
+            mapped.len(),
+            HOSTED.len() + PATH_JOBS.len(),
+            "a job mapped twice"
+        );
+        let unmapped: BTreeSet<&str> = NOT_MAPPED.iter().map(|(j, _)| *j).collect();
+        let jobs: BTreeSet<&str> = ci_job::JOBS.iter().map(|j| j.name).collect();
+        assert!(mapped.is_disjoint(&unmapped), "{mapped:?} vs {unmapped:?}");
+        let all: BTreeSet<&str> = mapped.union(&unmapped).copied().collect();
+        assert_eq!(
+            all, jobs,
+            "HOSTED + PATH_JOBS + NOT_MAPPED against ci_job::JOBS"
+        );
+        for j in &mapped {
+            let job = ci_job::job(j).unwrap();
+            assert!(job.per_push, "{j} is selected per change but not per push");
+        }
+        for (j, _) in HOSTED {
+            assert_eq!(ci_job::job(j).unwrap().workflow, ci_job::CI_WORKFLOW, "{j}");
+        }
+        for t in Tier::ALL {
+            let hosted = HOSTED.iter().filter(|(_, ts)| ts.contains(&t)).count();
+            let local = LOCAL_ONLY.iter().filter(|(l, _)| *l == t).count();
+            assert_eq!(
+                hosted + local,
+                1,
+                "{} has {hosted} hosted and {local} local places",
+                t.name()
+            );
+        }
+    }
+
+    /// DL-676 items 2-3: a heavy tier a hosted job runs is skipped locally and named as the pull
+    /// request's; `--heavy` brings it back; a heavy tier no hosted job runs stays local.
+    #[test]
+    fn the_local_gate_leaves_hosted_heavy_tiers_to_the_pull_request() {
+        let pkgs = real();
+        let p = of(&pkgs, &["app/src-tauri/src/lib.rs"]);
+        let local = local_decisions(&p, &BTreeSet::new(), None);
+        let of_tier = |d: &Decisions, t: Tier| d.iter().find(|(x, _)| *x == t).unwrap().1.clone();
+        let tauri = of_tier(&local, Tier::TauriTest);
+        assert!(
+            tauri
+                .as_ref()
+                .is_err_and(|w| w.starts_with("on the pull request's CI (tauri-suites)")
+                    && w.contains("GATE_HEAVY=tauri-test")),
+            "{tauri:?}"
+        );
+        assert!(
+            of_tier(&local, Tier::TauriClippy).is_ok(),
+            "clippy stays local"
+        );
+        assert!(
+            of_tier(&local, Tier::RealApp).is_ok(),
+            "no hosted job runs real-app"
+        );
+        assert!(
+            of_tier(&p.decisions, Tier::TauriTest).is_ok(),
+            "the map still selects it"
+        );
+        let asked = local_decisions(&p, &parse_heavy("tauri-test").unwrap(), None);
+        assert!(of_tier(&asked, Tier::TauriTest).is_ok());
+        let all = local_decisions(&p, &parse_heavy("all").unwrap(), None);
+        for t in HEAVY {
+            assert!(of_tier(&all, *t).is_ok(), "{}", t.name());
+        }
+        assert!(
+            parse_heavy("clippy").is_err(),
+            "only a heavy tier may be asked for"
+        );
+        // A foundation change leaves its ratchet to the hosted test job.
+        let f = local_decisions(
+            &of(&pkgs, &["crates/hylla-foundation/src/lib.rs"]),
+            &BTreeSet::new(),
+            None,
+        );
+        assert!(of_tier(&f, Tier::Foundation).is_err());
+        assert!(of_tier(&f, Tier::Tests).is_ok() || of_tier(&f, Tier::GateTests).is_ok());
+        // DL-676 item 3: the e2e matrix is the pull request's; real-app needs the macOS desktop
+        // app, so it stays local and says why.
+        let fe = local_decisions(&of(&pkgs, &["app/src/App.tsx"]), &BTreeSet::new(), None);
+        let e2e = of_tier(&fe, Tier::E2e);
+        assert!(
+            e2e.as_ref()
+                .is_err_and(|w| w.starts_with("on the pull request's CI (e2e)")),
+            "{e2e:?}"
+        );
+        let real = of_tier(&fe, Tier::RealApp);
+        assert!(
+            real.as_ref().is_ok_and(|w| w.contains(REAL_APP_LOCAL)),
+            "{real:?}"
+        );
+        assert_eq!(hosted_job(Tier::RealApp), None);
+        assert!(LOCAL_ONLY.iter().any(|(t, _)| *t == Tier::RealApp));
+        // Every heavy tier skipped locally has a hosted job that runs it.
+        for t in HEAVY {
+            if hosted_job(*t).is_none() {
+                assert!(LOCAL_ONLY.iter().any(|(l, _)| l == t), "{}", t.name());
+            }
+        }
+    }
+
+    fn outputs(pkgs: &Packages, p: &Plan) -> BTreeMap<String, String> {
+        github_output(pkgs, p)
+            .into_iter()
+            .map(|l| {
+                let (k, v) = l.split_once('=').unwrap();
+                (k.to_owned(), v.to_owned())
+            })
+            .collect()
+    }
+
+    /// Every hosted job the map selects is one `changes` outputs, keyed as the workflow reads it.
+    #[test]
+    fn the_github_output_names_every_mapped_job_and_the_test_packages() {
+        let pkgs = real();
+        let docs = outputs(&pkgs, &of(&pkgs, &["docs/notes.md"]));
+        for job in mapped_jobs() {
+            let key = ci_job::job(job).unwrap().output_key();
+            assert_eq!(
+                docs.get(&key).map(String::as_str),
+                Some("false"),
+                "{key}: {docs:?}"
+            );
+        }
+        assert_eq!(docs["test_packages"], "");
+        let unknown = outputs(&pkgs, &of(&pkgs, &["some/new/file"]));
+        assert!(
+            mapped_jobs()
+                .iter()
+                .all(|j| unknown[&j.replace('-', "_")] == "true"),
+            "{unknown:?}"
+        );
+        assert_eq!(unknown["test_packages"], "--workspace");
+        let leaf = outputs(&pkgs, &of(&pkgs, &["crates/hylla-bench/src/lib.rs"]));
+        assert_eq!(leaf["test"], "true");
+        assert_eq!(leaf["tauri_suites"], "false", "{leaf:?}");
+        assert_eq!(leaf["test_packages"], "hylla-bench xtask", "{leaf:?}");
+        let mapeq = outputs(&pkgs, &of(&pkgs, &["crates/mapeq/src/lib.rs"]));
+        let names: BTreeSet<&str> = mapeq["test_packages"].split(' ').collect();
+        assert!(
+            names.contains("mapeq") && names.contains("xtask"),
+            "{names:?}"
+        );
+        assert!(!names.contains("hylla-model"), "{names:?}");
+    }
+
+    /// The Tauri contract tests run vitest's `desktop-link` and `phone-markup` projects in app/:
+    /// the config declaring them and the dependencies they run on change what those suites test,
+    /// so each selects both Tauri crates, hosted and local. An app file no contract reads does not.
+    #[test]
+    fn the_app_config_the_contract_projects_run_on_selects_both_tauri_crates() {
+        let pkgs = real();
+        for f in ts_imports::CONTRACT_CONFIG {
+            assert!(root().join(f).is_file(), "{f} is not in the tree");
+            let p = of(&pkgs, &[f]);
+            let runs = run_set(&p);
+            for t in ["tauri-test", "mobile-test", "tauri-clippy", "mobile-clippy"] {
+                assert!(runs.contains(t), "{f}: {t}: {runs:?}");
+            }
+            assert_eq!(outputs(&pkgs, &p)["tauri_suites"], "true", "{f}");
+        }
+        for f in [
+            "app/vite.config.ts",
+            "app/package.json",
+            "app/pnpm-lock.yaml",
+        ] {
+            assert!(ts_imports::CONTRACT_CONFIG.contains(&f), "{f}");
+        }
+        // Control: an app page no contract spec reaches runs no Tauri suite.
+        let page = outputs(&pkgs, &of(&pkgs, &["app/index.html"]));
+        assert_eq!(page["tauri_suites"], "false", "{page:?}");
+    }
+
+    /// DL-675 item 2 for the security scans: a pull request runs them only when it changes what
+    /// they read, or when the map cannot place a path; the daily run is another event and runs them.
+    #[test]
+    fn deps_security_runs_only_on_what_the_scanners_read() {
+        let pkgs = real();
+        let sel = |files: &[&str]| outputs(&pkgs, &of(&pkgs, files))["deps_security"].clone();
+        for f in [
+            "Cargo.lock",
+            "Cargo.toml",
+            "crates/hylla-model/Cargo.toml",
+            "app/src-tauri/Cargo.lock",
+            "app/package.json",
+            "app/pnpm-lock.yaml",
+            "app/pnpm-workspace.yaml",
+            "mobile/pnpm-lock.yaml",
+            "osv-scanner.toml",
+            "deny.toml",
+            ".github/workflows/security.yml",
+            "xtask/src/ci_job.rs",
+            "some/unknown/path",
+        ] {
+            assert_eq!(sel(&[f]), "true", "{f}");
+        }
+        for f in [
+            "docs/notes.md",
+            "crates/hylla-model/src/lib.rs",
+            "app/src/App.tsx",
+            "app/tests/e2e/graph.spec.ts",
+            ".claude/tools/lanes.py",
+        ] {
+            assert_eq!(sel(&[f]), "false", "{f}");
+        }
+        // The scanners' configuration is a path the map knows, so the scan runs because
+        // `PATH_JOBS` names it, not because an unknown path runs every job; and it alone runs
+        // lint, which reads it, rather than every tier.
+        for f in ["deny.toml", "osv-scanner.toml"] {
+            let p = of(&pkgs, &[f]);
+            assert!(p.everything.is_none(), "{f}: {:?}", p.everything);
+            let (_, why) = hosted_selection(&p)
+                .into_iter()
+                .find(|(j, _)| *j == "deps-security")
+                .unwrap();
+            assert_eq!(
+                why,
+                Ok(format!("{f}: {}", PATH_JOBS[0].why)),
+                "{f} selects the scan by its PATH_JOBS entry"
+            );
+            let runs = run_set(&p);
+            assert!(
+                runs.contains("lint") && !runs.contains("tests"),
+                "{f}: {runs:?}"
+            );
+        }
+        let daily = plan_with(
+            &pkgs,
+            &[],
+            READS,
+            &RootDelta::unknown("not compared"),
+            Some("event schedule runs every job".to_owned()),
+        );
+        assert_eq!(outputs(&pkgs, &daily)["deps_security"], "true");
+    }
+
+    /// DL-676 item 3: the e2e tier is a hosted job's, selected like the local tier.
+    #[test]
+    fn the_e2e_job_runs_when_the_map_selects_the_e2e_tier() {
+        let pkgs = real();
+        let sel = |f: &str| outputs(&pkgs, &of(&pkgs, &[f]))["e2e"].clone();
+        assert_eq!(sel("app/tests/e2e/graph.spec.ts"), "true");
+        assert_eq!(sel("app/src/App.tsx"), "true");
+        assert_eq!(sel("crates/hylla-storage/src/lib.rs"), "true");
+        assert_eq!(sel("docs/notes.md"), "false");
+        assert_eq!(sel(".claude/tools/lanes.py"), "false");
+        assert_eq!(hosted_job(Tier::E2e), Some("e2e"));
+    }
+
+    fn delta(lock: &[&str], manifest: Result<&[&str], &str>) -> RootDelta {
+        let set = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<BTreeSet<_>>();
+        RootDelta {
+            lock: Ok(set(lock)),
+            manifest: manifest.map(set).map_err(str::to_owned),
+        }
+    }
+
+    /// DL-676 item 5: a root lock change selects the members its resolve reaches and not their
+    /// Tauri dependents, which resolve from their own locks; a workspace dependency change
+    /// selects its inheritors and their dependents; any other manifest change selects
+    /// everything.
+    #[test]
+    fn a_root_lock_or_manifest_change_selects_only_what_it_reaches() {
+        let pkgs = real();
+        let lock = ["Cargo.lock".to_owned()];
+        let p = plan_with(&pkgs, &lock, READS, &delta(&["mapeq"], Ok(&[])), None);
+        assert!(p.everything.is_none(), "{:?}", p.everything);
+        assert_eq!(ws_names(&pkgs, &p), BTreeSet::from(["mapeq".to_owned()]));
+        let runs = run_set(&p);
+        for t in ["owned-pins", "lint", "tests"] {
+            assert!(runs.contains(t), "{t}: {runs:?}");
+        }
+        assert!(!runs.contains("tauri-test"), "{runs:?}");
+        let man = ["Cargo.toml".to_owned()];
+        let p = plan_with(
+            &pkgs,
+            &man,
+            READS,
+            &delta(&[], Ok(&["hylla-remote-link"])),
+            None,
+        );
+        assert!(p.everything.is_none());
+        assert!(
+            run_set(&p).contains("tauri-test"),
+            "an inheritor's Tauri dependents build it"
+        );
+        let p = plan_with(
+            &pkgs,
+            &man,
+            READS,
+            &delta(&[], Err("[profile] changed")),
+            None,
+        );
+        assert!(
+            p.everything
+                .as_deref()
+                .is_some_and(|w| w.contains("[profile] changed"))
+        );
+        let p = plan_with(&pkgs, &lock, READS, &RootDelta::unknown("no base"), None);
+        assert!(p.everything.is_some());
+        // A name the lock reaches that is no workspace package is never dropped.
+        let p = plan_with(
+            &pkgs,
+            &lock,
+            READS,
+            &delta(&["no-such-member"], Ok(&[])),
+            None,
+        );
+        assert!(p.everything.is_some());
+    }
+
+    /// The delta against a real base: this lane's merge-base with HEAD has the same lock and
+    /// manifest as HEAD's own commit, so each half reaches nothing, and a lock that is unreadable
+    /// at the base reaches everything.
+    #[test]
+    fn the_root_delta_against_head_reaches_nothing_and_a_missing_base_everything() {
+        let pkgs = real();
+        let d = RootDelta::compute(&root(), "HEAD", &pkgs);
+        let head_lock = ci_job::git(&root(), &["show", "HEAD:Cargo.lock"]).unwrap();
+        let tree_lock = std::fs::read_to_string(root().join("Cargo.lock")).unwrap();
+        if head_lock.as_deref() == Some(tree_lock.trim_end()) {
+            assert_eq!(d.lock, Ok(BTreeSet::new()));
+        }
+        let gone = RootDelta::compute(&root(), "0000000000000000000000000000000000000000", &pkgs);
+        assert!(gone.lock.is_err() && gone.manifest.is_err());
+    }
+
+    fn stamp_of(tiers: &[&str]) -> gate_stamp::Stamp {
+        gate_stamp::Stamp {
+            tree: "a".repeat(40),
+            path: PathBuf::from("/stamps/aaaa.json"),
+            passes: vec![gate_stamp::Pass {
+                head: "b".repeat(40),
+                gate: "hylla-gate-lane-x".to_owned(),
+                tiers: tiers.iter().map(|t| (*t).to_owned()).collect(),
+            }],
+        }
+    }
+
+    /// DL-676 item 4: a tier a passing gate ran on this exact tree is skipped and names the
+    /// stamp; a tier the stamp lacks still runs; a tier asked for with --heavy runs regardless;
+    /// with every suite stamped, tree-leaks has nothing to follow.
+    #[test]
+    fn a_stamped_tree_skips_exactly_the_tiers_its_pass_ran() {
+        let pkgs = real();
+        let p = of(&pkgs, &["crates/mapeq/src/lib.rs"]);
+        let of_tier = |d: &Decisions, t: Tier| d.iter().find(|(x, _)| *x == t).unwrap().1.clone();
+        let none = local_decisions(&p, &BTreeSet::new(), None);
+        assert!(of_tier(&none, Tier::Tests).is_ok() && of_tier(&none, Tier::Clippy).is_ok());
+        let s = stamp_of(&["tests"]);
+        let d = local_decisions(&p, &BTreeSet::new(), Some(&s));
+        let tests = of_tier(&d, Tier::Tests);
+        assert!(
+            tests
+                .as_ref()
+                .is_err_and(|w| w.starts_with("passed on this exact tree aaaaaaaaaaaa")
+                    && w.contains("hylla-gate-lane-x")
+                    && w.contains("/stamps/aaaa.json")),
+            "{tests:?}"
+        );
+        assert!(
+            of_tier(&d, Tier::Clippy).is_ok(),
+            "a tier the stamp lacks runs"
+        );
+        // A stamp never turns a skipped tier into a run.
+        assert_eq!(of_tier(&d, Tier::Size), of_tier(&none, Tier::Size));
+        let ran: Vec<&str> = none
+            .iter()
+            .filter(|(t, r)| r.is_ok() && SUITES.contains(t))
+            .map(|(t, _)| t.name())
+            .collect();
+        let all = stamp_of(&ran);
+        let d = local_decisions(&p, &BTreeSet::new(), Some(&all));
+        assert!(
+            of_tier(&d, Tier::TreeLeaks).is_err(),
+            "no suite ran, so no leak check"
+        );
+        let f = of(&pkgs, &["crates/hylla-foundation/src/lib.rs"]);
+        let s = stamp_of(&["foundation"]);
+        let d = local_decisions(&f, &parse_heavy("foundation").unwrap(), Some(&s));
+        assert!(
+            of_tier(&d, Tier::Foundation).is_ok(),
+            "--heavy runs a tier whatever the stamp says"
+        );
+    }
+
+    /// The recipe records a passing run's tiers against the tree it started on, before its
+    /// verdict, and a failed record fails the gate.
+    #[test]
+    fn the_recipe_records_a_pass_against_the_tree_it_ran_on() {
+        let r = recipe();
+        let line = r
+            .lines()
+            .find(|l| l.contains("gate-plan --record"))
+            .expect("the recipe records its pass");
+        for want in [
+            "step stamp ",
+            "--tree \"$GATE_TREE\"",
+            "--gate \"$GATE_NAME\"",
+            "--tiers \"$GATE_RAN\"",
+        ] {
+            assert!(line.contains(want), "{want}: {line}");
+        }
+        let at = r.find(line).unwrap();
+        assert!(
+            at < r.find("GATE_DONE=1\nif").expect("the verdict"),
+            "the stamp is recorded after the verdict"
+        );
+        assert!(
+            r.contains("GATE_RAN=\"${GATE_RAN:+$GATE_RAN,}$1\""),
+            "runs() no longer records the tiers it ran"
+        );
+    }
+
+    /// Runs `script` under bash with a `cargo` on PATH that appends its arguments to a log and
+    /// prints `stdout`, exiting `code`. Returns bash's stdout and the log.
+    fn with_fake_cargo(
+        script: &str,
+        env: &[(&str, &str)],
+        stdout: &str,
+        code: i32,
+    ) -> (String, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("cargo.log");
+        let fake = dir.path().join("cargo");
+        std::fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nprintf '%s\\n' {}\nexit {code}\n",
+                sh_quote(log.to_str().unwrap()),
+                sh_quote(stdout),
+            ),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&fake).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+        std::fs::set_permissions(&fake, perms).unwrap();
+        let path = format!(
+            "{}:{}",
+            dir.path().display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let o = Command::new("bash")
+            .args(["-c", script])
+            .env("PATH", path)
+            .env_remove("GATE_NO_STAMPS")
+            .env_remove("GATE_HEAVY")
+            .env_remove("GATE_BASE")
+            .envs(env.iter().copied())
+            .output()
+            .expect("bash runs");
+        (
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            std::fs::read_to_string(&log).unwrap_or_default(),
+        )
+    }
+
+    /// The recipe's own `step()` and everything from its skip summary to the verdict: the part
+    /// that decides whether a run records a stamp.
+    fn recipe_verdict_tail() -> String {
+        let r = recipe();
+        let step = r
+            .lines()
+            .find(|l| l.starts_with("step() {"))
+            .expect("the recipe defines step()");
+        let from = r
+            .find("[ -n \"$GATE_SKIPS\" ]")
+            .expect("the recipe prints its skips before the verdict");
+        format!("{step}\n{}", &r[from..])
+    }
+
+    /// A stamp tells every later gate on the same tree, and `land.py pr`, that this tree PASSED;
+    /// a failed run that wrote one would let its tiers be skipped and the tree be landed. Runs the
+    /// recipe's own verdict bytes: a failing run records nothing and fails, a passing run records
+    /// once and passes, and a record that fails turns the pass into a failure.
+    #[test]
+    fn a_failing_gate_run_records_no_stamp() {
+        let tail = recipe_verdict_tail();
+        let base = [
+            ("GATE_TREE", "t"),
+            ("GATE_NAME", "hylla-gate-lane-x"),
+            ("GATE_RAN", "tests"),
+            ("GATE_TARGET", "/nowhere"),
+            ("GATE_SKIPS", ""),
+        ];
+        let script = format!("GATE_FAILURES=\"$SEED_FAILURES\"\n{tail}");
+        let mut failing = base.to_vec();
+        failing.push(("SEED_FAILURES", "\\n  FAILED: cargo nextest run"));
+        let (out, log) = with_fake_cargo(&script, &failing, "", 0);
+        assert!(log.is_empty(), "a failing run recorded a stamp: {log}");
+        assert!(out.contains("GATE_RESULT: FAIL"), "{out}");
+        let mut passing = base.to_vec();
+        passing.push(("SEED_FAILURES", ""));
+        let (out, log) = with_fake_cargo(&script, &passing, "", 0);
+        assert_eq!(
+            log.trim(),
+            "xtask gate-plan --record --tree t --gate hylla-gate-lane-x --tiers tests",
+            "a passing run records its pass once"
+        );
+        assert!(out.contains("GATE_RESULT: PASS"), "{out}");
+        let (out, _) = with_fake_cargo(&script, &passing, "", 1);
+        assert!(
+            out.contains("GATE_RESULT: FAIL") && out.contains("gate-plan --record"),
+            "a record that failed passed the gate: {out}"
+        );
+    }
+
+    /// `GATE_NO_STAMPS=1` reaches the map as `--no-stamps`, and only then; the recipe's own plan
+    /// line runs against a stand-in `cargo` that records what it was asked.
+    #[test]
+    fn gate_no_stamps_reaches_the_plan_as_no_stamps() {
+        let r = recipe();
+        let line = r
+            .lines()
+            .find(|l| l.starts_with("GATE_PLAN=\"$("))
+            .expect("the recipe asks the map for its plan");
+        let script = format!("{line}\necho \"plan: $GATE_PLAN\"");
+        let ask = |env: &[(&str, &str)]| {
+            let (out, log) = with_fake_cargo(&script, env, "GATE_PLAN_DONE=1", 0);
+            assert!(out.contains("plan: GATE_PLAN_DONE=1"), "{out}");
+            log
+        };
+        let with = ask(&[("GATE_TARGET", "/nowhere"), ("GATE_NO_STAMPS", "1")]);
+        assert!(
+            with.contains("gate-plan --shell") && with.contains("--no-stamps"),
+            "{with}"
+        );
+        let without = ask(&[("GATE_TARGET", "/nowhere")]);
+        assert!(
+            without.contains("gate-plan --shell") && !without.contains("--no-stamps"),
+            "{without}"
+        );
+    }
+
+    /// `--no-stamps` drops the stamp, so a stamped tree plans exactly as an unstamped one, and it
+    /// is refused outside the local gate's `--shell` plan, the only output stamps shape.
+    #[test]
+    fn no_stamps_plans_a_stamped_tree_as_unstamped() {
+        let pkgs = real();
+        let p = of(&pkgs, &["crates/mapeq/src/lib.rs"]);
+        let s = stamp_of(&["tests", "clippy"]);
+        let none = local_decisions(&p, &BTreeSet::new(), None);
+        let ignored = honoured_stamp(Some(s.clone()), true);
+        assert_eq!(
+            local_decisions(&p, &BTreeSet::new(), ignored.as_ref()),
+            none
+        );
+        let kept = honoured_stamp(Some(s), false);
+        assert_ne!(local_decisions(&p, &BTreeSet::new(), kept.as_ref()), none);
+        for args in [
+            &["--no-stamps"][..],
+            &["--no-stamps", "--github-output"][..],
+        ] {
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            let e = run(&root(), &args).expect_err("--no-stamps without --shell");
+            assert!(e.to_string().contains("--no-stamps shapes"), "{e}");
+        }
+    }
+
+    /// On a real checkout whose tree carries a recorded passing stamp, the `--shell` plan skips
+    /// the stamped tiers naming the stamp, and `--no-stamps` plans them to run. Drives the path
+    /// `run` takes with its parsed flags, through the bash assignments the recipe evaluates.
+    #[test]
+    fn no_stamps_runs_the_tiers_a_recorded_stamp_would_skip() {
+        let d = tempfile::tempdir().unwrap();
+        let repo = d.path();
+        let git = |args: &[&str]| {
+            let o = Command::new("git")
+                .args(args)
+                .current_dir(repo)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .output()
+                .unwrap();
+            assert!(
+                o.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&o.stderr)
+            );
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "one"]);
+        let tree = gate_stamp::clean_tree(repo).unwrap().unwrap();
+        let stamped = ["tests", "clippy"].map(str::to_owned);
+        let path = gate_stamp::record(repo, &tree, "hylla-gate-lane-x", &stamped)
+            .unwrap()
+            .expect("a clean tree records its pass");
+        let pkgs = real();
+        let p = of(&pkgs, &["crates/mapeq/src/lib.rs"]);
+        let heavy = BTreeSet::new();
+        let plan = |no_stamps: bool| {
+            let (t, s, local) = local_plan(repo, &p, &heavy, true, no_stamps).unwrap();
+            assert_eq!(t, Ok(tree.clone()));
+            let lines = shell(repo, &pkgs, &p, &local, &t);
+            (s, local, lines)
+        };
+        let has = |lines: &[String], want: &str| lines.iter().any(|l| l == want);
+
+        let (s, local, lines) = plan(false);
+        assert!(s.is_some(), "the recorded stamp is read");
+        for t in [Tier::Tests, Tier::Clippy] {
+            let r = &local.iter().find(|(x, _)| *x == t).unwrap().1;
+            assert!(
+                r.as_ref()
+                    .is_err_and(|w| w.starts_with("passed on this exact tree")
+                        && w.contains(&path.display().to_string())),
+                "{}: {r:?}",
+                t.name()
+            );
+            assert!(
+                has(&lines, &format!("GATE_RUN_{}=0", t.name())),
+                "{lines:?}"
+            );
+        }
+
+        let (s, local, lines) = plan(true);
+        assert!(s.is_none(), "--no-stamps honours no stamp");
+        assert_eq!(local, local_decisions(&p, &heavy, None));
+        for t in [Tier::Tests, Tier::Clippy] {
+            let r = &local.iter().find(|(x, _)| *x == t).unwrap().1;
+            assert!(r.is_ok(), "{}: {r:?}", t.name());
+            assert!(
+                has(&lines, &format!("GATE_RUN_{}=1", t.name())),
+                "{lines:?}"
+            );
+        }
+    }
+
+    /// The recipe passes `GATE_HEAVY` through, so a heavy tier runs locally on demand.
+    #[test]
+    fn the_recipe_lets_a_heavy_tier_run_on_demand() {
+        let r = recipe();
+        let line = r
+            .lines()
+            .find(|l| l.contains("cargo xtask gate-plan --shell"))
+            .unwrap();
+        assert!(
+            line.contains("${GATE_HEAVY:+--heavy \"$GATE_HEAVY\"}"),
+            "{line}"
+        );
+    }
 
     #[test]
     fn sh_quote_survives_quotes_and_expansions() {

@@ -180,6 +180,28 @@ DENIED = [
     "gh api repos/o/r -X \"$M\"",
     "gh alias set mm 'pr merge'",
     "gh alias set mm 'pr merge' && gh mm 5",
+    # A literal loop resolves its variable, and every write beside it is still read.
+    *(f"for id in 24393526 23726347; do gh api repos/evanmschultz/hylla/rulesets/$id {w} "
+      "--jq '{name,enforcement}'; done"
+      for w in ("-X PATCH", "--method PUT", "-f name=x", "-F name=x", "--input body.json",
+                "-XPOST", "--method=DELETE")),
+    # A loop value that is itself an option.
+    "for m in -XPOST; do gh api repos/o/r $m; done",
+    # Anything that could give the loop variable another value resolves nothing.
+    "for id in 1 2; do id='x -X POST'; gh api repos/o/r/$id; done",
+    "for id in 1 2; do read id; gh api repos/o/r/$id; done",
+    "for id in 1 2; do :; done; for id in 3; do gh api repos/o/r/$id; done",
+    "for id in 1 $X; do gh api repos/o/r/$id; done",
+    "for id in 1 'a b'; do gh api repos/o/r/$id; done",
+    "for id in 1 *; do gh api repos/o/r/$id; done",
+    "for id in $(cat ids); do gh api repos/o/r/$id; done",
+    "for id; do gh api repos/o/r/$id; done",
+    "IFS=-; for id in 1 2; do gh api repos/o/r/$id; done",
+    # A use before the loop reads the value it held before, which is unknown.
+    "gh api repos/o/r/$id; for id in 1 2; do :; done",
+    # The loop variable is resolved; another variable in the same word is not.
+    "for id in 1 2; do gh api repos/o/r/$id$Q; done",
+    "for id in 1 2; do git push origin $id; done",
     # git's dashed programs.
     "/Library/Developer/CommandLineTools/usr/libexec/git-core/git-push",
     "\"$(git --exec-path)/git-commit\" -m x",
@@ -259,6 +281,11 @@ ALLOWED = [
     "gh api repos/o/r/pulls --paginate --jq '.[] | {n: .number}' -H 'Accept: application/json'",
     "gh api repos/o/r --template '{{range .}}{{.name}}{{end}}'",
     "gh alias list",
+    # A loop over literal words binds its variable to those words alone.
+    "for id in 24393526 23726347; do gh api repos/evanmschultz/hylla/rulesets/$id --jq "
+    "'{name,enforcement,bypass_actors,current_user_can_bypass,conditions}'; done",
+    "for id in 1 2; do gh api \"repos/o/r/rulesets/${id}\" -X GET; done",
+    "for a in o p; do for b in 1 2; do gh api repos/$a/r/pulls/$b; done; done",
     "echo bash",
     "which bash",
     "python3 -B x.py < input.json",

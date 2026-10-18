@@ -364,7 +364,12 @@ test("a licence dialog wraps a file name with nowhere to break", async ({
   await page.route("**/licence-texts.json*", async (route) => {
     // Only the texts themselves; the `?url` module that names them passes.
     if (route.request().resourceType() !== "fetch") return route.continue();
-    const response = await route.fetch();
+    // On a connection of its own, closed after: Vite drops a socket idle for
+    // five seconds, and Playwright's fetch pool would keep this one for the
+    // whole worker (ECONNRESET on a later fetch).
+    const response = await route.fetch({
+      headers: { ...route.request().headers(), connection: "close" },
+    });
     const body = (await response.json()) as {
       hylla: { file: string; id: string }[];
     };

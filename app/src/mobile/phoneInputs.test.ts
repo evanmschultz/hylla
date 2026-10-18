@@ -57,6 +57,12 @@ const LAYERS = (() => {
   }
 })();
 
+/** The floor's selector: an editor's scroller, but a card's file being read. */
+const EDITABLE_SCROLLER =
+  ".cm-editor:not([data-card-file-reading] .cm-editor) .cm-scroller";
+const SCROLLER_FLOOR =
+  /\.cm-editor:not\(\[data-card-file-reading\] \.cm-editor\) \.cm-scroller \{\s*font-size: max\(16px,[^;]*\) !important;/;
+
 /** iOS WebKit zooms the page when a focused text field computes under 16px. */
 const IOS_NO_ZOOM_PX = 16;
 
@@ -118,15 +124,28 @@ describe("phone: every focusable text field renders >= 16px", () => {
   // CSSOM declaration; the Simulator run is the computed-style proof.
   it("CodeMirror scroller floor keeps gutters aligned with content", () => {
     const rules = [...(style.sheet?.cssRules ?? [])] as CSSStyleRule[];
-    const scroller = rules.find(
-      (r) => r.selectorText === ".cm-editor .cm-scroller",
-    );
+    const scroller = rules.find((r) => r.selectorText === EDITABLE_SCROLLER);
     expect(scroller?.style.getPropertyValue("font-size")).toMatch(
       /^max\(16px,/,
     );
     // CodeMirror injects its theme after this sheet at equal specificity.
-    expect(CSS).toMatch(
-      /\.cm-editor \.cm-scroller \{\s*font-size: max\(16px,[^;]*\) !important;/,
+    expect(CSS).toMatch(SCROLLER_FLOOR);
+  });
+
+  // A card's file opened to be read is no field: iOS zooms only for a field
+  // that takes typing, so the floor would only stop the code drawing at the
+  // size the settings give, and swallow the first third of a pinch.
+  it("the scroller floor holds for every editor but a card's file being read", () => {
+    const rules = [...(style.sheet?.cssRules ?? [])] as CSSStyleRule[];
+    const floor = rules.find((r) => r.selectorText === EDITABLE_SCROLLER);
+    if (floor === undefined) throw new Error("no scroller floor");
+    const scroller = (around: string) =>
+      mountCase(
+        `<div ${around}><div class="cm-editor"><div data-probe class="cm-scroller"><div class="cm-content"></div></div></div></div>`,
+      );
+    expect(scroller("").matches(floor.selectorText)).toBe(true);
+    expect(scroller("data-card-file-reading").matches(floor.selectorText)).toBe(
+      false,
     );
   });
 
@@ -150,9 +169,7 @@ describe("phone: every focusable text field renders >= 16px", () => {
     expect(layered).toMatch(
       /textarea,\s*select,\s*\[contenteditable\]:not\(\[contenteditable="false"\]\) \{\s*font-size: max\(16px, 1em\) !important;/,
     );
-    expect(layered).toMatch(
-      /\.cm-editor \.cm-scroller \{\s*font-size: max\(16px,[^;]*\) !important;/,
-    );
+    expect(layered).toMatch(SCROLLER_FLOOR);
   });
 
   it("control: without the phone sheet the same input computes under 16px", () => {

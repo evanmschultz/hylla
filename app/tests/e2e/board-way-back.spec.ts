@@ -173,11 +173,14 @@ test("a card bar holds one ⋯ at the right, narrow or wide (DL-610 item 1)", as
   const items = (await menu.getByRole("menuitem").allTextContents()).map((t) =>
     t.trim(),
   );
+  // Attach sits behind the same ⋯: a card is put under another from the
+  // screen (DL-665 item 1), and the ⋯ is where every card action lives.
   expect(items.map((t) => t.replace(/ to .*$/, ""))).toEqual([
     "Move left",
     "Move right",
     "Move to…",
     "Pin",
+    "Put under a card…",
     "Archive…",
     "Delete…",
   ]);
@@ -348,6 +351,57 @@ test("by keyboard, ‹ on a card a bell row opened puts focus on the bell with i
     `the bell draws its focus ring (${ring.shadow})`,
   ).toBeGreaterThanOrEqual(2);
   await shot(page, info, "way-back-6b-bell-ring-by-keys");
+  expect(errors, errors.join("\n")).toHaveLength(0);
+});
+
+test("keys that move focus on a card a bell row opened keep it there when the card's thread lands", async ({
+  page,
+}, info) => {
+  test.setTimeout(120_000);
+  const errors = collectBrowserErrors(page);
+  const { id, questionId, title } = mint(info);
+  const hylla = await openShell(page);
+  await onGraph(hylla);
+  // The card's own read, which brings its thread, held back a while: the
+  // card shows from the board's light list first, as on a slow machine.
+  let release: () => void = () => {};
+  const held = new Promise<void>((r) => {
+    release = r;
+  });
+  await page.route(/\/kanban_card\?/, async (route) => {
+    await held;
+    await route.fallback();
+  });
+  await bellRow(page, questionId, title);
+  await bell(page).focus();
+  await page.keyboard.press("Enter");
+  const row = page
+    .getByRole("dialog")
+    .getByRole("button", { name: /Way back/ });
+  await row.focus();
+  await page.keyboard.press("Enter");
+  const detail = sideBoard(page).getByTestId("kanban-card-detail");
+  await expect(detail).toHaveAttribute("data-card-id", id, {
+    timeout: 60_000,
+  });
+  // Precondition: the thread is not here yet.
+  await expect(
+    detail.locator(`[data-question-id="${questionId}"]`),
+  ).toHaveCount(0);
+  const back = detail.getByTestId("kanban-card-back");
+  await back.focus();
+  // The thread lands: the question it names is drawn, and focus stays on ‹.
+  const landed = page.waitForResponse(/\/kanban_card\?/);
+  release();
+  await landed;
+  await expect(
+    detail.locator(`[data-question-id="${questionId}"]`),
+  ).toHaveCount(1);
+  await transitionsDone(page);
+  await expect(back).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(sideBoard(page)).toHaveCount(0);
+  await expect(bell(page)).toBeFocused();
   expect(errors, errors.join("\n")).toHaveLength(0);
 });
 

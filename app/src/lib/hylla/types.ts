@@ -968,8 +968,9 @@ export interface KanbanEntry {
   notify?: boolean | null;
   /**
    * The board change a `board_change` line records: `action` (moved,
-   * reordered, pinned, unpinned, archived, restored, edited, styled) and its
-   * details.
+   * reordered, pinned, unpinned, archived, restored, edited, styled,
+   * reparented) and its details. A `reparented` line names the card it left
+   * (`from`) and the one it went under (`to`), each absent for none.
    */
   change?: ({ action: string } & Record<string, unknown>) | null;
   author: string;
@@ -1144,12 +1145,25 @@ export type LinkCandidate =
   /** No `id` when no board identity holds the name. */
   | { kind: "person"; name: string; id?: string; why: string[] };
 
-/** One page of candidates — `hylla_fe_api::links::LinkCandidates`. */
+/** How many match in each group — `hylla_fe_api::links::LinkCounts`. */
+export interface LinkCounts {
+  people: number;
+  comments: number;
+  cards: number;
+  files: number;
+}
+
+/**
+ * One page of candidates — `hylla_fe_api::links::LinkCandidates`. The
+ * groups take turns in `items`, so the first page holds some of each.
+ */
 export interface LinkCandidates {
   items: LinkCandidate[];
   start: number;
   /** How many match in all. */
   total: number;
+  /** How many match in each group; they add up to `total`. */
+  counts: LinkCounts;
   /** Where the next page starts; absent on the last. */
   next?: number;
   project?: string;
@@ -1274,9 +1288,10 @@ export interface SavedAttachment {
 }
 
 /**
- * Whether the owner trusts a linked file to be opened. `changed` means they
- * decided when the file's content was different, so Hylla asks again;
- * `unknown` means they were never asked.
+ * Whether the owner trusts a linked file to be opened: trusted inside a
+ * trusted folder (the VS Code model, DL-428, DL-459). `changed` means they
+ * said "Don't open" when the file's content was different, so Hylla asks
+ * again; `unknown` means the file is outside every trusted folder.
  */
 export type FileTrustState = "trusted" | "denied" | "changed" | "unknown";
 
@@ -1305,6 +1320,14 @@ export interface AttachmentTrust {
    * commit's, not today's file. Absent for a file not pinned to a commit.
    */
   commit?: string;
+  /**
+   * The folder a "trust" answer covers: the one the file lives in, so every
+   * file in it opens after one answer (DL-428 item 1). Absent only for a
+   * file at the filesystem root, which no answer may trust whole.
+   */
+  folder?: string;
+  /** The trusted folder the file sits inside, when it is in one. */
+  trusted_folder?: string;
 }
 
 /** One stored file decision — mirror of `hylla_fe_api::work_board::FileTrustRow`. */
@@ -1536,6 +1559,11 @@ export interface KanbanBoard {
   archived_count?: number;
   /** Whether the person shows the Archived lane; it ships hidden. */
   archived_lane_shown?: boolean;
+  /**
+   * Whether sub-cards show as their own cards, each with a chip naming its
+   * parent, rather than inside their parent; it ships off.
+   */
+  sub_cards_separate?: boolean;
   /** The kinds a card may be, each with its colour. */
   card_kinds?: KanbanTag[];
   /** The labels a thread entry may carry, each with its colour. */
@@ -1711,6 +1739,11 @@ export interface KanbanFreeCard {
   thread_held?: boolean;
   /** What the card's own text links to, as {@link KanbanEntry.links}. */
   links?: KanbanLink[];
+  /**
+   * The node id of the card this one is under (DL-665 item 1). Absent for a
+   * card under no other.
+   */
+  parent?: string;
 }
 
 /** The fingerprints of the board's declarations a reader holds. */
@@ -1739,6 +1772,8 @@ export interface KanbanBoardSinceRequest {
 /** The board's kinds, labels, colours and Archived lane switch. */
 export interface KanbanBoardLooks {
   archived_lane_shown: boolean;
+  /** As {@link KanbanBoard.sub_cards_separate}; absent from an older desktop. */
+  sub_cards_separate?: boolean;
   card_kinds: KanbanTag[];
   entry_labels: KanbanTag[];
   colours: string[];

@@ -104,8 +104,8 @@ pub use board_claim::{
     hold_free_board_name,
 };
 pub use board_control::{
-    ArchivedLane, BOARD_ARCHIVED_LANE_KEY, BoardColourDecl, BoardTagDecl, BoardTags,
-    ESCALATION_ENTRY_LABEL, shown_column,
+    ArchivedLane, BOARD_ARCHIVED_LANE_KEY, BOARD_SUB_CARDS_KEY, BoardColourDecl, BoardTagDecl,
+    BoardTags, ESCALATION_ENTRY_LABEL, SubCards, shown_column,
 };
 pub use board_names::{
     BOARD_ALIASES_KEY, BOARD_AUTHOR_KEY_PREFIX, BOARD_IDENTITY_KEY_PREFIX, BoardAliases,
@@ -163,8 +163,8 @@ pub use node_type::{NODE_TYPE_KEY_PREFIX, node_type_key};
 pub use notices::{DeviceNotices, NOTICES_KEY, NoticeKind, Notices, shipped_notices};
 pub use phone_link::{
     ANSWER_HEAD_BYTES, FullAppFollow, InvalidPhoneLink, PHONE_LINK_KEY, PhoneLink, PhoneLinkError,
-    PhoneLinkTuning, TailscaleLookup, VIEW_AND_TYPE, full_app_missing, is_unspecified_host,
-    shipped_full_app_commands, shipped_phone_link, shipped_suggested_port,
+    PhoneLinkTuning, RouteClaim, TailscaleLookup, VIEW_AND_TYPE, full_app_missing,
+    is_unspecified_host, shipped_full_app_commands, shipped_phone_link, shipped_suggested_port,
     shipped_tailscale_lookup,
 };
 pub use phone_link_addresses::{
@@ -395,7 +395,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 59);
+        assert_eq!(v, 60);
 
         for table in [
             "settings",

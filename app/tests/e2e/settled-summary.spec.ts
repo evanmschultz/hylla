@@ -194,6 +194,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-long-question.spec.ts": "not-readiness",
   // Its `Ready` is the markup sheet's own words, never the graph renderer.
   "board-markup.spec.ts": "not-readiness",
+  // Its `ready` is the board's Ready column, never the graph renderer.
+  "board-nesting.spec.ts": "not-readiness",
   "board-new-attachment.spec.ts": "not-readiness",
   "board-open-card-stays.spec.ts": "not-readiness",
   // A card helper; it writes one card and reads no renderer state.
@@ -229,9 +231,6 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "cors.spec.ts": "not-readiness",
   "entry-head.ts": "not-readiness",
   "fake-keyboard.ts": "not-readiness",
-  "fixtures/ask-first-desktop-1280x800.pdf": "not-readiness",
-  "fixtures/ask-first-mobile-375x667.pdf": "not-readiness",
-  "fixtures/ask-first-tablet-768x1024.pdf": "not-readiness",
   "fixtures/embedding-declaration.json": "not-readiness",
   "fixtures/make-ask-first.py": "not-readiness",
   "fixtures/make-twelve-pages.py": "not-readiness",
@@ -273,6 +272,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "mount/phoneDrawer.tsx": "not-readiness",
   "mount/phoneFiles.tsx": "not-readiness",
   "mount/phoneNav.tsx": "not-readiness",
+  // Mounts the desktop's editor stack on one file; it reads no renderer state.
+  "mount/plainEditor.tsx": "not-readiness",
   // Mounts the graph page for a removed device; it reads no renderer state.
   "mount/removedSurfaces.tsx": "not-readiness",
   // Mounts the phone tab bar under a page; it reads no renderer state.
@@ -298,6 +299,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "phone-files.spec.ts": "not-readiness",
   "phone-keyboard-bar.spec.ts": "not-readiness",
   "phone-keyboard-typing.spec.ts": "not-readiness",
+  // The board's `[[` picker on a phone; it reads no renderer state.
+  "phone-link-picker.spec.ts": "not-readiness",
   "phone-link-refused.spec.ts": "not-readiness",
   "phone-markup-pdf.spec.ts": "not-readiness",
   "phone-nav.spec.ts": "not-readiness",

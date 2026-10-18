@@ -24,7 +24,7 @@ use hylla_harness::{
 };
 use hylla_mcp::AuthorityClass;
 use hylla_model::{ArtifactRef, NodeId, Scope, Snapshot};
-use hylla_work::{Author, NewWorkNode, WorkGraph, WorkNodeKind};
+use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkGraph, WorkNodeKind};
 use serde_json::{Value, json};
 
 const ARTIFACT: &str = "github.com/hylla-io/shipped-projections-fixture";
@@ -32,6 +32,12 @@ const BRANCH: &str = "main";
 const FUNCTION: &str = "projectedtarget";
 const CARD: &str = "kc-projection-card";
 const OTHER_CARD: &str = "kc-projection-other-card";
+const COMMENT: &str = "kc-projection-comment";
+
+/// The comment on [`CARD`], by its work id.
+fn entry_id() -> String {
+    format!("hylla.work@main/comment/{COMMENT}")
+}
 const AGENT: &str = "projection-agent";
 const CALLER: &str = "projection-caller";
 const SERVER_NAME: &str = "hylla";
@@ -147,6 +153,22 @@ impl Fixture {
             .await
             .expect("card");
         }
+        // An entry on the pinned card, so a kept entry read has one to answer with.
+        let card = work.id_for(WorkNodeKind::Card, CARD).expect("card id");
+        let comment = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: COMMENT.to_owned(),
+                    author: Author::new("developer").expect("author"),
+                    body: "an entry to read alone".to_owned(),
+                    to: Vec::new(),
+                },
+                &[(WorkEdgeKind::On, card)],
+            )
+            .await
+            .expect("comment");
+        assert_eq!(comment.id.to_string(), entry_id(), "work ids changed shape");
         Self { dir, state }
     }
 
@@ -377,6 +399,7 @@ fn fixture_arg(arg: &str, skills: &[String]) -> Option<Value> {
         "limit" => json!(5),
         "max_hops" => json!(1),
         "card_id" | "card_key" => json!(CARD),
+        "entry_id" => json!(entry_id()),
         "shadow_branch" => json!(format!("shadow/{BRANCH}")),
         "skill_name" => json!(skills.first()?),
         _ => return None,

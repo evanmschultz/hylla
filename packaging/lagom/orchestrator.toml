@@ -1,6 +1,6 @@
 # lagom projection: "orchestrator" — a hand-launched session that reads the kanban
-# board and the corpus on ONE artifact+branch, and moves, pins, edits, styles, archives,
-# unarchives, deletes and attaches files to board cards, and changes a board column with
+# board and the corpus on ONE artifact+branch, and moves, pins, edits, styles, re-parents,
+# archives, unarchives, deletes and attaches files to board cards, and changes a board column with
 # the person's yes to that change. It writes nothing to the corpus.
 #
 # Never wire this file directly: mint it with `hylla policy mint --serve unbound`, which
@@ -32,6 +32,16 @@ default-presence = "drop"
 presence = "keep"
 description = "Every kanban card with its comments, questions (and answers) and outcomes. Archived cards only with include_archived."
 
+# The narrow reads (DL-679 item 3): one entry, or a card's children by key. Neither
+# declares `card_id`, so neither needs a card pin.
+[tools.hylla_board_entry_get]
+presence = "keep"
+description = "One comment, question, answer or outcome by its id (entry_id), with the key of its card; related entries by id only."
+
+[tools.hylla_card_children]
+presence = "keep"
+description = "A card's child cards by key, title and column, never their text; paged with limit and cursor."
+
 [tools.hylla_board_search]
 presence = "keep"
 description = "Searches the board in one call: by column, state, keyword, and by meaning while board embeddings are on."
@@ -59,6 +69,10 @@ description = "Changes a board card's title or text; the earlier text stays in i
 [tools.hylla_card_style]
 presence = "keep"
 description = "Sets a board card's declared kind or colour."
+
+[tools.hylla_card_reparent]
+presence = "keep"
+description = "Puts a board card under another card, or takes it out with parent_card_key \"\"; only the parent link changes, and a loop is refused."
 
 [tools.hylla_card_history]
 presence = "keep"

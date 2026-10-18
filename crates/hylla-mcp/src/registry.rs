@@ -713,7 +713,26 @@ pub const REGISTRY: &[ToolSpec] = &[
     // only the orchestrator's unpinned serve reads it.
     ToolSpec {
         wire_name: "hylla_card_get",
-        summary: "Reads one kanban card with its comments, questions (and answers) and outcomes. A card-pinned agent reads only its pinned card: the reply's card_id is your own card's key, the one a link to your card names. The orchestrator reads any card, by its whole key or the start of exactly one key; a start several keys share is refused naming them.",
+        summary: "Reads one kanban card with its comments, questions (and answers) and outcomes. A card-pinned agent reads only its pinned card: the reply's card_id is your own card's key, the one a link to your card names. The orchestrator reads any card, by its whole key or the start of exactly one key; a start several keys share is refused naming them. include_threads false leaves the comments, questions and outcomes out, keeping their counts, the card's own text and parent_card_id, and threads_omitted says so.",
+        category: ToolCategory::Work,
+        mutating: false,
+        authority: AuthorityClass::O,
+        planned: false,
+    },
+    // The narrow reads (DL-679 item 3): one entry, or a card's children by
+    // key, so reading a part never carries the whole card. Both answer an
+    // agent for its own card and the orchestrator for any card it reaches.
+    ToolSpec {
+        wire_name: "hylla_board_entry_get",
+        summary: "Reads one comment, question, answer or outcome: give its id as entry_id (the node_id a board search reason or a card read names, or a channel event's item_id). Returns its kind, author, text, when it was sent, and the key of the card it is on. Related entries (a question's answers, an answer's question, follow-ups) come as node ids only, never their text. An entry on a card you cannot read is refused exactly as an id that names nothing; a card-pinned agent reads only entries on its own card.",
+        category: ToolCategory::Work,
+        mutating: false,
+        authority: AuthorityClass::O,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_card_children",
+        summary: "Lists the child cards of one card by key, title and column, never their text, in the order they came under it: read one with hylla_card_get. The orchestrator names any card with card_key, by its whole key or the start of exactly one key; a card-pinned agent names its own card and sees no child it cannot read. Only children you can read are listed or counted in total. limit pages the list: a cut is reported as truncated with next_cursor, which cursor takes for the next page.",
         category: ToolCategory::Work,
         mutating: false,
         authority: AuthorityClass::O,
@@ -842,6 +861,14 @@ pub const REGISTRY: &[ToolSpec] = &[
     ToolSpec {
         wire_name: "hylla_card_style",
         summary: "Orch-only: sets a board card's kind or colour, each one the board declares; an empty string clears it. Writes a line in the card's thread.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_card_reparent",
+        summary: "Orch-only: puts a board card under another card, or takes it out from under its parent with parent_card_key \"\". Only the parent link changes: the card keeps its id, text, thread, column and sub-cards, and moving a parent never moves its sub-cards. A card under itself, or under one of its own sub-cards, is refused. A version from the caller's last read refuses a card changed since as drift. Writes a line in the card's thread.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -1525,6 +1552,7 @@ mod tests {
             "hylla_card_pin",
             "hylla_card_edit",
             "hylla_card_style",
+            "hylla_card_reparent",
             "hylla_card_history",
             "hylla_board_columns",
             "hylla_board_column_change",
@@ -1686,6 +1714,8 @@ mod tests {
             ("hylla_terminal_list", Sm),
             ("hylla_terminal_close", Sm),
             ("hylla_card_get", O),
+            ("hylla_board_entry_get", O),
+            ("hylla_card_children", O),
             ("hylla_card_comment", Wc),
             ("hylla_card_ask", Wc),
             ("hylla_card_outcome", Wc),
@@ -1699,6 +1729,7 @@ mod tests {
             ("hylla_card_pin", Sm),
             ("hylla_card_edit", Sm),
             ("hylla_card_style", Sm),
+            ("hylla_card_reparent", Sm),
             ("hylla_card_history", Sm),
             ("hylla_board_columns", Sm),
             ("hylla_board_column_change", Sm),

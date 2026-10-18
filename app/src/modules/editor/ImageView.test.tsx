@@ -133,6 +133,18 @@ describe("how far a picture zooms", () => {
     expect(imageFit(NATURAL, { width: 0, height: 0 })).toBe(1);
   });
 
+  it("enlarges a small picture to fill a card file's screen, as Photos does (DL-677 item 1)", () => {
+    // 16 by 16 in a 400 by 800 room: the narrower side decides.
+    expect(
+      imageFit({ width: 16, height: 16 }, { width: 400, height: 800 }, true),
+    ).toBe(25);
+    // A large one shrinks to fit exactly as before.
+    expect(imageFit(NATURAL, { width: 368, height: 768 }, true)).toBeCloseTo(
+      768 / 3174,
+    );
+    expect(imageFit(NATURAL, { width: 0, height: 0 }, true)).toBe(1);
+  });
+
   it("stops where the picture's longest side would pass the bound, and always allows fit", () => {
     expect(imageZoomMax({ width: 186, height: 504 })).toBe(IMAGE_ZOOM_MAX);
     expect(imageZoomMax({ width: 300, height: 4096 })).toBe(

@@ -134,7 +134,7 @@ not a method this file restates** (DL-355, DL-368). What belongs here is only wh
   developer can answer goes on the board at once; only the dependent part waits. If he is away or
   slow to answer, a short deliberate stopgap may ship, but only as a clear warning or error he
   cannot mistake for the real thing. Its card names the code, the question and the candidate fixes.
-  After his answer, finish and remove the stopgap. No silent stopgap, no trash left behind.
+  Re-prompt him. After his answer, finish and remove the stopgap. No silent stopgap, no trash left behind.
 - **The orchestrator does not write production Rust or TS.** It plans, dispatches, verifies against
   real bytes, transitions state and commits; it writes governance, docs and config.
 - **A fork the orchestrator can recommend on is the orchestrator's to rule**, recorded. It reaches the

@@ -1,9 +1,43 @@
 import { cn, isMarkdownPath } from "@/lib/utils";
 import { MarkdownViewToggle } from "@/modules/markdown";
 import type { EditorTab, Tab } from "@/modules/tabs";
-import { useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { CardFilePager } from "./CardFilePager";
 import { EditorPane, type EditorPaneHandle } from "./EditorPane";
+import { useCardFileFull } from "./lib/cardFileView";
+
+/**
+ * The box an editor sits in. A card's file on the phone has none: it fills
+ * the screen, and its Raw and Rendered switch goes into the controls a tap
+ * shows (DL-677 item 1). Anywhere else, a framed pane with the switch over
+ * its corner.
+ */
+function EditorFrame({
+  toggle,
+  children,
+}: {
+  toggle?: (touch: boolean) => ReactNode;
+  children: ReactNode;
+}) {
+  const full = useCardFileFull();
+  if (full === null) {
+    return (
+      <div className="relative h-full overflow-hidden rounded-md border border-border/60 bg-background">
+        {toggle?.(false)}
+        {children}
+      </div>
+    );
+  }
+  return (
+    <div className="relative h-full overflow-hidden bg-background">
+      {toggle !== undefined &&
+        full.slot !== null &&
+        createPortal(toggle(true), full.slot)}
+      {children}
+    </div>
+  );
+}
 
 type Props = {
   tabs: Tab[];
@@ -107,15 +141,22 @@ export function EditorStack({
             data-editor-path={t.path}
           >
             <CardFilePager path={t.path} active={visible}>
-              <div className="relative h-full overflow-hidden rounded-md border border-border/60 bg-background">
-                {isMarkdownPath(t.path) && (
-                  <MarkdownViewToggle
-                    mode="raw"
-                    onChange={(mode) => onSetMarkdownView(t.id, mode)}
-                    renderedDisabled={t.dirty}
-                    renderedHint="Save to preview"
-                  />
-                )}
+              <EditorFrame
+                toggle={
+                  isMarkdownPath(t.path)
+                    ? (touch) => (
+                        <MarkdownViewToggle
+                          mode="raw"
+                          onChange={(mode) => onSetMarkdownView(t.id, mode)}
+                          renderedDisabled={t.dirty}
+                          renderedHint="Save to preview"
+                          placement={touch ? "inline" : "overlay"}
+                          touch={touch}
+                        />
+                      )
+                    : undefined
+                }
+              >
                 <EditorPane
                   ref={getRefCallback(t.id)}
                   path={t.path}
@@ -124,7 +165,7 @@ export function EditorStack({
                   onDirtyChange={getDirtyCallback(t.id)}
                   onClose={getCloseCallback(t.id)}
                 />
-              </div>
+              </EditorFrame>
             </CardFilePager>
           </div>
         );

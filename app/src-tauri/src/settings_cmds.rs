@@ -781,6 +781,29 @@ pub async fn hylla_board_archived_lane(
         .map_err(|e| e.to_string())
 }
 
+/// The Tauri leg of the devserver's `POST /card_reparent`: puts a card under
+/// another card, or takes it out from under its parent.
+#[tauri::command]
+pub async fn hylla_card_reparent(
+    state: State<'_, HyllaState>,
+    request: hylla_fe_api::CardReparentRequest,
+) -> Result<CardChangeOutcome, String> {
+    board_control::kanban_card_reparent(state.work(), state.settings(), request, board_person()?)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `POST /board_sub_cards`.
+#[tauri::command]
+pub async fn hylla_board_sub_cards(
+    state: State<'_, HyllaState>,
+    request: hylla_fe_api::SubCardsRequest,
+) -> Result<hylla_fe_api::SubCardsRequest, String> {
+    board_control::board_sub_cards_set(state.settings(), request)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// The Tauri leg of the devserver's `POST /board_session_remove`.
 #[tauri::command]
 pub async fn hylla_board_session_remove(

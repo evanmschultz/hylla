@@ -20181,3 +20181,202 @@ Broken if: an open card file is shown inside a smaller frame; zoom needs a butto
 trusted folder asks for trust; a PDF, Markdown or code file opens in a different viewer from the
 app's own; no search within the open file; meaning search is missing where embeddings exist, or
 offered where they do not.
+
+## DL-678 · A CODE UNIT OWNS THE ATTRIBUTES AND DECORATORS ITS LANGUAGE ATTACHES TO IT (orchestrator ruling 2026-10-17 with the planner, card 812b0ade, under DL-337 item 10; a technical ownership fix inside DL-348, not a scope change)
+
+The ingest plan's question D1 asked whether declaration-owned attributes and decorators (Rust
+`#[...]`, Python `@...`, Java and TypeScript annotations) belong to the unit they decorate. They
+can change behaviour, so leaving them out of a unit is not cosmetic.
+
+1. Where the language's semantics attach an attribute or decorator to a declaration, it travels
+   with that unit: its bytes are part of the unit's content, and an edit span over the unit
+   includes it.
+2. Three declared, per-language controls govern it: whether those bytes are embedded, whether
+   they enter the unit's change key, and whether they are inside the edit span. Embedding them
+   while leaving them out of the change key is refused, because the embedding would then go
+   stale silently.
+3. Doc comments keep their own rule (DL-423); this ruling does not reopen it.
+
+Broken if: a decorator or attribute that the language attaches to a unit is stored outside it; a
+change to one does not re-key its unit when the declaration says it should; embed-on with key-off is
+accepted.
+
+## DL-679 · A SESSION STARTS SMALL; MEMORY, PLANNING AND DEFERRED ITEMS BECOME SMALL BOARD CARDS WITH ONE HOME PER FACT, AFTER A PROVEN NARROW READ (dev-ruled 2026-10-17, card ca331c05, answer "Yes"; orch and planner agreed on card f5b23011)
+
+His words: "Filling context simply starting is NOT something we can have… we could easily add a column
+that is memory, and one for planning… as long as getting things from a nested card can get only that
+nested bit instead of the whole card… agents can get only the specific thing they need fast and
+easy and reducing tokens… keeping it clean and organized and up to date and not stale."
+
+1. A session starts with only what it cannot act without: authority, safety, board communication,
+   its role's limits, and how to find the rest. Machine detail and the large memory index are
+   fetched on demand, by fixed triggers (e.g. machine rules before any build or app action). A
+   required read that fails blocks that action; moving a rule never makes it optional.
+2. Memory, open planning and deferred items become atomic board cards, one home per fact, each
+   with a stable id, subject, scope, a source or ruling link, and links to related cards. A parent
+   card is a short index, never a copy of its children. Never two editable copies of one fact.
+   Constitution detail moves only after its authority and history are agreed; files keep git
+   history, cards keep their own.
+3. First, prove the narrow read: reading a child card returns only that child, not its parent's or
+   siblings' text or the whole thread; search finds a piece without returning all its text; a
+   second agent tries to refute it. If the narrow read is missing, the smallest change to add it
+   comes to him first.
+4. Measured: cold start and compact-then-resume per role, counting tool schemas, auto-loaded files,
+   replayed items and requested reads separately. Budget: a cold start under 70k tokens and under
+   15% of the session's compact window. A budget is never met by cutting rules or dropping unread
+   items.
+5. Order: the narrow-read probe, cold-start measurements, memory moved first, measure again, then
+   the rest.
+
+Broken if: a session's cold start exceeds the budget; a required rule is skipped because its read
+failed; a fact has two editable homes; a child-card read returns its parent's or siblings' bodies;
+content moves before the narrow read is proven.
+
+## DL-680 · ONE TRUSTED-FOLDERS LIST FOR OPENING AND EDITING; A FOLDER'S "DON'T TRUST" BEATS AN OLD PER-FILE "TRUSTED" (dev-ruled 2026-10-17, card eaadf6e4, answer "1. A … 2. A"; reads DL-428, DL-459, DL-534, DL-677)
+
+His words: "1. A. But if no agent has the edit stuff tools from lagom then it doesn't matter. So your
+warning doesn't even need to be said. 2. A"
+
+1. One trusted-folders list serves both opening files and the edit consent gate. Trusting a folder
+   to open a file needs no extra warning about edits: whether an agent can edit is decided by the
+   tools lagom grants it, not by this list alone.
+2. When a folder is marked "don't trust", that wins over any earlier per-file "trusted" answer for a
+   file inside it. A file the person attached themselves still always opens (DL-534).
+
+Broken if: a separate "may open" list appears; a file under a folder marked "don't trust" opens on
+an old per-file answer that was not the person's own attach.
+
+## DL-681 · "@" PICKS A RECIPIENT, AS STRUCTURED DATA, NEVER PARSED FROM TEXT; A DRAFT'S RECIPIENTS ARE ON THE CARD; A CARD'S RECIPIENTS CAN CHANGE LATER (dev-ruled 2026-10-18, card 311968a3, answer "1. A, but … Choice 2 and three, yes and yes"; amends DL-644 item 5; reads DL-638 item 3, DL-644 items 1-2)
+
+His words: "A, but it CANNOT be that we parse it in the backend we had before that broke being able to
+type emails … typing @, if you keep typing and it the key doesn't match a known recipient for that
+level it removes the picker so it doesn't slow typing things like emails. It's needs to be fast and
+intuitive and unobtrusive."
+
+1. **Typing "@" opens a recipient picker.** Picking a name adds that person or agent to the
+   recipients and shows the name highlighted in the text. `[[` stays for links and tags. This
+   replaces DL-644 item 5, where the at-sign only highlighted a name.
+2. **Nothing is ever parsed out of the text, in the backend or anywhere.** The front end sends each
+   mention as structured data beside the Markdown: the name and its id, as links and recipients
+   already travel (DL-638 item 3, DL-644 item 2). Agents send the same structure through MCP. The
+   text only displays it. An "@" that was not picked is plain text, so an email address types and
+   saves untouched.
+3. **The picker gets out of the way.** As soon as the typed text after "@" matches no known
+   recipient at that level, the picker closes, and typing goes on with no delay.
+4. **A person can jump to where they are mentioned.** Navigation to the exact section is owed; the
+   planner needs it.
+5. **On a card being written, its recipients count as "on the card"** (DL-644 item 1), so `[[` can
+   tag them.
+6. **A card's own recipients can be changed after it is made**, with a history line, from the
+   screen and from MCP.
+
+Broken if: an "@" is read back out of saved text; an email address changes or is refused because
+of an "@"; the picker stays open on text that matches no recipient, or slows typing; a mention has no
+structured name and id; a draft's recipients cannot be tagged; a card's recipients cannot change
+after it is made.
+
+## DL-682 · AGENT-MADE VIEWS AND APPLETS: TEMPLATES AND CUSTOM APPLETS BOTH FIRST-CLASS; A VIEW IS LIGHTER THAN AN APPLET; PROTOTYPE FIRST; CUSTOM CODE ON DESKTOP FIRST; IN-APP MOTION FIRST (dev-ruled 2026-10-18, card de501f5a, answer "Recs"; read with the two corrections posted on that card before his answer; amends the order in DL-419 item 4; reads DL-340, DL-343, DL-437, DL-420, DL-665)
+
+His ask (card 5e6f11ef, after Karpathy's post): agents make cheap, custom, discardable artifacts a
+person opens and uses inside the app, on desktop and iOS, under the user's declared rules.
+
+1. **Templates and custom applets are both first-class.** Templates filled from JSON or MCP are the
+   fast, consistent, low-token path; custom applets lift the ceiling. Hylla's components are offered,
+   never required (DL-437 item 3).
+2. **A view is lighter than an applet.** A view is a template plus data: no code, validated against
+   the template's schema, strings shown as text only. It never counts as one of the MVP applet
+   examples (DL-419 item 4). Custom code is always an applet, with its own declared rights and its
+   own enforced execution boundary (DL-340, DL-343, DL-665).
+3. **Prototype first.** A playable comparison comes before the applet design session (this changes
+   the order in DL-419 item 4, not its scope). The prototype does not decide the in-app page host
+   (PLANNING A2 Part 2), which stays his call.
+4. **Custom applet code runs on the desktop first.** In the first step the phone shows template views
+   and in-app motion with Hylla's own controls. Custom code on the phone follows once the phone rules
+   and trust checks are built and tested (DL-437, DL-420). Phone applets stay MVP.
+5. **In-app procedural motion first**, with no new dependencies as the target. Narrated or exported
+   video is a later decision of his, with keys through Valv.
+6. **Checks before anything shows.** Fixed product safety: generated content can never draw Hylla's
+   own controls, mark its own checks passed, or hide a failure. Default checks (a11y, contrast and
+   similar) ship as editable defaults: the person may change them; an agent may only make them
+   stricter (DL-665 item 3). Passing them is labelled "automated checks passed", never "accessible";
+   real use on desktop and phone still decides (Rule Zero).
+7. **Discardable means low commitment, not deletion.** Ending a session, keeping a result, saving an
+   applet and deleting are separate acts. Where saves live and who may write them come to him before
+   durable state is built (DL-466).
+
+First deliverable: one planning question (PLANNING A4, applet sync) as text plus a figure, a custom
+explorer and in-app motion, all from one fact table; then one scenario assumption is flipped and a
+checker separate from the generator lists every stale part.
+
+Broken if: a template payload carries code; a view is counted as an applet example; custom code runs
+on the phone before the phone rules and trust checks; generated content draws Hylla's controls or
+marks its own checks passed; a check pass is called "accessible"; the prototype settles the in-app
+page host; closing a view deletes source or input.
+
+## DL-683 · THE FULL E2E SET RUNS LOCALLY ONCE PER BATCH, BEFORE ITS PULL REQUEST OPENS (dev-ruled 2026-10-18, card 9c3937af, answer "Ok. But we batch."; amends DL-676)
+
+Why: under DL-676 the local gate was light and each lane ran only its mapped e2e specs, so a PR's
+hosted CI was the first full e2e run of a batch. PR #7 found breakage that had piled up on main.
+
+1. Before a batch's pull request opens, the full e2e set (every spec, every project) runs once on
+   this Mac against that exact commit, and must pass. The light gate's other tiers stay as DL-676
+   set them.
+2. Work still lands in batches: one run per batch, never per lane.
+3. Hosted CI confirms; it is not where a batch first meets the full e2e set.
+
+Broken if: a pull request opens on a commit whose full local e2e run did not pass; the full run is
+made per lane instead of per batch.
+
+## DL-684 · NESTING BUILD DETAILS: ONE NESTING GUARD, MOVES FROM A PRIVATE PARENT, SUB-CARDS KEEP THEIR OWN MARKS, COLUMNS COUNT EVERY CARD IN THEM (orchestrator-ruled 2026-10-18 under DL-337 item 10, card 3a732961; carries out DL-642 and DL-665 items 1-4; the planner's re-parent contract on card f5b23011)
+
+1. **One board-wide nesting guard node** (`work.nesting`) is revised by every re-parent, so two
+   racing re-parents ("A under B", "B under A") cannot both land and make a loop. It is internal and
+   never shown.
+2. **A card whose current parent is private may be detached or moved.** The thread line names that
+   parent only as "a private card", and an agent's copy carries no private id.
+3. **A thread line names a parent by reference, rendered when read, never by a title baked in at
+   write time,** so a parent that later turns private is never named to an agent.
+4. **A nested sub-card keeps its own marks on its own row**: open questions, files, pin, search
+   match, kind and colour. Nesting changes only where it is shown (DL-665 item 1). Whether its
+   activity also lifts to the parent's bell stays open (Lift-above vs Lift-own).
+5. **A column's count counts every card whose column it is, nested or not.**
+6. **A sub-card whose parent is archived, hidden or filtered out shows as its own card, with a chip
+   naming the parent.** A tile shows its direct children; the card's detail shows the whole tree.
+7. A refused loop says only that it would make a loop; it names no private card.
+
+Broken if: two racing re-parents make a loop; a private parent's title or id reaches an agent; a
+nested sub-card hides an open question; a column's count leaves out a nested card in it; a
+sub-card disappears because its parent is not shown.
+
+## DL-685 · THE OPENER'S HOLD BINDS EVERY DEVICE ALIKE; "EXIT" IS A CLOSE; A TERMINAL'S NAME NEVER SHIFTS; A DEVICE IS NAMED ONE WAY EVERYWHERE (orchestrator-ruled 2026-10-18 under DL-337 item 10, card 8e951b6c; reads DL-657, DL-660, DL-661, DL-662)
+
+1. **The opener's hold binds every device alike.** Inside the short hold after a terminal opens, a
+   tap, click or keystroke from any other device is refused with the same true words ("… just opened
+   this terminal. Try again."). After the hold, a tap, click or keystroke takes control as DL-660
+   says. A desktop click was exempt; it no longer is.
+2. **A shell the person ends with `exit` counts as closed.** Its tab goes everywhere, with one plain
+   notice, and it never comes back (DL-661 keeps tabs whose shell ended without the person closing
+   it).
+3. **A terminal's name never changes because another one closed.** Numbers are given once and kept.
+4. **A device is named the same way in every place a person reads it**: lists, covers, refusals and
+   notices.
+5. **A notice about one terminal never stays over another.** A notice says which terminal it is
+   about, and it goes when the person moves to another terminal.
+
+Broken if: a click inside another device's opener hold takes control; an `exit`ed shell's tab stays or
+returns; closing a terminal renames others; a device has two names on screen; a notice about one
+terminal shows over another.
+
+## DL-686 · DL-685 MADE PRECISE: KEYSTROKES TOO; A CLOSE NOTICE NAMES ITS TERMINAL; THE PHONE KEEPS THE COMPUTER'S NAME FROM PAIRING (orchestrator-ruled 2026-10-18 under DL-337 item 10, card 8e951b6c; amends DL-685)
+
+1. DL-685 item 1 covers **keystrokes as well as taps and clicks**, from every device. Its "Broken if"
+   reads: a tap, click or keystroke inside another device's opener hold takes control.
+2. When the terminal **on screen** closes, one notice names it and shows over the terminal the person
+   lands on, which the screen also names; the notice goes when the person next moves. A notice about
+   any other terminal never shows over the one on screen.
+3. The phone keeps the computer's own name from pairing and uses it from the first screen, so it never
+   shows a second word for the same computer.
+
+Broken if: a keystroke inside another device's opener hold takes control; a close notice does not name
+its terminal, or shows over a screen that does not name its own; a notice about a terminal that was
+not on screen shows over another; the phone shows "your computer" for a paired computer.

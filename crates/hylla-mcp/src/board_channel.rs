@@ -343,17 +343,30 @@ fn due_events(
             } else {
                 card.title.clone().unwrap_or_else(|| card_key.clone())
             };
-            events.push(event(head, &item, &card, &card_key, &title, again, files)?);
+            // A re-parent line names each parent now, and one in the person's
+            // own columns only as a private card (DL-684 items 2-3).
+            let sees = |id: &NodeId| {
+                head.node(id).map_or(true, |c| {
+                    !c.column.as_ref().is_some_and(|c| private.contains(c))
+                })
+            };
+            let said = item.words(|id| head.line_name(id, sees(id)))?;
+            events.push(event(
+                head, &item, &said, &card, &card_key, &title, again, files,
+            )?);
         }
     }
     events.sort_by(|a, b| a.order.cmp(&b.order));
     Ok(events)
 }
 
-/// The event for `item` on `card`, which it names as `title`.
+/// The event for `item` on `card`, which it names as `title`; `said` is what
+/// a board change line says to this reader.
+#[allow(clippy::too_many_arguments)]
 fn event(
     head: &WorkHead,
     item: &WorkNode,
+    said: &str,
     card: &WorkNode,
     card_key: &str,
     title: &str,
@@ -379,9 +392,9 @@ fn event(
             meta.insert("action", change.unwrap_or_default().to_owned());
             let revealed = matches!(item.change, Some(BoardChange::Moved { revealed: true, .. }));
             let rest = if revealed {
-                format!("{}\n\n{}", item.body, whole_card(card, title))
+                format!("{said}\n\n{}", whole_card(card, title))
             } else {
-                item.body.clone()
+                said.to_owned()
             };
             (
                 "board_change",
@@ -1167,6 +1180,76 @@ mod tests {
         assert_eq!(
             events[0].content,
             "developer changed o1 \"o1\":\nMoved from Ready to Drafts."
+        );
+    }
+
+    /// A re-parent line reaching the orchestrator names each parent as it is
+    /// when sent: a public one by its title then, one in the person's own
+    /// columns only as a private card, though it was public when the line
+    /// was written (DL-684 items 2-3).
+    #[tokio::test]
+    async fn a_re_parent_line_names_a_private_parent_only_as_private() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: names(&["orchestrator"]),
+            })
+            .await
+            .expect("recipients");
+        let declared = hylla_work::board_columns(&settings)
+            .await
+            .expect("columns")
+            .declared()
+            .expect("declared");
+        let new = |key: &str| NewCard {
+            key: key.to_owned(),
+            author: author("orchestrator"),
+            title: format!("SECRET {key}"),
+            column: "ready".to_owned(),
+            body: "b".to_owned(),
+            to: Vec::new(),
+        };
+        let open = work.create_card(new("open"), &declared).await.expect("o");
+        let hush = work.create_card(new("hush"), &declared).await.expect("h");
+        let kid = work.create_card(new("kid"), &declared).await.expect("k");
+        let other = work.create_card(new("oth"), &declared).await.expect("x");
+        let board = hylla_work::Board::new(&work, &settings);
+        let developer = author(hylla_work::DEVELOPER);
+        board
+            .reparent(&kid, &developer, Some(&hush.id))
+            .await
+            .expect("under hush");
+        board
+            .reparent(&other, &developer, Some(&open.id))
+            .await
+            .expect("under open");
+        board
+            .place(&hush, &developer, "drafts", None)
+            .await
+            .expect("hush goes private");
+
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        let events = take(&mut watcher).await;
+        let said = |card: &str| {
+            events
+                .iter()
+                .find(|e| e.meta["card_id"] == card && e.meta["action"] == "reparented")
+                .unwrap_or_else(|| panic!("{card}: {events:?}"))
+                .content
+                .clone()
+        };
+        assert_eq!(
+            said("kid"),
+            "developer changed kid \"SECRET kid\":\nPut under a private card."
+        );
+        assert!(!said("kid").contains(hush.id.as_str()));
+        assert_eq!(
+            said("oth"),
+            "developer changed oth \"SECRET oth\":\nPut under “SECRET open”."
         );
     }
 

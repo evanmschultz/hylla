@@ -35,6 +35,24 @@ id = "RUSTSEC-2025-0100"
 ignoreUntil = 2026-10-22
 reason = "unic-ucd-ident: unmaintained, no fix; held by tauri-utils via urlpattern 0.3"
 
+# zvariant, zbus_names and zvariant_derive: unmaintained, no fixed release. Reached only through
+# zbus 5.17, which notify-rust (tauri-plugin-notification) and tauri-plugin-opener use for D-Bus on
+# Linux; the macOS and iOS builds do not compile it.
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0370"
+ignoreUntil = 2026-11-17
+reason = "zvariant: unmaintained, no fix; held by zbus 5.17 under notify-rust and tauri-plugin-opener (Linux D-Bus only)"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0371"
+ignoreUntil = 2026-11-17
+reason = "zbus_names: unmaintained, no fix; held by zbus 5.17 under notify-rust and tauri-plugin-opener (Linux D-Bus only)"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0372"
+ignoreUntil = 2026-11-17
+reason = "zvariant_derive: unmaintained, no fix, build-time proc macro; held by zbus 5.17 (Linux D-Bus only)"
+
 # proc-macro-error 1.0.4: unmaintained, no fixed release, compile-time only. Reached through
 # glib-macros 0.18, the gtk 0.18 stack wry uses for the Linux webview.
 [[IgnoredVulns]]

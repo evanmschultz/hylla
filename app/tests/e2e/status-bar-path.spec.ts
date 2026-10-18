@@ -46,12 +46,20 @@ async function bar(
   await page.evaluate(() => document.fonts.ready);
 }
 
-/** Where `el` is drawn, and whether every box that clips it shows all of it. */
-async function drawn(page: Page, selector: string) {
-  return page
-    .locator(selector)
-    .first()
-    .evaluate((el) => {
+/**
+ * Where `el` is drawn, and whether every box that clips it shows all of it,
+ * read after `frames` animation frames. The frames and the read are one trip
+ * to the page, so a sweep over many widths spends its time in the page.
+ */
+async function drawn(page: Page, selector: string, frames = 0) {
+  if (frames === 0) await page.locator(selector).first().waitFor();
+  return page.evaluate(
+    async ({ selector, frames }) => {
+      for (let i = 0; i < frames; i++) {
+        await new Promise((r) => requestAnimationFrame(() => r(null)));
+      }
+      const el = document.querySelector(selector);
+      if (el === null) throw new Error(`nothing drawn matches ${selector}`);
       const box = el.getBoundingClientRect();
       const cut: string[] = [];
       for (let at = el.parentElement; at !== null; at = at.parentElement) {
@@ -77,7 +85,9 @@ async function drawn(page: Page, selector: string) {
         overflow:
           list === null ? null : list.scrollWidth - list.clientWidth > 1,
       };
-    });
+    },
+    { selector, frames },
+  );
 }
 
 for (const width of [520, 800, 1024]) {
@@ -240,17 +250,25 @@ test("at every width the folders fold before the file name is cut", async ({
   await bar(page, 1280, { filePath: path });
   const cutWhileFolders: number[] = [];
   let seen = 0;
-  for (let width = 1280; width >= 200; width -= 8) {
+  const at = async (width: number) => {
     await page.setViewportSize({ width, height: 600 });
-    // Each fold is a resize, then a render, then a measure.
-    for (let i = 0; i < 4; i++) {
-      await page.evaluate(
-        () => new Promise((r) => requestAnimationFrame(() => r(null))),
-      );
+    // Each fold is a resize, then a render, then a measure: four frames.
+    const drawnAt = await drawn(page, "[aria-current=page]", 4);
+    if (drawnAt.nameCut && drawnAt.fold !== "2") cutWhileFolders.push(width);
+    if (drawnAt.nameCut) seen++;
+    return drawnAt.fold;
+  };
+  let before = await at(1280);
+  for (let width = 1272; width >= 200; width -= 8) {
+    const fold = await at(width);
+    // The path folds within a few pixels of where the name is first cut, a
+    // band an 8 px step can step over on one font and land in on another.
+    // Each width between the two folds is drawn too.
+    if (fold !== before) {
+      for (let px = width + 7; px > width; px--) await at(px);
+      await at(width);
     }
-    const at = await drawn(page, "[aria-current=page]");
-    if (at.nameCut && at.fold !== "2") cutWhileFolders.push(width);
-    if (at.nameCut) seen++;
+    before = fold;
   }
   expect(cutWhileFolders, "widths where the name was cut first").toEqual([]);
   // The sweep reached widths narrow enough to cut it.

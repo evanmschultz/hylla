@@ -27,7 +27,9 @@ Decided and load-bearing:
   everything below is subordinate to it.**
   **SCOPE (DL-402): users declare prompts, workflows, harness/agent definitions and their
   taxonomies. Graph construction, the APIs and how declarations are ENFORCED are Hylla's own and
-  fixed — where a choice decides graph quality we pick the best answer, never a user setting.**
+  fixed — where a choice decides graph quality we pick the best answer, never a user setting,
+  unless the developer ruled it declared: the community-detection edge weights stay declared
+  (DL-402 item 4).**
   No workflow, no fusion, no review process, no hook, no isolation policy, no taxonomy MAY be
   compiled in. **Users DECLARE; Hylla type-checks the declaration, runs it, ENFORCES that what was
   declared actually happened — and HARD-FAILS passing the real error UP, never hiding or papering
@@ -170,6 +172,12 @@ Decided and load-bearing:
   shallow clone) + a persisted snapshot↔version mapping table. Branches:
   `ArtifactRef{artifact_id,branch}` mandatory non-empty; ONE db, branch = filterable — NEVER
   artifact-copy-per-branch.
+  **`Snapshot`, `Version` and git hash are three different things (DL-496 item 2):** a `Snapshot`
+  is one local ingest or merge; a `Version` is the project's semver release, and many projects have
+  none; a git hash is the commit, compared by first-parent ordinal. A persisted mapping joins them.
+  **"AT VERSION X" OF CODE IS THE EARLIEST GIT HASH CARRYING X**; later hashes with X are drafts. A
+  reconciliation tool keeps the version, git-hash and snapshot windows true against the bytes and
+  git history (DL-496 item 3).
   **A QUERY CARRYING NO VERSION, SNAPSHOT OR GIT INFORMATION RETURNS ONLY OPEN WINDOWS.** Absence of
   temporal information IS the request for latest: no separate factual-query call, no extra field, no
   parameter to add. Every surface OWES it — MCP, CLI, fe-api, and anything built on them.
@@ -224,6 +232,10 @@ Decided and load-bearing:
   branch of the artifact holding a copy of its graph, PAIRED with the files — a git worktree on a
   matching branch in a temp dir for code, a temp dir of copies for non-code. **Agents act ONLY on the
   copy.** What shares a copy is the USER'S DECLARED grouping, never a compiled workflow concept.
+  The database branch links to its parent, copy-on-write (DL-474, DL-477, DL-489, DL-491). **GDD
+  agents have NO file or git tools**: the system edits files through bage, formats and lints them,
+  builds edges from the language server and tree-sitter, and writes a new node per edit; summaries
+  come from another agent.
   **Merge (DL-474, DL-477, DL-489, DL-491):** the user checks green → byte-verify structural ingest
   → fast-forward git merge through Hylla (conflicts loud, fixed with GDD) → enrichment of changed
   nodes, everything above them and their dependents (a dependant of a changed node re-summarises
@@ -311,7 +323,8 @@ Decided and load-bearing:
   RunDir-relative only; cwd-escape designed out). Default profile: GDD MCP = only file surface,
   `hylla_gdd_commit` = only commit surface — **the DEFAULT declaration, NOT mandatory policy:
   users MAY declare other file/git surfaces and Hylla enforces + audits exactly what they declared
-  (DL-160)**; dirty-git-tree ingest = typed reject default + explicit `allow_dirty`. ONLY the
+  (DL-160)**; ingest refuses uncommitted changes except Hylla-ignored files, before any write; `allow_dirty`
+  is retired on every surface (DL-673). ONLY the
   orchestrating consumer harness runs from project cwd — that is the CONSUMER's declaration, not
   Hylla policy. Enforcement-by-construction = the authority model. Real filesystem confinement
   requires the settings sandbox (`denyRead`/`denyWrite`, OS-enforced); a RunDir supplies a cwd and
@@ -469,6 +482,10 @@ Decided and load-bearing:
   GDD paths (trusted by definition); they DO hunt them on ingest/static-analysis/PDF surfaces.
   pdfium hostile-PDF class: pure-Rust pre-parse gate + subprocess+OS-sandbox worker (roadmap RM22;
   SPEC DES-171).
+  (3) **EVERYTHING THAT COULD CARRY MALWARE ASKS "DO YOU TRUST THIS SOURCE?" FIRST (DL-420)** —
+  ingesting, and opening a file to view it: approve or deny, an expandable why, and an invitation to
+  help make it safe. Sandboxing stays roadmap; the prompt is the MVP answer, and it amends "no trust
+  machinery" and "no ingest-side trust gate" in (1).
 - **Comms/metrics rigor**: all outward docs/claims = paper posture — only what we've DONE,
   reproducible methodology (record method + data for every published metric), acknowledged gaps, no
   grand claims; GDD harness-drift caveat stated where relevant.

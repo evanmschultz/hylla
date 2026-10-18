@@ -34,7 +34,16 @@ export function boardCacheFile(desktop: BoardDesktop): string {
   }
   return `board-cache.${name}.json`;
 }
-const COPY_KEY = "board";
+/**
+ * Where the copy sits in that file. Named for the shape of the cards it
+ * holds: a card the desktop has not changed since is never sent again, so a
+ * copy saved before cards carried their parent would show every sub-card
+ * outside its parent for good. A copy under an older name is not read, and
+ * the next answer is the whole board.
+ */
+const COPY_KEY = "board.with_parents";
+/** Where a copy saved before cards carried their parent sits: dropped. */
+const OLD_COPY_KEY = "board";
 
 /** What the owner declared the phone keeps; `ok: false` says why it cannot be read. */
 export type OfflineDecl =
@@ -140,7 +149,12 @@ export function phoneBoardCopyStore(
         await forgetSavedBoard(desktop);
         return null;
       }
-      const saved = await cacheStore(desktop).get<{
+      const s = cacheStore(desktop);
+      if (await s.has(OLD_COPY_KEY)) {
+        await s.delete(OLD_COPY_KEY);
+        await s.save();
+      }
+      const saved = await s.get<{
         copy: BoardCopy;
         savedAt: string;
       }>(COPY_KEY);

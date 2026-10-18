@@ -266,10 +266,7 @@ pub(crate) fn kanban_links(links: Vec<hylla_work::Link>) -> Vec<crate::dto::Kanb
 fn name_tagged(links: &mut [crate::dto::KanbanLink], names: &hylla_settings::BoardNames) {
     for link in links {
         if let crate::dto::KanbanLinkTarget::Person { id, name } = &mut link.target {
-            *name = names
-                .identities()
-                .find(|i| i.uuid.eq_ignore_ascii_case(id))
-                .map(|i| i.name.clone());
+            *name = names.name_of_id(id).map(str::to_owned);
         }
     }
 }
@@ -334,6 +331,9 @@ fn entry(head: &WorkHead, node: WorkNode) -> Result<KanbanEntry, KanbanBoardErro
         .map(serde_json::to_value)
         .transpose()
         .map_err(|e| corrupt(&node.id, format!("board change: {e}")))?;
+    // The person sees every card, so a re-parent line names each parent by
+    // its title now (DL-684 item 3).
+    let body = node.words(|id| head.line_name(id, true))?;
     Ok(KanbanEntry {
         attachments: attachments(head, &node.id)?,
         receipts: receipts(head, &node.id)?,
@@ -343,7 +343,7 @@ fn entry(head: &WorkHead, node: WorkNode) -> Result<KanbanEntry, KanbanBoardErro
         notify: node.notify,
         change,
         author: node.author.as_str().to_owned(),
-        body: node.body,
+        body,
         to: node.to,
         sent_at: node.sent_at,
         settings_decision: settings_decision(node.settings_approval.as_ref()),
@@ -542,15 +542,14 @@ pub async fn attachment_meta(
     attachment_read_back(work, &work.attachment(&id).await?).await
 }
 
-/// Whether the owner trusts `file` to be opened. With [`record_file_trust`]
-/// this is the whole unit of trust: one file, by its path and content hash.
-/// Trusting a folder or a project instead changes these two functions and
-/// nothing that calls them.
+/// Whether the owner trusts `file` to be opened: the folder rule every
+/// surface shares (DL-428, DL-459, DL-677 item 3), through
+/// [`SettingsDb::file_open_trust`].
 async fn file_trust(
     settings: &SettingsDb,
     file: &hylla_work::AttachmentFile,
 ) -> Result<FileTrust, SettingsError> {
-    settings.file_trust_check(file.path(), file.sha256()).await
+    settings.file_open_trust(file.path(), file.sha256()).await
 }
 
 /// Records that the person trusts a file they attached themselves (DL-534
@@ -564,10 +563,12 @@ pub(crate) async fn trust_own_file(
     settings: &SettingsDb,
     file: &hylla_work::AttachmentFile,
 ) -> Result<(), SettingsError> {
-    record_file_trust(settings, file, TrustDecision::Trusted).await
+    settings
+        .file_trust_own_attach(file.path(), file.sha256())
+        .await
 }
 
-/// Records the owner's answer about `file`. See [`file_trust`].
+/// Records a per-file "Don't open" about `file`. See [`file_trust`].
 async fn record_file_trust(
     settings: &SettingsDb,
     file: &hylla_work::AttachmentFile,
@@ -612,6 +613,16 @@ pub struct AttachmentTrust {
     /// its bytes there. Absent for any other file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    /// The folder a "trust" answer covers: the one the file lives in, so
+    /// every file in it opens after one answer (DL-428 item 1). Absent only
+    /// for a file whose folder is the filesystem root, which no answer may
+    /// trust whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// The trusted folder the file sits inside, when it is in one: then only
+    /// a "Don't open" kept for this file holds it back (DL-428 item 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trusted_folder: Option<String>,
 }
 
 fn trust_state(trust: FileTrust) -> &'static str {
@@ -661,22 +672,33 @@ async fn attached_to(
 
 async fn trust_facts(
     work: &WorkGraph,
+    settings: &SettingsDb,
     node: &WorkNode,
     trust: FileTrust,
 ) -> Result<AttachmentTrust, KanbanBoardError> {
     let file = file_of(node)?;
-    trust_facts_of(work, node, file, trust).await
+    trust_facts_of(work, settings, node, file, trust).await
 }
 
 /// [`trust_facts`] about `file`: the attached record, or the file as it is
 /// now when a link is followed.
 async fn trust_facts_of(
     work: &WorkGraph,
+    settings: &SettingsDb,
     node: &WorkNode,
     file: &hylla_work::AttachmentFile,
     trust: FileTrust,
 ) -> Result<AttachmentTrust, KanbanBoardError> {
     let (on, card_title) = attached_to(work, &node.id).await?;
+    let folder = match SettingsDb::file_trust_folder(file.path()) {
+        Ok(folder) => Some(folder.into_string()),
+        Err(SettingsError::TrustPathTooBroad { .. }) => None,
+        Err(other) => return Err(other.into()),
+    };
+    let trusted_folder = settings
+        .file_trusted_folder(file.path())
+        .await?
+        .map(camino::Utf8PathBuf::into_string);
     Ok(AttachmentTrust {
         attachment_id: node.id.as_str().to_owned(),
         state: trust_state(trust).to_owned(),
@@ -702,6 +724,8 @@ async fn trust_facts_of(
             Some(hylla_work::LinkPin::Git { commit, .. }) => Some(commit.clone()),
             _ => None,
         },
+        folder,
+        trusted_folder,
     })
 }
 
@@ -723,12 +747,16 @@ pub(crate) fn file_of(node: &WorkNode) -> Result<&hylla_work::AttachmentFile, Ka
 /// file's facts with its new state. The file is named by its attachment id
 /// only, so a decision can be made only about a file a card already links.
 ///
+/// "Trusted" trusts the FOLDER the file lives in, so every file in it opens
+/// from now on (DL-428 item 1); "Denied" is remembered for this one file
+/// (DL-428 item 2), never for its folder.
+///
 /// THIS IS THE OWNER'S ANSWER. Only a surface a person answers on may call
 /// it; no agent tool does.
 ///
 /// # Errors
-/// An id that names no attachment, a decision of `Unknown`, or a storage
-/// failure.
+/// An id that names no attachment, a decision of `Unknown`, a file whose
+/// folder is the filesystem root, or a storage failure.
 pub async fn attachment_trust_set(
     work: &WorkGraph,
     settings: &SettingsDb,
@@ -736,9 +764,14 @@ pub async fn attachment_trust_set(
     decision: TrustDecision,
 ) -> Result<AttachmentTrust, KanbanBoardError> {
     let (node, file) = linked_file_now(work, settings, attachment_id).await?;
-    record_file_trust(settings, &file, decision).await?;
+    match decision {
+        TrustDecision::Trusted => {
+            settings.file_trust_grant_folder(file.path()).await?;
+        }
+        other => record_file_trust(settings, &file, other).await?,
+    }
     let now = file_trust(settings, &file).await?;
-    trust_facts_of(work, &node, &file, now).await
+    trust_facts_of(work, settings, &node, &file, now).await
 }
 
 /// The attachment `attachment_id` and its file as it is on disk now, sized
@@ -775,7 +808,7 @@ pub async fn attachment_trust(
 ) -> Result<AttachmentTrust, KanbanBoardError> {
     let (node, file) = linked_file_now(work, settings, attachment_id).await?;
     let now = file_trust(settings, &file).await?;
-    trust_facts_of(work, &node, &file, now).await
+    trust_facts_of(work, settings, &node, &file, now).await
 }
 
 /// The owner's answer from its wire word. Only the two answers a person can
@@ -855,7 +888,7 @@ pub async fn attachment_read(
     let trust = file_trust(settings, file_of(&record)?).await?;
     if trust != FileTrust::Trusted {
         return Err(KanbanBoardError::AttachmentUntrusted(Box::new(
-            trust_facts(work, &record, trust).await?,
+            trust_facts(work, settings, &record, trust).await?,
         )));
     }
     let policy = hylla_work::AttachPolicy::new(limits.max_bytes);
@@ -941,7 +974,7 @@ pub async fn link_read(
     let (node, read) = work.read_pinned_attachment(&id, &policy, trust).await?;
     if let hylla_work::PinnedRead::TrustRequired { trust } = read {
         return Ok(LinkRead::TrustRequired {
-            trust: trust_facts(work, &node, trust).await?,
+            trust: trust_facts(work, settings, &node, trust).await?,
         });
     }
     let attachment = attachment_read_back(work, &node).await?;
@@ -976,7 +1009,7 @@ pub async fn link_read(
             LinkRead::ContentGone { attachment, reason }
         }
         hylla_work::PinnedRead::TrustRequired { trust } => LinkRead::TrustRequired {
-            trust: trust_facts(work, &node, trust).await?,
+            trust: trust_facts(work, settings, &node, trust).await?,
         },
     })
 }
@@ -1030,7 +1063,7 @@ pub fn untrusted_words(trust: &AttachmentTrust) -> String {
     match trust.state.as_str() {
         "denied" => format!("You chose not to open {}.", the_file(&trust.path)),
         "changed" => format!("{file} changed since you decided. Hylla asks again."),
-        _ => format!("{file} has not been opened before. Hylla asks first."),
+        _ => format!("{file} is outside every folder you trust. Hylla asks first."),
     }
 }
 
@@ -1289,11 +1322,15 @@ fn board_entry(
     // Shared with every other board reader, so "changed since" means one thing.
     let updated_seq = write_number(head.thread_latest(&id)?);
     let touched_seq = write_number(head.card_touched(&id)?);
-    let step_of = head
-        .edges_from(&id)?
-        .into_iter()
+    let edges = head.edges_from(&id)?;
+    let step_of = edges
+        .iter()
         .find(|e| e.kind == WorkEdgeKind::StepOf)
-        .map(|e| e.to);
+        .map(|e| e.to.clone());
+    let parent = edges
+        .iter()
+        .find(|e| e.kind == WorkEdgeKind::ChildOf)
+        .map(|e| e.to.as_str().to_owned());
     // A run's card keeps its column in its body; a card tied to no run
     // carries a column field, and one with neither has no place on the board.
     let run_node = match (step_of, card.column) {
@@ -1342,6 +1379,7 @@ fn board_entry(
                 touched_seq,
                 thread_held: true,
                 links: kanban_links(card.links),
+                parent,
             };
             // Archived means off the board, into the Archived lane; the card
             // and its thread stay stored.
@@ -1478,6 +1516,7 @@ pub async fn kanban_board(
         archived_cards,
         archived_count,
         archived_lane_shown: looks.archived_lane_shown,
+        sub_cards_separate: looks.sub_cards_separate,
         card_kinds: looks.card_kinds,
         entry_labels: looks.entry_labels,
         colours: looks.colours,
@@ -1487,6 +1526,7 @@ pub async fn kanban_board(
 /// The board's own declarations beside its columns.
 pub(crate) struct BoardLooks {
     pub(crate) archived_lane_shown: bool,
+    pub(crate) sub_cards_separate: bool,
     pub(crate) card_kinds: Vec<KanbanTag>,
     pub(crate) entry_labels: Vec<KanbanTag>,
     pub(crate) colours: Vec<String>,
@@ -1506,6 +1546,7 @@ pub(crate) async fn board_looks(settings: &SettingsDb) -> Result<BoardLooks, Kan
     };
     Ok(BoardLooks {
         archived_lane_shown: settings.board_archived_lane().await?.shown,
+        sub_cards_separate: settings.board_sub_cards().await?.separate,
         card_kinds: tags(
             settings
                 .board_tags(hylla_settings::BoardTags::CardKinds)
@@ -1777,6 +1818,11 @@ pub(crate) fn looks_fingerprint(looks: &BoardLooks) -> u64 {
     } else {
         "lane:hidden".to_owned()
     }];
+    // Only the switched-on view adds a name, so a board as shipped keeps the
+    // fingerprint every reader already holds.
+    if looks.sub_cards_separate {
+        names.push("sub_cards:separate".to_owned());
+    }
     for (what, tags) in [("kind", &looks.card_kinds), ("label", &looks.entry_labels)] {
         for t in tags {
             names.push(format!(
@@ -2097,6 +2143,13 @@ pub enum CardChangeError {
     /// A title or text refused by its declared limit or shape.
     #[error(transparent)]
     Refused(WorkError),
+    /// A card put under itself, under one of its own sub-cards, or under a
+    /// card that is not on the board, in the person's words.
+    #[error("{why} Nothing was changed.")]
+    ParentRefused {
+        /// Why, as the person reads it.
+        why: &'static str,
+    },
     /// A link the new text makes was refused; nothing was changed.
     #[error(transparent)]
     Link(Box<crate::card_write::CardWriteError>),
@@ -2155,6 +2208,18 @@ impl CardChangeError {
                 | WorkError::TooLong { .. }
                 | WorkError::EmptyBody { .. }
                 | WorkError::BadTag { .. }) => Self::Refused(w),
+                WorkError::SelfParent { .. } => Self::ParentRefused {
+                    why: "A card cannot go under itself.",
+                },
+                WorkError::ParentLoop => Self::ParentRefused {
+                    why: "That card is already under this one, so this would make a loop.",
+                },
+                WorkError::UnknownParent { .. } | WorkError::WrongKind { .. } => {
+                    Self::ParentRefused { why: PARENT_GONE }
+                }
+                WorkError::NotABoardCard { id } if id.as_str() != card_id => Self::ParentRefused {
+                    why: "A card can only go under a card on the board.",
+                },
                 other => change_refused(card_id, other),
             },
             B::Settings(s) => match *s {
@@ -2170,6 +2235,10 @@ impl CardChangeError {
         }
     }
 }
+
+/// Why a re-parent is refused when the parent named is not a card on the
+/// board, as the person reads it.
+pub(crate) const PARENT_GONE: &str = "That card is not on the board any more.";
 
 /// The card `card_id` at HEAD, refused unless it is the version the caller
 /// showed.
@@ -2982,6 +3051,7 @@ mod tests {
                 touched_seq: answered.value() / Snapshot::SCALE,
                 thread_held: true,
                 links: Vec::new(),
+                parent: None,
             }]
         );
     }
@@ -3324,6 +3394,11 @@ mod tests {
                 attached_to: "card".into(),
                 card_title: Some("Read the paper".into()),
                 commit: None,
+                folder: std::path::Path::new(recorded.path())
+                    .parent()
+                    .and_then(std::path::Path::to_str)
+                    .map(str::to_owned),
+                trusted_folder: None,
             }
         );
         let refusal = attachment_refusal(&KanbanBoardError::AttachmentUntrusted(Box::new(
@@ -3331,7 +3406,7 @@ mod tests {
         )));
         assert_eq!(
             refusal.error,
-            "The file paper.pdf has not been opened before. Hylla asks first."
+            "The file paper.pdf is outside every folder you trust. Hylla asks first."
         );
         assert_eq!(refusal.trust, Some(Box::new(asked)));
         assert!(settings.file_trust_list().await.unwrap().is_empty());
@@ -3350,15 +3425,34 @@ mod tests {
             "You chose not to open the file paper.pdf."
         );
 
-        // The owner's yes opens it, and keeps opening it.
+        // The owner's yes trusts the file's folder: it opens, and keeps
+        // opening, and the "Don't open" kept for it is gone.
         let trusted = attachment_trust_set(&work, &settings, id, TrustDecision::Trusted)
             .await
             .unwrap();
         assert_eq!(trusted.state, "trusted");
+        assert_eq!(trusted.trusted_folder, trusted.folder);
+        assert!(settings.file_trust_list().await.unwrap().is_empty());
         for _ in 0..2 {
             let (_, bytes) = attachment_read(&work, &settings, id).await.unwrap();
             assert_eq!(bytes, b"%PDF-1.7\nfirst");
         }
+        // DL-428 item 1: another file an agent links from that folder opens
+        // with no question of its own.
+        let sibling = dir.path().join("figure.png");
+        std::fs::write(&sibling, b"\x89PNG\r\n\x1a\nfig").unwrap();
+        let other = work
+            .attach(
+                &card.id,
+                Author::new("research-agent").unwrap(),
+                hylla_work::AttachmentFile::probe(&sibling, None, &policy).unwrap(),
+            )
+            .await
+            .unwrap();
+        let (_, bytes) = attachment_read(&work, &settings, other.id.as_str())
+            .await
+            .expect("a file in a trusted folder opens without asking");
+        assert_eq!(bytes, b"\x89PNG\r\n\x1a\nfig");
         // One file, one row: another link to the same file is trusted too,
         // and says which card it belongs to through its comment.
         let again = work
@@ -3388,7 +3482,8 @@ mod tests {
             .unwrap();
 
         // New content at the same path: the old link says the file changed on
-        // disk, and a link to the new content is asked about again.
+        // disk, and a link to the new content opens, being in a trusted
+        // folder (DL-677 item 3: no per-file prompt there).
         std::fs::write(&pdf, b"%PDF-1.7\nsecond").unwrap();
         assert!(matches!(
             attachment_read(&work, &settings, id).await,
@@ -3398,34 +3493,36 @@ mod tests {
             .attach(&comment.id, Author::new("orch").unwrap(), probe())
             .await
             .unwrap();
-        let changed = untrusted(attachment_read(&work, &settings, newer.id.as_str()).await);
+        let (_, bytes) = attachment_read(&work, &settings, newer.id.as_str())
+            .await
+            .expect("new content in a trusted folder opens");
+        assert_eq!(bytes, b"%PDF-1.7\nsecond");
+
+        // Undo in Settings > Trusted folders: back to asking, now with what
+        // the prompt says about a comment's file.
+        let folder = trusted.folder.clone().expect("a folder to trust");
+        assert!(settings.trust_revoke(&folder).await.unwrap());
+        let asked_again = untrusted(attachment_read(&work, &settings, newer.id.as_str()).await);
         assert_eq!(
             (
-                changed.state.as_str(),
-                changed.attached_to.as_str(),
-                changed.card_title.as_deref()
+                asked_again.state.as_str(),
+                asked_again.attached_to.as_str(),
+                asked_again.card_title.as_deref(),
+                asked_again.trusted_folder.as_deref(),
             ),
-            ("changed", "comment", Some("Read the paper"))
+            ("unknown", "comment", Some("Read the paper"), None)
         );
+        // A "Don't open" answered about the old content no longer matches the
+        // new: the prompt says the file changed.
+        settings
+            .file_trust_set(recorded.path(), recorded.sha256(), TrustDecision::Denied)
+            .await
+            .unwrap();
+        let changed = untrusted(attachment_read(&work, &settings, newer.id.as_str()).await);
+        assert_eq!(changed.state, "changed");
         assert_eq!(
             untrusted_words(&changed),
             "The file paper.pdf changed since you decided. Hylla asks again."
-        );
-
-        // Undo in Settings: the file is back to never asked.
-        assert_eq!(
-            file_trust_rows(&settings)
-                .await
-                .unwrap()
-                .iter()
-                .map(|r| (r.path.as_str(), r.decision.as_str()))
-                .collect::<Vec<_>>(),
-            vec![(recorded.path(), "trusted")]
-        );
-        assert!(settings.file_trust_revoke(recorded.path()).await.unwrap());
-        assert_eq!(
-            untrusted(attachment_read(&work, &settings, newer.id.as_str()).await).state,
-            "unknown"
         );
 
         // Only the two answers a person can give are answers.
@@ -4295,15 +4392,18 @@ mod tests {
         let trusted = attachment_trust(&work, &settings, id).await.expect("facts");
         assert_eq!(trusted.state, "trusted");
 
-        // Edited since: the yes was about other bytes, so it asks again, and
-        // the next yes is about these.
+        // Edited since: the yes was about its folder, so the new bytes open
+        // too, and the facts are about them.
         std::fs::write(&file, b"# notes, edited").unwrap();
-        let changed = attachment_trust(&work, &settings, id).await.expect("facts");
-        assert_eq!((changed.state.as_str(), changed.size), ("changed", 15));
-        let again = attachment_trust_set(&work, &settings, id, TrustDecision::Trusted)
+        let edited = attachment_trust(&work, &settings, id).await.expect("facts");
+        assert_eq!((edited.state.as_str(), edited.size), ("trusted", 15));
+        // A "Don't open" is about these bytes; edited again, the folder's
+        // trust decides once more.
+        let denied = attachment_trust_set(&work, &settings, id, TrustDecision::Denied)
             .await
             .unwrap();
-        assert_eq!(again.state, "trusted");
+        assert_eq!(denied.state, "denied");
+        std::fs::write(&file, b"# notes, edited twice").unwrap();
         assert_eq!(
             attachment_trust(&work, &settings, id).await.unwrap().state,
             "trusted"

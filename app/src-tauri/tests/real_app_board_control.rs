@@ -276,12 +276,19 @@ const run = async (name, args) => { step = name; return call(name, args); };
   out.untrusted = await run('hylla_file_trust_revoke', { path: out.own.path });
   out.facts = await run('hylla_attachment_trust', { attachmentId: id });
   out.held = await refused(call('hylla_attachment_read', { attachmentId: id, offset: 0 }));
+  // A yes trusts the file's folder, not the one file: the folder is on the
+  // trusted-folders list, the file reads as trusted from it, and taking the
+  // folder back asks about the file again.
   out.trusted = await run('hylla_attachment_trust_set', { attachmentId: id, decision: 'trusted' });
   const bytes = await run('hylla_attachment_read', { attachmentId: id, offset: 0 });
   out.text = new TextDecoder().decode(new Uint8Array(bytes));
   out.decisions = await run('hylla_file_trust_list', undefined);
-  out.revoked = await run('hylla_file_trust_revoke', { path: out.facts.path });
-  out.again = await run('hylla_file_trust_revoke', { path: out.facts.path });
+  out.folders = await run('hylla_trust_list', {});
+  out.inside = await run('hylla_attachment_trust', { attachmentId: id });
+  out.fileRevoked = await run('hylla_file_trust_revoke', { path: out.facts.path });
+  out.revoked = await run('hylla_trust_revoke', { path: out.trusted.folder });
+  out.again = await run('hylla_trust_revoke', { path: out.trusted.folder });
+  out.after = await run('hylla_attachment_trust', { attachmentId: id });
   out.ingest = await refused(call('hylla_ingest_start', { request: { repo: loose + '/absent',
     artifact: { artifact_id: 'realapp/absent', branch: 'main' }, version: '0.0.1',
     artifact_type: 'code', prompt_profile: 'default', ignore: [] } }));
@@ -465,21 +472,44 @@ async fn real_app_client_commands_reach_the_stores_over_ipc() {
         held.contains("notes.md"),
         "an unknown file is held back: {out}"
     );
+    // The yes trusted the folder the file lives in, and nothing for the file
+    // alone: the folder is on the trusted-folders list, no per-file decision
+    // is kept, and the file reads as trusted from inside that folder.
+    let folder = json!(repo.display().to_string());
     assert_eq!(out["trusted"]["state"], json!("trusted"), "{out}");
+    assert_eq!(out["trusted"]["folder"], folder, "{out}");
+    assert_eq!(out["trusted"]["trusted_folder"], folder, "{out}");
     assert_eq!(
         out["text"],
         json!(std::fs::read_to_string(&linked).expect("linked"))
     );
     assert!(
-        out["decisions"]
+        out["folders"]["items"]
+            .as_array()
+            .expect("trusted folders")
+            .iter()
+            .any(|d| d["path"] == folder
+                && d["kind"] == json!("dir")
+                && d["decision"] == json!("trusted")),
+        "{out}"
+    );
+    assert!(
+        !out["decisions"]
             .as_array()
             .expect("decisions")
             .iter()
-            .any(|d| d["path"] == out["facts"]["path"] && d["decision"] == json!("trusted")),
+            .any(|d| d["path"] == out["facts"]["path"]),
         "{out}"
     );
-    assert_eq!(out["revoked"], json!(true));
-    assert_eq!(out["again"], json!(false));
+    assert_eq!(out["inside"]["state"], json!("trusted"), "{out}");
+    assert_eq!(out["inside"]["trusted_folder"], folder, "{out}");
+    assert_eq!(out["fileRevoked"], json!(false), "{out}");
+    // Taking the folder back is the undo: once, then nothing left to take,
+    // and the file is asked about again.
+    assert_eq!(out["revoked"], json!(true), "{out}");
+    assert_eq!(out["again"], json!(false), "{out}");
+    assert_eq!(out["after"]["state"], json!("unknown"), "{out}");
+    assert_eq!(out["after"]["trusted_folder"], Value::Null, "{out}");
     assert!(
         out["ingest"]["err"].is_string(),
         "an absent repo is refused: {out}"

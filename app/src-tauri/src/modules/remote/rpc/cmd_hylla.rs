@@ -219,9 +219,11 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_card_restore("request"),
         settings_cmds::hylla_card_pin("request"),
         settings_cmds::hylla_card_style("request"),
+        settings_cmds::hylla_card_reparent("request"),
         settings_cmds::hylla_card_history("cardId"),
         settings_cmds::hylla_board_column("request"),
         settings_cmds::hylla_board_archived_lane("request"),
+        settings_cmds::hylla_board_sub_cards("request"),
         settings_cmds::hylla_board_session_remove("request"),
         settings_cmds::hylla_board_tag("request"),
         settings_cmds::hylla_workflow_upsert("definition"),
@@ -1086,17 +1088,28 @@ mod tests {
         );
         assert!(r.is_err(), "only yes or no is an answer: {r:?}");
         pairs.push(("hylla_attachment_trust_set(not an answer)", r, d));
-        // The answer is one row on the computer; the phone has no command
-        // that lists or removes it.
+        // The yes is one trusted-folders row on the computer, the file's own
+        // folder (DL-428 item 1), and no per-file row; the phone has no
+        // command that lists or removes a file's answer.
+        let folders = st().settings().trust_list(None).await.expect("folders");
         assert_eq!(
-            attachments::hylla_file_trust_list(st())
-                .await
-                .expect("list")
+            folders
+                .items
                 .iter()
-                .map(|row| row.decision.as_str())
+                .map(|row| (row.path.as_str(), row.decision))
                 .collect::<Vec<_>>(),
-            ["trusted"]
+            [(
+                std::path::Path::new(attachment.attachment.as_ref().expect("file").path())
+                    .parent()
+                    .and_then(std::path::Path::to_str)
+                    .expect("folder"),
+                hylla_settings::TrustDecision::Trusted
+            )]
         );
+        assert!(attachments::hylla_file_trust_list(st())
+            .await
+            .expect("list")
+            .is_empty());
         for desktop_only in ["hylla_file_trust_list", "hylla_file_trust_revoke"] {
             assert!(
                 !registered().contains(desktop_only),
@@ -1154,9 +1167,11 @@ mod tests {
         }
         let r = p.call("hylla_trust_list", json!({"limit": null})).await;
         let d = seen(trust::hylla_trust_list(st(), None).await);
+        // Both sides' writes, beside the folder the attachment's yes trusted
+        // above.
         assert_eq!(
             r.as_ref().map(|v| v["items"].as_array().map(Vec::len)),
-            Ok(Some(2)),
+            Ok(Some(3)),
             "both sides' trust writes landed"
         );
         pairs.push(("hylla_trust_list", r, d));
@@ -1644,6 +1659,16 @@ mod tests {
         let d = seen(settings_cmds::hylla_card_style(st(), from(&style)).await);
         assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
         pairs.push(("hylla_card_style", r, d));
+        let reparent = json!({
+            "card_id": "hylla.work@main/card/no-such-card", "card_version": "",
+            "parent_id": "hylla.work@main/card/no-such-parent",
+        });
+        let r = p
+            .call("hylla_card_reparent", json!({"request": reparent}))
+            .await;
+        let d = seen(settings_cmds::hylla_card_reparent(st(), from(&reparent)).await);
+        assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
+        pairs.push(("hylla_card_reparent", r, d));
         let r = p
             .call(
                 "hylla_card_history",
@@ -1670,6 +1695,13 @@ mod tests {
         let d = seen(settings_cmds::hylla_board_archived_lane(st(), from(&lane)).await);
         assert_eq!(r, Ok(json!({"shown": true})));
         pairs.push(("hylla_board_archived_lane", r, d));
+        let view = json!({"separate": true});
+        let r = p
+            .call("hylla_board_sub_cards", json!({"request": view}))
+            .await;
+        let d = seen(settings_cmds::hylla_board_sub_cards(st(), from(&view)).await);
+        assert_eq!(r, Ok(json!({"separate": true})));
+        pairs.push(("hylla_board_sub_cards", r, d));
         let session = json!({"name": "no-such-session"});
         let r = p
             .call("hylla_board_session_remove", json!({"request": session}))

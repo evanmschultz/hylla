@@ -5,7 +5,7 @@
 //! how many candidates match in all, and where the next page starts, so a
 //! page that holds fewer than match is never mistaken for all of them.
 
-use hylla_settings::{FileTrust, SettingsDb, SettingsError};
+use hylla_settings::{BoardNames, FileTrust, SettingsDb, SettingsError};
 use hylla_work::{Changed, WorkError, WorkGraph};
 use serde::{Deserialize, Serialize};
 
@@ -126,7 +126,8 @@ pub enum LinkCandidate {
     },
     /// A person or an agent on the card before the item being written.
     Person {
-        /// The name they go by now.
+        /// The name they go by now, which a pick writes; an older name of
+        /// theirs finds this row as a search word, never a row of its own.
         name: String,
         /// Their board identity; absent when no id is known for the name,
         /// which the picker says rather than offering it silently.
@@ -138,16 +139,35 @@ pub enum LinkCandidate {
     },
 }
 
+/// How many candidates match in each group, so a page that shows some of a
+/// group never reads as all of it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkCounts {
+    /// People and agents on the card.
+    pub people: u64,
+    /// Entries on the card.
+    pub comments: u64,
+    /// Cards on the board.
+    pub cards: u64,
+    /// Files in the open project.
+    pub files: u64,
+}
+
 /// One page of what the picker may offer: "showing `items.len()` of
 /// `total`".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkCandidates {
-    /// This page, files first, then cards, comments and people.
+    /// This page. The groups take turns, people first, then the card's
+    /// entries, cards and files, so every group that matches is on the first
+    /// page however many files a project holds; within a group the best
+    /// match comes first.
     pub items: Vec<LinkCandidate>,
     /// Where this page starts among all that match.
     pub start: u64,
     /// How many match in all.
     pub total: u64,
+    /// How many match in each group; they add up to `total`.
+    pub counts: LinkCounts,
     /// Where the next page starts; absent on the last page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<u64>,
@@ -157,8 +177,48 @@ pub struct LinkCandidates {
     pub project: Option<String>,
 }
 
-fn matches(query: &str, text: &str) -> bool {
-    query.is_empty() || text.to_lowercase().contains(query)
+/// How well `query` names a candidate, best first: its name starts with the
+/// query, its name holds it, or only `other` (a file's folder, an entry's
+/// writer, a person's old names) does. `None` when nothing matches. An empty query matches all
+/// alike, so the group keeps its own order.
+fn rank(query: &str, name: &str, other: &str) -> Option<u8> {
+    if query.is_empty() {
+        return Some(0);
+    }
+    let name = name.to_lowercase();
+    if name.starts_with(query) {
+        Some(0)
+    } else if name.contains(query) {
+        Some(1)
+    } else if other.to_lowercase().contains(query) {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+/// The candidates that match, best match first; equal matches keep their
+/// order.
+fn ranked(mut group: Vec<(u8, LinkCandidate)>) -> Vec<LinkCandidate> {
+    group.sort_by_key(|(rank, _)| *rank);
+    group.into_iter().map(|(_, c)| c).collect()
+}
+
+/// `groups` taking turns, one candidate each per turn, a group that runs
+/// out dropping from the turns. Any prefix holds every group that has
+/// candidates left, so however small a page the limit or the phone's frame
+/// makes, the first one shows each group; the order does not depend on the
+/// page size, so the cursor stays one place in one list.
+fn in_turns(groups: Vec<Vec<LinkCandidate>>) -> Vec<LinkCandidate> {
+    let total = groups.iter().map(Vec::len).sum();
+    let mut groups: Vec<_> = groups.into_iter().map(Vec::into_iter).collect();
+    let mut out = Vec::with_capacity(total);
+    while out.len() < total {
+        for group in &mut groups {
+            out.extend(group.next());
+        }
+    }
+    out
 }
 
 /// One page of what the picker may offer for `request`: the open project's
@@ -200,7 +260,7 @@ pub async fn link_candidates(
             reason: e.to_string(),
         })?
         .project;
-    let mut all = Vec::new();
+    let mut files = Vec::new();
     if let Some(project) = &project {
         let root = camino::Utf8PathBuf::from(project.as_str());
         let listed = tokio::task::spawn_blocking(move || hylla_ingest::project_files(&root))
@@ -213,18 +273,24 @@ pub async fn link_candidates(
                 project: project.clone(),
                 reason: e.to_string(),
             })?;
-        all.extend(
+        files = ranked(
             listed
                 .into_iter()
-                .filter(|rel| matches(&query, rel.as_str()))
-                .map(|rel| LinkCandidate::File {
-                    path: camino::Utf8Path::new(project).join(&rel).into_string(),
-                    relative: rel.into_string(),
-                }),
+                .filter_map(|rel| {
+                    let at = rank(&query, rel.file_name().unwrap_or_default(), rel.as_str())?;
+                    Some((
+                        at,
+                        LinkCandidate::File {
+                            path: camino::Utf8Path::new(project).join(&rel).into_string(),
+                            relative: rel.into_string(),
+                        },
+                    ))
+                })
+                .collect(),
         );
     }
 
-    let mut cards: Vec<(String, String, String)> = work
+    let mut cards: Vec<(u8, String, String, String)> = work
         .nodes_of(hylla_work::WorkNodeKind::Card)
         .await?
         .into_iter()
@@ -233,22 +299,24 @@ pub async fn link_candidates(
         .filter(|c| here.as_ref().is_none_or(|h| h.id != c.id.as_str()))
         .filter_map(|c| {
             let column = c.column?;
+            let title = c.title.unwrap_or_default();
             Some((
+                rank(&query, &title, "")?,
+                title,
                 c.id.as_str().to_owned(),
-                c.title.unwrap_or_default(),
                 column,
             ))
         })
-        .filter(|(_, _, column)| private_here || !columns.is_private(column))
-        .filter(|(_, title, _)| matches(&query, title))
+        .filter(|(_, _, _, column)| private_here || !columns.is_private(column))
         .collect();
     cards.sort();
-    all.extend(
-        cards
-            .into_iter()
-            .map(|(id, title, column)| LinkCandidate::Card { id, title, column }),
-    );
+    let cards: Vec<LinkCandidate> = cards
+        .into_iter()
+        .map(|(_, title, id, column)| LinkCandidate::Card { id, title, column })
+        .collect();
 
+    let mut comments = Vec::new();
+    let mut people = Vec::new();
     if let Some(card) = &here {
         let entry = |e: &KanbanEntry, kind: &str| LinkCandidate::Comment {
             id: e.id.clone(),
@@ -277,25 +345,50 @@ pub async fn link_candidates(
         for o in &card.outcomes {
             entries.push(entry(o, "outcome"));
         }
-        all.extend(entries.into_iter().filter(|c| match c {
-            LinkCandidate::Comment {
-                first_line, author, ..
-            } => matches(&query, first_line) || matches(&query, author),
-            _ => false,
-        }));
-        let names = settings.board_names().await?;
-        all.extend(
-            people_on(card)
+        comments = ranked(
+            entries
                 .into_iter()
-                .filter(|(name, _)| matches(&query, name))
-                .map(|(name, why)| LinkCandidate::Person {
-                    id: names.identity(&name).map(|i| i.uuid.clone()),
-                    name,
-                    why,
-                }),
+                .filter_map(|c| match &c {
+                    LinkCandidate::Comment {
+                        first_line, author, ..
+                    } => Some((rank(&query, first_line, author)?, c)),
+                    _ => None,
+                })
+                .collect(),
+        );
+        let names = settings.board_names().await?;
+        let card_id = crate::parse_node_id(&card.id).map_err(|_| LinksError::NotACard {
+            card_id: card.id.clone(),
+        })?;
+        // The ids the write checks a person link against, from the same rule,
+        // keyed by the name each person goes by now.
+        let ids = work.person_ids_on_card(&card_id, &names).await?;
+        people = ranked(
+            people_on(card, &names)
+                .into_iter()
+                .filter_map(|(name, why)| {
+                    // An old name finds its person, never a row of its own.
+                    let old_names = names.all_names_of(&name)[1..].join(" ");
+                    Some((
+                        rank(&query, &name, &old_names)?,
+                        LinkCandidate::Person {
+                            id: ids.get(&name).map(ToString::to_string),
+                            name,
+                            why,
+                        },
+                    ))
+                })
+                .collect(),
         );
     }
 
+    let counts = LinkCounts {
+        people: people.len() as u64,
+        comments: comments.len() as u64,
+        cards: cards.len() as u64,
+        files: files.len() as u64,
+    };
+    let all = in_turns(vec![people, comments, cards, files]);
     let total = all.len() as u64;
     let start = request.cursor.unwrap_or(0);
     if start > total || (start == total && total > 0) {
@@ -311,6 +404,7 @@ pub async fn link_candidates(
         items: Vec::new(),
         start,
         total,
+        counts,
         next: Some(total),
         project,
     };
@@ -364,10 +458,13 @@ fn encoded_len(value: &impl Serialize) -> Result<usize, LinksError> {
         })
 }
 
-/// Everyone on `card`, each once, in the order they first appear, with why.
-fn people_on(card: &KanbanFreeCard) -> Vec<(String, Vec<String>)> {
+/// Everyone on `card`, each once under the name they go by now, so an old
+/// name and its current one are one person, in the order they first appear,
+/// with why.
+fn people_on(card: &KanbanFreeCard, names: &BoardNames) -> Vec<(String, Vec<String>)> {
     let mut people: Vec<(String, Vec<String>)> = Vec::new();
     let mut note = |name: &str, why: &str| {
+        let name = names.current(name);
         let at = match people.iter().position(|(n, _)| n == name) {
             Some(at) => at,
             None => {
@@ -463,9 +560,7 @@ pub async fn link_status(
         if file.pinned().is_none() {
             continue;
         }
-        let trust = settings
-            .file_trust_check(file.path(), file.sha256())
-            .await?;
+        let trust = settings.file_open_trust(file.path(), file.sha256()).await?;
         ids.push(node.id.as_str().to_owned());
         trusted.push(trust == FileTrust::Trusted);
         if trust == FileTrust::Trusted {

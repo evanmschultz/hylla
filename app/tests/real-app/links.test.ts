@@ -1692,7 +1692,7 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
         () =>
           wd.run<{ code: boolean; words: string } | null>(
             `const p = document.querySelector(arguments[0]);
-             if (!p || !p.textContent.includes("Trust this file?")) return null;
+             if (!p || !p.textContent.includes("Trust this folder?")) return null;
              return { code: !!p.querySelector("[data-linked-code], .cm-content"), words: p.textContent };`,
             PREVIEW,
           ),
@@ -1728,13 +1728,13 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       await wd.until("the trust question by hover", () =>
         wd.run<boolean | null>(
           `const p = document.querySelector(arguments[0]);
-           return p && p.textContent.includes("Trust this file?") && !p.querySelector("[data-linked-code]") ? true : null;`,
+           return p && p.textContent.includes("Trust this folder?") && !p.querySelector("[data-linked-code]") ? true : null;`,
           PREVIEW,
         ),
       );
       // Trusted from the question itself: the pinned lines, focus on them.
       await wd.click(
-        await wd.until("Trust and open", () =>
+        await wd.until("Trust folder and open", () =>
           wd.find('[data-testid="file-trust-allow"]'),
         ),
       );

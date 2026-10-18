@@ -12,6 +12,12 @@ default-presence = "drop"
 presence = "keep"
 description = "Reads this step's card: its body, comments, questions and outcome. The reply's card_id is your own card's key, the one a link to your card names."
 
+# Names an entry, never a card: the wrapped serve resolves the entry's card and
+# refuses any entry not on this step's card exactly as an id naming nothing.
+[tools.hylla_board_entry_get]
+presence = "keep"
+description = "Reads one comment, question, answer or outcome on this step's card by its id (entry_id); related entries by id only."
+
 [tools.hylla_card_comment]
 presence = "keep"
 description = "Appends a comment to this step's card. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself, by the card_id hylla_card_get returns."
