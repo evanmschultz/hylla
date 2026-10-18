@@ -20526,3 +20526,16 @@ Broken if: a status comment on a running card reaches his phone; a question to h
 
 Broken if: stale MD content lands on the board or in the archive; a search returns card bodies by
 default; agents read the archive by default; the columns exist only on his board, not in the default.
+
+## DL-697 · ONCE ITS LANES DRAIN, THE ORCHESTRATOR BUILDS NOTHING; THE BUILDERS DO ALL BUILD WORK (dev-ruled 2026-10-18, card 0576bc93, "as soon as your lanes drain and are green you don't do any work anymore. You are orch for all work. Builders will do it. You'll only run read only and research lanes as needed, but even then probably not much!"; amends DL-690)
+
+1. **The orchestrator's own build workflows finish their current lanes** (sessiond, atpicker) until
+   green and landed. It starts no new build lane after that.
+2. **All build work goes to the two builders** (DL-690), through Ready cards addressed to each. The
+   orchestrator plans, assigns, mints and reaps lanes, checks, commits, lands, and keeps git and the
+   machine clean.
+3. **The orchestrator may still run read-only and research workflows**, sparingly, and independent
+   checks of a builder's work (the verify stage stays, HYLLA §4).
+
+Broken if: the orchestrator dispatches a build workflow after its lanes drain; a builder's work lands
+without an independent check.
