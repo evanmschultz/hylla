@@ -20326,3 +20326,24 @@ hosted CI was the first full e2e run of a batch. PR #7 found breakage that had p
 
 Broken if: a pull request opens on a commit whose full local e2e run did not pass; the full run is
 made per lane instead of per batch.
+
+## DL-684 · NESTING BUILD DETAILS: ONE NESTING GUARD, MOVES FROM A PRIVATE PARENT, SUB-CARDS KEEP THEIR OWN MARKS, COLUMNS COUNT EVERY CARD IN THEM (orchestrator-ruled 2026-10-18 under DL-337 item 10, card 3a732961; carries out DL-642 and DL-665 items 1-4; the planner's re-parent contract on card f5b23011)
+
+1. **One board-wide nesting guard node** (`work.nesting`) is revised by every re-parent, so two
+   racing re-parents ("A under B", "B under A") cannot both land and make a loop. It is internal and
+   never shown.
+2. **A card whose current parent is private may be detached or moved.** The thread line names that
+   parent only as "a private card", and an agent's copy carries no private id.
+3. **A thread line names a parent by reference, rendered when read, never by a title baked in at
+   write time,** so a parent that later turns private is never named to an agent.
+4. **A nested sub-card keeps its own marks on its own row**: open questions, files, pin, search
+   match, kind and colour. Nesting changes only where it is shown (DL-665 item 1). Whether its
+   activity also lifts to the parent's bell stays open (Lift-above vs Lift-own).
+5. **A column's count counts every card whose column it is, nested or not.**
+6. **A sub-card whose parent is archived, hidden or filtered out shows as its own card, with a chip
+   naming the parent.** A tile shows its direct children; the card's detail shows the whole tree.
+7. A refused loop says only that it would make a loop; it names no private card.
+
+Broken if: two racing re-parents make a loop; a private parent's title or id reaches an agent; a
+nested sub-card hides an open question; a column's count leaves out a nested card in it; a
+sub-card disappears because its parent is not shown.
