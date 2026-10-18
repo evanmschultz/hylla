@@ -295,7 +295,7 @@ test("the phone draws its text at the sizes it had", async ({ page }, info) => {
   // the cover went. Nobody has typed in it and the phone did not open it, so it
   // is the computer's.
   await expect(page.getByTestId("terminal-owner-blur").first()).toContainText(
-    "Desktop has control.",
+    "Your computer has control.",
     { timeout: 30_000 },
   );
   await expect(page.getByText("Its first screen is on its way.")).toHaveCount(

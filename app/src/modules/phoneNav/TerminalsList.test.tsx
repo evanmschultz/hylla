@@ -176,7 +176,9 @@ describe("the phone's terminal list", () => {
       />,
     );
     await waitFor(() =>
-      expect(allLines()).toEqual([["workspace · zsh", "on Evans-MacBook-Pro"]]),
+      expect(allLines()).toEqual([
+        ["workspace · zsh 2", "on Evans-MacBook-Pro"],
+      ]),
     );
   });
 
@@ -515,7 +517,7 @@ describe("the phone's terminal list", () => {
     const alert = await screen.findByRole("alert");
     // Plain words for the person; the desktop's own error chain is logged.
     expect(alert.textContent).toBe(
-      "Could not list the terminals on the paired computer. Try Refresh.",
+      "Could not list the terminals on your computer. Try Refresh.",
     );
     expect(alert.getAttribute("data-tone")).toBe("error");
     expect(logged).toHaveBeenCalledWith(
@@ -525,7 +527,7 @@ describe("the phone's terminal list", () => {
     logged.mockRestore();
     expect(allLines()[0].slice(0, 2)).toEqual([
       "Terminal 2",
-      "on the paired computer",
+      "on your computer",
     ]);
 
     // Refresh asks again, and the answer replaces the error.
@@ -897,13 +899,15 @@ describe("the phone's terminal list", () => {
           shells={SHELLS}
         />,
       );
-      await waitFor(() => expect(allLines()[0]?.[0]).toBe("workspace · zsh"));
+      await waitFor(() => expect(allLines()[0]?.[0]).toBe("workspace · zsh 5"));
 
       computer.described = described("sleep");
       await act(async () => {
         await vi.advanceTimersByTimeAsync(3000);
       });
-      await waitFor(() => expect(allLines()[0]?.[0]).toBe("workspace · sleep"));
+      await waitFor(() =>
+        expect(allLines()[0]?.[0]).toBe("workspace · sleep 5"),
+      );
     } finally {
       vi.useRealTimers();
     }

@@ -216,7 +216,7 @@ describe("a tab whose shell is not yet bound", () => {
       return null;
     }
     render(<Named />);
-    await waitFor(() => expect(titles).toContain("hylla · zsh"));
+    await waitFor(() => expect(titles).toContain("hylla · zsh 3"));
   });
 
   it("is in the folder the service reports", async () => {

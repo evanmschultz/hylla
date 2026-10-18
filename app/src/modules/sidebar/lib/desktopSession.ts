@@ -10,12 +10,12 @@ import {
   linkStatus,
   onLinkStatus,
   onPairingEnd,
-  sayLinkNotice,
+  sayTerminalNotice,
 } from "@/lib/remote/linkStatus";
 import { sessionName } from "@/modules/tabs/lib/sessionName";
+import { computerWord } from "@/modules/terminal/lib/desktopName";
 import {
   DESKTOP_DEVICE,
-  DESKTOP_NAME,
   rememberMyConnection,
 } from "@/modules/terminal/lib/terminalOwner";
 import { invoke, transformCallback } from "@tauri-apps/api/core";
@@ -83,11 +83,11 @@ export function heldByOther(refusal: string): string | null {
 
 /**
  * `heldByOther` in the reader's words: the desktop's own label for itself
- * is a Rust string, and every view names the desktop by its own word.
+ * is a Rust string, and every view names the computer one way (DL-685 item 4).
  */
 export function holderWord(refusal: string): string | null {
   const who = heldByOther(refusal);
-  return who === DESKTOP_DEVICE ? DESKTOP_NAME : who;
+  return who === DESKTOP_DEVICE ? computerWord(true) : who;
 }
 
 /**
@@ -405,22 +405,23 @@ export function desktopSession(device: string): {
 
   /**
    * No count in the notice: a queued chunk is one keystroke or a whole paste,
-   * so any number would be wrong for one of them. A drop the link caused is
-   * said where the link is, never in the grid, and names the terminal by its
-   * tab's name: the band sits above every terminal the phone mirrors.
+   * so any number would be wrong for one of them. Every drop is said in the
+   * band above the terminal, never in its grid: text in the grid sits under
+   * the cover, faint and cut off, and reads as the shell's own output (Rule
+   * Zero). It names the terminal, and goes when the person moves to another
+   * one (DL-685 item 5).
    */
-  const dropWaiting = (why: string, place: "grid" | "link" = "grid") => {
+  const dropWaiting = (why: string) => {
     const dropped = waiting.length;
     waiting.length = 0;
     waitedMs = 0;
     forgetWaitForLink();
     if (dropped === 0) return;
-    if (place === "link") {
-      sayLinkNotice(
-        `pty:${ptyId}`,
-        `Typing in ${ptyId === null ? "the terminal" : sessionName(ptyId)} was not sent: ${why}.`,
-      );
-    } else notice(`${why}; your typing was not sent`);
+    sayTerminalNotice(
+      `pty:${ptyId}`,
+      `Typing in ${ptyId === null ? "the terminal" : sessionName(ptyId)} was not sent: ${why}.`,
+      null,
+    );
   };
 
   /**
@@ -435,14 +436,12 @@ export function desktopSession(device: string): {
     if (!limitKnown) {
       dropWaiting(
         "the link went away before the desktop said how long to hold typing",
-        "link",
       );
       return;
     }
     if (waitLimitMs === null) {
       dropWaiting(
         "the link went away, and the desktop sets no time to hold typing for",
-        "link",
       );
       return;
     }
@@ -450,7 +449,6 @@ export function desktopSession(device: string): {
     const away = () =>
       dropWaiting(
         `the link was away longer than the ${Math.round(limit / 1000)}s the desktop holds typing for`,
-        "link",
       );
     if (pastWaitLimit(waitedMs, limit)) {
       away();

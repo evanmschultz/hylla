@@ -1714,14 +1714,9 @@ function ownHandlers(leafId: number, s: Session): PtyHandlers {
     onData: (bytes) => deliverPtyBytes(leafId, bytes),
     onExit: (code) => {
       releaseOwnerWatch(s);
-      // A tab out of sight keeps its pane, marked ended, until the user
-      // looks, closes it or starts a new shell; its session is held, so a
-      // relaunch still shows it ended and closing the pane ends it.
-      if (!s.visibleNow) {
-        sayGone(leafId, s, `This shell has ended (exit code ${code}).`);
-        scheduleHiddenRelease(leafId, s);
-        return;
-      }
+      // A shell that ended by itself is a terminal the person closed
+      // (DL-685 item 2), shown or out of sight: its pane goes, never kept
+      // ended, and the computer has already let its session go.
       s.shellExited = true;
       const ended = s.pty;
       s.pty = null;

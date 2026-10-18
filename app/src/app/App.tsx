@@ -9,6 +9,7 @@ import { createHyllaClient } from "@/lib/hylla";
 import { getLaunchDir } from "@/lib/launchDir";
 import { useOpenProjectSync } from "@/lib/openProject";
 import { useOpenBoardOnLinkedQuestion } from "@/lib/questionLink";
+import { setTerminalOnScreen } from "@/lib/remote/linkStatus";
 import { quoteShellArg } from "@/lib/shellQuote";
 import { mirrorTabs, useOpenLinkedTerminal } from "@/lib/terminalLink";
 import { UpdatingNotice } from "@/lib/updating/UpdatingNotice";
@@ -419,6 +420,7 @@ export default function App() {
         gone.name,
         gone.sessionId,
         listedComputer(),
+        gone.tabId,
       );
     },
     mirrorLeafTab,
@@ -446,7 +448,7 @@ export default function App() {
       const pty = desktopPtyForLeaf(leafId);
       const name = shownName(tab, pty);
       closePaneByLeaf(leafId);
-      sayTabGone(`gone-leaf:${leafId}`, name, pty, listedComputer());
+      sayTabGone(`gone-leaf:${leafId}`, name, pty, listedComputer(), tab.id);
     });
   }, [closePaneByLeaf, openFeatureTab]);
 
@@ -761,6 +763,11 @@ export default function App() {
   useEffect(() => {
     if (isTerminalTab) markTabRead(activeId);
   }, [isTerminalTab, activeId, markTabRead]);
+  // A line about one terminal goes when the person moves to another one
+  // (DL-685 item 5): the phone's lines sit over whatever tab is on screen.
+  useEffect(() => {
+    if (isPhoneBuild()) setTerminalOnScreen(activeId);
+  }, [activeId]);
   const boardNews = useBoardNews(isPhoneBuild(), activeTab?.kind === "kanban");
   const isBlockTab = activeTerminalTab?.blocks === true;
   const isEditorTab = activeTab?.kind === "editor";
@@ -1535,11 +1542,15 @@ export default function App() {
       // Last pane of the last tab: quit instead of respawning a shell.
       if (leafIds(tab.paneTree).length === 1 && all.length === 1) {
         void getCurrentWindow().close();
-      } else {
+      } else if (isPhoneBuild()) {
         closePaneByLeaf(leafId);
+      } else {
+        // A shell ended with `exit` is a close (DL-685 item 2), said once in
+        // the plain words every close is said in.
+        closeClosedLeaf(leafId);
       }
     },
-    [closePaneByLeaf],
+    [closePaneByLeaf, closeClosedLeaf],
   );
 
   const handleEditorDirty = useCallback(

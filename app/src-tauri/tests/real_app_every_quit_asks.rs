@@ -363,6 +363,65 @@ async fn real_app_a_quit_brings_a_minimised_window_back_to_ask() {
     drop(app.end().await);
 }
 
+/// The main window's frame, as AppKit keeps it, minimised or not.
+async fn main_frame(app: &RealApp, report: &Path) -> serde_json::Value {
+    let state = windows(app, report).await;
+    window(&state, "main").1["frame"].clone()
+}
+
+/// A quit asked from a minimised window brings it back to ask, and that must
+/// not change the window: the app opens again at the size and place the
+/// person left it at, not at whatever size it was given to show the question.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_a_quit_from_a_minimised_window_keeps_its_frame() {
+    let what = "real_app_a_quit_from_a_minimised_window_keeps_its_frame";
+    let bin = real_app::wdio_bin(what);
+    let data = short_dir("qf");
+    let report = data.path().join("native-input.json");
+    let app = RealApp::launch(&bin, data.path()).await;
+    let pid = app.app.pid.expect("the app's pid");
+    armed(&app).await;
+    let before = main_frame(&app, &report).await;
+    let minimised = app
+        .native_input(&report, serde_json::json!({ "kind": "minimize_window" }))
+        .await;
+    assert_eq!(minimised["miniaturized"], true, "{minimised}");
+    let cmd_q = serde_json::json!({ "kind": "command_key", "chars": "q", "key_code": 12 });
+    asked(&app, pid, what, cmd_q, &report)
+        .await
+        .unwrap_or_else(|why| panic!("{why}"));
+    let asking = main_frame(&app, &report).await;
+    // The app ends while it answers, so the press may hear nothing back.
+    let pressed = app
+        .try_run_async_with(
+            "const done = arguments[arguments.length - 1];
+             const button = [...document.querySelectorAll('[role=\"alertdialog\"] button')]
+               .find((b) => b.textContent === 'Quit');
+             if (!button) { done({ ok: false }); return; }
+             button.click();
+             done({ ok: true });",
+            serde_json::json!([]),
+        )
+        .await;
+    if let Ok(answer) = &pressed {
+        assert_eq!(answer["ok"], true, "no Quit button: {answer}");
+    }
+    until("the app to quit", Duration::from_secs(30), || {
+        (!alive(pid)).then_some(())
+    });
+    let mut reaped = app.end().await;
+    reaped.pid = None;
+    drop(reaped);
+
+    let again = RealApp::launch(&bin, data.path()).await;
+    armed(&again).await;
+    let after = main_frame(&again, &report).await;
+    drop(again.end().await);
+    println!("{what}: before {before}; asking {asking}; opened again {after}");
+    assert_eq!(after, before, "the window came back at another frame");
+}
+
 /// Cmd-Q, sent as the key a person presses, asks; Quit then ends the app,
 /// and the terminal service and the shell it holds keep running. With
 /// `HYLLA_REALAPP_SHOT_DIR` set, the question's pixels are kept there.

@@ -217,6 +217,69 @@ export function onLinkInfos(fn: () => void): () => void {
   };
 }
 
+/*
+ * Notices and infos about ONE terminal (DL-685 item 5). Each names its
+ * terminal, and each goes when the person moves to another one, so a line
+ * about one terminal never stays over another. `over` is the screen a line
+ * sits over: the tab on screen when it was said, or "next" for a line about
+ * the tab on screen as it closes, whose screen is the one that follows.
+ */
+let screen: number | null = null;
+const aboutTerminal = new Map<string, number | "next" | null>();
+
+/**
+ * The tab the person has on screen. A move to another one takes down every
+ * line about a terminal said over the one they left.
+ */
+export function setTerminalOnScreen(tab: number | null): void {
+  if (tab === screen) return;
+  screen = tab;
+  let notice = false;
+  let info = false;
+  for (const [source, over] of [...aboutTerminal]) {
+    if (over === "next") {
+      aboutTerminal.set(source, tab);
+      continue;
+    }
+    if (over === tab) continue;
+    aboutTerminal.delete(source);
+    notice = notices.delete(source) || notice;
+    info = infos.delete(source) || info;
+  }
+  if (notice) noticesChanged();
+  if (info) infosChanged();
+}
+
+function overFor(tab: number | null, closing: boolean): number | "next" | null {
+  return closing && tab !== null && tab === screen ? "next" : screen;
+}
+
+/**
+ * A notice about terminal tab `tab`, which must name that terminal; null
+ * where the sayer knows only the terminal, never its tab. `closing`: the tab
+ * is going now, so if it is on screen the line sits over the next.
+ */
+export function sayTerminalNotice(
+  source: string,
+  text: string,
+  tab: number | null,
+  closing = false,
+): void {
+  aboutTerminal.set(source, overFor(tab, closing));
+  sayLinkNotice(source, text);
+}
+
+/** {@link sayTerminalNotice} for what the person did: no fault. */
+export function sayTerminalInfo(
+  source: string,
+  text: string,
+  tab: number | null,
+  closing = false,
+): void {
+  aboutTerminal.set(source, overFor(tab, closing));
+  sayLinkInfo(source, text);
+}
+
 const pairingEndListeners = new Set<() => void>();
 
 /**

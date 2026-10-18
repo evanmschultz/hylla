@@ -1002,12 +1002,16 @@ unsafe fn window_state(app: &AppHandle, ns_app: *mut AnyObject, active: bool) ->
         let mini: Bool = msg_send![ns, isMiniaturized];
         let visible: Bool = msg_send![ns, isVisible];
         let key: Bool = msg_send![ns, isKeyWindow];
+        // The frame AppKit keeps, a minimised window's included: what a quit
+        // must leave as it found it.
+        let frame: Rect = msg_send![ns, frame];
         serde_json::json!({
             "label": label,
             "ordered": ordered,
             "miniaturized": mini.as_bool(),
             "visible": visible.as_bool(),
             "key": key.as_bool(),
+            "frame": [frame.origin.x, frame.origin.y, frame.size.width, frame.size.height],
         })
     };
     let ordered: *mut AnyObject = msg_send![ns_app, orderedWindows];

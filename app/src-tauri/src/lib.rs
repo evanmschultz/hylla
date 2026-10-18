@@ -2085,12 +2085,12 @@ fn terminal_owner(id: u32) -> Option<remote::Ownership> {
     remote::terminal_owner(id)
 }
 
-/// The desktop takes its own terminal by pointer. Never refused: a click at the
-/// machine the user is sitting at carries what its keyboard does. A phone's
-/// take is not this — it goes through the typing floor, as its keystrokes do.
+/// The desktop takes its own terminal by pointer. Refused only inside another
+/// device's hold on a terminal it just opened (DL-685 item 1), with the
+/// `session_held:` words a phone's tap gets there, which the cover shows.
 #[tauri::command]
-fn terminal_take(id: u32) {
-    remote::terminal_take(id);
+fn terminal_take(id: u32) -> Result<(), String> {
+    remote::terminal_take(id)
 }
 
 /// Holds every paired phone off, or lets them back; answers the state that

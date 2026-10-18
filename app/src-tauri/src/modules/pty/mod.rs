@@ -753,7 +753,7 @@ pub(crate) fn remote_close<R: tauri::Runtime>(
     };
     log::info!("pty_close: pty {id} closed from a phone");
     let closed = dismiss(&state.sessions, id, &s);
-    tell_listed(app, id);
+    tell_closed(app, id);
     closed
 }
 
@@ -873,11 +873,24 @@ pub fn pty_close<R: tauri::Runtime>(
     let session = state.sessions.write().unwrap().remove(&id);
     if let Some(s) = session {
         close_session(id, s);
-        tell_listed(&app, id);
+        tell_closed(&app, id);
     } else {
         log::debug!("pty_close: unknown id={id}");
     }
     Ok(())
+}
+
+/// A shell that ended by itself, with `exit`, is a terminal the person closed
+/// (DL-685 item 2): it leaves every list and the terminal service now, so no
+/// tab keeps it as ended and no launch brings it back. A page bound to it
+/// has already heard the exit and closes its pane.
+fn close_exited<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: u32) {
+    let session = LIVE.write().unwrap().remove(&id);
+    if let Some(s) = session {
+        log::info!("pty {id}: its shell ended, so the terminal is closed");
+        close_session(id, s);
+    }
+    tell_closed(app, id);
 }
 
 fn close_session(id: u32, s: Arc<Session>) {
@@ -1052,12 +1065,27 @@ pub(crate) const SESSIONS_EVENT: &str = "hylla:pty-sessions";
 #[derive(Debug, Clone, Copy, serde::Serialize)]
 struct Listed {
     id: u32,
+    /// A person closed it, here, on a phone or with `exit`: a phone showing it
+    /// says so in plain words, not as a terminal it lost. Left out otherwise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    closed: bool,
 }
 
 fn tell_listed<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: u32) {
+    tell(app, Listed { id, closed: false });
+}
+
+fn tell_closed<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: u32) {
+    tell(app, Listed { id, closed: true });
+}
+
+fn tell<R: tauri::Runtime>(app: &tauri::AppHandle<R>, listed: Listed) {
     use tauri::Emitter;
-    if let Err(e) = app.emit(SESSIONS_EVENT, Listed { id }) {
-        log::warn!("pty {id}: telling the windows and phones its list entry changed: {e}");
+    if let Err(e) = app.emit(SESSIONS_EVENT, listed) {
+        log::warn!(
+            "pty {}: telling the windows and phones its list entry changed: {e}",
+            listed.id
+        );
     }
 }
 

@@ -43,7 +43,7 @@ use tokio::task::JoinSet;
 use super::link::{Incoming, SealedSocket};
 use super::presence;
 use super::server::{upgrade, RemoteError, Revocation, Shared};
-use super::share::{next_connection, positive, SessionLimits};
+use super::share::{self, next_connection, positive, SessionLimits};
 use frames::{DesktopFrame, FrameError, PhoneFrame};
 
 /// Bound into the handshake prologue, so a hello for one endpoint never admits
@@ -809,6 +809,9 @@ async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: R
         device_id,
         label,
     });
+    if let Some(key) = out.device.as_deref() {
+        share::device_back(key, out.connection);
+    }
     let mut calls = JoinSet::new();
     let mut writes = WriteOrder::default();
     let last = loop {
@@ -2735,7 +2738,7 @@ mod tests {
                 true,
                 vec![
                     serde_json::json!({"id": pty}),
-                    serde_json::json!({"id": pty}),
+                    serde_json::json!({"id": pty, "closed": true}),
                 ]
             ),
         );
@@ -2799,9 +2802,9 @@ mod tests {
         false
     }
 
-    /// A shell that exits by itself reaches every phone's list at once, and
-    /// the phone that opened it but never attached holds nothing of it after
-    /// (DL-656, DL-657).
+    /// A shell that exits by itself reaches every phone's list at once, as a
+    /// close (DL-685 item 2), and the phone that opened it but never attached
+    /// holds nothing of it after (DL-656, DL-657).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn every_phone_hears_a_shell_that_exits_by_itself_at_once() {
         let root = tempfile::tempdir().expect("a temp dir");
@@ -2813,7 +2816,7 @@ mod tests {
         crate::modules::pty::test_support::desktop_write(pty, b"exit 4\r")
             .expect("the desktop types");
         let exited = told_at_least(&mut watching, &mut heard, 2).await;
-        let ended = listed_ended(pty).await;
+        let ended = listed_gone(pty).await;
         let held_after = super::pty::opener_of(pty);
         crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
             .expect("the desktop closes it");
@@ -2834,32 +2837,70 @@ mod tests {
                 None,
                 vec![
                     serde_json::json!({"id": pty}),
-                    serde_json::json!({"id": pty}),
+                    serde_json::json!({"id": pty, "closed": true}),
                 ]
             ),
         );
     }
 
-    /// A phone closing a terminal reaches every phone's list at once, a
-    /// terminal already ended too, whose close only forgets it (DL-656).
+    /// A shell the person ends with `exit` counts as closed (DL-685 item 2):
+    /// it leaves every list and the terminal service at once, so no tab keeps
+    /// it as ended and no launch brings it back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_shell_ended_with_exit_is_closed_everywhere_and_never_comes_back() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (_server, mut watching, mut opening, mut heard) = list_watcher(&app).await;
+        let pty = open_pty(&mut opening, 1).await;
+        told_at_least(&mut watching, &mut heard, 1).await;
+        crate::modules::pty::test_support::desktop_write(pty, b"exit\r")
+            .expect("the desktop types");
+        told_at_least(&mut watching, &mut heard, 2).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let listed = || async {
+            tokio::task::spawn_blocking(crate::modules::pty::terminal_sessions)
+                .await
+                .expect("the list ran")
+                .expect("the service lists")
+                .into_iter()
+                .find(|t| t.id == pty)
+                .map(|t| t.ended)
+        };
+        let mut still = listed().await;
+        while still.is_some() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            still = listed().await;
+        }
+        let in_service = crate::modules::pty::daemon::link()
+            .expect("the test daemon")
+            .list()
+            .expect("the service lists")
+            .into_iter()
+            .any(|l| l.session == crate::modules::pty::daemon::session_name(pty));
+        let told = heard.events.last().cloned();
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
+            .expect("the desktop closes it");
+        assert_eq!(
+            (still, in_service, told),
+            (
+                None,
+                false,
+                Some(serde_json::json!({"id": pty, "closed": true}))
+            )
+        );
+    }
+
+    /// A phone closing a terminal reaches every phone's list at once, as a
+    /// close a person made (DL-656).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn every_phone_hears_a_phone_close_a_terminal_at_once() {
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
         let (_server, mut watching, mut opening, mut heard) = list_watcher(&app).await;
         let pty = open_pty(&mut opening, 1).await;
-        crate::modules::pty::test_support::desktop_write(pty, b"exit 4\r")
-            .expect("the desktop types");
-        let ended = listed_ended(pty).await;
-        // Whatever the open and the exit told is heard before the close; the
-        // wait always times out, since nothing is awaited but the quiet.
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let _ = tokio::time::timeout(
-            Duration::from_millis(200),
-            hear_until(&mut watching, &mut heard, |_| false),
-        )
-        .await;
-        let before = heard.events.len();
+        let ended = told_at_least(&mut watching, &mut heard, 1).await;
+        // Whatever the open told is heard before the close.
+        let before = settle(&mut watching, &mut heard).await;
         send(
             &mut opening,
             with_args(2, "pty_close", serde_json::json!({ "id": pty })),
@@ -2870,17 +2911,18 @@ mod tests {
             Some(DesktopFrame::OkJson { .. })
         );
         let told = told_at_least(&mut watching, &mut heard, before + 1).await;
-        let gone = tokio::task::spawn_blocking(crate::modules::pty::terminal_sessions)
-            .await
-            .expect("the list ran")
-            .expect("the service lists")
-            .iter()
-            .all(|t| t.id != pty);
+        let gone = listed_gone(pty).await;
         crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
             .expect("the desktop closes it");
         assert_eq!(
-            (ended, closed, told, gone, heard.events.last().cloned()),
-            (true, true, true, true, Some(serde_json::json!({"id": pty}))),
+            (ended, closed, told, gone, heard.events.get(before).cloned()),
+            (
+                true,
+                true,
+                true,
+                true,
+                Some(serde_json::json!({"id": pty, "closed": true}))
+            ),
         );
     }
 
@@ -4747,6 +4789,67 @@ mod tests {
             ),
             "tap {tapped:?}\nwrite {wrote:?}"
         );
+    }
+
+    /// Control is the device's, not the link's (DL-660). A phone killed and
+    /// opened again comes back on a new connection and attaches only the
+    /// terminal on its screen; every OTHER terminal it holds must be on that
+    /// new connection too, or the phone reads its own holds as someone
+    /// else's and the desktop says it is not connected while it is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_phone_opened_again_holds_every_terminal_it_held_on_its_new_connection() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let server = testing::serve(
+            &declared_holding(
+                Some("pty_close,remote_pty_attach,terminal_owner,terminal_take,plugin:event|*"),
+                &BOUNDS,
+                "1",
+            ),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let on_screen = desktop_opens(&app).await;
+        let off_screen = desktop_opens(&app).await;
+        // Past the desktop opener's 1 ms hold, so the phone's taps take both.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        let first = phone(&server).await;
+        let (key, desktop) = (first.key.clone(), first.desktop());
+        let mut first = first;
+        let mut seen = Viewer::default();
+        for (n, pty) in [(1, on_screen), (3, off_screen)] {
+            ask(&mut first, &mut seen, attach_to(n, pty, "iphone")).await;
+            let took = ask(
+                &mut first,
+                &mut seen,
+                with_args(n + 1, "terminal_take", serde_json::json!({"id": pty})),
+            )
+            .await;
+            assert!(
+                matches!(took, DesktopFrame::OkJson { .. }),
+                "the first link took {pty}: {took:?}"
+            );
+        }
+        // Killed: the link is not closed, it is simply never used again.
+        drop(first);
+
+        let mut back = Phone::try_resume(server.addr(), &desktop, key, PATH)
+            .await
+            .expect("the same phone opens again");
+        let mut again = Viewer::default();
+        let mut attached = ask(&mut back, &mut again, attach_to(1, on_screen, "iphone")).await;
+        let now = attach_connection(&mut attached);
+        let held = (owner_now(on_screen), owner_now(off_screen));
+        for pty in [on_screen, off_screen] {
+            crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
+                .expect("the desktop closes it");
+        }
+        let mine = now.map(|c| ("iphone".to_owned(), c));
+        assert!(mine.is_some(), "attach {attached:?}");
+        assert_eq!(held, (mine.clone(), mine));
     }
 
     /// The desktop's own window has no way to learn its grid moved except the

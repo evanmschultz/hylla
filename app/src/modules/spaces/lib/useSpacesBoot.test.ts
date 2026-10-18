@@ -400,7 +400,7 @@ describe("booting after a reload", { timeout: 30_000 }, () => {
     });
     // Named as the terminal service names it, the name the phone shows and
     // the one its tab keeps, never a placeholder that renames itself.
-    expect(recovered.title).toBe("w · zsh");
+    expect(recovered.title).toBe("w · zsh 9");
     // Asked once which shells live; none is ended.
     expect(calls.filter((c) => c.cmd === "pty_detach_all")).toHaveLength(1);
 

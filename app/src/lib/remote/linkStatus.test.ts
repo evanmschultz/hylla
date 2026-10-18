@@ -7,6 +7,9 @@ import {
   linkNotices,
   sayLinkInfo,
   sayLinkNotice,
+  sayTerminalInfo,
+  sayTerminalNotice,
+  setTerminalOnScreen,
 } from "./linkStatus";
 
 const GONE = "“Terminal 1” is no longer on your computer.";
@@ -67,5 +70,43 @@ describe("link notices", () => {
     sayLinkNotice("pty:7", "first");
     sayLinkNotice("pty:7", "second");
     expect(linkNotices()).toEqual(["second"]);
+  });
+});
+
+// DL-685 item 5: a notice about one terminal never stays over another. It
+// names its terminal, and it goes when the person moves to another one.
+describe("notices about one terminal", () => {
+  afterEach(() => setTerminalOnScreen(null));
+
+  it("go when the person moves to another terminal; others stay", () => {
+    setTerminalOnScreen(1);
+    sayTerminalNotice("pty:7", "Typing in “zsh 7” was not sent.", 1);
+    sayLinkNotice("nothing-started", "No terminal started.");
+    setTerminalOnScreen(1);
+    expect(linkNotices()).toEqual([
+      "Typing in “zsh 7” was not sent.",
+      "No terminal started.",
+    ]);
+    setTerminalOnScreen(2);
+    expect(linkNotices()).toEqual(["No terminal started."]);
+  });
+
+  // The tab on screen closes: the screen that follows is not the person
+  // moving, so the words about it stay over that one until they do move.
+  it("about a tab closing on screen, stay over the next screen until the person moves", () => {
+    setTerminalOnScreen(3);
+    sayTerminalInfo("gone:3", "Closed “zsh 10”.", 3, true);
+    setTerminalOnScreen(4);
+    expect(linkInfos()).toEqual(["Closed “zsh 10”."]);
+    setTerminalOnScreen(5);
+    expect(linkInfos()).toEqual([]);
+  });
+
+  it("about a tab out of sight, go when the person moves", () => {
+    setTerminalOnScreen(3);
+    sayTerminalNotice("gone:8", GONE, 8, true);
+    expect(linkNotices()).toEqual([GONE]);
+    setTerminalOnScreen(4);
+    expect(linkNotices()).toEqual([]);
   });
 });

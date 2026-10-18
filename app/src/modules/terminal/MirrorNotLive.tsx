@@ -11,7 +11,7 @@ import {
   requestRedial,
 } from "@/lib/remote/linkStatus";
 import * as React from "react";
-import { useDesktopName } from "./lib/desktopName";
+import { computerWord, useDesktopName } from "./lib/desktopName";
 import { leafHasScreen, subscribeLeafScreen } from "./lib/leafScreen";
 import { TYPING_NOT_SENT } from "./lib/linkAwayWords";
 import { TerminalCover } from "./TerminalCover";
@@ -311,7 +311,7 @@ export function MirrorNotLive({
   /** No screen yet, and the link is up or dialling. */
   connecting?: boolean;
 } = {}): React.ReactElement {
-  const computer = useDesktopName() ?? "the computer";
+  const computer = computerWord(false, useDesktopName());
   // While the phone's band says the link stopped, it carries the one way
   // back; a second button here would be the same act under another name.
   const band = React.useSyncExternalStore(onLinkBand, linkBandShown);

@@ -1759,35 +1759,18 @@ describe("useTerminalSession desktop leaf", () => {
     return { leafId, exits, exit, hook };
   }
 
-  it("a shell that ends in a tab out of sight keeps its tab, marked ended, and its session", async () => {
-    const { leafId, exits, exit, hook } = await mountWithExit(false);
+  // DL-685 item 2: a shell the person ends with `exit` counts as closed, in a
+  // tab out of sight as in the one being looked at: it never stays, ended.
+  it("a shell that ends in a tab out of sight closes its pane and its session", async () => {
+    const { leafId, exits, exit } = await mountWithExit(false);
     exit(3);
-    await microtasks();
-    // Closing the pane is what an exit in the tab being looked at does.
-    expect(exits).toEqual([]);
-    expect(session.ptyIdForLeaf(leafId)).toBe(41);
-    expect(ipc.commands()).not.toContain("pty_close");
-
-    hook.rerender({ shown: true });
-    await waitFor(() => expect(shownLeaf(leafId)).toBe(true));
-    const term = termOf(leafId);
-    await term.flush();
-    const shown = term.events.join("");
-    expect(shown).toContain("This shell has ended (exit code 3).");
-    expect(shown).toContain("Press Enter for a new shell.");
-    expect(exits).toEqual([]);
-    const refused = pool.pasteIntoLeaf(leafId, "x");
-    expect(refused.reached === false && refused.reason).toMatch(
-      /press Enter in it for a new shell/,
-    );
-
-    // Enter starts a new shell, and only then lets the ended one go.
-    term.type("\r");
+    await waitFor(() => expect(exits).toEqual([3]));
     await waitFor(() =>
       expect(
         ipc.argsOf("pty_close").map((a) => (a as { id: number }).id),
       ).toEqual([41]),
     );
+    expect(session.ptyIdForLeaf(leafId)).toBeNull();
   });
 
   it("a shell that ends in the tab being looked at closes its pane and its session", async () => {

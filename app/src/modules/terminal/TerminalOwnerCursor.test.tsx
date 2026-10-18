@@ -230,7 +230,40 @@ describe("the terminal ownership cursor", () => {
       refused.getAttribute("role"),
       screen.queryByTestId("terminal-owner-blur") !== null,
       tapped.mock.calls.length,
-    ]).toEqual(["Desktop is typing. Try again.", "alert", true, 1]);
+    ]).toEqual(["Your computer is typing. Try again.", "alert", true, 1]);
+  });
+
+  /**
+   * DL-685 item 4: the computer has one name on every line a person reads —
+   * the list, the cover and a refusal — its own name once it has said it.
+   */
+  it("names the computer by its own name on the cover, a refusal and a list row alike", async () => {
+    invoke.mockImplementation(async (cmd: string) =>
+      cmd === "desktop_name" ? "Evans-MacBook-Pro" : null,
+    );
+    const names = await import("./lib/desktopName");
+    await names.desktopName();
+    const owner = await import("./lib/terminalOwner");
+    // This view as a phone: the computer's own connection is another's.
+    owner.rememberMyConnection(5);
+    const { refusalText } = await shown();
+    emit({ payload: word(0, "this Mac") });
+    const blur = await screen.findByTestId("terminal-owner-blur");
+    const { glanceWords } = await import("@/modules/sidebar/SessionWord");
+
+    expect([
+      blur.textContent,
+      refusalText(
+        'session_held: pty 9 was just opened by "this Mac" (connection 0); held_for=opened; retry_after_ms=300',
+      ),
+      glanceWords({ kind: "theirs", device: null, typing: false }, null),
+      names.runsOn(null),
+    ]).toEqual([
+      "Evans-MacBook-Pro has control.Click or type to take control.",
+      "Evans-MacBook-Pro just opened this terminal. Try again.",
+      "Evans-MacBook-Pro has control",
+      "on Evans-MacBook-Pro",
+    ]);
   });
 
   /**
@@ -295,7 +328,7 @@ describe("the terminal ownership cursor", () => {
       // A reason this app does not know is no reason it may guess at.
       refusalText(held("iPad", "napping")),
     ]).toEqual([
-      "Desktop just opened this terminal. Try again.",
+      "Your computer just opened this terminal. Try again.",
       "iPad just opened this terminal. Try again.",
       "Someone else just opened this terminal. Try again.",
       "iPad is typing. Try again.",

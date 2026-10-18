@@ -23,7 +23,7 @@ afterEach(() => {
 describe("a phone tab whose terminal went", () => {
   it("says one this person closed as closed, in an information line", () => {
     markClosedHere(MAC, 4, 400);
-    sayTabGone("gone:2", "workspace · zsh 1", 4, MAC);
+    sayTabGone("gone:2", "workspace · zsh 1", 4, MAC, 2);
     expect([linkInfos(), linkNotices()]).toEqual([
       ["Closed “workspace · zsh 1”."],
       [],
@@ -31,7 +31,7 @@ describe("a phone tab whose terminal went", () => {
   });
 
   it("never says closed of one nobody here closed", () => {
-    sayTabGone("gone:2", "workspace · zsh 1", 4, MAC);
+    sayTabGone("gone:2", "workspace · zsh 1", 4, MAC, 2);
     expect([linkInfos(), linkNotices()]).toEqual([
       [],
       [goneWords("workspace · zsh 1")],
@@ -44,21 +44,21 @@ describe("a phone tab whose terminal went", () => {
   // relaunch), and a person's close must never read as a loss (proof 5, p42).
   it("says closed by number even where the tab saved another shell pid", () => {
     markClosedHere(MAC, 4, 400);
-    sayTabGone("gone:2", "a", 4, MAC);
+    sayTabGone("gone:2", "a", 4, MAC, 2);
     expect([linkInfos(), linkNotices()]).toEqual([[closedWords("a")], []]);
   });
 
   it("says a close once: a later end under that number is not it", () => {
     markClosedHere(MAC, 5, 500);
-    sayTabGone("gone:2", "a", 5, MAC);
-    sayTabGone("gone:3", "a", 5, MAC);
+    sayTabGone("gone:2", "a", 5, MAC, 2);
+    sayTabGone("gone:3", "a", 5, MAC, 3);
     expect(linkNotices()).toEqual([goneWords("a")]);
   });
 
   // A pane whose shell the phone opened knows its number, not its shell.
   it("matches by number alone where the tab does not know its shell", () => {
     markClosedHere(MAC, 6, 600);
-    sayTabGone("gone-leaf:9", "c", 6, MAC);
+    sayTabGone("gone-leaf:9", "c", 6, MAC, 2);
     expect(linkInfos()).toEqual(["Closed “c”."]);
   });
 
@@ -67,8 +67,8 @@ describe("a phone tab whose terminal went", () => {
   // the other's terminal, and is still said of its own.
   it("never says a close on one computer of another computer's terminal under its number", () => {
     markClosedHere(MAC, 8, 800);
-    sayTabGone("gone:2", "other", 8, OTHER);
-    sayTabGone("gone:3", "mine", 8, MAC);
+    sayTabGone("gone:2", "other", 8, OTHER, 2);
+    sayTabGone("gone:3", "mine", 8, MAC, 3);
     expect([linkInfos(), linkNotices()]).toEqual([
       [closedWords("mine")],
       [goneWords("other")],
@@ -78,7 +78,7 @@ describe("a phone tab whose terminal went", () => {
   // A list that has not said which computer it is cannot match a close.
   it("says gone, never closed, where the computer is not known", () => {
     markClosedHere(MAC, 9, 900);
-    sayTabGone("gone:2", "d", 9, null);
+    sayTabGone("gone:2", "d", 9, null, 2);
     expect([linkInfos(), linkNotices()]).toEqual([[], [goneWords("d")]]);
   });
 });

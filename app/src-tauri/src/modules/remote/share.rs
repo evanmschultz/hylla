@@ -775,24 +775,55 @@ pub(crate) fn opened_locally(id: u32) {
 }
 
 fn used_locally(id: u32, now: Instant, hold: Option<Duration>, opening: bool) {
-    let me = desktop();
     let mut typists = typists();
-    let changed = is_change(&typists, id, &me);
-    let told = mark(&mut typists, id, &me, now, hold, opening);
+    mark_locally(&mut typists, id, now, hold, opening);
+}
+
+/// The desktop as the one using `id` now, under the lock its caller holds.
+fn mark_locally(
+    typists: &mut HashMap<u32, Typist>,
+    id: u32,
+    now: Instant,
+    hold: Option<Duration>,
+    opening: bool,
+) {
+    let me = desktop();
+    let changed = is_change(typists, id, &me);
+    let told = mark(typists, id, &me, now, hold, opening);
     if changed {
-        follow(&typists, id);
+        follow(typists, id);
     }
     if let (true, Some(hold)) = (told, hold) {
-        announce(&typists, id, hold);
+        announce(typists, id, hold);
     }
 }
 
-/// The desktop taking a terminal by pointer rather than by keystroke. It goes
-/// through the local path deliberately: a click at the machine the user is
-/// sitting at carries the same authority its keyboard does, so nothing may
-/// refuse or delay it.
-pub fn take(id: u32) {
-    typed_locally(id);
+/// The desktop taking a terminal by pointer rather than by keystroke. The
+/// opener's hold binds every device alike (DL-685 item 1): inside another
+/// device's hold on a terminal it just opened, the click is refused with the
+/// words a phone's tap gets there. Past it, the click takes control.
+/// The refusal is the `session_held:` line, which the cover reads.
+pub fn take(id: u32) -> Result<(), String> {
+    take_at(id, Instant::now(), declared_hold()).map_err(|held| held.to_string())
+}
+
+fn take_at(id: u32, now: Instant, hold: Option<Duration>) -> Result<(), Held> {
+    let mut typists = typists();
+    if let (Some(hold), Some(typist)) = (hold, typists.get(&id)) {
+        let quiet = now.saturating_duration_since(typist.last);
+        let opened_elsewhere =
+            typist.opening && !typist.resting && typist.holder.connection != DESKTOP_CONNECTION;
+        if opened_elsewhere && quiet < hold {
+            return Err(Held {
+                id,
+                holder: typist.holder.clone(),
+                retry_after: hold - quiet,
+                why: HeldWhy::Opened,
+            });
+        }
+    }
+    mark_locally(&mut typists, id, now, hold, false);
+    Ok(())
 }
 
 /// A device attaching on a new connection. When it is the device with control,
@@ -810,6 +841,29 @@ pub(super) fn rebind(id: u32, me: &Holder) {
     follow(&typists, id);
     if let Some(hold) = declared_hold() {
         announce(&typists, id, hold);
+    }
+}
+
+/// A device known by `key` back on `connection`: every terminal it has
+/// control of moves onto that connection, not only the ones it attaches. A
+/// phone opened again attaches only the terminal on its screen, and a hold
+/// left on the old connection reads as someone else's on the phone and as
+/// "not connected" on the desktop, while the device is on the link.
+pub(super) fn device_back(key: &str, connection: u64) {
+    let mut typists = typists();
+    let mine: Vec<u32> = typists
+        .iter()
+        .filter(|(_, t)| t.holder.key == key && t.holder.connection != connection)
+        .map(|(id, _)| *id)
+        .collect();
+    for id in mine {
+        if let Some(typist) = typists.get_mut(&id) {
+            typist.holder.connection = connection;
+        }
+        follow(&typists, id);
+        if let Some(hold) = declared_hold() {
+            announce(&typists, id, hold);
+        }
     }
 }
 
@@ -1118,12 +1172,12 @@ pub(crate) mod tests {
 
         claim(id, &enrolled(4, "phone-7f3a"), ms(0)).expect("the phone takes it");
         settles_at(("phone-7f3a", "iPhone"));
-        take(id);
+        take(id).expect("the desktop takes it");
         settles_at((DESKTOP_KEY, DESKTOP_DEVICE));
 
         // Back to back, the later take is the one the daemon ends at.
         claim(id, &enrolled(5, "phone-7f3a"), ms(0)).expect("the phone takes it back");
-        take(id);
+        take(id).expect("the desktop takes it back");
         std::thread::sleep(ms(200));
         settles_at((DESKTOP_KEY, DESKTOP_DEVICE));
         assert_eq!(link.dismiss(&daemon::session_name(id)), Ok(()));
@@ -1353,6 +1407,47 @@ pub(crate) mod tests {
         );
         release(opened, 1);
         release(typed, 1);
+    }
+
+    /// The opener's hold binds every device alike (DL-685 item 1): a desktop
+    /// click inside a phone's hold on a terminal it just opened is refused with
+    /// the words a phone's tap gets there, and takes nothing. Past the hold, or
+    /// against a phone that only typed, the click takes control.
+    #[test]
+    fn a_desktop_click_inside_a_phones_opener_hold_is_refused_and_takes_nothing() {
+        let opened = pty();
+        let typed = pty();
+        let t0 = Instant::now();
+        let iphone = enrolled(3, "phone-7f3a");
+        assert_eq!(claim_as(opened, &iphone, HOLD, t0, true), Ok(()));
+        assert_eq!(claim_at(typed, &iphone, HOLD, t0), Ok(()));
+
+        let inside = take_at(opened, t0 + ms(100), Some(HOLD));
+        let held_by = holder_of(opened).map(|h| h.connection);
+        let after = take_at(opened, t0 + ms(400), Some(HOLD));
+        let typed_click = take_at(typed, t0 + ms(100), Some(HOLD));
+
+        assert_eq!(
+            (
+                inside.map_err(|h| h.to_string()),
+                held_by,
+                after,
+                holder_of(opened).map(|h| h.connection),
+                typed_click,
+            ),
+            (
+                Err(format!(
+                    "session_held: pty {opened} was just opened by \"iPhone\" (connection 3); \
+                     held_for=opened; retry_after_ms=300"
+                )),
+                Some(3),
+                Ok(()),
+                Some(DESKTOP_CONNECTION),
+                Ok(()),
+            ),
+        );
+        release(opened, DESKTOP_CONNECTION);
+        release(typed, DESKTOP_CONNECTION);
     }
 
     #[test]

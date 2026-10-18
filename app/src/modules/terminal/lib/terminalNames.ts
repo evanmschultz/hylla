@@ -11,6 +11,7 @@ import { isLinkFailure } from "@/mobile/ipc/routes";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
+import { markClosedThere } from "./closedHere";
 import { terminalsReadAgain } from "./reattach";
 
 export type TerminalSession = {
@@ -64,30 +65,29 @@ export function describedName(s: TerminalSession): string | null {
 
 /**
  * Every terminal's name: the person's own where they gave one, else its folder
- * and running command, with a number only where two would otherwise read the
- * same. A terminal the service can describe in no way is called by its number.
+ * and running command and its number. The number is the terminal's own,
+ * given once when it opens and never handed out again, so two terminals never
+ * read the same and a close elsewhere never renames one (DL-685 item 3). A
+ * terminal the service can describe in no way is called by its number.
  */
 export function terminalNames(
   sessions: readonly TerminalSession[],
 ): Map<number, string> {
   const names = new Map<number, string>();
-  const described = new Map<string, TerminalSession[]>();
   for (const s of [...sessions].sort((a, b) => a.id - b.id)) {
     if (s.name !== null && s.name.trim() !== "") {
       names.set(s.id, s.name);
       continue;
     }
-    const base =
-      describedName(s) ??
-      (s.ended === null ? `Terminal ${s.id}` : `Ended terminal ${s.id}`);
-    const same = described.get(base) ?? [];
-    same.push(s);
-    described.set(base, same);
-  }
-  for (const [base, same] of described) {
-    same.forEach((s, i) => {
-      names.set(s.id, same.length > 1 ? `${base} ${i + 1}` : base);
-    });
+    const described = describedName(s);
+    names.set(
+      s.id,
+      described !== null
+        ? `${described} ${s.id}`
+        : s.ended === null
+          ? `Terminal ${s.id}`
+          : `Ended terminal ${s.id}`,
+    );
   }
   return names;
 }
@@ -215,6 +215,18 @@ export function resetTerminalModes(id: number): Promise<void> {
   return invoke("pty_reset_modes", { id });
 }
 
+/**
+ * A terminal the computer says a person closed: anywhere, or with `exit`.
+ * Marked before the list that drops it is read, so its tab here goes as a
+ * close, in plain words, never as a terminal lost (DL-685 item 2).
+ */
+export function noteClosed(payload: unknown): void {
+  const told = payload as { id?: unknown; closed?: unknown } | null;
+  if (told?.closed !== true || !Number.isSafeInteger(told.id)) return;
+  if (computerListed === null) return;
+  markClosedThere(computerListed, told.id as number);
+}
+
 let started = false;
 
 /**
@@ -232,11 +244,13 @@ export function startTerminalNames(): void {
       console.error("[hylla] terminal renames will not be heard:", e);
     },
   );
-  void listen(SESSIONS_EVENT, () => void refreshTerminalNames()).catch(
-    (e: unknown) => {
-      console.error("[hylla] terminal changes will not be heard:", e);
-    },
-  );
+  void listen<unknown>(SESSIONS_EVENT, (event) => {
+    // A word from an older computer may carry nothing.
+    noteClosed(event?.payload);
+    void refreshTerminalNames();
+  }).catch((e: unknown) => {
+    console.error("[hylla] terminal changes will not be heard:", e);
+  });
   window.addEventListener("focus", () => void refreshTerminalNames());
   onLinkStatus((status) => {
     if (status === "live") void refreshTerminalNames();

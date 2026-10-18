@@ -1,4 +1,4 @@
-import { sayLinkInfo, sayLinkNotice } from "@/lib/remote/linkStatus";
+import { sayTerminalInfo, sayTerminalNotice } from "@/lib/remote/linkStatus";
 import { goneWords } from "./keptTabs";
 
 /*
@@ -37,6 +37,15 @@ export function markClosedHere(
   closed.set(keyOf(computer, id), shellPid);
 }
 
+/**
+ * The computer said a person closed terminal `id`: on another screen, or by
+ * ending its shell with `exit` (DL-685 item 2). Its tab here goes with the
+ * same plain words a close made here gets.
+ */
+export function markClosedThere(computer: string, id: number): void {
+  closed.set(keyOf(computer, id), -1);
+}
+
 /** The close did not happen: nothing may later say it did. */
 export function unmarkClosedHere(
   computer: string,
@@ -61,17 +70,20 @@ export function takeClosedHere(computer: string, id: number): boolean {
  * Says a phone tab whose terminal left the computer's list: as closed, in a
  * plain information line, when the person closed it here; otherwise as gone,
  * among the notices of what the link cost. `computer` is the id the list
- * carried; null where no list has said it, which matches no close.
+ * carried; null where no list has said it, which matches no close. `tab` is
+ * the tab going: the line is about it, so it goes when the person moves to
+ * another terminal (DL-685 item 5).
  */
 export function sayTabGone(
   source: string,
   name: string,
   id: number | null,
   computer: string | null,
+  tab: number,
 ): void {
   if (id !== null && computer !== null && takeClosedHere(computer, id)) {
-    sayLinkInfo(source, closedWords(name));
+    sayTerminalInfo(source, closedWords(name), tab, true);
     return;
   }
-  sayLinkNotice(source, goneWords(name));
+  sayTerminalNotice(source, goneWords(name), tab, true);
 }

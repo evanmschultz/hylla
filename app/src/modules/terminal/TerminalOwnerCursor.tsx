@@ -11,6 +11,7 @@ import {
 } from "@/modules/sidebar/lib/desktopSession";
 import * as React from "react";
 import { createPortal } from "react-dom";
+import { computerWord, useDesktopName } from "./lib/desktopName";
 import { useTerminalOwnerSlot } from "./lib/keysSlot";
 import {
   DESKTOP_CONNECTION,
@@ -81,6 +82,7 @@ export function TerminalOwnerCursor({
   const touch = React.useContext(CoverOnTouch) !== null;
   const [state, setState] = React.useState<OwnerState>({ held: "nobody" });
   const [refused, setRefused] = React.useState<string | null>(null);
+  const computer = useDesktopName();
   // Heard without watching again: a new function each render is no new pty.
   const onLoseRef = React.useRef(onLose);
   onLoseRef.current = onLose;
@@ -155,6 +157,11 @@ export function TerminalOwnerCursor({
     live !== undefined &&
     state.connection !== DESKTOP_CONNECTION &&
     !live.some((c) => c.connection === state.connection);
+  // The computer by the one name every line uses for it (DL-685 item 4).
+  const who =
+    state.connection === DESKTOP_CONNECTION
+      ? computerWord(true, computer)
+      : whoHasIt(state.device);
 
   return (
     // Keyboard focus stays in the terminal beneath, where typing takes
@@ -176,7 +183,7 @@ export function TerminalOwnerCursor({
     >
       {/* One idea per line: who has it, then what to do. */}
       <span className="text-body text-foreground">
-        {whoHasIt(state.device)} has control{away ? " · not connected" : ""}.
+        {who} has control{away ? " · not connected" : ""}.
       </span>
       <span className="text-small text-muted-foreground">{how}</span>
       {refused !== null && (

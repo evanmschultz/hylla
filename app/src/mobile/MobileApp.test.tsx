@@ -1509,7 +1509,13 @@ describe("phone boot", () => {
     const rows = within(here).getAllByRole("button");
     expect(rows.length).toBeGreaterThan(0);
     // One list: nothing splits the terminals between a phone and a computer.
-    expect(list.textContent).not.toMatch(/this phone|your computer/i);
+    // Each row says where it runs; no heading splits the list by device.
+    expect(list.textContent).not.toMatch(/this phone/i);
+    expect(
+      within(list)
+        .getAllByRole("heading")
+        .map((h) => h.textContent),
+    ).toEqual(["Terminals"]);
     fireEvent.click(rows[0] as HTMLElement);
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "Sidebar" })).toBe(null),

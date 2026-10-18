@@ -669,7 +669,7 @@ fn app_host<R: Runtime>(app: AppHandle<R>, id: u32) -> SessionHost {
     SessionHost {
         on_exited: Box::new(move || {
             crate::modules::remote::terminal_ended(id);
-            super::tell_listed(&app_exited, id);
+            super::close_exited(&app_exited, id);
         }),
         // One telling per settle, however many marks arrive in it, so a burst
         // of commands costs one read of the list, not one per mark.

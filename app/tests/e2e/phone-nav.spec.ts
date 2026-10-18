@@ -216,11 +216,12 @@ for (const zoom of [1, 1.5, 2]) {
       // the computer it runs on, and the one on screen says so.
       const list = sheet.getByTestId("terminals-list");
       await expect(list.getByRole("list")).toHaveCount(1);
-      await expect(list).not.toContainText(/this phone|your computer/i);
+      await expect(list).not.toContainText(/this phone/i);
       const rows = sheet.getByTestId("terminal-rows").getByRole("button");
+      // The computer named as every line names it (DL-685 item 4).
       await expect(rows).toHaveText([
-        /^Terminal 1on the paired computerOn screen$/,
-        /^Terminal 3on the paired computer$/,
+        /^Terminal 1on your computerOn screen$/,
+        /^Terminal 3on your computer$/,
       ]);
       // Each line of a row is whole on the glass, at every zoom.
       const cutLines = await rows.evaluateAll((els) =>

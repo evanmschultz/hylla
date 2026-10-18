@@ -604,7 +604,11 @@ describe("desktop session over the phone's link", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     await settle();
 
-    expect(painted.join("")).toContain("your typing was not sent");
+    // Said in the band, where it can be read, never in the covered grid.
+    expect([painted.join(""), linkNotice()]).toEqual([
+      "",
+      `Typing in Terminal ${PTY} was not sent: Your computer has been typing for 10s.`,
+    ]);
     vi.useRealTimers();
   });
 
@@ -633,15 +637,17 @@ describe("desktop session over the phone's link", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     await settle();
 
-    const shown = painted.join("");
+    const shown = linkNotice() ?? "";
     expect([
       parseHeld(opened),
       shown.includes("iPad just opened this terminal"),
       shown.includes("typing for"),
+      painted.join(""),
     ]).toEqual([
       { device: "iPad", heldFor: "opened", retryAfterMs: 1000 },
       true,
       false,
+      "",
     ]);
     vi.useRealTimers();
   });
@@ -649,9 +655,9 @@ describe("desktop session over the phone's link", () => {
   /**
    * The desktop names itself in a refusal by a Rust label; dropped typing
    * names it by the word every view uses for it, as a refused take does
-   * (`refusalText`, which reads the same `holderWord`).
+   * (`refusalText`, which reads the same `holderWord`, DL-685 item 4).
    */
-  it("names the desktop Desktop when it drops typing the desktop held off", async () => {
+  it("names the computer one way when it drops typing the computer held off", async () => {
     vi.useFakeTimers();
     tauri.invoke.mockImplementation((cmd: string) =>
       cmd === "remote_pty_attach"
@@ -670,12 +676,13 @@ describe("desktop session over the phone's link", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     await settle();
 
-    const shown = painted.join("");
+    const shown = linkNotice() ?? "";
     expect([
-      shown.includes("Desktop has been typing for"),
+      shown.includes("Your computer has been typing for"),
       shown.includes("this Mac"),
       holderWord(held(1000)),
-    ]).toEqual([true, false, "Desktop"]);
+      painted.join(""),
+    ]).toEqual([true, false, "Your computer", ""]);
     vi.useRealTimers();
   });
 
@@ -735,11 +742,12 @@ describe("desktop session over the phone's link", () => {
     connection.sendInput("x");
     await settle();
 
-    const shown = painted.join("");
+    const shown = linkNotice() ?? "";
     expect([
       shown.includes("someone else has been typing"),
       shown.includes(own),
-    ]).toEqual([true, false]);
+      painted.join(""),
+    ]).toEqual([true, false, ""]);
   });
 
   // The limit bounds what one keystroke is held for IN TOTAL. Held first by
@@ -806,7 +814,10 @@ describe("desktop session over the phone's link", () => {
     await settle();
 
     // 5 000 away + a 5 001 ms burst hold passes the declared 10 000.
-    expect(painted.join("")).toContain("your typing was not sent");
+    expect([painted.join(""), linkNotice()]).toEqual([
+      "",
+      expect.stringContaining(`Typing in Terminal ${PTY} was not sent:`),
+    ]);
     vi.useRealTimers();
   });
 
@@ -973,16 +984,17 @@ describe("desktop session over the phone's link", () => {
     // Two 5 000 ms refusals: the second lands the total on 10 000 exactly.
     await vi.advanceTimersByTimeAsync(5_001);
     await settle();
-    const atLimit = [painted.join(""), typedBytes().length] as const;
+    const atLimit = [linkNotice(), typedBytes().length] as const;
 
     // The third pushes the total past it.
     await vi.advanceTimersByTimeAsync(5_001);
     await settle();
 
-    expect([atLimit[0], atLimit[1], painted.join("")]).toEqual([
-      "",
+    expect([atLimit[0], atLimit[1], linkNotice(), painted.join("")]).toEqual([
+      null,
       2,
-      expect.stringContaining("your typing was not sent"),
+      expect.stringContaining(`Typing in Terminal ${PTY} was not sent:`),
+      "",
     ]);
     vi.useRealTimers();
   });

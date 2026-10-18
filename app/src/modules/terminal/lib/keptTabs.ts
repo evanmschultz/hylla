@@ -4,6 +4,7 @@ import type {
 } from "@/modules/sidebar/lib/desktopSession";
 import { labelFor } from "@/modules/tabs/lib/tabLabel";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
+import { computerWord } from "./desktopName";
 import { leafIds, leafPtys } from "./panes";
 import type { EndedNotice } from "./reattach";
 
@@ -89,5 +90,5 @@ export function keptNoticeOf(session: DesktopSessionInfo): EndedNotice | null {
  * for a terminal a person closed (DL-660).
  */
 export function goneWords(name: string): string {
-  return `“${name}” is no longer on your computer.`;
+  return `“${name}” is no longer on ${computerWord()}.`;
 }
