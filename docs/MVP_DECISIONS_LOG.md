@@ -20245,3 +20245,124 @@ warning doesn't even need to be said. 2. A"
 
 Broken if: a separate "may open" list appears; a file under a folder marked "don't trust" opens on
 an old per-file answer that was not the person's own attach.
+
+## DL-681 · "@" PICKS A RECIPIENT, AS STRUCTURED DATA, NEVER PARSED FROM TEXT; A DRAFT'S RECIPIENTS ARE ON THE CARD; A CARD'S RECIPIENTS CAN CHANGE LATER (dev-ruled 2026-10-18, card 311968a3, answer "1. A, but … Choice 2 and three, yes and yes"; amends DL-644 item 5; reads DL-638 item 3, DL-644 items 1-2)
+
+His words: "A, but it CANNOT be that we parse it in the backend we had before that broke being able to
+type emails … typing @, if you keep typing and it the key doesn't match a known recipient for that
+level it removes the picker so it doesn't slow typing things like emails. It's needs to be fast and
+intuitive and unobtrusive."
+
+1. **Typing "@" opens a recipient picker.** Picking a name adds that person or agent to the
+   recipients and shows the name highlighted in the text. `[[` stays for links and tags. This
+   replaces DL-644 item 5, where the at-sign only highlighted a name.
+2. **Nothing is ever parsed out of the text, in the backend or anywhere.** The front end sends each
+   mention as structured data beside the Markdown: the name and its id, as links and recipients
+   already travel (DL-638 item 3, DL-644 item 2). Agents send the same structure through MCP. The
+   text only displays it. An "@" that was not picked is plain text, so an email address types and
+   saves untouched.
+3. **The picker gets out of the way.** As soon as the typed text after "@" matches no known
+   recipient at that level, the picker closes, and typing goes on with no delay.
+4. **A person can jump to where they are mentioned.** Navigation to the exact section is owed; the
+   planner needs it.
+5. **On a card being written, its recipients count as "on the card"** (DL-644 item 1), so `[[` can
+   tag them.
+6. **A card's own recipients can be changed after it is made**, with a history line, from the
+   screen and from MCP.
+
+Broken if: an "@" is read back out of saved text; an email address changes or is refused because
+of an "@"; the picker stays open on text that matches no recipient, or slows typing; a mention has no
+structured name and id; a draft's recipients cannot be tagged; a card's recipients cannot change
+after it is made.
+
+## DL-682 · AGENT-MADE VIEWS AND APPLETS: TEMPLATES AND CUSTOM APPLETS BOTH FIRST-CLASS; A VIEW IS LIGHTER THAN AN APPLET; PROTOTYPE FIRST; CUSTOM CODE ON DESKTOP FIRST; IN-APP MOTION FIRST (dev-ruled 2026-10-18, card de501f5a, answer "Recs"; read with the two corrections posted on that card before his answer; amends the order in DL-419 item 4; reads DL-340, DL-343, DL-437, DL-420, DL-665)
+
+His ask (card 5e6f11ef, after Karpathy's post): agents make cheap, custom, discardable artifacts a
+person opens and uses inside the app, on desktop and iOS, under the user's declared rules.
+
+1. **Templates and custom applets are both first-class.** Templates filled from JSON or MCP are the
+   fast, consistent, low-token path; custom applets lift the ceiling. Hylla's components are offered,
+   never required (DL-437 item 3).
+2. **A view is lighter than an applet.** A view is a template plus data: no code, validated against
+   the template's schema, strings shown as text only. It never counts as one of the MVP applet
+   examples (DL-419 item 4). Custom code is always an applet, with its own declared rights and its
+   own enforced execution boundary (DL-340, DL-343, DL-665).
+3. **Prototype first.** A playable comparison comes before the applet design session (this changes
+   the order in DL-419 item 4, not its scope). The prototype does not decide the in-app page host
+   (PLANNING A2 Part 2), which stays his call.
+4. **Custom applet code runs on the desktop first.** In the first step the phone shows template views
+   and in-app motion with Hylla's own controls. Custom code on the phone follows once the phone rules
+   and trust checks are built and tested (DL-437, DL-420). Phone applets stay MVP.
+5. **In-app procedural motion first**, with no new dependencies as the target. Narrated or exported
+   video is a later decision of his, with keys through Valv.
+6. **Checks before anything shows.** Fixed product safety: generated content can never draw Hylla's
+   own controls, mark its own checks passed, or hide a failure. Default checks (a11y, contrast and
+   similar) ship as editable defaults: the person may change them; an agent may only make them
+   stricter (DL-665 item 3). Passing them is labelled "automated checks passed", never "accessible";
+   real use on desktop and phone still decides (Rule Zero).
+7. **Discardable means low commitment, not deletion.** Ending a session, keeping a result, saving an
+   applet and deleting are separate acts. Where saves live and who may write them come to him before
+   durable state is built (DL-466).
+
+First deliverable: one planning question (PLANNING A4, applet sync) as text plus a figure, a custom
+explorer and in-app motion, all from one fact table; then one scenario assumption is flipped and a
+checker separate from the generator lists every stale part.
+
+Broken if: a template payload carries code; a view is counted as an applet example; custom code runs
+on the phone before the phone rules and trust checks; generated content draws Hylla's controls or
+marks its own checks passed; a check pass is called "accessible"; the prototype settles the in-app
+page host; closing a view deletes source or input.
+
+## DL-683 · THE FULL E2E SET RUNS LOCALLY ONCE PER BATCH, BEFORE ITS PULL REQUEST OPENS (dev-ruled 2026-10-18, card 9c3937af, answer "Ok. But we batch."; amends DL-676)
+
+Why: under DL-676 the local gate was light and each lane ran only its mapped e2e specs, so a PR's
+hosted CI was the first full e2e run of a batch. PR #7 found breakage that had piled up on main.
+
+1. Before a batch's pull request opens, the full e2e set (every spec, every project) runs once on
+   this Mac against that exact commit, and must pass. The light gate's other tiers stay as DL-676
+   set them.
+2. Work still lands in batches: one run per batch, never per lane.
+3. Hosted CI confirms; it is not where a batch first meets the full e2e set.
+
+Broken if: a pull request opens on a commit whose full local e2e run did not pass; the full run is
+made per lane instead of per batch.
+
+## DL-684 · NESTING BUILD DETAILS: ONE NESTING GUARD, MOVES FROM A PRIVATE PARENT, SUB-CARDS KEEP THEIR OWN MARKS, COLUMNS COUNT EVERY CARD IN THEM (orchestrator-ruled 2026-10-18 under DL-337 item 10, card 3a732961; carries out DL-642 and DL-665 items 1-4; the planner's re-parent contract on card f5b23011)
+
+1. **One board-wide nesting guard node** (`work.nesting`) is revised by every re-parent, so two
+   racing re-parents ("A under B", "B under A") cannot both land and make a loop. It is internal and
+   never shown.
+2. **A card whose current parent is private may be detached or moved.** The thread line names that
+   parent only as "a private card", and an agent's copy carries no private id.
+3. **A thread line names a parent by reference, rendered when read, never by a title baked in at
+   write time,** so a parent that later turns private is never named to an agent.
+4. **A nested sub-card keeps its own marks on its own row**: open questions, files, pin, search
+   match, kind and colour. Nesting changes only where it is shown (DL-665 item 1). Whether its
+   activity also lifts to the parent's bell stays open (Lift-above vs Lift-own).
+5. **A column's count counts every card whose column it is, nested or not.**
+6. **A sub-card whose parent is archived, hidden or filtered out shows as its own card, with a chip
+   naming the parent.** A tile shows its direct children; the card's detail shows the whole tree.
+7. A refused loop says only that it would make a loop; it names no private card.
+
+Broken if: two racing re-parents make a loop; a private parent's title or id reaches an agent; a
+nested sub-card hides an open question; a column's count leaves out a nested card in it; a
+sub-card disappears because its parent is not shown.
+
+## DL-685 · THE OPENER'S HOLD BINDS EVERY DEVICE ALIKE; "EXIT" IS A CLOSE; A TERMINAL'S NAME NEVER SHIFTS; A DEVICE IS NAMED ONE WAY EVERYWHERE (orchestrator-ruled 2026-10-18 under DL-337 item 10, card 8e951b6c; reads DL-657, DL-660, DL-661, DL-662)
+
+1. **The opener's hold binds every device alike.** Inside the short hold after a terminal opens, a
+   tap, click or keystroke from any other device is refused with the same true words ("… just opened
+   this terminal. Try again."). After the hold, a tap, click or keystroke takes control as DL-660
+   says. A desktop click was exempt; it no longer is.
+2. **A shell the person ends with `exit` counts as closed.** Its tab goes everywhere, with one plain
+   notice, and it never comes back (DL-661 keeps tabs whose shell ended without the person closing
+   it).
+3. **A terminal's name never changes because another one closed.** Numbers are given once and kept.
+4. **A device is named the same way in every place a person reads it**: lists, covers, refusals and
+   notices.
+5. **A notice about one terminal never stays over another.** A notice says which terminal it is
+   about, and it goes when the person moves to another terminal.
+
+Broken if: a click inside another device's opener hold takes control; an `exit`ed shell's tab stays or
+returns; closing a terminal renames others; a device has two names on screen; a notice about one
+terminal shows over another.

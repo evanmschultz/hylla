@@ -266,10 +266,7 @@ pub(crate) fn kanban_links(links: Vec<hylla_work::Link>) -> Vec<crate::dto::Kanb
 fn name_tagged(links: &mut [crate::dto::KanbanLink], names: &hylla_settings::BoardNames) {
     for link in links {
         if let crate::dto::KanbanLinkTarget::Person { id, name } = &mut link.target {
-            *name = names
-                .identities()
-                .find(|i| i.uuid.eq_ignore_ascii_case(id))
-                .map(|i| i.name.clone());
+            *name = names.name_of_id(id).map(str::to_owned);
         }
     }
 }

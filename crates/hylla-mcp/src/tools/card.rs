@@ -6119,11 +6119,7 @@ fn link_dtos(
                 hylla_work::LinkTarget::Person { id } => {
                     let id = id.to_string();
                     LinkTargetDto::Person {
-                        name: names.and_then(|n| {
-                            n.identities()
-                                .find(|i| i.uuid == id)
-                                .map(|i| i.name.clone())
-                        }),
+                        name: names.and_then(|n| n.name_of_id(&id).map(str::to_owned)),
                         id,
                     }
                 }

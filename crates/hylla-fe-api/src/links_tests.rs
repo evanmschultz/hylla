@@ -33,11 +33,13 @@ async fn world(files: &[(&str, &[u8])]) -> World {
     let repo = GitRepo::init(&root);
     repo.commit("main", None, files);
     repo.checkout("main", files);
+    let settings = SettingsDb::open_in_memory().await.expect("settings");
     let storage = SqliteStorage::open_in_memory().await.expect("open");
+    // As every surface that writes opens it: each writer stored by id.
     let work = WorkGraph::from_storage(std::sync::Arc::new(storage))
         .await
-        .expect("schema");
-    let settings = SettingsDb::open_in_memory().await.expect("settings");
+        .expect("schema")
+        .with_author_ids(settings.clone());
     settings
         .seed_default_attachment_limits()
         .await
@@ -74,6 +76,28 @@ async fn world(files: &[(&str, &[u8])]) -> World {
 
 fn person() -> Author {
     Author::new("developer").expect("author")
+}
+
+fn comment_by(card_id: &str, key: &str, text: &str, to: &[&str]) -> CardCommentRequest {
+    CardCommentRequest {
+        card_id: card_id.to_owned(),
+        key: key.to_owned(),
+        text: text.to_owned(),
+        to: Some(to.iter().map(|s| (*s).to_owned()).collect()),
+        attachments: Vec::new(),
+        markups: Vec::new(),
+        label: None,
+        links: Vec::new(),
+    }
+}
+
+fn kind_of(c: &LinkCandidate) -> &'static str {
+    match c {
+        LinkCandidate::File { .. } => "file",
+        LinkCandidate::Card { .. } => "card",
+        LinkCandidate::Comment { .. } => "comment",
+        LinkCandidate::Person { .. } => "person",
+    }
 }
 
 impl World {
@@ -391,12 +415,18 @@ async fn the_picker_offers_cards_entries_and_people_by_the_rules() {
         })
         .collect();
     found.sort();
+    let developer = w
+        .settings
+        .board_author_id("developer", "never-minted")
+        .await
+        .expect("the id the developer wrote under");
+    assert_ne!(developer, "never-minted", "the developer already wrote");
     assert_eq!(
         found,
         vec![
             (
                 "developer".to_owned(),
-                None,
+                Some(developer),
                 vec!["made the card".to_owned(), "wrote here".to_owned()]
             ),
             (
@@ -405,8 +435,369 @@ async fn the_picker_offers_cards_entries_and_people_by_the_rules() {
                 vec!["sent to".to_owned()]
             ),
         ],
-        "developer has no id bound here, and says so"
+        "a writer no session binds is offered by the id they wrote under"
     );
+}
+
+/// A realistic world: thousands of files, several cards, comments and
+/// people. The first page holds some of every group, people and the
+/// card's own entries first; a name match ranks before a path match; and
+/// draining the cursor still yields every candidate once, the total said.
+#[tokio::test]
+async fn every_group_is_on_the_first_page_of_a_real_sized_world() {
+    let mut names: Vec<String> = (0..2900)
+        .map(|i| format!("src/mod_{:02}/file_{i:04}.rs", i / 100))
+        .collect();
+    names.extend((0..60).map(|i| format!("docs/planning/notes_{i:02}.md")));
+    names.push("src/planner.rs".to_owned());
+    names.push("src/auth/plan_view.rs".to_owned());
+    let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"x\n"[..])).collect();
+    let w = world(&files).await;
+    let card = w.card("c", "Picker", "todo", &["planner"]).await;
+    for (key, title) in [
+        ("k1", "Open plan"),
+        ("k2", "Plan review"),
+        ("k3", "Ship it"),
+        ("k4", "Fix login"),
+        ("k5", "Planner sync"),
+        ("k6", "Write docs"),
+    ] {
+        w.card(key, title, "todo", &["planner"]).await;
+    }
+    card_comment(
+        &w.work,
+        &w.settings,
+        &person(),
+        comment_by(&card, "m1", "the plan is ready", &["planner"]),
+    )
+    .await
+    .expect("developer comment");
+    card_comment(
+        &w.work,
+        &w.settings,
+        &Author::new("builder").expect("author"),
+        comment_by(&card, "m2", "built it", &["planner"]),
+    )
+    .await
+    .expect("builder comment");
+
+    let first = w.page(Some(&card), "", None, 50).await.expect("page");
+    let kinds: std::collections::BTreeSet<&str> = first.items.iter().map(kind_of).collect();
+    assert_eq!(
+        kinds,
+        ["card", "comment", "file", "person"].into_iter().collect(),
+        "every group on page one: {:?}",
+        first.items.iter().map(kind_of).collect::<Vec<_>>()
+    );
+    let people = first
+        .items
+        .iter()
+        .filter(|c| kind_of(c) == "person")
+        .count();
+    assert_eq!(people, 3, "everyone on the card fits page one");
+    assert_eq!(
+        first.counts,
+        LinkCounts {
+            people: 3,
+            comments: 2,
+            cards: 6,
+            files: 2962
+        },
+        "each group says how many match"
+    );
+    assert_eq!(first.total, 2962 + 6 + 2 + 3, "the total is all that match");
+
+    let mut seen = std::collections::BTreeSet::new();
+    let mut count = 0_u64;
+    let mut cursor = None;
+    loop {
+        let page = w.page(Some(&card), "", cursor, 50).await.expect("page");
+        assert_eq!(page.total, first.total);
+        for item in page.items {
+            count += 1;
+            assert!(seen.insert(format!("{item:?}")), "once: {item:?}");
+        }
+        match page.next {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(count, first.total, "draining yields every candidate");
+
+    let plan = w.page(Some(&card), "plan", None, 50).await.expect("page");
+    assert!(
+        plan.items
+            .iter()
+            .any(|c| matches!(c, LinkCandidate::Person { name, .. } if name == "planner")),
+        "a person whose name matches is on page one, however many paths match"
+    );
+    let file_names: Vec<&str> = plan
+        .items
+        .iter()
+        .filter_map(|c| match c {
+            LinkCandidate::File { relative, .. } => Some(relative.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        file_names.get(..2),
+        Some(&["src/auth/plan_view.rs", "src/planner.rs"][..]),
+        "a name match before a path match: {file_names:?}"
+    );
+    let card_titles: Vec<&str> = plan
+        .items
+        .iter()
+        .filter_map(|c| match c {
+            LinkCandidate::Card { title, .. } => Some(title.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        card_titles,
+        ["Plan review", "Planner sync", "Open plan"],
+        "a title that starts with the words before one that holds them"
+    );
+
+    // The phone's frame cuts the page by bytes; the first page still holds
+    // every group, and fits the frame.
+    let mut link = hylla_settings::shipped_phone_link().expect("shipped");
+    link.enabled = false;
+    link.tuning.max_frame_bytes = 4096;
+    link.tuning.reply_part_bytes = 4096 - hylla_settings::ANSWER_HEAD_BYTES;
+    w.settings.phone_link_set(&link).await.expect("small frame");
+    let room = usize::try_from(4096 - hylla_settings::ANSWER_HEAD_BYTES).expect("fits");
+    let phone = w.page(Some(&card), "", None, 50).await.expect("page");
+    let size = serde_json::to_vec(&phone).expect("json").len();
+    assert!(size <= room, "{size} bytes against a frame room of {room}");
+    let kinds: std::collections::BTreeSet<&str> = phone.items.iter().map(kind_of).collect();
+    assert_eq!(
+        kinds,
+        ["card", "comment", "file", "person"].into_iter().collect(),
+        "every group on the phone's page one: {:?}",
+        phone.items.iter().map(kind_of).collect::<Vec<_>>()
+    );
+}
+
+/// Everyone who wrote on a card is offered by the id the write checks a
+/// person link against, the developer and an agent no session binds
+/// included; the link each offer makes is accepted end to end, and a person
+/// not on the card is refused.
+#[tokio::test]
+async fn a_picked_person_is_the_one_the_write_accepts() {
+    let w = world(&[("a.txt", b"a\n")]).await;
+    let card = w.card("c", "People", "todo", &["planner"]).await;
+    card_comment(
+        &w.work,
+        &w.settings,
+        &Author::new("builder").expect("author"),
+        comment_by(&card, "b1", "built it", &["planner"]),
+    )
+    .await
+    .expect("builder comment");
+
+    let page = w.page(Some(&card), "", None, 50).await.expect("page");
+    let people: Vec<(String, Option<String>)> = page
+        .items
+        .into_iter()
+        .filter_map(|c| match c {
+            LinkCandidate::Person { name, id, .. } => Some((name, id)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        people.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+        ["developer", "planner", "builder"]
+    );
+    let mut links = Vec::new();
+    let mut text = String::new();
+    for (i, (name, id)) in people.iter().enumerate() {
+        let id = id.clone().unwrap_or_else(|| panic!("{name} has no id"));
+        let key = format!("p{i}");
+        text.push_str(&format!("[@{name}](./ref/{key}) "));
+        links.push(LinkRequest {
+            key,
+            target: LinkRequestTarget::Person { id },
+        });
+    }
+    let mut linked = comment_by(&card, "d1", &text, &["planner"]);
+    linked.links = links;
+    card_comment(&w.work, &w.settings, &person(), linked)
+        .await
+        .expect("every offered person is accepted");
+
+    // Each tag reads back by the name it was picked under, a writer no
+    // session binds included.
+    let read = crate::work_board::kanban_card_now(&w.work, &w.settings, &card)
+        .await
+        .expect("read")
+        .free_card
+        .expect("free card");
+    let tagged: Vec<Option<String>> = read
+        .comments
+        .iter()
+        .flat_map(|c| c.links.iter())
+        .filter_map(|l| match &l.target {
+            crate::dto::KanbanLinkTarget::Person { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        tagged,
+        people
+            .iter()
+            .map(|(n, _)| Some(n.clone()))
+            .collect::<Vec<_>>(),
+        "every tag is named"
+    );
+
+    let mut stranger = comment_by(&card, "d2", "[@x](./ref/x)", &["planner"]);
+    stranger.links = vec![LinkRequest {
+        key: "x".to_owned(),
+        target: LinkRequestTarget::Person {
+            id: "7f000000-0000-4000-8000-000000000001".to_owned(),
+        },
+    }];
+    card_comment(&w.work, &w.settings, &person(), stranger)
+        .await
+        .expect_err("a person not on the card is refused");
+}
+
+/// A writer known by an old name and its current one is one person: one row,
+/// under the current name, with the one id it writes under; an old name finds
+/// that row as a search word, never as a row of its own; and the tag it makes
+/// reads back under the same name the row showed.
+#[tokio::test]
+async fn a_writer_with_an_alias_is_one_person_under_the_current_name() {
+    let w = world(&[("a.txt", b"a\n")]).await;
+    w.settings
+        .seed_default_board_aliases()
+        .await
+        .expect("aliases");
+    let card = w.card("c", "Aliases", "todo", &["planner"]).await;
+    card_comment(
+        &w.work,
+        &w.settings,
+        &Author::new("orchestrator").expect("author"),
+        comment_by(&card, "o1", "written under the old name", &["planner"]),
+    )
+    .await
+    .expect("old-name comment");
+    let orch = w
+        .settings
+        .board_author_id("orch", "never-minted")
+        .await
+        .expect("the id orch writes under");
+    assert_ne!(orch, "never-minted", "the old name already wrote as orch");
+
+    let people = |page: LinkCandidates| -> Vec<(String, Option<String>, Vec<String>)> {
+        page.items
+            .into_iter()
+            .filter_map(|c| match c {
+                LinkCandidate::Person { name, id, why } => Some((name, id, why)),
+                _ => None,
+            })
+            .collect()
+    };
+    // Only the old name is on the card so far: it is offered under the
+    // current one, by the id it wrote under.
+    let only_old = people(w.page(Some(&card), "orch", None, 50).await.expect("page"));
+    assert_eq!(
+        only_old,
+        vec![(
+            "orch".to_owned(),
+            Some(orch.clone()),
+            vec!["wrote here".to_owned()]
+        )],
+        "the old name's row is the current name's"
+    );
+
+    card_comment(
+        &w.work,
+        &w.settings,
+        &person(),
+        comment_by(&card, "d1", "for the current name", &["orch"]),
+    )
+    .await
+    .expect("sent to the current name");
+    let all = people(w.page(Some(&card), "", None, 50).await.expect("page"));
+    let orch_rows: Vec<_> = all
+        .iter()
+        .filter(|(name, _, _)| ["orch", "orchestrator", "hylla-main"].contains(&name.as_str()))
+        .cloned()
+        .collect();
+    assert_eq!(
+        orch_rows,
+        vec![(
+            "orch".to_owned(),
+            Some(orch.clone()),
+            vec!["wrote here".to_owned(), "sent to".to_owned()]
+        )],
+        "one row, the current name, its id: {all:?}"
+    );
+    for old in ["orchestrator", "hylla-main", "orch"] {
+        let found = people(w.page(Some(&card), old, None, 50).await.expect("page"));
+        assert_eq!(
+            found.iter().map(|(n, _, _)| n.as_str()).collect::<Vec<_>>(),
+            ["orch"],
+            "{old:?} finds the one row"
+        );
+    }
+
+    let mut tag = comment_by(&card, "d2", "[@orch](./ref/p)", &["planner"]);
+    tag.links = vec![LinkRequest {
+        key: "p".to_owned(),
+        target: LinkRequestTarget::Person { id: orch.clone() },
+    }];
+    card_comment(&w.work, &w.settings, &person(), tag)
+        .await
+        .expect("the offered id is accepted");
+    let read = crate::work_board::kanban_card_now(&w.work, &w.settings, &card)
+        .await
+        .expect("read")
+        .free_card
+        .expect("free card");
+    let tagged: Vec<Option<String>> = read
+        .comments
+        .iter()
+        .flat_map(|c| c.links.iter())
+        .filter_map(|l| match &l.target {
+            crate::dto::KanbanLinkTarget::Person { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        tagged,
+        [Some("orch".to_owned())],
+        "the Links row says the name the text says"
+    );
+
+    // On a card no name of theirs wrote on, only sent to, a writer no
+    // session binds is still offered by the id they write under.
+    w.settings
+        .board_recipients_set(&hylla_settings::BoardRecipients {
+            default: vec!["planner".to_owned(), "orch".to_owned()],
+        })
+        .await
+        .expect("orch is a declared recipient");
+    let sent = w.card("s", "Only sent", "todo", &["orch"]).await;
+    let found = people(w.page(Some(&sent), "orch", None, 50).await.expect("page"));
+    assert_eq!(
+        found,
+        vec![(
+            "orch".to_owned(),
+            Some(orch.clone()),
+            vec!["sent to".to_owned()]
+        )],
+        "the id orch writes under, though orch never wrote here"
+    );
+    let mut tag = comment_by(&sent, "d3", "[@orch](./ref/p)", &["orch"]);
+    tag.links = vec![LinkRequest {
+        key: "p".to_owned(),
+        target: LinkRequestTarget::Person { id: orch },
+    }];
+    card_comment(&w.work, &w.settings, &person(), tag)
+        .await
+        .expect("the offered id is accepted here too");
 }
 
 /// A card's link status: a trusted file pinned to a commit reads unchanged,

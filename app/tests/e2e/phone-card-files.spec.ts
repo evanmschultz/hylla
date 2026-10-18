@@ -214,7 +214,13 @@ async function scrollToFiles(page: Page): Promise<number> {
     await page.waitForTimeout(150);
   }
   expect(await inView(thumb, cardBody(page)), "the picture in view").toBe(true);
-  // A flick coasts on after the finger lifts: read where it came to rest.
+  const top = await atRest(page);
+  expect(top, "the card scrolled").toBeGreaterThan(0);
+  return top;
+}
+
+/** A flick coasts on after the finger lifts: where the card came to rest. */
+async function atRest(page: Page): Promise<number> {
   let top = -1;
   for (let i = 0; i < 40; i += 1) {
     const now = await cardBody(page).evaluate((el) => el.scrollTop);
@@ -222,7 +228,6 @@ async function scrollToFiles(page: Page): Promise<number> {
     top = now;
     await page.waitForTimeout(150);
   }
-  expect(top, "the card scrolled").toBeGreaterThan(0);
   return top;
 }
 
@@ -382,11 +387,15 @@ test("a card's files open truly full screen, a tap shows the controls, and they 
   await picture(page, info, "look-375-8-back-to-card");
 
   // The back swipe in from the left edge returns to the card from any file,
-  // and Mark up is the card's markup on that file.
-  await tap(
-    page,
-    page.getByRole("button", { name: /^Open linked file twelve-pages\.pdf/ }),
-  );
+  // and Mark up is the card's markup on that file. The PDF's thumbnail is
+  // scrolled into view first: a press on one out of view scrolls the card
+  // itself, and the card is then back where that press left it.
+  const pdf = page.getByRole("button", {
+    name: /^Open linked file twelve-pages\.pdf/,
+  });
+  await pdf.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  const there = await atRest(page);
+  await tap(page, pdf);
   view = await showing(page, "twelve-pages.pdf", "2 of 3");
   await reveal(page, view);
   await tap(
@@ -401,7 +410,7 @@ test("a card's files open truly full screen, a tap shows the controls, and they 
     { x: 4, y: body.y + body.height / 2 },
     { x: 220, y: body.y + body.height / 2 },
   );
-  await backAtTheCard(page, scrolled);
+  await backAtTheCard(page, there);
   expect(await page.evaluate(() => window.__cardFiles)).toEqual([
     "open tall-picture.png",
     "open twelve-pages.pdf",

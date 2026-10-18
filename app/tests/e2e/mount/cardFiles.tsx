@@ -40,6 +40,11 @@ declare global {
   interface Window {
     /** What the card was asked to do, in order. */
     __cardFiles: string[];
+    /**
+     * Under a held turn, the desktop's answer to the turn waiting, now; a turn
+     * already over (back ended it) opens nothing.
+     */
+    __answerTurn?: () => void;
   }
 }
 
@@ -148,8 +153,11 @@ let FILES: CardFile[] = SETS.three;
 /**
  * How long a turn waits before its file opens, as the card's open waits on
  * the desktop's word that the file is trusted, over the phone's link.
+ * `"held"`: until the spec answers it (`window.__answerTurn`), so a step made
+ * while it waits never races a clock on a loaded machine.
  */
-let TURN_MS = 0;
+export type TurnWait = number | "held";
+let TURN_MS: TurnWait = 0;
 
 const readOf = (a: KanbanAttachment) =>
   FILES.find((f) => f.a.attachment_id === a.attachment_id)?.read ??
@@ -213,7 +221,9 @@ function Phone() {
   const [active, setActive] = useState(CARD_TAB);
   // The card's one open at a time: a turn made while another waits takes its
   // place, and that one is over.
-  const waiting = useRef<{ timer: number; over: () => void } | null>(null);
+  const waiting = useRef<{ timer: number | null; over: () => void } | null>(
+    null,
+  );
   const trail = useTabTrail(
     active,
     setActive,
@@ -269,7 +279,7 @@ function Phone() {
       );
     window.__cardFiles.push(`open ${a.file_name}`);
     // The turn made from this file, which leaving it ends.
-    let mine: { timer: number; over: () => void } | null = null;
+    let mine: { timer: number | null; over: () => void } | null = null;
     const linked: LinkedFile = {
       mediaType: a.media_type,
       read: readOf(a),
@@ -282,21 +292,31 @@ function Phone() {
           new Promise<void>((over) => {
             const before = waiting.current;
             if (before !== null) {
-              window.clearTimeout(before.timer);
+              if (before.timer !== null) window.clearTimeout(before.timer);
               before.over();
             }
-            const timer = window.setTimeout(() => {
+            const answer = () => {
               waiting.current = null;
               show(next, files, turnedWith);
               over();
-            }, TURN_MS);
-            mine = { timer, over };
-            waiting.current = mine;
+            };
+            const turn = {
+              timer:
+                TURN_MS === "held" ? null : window.setTimeout(answer, TURN_MS),
+              over,
+            };
+            mine = turn;
+            waiting.current = turn;
+            if (TURN_MS === "held") {
+              window.__answerTurn = () => {
+                if (waiting.current === turn) answer();
+              };
+            }
           }),
         stop: () => {
           const left = mine;
           if (left === null || waiting.current !== left) return;
-          window.clearTimeout(left.timer);
+          if (left.timer !== null) window.clearTimeout(left.timer);
           waiting.current = null;
           left.over();
         },
@@ -399,7 +419,7 @@ function Phone() {
 export function mountCardFiles(
   notch: boolean,
   set: CardSet = "three",
-  turnMs = 0,
+  turnMs: TurnWait = 0,
 ): void {
   FILES = SETS[set];
   TURN_MS = turnMs;

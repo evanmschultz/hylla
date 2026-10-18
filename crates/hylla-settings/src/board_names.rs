@@ -116,6 +116,8 @@ struct StoredAuthor {
 pub struct BoardNames {
     aliases: BTreeMap<String, String>,
     identities: BTreeMap<String, BoardIdentity>,
+    /// The id each name no session binds writes under, by name.
+    authors: BTreeMap<String, String>,
 }
 
 impl BoardNames {
@@ -128,7 +130,35 @@ impl BoardNames {
                 .into_iter()
                 .map(|i| (i.name.clone(), i))
                 .collect(),
+            authors: BTreeMap::new(),
         }
+    }
+
+    /// The same names, also knowing the id each writer no session binds
+    /// writes under, as `(name, id)` pairs.
+    #[must_use]
+    pub fn with_authors(mut self, authors: impl IntoIterator<Item = (String, String)>) -> Self {
+        self.authors = authors.into_iter().collect();
+        self
+    }
+
+    /// The name that writes under `id` now: a bound session's, else a
+    /// writer's no session binds. A link stores only the id, so this is how
+    /// a screen says who it tags.
+    #[must_use]
+    pub fn name_of_id(&self, id: &str) -> Option<&str> {
+        self.identities
+            .values()
+            .find(|i| i.uuid.eq_ignore_ascii_case(id))
+            .map(|i| i.name.as_str())
+            .or_else(|| {
+                self.authors
+                    .iter()
+                    .find(|(name, uuid)| {
+                        uuid.eq_ignore_ascii_case(id) && !self.identities.contains_key(*name)
+                    })
+                    .map(|(name, _)| name.as_str())
+            })
     }
 
     /// The current name `name` means: what it is an alias of, else itself.
@@ -155,6 +185,18 @@ impl BoardNames {
     #[must_use]
     pub fn identity(&self, name: &str) -> Option<&BoardIdentity> {
         self.identities.get(self.current(name))
+    }
+
+    /// The id `name` writes under now, through its alias when it is one: the
+    /// bound session's, else the id kept for a writer no session binds, as
+    /// [`SettingsDb::board_author_id`] answers it.
+    #[must_use]
+    pub fn id_of(&self, name: &str) -> Option<&str> {
+        let current = self.current(name);
+        self.identities
+            .get(current)
+            .map(|i| i.uuid.as_str())
+            .or_else(|| self.authors.get(current).map(String::as_str))
     }
 
     /// Every identity, by name.
@@ -420,15 +462,38 @@ impl SettingsDb {
             .collect()
     }
 
-    /// The aliases and identities, read together.
+    /// Every writer no session binds, with the id it writes under, by name.
     ///
     /// # Errors
-    /// As [`Self::board_aliases`] and [`Self::board_identities`].
+    /// [`SettingsError::CorruptRow`] naming a row that does not parse;
+    /// driver failures otherwise.
+    pub async fn board_authors(&self) -> Result<Vec<(String, String)>, SettingsError> {
+        let rows = self.setting_list_prefix(BOARD_AUTHOR_KEY_PREFIX).await?;
+        rows.items
+            .into_iter()
+            .filter_map(|entry| {
+                let name = entry.key.strip_prefix(BOARD_AUTHOR_KEY_PREFIX)?.to_owned();
+                Some(
+                    serde_json::from_value::<StoredAuthor>(entry.value)
+                        .map(|stored| (name, stored.uuid))
+                        .map_err(|e| {
+                            SettingsError::CorruptRow(format!("settings `{}`: {e}", entry.key))
+                        }),
+                )
+            })
+            .collect()
+    }
+
+    /// The aliases, identities and writers' ids, read together.
+    ///
+    /// # Errors
+    /// As [`Self::board_aliases`], [`Self::board_identities`] and
+    /// [`Self::board_authors`].
     pub async fn board_names(&self) -> Result<BoardNames, SettingsError> {
-        Ok(BoardNames::new(
-            self.board_aliases().await?,
-            self.board_identities().await?,
-        ))
+        Ok(
+            BoardNames::new(self.board_aliases().await?, self.board_identities().await?)
+                .with_authors(self.board_authors().await?),
+        )
     }
 }
 
@@ -544,6 +609,7 @@ mod tests {
             ["orch", "hylla-main", "orchestrator"]
         );
         assert_eq!(names.all_names_of("planner"), ["planner"]);
+        assert_eq!(names.id_of("hylla-main"), Some("u-1"), "through an alias");
     }
 
     /// A name writes under one id: a bound session's, through any alias of
@@ -678,5 +744,38 @@ mod tests {
             db.board_identities().await,
             Err(SettingsError::CorruptRow(_))
         ));
+        db.setting_set(&author_key("builder"), &serde_json::json!({"uuid": 1}))
+            .await
+            .expect("raw");
+        assert!(matches!(
+            db.board_authors().await,
+            Err(SettingsError::CorruptRow(_))
+        ));
+    }
+
+    /// An id names the bound session that holds it, else the writer no
+    /// session binds that writes under it; an id nobody holds names no one.
+    #[tokio::test]
+    async fn an_id_names_whoever_writes_under_it() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.board_identity_bind("planner", "u-planner")
+            .await
+            .expect("bind");
+        let dev = db
+            .board_author_id("developer", "u-dev")
+            .await
+            .expect("developer writes");
+        let names = db.board_names().await.expect("names");
+        assert_eq!(names.name_of_id("u-planner"), Some("planner"));
+        assert_eq!(names.name_of_id(&dev), Some("developer"));
+        assert_eq!(names.name_of_id("U-DEV"), Some("developer"), "case-blind");
+        assert_eq!(names.name_of_id("u-none"), None);
+        assert_eq!(names.id_of("planner"), Some("u-planner"));
+        assert_eq!(names.id_of("developer"), Some(dev.as_str()));
+        assert_eq!(names.id_of("nobody"), None);
+        assert!(
+            names.identity("developer").is_none(),
+            "a writer's id never makes it a bound session"
+        );
     }
 }

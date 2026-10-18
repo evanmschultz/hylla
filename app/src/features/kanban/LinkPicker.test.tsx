@@ -70,8 +70,11 @@ const PAGE: LinkCandidates = {
   ],
   start: 0,
   total: 5,
+  counts: { people: 2, comments: 1, cards: 1, files: 1 },
   project: "/work/hylla",
 };
+
+const ONE_CARD = { people: 0, comments: 0, cards: 1, files: 0 };
 
 const COMMITTED: LinkProbe = {
   file_name: "attachment.rs",
@@ -216,6 +219,7 @@ describe("the [[ picker", () => {
       ],
       start: 0,
       total: 1,
+      counts: ONE_CARD,
     };
     const { box } = open({
       page: ({ request }) =>
@@ -242,6 +246,7 @@ describe("the [[ picker", () => {
       ],
       start: 0,
       total: 1,
+      counts: ONE_CARD,
     };
     let land = (): void => {};
     const { box } = open({
@@ -363,12 +368,60 @@ describe("the [[ picker", () => {
       })),
       start: 0,
       total: 812,
+      counts: { people: 0, comments: 0, cards: 812, files: 0 },
       next: 50,
     };
     const { box } = open({ page: many });
     box.focus();
     typeInBox(box, "[[");
     expect(await screen.findByText("Showing 50 of 812")).toBeTruthy();
+    // The group says it is only part of what matches, too.
+    expect(
+      screen.getByRole("group", { name: "Cards · 50 of 812" }),
+    ).toBeTruthy();
+  });
+
+  it("shows every group the first page holds, each saying how many match", async () => {
+    // As the server answers a large project: the groups take turns, so the
+    // first page holds people, comments and cards among thousands of files.
+    const page: LinkCandidates = {
+      items: [
+        { kind: "person", name: "planner", id: "uuid-p", why: ["sent to"] },
+        {
+          kind: "comment",
+          id: "comment-1",
+          entry: "comment",
+          author: "builder",
+          first_line: "built it",
+        },
+        { kind: "card", id: "card-2", title: "Plan review", column: "todo" },
+        { kind: "file", path: "/w/src/planner.rs", relative: "src/planner.rs" },
+        { kind: "file", path: "/w/src/plan.rs", relative: "src/plan.rs" },
+      ],
+      start: 0,
+      total: 2964,
+      counts: { people: 1, comments: 1, cards: 1, files: 2961 },
+      next: 5,
+    };
+    const { box } = open({ page });
+    box.focus();
+    typeInBox(box, "[[");
+    expect(
+      await screen.findByRole("group", {
+        name: "People and agents on this card",
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("group", { name: "Comments on this card" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Cards" })).toBeTruthy();
+    expect(
+      screen.getByRole("group", { name: "Files · 2 of 2961" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("option", { name: "plannersent to" }).ariaDisabled,
+    ).toBe("false");
+    expect(screen.getByText("Showing 5 of 2964")).toBeTruthy();
   });
 
   it("shows the next page on asking, after the ones shown", async () => {
@@ -385,6 +438,7 @@ describe("the [[ picker", () => {
           items: Array.from({ length: 50 }, (_, i) => card(start + i)),
           start,
           total: 120,
+          counts: { people: 0, comments: 0, cards: 120, files: 0 },
           next: start + 50,
         };
       },

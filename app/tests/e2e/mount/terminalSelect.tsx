@@ -8,6 +8,7 @@
  */
 import "@xterm/xterm/css/xterm.css";
 import "@/mobile/phoneSelect.css";
+import { ensureMonoFontsLoaded } from "@/lib/fonts";
 import { installDomCharMeasure } from "@/modules/terminal/lib/charMeasure";
 import {
   holdWordAt,
@@ -53,6 +54,13 @@ export async function mountTerminalSelect(lines: string[]): Promise<void> {
   host.style.cssText = "width:100%;height:100%;";
   surface.append(host);
   document.body.append(surface);
+
+  // The terminal font loaded before the grid measures its cell, as the app's
+  // own session waits for it (`useTerminalSession`). Measured on a fallback
+  // face, the cell and the laid-over text's spacing are the fallback's, and
+  // the text drifts off its cells once the real face arrives.
+  await ensureMonoFontsLoaded();
+  await document.fonts.ready;
 
   const term = new Terminal({
     cols: 40,

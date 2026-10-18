@@ -142,7 +142,9 @@ CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job> CARGO_BUILD_JOBS=4 \
 - Every flake becomes a card at once and is fixed: made fast and deterministic. Never raise a
   timeout to hide it.
 - The full browser matrix runs on the pull request's CI, in the hosted `e2e` job (DL-676 item 3),
-  when the map selects the e2e tier. The local gate runs it only on request (`GATE_HEAVY=e2e`).
+  when the map selects the e2e tier. **Before a batch's pull request opens, the full set runs
+  locally once on that exact commit and must pass (DL-683):** `GATE_HEAVY=e2e` on the batch's gate
+  run. Hosted CI then confirms rather than discovers.
   There, a test that passes only on Playwright's CI retry fails the job and is named "flaky"
   (`--fail-on-flaky-tests`, `E2E_FAIL_ON_FLAKY` in `xtask/src/ci_job.rs`); it is never green.
   A change the map cannot place runs everything.

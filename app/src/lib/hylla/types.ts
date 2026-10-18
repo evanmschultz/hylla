@@ -1145,12 +1145,25 @@ export type LinkCandidate =
   /** No `id` when no board identity holds the name. */
   | { kind: "person"; name: string; id?: string; why: string[] };
 
-/** One page of candidates — `hylla_fe_api::links::LinkCandidates`. */
+/** How many match in each group — `hylla_fe_api::links::LinkCounts`. */
+export interface LinkCounts {
+  people: number;
+  comments: number;
+  cards: number;
+  files: number;
+}
+
+/**
+ * One page of candidates — `hylla_fe_api::links::LinkCandidates`. The
+ * groups take turns in `items`, so the first page holds some of each.
+ */
 export interface LinkCandidates {
   items: LinkCandidate[];
   start: number;
   /** How many match in all. */
   total: number;
+  /** How many match in each group; they add up to `total`. */
+  counts: LinkCounts;
   /** Where the next page starts; absent on the last. */
   next?: number;
   project?: string;

@@ -22,6 +22,7 @@ import type {
   HyllaClient,
   LinkCandidate,
   LinkCandidates,
+  LinkCounts,
   LinkProbe,
   LinkRequest,
   LinkRequestTarget,
@@ -244,11 +245,19 @@ function Row({
   );
 }
 
-const GROUPS: { kind: LinkCandidate["kind"]; heading: string }[] = [
-  { kind: "file", heading: "Files" },
-  { kind: "card", heading: "Cards" },
-  { kind: "comment", heading: "Comments on this card" },
-  { kind: "person", heading: "People and agents on this card" },
+const GROUPS: {
+  kind: LinkCandidate["kind"];
+  heading: string;
+  count: keyof LinkCounts;
+}[] = [
+  { kind: "file", heading: "Files", count: "files" },
+  { kind: "card", heading: "Cards", count: "cards" },
+  { kind: "comment", heading: "Comments on this card", count: "comments" },
+  {
+    kind: "person",
+    heading: "People and agents on this card",
+    count: "people",
+  },
 ];
 
 /** The words an error carries, or a plain line when it carries none. */
@@ -460,6 +469,8 @@ function LineChooser({
 /**
  * The picker under the composer's box. `onPick` gets the words and target
  * of what was picked; `onClose` the query, to keep as text after `[[`.
+ * `listMax`, px, is the room its caller leaves the list, which never grows
+ * past its own cap for it.
  */
 export function LinkPicker({
   client,
@@ -467,12 +478,14 @@ export function LinkPicker({
   phone,
   onPick,
   onClose,
+  listMax = null,
 }: {
   client: HyllaClient;
   linking: ComposerLinking;
   phone: boolean;
   onPick: (label: string, target: LinkRequestTarget) => void;
   onClose: (query: string) => void;
+  listMax?: number | null;
 }): ReactElement {
   const [query, setQuery] = useState("");
   // `q` is the query the page answers, which the box may have moved past.
@@ -696,12 +709,15 @@ export function LinkPicker({
           {close}
         </div>
       ) : null}
+      {/* Its own height, never the picker's: in a column that sizes the
+          picker, a full-height list pushed the "Showing" line below the
+          picker, over the fields after it. */}
       <Command
         label="Link to"
         shouldFilter={false}
         hidden={file !== null}
         onKeyDown={onKeyDown}
-        className="rounded-2xl"
+        className="h-auto rounded-2xl"
       >
         <div className="flex items-center gap-1">
           <div className="min-w-0 flex-1">
@@ -715,7 +731,9 @@ export function LinkPicker({
                 setRefused(null);
               }}
               placeholder="Search to link"
-              className={RING}
+              // Brought into view clear of the composer's held label line,
+              // as its box is.
+              className={`${RING} scroll-mt-[var(--composer-top,0px)]`}
             />
           </div>
           {close}
@@ -723,14 +741,33 @@ export function LinkPicker({
         <CommandList
           label="What you can link"
           aria-busy={searching || undefined}
+          // A finger scrolling past the list's end moves nothing under it.
+          className="overscroll-contain"
+          style={
+            listMax === null
+              ? undefined
+              : { maxHeight: `min(18rem, ${listMax}px)` }
+          }
         >
           <CommandEmpty>
             {page === null && failed === null ? "Looking…" : "Nothing matches."}
           </CommandEmpty>
-          {GROUPS.map(({ kind, heading }) => {
+          {GROUPS.map(({ kind, heading, count }) => {
             const of = items.filter((c) => c.kind === kind);
+            // A group the page shows only some of says so, as the list does.
+            const left = (page?.items ?? []).filter(
+              (c) => c.kind === kind && gone.has(rowValue(c)),
+            ).length;
+            const matching = (page?.counts[count] ?? of.length) - left;
             return of.length === 0 ? null : (
-              <CommandGroup key={kind} heading={heading}>
+              <CommandGroup
+                key={kind}
+                heading={
+                  matching > of.length
+                    ? `${heading} · ${of.length} of ${matching}`
+                    : heading
+                }
+              >
                 {of.map((c) => (
                   <Row
                     key={rowValue(c)}
