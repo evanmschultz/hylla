@@ -20274,3 +20274,41 @@ Broken if: an "@" is read back out of saved text; an email address changes or is
 of an "@"; the picker stays open on text that matches no recipient, or slows typing; a mention has no
 structured name and id; a draft's recipients cannot be tagged; a card's recipients cannot change
 after it is made.
+
+## DL-682 · AGENT-MADE VIEWS AND APPLETS: TEMPLATES AND CUSTOM APPLETS BOTH FIRST-CLASS; A VIEW IS LIGHTER THAN AN APPLET; PROTOTYPE FIRST; CUSTOM CODE ON DESKTOP FIRST; IN-APP MOTION FIRST (dev-ruled 2026-10-18, card de501f5a, answer "Recs"; read with the two corrections posted on that card before his answer; amends the order in DL-419 item 4; reads DL-340, DL-343, DL-437, DL-420, DL-665)
+
+His ask (card 5e6f11ef, after Karpathy's post): agents make cheap, custom, discardable artifacts a
+person opens and uses inside the app, on desktop and iOS, under the user's declared rules.
+
+1. **Templates and custom applets are both first-class.** Templates filled from JSON or MCP are the
+   fast, consistent, low-token path; custom applets lift the ceiling. Hylla's components are offered,
+   never required (DL-437 item 3).
+2. **A view is lighter than an applet.** A view is a template plus data: no code, validated against
+   the template's schema, strings shown as text only. It never counts as one of the MVP applet
+   examples (DL-419 item 4). Custom code is always an applet, with its own declared rights and its
+   own enforced execution boundary (DL-340, DL-343, DL-665).
+3. **Prototype first.** A playable comparison comes before the applet design session (this changes
+   the order in DL-419 item 4, not its scope). The prototype does not decide the in-app page host
+   (PLANNING A2 Part 2), which stays his call.
+4. **Custom applet code runs on the desktop first.** In the first step the phone shows template views
+   and in-app motion with Hylla's own controls. Custom code on the phone follows once the phone rules
+   and trust checks are built and tested (DL-437, DL-420). Phone applets stay MVP.
+5. **In-app procedural motion first**, with no new dependencies as the target. Narrated or exported
+   video is a later decision of his, with keys through Valv.
+6. **Checks before anything shows.** Fixed product safety: generated content can never draw Hylla's
+   own controls, mark its own checks passed, or hide a failure. Default checks (a11y, contrast and
+   similar) ship as editable defaults: the person may change them; an agent may only make them
+   stricter (DL-665 item 3). Passing them is labelled "automated checks passed", never "accessible";
+   real use on desktop and phone still decides (Rule Zero).
+7. **Discardable means low commitment, not deletion.** Ending a session, keeping a result, saving an
+   applet and deleting are separate acts. Where saves live and who may write them come to him before
+   durable state is built (DL-466).
+
+First deliverable: one planning question (PLANNING A4, applet sync) as text plus a figure, a custom
+explorer and in-app motion, all from one fact table; then one scenario assumption is flipped and a
+checker separate from the generator lists every stale part.
+
+Broken if: a template payload carries code; a view is counted as an applet example; custom code runs
+on the phone before the phone rules and trust checks; generated content draws Hylla's controls or
+marks its own checks passed; a check pass is called "accessible"; the prototype settles the in-app
+page host; closing a view deletes source or input.
