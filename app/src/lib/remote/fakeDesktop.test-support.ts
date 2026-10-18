@@ -75,6 +75,8 @@ export class FakeDesktop {
   partBytes = 262_144;
   /** What `rpc_routes` lists for this phone; empty keeps its pin as it is. */
   routes: string[] = [];
+  /** What `pty_sessions` reports (`TerminalSession` rows); null refuses it. */
+  ptySessions: Record<string, unknown>[] | null = null;
   /** The computer's own name, as `desktop_name` answers it. */
   name: string | null = null;
   /**
@@ -185,6 +187,11 @@ export class FakeDesktop {
       }
       case "remote_sessions":
         return { kind: "OK_JSON", id, value: this.sessions };
+      // `pty_sessions` in `src-tauri/src/modules/pty/mod.rs`: the terminal
+      // service's names. Unset, refused, so only a spec about names pays.
+      case "pty_sessions":
+        if (this.ptySessions === null) break;
+        return { kind: "OK_JSON", id, value: this.ptySessions };
       // `src-tauri/src/bell.rs`.
       case "hylla_bell_list":
         if (this.bellListRefusal !== null) {

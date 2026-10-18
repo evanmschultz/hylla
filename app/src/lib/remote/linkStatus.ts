@@ -19,6 +19,9 @@ export function linkStatus(): LinkStatus {
 export function setLinkStatus(next: LinkStatus): void {
   if (next === current) return;
   current = next;
+  // The computer went away, a quit or a relaunch: a line about a terminal it
+  // closed names one no fresh screen has, so it goes with the computer.
+  if (next !== "live") takeDownCloseLines();
   for (const fn of [...listeners]) fn(next);
 }
 
@@ -231,6 +234,37 @@ export function onLinkInfos(fn: () => void): () => void {
  */
 let screen: number | null | undefined;
 const aboutTerminal = new Map<string, number | "next" | null>();
+/** Sources whose line is about a terminal that closed (`closing`). */
+const closeLines = new Set<string>();
+/** Close lines that landed on a tab whose name was not known yet. */
+const unnamedLanding = new Set<string>();
+
+/**
+ * Takes down every close line that has landed. One still waiting for the
+ * screen that follows the close stays: that screen is not the person moving.
+ */
+function takeDownCloseLines(): void {
+  let notice = false;
+  let info = false;
+  for (const source of [...closeLines]) {
+    if (aboutTerminal.get(source) === "next") continue;
+    closeLines.delete(source);
+    unnamedLanding.delete(source);
+    aboutTerminal.delete(source);
+    notice = notices.delete(source) || notice;
+    info = infos.delete(source) || info;
+  }
+  if (notice) noticesChanged();
+  if (info) infosChanged();
+}
+
+/**
+ * The person did something: a tap or a keystroke. A close line goes when they
+ * next move (DL-686 item 2), and this is a move as much as another tab is.
+ */
+export function personMoved(): void {
+  takeDownCloseLines();
+}
 
 /** Said of the tab a closed terminal's screen landed on. */
 export function landedWords(name: string): string {
@@ -246,30 +280,40 @@ export function setTerminalOnScreen(
   tab: number | null,
   name: string | null = null,
 ): void {
-  if (tab === screen) return;
+  // The same tab, named only now: a line that landed on it unnamed says the
+  // name the screen now shows.
+  if (tab === screen && (name === null || unnamedLanding.size === 0)) return;
   screen = tab;
   let notice = false;
   let info = false;
+  const sayLanded = (source: string, landedOn: string) => {
+    const said = notices.get(source) ?? infos.get(source);
+    if (said === undefined) return;
+    const named = `${said} ${landedWords(landedOn)}`;
+    if (notices.has(source)) {
+      notices.set(source, named);
+      notice = true;
+    } else {
+      infos.set(source, named);
+      info = true;
+    }
+  };
   for (const [source, over] of [...aboutTerminal]) {
     if (over === "next") {
       aboutTerminal.set(source, tab);
-      if (name !== null) {
-        const said = notices.get(source) ?? infos.get(source);
-        if (said !== undefined) {
-          const named = `${said} ${landedWords(name)}`;
-          if (notices.has(source)) {
-            notices.set(source, named);
-            notice = true;
-          } else {
-            infos.set(source, named);
-            info = true;
-          }
-        }
+      if (name !== null) sayLanded(source, name);
+      else unnamedLanding.add(source);
+      continue;
+    }
+    if (over === tab) {
+      if (name !== null && unnamedLanding.delete(source)) {
+        sayLanded(source, name);
       }
       continue;
     }
-    if (over === tab) continue;
     aboutTerminal.delete(source);
+    closeLines.delete(source);
+    unnamedLanding.delete(source);
     notice = notices.delete(source) || notice;
     info = infos.delete(source) || info;
   }
@@ -290,6 +334,8 @@ function overFor(
 /** Takes down `source`'s line about a terminal that is not on screen. */
 function unsay(source: string): void {
   aboutTerminal.delete(source);
+  closeLines.delete(source);
+  unnamedLanding.delete(source);
   if (notices.delete(source)) noticesChanged();
   if (infos.delete(source)) infosChanged();
 }
@@ -311,7 +357,13 @@ export function sayTerminalNotice(
     return;
   }
   aboutTerminal.set(source, at.over);
+  markCloseLine(source, at.over);
   sayLinkNotice(source, text);
+}
+
+function markCloseLine(source: string, over: number | "next" | null): void {
+  if (over === "next") closeLines.add(source);
+  else closeLines.delete(source);
 }
 
 /**
@@ -339,6 +391,7 @@ export function sayTerminalInfo(
     return;
   }
   aboutTerminal.set(source, at.over);
+  markCloseLine(source, at.over);
   sayLinkInfo(source, text);
 }
 

@@ -686,6 +686,109 @@ describe("desktop session over the phone's link", () => {
   });
 
   /**
+   * The band and the cover say one refusal: one record, one clock, one set of
+   * words. A tap the cover sees refused later is the newer refusal, so the
+   * band keeps to its clock, and both go at the same moment.
+   */
+  it("says the cover's own standing refusal, and goes on the cover's clock", async () => {
+    vi.useFakeTimers();
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.reject(held(30_000)),
+    );
+    const standing = await import("@/modules/terminal/lib/heldRefusal");
+    const { connection } = session();
+    connection.attach(PTY);
+    await settle();
+
+    connection.sendInput("x");
+    await settle();
+    const first = [standing.heldRefusal(PTY), linkNotice()];
+    // A tap on the cover, refused under another device's newer hold.
+    const tap = `session_held: pty ${PTY} was just opened by "iPad" (connection 4); held_for=opened; retry_after_ms=50000`;
+    const { refusalText } = await import("./desktopSession");
+    standing.sayHeldRefusal(PTY, refusalText(tap), 50_000);
+    const renewed = [standing.heldRefusal(PTY), linkNotice()];
+    await vi.advanceTimersByTimeAsync(49_999);
+    const during = [standing.heldRefusal(PTY), linkNotice()];
+    await vi.advanceTimersByTimeAsync(2);
+    const after = [standing.heldRefusal(PTY), linkNotice()];
+
+    expect({ first, renewed, during, after }).toEqual({
+      first: [
+        "Your computer is typing. Try again.",
+        `Typing in Terminal ${PTY} was not sent. Your computer is typing. Try again.`,
+      ],
+      renewed: [
+        "iPad just opened this terminal. Try again.",
+        `Typing in Terminal ${PTY} was not sent. iPad just opened this terminal. Try again.`,
+      ],
+      during: renewed,
+      after: [null, null],
+    });
+    vi.useRealTimers();
+  });
+
+  // Typing that goes through proves no hold stands any more: a band still
+  // saying "Try again." over a terminal that took the keystroke is false.
+  it("takes the band down once typing goes through", async () => {
+    vi.useFakeTimers();
+    let refuse = true;
+    tauri.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "remote_pty_attach") return Promise.resolve(mine());
+      return refuse ? Promise.reject(held(30_000)) : Promise.resolve(null);
+    });
+    const { connection } = session();
+    connection.attach(PTY);
+    await settle();
+
+    connection.sendInput("x");
+    await settle();
+    const said = linkNotice();
+    refuse = false;
+    connection.sendInput("y");
+    await settle();
+    const { heldRefusal } = await import("@/modules/terminal/lib/heldRefusal");
+
+    expect([
+      said !== null,
+      typedBytes(),
+      linkNotice(),
+      heldRefusal(PTY),
+    ]).toEqual([true, ["x", "y"], null, null]);
+    vi.useRealTimers();
+  });
+
+  // The terminal ended: nothing holds it, and a line about typing into it
+  // would outlive it.
+  it("takes the band down when the session ends", async () => {
+    vi.useFakeTimers();
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.reject(held(30_000)),
+    );
+    const { connection } = session();
+    connection.attach(PTY);
+    await settle();
+
+    connection.sendInput("x");
+    await settle();
+    const said = linkNotice();
+    stream()({ end: true, index: 0 });
+    const { heldRefusal } = await import("@/modules/terminal/lib/heldRefusal");
+
+    expect([
+      said !== null,
+      connection.state,
+      linkNotice(),
+      heldRefusal(PTY),
+    ]).toEqual([true, "closed", null, null]);
+    vi.useRealTimers();
+  });
+
+  /**
    * A hold the opener of a terminal makes is no typing, so a keystroke it
    * outlasts is dropped under words that say the terminal was just opened.
    * The reason is the refusal's `held_for` field.

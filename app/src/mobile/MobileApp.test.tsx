@@ -1088,9 +1088,34 @@ describe("mobile entry", () => {
 
     render(<MobileApp />);
 
-    expect(
-      await screen.findByRole("status", { name: /checking lock/i }),
-    ).toBeTruthy();
+    expect(await screen.findByText("Checking the lock…")).toHaveProperty(
+      "role",
+      "status",
+    );
+  });
+
+  // Proof x11a: about a second after launch the phone showed a blank white
+  // screen. Every wait before the app draws says, in words, that Hylla is
+  // opening (Rule Zero): from the page itself, before any script has run,
+  // and from the app while it reads its pairing.
+  it("says Hylla is opening, in words, before the bundle runs and while the pairing is read", async () => {
+    const html = readFileSync(
+      path.resolve(__dirname, "../../mobile.html"),
+      "utf8",
+    );
+    const page = new DOMParser().parseFromString(html, "text/html");
+    const before = page.getElementById("mobile-root");
+    mockPhone({});
+    hang(["link_status"]);
+    const MobileApp = await freshMobileApp();
+
+    render(<MobileApp />);
+    const waiting = await screen.findByRole("status");
+
+    expect([
+      before?.querySelector('[role="status"]')?.textContent?.trim(),
+      waiting.textContent?.trim(),
+    ]).toEqual(["Opening Hylla…", "Opening Hylla…"]);
   });
 
   // The only act that clears an unreadable pairing is slow and native. A second
@@ -1296,6 +1321,72 @@ describe("phone boot", () => {
     expect(document.body.textContent?.toLowerCase()).not.toContain(
       "your computer",
     );
+  }, 90_000);
+
+  /**
+   * The phone has no tab strip, so the app names the terminal on screen at its
+   * top, by the computer's name for it (DL-685 item 4) and from the first
+   * paint: never a number the computer does not use (proof p01).
+   */
+  it("names the terminal on screen at the top, by the computer's name, from the first paint", async () => {
+    desktop.ptySessions = [
+      {
+        id: 2,
+        shellPid: 222,
+        name: null,
+        command: "zsh",
+        folder: "/Users/me/workspace",
+        startedMs: 0,
+        outputMs: 0,
+        ended: null,
+        service: "/data/sessions.sock",
+        computer: "mac-1",
+      },
+    ];
+    const shown = new Set<string>();
+    const watch = new MutationObserver(() => {
+      const title = document.querySelector(
+        '[data-testid="phone-terminal-name"]',
+      );
+      if (title !== null) shown.add(title.textContent ?? "");
+    });
+    watch.observe(document.body, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
+    try {
+      await bootPaired();
+      const title = await screen.findByTestId(
+        "phone-terminal-name",
+        {},
+        { timeout: 20_000 },
+      );
+      await waitFor(() => expect(title.textContent).toBe("workspace · zsh 2"), {
+        timeout: 20_000,
+      });
+      expect([...shown].filter((t) => /Terminal \d/.test(t))).toEqual([]);
+    } finally {
+      watch.disconnect();
+    }
+  }, 90_000);
+
+  // Before the computer names its terminals, the place is held: a number would
+  // be a second name for a terminal the computer calls something else.
+  it("holds the title's place, never a number, while the computer has not named the terminal", async () => {
+    const socket = await bootPaired();
+    const title = await screen.findByTestId(
+      "phone-terminal-name",
+      {},
+      { timeout: 20_000 },
+    );
+    await waitFor(() => expect(socket.asked).toContain("pty_sessions"), {
+      timeout: 20_000,
+    });
+    expect([
+      title.getAttribute("aria-busy"),
+      /Terminal \d/.test(title.textContent ?? ""),
+    ]).toEqual(["true", false]);
   }, 90_000);
 
   /**

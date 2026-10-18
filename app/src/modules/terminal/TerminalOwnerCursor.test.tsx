@@ -302,6 +302,46 @@ describe("the terminal ownership cursor", () => {
   });
 
   /**
+   * The cover and the band above it say one refusal: the one standing on the
+   * terminal, with one clock. Typing the band says was not sent shows on the
+   * cover in the same words, a refused tap is the band's too, and both go
+   * together when the refusal stops being true.
+   */
+  it("says the terminal's one standing refusal, as the band does", async () => {
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "terminal_take") {
+        throw `session_held: pty ${PTY} was just opened by "iPad" (connection 4); held_for=opened; retry_after_ms=60000`;
+      }
+      return null;
+    });
+    await shown();
+    emit({ payload: word(3) });
+    const blur = await screen.findByTestId("terminal-owner-blur");
+    const standing = await import("./lib/heldRefusal");
+
+    // Said by the phone's held typing, not by this cover.
+    standing.sayHeldRefusal(PTY, "iPhone is typing. Try again.", 60_000);
+    const fromTyping = (await screen.findByTestId("terminal-owner-refused"))
+      .textContent;
+    standing.clearHeldRefusal(PTY);
+    await vi.waitFor(() =>
+      expect(screen.queryByTestId("terminal-owner-refused")).toBeNull(),
+    );
+    fireEvent.click(blur);
+    await vi.waitFor(() =>
+      expect(screen.queryByTestId("terminal-owner-refused")?.textContent).toBe(
+        "iPad just opened this terminal. Try again.",
+      ),
+    );
+
+    expect([fromTyping, standing.heldRefusal(PTY)]).toEqual([
+      "iPhone is typing. Try again.",
+      "iPad just opened this terminal. Try again.",
+    ]);
+    standing.clearHeldRefusal(PTY);
+  });
+
+  /**
    * DL-685 item 4: the computer has one name on every line a person reads —
    * the list, the cover and a refusal — its own name once it has said it.
    */

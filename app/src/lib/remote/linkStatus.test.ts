@@ -5,10 +5,12 @@ import {
   endPairing,
   linkInfos,
   linkNotices,
+  personMoved,
   sayLinkInfo,
   sayLinkNotice,
   sayTerminalInfo,
   sayTerminalNotice,
+  setLinkStatus,
   setTerminalOnScreen,
 } from "./linkStatus";
 
@@ -101,6 +103,55 @@ describe("notices about one terminal", () => {
     expect(linkInfos()).toEqual(["Closed “zsh 10”. Now on “zsh 4”."]);
     setTerminalOnScreen(5, "zsh 5");
     expect(linkInfos()).toEqual([]);
+  });
+
+  // DL-686 item 2: the close line goes when the person next moves — a tap or
+  // a keystroke, as well as another terminal. The screen that follows the
+  // close is not the person moving, so a line still on its way stays.
+  it("about a closed tab, goes at the person's next tap or keystroke, and only once it has landed", () => {
+    setTerminalOnScreen(3, "zsh 10");
+    sayTerminalInfo("gone:3", "Closed “zsh 10”.", 3, true);
+    personMoved();
+    const before = linkInfos();
+    setTerminalOnScreen(4, "zsh 4");
+    const landed = linkInfos();
+    // Not a close line: a tap is no reason for it to go.
+    sayTerminalNotice("pty:4", "Typing in “zsh 4” was not sent.", null);
+    personMoved();
+    expect([before, landed, linkInfos(), linkNotices()]).toEqual([
+      ["Closed “zsh 10”."],
+      ["Closed “zsh 10”. Now on “zsh 4”."],
+      [],
+      ["Typing in “zsh 4” was not sent."],
+    ]);
+  });
+
+  // The tab landed on is named only once the computer says its name: until
+  // then the screen shows no name, and the line names none either. When the
+  // name comes, the line says it, as the screen does.
+  it("about a closed tab, names the tab landed on once its name is known", () => {
+    setTerminalOnScreen(3, "zsh 10");
+    sayTerminalInfo("gone:3", "Closed “zsh 10”.", 3, true);
+    setTerminalOnScreen(4, null);
+    const unnamed = linkInfos();
+    setTerminalOnScreen(4, "zsh 4");
+    expect([unnamed, linkInfos()]).toEqual([
+      ["Closed “zsh 10”."],
+      ["Closed “zsh 10”. Now on “zsh 4”."],
+    ]);
+  });
+
+  // A quit or a relaunch of the computer: the terminal it named is no longer
+  // on any screen, and a fresh one opens under it.
+  it("about a closed tab, goes when the computer goes away", () => {
+    setLinkStatus("live");
+    setTerminalOnScreen(3, "zsh 10");
+    sayTerminalNotice("gone:3", GONE, 3, true);
+    setTerminalOnScreen(4, "zsh 4");
+    const landed = linkNotices();
+    setLinkStatus("lost");
+    expect([landed, linkNotices()]).toEqual([[`${GONE} Now on “zsh 4”.`], []]);
+    setLinkStatus("connecting");
   });
 
   // DL-686 item 2, the v18 case: the computer closes a terminal the phone

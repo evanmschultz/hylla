@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, renderHook, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -63,6 +70,75 @@ describe("the terminal on the phone's screen", () => {
     link.clearLinkNotices();
   });
 
+  // DL-686 item 2: the close line goes when the person next moves. On the
+  // phone a move is a tap or a keystroke anywhere, as well as another tab.
+  it("takes the close line down at the person's next tap, and at their next keystroke", async () => {
+    const link = await import("@/lib/remote/linkStatus");
+    const { useTerminalOnScreen } = await import("./terminalOnScreen");
+    const { rerender } = renderHook(
+      ({ tab }) => useTerminalOnScreen(tab.id, tab),
+      { initialProps: { tab: terminalTab(1, "workspace · zsh 1") } },
+    );
+    const moves: [string, () => void][] = [
+      ["tap", () => fireEvent.pointerDown(document.body)],
+      ["key", () => fireEvent.keyDown(document.body, { key: "a" })],
+    ];
+    const seen: [string, readonly string[], readonly string[]][] = [];
+    let on = 1;
+    for (const [how, move] of moves) {
+      link.sayTerminalInfo(`closed:${on}`, `Closed “zsh ${on}”.`, on, true);
+      on += 1;
+      rerender({ tab: terminalTab(on, `zsh ${on}`) });
+      const landed = link.linkInfos();
+      move();
+      seen.push([how, landed, link.linkInfos()]);
+    }
+
+    expect(seen).toEqual([
+      ["tap", ["Closed “zsh 1”. Now on “zsh 2”."], []],
+      ["key", ["Closed “zsh 2”. Now on “zsh 3”."], []],
+    ]);
+  });
+
+  /**
+   * The phone opens on a terminal before the computer has said its name. A
+   * number is a name the computer does not use (proof p01: "Terminal 1" over
+   * the computer's "workspace · zsh 1"), so the screen names nothing until
+   * the computer has, then names it as the computer does.
+   */
+  it("names the terminal only by the computer's name, never a number first", async () => {
+    const { useTerminalOnScreen } = await import("./terminalOnScreen");
+    const { useTerminalNames } = await import(
+      "@/modules/terminal/lib/terminalNames"
+    );
+    const mirror = {
+      ...terminalTab(1, "Terminal 3"),
+      title: "Terminal 3",
+      remote: { sessionId: 3 },
+    } as TerminalTab;
+    const { result } = renderHook(() => useTerminalOnScreen(1, mirror));
+    const first = result.current;
+    act(() =>
+      useTerminalNames.setState({
+        names: new Map([[3, "workspace · zsh 3"]]),
+      }),
+    );
+
+    expect([first, result.current]).toEqual([null, "workspace · zsh 3"]);
+  });
+
+  it("holds the title's place while the name is not known, and says why", async () => {
+    const { PhoneTerminalName } = await import("./terminalOnScreen");
+    render(<PhoneTerminalName name={null} />);
+
+    const title = screen.getByRole("heading", { level: 1 });
+    expect([
+      title.getAttribute("aria-busy"),
+      title.textContent,
+      /Terminal \d/.test(title.textContent ?? ""),
+    ]).toEqual(["true", "Reading the terminal's name", false]);
+  });
+
   it("names the terminal at the top of the phone's screen", async () => {
     const { PhoneTerminalName } = await import("./terminalOnScreen");
     render(<PhoneTerminalName name={NAME} />);
@@ -72,12 +148,5 @@ describe("the terminal on the phone's screen", () => {
       NAME,
       "phone-terminal-name",
     ]);
-  });
-
-  it("draws no empty title where no tab is named", async () => {
-    const { PhoneTerminalName } = await import("./terminalOnScreen");
-    const { container } = render(<PhoneTerminalName name={null} />);
-
-    expect(container.innerHTML).toBe("");
   });
 });

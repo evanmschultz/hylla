@@ -41,6 +41,20 @@ export function sessionOfTab(tab: TerminalTab): number | null {
 }
 
 /**
+ * The terminal a tab is named by: the desktop's it mirrors, or its first
+ * pane's. Never the focused pane's: a split moves the focus to a new
+ * terminal, and a tab that took that one's name would rename itself, while a
+ * paired phone still lists the first terminal under the old name (DL-685
+ * items 3-4).
+ */
+export function namedSessionOfTab(tab: TerminalTab): number | null {
+  if (tab.remote) return tab.remote.sessionId;
+  const first = leafIds(tab.paneTree)[0];
+  if (first === undefined) return null;
+  return ptyIdForLeaf(first) ?? leafPtys(tab.paneTree).get(first) ?? null;
+}
+
+/**
  * Each terminal tab's folder, as the terminal service reports its shell, and
  * the folder of the live terminal that printed last, for a phone showing none
  * of them.
@@ -115,7 +129,7 @@ export function useTerminalNameSync(
   // biome-ignore lint/correctness/useExhaustiveDependencies: `bound` re-reads which shell each pane runs
   useEffect(() => {
     setSessionTitles((t) => {
-      const id = sessionOfTab(t);
+      const id = namedSessionOfTab(t);
       return id === null ? undefined : names.get(id);
     });
   }, [names, tabs, bound, setSessionTitles]);
@@ -124,7 +138,7 @@ export function useTerminalNameSync(
   useEffect(() => {
     for (const t of tabs) {
       if (t.kind !== "terminal") continue;
-      const id = sessionOfTab(t);
+      const id = namedSessionOfTab(t);
       if (id === null || handed.current.has(id)) continue;
       const own = givenTitle(t.customTitle, id);
       if (own === undefined) continue;
@@ -262,8 +276,9 @@ function leafShells(tab: TerminalTab): Map<number, number | undefined> {
 }
 
 /**
- * Renames the terminal a tab shows, kept by the terminal service so the phone
- * shows it too. A tab with no terminal yet keeps the name on itself.
+ * Renames the terminal a tab is named by, kept by the terminal service so the
+ * phone shows it too: renaming another would leave the tab's own name as it
+ * was. A tab with no terminal yet keeps the name on itself.
  */
 export function useRenameTerminalTab(
   tabsRef: { current: Tab[] },
@@ -272,7 +287,7 @@ export function useRenameTerminalTab(
   return useCallback(
     (id: number, title: string) => {
       const tab = tabsRef.current.find((t) => t.id === id);
-      const session = tab?.kind === "terminal" ? sessionOfTab(tab) : null;
+      const session = tab?.kind === "terminal" ? namedSessionOfTab(tab) : null;
       if (session === null) {
         updateTab(id, { customTitle: title.trim() });
         return;

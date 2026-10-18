@@ -566,7 +566,7 @@ fn claim_as(id: u32, me: &Holder, hold: Duration, now: Instant, opening: bool) -
         follow(&typists, id);
     }
     if told {
-        announce(&typists, id, hold);
+        announce_at(&typists, id, hold, now);
     }
     Ok(())
 }
@@ -675,10 +675,19 @@ fn keeper() -> MutexGuard<'static, std::sync::mpsc::Sender<(u32, String, String)
 /// A watcher MUST NOT reach back into this module: it runs under the lock, and
 /// that is exactly what makes the order the ends observe the order the holder
 /// actually changed in.
+///
+/// The word names a holder only while its burst is on, as [`owner_of`] does:
+/// a word sent for another reason (a phone's screen size, a reconnect) long
+/// after the last keystroke would otherwise be drawn as that device typing now.
 fn announce(typists: &HashMap<u32, Typist>, id: u32, hold: Duration) {
+    announce_at(typists, id, hold, Instant::now());
+}
+
+fn announce_at(typists: &HashMap<u32, Typist>, id: u32, hold: Duration, now: Instant) {
     let typist = typists.get(&id);
+    let busy = |t: &&Typist| t.typing() && now.saturating_duration_since(t.last) < hold;
     tell(Ownership {
-        holder: typist.filter(|t| t.typing()).map(|t| t.holder.clone()),
+        holder: typist.filter(busy).map(|t| t.holder.clone()),
         ..ownership(id, typist.map(|t| t.holder.clone()), hold)
     });
 }
@@ -797,7 +806,7 @@ fn mark_locally(
         follow(typists, id);
     }
     if let (true, Some(hold)) = (told, hold) {
-        announce(typists, id, hold);
+        announce_at(typists, id, hold, now);
     }
 }
 
@@ -1565,6 +1574,38 @@ pub(crate) mod tests {
         fn drop(&mut self) {
             *WATCH.lock().unwrap_or_else(PoisonError::into_inner) = None;
         }
+    }
+
+    /// Proof x09a: the desktop's list said "iPhone is typing" while the phone
+    /// had not typed. A word sent for any other reason than a keystroke (the
+    /// phone telling its screen size as it lands on the terminal, or coming
+    /// back on a new connection) carried the holder of a burst long over, and
+    /// the desktop draws a word's holder as typing now. A word names a holder
+    /// only while its burst is still on.
+    #[test]
+    fn a_word_sent_long_after_the_last_keystroke_names_nobody_typing() {
+        let id = pty();
+        let (heard, _turn) = Heard::listening();
+        remember_hold(HOLD);
+        let me = enrolled(4, "phone-7f3a");
+        let long_ago = Instant::now()
+            .checked_sub(HOLD * 10)
+            .expect("the clock reaches back ten holds");
+        assert_eq!(claim_at(id, &me, HOLD, long_ago), Ok(()));
+        let typed = heard.about(id);
+
+        phone_size(id, &me, 100, 30);
+        device_back("phone-7f3a", 6);
+
+        let after: Vec<Option<u64>> = heard.about(id)[typed.len()..]
+            .iter()
+            .map(|(holder, _)| *holder)
+            .collect();
+        assert_eq!(
+            (typed.last().map(|(h, _)| *h), after),
+            (Some(Some(4)), vec![None, None]),
+            "a word after the burst named the phone as typing"
+        );
     }
 
     /// The cursor both ends draw. A holder who keeps typing announces its

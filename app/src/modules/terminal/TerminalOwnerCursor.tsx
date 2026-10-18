@@ -12,6 +12,12 @@ import {
 import * as React from "react";
 import { createPortal } from "react-dom";
 import { computerWord, useDesktopName } from "./lib/desktopName";
+import {
+  clearHeldRefusal,
+  heldRefusal,
+  onHeldRefusals,
+  sayHeldRefusal,
+} from "./lib/heldRefusal";
 import { useTerminalOwnerSlot } from "./lib/keysSlot";
 import {
   DESKTOP_CONNECTION,
@@ -65,31 +71,19 @@ export function TerminalOwnerCursor({
   const strip = useTerminalOwnerSlot();
   const touch = React.useContext(CoverOnTouch) !== null;
   const [state, setState] = React.useState<OwnerState>({ held: "nobody" });
-  const [refused, setRefusedNow] = React.useState<string | null>(null);
-  // A refusal is true only while its hold lasts: past the desktop's
-  // `retry_after_ms` the same tap goes through, so the line goes with it.
-  const holdOver = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  const setRefused = React.useCallback((refusal: unknown) => {
-    if (holdOver.current !== null) clearTimeout(holdOver.current);
-    holdOver.current = null;
-    if (refusal === null) {
-      setRefusedNow(null);
-      return;
-    }
-    setRefusedNow(refusalText(refusal));
-    const wait = retryAfterMs(String(refusal));
-    if (wait !== null) {
-      holdOver.current = setTimeout(() => {
-        holdOver.current = null;
-        setRefusedNow(null);
-      }, wait);
-    }
-  }, []);
-  React.useEffect(
-    () => () => {
-      if (holdOver.current !== null) clearTimeout(holdOver.current);
+  // The refusal standing on this terminal, which the band above it says too:
+  // one record and one clock, so the two never disagree (`heldRefusal.ts`).
+  const refused = React.useSyncExternalStore(
+    onHeldRefusals,
+    () => (pty === null ? null : heldRefusal(pty)),
+    () => null,
+  );
+  const setRefused = React.useCallback(
+    (refusal: unknown) => {
+      if (pty === null) return;
+      sayHeldRefusal(pty, refusalText(refusal), retryAfterMs(String(refusal)));
     },
-    [],
+    [pty],
   );
   const computer = useDesktopName();
   // Heard without watching again: a new function each render is no new pty.
@@ -121,9 +115,10 @@ export function TerminalOwnerCursor({
       if (mine && next.held === "them") onLoseRef.current?.();
       mine = next.held === "me";
       setState(next);
-      setRefused(null);
+      // Control came here: no hold stands between this device and the shell.
+      if (next.held === "me") clearHeldRefusal(pty);
     });
-  }, [pty, setRefused]);
+  }, [pty]);
 
   if (pty === null || state.held === "nobody") return null;
 
@@ -194,8 +189,9 @@ export function TerminalOwnerCursor({
       wash="bg-background/50"
       // The tap is the click, never the press: see `focusAfresh`. A handler
       // that cancels the press would cancel the click with it.
+      // A standing refusal stays until the take answers: until then it is
+      // still true, and the answer replaces it either way.
       onClick={() => {
-        setRefused(null);
         focusAfresh(onTap);
         takeTerminal(pty).catch((refusal: unknown) => setRefused(refusal));
       }}

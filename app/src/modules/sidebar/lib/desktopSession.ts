@@ -7,6 +7,7 @@ import {
 } from "@/lib/remote/connection";
 import type { CloseInfo, ServerFrame } from "@/lib/remote/frames";
 import {
+  linkNotices,
   linkStatus,
   onLinkStatus,
   onPairingEnd,
@@ -15,6 +16,12 @@ import {
 } from "@/lib/remote/linkStatus";
 import { sessionName } from "@/modules/tabs/lib/sessionName";
 import { computerWord } from "@/modules/terminal/lib/desktopName";
+import {
+  clearHeldRefusal,
+  heldRefusal,
+  onHeldRefusals,
+  sayHeldRefusal,
+} from "@/modules/terminal/lib/heldRefusal";
 import {
   DESKTOP_DEVICE,
   rememberMyConnection,
@@ -449,27 +456,51 @@ export function desktopSession(device: string): {
   };
 
   /**
-   * The band line for typing another device's hold outlasted. It is true only
-   * while that hold is: once its `retry_after_ms` is up, or the computer that
-   * held it went away (a quit, a relaunch), the same keystroke goes through,
-   * and a line saying otherwise is false.
+   * The band line for typing another device's hold outlasted. It says the
+   * refusal standing on the terminal, the one the cover over it says, and
+   * lives exactly as long: two clocks would let the band say "Try again."
+   * over a cover that says nothing, or the other way round. It goes once that
+   * refusal stops being true: its hold is up, typing went through, or the
+   * computer that held it went away (a quit, a relaunch).
    */
-  let holdBand: {
-    text: string;
-    timer: ReturnType<typeof setTimeout>;
-  } | null = null;
+  let holdBand: { text: string; off: () => void } | null = null;
+  const dropBand = (band: { text: string; off: () => void }, pty: number) => {
+    if (holdBand === band) holdBand = null;
+    band.off();
+    unsayTerminalNotice(`pty:${pty}`, band.text);
+  };
   const takeDownHoldBand = () => {
-    if (holdBand === null) return;
-    clearTimeout(holdBand.timer);
-    unsayTerminalNotice(`pty:${ptyId}`, holdBand.text);
-    holdBand = null;
+    if (ptyId === null) return;
+    if (holdBand !== null) dropBand(holdBand, ptyId);
+    clearHeldRefusal(ptyId);
   };
   const sayHoldBand = (refusal: string, holdMs: number) => {
     takeDownHoldBand();
-    // The cover's own words for the same refusal: one fact, said one way.
-    const text = `${notSent()}. ${refusalText(refusal)}`;
-    if (!sayDropped(text)) return;
-    holdBand = { text, timer: setTimeout(takeDownHoldBand, holdMs) };
+    if (ptyId === null) return;
+    const pty = ptyId;
+    const words = refusalText(refusal);
+    if (!sayDropped(`${notSent()}. ${words}`)) return;
+    const band = { text: `${notSent()}. ${words}`, off: () => {} };
+    holdBand = band;
+    band.off = onHeldRefusals(() => {
+      if (holdBand !== band) return;
+      const now = heldRefusal(pty);
+      if (now === null) {
+        dropBand(band, pty);
+        return;
+      }
+      // A newer refusal on the same terminal: the band says it, unless the
+      // person already dismissed the band.
+      const text = `${notSent()}. ${now}`;
+      if (text === band.text) return;
+      if (!linkNotices().includes(band.text)) {
+        dropBand(band, pty);
+        return;
+      }
+      band.text = text;
+      sayTerminalNotice(`pty:${pty}`, text, null);
+    });
+    sayHeldRefusal(pty, words, holdMs);
   };
 
   /**
