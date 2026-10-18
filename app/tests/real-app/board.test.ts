@@ -1484,9 +1484,15 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
    * a file it attaches from here is linked where it lies, so the editor
    * opens and saves that very file. Serve copies a file from outside its
    * project into the project, and refuses with no project at all.
+   *
+   * One folder per test and run: a yes to "trust this file?" trusts its whole
+   * folder, so a folder another test trusted would ask nothing.
    */
-  function orchestratorProject(): string {
-    const dir = path.join(path.dirname(DATA as string), "realapp-files");
+  function orchestratorProject(what: string): string {
+    const dir = path.join(
+      path.dirname(DATA as string),
+      `realapp-${what}-${stamp}`,
+    );
     mkdirSync(path.join(dir, ".git"), { recursive: true });
     return realpathSync(dir);
   }
@@ -1499,7 +1505,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
   it("opens a card's file in the app's own editor, asks first, and closing with changes asks to save", async () => {
     await showBoard();
     const q = mint("file", "Plain text.", "Read the notes?");
-    const dir = orchestratorProject();
+    const dir = orchestratorProject("notes");
     const name = `notes-${stamp}.txt`;
     const file = path.join(dir, name);
     writeFileSync(file, "first line\n");
@@ -1615,11 +1621,14 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
    * DL-456: a picture and a PDF a card links show in the app's own editor
    * from the bytes read by the card's attachment id, the way the phone reads
    * them over the link, and the PDF in Hylla's own PDF view: one viewer.
+   * The first file asks about its folder, never trusted before; the yes
+   * trusts that folder, so the second file opens with no question
+   * (DL-677, DL-680).
    */
   it("shows a card's picture and PDF in the editor from the bytes its link reads", async () => {
     await showBoard();
     const q = mint("media", "A picture and a paper.", "Which one?");
-    const dir = orchestratorProject();
+    const dir = orchestratorProject("media");
     const repo = path.resolve(
       path.dirname(new URL(import.meta.url).pathname),
       "../../..",
@@ -1648,8 +1657,8 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     );
     await unfoldOnCard("linked files");
 
-    /** Opens one of the card's files, trusting it first, as a person would. */
-    async function openFromCard(name: string): Promise<void> {
+    /** Presses one of the card's files, as a person would. */
+    async function pressOnCard(name: string): Promise<void> {
       await wd.click(
         await wd.until(
           `${name} on the card`,
@@ -1660,16 +1669,25 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
           30_000,
         ),
       );
-      await wd.click(
-        await wd.until("the trust question", () =>
-          wd.find(
-            '[data-testid="card-file-open"] [data-testid="file-trust-allow"]',
-          ),
-        ),
-      );
     }
 
-    await openFromCard(path.basename(picture));
+    // A folder never trusted: asked first, about the whole folder.
+    await pressOnCard(path.basename(picture));
+    const allow = await wd.until("the trust question", () =>
+      wd.find(
+        '[data-testid="card-file-open"] [data-testid="file-trust-allow"]',
+      ),
+    );
+    expect(
+      await wd.run<{ folder: string | null; inside: string | null }>(
+        `const box = document.querySelector('[data-testid="card-file-open"]');
+         return {
+           folder: box.querySelector('[data-testid="file-trust-folder"]')?.textContent ?? null,
+           inside: box.querySelector('[data-testid="file-trust-inside"]')?.textContent ?? null,
+         };`,
+      ),
+    ).toEqual({ folder: dir, inside: "No" });
+    await wd.click(allow);
     const shown = await wd.until("the picture in the editor", () =>
       wd.run<{ src: string; width: number } | null>(
         `const img = [...document.querySelectorAll('img[data-testid="editor-image"]')]
@@ -1685,7 +1703,15 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
 
     // Back to the board's place, the card still open there.
     await showBoard({ keepCard: true });
-    await openFromCard(path.basename(paper));
+    // The same folder, trusted by that yes: the paper opens with no question.
+    await pressOnCard(path.basename(paper));
+    const first = await wd.until("the PDF, or a question", () =>
+      wd.run<"asked" | "opened" | null>(
+        `if (document.querySelector('[data-testid="card-file-open"]')) return "asked";
+         return document.querySelector('[data-testid="editor-pdf"]') ? "opened" : null;`,
+      ),
+    );
+    expect(first).toBe("opened");
     const pages = await wd.until("the PDF's first page drawn", () =>
       wd.run<number | null>(
         `const pdf = document.querySelector('[data-testid="editor-pdf"]');
