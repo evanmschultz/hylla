@@ -1274,9 +1274,10 @@ export interface SavedAttachment {
 }
 
 /**
- * Whether the owner trusts a linked file to be opened. `changed` means they
- * decided when the file's content was different, so Hylla asks again;
- * `unknown` means they were never asked.
+ * Whether the owner trusts a linked file to be opened: trusted inside a
+ * trusted folder (the VS Code model, DL-428, DL-459). `changed` means they
+ * said "Don't open" when the file's content was different, so Hylla asks
+ * again; `unknown` means the file is outside every trusted folder.
  */
 export type FileTrustState = "trusted" | "denied" | "changed" | "unknown";
 
@@ -1305,6 +1306,14 @@ export interface AttachmentTrust {
    * commit's, not today's file. Absent for a file not pinned to a commit.
    */
   commit?: string;
+  /**
+   * The folder a "trust" answer covers: the one the file lives in, so every
+   * file in it opens after one answer (DL-428 item 1). Absent only for a
+   * file at the filesystem root, which no answer may trust whole.
+   */
+  folder?: string;
+  /** The trusted folder the file sits inside, when it is in one. */
+  trusted_folder?: string;
 }
 
 /** One stored file decision — mirror of `hylla_fe_api::work_board::FileTrustRow`. */

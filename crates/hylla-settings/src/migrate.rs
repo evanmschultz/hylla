@@ -96,7 +96,9 @@
 //! `phone_link` row that predates them, then [`SETTINGS_DECISIONS_STEP`]
 //! `settings_decisions`, the person's answer to each settings change an agent
 //! asked for, then [`LSP_QUERY_BOUNDS_STEP`] `lsp_servers.query_bounds`, a
-//! server's own limits on a code-navigation query). Each
+//! server's own limits on a code-navigation query, then
+//! [`FILE_TRUST_OWN_ATTACH_STEP`] `file_trust.own_attach`, whether a per-file
+//! "trusted" came from the person attaching the file themselves). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -111,7 +113,13 @@ use crate::db::{Connection, Query, Transaction, TransactionBehavior, Value};
 use crate::{SealDriverError, SettingsError, retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = LSP_QUERY_BOUNDS_STEP;
+pub const SCHEMA_VERSION: i64 = FILE_TRUST_OWN_ATTACH_STEP;
+
+/// The version the step adding `file_trust.own_attach` stamps: whether a
+/// per-file "trusted" is the person's own attach (DL-534), the one per-file
+/// answer a folder marked "don't trust" does not override (DL-680 item 2).
+/// ONE constant, so its place in the sequence moves in one place.
+pub(crate) const FILE_TRUST_OWN_ATTACH_STEP: i64 = LSP_QUERY_BOUNDS_STEP + 1;
 
 /// The version the step adding `lsp_servers.query_bounds`, the primary
 /// candidate's own limits on a code-navigation query, stamps. ONE constant, so
@@ -1378,6 +1386,16 @@ ALTER TABLE lsp_servers ADD COLUMN workspace TEXT
 const DDL_LSP_QUERY_BOUNDS: &str = r#"
 ALTER TABLE lsp_servers ADD COLUMN query_bounds TEXT
     CHECK (query_bounds IS NULL OR json_valid(query_bounds));
+"#;
+
+/// The [`FILE_TRUST_OWN_ATTACH_STEP`] column: `file_trust.own_attach`, 1 when
+/// a "trusted" row records the person attaching the file themselves. A row
+/// that predates the column reads 0, an old per-file answer, so a folder
+/// marked "don't trust" now holds it back: the safer reading when the source
+/// is not known. FROZEN once shipped.
+const DDL_FILE_TRUST_OWN_ATTACH: &str = r#"
+ALTER TABLE file_trust ADD COLUMN own_attach INTEGER NOT NULL DEFAULT 0
+    CHECK (own_attach IN (0, 1));
 "#;
 
 /// The [`BOARD_CONTROL_STEP`] registries: the colours a board offers, the
@@ -2807,6 +2825,12 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
                 && !column_exists(tx, "lsp_servers", "query_bounds")?
             {
                 tx.execute_batch(DDL_LSP_QUERY_BOUNDS).seal()?;
+            }
+        }
+        from if from == FILE_TRUST_OWN_ATTACH_STEP - 1 => {
+            // As on the `LSP_PRIVATE_HOME_STEP` arm.
+            if table_exists(tx, "file_trust")? && !column_exists(tx, "file_trust", "own_attach")? {
+                tx.execute_batch(DDL_FILE_TRUST_OWN_ATTACH).seal()?;
             }
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
@@ -6562,11 +6586,12 @@ mod tests {
                 PHONE_LINK_PARTS_STEP,
                 SETTINGS_DECISIONS_STEP,
                 LSP_QUERY_BOUNDS_STEP,
+                FILE_TRUST_OWN_ATTACH_STEP,
                 SCHEMA_VERSION,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
-                56, 57, 58, 59, 59
+                56, 57, 58, 59, 60, 60
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -6807,25 +6832,25 @@ mod tests {
         assert_eq!(decl.candidates()[0].workspace, None);
     }
 
-    /// The query-bounds step is the last one: no step leaves its version, so
-    /// a step asked for from there refuses by name, and a file stamped one
-    /// past it, written by a later build, is refused before any step runs.
+    /// The own-attach step is the last one: no step leaves its version, so a
+    /// step asked for from there refuses by name, and a file stamped one past
+    /// it, written by a later build, is refused before any step runs.
     #[tokio::test]
-    async fn the_query_bounds_step_is_last_and_a_later_version_is_refused() {
-        assert_eq!(SCHEMA_VERSION, LSP_QUERY_BOUNDS_STEP);
+    async fn the_own_attach_step_is_last_and_a_later_version_is_refused() {
+        assert_eq!(SCHEMA_VERSION, FILE_TRUST_OWN_ATTACH_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
-        let past_last = run_step(&conn, LSP_QUERY_BOUNDS_STEP)
+        let past_last = run_step(&conn, FILE_TRUST_OWN_ATTACH_STEP)
             .await
             .expect_err("no step leaves the last version");
         assert!(
             matches!(&past_last, SettingsError::CorruptRow(m)
-                if m == &format!("no migration step from schema version {LSP_QUERY_BOUNDS_STEP}")),
+                if m == &format!("no migration step from schema version {FILE_TRUST_OWN_ATTACH_STEP}")),
             "{past_last:?}"
         );
 
         let later = Connection::open_in_memory().await.expect("open");
         later
-            .execute_batch(&stamp_sql(LSP_QUERY_BOUNDS_STEP + 1))
+            .execute_batch(&stamp_sql(FILE_TRUST_OWN_ATTACH_STEP + 1))
             .await
             .expect("stamp");
         let refused = migrate(&later)
@@ -6835,10 +6860,53 @@ mod tests {
             matches!(
                 refused,
                 SettingsError::UnsupportedSchemaVersion { found, supported }
-                    if found == LSP_QUERY_BOUNDS_STEP + 1 && supported == LSP_QUERY_BOUNDS_STEP
+                    if found == FILE_TRUST_OWN_ATTACH_STEP + 1
+                        && supported == FILE_TRUST_OWN_ATTACH_STEP
             ),
             "{refused:?}"
         );
+    }
+
+    /// A file left just before the own-attach step keeps its per-file answers
+    /// and reads each one as an old answer, not an own attach: the reading a
+    /// folder marked "don't trust" may override (DL-680 item 2).
+    #[tokio::test]
+    async fn own_attach_step_keeps_rows_and_reads_them_as_old_answers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let early = Connection::open(path.as_std_path()).await.expect("open");
+        for from in 0..FILE_TRUST_OWN_ATTACH_STEP - 1 {
+            advance(&early, from).await.expect("earlier step");
+        }
+        assert!(
+            !column_exists(&early, "file_trust", "own_attach")
+                .await
+                .expect("probe"),
+            "the prior-version file must lack the column, or this test proves nothing"
+        );
+        let hash = "a".repeat(64);
+        early
+            .execute(
+                "INSERT INTO file_trust (path, sha256, decision, decided_at) \
+                 VALUES ('/w/paper.pdf', ?1, 'trusted', '2026-01-01T00:00:00Z')",
+                [hash.as_str()],
+            )
+            .await
+            .expect("file row");
+        drop(early);
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        let mut rows = db
+            .conn()
+            .query("SELECT decision, own_attach FROM file_trust", ())
+            .await
+            .expect("select");
+        let row = rows.next().expect("the row is kept");
+        let decision: String = row.get(0).expect("decision");
+        let own: i64 = row.get(1).expect("own_attach");
+        assert_eq!((decision.as_str(), own), ("trusted", 0));
     }
 
     /// A file left just before the query-bounds step gains the column, and a

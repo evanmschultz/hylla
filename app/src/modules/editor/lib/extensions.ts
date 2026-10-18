@@ -23,6 +23,13 @@ export function indentExtension(unit: string): Extension {
 
 export const DEFAULT_INDENT: Extension = indentExtension("  ");
 
+/**
+ * How much a pinch has grown an editor's code, set on the box around it. Only
+ * a card's file on the phone sets it (DL-677 item 2): the size the settings
+ * give stays the one source, so a new setting shows at once, pinched or not.
+ */
+export const EDITOR_ZOOM_VAR = "--editor-zoom";
+
 // Only what basicSetup doesn't already cover, to avoid duplicate extensions.
 // basicSetup gives us line numbers, fold gutter, history, indentOnInput,
 // bracketMatching, closeBrackets, autocompletion, highlightActiveLine,
@@ -42,8 +49,9 @@ const SHARED_EXTENSIONS: readonly Extension[] = Object.freeze([
     ".cm-scroller": {
       fontFamily: codeFontStack(),
       fontWeight: "var(--code-font-weight, normal)",
-      // Already resolved from the General size or the editor's override.
-      fontSize: "var(--editor-font-size, 0.75rem)",
+      // Already resolved from the General size or the editor's override;
+      // times a pinch where one is offered (`EDITOR_ZOOM_VAR`), else exactly.
+      fontSize: `calc(var(--editor-font-size, 0.75rem) * var(${EDITOR_ZOOM_VAR}, 1))`,
       lineHeight: "1.55",
       backgroundColor: "transparent !important",
     },

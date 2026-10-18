@@ -463,9 +463,7 @@ pub async fn link_status(
         if file.pinned().is_none() {
             continue;
         }
-        let trust = settings
-            .file_trust_check(file.path(), file.sha256())
-            .await?;
+        let trust = settings.file_open_trust(file.path(), file.sha256()).await?;
         ids.push(node.id.as_str().to_owned());
         trusted.push(trust == FileTrust::Trusted);
         if trust == FileTrust::Trusted {

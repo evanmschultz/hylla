@@ -105,6 +105,19 @@ const CSS_SIZE_EXCEPTIONS: ReadonlyArray<{
   },
 ];
 
+/** Weights set in a stylesheet that are no General weight, each for a reason. */
+const CSS_WEIGHT_EXCEPTIONS: ReadonlyArray<{
+  file: string;
+  value: string;
+  why: string;
+}> = [
+  {
+    file: "src/features/kanban/pdf/pdfView.css",
+    value: "normal",
+    why: "a PDF's invisible text layer is measured by pdf.js at normal weight; drawn at another, Find's marks land letters off the page's words",
+  },
+];
+
 describe("text sizes and weights", () => {
   it("every role is a class that reads its own variable", () => {
     for (const role of TEXT_ROLE_NAMES) {
@@ -266,7 +279,8 @@ describe("text sizes and weights", () => {
           const v = m[1].replace(/!important/, "").trim();
           if (
             v === "inherit" ||
-            /^var\(--(weight-|code-font-weight|terminal-font-weight)/.test(v)
+            /^var\(--(weight-|code-font-weight|terminal-font-weight)/.test(v) ||
+            CSS_WEIGHT_EXCEPTIONS.some((e) => e.file === rel && v === e.value)
           )
             continue;
           found.push(`${rel}: ${rule[1].trim()} font-weight ${v}`);

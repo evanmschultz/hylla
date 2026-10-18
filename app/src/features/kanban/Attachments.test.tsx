@@ -150,6 +150,8 @@ function facts(
     attached_by: "research-agent",
     attached_to: "card",
     card_title: "Screenshots",
+    // A yes trusts the folder the file lives in (DL-428 item 1).
+    folder: "/Users/dev/papers",
   };
 }
 
@@ -608,30 +610,36 @@ describe("trust this file?", () => {
 
     expect(open.getAttribute("data-step")).toBe("ask");
     expect(
-      within(open).getByRole("heading", { name: "Trust this file?" }),
+      within(open).getByRole("heading", { name: "Trust this folder?" }),
     ).toBeTruthy();
     expect(
       document.getElementById(open.getAttribute("aria-describedby") ?? "")
         ?.textContent,
     ).toBe(
-      "Hylla has not opened this file before. Open it only if you trust where it came from.",
+      "This file is outside every folder you trust. Open it only if you trust where it came from.",
     );
-    // Every fact, as a labelled pair.
+    // Every fact, as a labelled pair: DL-428 item 4's list, with the folder
+    // a yes would trust.
     const pairs = [
       ...within(prompt).getByTestId("file-trust-facts").querySelectorAll("dt"),
     ].map((dt) => [dt.textContent, dt.nextElementSibling?.textContent]);
     expect(pairs).toEqual([
       ["File", "paper.pdf"],
       ["Where it is", "/Users/dev/papers/paper.pdf"],
+      ["Folder you would trust", "/Users/dev/papers"],
       ["Size and type", "2.0 KB · PDF (application/pdf)"],
       ["Attached by", "research-agent"],
       ["Attached to", "the card “Screenshots”"],
+      ["In a trusted folder", "No"],
     ]);
     expect(prompt.textContent).toContain("Hylla cannot make a bad file safe.");
+    expect(prompt.textContent).toContain(
+      "Trusting the folder opens this file and every file in it",
+    );
     expect(
       within(prompt).getByTestId("file-trust-remembered").textContent,
     ).toBe(
-      `Hylla remembers your answer for this file. If the file changes, it asks again. ${
+      `"Don't open" is kept for this file only. ${
         mode === "mobile"
           ? "Change your answer in Hylla's Settings on your computer."
           : "Change your answer in Settings > Trusted folders."
@@ -652,7 +660,7 @@ describe("trust this file?", () => {
     ).toEqual([
       "Show why does Hylla ask?",
       "Don't open",
-      "Trust and open",
+      "Trust folder and open",
       "Close",
     ]);
     const deny = within(open).getByRole("button", { name: "Don't open" });
@@ -693,7 +701,7 @@ describe("trust this file?", () => {
         "Hylla opens it in its own file viewer, where every file opens.",
         "A bug in the viewer could still let a bad file do harm.",
         "Hylla does not put the viewer in a sandbox yet.",
-        "So Hylla does not open a file until you say you trust it.",
+        "So Hylla opens a file only from a folder you trust, as VS Code does.",
       ],
     );
     expect(body?.lastElementChild?.textContent).toBe(
@@ -736,7 +744,7 @@ describe("trust this file?", () => {
     fireEvent.click(chip);
     const open = await screen.findByTestId("card-file-open");
     const allow = await within(open).findByRole("button", {
-      name: "Trust and open",
+      name: "Trust folder and open",
     });
     // A double press lands before the buttons show as waiting.
     fireEvent.click(allow);
@@ -792,7 +800,7 @@ describe("trust this file?", () => {
     const prompt = await within(open).findByTestId("file-trust-prompt");
     expect(prompt.getAttribute("data-trust-state")).toBe("denied");
     fireEvent.click(
-      within(open).getByRole("button", { name: "Trust and open" }),
+      within(open).getByRole("button", { name: "Trust folder and open" }),
     );
     await waitFor(() =>
       expect(onOpenFile).toHaveBeenCalledWith(
@@ -828,7 +836,7 @@ describe("trust this file?", () => {
     fireEvent.click(screen.getByRole("button", { name: PAPER_CHIP }));
     const open = await screen.findByTestId("card-file-open");
     const allow = await within(open).findByRole("button", {
-      name: "Trust and open",
+      name: "Trust folder and open",
     });
     fireEvent.click(allow);
     const alert = await within(open).findByTestId("file-trust-error");
@@ -857,7 +865,9 @@ describe("trust this file?", () => {
     fireEvent.click(thumb);
     const open = await screen.findByTestId("card-file-open");
     fireEvent.click(
-      await within(open).findByRole("button", { name: "Trust and open" }),
+      await within(open).findByRole("button", {
+        name: "Trust folder and open",
+      }),
     );
     await waitFor(() =>
       expect(onOpenFile).toHaveBeenCalledWith(

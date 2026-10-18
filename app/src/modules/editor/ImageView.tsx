@@ -20,6 +20,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useViewZoom } from "@/lib/useViewZoom";
+import { cn } from "@/lib/utils";
 import { Cancel01Icon, FullScreenIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -33,6 +34,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useCardFileFull } from "./lib/cardFileView";
 
 /**
  * Whether a picture offers its own Full screen: not where the view around it
@@ -62,13 +64,18 @@ const GUTTER = 16;
 
 /**
  * CSS px per picture px at the size that fits `room`. A small picture is
- * shown at its own size, never enlarged to fill; with nothing measured yet,
- * at its own size too.
+ * shown at its own size, never enlarged to fill, unless `enlarge`: a card's
+ * file on the phone fills its screen as Photos does (DL-677 item 1). With
+ * nothing measured yet, at its own size.
  */
-export function imageFit(natural: Size, room: Size): number {
+export function imageFit(natural: Size, room: Size, enlarge = false): number {
   if (natural.width <= 0 || natural.height <= 0) return 1;
   if (room.width <= 0 || room.height <= 0) return 1;
-  return Math.min(1, room.width / natural.width, room.height / natural.height);
+  const fits = Math.min(
+    room.width / natural.width,
+    room.height / natural.height,
+  );
+  return enlarge ? fits : Math.min(1, fits);
 }
 
 /** The highest zoom for a picture shown at `fitted` when it fits. */
@@ -78,37 +85,46 @@ export function imageZoomMax(fitted: Size): number {
   return Math.max(1, Math.min(IMAGE_ZOOM_MAX, IMAGE_SIDE_MAX_PX / side));
 }
 
-/** One zoomable picture with its controls; each instance zooms on its own. */
+/**
+ * One zoomable picture with its controls; each instance zooms on its own.
+ *
+ * `bare` is a card's file on the phone (DL-677 items 1 and 2): the picture
+ * fills the screen edge to edge with no frame or toolbar, and zooms by pinch
+ * and double tap alone.
+ */
 function ZoomableImage({
   url,
   name,
   controls,
+  bare = false,
 }: {
   url: string;
   name: string;
   /** Extra controls at the end of the toolbar. */
   controls?: ReactNode;
+  bare?: boolean;
 }): ReactElement {
   const [view, setView] = useState<HTMLElement | null>(null);
   const [room, setRoom] = useState<Size>({ width: 0, height: 0 });
   const [natural, setNatural] = useState<Size>({ width: 0, height: 0 });
+  const gutter = bare ? 0 : GUTTER;
 
   // The view's own size decides what fits.
   useEffect(() => {
     if (!view) return;
     const measure = () =>
       setRoom({
-        width: Math.max(0, view.clientWidth - 2 * GUTTER),
-        height: Math.max(0, view.clientHeight - 2 * GUTTER),
+        width: Math.max(0, view.clientWidth - 2 * gutter),
+        height: Math.max(0, view.clientHeight - 2 * gutter),
       });
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const watch = new ResizeObserver(measure);
     watch.observe(view);
     return () => watch.disconnect();
-  }, [view]);
+  }, [view, gutter]);
 
-  const fit = imageFit(natural, room);
+  const fit = imageFit(natural, room, bare);
   const fitted = { width: natural.width * fit, height: natural.height * fit };
   const max = imageZoomMax(fitted);
   const clamp = (level: number) =>
@@ -141,54 +157,59 @@ function ZoomableImage({
   const known = natural.width > 0 && natural.height > 0;
   const control = "aria-disabled:opacity-50";
 
+  // A bare picture's frame is the screen itself, and a picture drawn edge to
+  // edge needs no border to show where it ends.
+  const framed = bare ? "" : "rounded-md border border-border shadow-sm";
   return (
     <div className="flex h-full min-h-0 w-full flex-col">
-      <div
-        role="toolbar"
-        aria-label="Picture controls"
-        // Centred over the picture they act on; on a phone on its side, no
-        // room is spent around them.
-        className="flex shrink-0 flex-wrap items-center justify-center gap-1 border-b px-2 py-1 short:py-0"
-      >
-        {/* aria-disabled, not disabled, at a limit: a disabled control drops
+      {!bare && (
+        <div
+          role="toolbar"
+          aria-label="Picture controls"
+          // Centred over the picture they act on; on a phone on its side, no
+          // room is spent around them.
+          className="flex shrink-0 flex-wrap items-center justify-center gap-1 border-b px-2 py-1 short:py-0"
+        >
+          {/* aria-disabled, not disabled, at a limit: a disabled control drops
             keyboard focus to the page. */}
-        <Button
-          variant="outline"
-          size="icon-touch"
-          aria-label="Zoom out"
-          aria-disabled={atMin || undefined}
-          className={control}
-          onClick={() => !atMin && zoomTo(zoom / IMAGE_ZOOM_STEP)}
-        >
-          <span aria-hidden="true">−</span>
-        </Button>
-        <span
-          data-testid="image-zoom"
-          className="w-12 text-center text-label tabular-nums"
-        >
-          {`${percent}%`}
-        </span>
-        <Button
-          variant="outline"
-          size="icon-touch"
-          aria-label="Zoom in"
-          aria-disabled={atMax || undefined}
-          className={control}
-          onClick={() => !atMax && zoomTo(zoom * IMAGE_ZOOM_STEP)}
-        >
-          <span aria-hidden="true">+</span>
-        </Button>
-        <Button
-          variant="outline"
-          size="touch"
-          aria-disabled={atMin || undefined}
-          className={control}
-          onClick={() => zoomTo(1)}
-        >
-          Fit
-        </Button>
-        {controls}
-      </div>
+          <Button
+            variant="outline"
+            size="icon-touch"
+            aria-label="Zoom out"
+            aria-disabled={atMin || undefined}
+            className={control}
+            onClick={() => !atMin && zoomTo(zoom / IMAGE_ZOOM_STEP)}
+          >
+            <span aria-hidden="true">−</span>
+          </Button>
+          <span
+            data-testid="image-zoom"
+            className="w-12 text-center text-label tabular-nums"
+          >
+            {`${percent}%`}
+          </span>
+          <Button
+            variant="outline"
+            size="icon-touch"
+            aria-label="Zoom in"
+            aria-disabled={atMax || undefined}
+            className={control}
+            onClick={() => !atMax && zoomTo(zoom * IMAGE_ZOOM_STEP)}
+          >
+            <span aria-hidden="true">+</span>
+          </Button>
+          <Button
+            variant="outline"
+            size="touch"
+            aria-disabled={atMin || undefined}
+            className={control}
+            onClick={() => zoomTo(1)}
+          >
+            Fit
+          </Button>
+          {controls}
+        </div>
+      )}
       <section
         ref={setView}
         data-testid="image-stage"
@@ -208,7 +229,7 @@ function ZoomableImage({
             minWidth: "100%",
             minHeight: "100%",
             width: "max-content",
-            padding: GUTTER,
+            padding: gutter,
           }}
           className="flex items-center justify-center"
           {...gestures}
@@ -226,11 +247,12 @@ function ZoomableImage({
             }
             // A held finger here belongs to the zoom and the pan, never to the
             // system's save-and-share sheet.
-            className={
+            className={cn(
               known
-                ? "block max-w-none shrink-0 rounded-md border border-border shadow-sm select-none [-webkit-touch-callout:none]"
-                : "block max-h-full max-w-full rounded-md border border-border shadow-sm select-none [-webkit-touch-callout:none]"
-            }
+                ? "block max-w-none shrink-0 select-none [-webkit-touch-callout:none]"
+                : "block max-h-full max-w-full select-none [-webkit-touch-callout:none]",
+              framed,
+            )}
             style={{
               ...(known
                 ? {
@@ -259,8 +281,9 @@ export function ImageView({
 }): ReactElement {
   const [full, setFull] = useState(false);
   const opener = useRef<HTMLButtonElement>(null);
+  const bare = useCardFileFull() !== null;
   if (!useContext(ImageFullScreenOffered)) {
-    return <ZoomableImage url={url} name={name} />;
+    return <ZoomableImage url={url} name={name} bare={bare} />;
   }
   return (
     <>
