@@ -20312,3 +20312,17 @@ Broken if: a template payload carries code; a view is counted as an applet examp
 on the phone before the phone rules and trust checks; generated content draws Hylla's controls or
 marks its own checks passed; a check pass is called "accessible"; the prototype settles the in-app
 page host; closing a view deletes source or input.
+
+## DL-683 · THE FULL E2E SET RUNS LOCALLY ONCE PER BATCH, BEFORE ITS PULL REQUEST OPENS (dev-ruled 2026-10-18, card 9c3937af, answer "Ok. But we batch."; amends DL-676)
+
+Why: under DL-676 the local gate was light and each lane ran only its mapped e2e specs, so a PR's
+hosted CI was the first full e2e run of a batch. PR #7 found breakage that had piled up on main.
+
+1. Before a batch's pull request opens, the full e2e set (every spec, every project) runs once on
+   this Mac against that exact commit, and must pass. The light gate's other tiers stay as DL-676
+   set them.
+2. Work still lands in batches: one run per batch, never per lane.
+3. Hosted CI confirms; it is not where a batch first meets the full e2e set.
+
+Broken if: a pull request opens on a commit whose full local e2e run did not pass; the full run is
+made per lane instead of per batch.
