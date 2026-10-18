@@ -268,18 +268,21 @@ pub fn people_on(thread: &[WorkNode], names: &BoardNames) -> BTreeSet<Uuid> {
     ids_on(thread, names).map(|(_, id, _)| id).collect()
 }
 
-/// The id to link each name on a card whose whole thread is `thread` by:
-/// the id `names` gives it now, else the last id it wrote under. Every id
-/// here is one [`people_on`] holds, so a link made from it is accepted; a
-/// name with no id anywhere is absent, as it is there.
+/// The id to link each person on a card whose whole thread is `thread` by,
+/// keyed by the name they go by now, so an old name and its current one are
+/// one person: the id `names` gives them now, else the last id any of their
+/// names wrote under. Every id here is one [`people_on`] holds, so a link
+/// made from it is accepted; a person with no id anywhere is absent, as they
+/// are there.
 #[must_use]
 pub fn person_ids_on(thread: &[WorkNode], names: &BoardNames) -> BTreeMap<String, Uuid> {
     let mut wrote = BTreeMap::new();
     let mut bound = BTreeMap::new();
     for (name, id, source) in ids_on(thread, names) {
+        let current = names.current(name).to_owned();
         match source {
-            IdSource::Wrote => wrote.insert(name.to_owned(), id),
-            IdSource::Bound => bound.insert(name.to_owned(), id),
+            IdSource::Wrote => wrote.insert(current, id),
+            IdSource::Bound => bound.insert(current, id),
         };
     }
     wrote.extend(bound);
@@ -310,8 +313,8 @@ fn ids_on<'a>(
             .chain(node.to.iter().map(String::as_str))
             .filter_map(move |name| {
                 names
-                    .identity(name)
-                    .and_then(|i| Uuid::parse_str(&i.uuid).ok())
+                    .id_of(name)
+                    .and_then(|id| Uuid::parse_str(id).ok())
                     .map(|id| (name, id, IdSource::Bound))
             });
         wrote.into_iter().chain(bound)

@@ -187,6 +187,18 @@ impl BoardNames {
         self.identities.get(self.current(name))
     }
 
+    /// The id `name` writes under now, through its alias when it is one: the
+    /// bound session's, else the id kept for a writer no session binds, as
+    /// [`SettingsDb::board_author_id`] answers it.
+    #[must_use]
+    pub fn id_of(&self, name: &str) -> Option<&str> {
+        let current = self.current(name);
+        self.identities
+            .get(current)
+            .map(|i| i.uuid.as_str())
+            .or_else(|| self.authors.get(current).map(String::as_str))
+    }
+
     /// Every identity, by name.
     pub fn identities(&self) -> impl Iterator<Item = &BoardIdentity> {
         self.identities.values()
@@ -597,6 +609,7 @@ mod tests {
             ["orch", "hylla-main", "orchestrator"]
         );
         assert_eq!(names.all_names_of("planner"), ["planner"]);
+        assert_eq!(names.id_of("hylla-main"), Some("u-1"), "through an alias");
     }
 
     /// A name writes under one id: a bound session's, through any alias of
@@ -757,6 +770,9 @@ mod tests {
         assert_eq!(names.name_of_id(&dev), Some("developer"));
         assert_eq!(names.name_of_id("U-DEV"), Some("developer"), "case-blind");
         assert_eq!(names.name_of_id("u-none"), None);
+        assert_eq!(names.id_of("planner"), Some("u-planner"));
+        assert_eq!(names.id_of("developer"), Some(dev.as_str()));
+        assert_eq!(names.id_of("nobody"), None);
         assert!(
             names.identity("developer").is_none(),
             "a writer's id never makes it a bound session"

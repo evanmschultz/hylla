@@ -5,7 +5,7 @@
 //! how many candidates match in all, and where the next page starts, so a
 //! page that holds fewer than match is never mistaken for all of them.
 
-use hylla_settings::{FileTrust, SettingsDb, SettingsError};
+use hylla_settings::{BoardNames, FileTrust, SettingsDb, SettingsError};
 use hylla_work::{Changed, WorkError, WorkGraph};
 use serde::{Deserialize, Serialize};
 
@@ -126,7 +126,8 @@ pub enum LinkCandidate {
     },
     /// A person or an agent on the card before the item being written.
     Person {
-        /// The name they go by now.
+        /// The name they go by now, which a pick writes; an older name of
+        /// theirs finds this row as a search word, never a row of its own.
         name: String,
         /// Their board identity; absent when no id is known for the name,
         /// which the picker says rather than offering it silently.
@@ -178,7 +179,7 @@ pub struct LinkCandidates {
 
 /// How well `query` names a candidate, best first: its name starts with the
 /// query, its name holds it, or only `other` (a file's folder, an entry's
-/// writer) does. `None` when nothing matches. An empty query matches all
+/// writer, a person's old names) does. `None` when nothing matches. An empty query matches all
 /// alike, so the group keeps its own order.
 fn rank(query: &str, name: &str, other: &str) -> Option<u8> {
     if query.is_empty() {
@@ -359,14 +360,17 @@ pub async fn link_candidates(
         let card_id = crate::parse_node_id(&card.id).map_err(|_| LinksError::NotACard {
             card_id: card.id.clone(),
         })?;
-        // The ids the write checks a person link against, from the same rule.
+        // The ids the write checks a person link against, from the same rule,
+        // keyed by the name each person goes by now.
         let ids = work.person_ids_on_card(&card_id, &names).await?;
         people = ranked(
-            people_on(card)
+            people_on(card, &names)
                 .into_iter()
                 .filter_map(|(name, why)| {
+                    // An old name finds its person, never a row of its own.
+                    let old_names = names.all_names_of(&name)[1..].join(" ");
                     Some((
-                        rank(&query, &name, "")?,
+                        rank(&query, &name, &old_names)?,
                         LinkCandidate::Person {
                             id: ids.get(&name).map(ToString::to_string),
                             name,
@@ -454,10 +458,13 @@ fn encoded_len(value: &impl Serialize) -> Result<usize, LinksError> {
         })
 }
 
-/// Everyone on `card`, each once, in the order they first appear, with why.
-fn people_on(card: &KanbanFreeCard) -> Vec<(String, Vec<String>)> {
+/// Everyone on `card`, each once under the name they go by now, so an old
+/// name and its current one are one person, in the order they first appear,
+/// with why.
+fn people_on(card: &KanbanFreeCard, names: &BoardNames) -> Vec<(String, Vec<String>)> {
     let mut people: Vec<(String, Vec<String>)> = Vec::new();
     let mut note = |name: &str, why: &str| {
+        let name = names.current(name);
         let at = match people.iter().position(|(n, _)| n == name) {
             Some(at) => at,
             None => {

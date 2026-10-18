@@ -662,6 +662,144 @@ async fn a_picked_person_is_the_one_the_write_accepts() {
         .expect_err("a person not on the card is refused");
 }
 
+/// A writer known by an old name and its current one is one person: one row,
+/// under the current name, with the one id it writes under; an old name finds
+/// that row as a search word, never as a row of its own; and the tag it makes
+/// reads back under the same name the row showed.
+#[tokio::test]
+async fn a_writer_with_an_alias_is_one_person_under_the_current_name() {
+    let w = world(&[("a.txt", b"a\n")]).await;
+    w.settings
+        .seed_default_board_aliases()
+        .await
+        .expect("aliases");
+    let card = w.card("c", "Aliases", "todo", &["planner"]).await;
+    card_comment(
+        &w.work,
+        &w.settings,
+        &Author::new("orchestrator").expect("author"),
+        comment_by(&card, "o1", "written under the old name", &["planner"]),
+    )
+    .await
+    .expect("old-name comment");
+    let orch = w
+        .settings
+        .board_author_id("orch", "never-minted")
+        .await
+        .expect("the id orch writes under");
+    assert_ne!(orch, "never-minted", "the old name already wrote as orch");
+
+    let people = |page: LinkCandidates| -> Vec<(String, Option<String>, Vec<String>)> {
+        page.items
+            .into_iter()
+            .filter_map(|c| match c {
+                LinkCandidate::Person { name, id, why } => Some((name, id, why)),
+                _ => None,
+            })
+            .collect()
+    };
+    // Only the old name is on the card so far: it is offered under the
+    // current one, by the id it wrote under.
+    let only_old = people(w.page(Some(&card), "orch", None, 50).await.expect("page"));
+    assert_eq!(
+        only_old,
+        vec![(
+            "orch".to_owned(),
+            Some(orch.clone()),
+            vec!["wrote here".to_owned()]
+        )],
+        "the old name's row is the current name's"
+    );
+
+    card_comment(
+        &w.work,
+        &w.settings,
+        &person(),
+        comment_by(&card, "d1", "for the current name", &["orch"]),
+    )
+    .await
+    .expect("sent to the current name");
+    let all = people(w.page(Some(&card), "", None, 50).await.expect("page"));
+    let orch_rows: Vec<_> = all
+        .iter()
+        .filter(|(name, _, _)| ["orch", "orchestrator", "hylla-main"].contains(&name.as_str()))
+        .cloned()
+        .collect();
+    assert_eq!(
+        orch_rows,
+        vec![(
+            "orch".to_owned(),
+            Some(orch.clone()),
+            vec!["wrote here".to_owned(), "sent to".to_owned()]
+        )],
+        "one row, the current name, its id: {all:?}"
+    );
+    for old in ["orchestrator", "hylla-main", "orch"] {
+        let found = people(w.page(Some(&card), old, None, 50).await.expect("page"));
+        assert_eq!(
+            found.iter().map(|(n, _, _)| n.as_str()).collect::<Vec<_>>(),
+            ["orch"],
+            "{old:?} finds the one row"
+        );
+    }
+
+    let mut tag = comment_by(&card, "d2", "[@orch](./ref/p)", &["planner"]);
+    tag.links = vec![LinkRequest {
+        key: "p".to_owned(),
+        target: LinkRequestTarget::Person { id: orch.clone() },
+    }];
+    card_comment(&w.work, &w.settings, &person(), tag)
+        .await
+        .expect("the offered id is accepted");
+    let read = crate::work_board::kanban_card_now(&w.work, &w.settings, &card)
+        .await
+        .expect("read")
+        .free_card
+        .expect("free card");
+    let tagged: Vec<Option<String>> = read
+        .comments
+        .iter()
+        .flat_map(|c| c.links.iter())
+        .filter_map(|l| match &l.target {
+            crate::dto::KanbanLinkTarget::Person { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        tagged,
+        [Some("orch".to_owned())],
+        "the Links row says the name the text says"
+    );
+
+    // On a card no name of theirs wrote on, only sent to, a writer no
+    // session binds is still offered by the id they write under.
+    w.settings
+        .board_recipients_set(&hylla_settings::BoardRecipients {
+            default: vec!["planner".to_owned(), "orch".to_owned()],
+        })
+        .await
+        .expect("orch is a declared recipient");
+    let sent = w.card("s", "Only sent", "todo", &["orch"]).await;
+    let found = people(w.page(Some(&sent), "orch", None, 50).await.expect("page"));
+    assert_eq!(
+        found,
+        vec![(
+            "orch".to_owned(),
+            Some(orch.clone()),
+            vec!["sent to".to_owned()]
+        )],
+        "the id orch writes under, though orch never wrote here"
+    );
+    let mut tag = comment_by(&sent, "d3", "[@orch](./ref/p)", &["orch"]);
+    tag.links = vec![LinkRequest {
+        key: "p".to_owned(),
+        target: LinkRequestTarget::Person { id: orch },
+    }];
+    card_comment(&w.work, &w.settings, &person(), tag)
+        .await
+        .expect("the offered id is accepted here too");
+}
+
 /// A card's link status: a trusted file pinned to a commit reads unchanged,
 /// then edited once its branch moves on; a file pinned by its bytes reads
 /// `not_tracked`; a file the owner has not trusted reads nothing at all.

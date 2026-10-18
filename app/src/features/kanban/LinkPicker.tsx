@@ -469,6 +469,8 @@ function LineChooser({
 /**
  * The picker under the composer's box. `onPick` gets the words and target
  * of what was picked; `onClose` the query, to keep as text after `[[`.
+ * `listMax`, px, is the room its caller leaves the list, which never grows
+ * past its own cap for it.
  */
 export function LinkPicker({
   client,
@@ -476,12 +478,14 @@ export function LinkPicker({
   phone,
   onPick,
   onClose,
+  listMax = null,
 }: {
   client: HyllaClient;
   linking: ComposerLinking;
   phone: boolean;
   onPick: (label: string, target: LinkRequestTarget) => void;
   onClose: (query: string) => void;
+  listMax?: number | null;
 }): ReactElement {
   const [query, setQuery] = useState("");
   // `q` is the query the page answers, which the box may have moved past.
@@ -727,7 +731,9 @@ export function LinkPicker({
                 setRefused(null);
               }}
               placeholder="Search to link"
-              className={RING}
+              // Brought into view clear of the composer's held label line,
+              // as its box is.
+              className={`${RING} scroll-mt-[var(--composer-top,0px)]`}
             />
           </div>
           {close}
@@ -735,6 +741,13 @@ export function LinkPicker({
         <CommandList
           label="What you can link"
           aria-busy={searching || undefined}
+          // A finger scrolling past the list's end moves nothing under it.
+          className="overscroll-contain"
+          style={
+            listMax === null
+              ? undefined
+              : { maxHeight: `min(18rem, ${listMax}px)` }
+          }
         >
           <CommandEmpty>
             {page === null && failed === null ? "Looking…" : "Nothing matches."}
