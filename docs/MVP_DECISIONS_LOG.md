@@ -20485,3 +20485,14 @@ ink is kept without the option set; converted text is sent without a chance to c
 3. iPad-only abilities (DL-692) are proven on the iPad; shared screens are proven on both.
 
 Broken if: an iOS lane lands with only iPhone evidence; a check passes with no iPad run named.
+
+## DL-694 · A DEFAULT RECIPIENT REMOVED FROM A CARD STOPS HEARING THAT CARD (dev-ruled 2026-10-18, card 98c8ff21, answer "rec"; reconciles DL-688 item 2 with DL-554 item 1)
+
+1. **A card's own recipient list wins for that card** (the narrower level wins, DL-665 item 3). A
+   declared default recipient removed from one card hears nothing more from that card: the "To" row
+   of every later item on it starts without that name.
+2. It still receives every other card, as DL-554 item 1 says. Adding it back to the card is one tick,
+   and is recorded like any recipient change (DL-688).
+
+Broken if: a removed default is pre-ticked on that card's next item; the removal hides the default
+from other cards.
