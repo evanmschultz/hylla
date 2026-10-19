@@ -628,8 +628,9 @@ describe("the phone's terminal list", () => {
           shells={SHELLS}
         />,
       );
+      // The computer by its own name, never "your computer" (DL-686 item 3).
       const said = await screen.findByText(
-        "The terminals show once your computer connects.",
+        "The terminals show once Evans-MacBook-Pro connects.",
       );
       expect(said.getAttribute("role")).toBe("status");
       expect(screen.queryByRole("alert")).toBeNull();
@@ -642,13 +643,37 @@ describe("the phone's terminal list", () => {
       computer.sessions = [session(1, 100)];
       act(() => setLinkStatus("live"));
       await waitFor(() => expect(allLines()).toHaveLength(1));
-      expect(
-        screen.queryByText("The terminals show once your computer connects."),
-      ).toBeNull();
+      expect(screen.queryByText(/The terminals show once/)).toBeNull();
       cleanup();
     }
     setLinkStatus("connecting");
     vi.restoreAllMocks();
+  });
+
+  // A computer that never said its name is "your computer", mid-sentence.
+  it("a listing that waits on a computer with no name says your computer, in lower case", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    computer.name = new Error("desktop_name: not in the declared commands");
+    computer.sessions = new RemoteNotConnected("remote_sessions");
+    setLinkStatus("connecting");
+    try {
+      render(
+        <TerminalsList
+          terminals={[]}
+          activeId={0}
+          onPick={vi.fn()}
+          onNew={vi.fn()}
+          desktop={DESKTOP}
+          shells={SHELLS}
+        />,
+      );
+      await screen.findByText(
+        "The terminals show once your computer connects.",
+      );
+    } finally {
+      setLinkStatus("connecting");
+      vi.restoreAllMocks();
+    }
   });
 
   // A line saying the terminals will show reads as false under terminals that
@@ -670,9 +695,7 @@ describe("the phone's terminal list", () => {
       );
       await waitFor(() => expect(screen.queryByText(/Loading/)).toBeNull());
       expect(allLines()).toHaveLength(1);
-      expect(
-        screen.queryByText("The terminals show once your computer connects."),
-      ).toBeNull();
+      expect(screen.queryByText(/The terminals show once/)).toBeNull();
     } finally {
       setLinkStatus("connecting");
       vi.restoreAllMocks();

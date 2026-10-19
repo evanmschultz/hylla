@@ -1,6 +1,7 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { judgePage } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, test } from "./strict-page";
 
 /**
  * Search, sort and filters stay whole in a narrow board panel (Rule Zero;

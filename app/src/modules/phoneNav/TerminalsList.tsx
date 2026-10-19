@@ -17,7 +17,11 @@ import {
 import type { HyllaSidebarPanel } from "@/modules/sidebar/panels";
 import { sessionName } from "@/modules/tabs/lib/sessionName";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
-import { runsOn, useDesktopName } from "@/modules/terminal/lib/desktopName";
+import {
+  computerWord,
+  runsOn,
+  useDesktopName,
+} from "@/modules/terminal/lib/desktopName";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
 import {
   refreshTerminalNames,
@@ -145,7 +149,7 @@ export function TerminalsList({
             role="status"
             className="px-4 py-2 text-body text-muted-foreground"
           >
-            The terminals show once your computer connects.
+            The terminals show once {computerWord(false, computer)} connects.
           </p>
         ) : listing.kind === "failed" && !linkDown ? (
           // While the link is down the phone's band says so, once, with its

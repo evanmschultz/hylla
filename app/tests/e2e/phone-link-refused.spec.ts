@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { answerCommands } from "./a11y-ipc";
 import { phoneOrigin, stopPhoneVite } from "./phone-vite";
+import { expect, NO_DESKTOP, test } from "./strict-page";
 import { installTauriStub } from "./tauri-stub";
 
 /**
@@ -414,8 +415,12 @@ for (const scheme of ["light", "dark"] as const) {
 
   test(`a removed device names each terminal row as its last screen, never New, ${scheme}`, async ({
     page,
+    browserErrors,
   }, testInfo) => {
     test.skip(testInfo.project.name !== "mobile-375x667", PHONE_ONLY);
+    // Mounted with no desktop: the list's read and its listen for new
+    // terminals find no bridge.
+    browserErrors.expect(NO_DESKTOP);
     await page.emulateMedia({ colorScheme: scheme });
     await page.goto("/kanban.html", { waitUntil: "load" });
     await page.addScriptTag({

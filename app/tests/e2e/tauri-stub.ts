@@ -92,6 +92,36 @@ export async function installTauriStub(page: Page): Promise<void> {
         case "pty_detach_all":
         case "pty_shells_read":
           return { live: [], closed: [], ended: "stopped" };
+        // `WatchLeaseResponse` (src/modules/explorer/lib/watch.ts): the
+        // desktop takes every watch asked for and lets each go when asked.
+        case "fs_watch_add":
+          return {
+            outcomes: (
+              (args?.leaseRequests as Array<{
+                requestId: string;
+                leaseId: string;
+                path: string;
+              }>) ?? []
+            ).map((r) => ({
+              requestId: r.requestId,
+              leaseId: r.leaseId,
+              status: "accepted",
+              canonical: r.path,
+              message: null,
+            })),
+          };
+        case "fs_watch_remove":
+          return {
+            outcomes: (
+              (args?.leaseReleases as Array<{ leaseId: string }>) ?? []
+            ).map((r) => ({
+              requestId: null,
+              leaseId: r.leaseId,
+              status: "accepted",
+              canonical: null,
+              message: null,
+            })),
+          };
         // No project is open, and this page opens none.
         case "hylla_open_project":
           return { project: null };
