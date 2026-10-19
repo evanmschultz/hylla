@@ -143,6 +143,12 @@ separate lanes from each taking the whole machine. Export the lane's build envir
 the queue preserves the environment and command exit status. The job must have a registered
 lane. A command starts in that lane, or keeps its current subfolder when already inside it.
 
+Work that belongs to the main checkout, such as `lanes.py seed refresh`, uses
+`lanes.py run --main <job> -- <command>`. The command starts in the main checkout, or keeps its
+current subfolder when already inside it. `<job>` is then only the queue label, so no job name
+can start a command in main. `--main` is refused inside a lane: there, use `run <job>`. From the
+main checkout, the queue guard's suggestion names `run --main <job>`.
+
 `python3 -B .claude/tools/lanes.py queue` shows holders, waiters and settings. The declared
 scratch root holds the machine-wide state. `queue --load-limit 36 --slots 2` changes admission
 settings even while jobs run or wait. Each admission reads these settings again. A lower slot
@@ -201,7 +207,9 @@ and runs only what it selects.
 - **Guards that read every tracked file** (`lint`, `local-only`, the phone suite's team-id search)
   run for any change that is not prose. xtask's own suite (`gate-tests`) runs for any change that
   is neither prose nor front end, since it reads every package's source.
-- **Narrowing:** `clippy`, `discovery`, `tests` and `doctests` take `-p` for the reached packages.
+- **Narrowing:** `clippy` and `discovery` build `--workspace --all-features`, and so do the `tests`
+  partitions, which then run only the reached packages through a nextest filterset
+  (`-E 'package(=a) | package(=b)'`). `doctests` take `-p` for the reached libraries.
   The app's vitest takes `vitest related` when only app code and tests changed.
 - **Coverage never runs on a push (DL-591 item 2):** it reruns every Rust test instrumented, so the
   push gate would run them twice. The plan always names it SKIP, "nightly on GitHub and before a
@@ -217,10 +225,15 @@ and runs only what it selects.
   `HYLLA_E2E_PREBUILT_DIR`. The dev app serves the front end over loopback http where a shipped
   build embeds it, so this tier checks the checkout's front end against the base's backend, not
   the custom-protocol packaging. Any other change compiles both tiers as before.
-- **The cost of `-p`:** cargo unifies features over the selected packages only, so a dependency
-  can resolve to other features than under `--workspace` and build a second time beside the full
-  run's copy. Measured with `cargo tree`: a `hylla-model` + `hylla-storage` closure resolves
-  `tokio`, `serde` and `syn` without features the workspace turns on.
+- **Why the build is workspace-wide:** cargo unifies features over the selected packages only, so
+  under `-p` a dependency can resolve to other features than under `--workspace` and build a
+  second time. Measured with `cargo tree`: a `hylla-model` + `hylla-storage` closure resolves
+  `tokio`, `serde` and `syn` without features the workspace turns on. The lane seed is built
+  `--workspace --all-features`, so the same scope here leaves every unchanged crate Fresh. The
+  filterset is intersected with nextest's `default-filter`, so the foundation stays out.
+- **The cost of `-p` on doctests:** rustdoc compiles every doctest afresh on each run, so a
+  workspace doctest run would build every crate's doctests for one change. `cargo test --doc -p`
+  instead builds the reached libraries under their own feature set, which the seed does not hold.
 - **Held to the source:** `every_read_out_of_a_package_is_routed_to_its_reader` scans every
   package for reads out of its own directory and fails when a change to one would not reach the
   reader. `the_recipe_asks_the_map_about_exactly_its_tiers` holds this recipe to the map's tiers.
@@ -367,8 +380,11 @@ runs owned-pins && step owned-pins env CARGO_TARGET_DIR="$GATE_TARGET" cargo xta
 runs lint && step lint env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask ci-job lint-no-clippy
 # The machine-path scan reads every tracked file; `tool-suites` runs it with the rest when selected.
 runs local-only && step local-only python3 -B .claude/tools/local_only_test.py
-runs clippy && step clippy env CARGO_TARGET_DIR="$GATE_TARGET" cargo clippy "${GATE_SCOPE[@]}" --all-targets --all-features -- -D warnings
-runs discovery && step discovery env CARGO_TARGET_DIR="$GATE_TARGET" cargo nextest run "${GATE_SCOPE[@]}" --all-features --no-run
+# clippy, discovery and the partitions build the whole workspace with every feature, as the seed
+# does (`STEPS` in .claude/tools/lanes.py), so only what the change touched compiles. The partitions
+# then run only the packages the plan reached (GATE_TEST_SCOPE, a nextest filterset).
+runs clippy && step clippy env CARGO_TARGET_DIR="$GATE_TARGET" cargo clippy --workspace --all-targets --all-features -- -D warnings
+runs discovery && step discovery env CARGO_TARGET_DIR="$GATE_TARGET" cargo nextest run --workspace --all-features --no-run
 
 if runs tests; then
   for N in $(seq 1 "$GATE_PARTITIONS"); do

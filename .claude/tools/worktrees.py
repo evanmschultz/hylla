@@ -274,6 +274,22 @@ def list_worktrees(repo):
     return out
 
 
+def primary_checkout(repo):
+    """The main checkout's real path, as git records it: the primary worktree of an ordinary
+    repository; in a bare one, which has no primary, the ONE worktree holding the default branch.
+    Refuses rather than guess, since a queued run started there acts on integration state."""
+    entries = list_worktrees(repo)
+    if entries and "bare" not in entries[0]:
+        return os.path.realpath(entries[0]["worktree"])
+    branch = "refs/heads/" + default_branch(repo)
+    holding = [w["worktree"] for w in entries if "bare" not in w and w.get("branch") == branch]
+    if len(holding) != 1:
+        raise WorktreeError(f"no single worktree holds {branch} in the bare repository "
+                            f"{common_dir(repo)} (found {holding or 'none'}): cannot name the main "
+                            "checkout")
+    return os.path.realpath(holding[0])
+
+
 def list_lanes(repo):
     """Every job worktree git knows about, with its lock reason."""
     return [w for w in list_worktrees(repo)
