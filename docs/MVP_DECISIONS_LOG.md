@@ -20842,3 +20842,15 @@ request runs then took about 1,020 of 1,365 pull request minutes.
 Broken if: cache warming runs on a merge that touches none of its inputs; coverage runs more than
 weekly on schedule; a pull request runs the Chromium matrix; a pull request opens without a full local
 e2e pass on its head.
+
+## DL-717 · NO NEW WORK UNTIL THE BUILD, TEST AND CI FLOW IS RIGHT (dev-ruled 2026-10-19, card a9356c67, "the priority now is actually getting system, tests, and ci and so on cargo best practices and sped up so we can actually do work! we finish the workflows we have running. but get them ci green and so on with the correct cargo stuff and NO new work starts until our flows are right, and you don't do any new work!")
+
+1. **Workflows already running finish.** Their results land and reach a green pull request.
+2. **Nothing new starts** except the build, test and CI flow work (DL-714, DL-715, DL-716): lane reuse,
+   the run queue, the full-e2e preflight and stamps, dependency unit mismatch, incremental compilation,
+   test oracles, the WebKit-only pull request matrix.
+3. **Every builder works on flow cards.** Product cards wait in Ready until he lifts this.
+4. **The orchestrator starts no new work of its own**: it assigns, checks, commits and lands.
+
+Broken if: a product lane or workflow starts before he lifts this; a builder sits idle while a flow card
+waits; the orchestrator dispatches a build workflow.
