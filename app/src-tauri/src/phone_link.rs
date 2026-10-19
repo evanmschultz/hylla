@@ -718,6 +718,19 @@ mod tests {
         );
     }
 
+    /// A phone names its computer from the first screen after pairing (DL-686
+    /// item 3), whatever the list holds: refused the name, it would call the
+    /// computer a second way until a list that grants it.
+    #[test]
+    fn an_empty_command_list_lets_the_phone_name_the_computer() {
+        let cascade = cascade(&on("127.0.0.1:4960"), root()).expect("valid");
+        assert!(
+            commands(&cascade).split(',').any(|c| c == "desktop_name"),
+            "{}",
+            commands(&cascade)
+        );
+    }
+
     /// "Allow the whole app" is one click, so it must still keep out what no
     /// phone should hold: secrets, detaching or reaping every terminal, and the
     /// desktop's own controls over the link.

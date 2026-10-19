@@ -48,6 +48,17 @@ function reason(e: unknown): string {
 const DESKTOP_FAILED = "Something went wrong on your computer. Try again soon.";
 
 /**
+ * The computer's list does not let this device use the bell: nothing went
+ * wrong on it, its owner has not allowed it, or it is older than this app.
+ * The link carries only the words of `dispatch` in
+ * `src-tauri/src/modules/remote/rpc.rs` ("is not declared", or "is declared
+ * … but is not yet remotable"), held to the desktop's by `desktopContract`.
+ */
+function barred(e: unknown): boolean {
+  return /^"hylla_bell_[a-z]+" is /.test(reason(e));
+}
+
+/**
  * When a write the phone's link failed under may go again. `always`: the
  * desktop passes over an id it already read or cleared (`notices_read`,
  * `notices_clear` in `crates/hylla-work/src/notice.rs`), so a second send
@@ -269,6 +280,14 @@ function failed(w: Write, e: unknown): void {
     });
     return;
   }
+  if (barred(e)) {
+    console.warn(
+      `[hylla] bell: notices not ${w.what}; this device is not allowed to:`,
+      reason(e),
+    );
+    useAgentStore.setState({ notificationsBarred: true });
+    return;
+  }
   console.error(`[hylla] bell: notices could not be ${w.what}:`, reason(e));
   toast.error(`Your notifications could not be ${w.what}.`, {
     description: DESKTOP_FAILED,
@@ -319,6 +338,11 @@ type AgentStoreState = {
   sessions: Record<number, AgentSession>;
   localAgent: LocalAgentState;
   notifications: AgentNotification[];
+  /**
+   * The computer's list does not let this device use the bell, as its last
+   * answer said; the bell says so where the list would be.
+   */
+  notificationsBarred: boolean;
   start: (leafId: number, tabId: number, agent: string) => void;
   setStatus: (leafId: number, status: AgentStatus) => void;
   finish: (leafId: number) => void;
@@ -362,6 +386,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   sessions: {},
   localAgent: null,
   notifications: [],
+  notificationsBarred: false,
 
   start: (leafId, tabId, agent) =>
     set((s) => {
@@ -461,6 +486,14 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         );
         return;
       }
+      if (barred(e)) {
+        console.warn(
+          "[hylla] bell: notices not read; this device is not allowed to:",
+          reason(e),
+        );
+        if (mine === reading) set({ notificationsBarred: true });
+        return;
+      }
       console.error("[hylla] bell: notices could not be loaded:", reason(e));
       toast.error("Your notifications could not be loaded.", {
         description: DESKTOP_FAILED,
@@ -475,6 +508,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       .map((n) => (unread.has(n.id) ? { ...n, read: true } : n));
     set({
       notifications: [...waiting, ...listed].sort((a, b) => b.at - a.at),
+      notificationsBarred: false,
     });
   },
 

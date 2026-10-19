@@ -5183,6 +5183,9 @@ mod tests {
                 (1, "pty_open"),
                 (2, "shell_run_command"),
                 (3, "remote_sessions"),
+                // The computer's own name, which the phone's first screen
+                // names it by (DL-686 item 3).
+                (4, "desktop_name"),
             ] {
                 let answer = call(&mut ws, plain(id, cmd)).await;
                 answers.push(err_naming(
@@ -5199,7 +5202,10 @@ mod tests {
 
         assert_eq!(
             (empty, listed),
-            (vec![true, true, false], vec![false, true, false])
+            (
+                vec![true, true, false, false],
+                vec![false, true, false, false]
+            )
         );
     }
 }

@@ -39,6 +39,15 @@ type Props = {
   onWent?: () => void;
 };
 
+/**
+ * The heading the computer's Settings shows the list under, word for word
+ * (`COMMANDS_PLACE` in `src-tauri/src/modules/remote/rpc.rs`).
+ */
+const COMMANDS_PLACE = "What the phone may start";
+
+/** Where the computer's owner allows this device to see notifications. */
+const BARRED_FIX = `To allow it, open Hylla on your computer, then Settings > Pairing > ${COMMANDS_PLACE}.`;
+
 function relativeTime(ts: number): string {
   const s = Math.floor((Date.now() - ts) / 1000);
   if (s < 60) return "just now";
@@ -277,6 +286,7 @@ export function NotificationBell({
   const sessions = useAgentStore((s) => s.sessions);
   const localAgent = useAgentStore((s) => s.localAgent);
   const notifications = useAgentStore((s) => s.notifications);
+  const barred = useAgentStore((s) => s.notificationsBarred);
   const markAllRead = useAgentStore((s) => s.markAllRead);
   const clearNotifications = useAgentStore((s) => s.clearNotifications);
   const dismissNotification = useAgentStore((s) => s.dismissNotification);
@@ -462,8 +472,17 @@ export function NotificationBell({
 
         {empty ? (
           <div className="border-t border-border/60 px-3 py-5 text-center text-body leading-relaxed text-muted-foreground">
-            <p>No notifications.</p>
-            <p>Agents and the board will show new ones here.</p>
+            {barred ? (
+              <>
+                <p>Your computer does not let this device see notifications.</p>
+                <p>{BARRED_FIX}</p>
+              </>
+            ) : (
+              <>
+                <p>No notifications.</p>
+                <p>Agents and the board will show new ones here.</p>
+              </>
+            )}
           </div>
         ) : (
           <div className="max-h-80 overflow-y-auto border-t border-border/60 p-1">

@@ -81,6 +81,7 @@ const VIEW_AND_TYPE = [
   "pty_resize",
   "plugin:event|listen",
   "plugin:event|unlisten",
+  "desktop_name",
 ];
 
 const LISTEN = "100.101.102.103:47823";

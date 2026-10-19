@@ -51,7 +51,33 @@ afterEach(() => {
   cleanup();
   const left = pendingQuestion();
   if (left) settleQuestion(left);
-  useAgentStore.setState({ notifications: [] });
+  useAgentStore.setState({ notifications: [], notificationsBarred: false });
+});
+
+describe("an empty bell", () => {
+  it("says why it is empty when the computer does not let this device see notifications", async () => {
+    useAgentStore.setState({ notificationsBarred: true });
+    openBell();
+
+    expect(
+      await screen.findByText(
+        "Your computer does not let this device see notifications.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "To allow it, open Hylla on your computer, then Settings > Pairing > What the phone may start.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText("No notifications.")).toBeNull();
+  });
+
+  it("says only that there are none when the computer allows them", async () => {
+    openBell();
+
+    expect(await screen.findByText("No notifications.")).toBeTruthy();
+    expect(screen.queryByText(/does not let this device/)).toBeNull();
+  });
 });
 
 const Q = "hylla.work@main/question/q1";

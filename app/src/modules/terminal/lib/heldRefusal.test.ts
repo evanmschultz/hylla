@@ -47,4 +47,27 @@ describe("a refusal standing on a terminal", () => {
       2,
     ]);
   });
+
+  /**
+   * Going to another terminal is the person's next act, which ends words with
+   * no clock. A typist's hold has one: it is still true when the person comes
+   * back, so the switch away must leave it.
+   */
+  it("keeps a typing hold's words when the person switches away, and drops words with no clock", async () => {
+    vi.useFakeTimers();
+    holdingNow.mockImplementation(async () => null);
+    const { clearUnclockedRefusal, heldRefusal, sayHeldRefusal } = await import(
+      "./heldRefusal"
+    );
+    sayHeldRefusal(7, "iPhone is typing. Try again.", 5_000, 3);
+    sayHeldRefusal(6, "iPhone just opened this terminal. Try again.", null);
+
+    clearUnclockedRefusal(7);
+    clearUnclockedRefusal(6);
+
+    expect([heldRefusal(7), heldRefusal(6)]).toEqual([
+      "iPhone is typing. Try again.",
+      null,
+    ]);
+  });
 });
