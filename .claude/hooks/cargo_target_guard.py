@@ -528,6 +528,7 @@ def lex(s):
 class Analysis:
     def __init__(self):
         self.invocations = []     # (binary name, [arg texts])
+        self.visitor = None       # optional consumer; True means the command is fully handled
         self.undecidable = []     # reasons an invocation may be hidden
         self.stdin_shell = False  # a shell reads its script from stdin or a heredoc
         self.relocates = False
@@ -652,6 +653,8 @@ def _dispatch(argv, assigned, out, depth):
         return
     base = os.path.basename(argv[0])
     args = argv[1:]
+    if out.visitor is not None and out.visitor(argv):
+        return
     if CARGO_BIN.fullmatch(base):
         out.invocations.append((base, args))
         if base == "cargo":
