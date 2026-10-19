@@ -2,7 +2,7 @@
 //!
 //! `bage::inspect::read_blocks` returns a flat, source-ordered
 //! `Vec<ParsedBlock>` with no parent pointers ("containment/reference/import
-//! edges are Hylla's to build" — `docs/dep-digests/bage.md`). [`nest`]
+//! edges are Hylla's to build" — bage's `HYLLA_NODE_CONTRACT.md` at the pinned tag). [`nest`]
 //! recovers the containment tree from byte-range enclosure: because
 //! tree-sitter blocks are well-nested (never partially overlapping) and
 //! `read_blocks` yields them in source order, a block's nearest still-open
