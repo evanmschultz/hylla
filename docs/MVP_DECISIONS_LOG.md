@@ -20758,3 +20758,18 @@ private card appears or vanishes silently.
 
 Broken if: an agent's channel is approved without the person's answer; Hylla launches an agent whose
 channel prompt waits unseen with no board or phone notice.
+
+## DL-712 · ONE-OFF AGENTS RUN HEADLESS (-p), RECOMMENDED; INTERACTIVE AGENTS ARE FEW, STARTED BY HYLLA, AND THE PERSON APPROVES THEIR CHANNEL IN THE TERMINAL HYLLA NOTIFIES THEM OF; NO KEY INJECTION (dev-ruled 2026-10-19, card d3cbad4a, "choice two. we will definitely use -p personally, and recommend that. the ones we use interactively can be started programmatically and humans need to approve … one way we avoid tos issues as an oss maintainer is no injection to approve those things! we just notify user of the terminal hylla started and that it needs the approval"; refines DL-709 item 4 and DL-711)
+
+1. **Headless (`-p`) is the recommended route for one-off agents**, ours included. The workflow definition says
+   which route each step uses; Hylla allows either.
+2. **Interactive agents are few.** Hylla can start them; the person approves the channel prompt in the
+   terminal Hylla started. Hylla tells the person through a card, or however the person's workflow declares,
+   naming that terminal and opening it in one step.
+3. **Hylla never injects keys to answer an approval or trust prompt.** This is how an open-source project
+   stays inside the terms.
+4. **The docs warn** against running many interactive agents on a Claude subscription sign-in, and point to
+   Anthropic's own docs on usage and terms.
+
+Broken if: Hylla answers a prompt by injecting keys; a Hylla-started interactive agent waits on its channel
+prompt with no notice naming its terminal; the docs omit the warning.
