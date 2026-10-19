@@ -865,9 +865,9 @@ pub const HOSTED: &[(&str, &[Tier])] = &[
     ),
     ("frontend-static", &[Tier::FrontendStatic]),
     ("frontend-unit", &[Tier::VitestApp, Tier::VitestMobile]),
-    // The full browser matrix on Linux runners against the real devserver (DL-676 item 3). One
-    // job id for all its shards (`ci_job::E2E_SHARDS`): the map selects or skips them together,
-    // since each shard runs part of the same tier.
+    // The browser tier on a Linux runner against the real devserver (DL-676 item 3): on a pull
+    // request one WebKit project (`ci_job::E2E_PR_PROJECT`, DL-716 item 3). One job id for all its
+    // shards (`ci_job::E2E_SHARDS`): the map selects or skips them together.
     ("e2e", &[Tier::E2e]),
 ];
 
@@ -922,7 +922,7 @@ pub fn mapped_jobs() -> Vec<&'static str> {
 
 /// The hosted jobs the map does not select, each with when it runs instead.
 pub const NOT_MAPPED: &[(&str, &str)] = &[
-    ("coverage", "nightly and on dispatch (DL-591 item 2)"),
+    ("coverage", "weekly and on dispatch (DL-591 item 2, DL-716)"),
     (
         "dependency-guard",
         "every pull request: it judges the dependency change itself",
@@ -930,7 +930,13 @@ pub const NOT_MAPPED: &[(&str, &str)] = &[
     ("upstream-advisories", "weekly and on dispatch"),
     (
         "cache-warm",
-        "a merge into main: it builds the test artifacts and runs no test (DL-676 item 7)",
+        "every merge into main, weekly, and on dispatch, building the test artifacts only when \
+         its cache key misses; it runs no test (DL-676 item 7, DL-716 item 1)",
+    ),
+    (
+        "e2e-full",
+        "weekly, on dispatch, and before a release publishes: the whole browser matrix \
+         (DL-716 item 3)",
     ),
 ];
 
@@ -1042,7 +1048,17 @@ pub fn local_decisions(
             } else {
                 match (r, hosted_job(*t)) {
                     (Ok(w), Some(job)) => Err(format!(
-                        "on the pull request's CI ({job}): {w}; GATE_HEAVY={} runs it here",
+                        "on the pull request's CI ({job}): {w}{}; GATE_HEAVY={} runs it here",
+                        if job == ci_job::E2E {
+                            format!(
+                                "; the pull request runs {} only, and the whole matrix runs \
+                                 locally once per batch (DL-683) and weekly in {}",
+                                ci_job::E2E_PR_PROJECT,
+                                ci_job::E2E_FULL
+                            )
+                        } else {
+                            String::new()
+                        },
                         t.name()
                     )),
                     (Ok(w), None) => Ok(format!(
@@ -1578,6 +1594,41 @@ fn sh_array(name: &str, words: &[String]) -> String {
     format!("{name}=({})", w.join(" "))
 }
 
+/// The nextest filterset selecting exactly `names`, one `package()` per crate, or `None` for no
+/// name. The `=` matcher, because the bare form is a glob and nextest's reference says a built
+/// expression always names its matcher. A filterset is intersected with the profile's
+/// `default-filter`, so the foundation stays out unless a caller passes
+/// `--ignore-default-filter`.
+pub fn package_filterset<S: AsRef<str>>(names: &[S]) -> Option<String> {
+    let parts: Vec<String> = names
+        .iter()
+        .map(|n| format!("package(={})", n.as_ref()))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" | "))
+}
+
+/// The test partitions' selection. They build `--workspace --all-features`, the seed's and the
+/// discovery step's own configuration, so only what the change touched compiles; the filterset
+/// runs only the reached packages. A narrowed run can reach a package with no tests of its own;
+/// that is the truth about the package, so nextest says so and passes. No reached package is no
+/// arguments at all, never an empty filter: the tests tier is skipped then.
+fn test_scope(p: &Plan, ws: &[&Package]) -> Vec<String> {
+    if p.everything.is_some() {
+        return vec!["--workspace".to_owned()];
+    }
+    let names: Vec<&str> = ws
+        .iter()
+        .map(|x| x.name.as_str())
+        .filter(|n| *n != FOUNDATION)
+        .collect();
+    match package_filterset(&names) {
+        Some(filter) => ["--workspace", "-E", &filter, "--no-tests=warn"]
+            .map(str::to_owned)
+            .to_vec(),
+        None => Vec::new(),
+    }
+}
+
 type Decisions = [(Tier, Result<String, String>)];
 
 /// The plan as bash assignments for the gate recipe to `eval`, with `decisions` (the local ones,
@@ -1606,26 +1657,18 @@ pub fn shell(
     }
     let mut ws = p.workspace(pkgs);
     ws.sort_by(|a, b| a.name.cmp(&b.name));
-    let scope = |filter: &dyn Fn(&Package) -> bool, tail: &[&str]| -> Vec<String> {
-        if p.everything.is_some() {
-            return vec!["--workspace".to_owned()];
-        }
-        let mut v: Vec<String> = ws
-            .iter()
-            .filter(|x| filter(x))
+    out.push(sh_array("GATE_TEST_SCOPE", &test_scope(p, &ws)));
+    // rustdoc builds every doctest afresh on each run, so a workspace doctest run would compile
+    // every crate's doctests for one change; the reached libraries alone stay `-p`.
+    let docs: Vec<String> = if p.everything.is_some() {
+        vec!["--workspace".to_owned()]
+    } else {
+        ws.iter()
+            .filter(|x| x.lib)
             .flat_map(|x| ["-p".to_owned(), x.name.clone()])
-            .collect();
-        v.extend(tail.iter().map(|s| (*s).to_owned()));
-        v
+            .collect()
     };
-    out.push(sh_array("GATE_SCOPE", &scope(&|_| true, &[])));
-    // A narrowed run can reach a package with no tests of its own; that is the truth about the
-    // package, so nextest says so and passes. The selection is by package, never by filter.
-    out.push(sh_array(
-        "GATE_TEST_SCOPE",
-        &scope(&|x| x.name != FOUNDATION, &["--no-tests=warn"]),
-    ));
-    out.push(sh_array("GATE_DOC_SCOPE", &scope(&|x| x.lib, &[])));
+    out.push(sh_array("GATE_DOC_SCOPE", &docs));
     out.push(format!(
         "GATE_PARTITIONS={}",
         if p.everything.is_some() { 6 } else { 1 }
@@ -2026,8 +2069,7 @@ fn stamp_scope(pkgs: &Packages, p: &Plan, merge_base: &str) -> serde_json::Value
     let args: Vec<String> = shell(Path::new("/"), pkgs, p, &[], &Err(String::new()))
         .into_iter()
         .filter(|line| {
-            line.starts_with("GATE_SCOPE=")
-                || line.starts_with("GATE_TEST_SCOPE=")
+            line.starts_with("GATE_TEST_SCOPE=")
                 || line.starts_with("GATE_DOC_SCOPE=")
                 || line.starts_with("GATE_VITEST_")
                 || line.starts_with("GATE_PARTITIONS=")
@@ -2215,10 +2257,11 @@ mod tests {
             assert!(!runs.contains("gate-tests") && runs.contains("tests"));
             assert_eq!(p.app, Vitest::Full);
             let sh = shell(&root(), &pkgs, &p, &p.decisions, &Err("a test".to_owned()));
-            assert!(
-                sh.contains(&"GATE_SCOPE=('--workspace')".to_owned()),
-                "{sh:?}"
-            );
+            for var in ["GATE_TEST_SCOPE", "GATE_DOC_SCOPE"] {
+                let line = format!("{var}=('--workspace')");
+                assert!(sh.contains(&line), "{line}: {sh:?}");
+            }
+            assert!(!sh.iter().any(|l| l.contains("package(")), "{sh:?}");
             assert!(sh.contains(&"GATE_PARTITIONS=6".to_owned()), "{sh:?}");
         }
     }
@@ -2520,7 +2563,7 @@ mod tests {
             shell(&root(), &pkgs, &p, &p.decisions, &Err("a test".to_owned())).join("\n");
         script.push_str(
             "\nprintf '%s\\n' \"$GATE_PLAN_DONE\" \"$GATE_RUN_clippy\" \"$GATE_RUN_tool_suites\" \
-             \"${GATE_SCOPE[@]}\" -- \"${GATE_VITEST_APP[@]}\"\n",
+             \"${GATE_TEST_SCOPE[@]}\" -- \"${GATE_VITEST_APP[@]}\"\n",
         );
         let o = Command::new("bash")
             .args(["-c", &script])
@@ -2530,9 +2573,78 @@ mod tests {
         let out = String::from_utf8(o.stdout).unwrap();
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(&lines[..3], ["1", "1", "0"], "{out}");
-        assert!(lines.contains(&"mapeq"), "{out}");
+        let tested: Vec<String> = ws_names(&pkgs, &p)
+            .into_iter()
+            .filter(|n| n != FOUNDATION)
+            .collect();
+        let filter = package_filterset(&tested).expect("mapeq is reached");
+        assert!(filter.contains("package(=mapeq)"), "{filter}");
+        assert_eq!(
+            &lines[3..7],
+            ["--workspace", "-E", filter.as_str(), "--no-tests=warn"],
+            "{out}"
+        );
+        assert_eq!(lines[7], "--", "{out}");
         let odd = root().join("app/src/it's $(odd).ts");
         assert!(lines.contains(&odd.to_str().unwrap()), "{out}");
+    }
+
+    /// The partitions build what the seed and discovery build (`--workspace`) and run exactly the
+    /// reached packages bar the foundation: one `=` matcher per package, joined by `|` only
+    /// between predicates. A change reaching no tested package emits no filter and skips the tier.
+    #[test]
+    fn the_test_scope_filters_the_workspace_to_exactly_the_reached_packages() {
+        let pkgs = real();
+        for files in [
+            &["crates/hylla-findings/src/finding.rs"][..],
+            &["crates/mapeq/src/lib.rs"],
+            &["crates/hylla-model/src/lib.rs"],
+        ] {
+            let p = of(&pkgs, files);
+            assert!(p.everything.is_none(), "{files:?}");
+            let want: BTreeSet<String> = ws_names(&pkgs, &p)
+                .into_iter()
+                .filter(|n| n != FOUNDATION)
+                .collect();
+            assert!(!want.is_empty(), "{files:?}");
+            let sh = shell(&root(), &pkgs, &p, &p.decisions, &Err("a test".to_owned()));
+            let line = sh
+                .iter()
+                .find(|l| l.starts_with("GATE_TEST_SCOPE="))
+                .expect("a test scope line");
+            let filter = package_filterset(&want.iter().collect::<Vec<_>>()).unwrap();
+            assert_eq!(
+                *line,
+                format!(
+                    "GATE_TEST_SCOPE=('--workspace' '-E' {} '--no-tests=warn')",
+                    sh_quote(&filter)
+                ),
+                "{files:?}"
+            );
+            let got: BTreeSet<String> = filter
+                .split(" | ")
+                .map(|part| {
+                    let name = part
+                        .strip_prefix("package(=")
+                        .and_then(|s| s.strip_suffix(')'))
+                        .unwrap_or_else(|| panic!("{part} is not one package(=name)"));
+                    assert!(!name.contains(['|', '(', ')', ' ']), "{part}");
+                    name.to_owned()
+                })
+                .collect();
+            assert_eq!(got, want, "{files:?}");
+            assert_eq!(filter.matches("package(").count(), want.len(), "{filter}");
+            assert!(
+                !sh.iter()
+                    .any(|l| l.contains("'-p'") && l.starts_with("GATE_TEST"))
+            );
+        }
+        let p = of(&pkgs, &["crates/hylla-foundation/src/lib.rs"]);
+        assert!(p.everything.is_none());
+        let sh = shell(&root(), &pkgs, &p, &p.decisions, &Err("a test".to_owned()));
+        assert!(sh.contains(&"GATE_TEST_SCOPE=()".to_owned()), "{sh:?}");
+        assert!(!run_set(&p).contains("tests"), "{:?}", run_set(&p));
+        assert_eq!(package_filterset::<&str>(&[]), None);
     }
 
     /// Every tier the map decides is one the recipe runs through `runs <tier>`, and the recipe
@@ -2554,6 +2666,49 @@ mod tests {
         let named: BTreeSet<String> = Tier::ALL.iter().map(|t| t.name().to_owned()).collect();
         assert_eq!(asked, named);
         assert!(recipe[0].contains("cargo xtask gate-plan --shell"));
+    }
+
+    /// clippy and discovery compile the whole workspace with every feature, the configuration the
+    /// shared seed holds, so a lane's unchanged crates are Fresh; the partitions take the plan's
+    /// filtered scope with the same features. A `-p` scope here rebuilds most crates under other
+    /// feature sets.
+    #[test]
+    fn the_recipe_compiles_at_workspace_scope() {
+        let recipe = recipe().replace("\\\n", " ");
+        let line = |tier: &str| -> String {
+            let head = format!("runs {tier} && step {tier} ");
+            recipe
+                .lines()
+                .find(|l| l.starts_with(&head))
+                .unwrap_or_else(|| panic!("no `{head}` line"))
+                .to_owned()
+        };
+        assert!(
+            line("clippy")
+                .ends_with("cargo clippy --workspace --all-targets --all-features -- -D warnings"),
+            "{}",
+            line("clippy")
+        );
+        assert!(
+            line("discovery").ends_with("cargo nextest run --workspace --all-features --no-run"),
+            "{}",
+            line("discovery")
+        );
+        assert!(
+            !recipe.contains("GATE_SCOPE["),
+            "a -p scope is back in the recipe"
+        );
+        let partition = recipe
+            .lines()
+            .find(|l| l.contains("step \"partition"))
+            .expect("a partition step")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            partition.contains("cargo nextest run \"${GATE_TEST_SCOPE[@]}\" --all-features "),
+            "{partition}"
+        );
     }
 
     /// The one bash block in gate.md that prints the gate's verdict.
@@ -3002,6 +3157,14 @@ mod tests {
         assert!(
             e2e.as_ref()
                 .is_err_and(|w| w.starts_with("on the pull request's CI (e2e)")),
+            "{e2e:?}"
+        );
+        // The pull request runs one project (DL-716 item 3), so the skip says where the rest runs.
+        assert!(
+            e2e.as_ref()
+                .is_err_and(|w| w.contains(ci_job::E2E_PR_PROJECT)
+                    && w.contains(ci_job::E2E_FULL)
+                    && w.contains("DL-683")),
             "{e2e:?}"
         );
         let real = of_tier(&fe, Tier::RealApp);

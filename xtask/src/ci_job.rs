@@ -180,6 +180,38 @@ pub const TAURI_MANIFESTS: &[(&str, &str)] = &[
     ("app/src-tauri/Cargo.toml", "-tauri"),
 ];
 
+/// What both e2e jobs run on. The ingest that seeds the devserver is language-server first, so
+/// the seed needs rust-analyzer.
+const E2E_TOOLS: &[Tool] = &[
+    Tool {
+        what: "node",
+        probe: Probe::OnPath(&["node"]),
+        hint: "install the Node version app/package.json's engines declare",
+    },
+    // The config's webServer starts Vite through `pnpm dev`.
+    Tool {
+        what: "pnpm",
+        probe: Probe::OnPath(&["pnpm"]),
+        hint: "corepack enable (app/package.json's packageManager pins the version)",
+    },
+    Tool {
+        what: "app/node_modules/.bin/playwright",
+        probe: Probe::File("app/node_modules/.bin/playwright"),
+        hint: "cd app && pnpm install --frozen-lockfile, then \
+               node_modules/.bin/playwright install chromium webkit",
+    },
+    Tool {
+        what: "app/node_modules/.bin/tsc",
+        probe: Probe::File("app/node_modules/.bin/tsc"),
+        hint: "cd app && pnpm install --frozen-lockfile",
+    },
+    Tool {
+        what: "rust-analyzer",
+        probe: Probe::Runs("rust-analyzer", &["--version"]),
+        hint: "rustup component add rust-analyzer",
+    },
+];
+
 pub const JOBS: &[Job] = &[
     Job {
         name: "lint",
@@ -332,44 +364,26 @@ pub const JOBS: &[Job] = &[
             },
         ],
     },
-    // The browser tier (DL-676 item 3): Playwright's whole matrix against the real devserver,
-    // which `app/playwright.config.ts` builds, seeds with `fixtures/e2e-seed` through the real
-    // ingest and starts. The ingest is language-server first, so the seed needs rust-analyzer.
+    // The browser tier (DL-676 item 3) against the real devserver, which `app/playwright.config.ts`
+    // builds, seeds with `fixtures/e2e-seed` through the real ingest and starts. A pull request
+    // runs one WebKit project (DL-716 item 3); the whole matrix is `e2e-full`, below.
     Job {
         name: E2E,
         workflow: CI_WORKFLOW,
         host: Host::Any,
         hosted: Hosted::EntryPoint,
         per_push: true,
-        tools: &[
-            Tool {
-                what: "node",
-                probe: Probe::OnPath(&["node"]),
-                hint: "install the Node version app/package.json's engines declare",
-            },
-            // The config's webServer starts Vite through `pnpm dev`.
-            Tool {
-                what: "pnpm",
-                probe: Probe::OnPath(&["pnpm"]),
-                hint: "corepack enable (app/package.json's packageManager pins the version)",
-            },
-            Tool {
-                what: "app/node_modules/.bin/playwright",
-                probe: Probe::File("app/node_modules/.bin/playwright"),
-                hint: "cd app && pnpm install --frozen-lockfile, then \
-                       node_modules/.bin/playwright install chromium webkit",
-            },
-            Tool {
-                what: "app/node_modules/.bin/tsc",
-                probe: Probe::File("app/node_modules/.bin/tsc"),
-                hint: "cd app && pnpm install --frozen-lockfile",
-            },
-            Tool {
-                what: "rust-analyzer",
-                probe: Probe::Runs("rust-analyzer", &["--version"]),
-                hint: "rustup component add rust-analyzer",
-            },
-        ],
+        tools: E2E_TOOLS,
+    },
+    // By name only: weekly, on dispatch, and called by the release before it publishes. A local
+    // run of the whole matrix is `GATE_HEAVY=e2e` (`pnpm test:e2e`), once per batch (DL-683).
+    Job {
+        name: E2E_FULL,
+        workflow: E2E_FULL_WORKFLOW,
+        host: Host::Any,
+        hosted: Hosted::EntryPoint,
+        per_push: false,
+        tools: E2E_TOOLS,
     },
     Job {
         name: "coverage",
@@ -426,12 +440,21 @@ pub const JOBS: &[Job] = &[
 pub const UPSTREAM_ADVISORIES: &str = "upstream-advisories";
 /// The build-only job on main.
 pub const CACHE_WARM: &str = "cache-warm";
-/// The hosted browser tier.
+/// The hosted browser tier on a pull request: one WebKit project (DL-716 item 3).
 pub const E2E: &str = "e2e";
+/// The whole browser matrix: weekly, on dispatch, and before a release publishes (DL-716 item 3).
+pub const E2E_FULL: &str = "e2e-full";
+pub const E2E_FULL_WORKFLOW: &str = ".github/workflows/e2e-full.yml";
+/// The one Playwright project a pull request runs. An exact name, never a wildcard: Playwright
+/// refuses an exact name no project carries ("Project(s) … not found"), while a wildcard runs
+/// whatever names match it, so a project renamed into or out of the pattern changes what a pull
+/// request runs with no error. [`e2e_project_problems`] holds it to `app/playwright.config.ts`.
+pub const E2E_PR_PROJECT: &str = "webkit-1280x800";
 
 /// The Playwright configs `pnpm test:e2e` runs, in its order: the main matrix, the quiet board,
-/// and the stale list. No `--project` and no `--grep`: the hosted job
-/// runs every project of each config, the whole matrix (DL-676 item 3).
+/// and the stale list. No `--project` and no `--grep`: the full job runs every project of each
+/// config, the whole matrix (DL-676 item 3). A pull request runs only the first, narrowed to
+/// [`E2E_PR_PROJECT`].
 pub const E2E_CONFIGS: [&str; 3] = [
     "playwright.config.ts",
     "playwright.quiet.config.ts",
@@ -445,11 +468,24 @@ pub const E2E_CONFIGS: [&str; 3] = [
 /// a test that fails every time.
 const E2E_FAIL_ON_FLAKY: &str = "--fail-on-flaky-tests";
 
-/// How many hosted jobs the e2e matrix is split across. One 2-core runner cannot finish the whole
-/// matrix inside a job's time limit; each shard is its own runner, and together they still run
-/// every test of every config. `workflow_drift` holds ci.yml's shard list and each shard's
+/// How many hosted jobs a pull request's e2e run is split across. One: `webkit-1280x800` measured
+/// about 20 minutes of test time against about 10.5 minutes of fixed setup per shard, so a second
+/// shard would add a setup's runner-minutes and not shorten the pull request, whose test job
+/// already takes longer. `workflow_drift` holds ci.yml's shard list and each shard's
 /// [`E2E_SHARD_ENV`] to this number.
-pub const E2E_SHARDS: u32 = 6;
+pub const E2E_SHARDS: u32 = 1;
+
+/// How many hosted jobs the whole matrix ([`E2E_FULL`]) is split across. One 2-core runner cannot
+/// finish it inside a job's time limit; each shard is its own runner, and together they still run
+/// every test of every config. `workflow_drift` holds e2e-full.yml's shard list to this number.
+pub const E2E_FULL_SHARDS: u32 = 6;
+
+/// What an e2e run covers: a pull request's one project, or the whole matrix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum E2eScope {
+    PullRequest,
+    Full,
+}
 
 /// The one shard a hosted e2e job runs, as `<index>/<total>` (Playwright's `--shard` form).
 /// Unset or empty runs every test unsharded, which is what a local `ci-job e2e` and the local
@@ -614,9 +650,11 @@ fn e2e_bins_problems(src: &str) -> Vec<String> {
     out
 }
 
-/// The hosted e2e job and the warm build against what the app declares: `pnpm test:e2e`'s
-/// script and the Playwright config's builds. In `ci-job lint` (workflow drift), because a change
-/// to either file is front end, which runs no xtask test locally or on the pull request (DL-440).
+/// The hosted e2e jobs and the warm build against what the app declares: the full job against
+/// `pnpm test:e2e`'s script, the pull request's project against the Playwright config, and the
+/// warm build against the config's builds. In `ci-job lint` (workflow drift), because a change to
+/// any of these files is front end, which runs no xtask test locally or on the pull request
+/// (DL-440).
 pub fn e2e_parity_problems(root: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let script = std::fs::read_to_string(root.join("app/package.json"))
@@ -628,14 +666,99 @@ pub fn e2e_parity_problems(root: &Path) -> Vec<String> {
                 .map(str::to_owned)
                 .ok_or_else(|| format!("no `{E2E_SCRIPT}` script"))
         });
-    match (script, job(E2E)) {
-        (Ok(s), Some(j)) => out.extend(e2e_script_problems(&s, &steps(j, root))),
-        (Err(why), _) => out.push(format!("app/package.json: {why}")),
-        (_, None) => out.push(format!("no ci-job named {E2E}")),
+    match script {
+        Ok(s) => out.extend(e2e_script_problems(
+            &s,
+            &e2e_steps(root, None, E2eScope::Full),
+        )),
+        Err(why) => out.push(format!("app/package.json: {why}")),
+    }
+    match std::fs::read_to_string(root.join(PLAYWRIGHT_CONFIG)) {
+        Ok(src) => out.extend(e2e_project_problems(&src)),
+        Err(e) => out.push(format!("{PLAYWRIGHT_CONFIG}: {e}")),
     }
     match std::fs::read_to_string(root.join(E2E_BINS)) {
         Ok(src) => out.extend(e2e_bins_problems(&src)),
         Err(e) => out.push(format!("{E2E_BINS}: {e}")),
+    }
+    out
+}
+
+/// The main Playwright config, whose projects the pull request's one is read against.
+const PLAYWRIGHT_CONFIG: &str = "app/playwright.config.ts";
+
+/// How the config names its WebKit projects, one per `[width, height]` in the list before it.
+const WEBKIT_TEMPLATE: &str = "name: `webkit-${width}x${height}`";
+
+/// The WebKit project names `src` builds: one per `[width, height]` pair in the list mapped onto
+/// [`WEBKIT_TEMPLATE`], or why they cannot be read.
+fn webkit_projects(src: &str) -> std::result::Result<Vec<String>, String> {
+    let at = src
+        .find(WEBKIT_TEMPLATE)
+        .ok_or_else(|| format!("no `{WEBKIT_TEMPLATE}` project template"))?;
+    let list = src[..at]
+        .rsplit_once("...[")
+        .map(|(_, list)| list)
+        .filter(|l| l.contains("].map(([width, height])"))
+        .ok_or("no `...[[w, h], ...].map(([width, height])` list before the template")?;
+    let mut names = Vec::new();
+    for pair in list.split('[').skip(1) {
+        let Some(inner) = pair.split(']').next() else {
+            continue;
+        };
+        let nums: Vec<&str> = inner.split(',').map(str::trim).collect();
+        if let [w, h] = nums.as_slice()
+            && w.bytes().all(|b| b.is_ascii_digit())
+            && h.bytes().all(|b| b.is_ascii_digit())
+            && !w.is_empty()
+            && !h.is_empty()
+        {
+            names.push(format!("webkit-{w}x{h}"));
+        }
+    }
+    let body = &src[at..];
+    let body = &body[..body.find("}))").unwrap_or(body.len())];
+    if !body.contains("devices[\"Desktop Safari\"]") {
+        return Err("the `webkit-` projects do not use `devices[\"Desktop Safari\"]`".to_owned());
+    }
+    Ok(names)
+}
+
+/// The names in `src`'s `CHROMIUM_VIEWPORTS` list.
+fn chromium_projects(src: &str) -> Vec<String> {
+    src.split_once("CHROMIUM_VIEWPORTS = [")
+        .and_then(|(_, rest)| rest.split("];").next())
+        .map(|list| {
+            list.split("name: \"")
+                .skip(1)
+                .filter_map(|s| s.split('"').next())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Where [`E2E_PR_PROJECT`] is not exactly one WebKit project of `src` (app/playwright.config.ts):
+/// a name no WebKit project carries runs something else or nothing, and a Chromium project of the
+/// same name would run Chromium on the pull request too.
+pub fn e2e_project_problems(src: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    match webkit_projects(src) {
+        Err(why) => out.push(format!(
+            "{PLAYWRIGHT_CONFIG}: {why}, so the pull request's project {E2E_PR_PROJECT} cannot \
+             be read as WebKit"
+        )),
+        Ok(names) if !names.iter().any(|n| n == E2E_PR_PROJECT) => out.push(format!(
+            "{PLAYWRIGHT_CONFIG}: the WebKit projects are {names:?}; the pull request runs \
+             {E2E_PR_PROJECT} (E2E_PR_PROJECT in xtask/src/ci_job.rs)"
+        )),
+        Ok(_) => {}
+    }
+    if chromium_projects(src).iter().any(|n| n == E2E_PR_PROJECT) {
+        out.push(format!(
+            "{PLAYWRIGHT_CONFIG}: a Chromium project is named {E2E_PR_PROJECT}, so the pull \
+             request would run Chromium too"
+        ));
     }
     out
 }
@@ -673,7 +796,7 @@ const E2E_BINARY_BUILDS: [&[&str]; 3] = [
     &["build", "-p", "hylla-cli", "--bin", "hylla"],
 ];
 
-/// The `-p` arguments for the test job from [`TEST_PACKAGES_ENV`]'s value: `None` runs the
+/// The package names the test job runs, from [`TEST_PACKAGES_ENV`]'s value: `None` runs the
 /// whole workspace. Only a list of names narrows; anything else is the whole workspace.
 fn test_scope(value: Option<&str>) -> Option<Vec<String>> {
     let v = value
@@ -761,8 +884,8 @@ fn bans_files(root: &Path) -> Result<()> {
 }
 
 /// Lint's one whole-workspace build. The local gate runs `lint` without it
-/// ([`LINT_NO_CLIPPY`]) and lints only the packages the change reaches (DL-440); hosted CI runs
-/// it always.
+/// ([`LINT_NO_CLIPPY`]) and runs the same clippy as its own `clippy` tier only when the change
+/// reaches a workspace package (DL-440); hosted CI runs it always.
 const WORKSPACE_CLIPPY: &[&str] = &[
     "clippy",
     "--all-targets",
@@ -971,8 +1094,9 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
             .chain(E2E_BINARY_BUILDS)
             .map(|args| cmd(root, "cargo", args))
             .collect(),
-        E2E => match e2e_shard(std::env::var(E2E_SHARD_ENV).ok().as_deref()) {
-            Ok(shard) => e2e_steps(root, shard),
+        E2E | E2E_FULL => match e2e_shard(std::env::var(E2E_SHARD_ENV).ok().as_deref()) {
+            Ok(shard) if job.name == E2E => e2e_steps(root, shard, E2eScope::PullRequest),
+            Ok(shard) => e2e_steps(root, shard, E2eScope::Full),
             Err(_) => vec![task("e2e shard", e2e_shard_refused)],
         },
         // Clippy here and nowhere else: the lint job's clippy is `--workspace`, which cannot see a
@@ -1044,16 +1168,27 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
 }
 
 /// `pnpm test:e2e` without the script indirection, which has masked an exit status: the e2e
-/// type-check, then each config's whole matrix, or `shard`'s part of it (`None`: all of it).
-/// Runs are independent, so one red run cannot hide another run's verdict.
+/// type-check, then the runs `scope` names, each whole or `shard`'s part of it (`None`: all of
+/// it). [`E2eScope::Full`] runs each config's whole matrix, every run always, as the script's do,
+/// so one red run cannot hide another run's verdict; [`E2eScope::PullRequest`] runs the main
+/// config's [`E2E_PR_PROJECT`] alone.
+///
 /// Each config is sharded by itself, so every shard runs its part of each and the shards together
 /// run every test of each. A shard a small config's tests do not reach runs none of them and
-/// passes: Playwright 1.61.1 raises "No tests found" only for an unsharded run, so a config that
-/// matched nothing at all is caught by the unsharded local run, not by a shard.
-fn e2e_steps(root: &Path, shard: Option<(u32, u32)>) -> Vec<Step> {
+/// passes: Playwright raises "No tests found" only for an unsharded run (1.64.1's runner skips
+/// it whenever `config.shard` is set). So a total of one passes no `--shard` at all, keeping that
+/// refusal armed for the one-shard pull request run.
+fn e2e_steps(root: &Path, shard: Option<(u32, u32)>, scope: E2eScope) -> Vec<Step> {
     let app = root.join("app");
     let bin = app.join("node_modules/.bin");
-    let shard = shard.map(|(i, n)| format!("--shard={i}/{n}"));
+    let shard = shard
+        .filter(|(_, n)| *n > 1)
+        .map(|(i, n)| format!("--shard={i}/{n}"));
+    let project = format!("--project={E2E_PR_PROJECT}");
+    let (configs, narrow): (&[&str], Option<&str>) = match scope {
+        E2eScope::Full => (&E2E_CONFIGS, None),
+        E2eScope::PullRequest => (&E2E_CONFIGS[..1], Some(project.as_str())),
+    };
     let mut out = vec![in_dir(
         cmd(
             root,
@@ -1062,8 +1197,9 @@ fn e2e_steps(root: &Path, shard: Option<(u32, u32)>) -> Vec<Step> {
         ),
         app.clone(),
     )];
-    for config in E2E_CONFIGS {
+    for &config in configs {
         let mut args = vec!["test", "-c", config, E2E_FAIL_ON_FLAKY];
+        args.extend(narrow);
         args.extend(shard.as_deref());
         out.push(independent(in_dir(
             cmd(root, bin.join("playwright"), &args),
@@ -1074,9 +1210,9 @@ fn e2e_steps(root: &Path, shard: Option<(u32, u32)>) -> Vec<Step> {
     out
 }
 
-/// The test job's steps for `scope` (`None`: the whole workspace). A narrowed scope runs its
-/// packages alone, a package without tests being a warning rather than a failure, and the
-/// foundation ratchet only when the scope names its package.
+/// The test job's steps for `scope` (`None`: the whole workspace). A narrowed scope builds the
+/// whole workspace and runs its packages alone, a package without tests being a warning rather
+/// than a failure, and the foundation ratchet only when the scope names its package.
 fn test_steps(root: &Path, scope: Option<Vec<String>>) -> Vec<Step> {
     let mut out = Vec::new();
     let (packages, foundation_runs): (Vec<String>, bool) = match &scope {
@@ -1106,26 +1242,25 @@ fn test_steps(root: &Path, scope: Option<Vec<String>>) -> Vec<Step> {
                 "--no-fail-fast",
             ],
         ));
-    } else if !packages.is_empty() {
-        let mut p: Vec<&str> = Vec::new();
-        for n in &packages {
-            p.extend(["-p", n.as_str()]);
-        }
-        let head = ["nextest", "run", "--locked", "--all-features"];
-        let build: Vec<&str> = head
-            .iter()
-            .copied()
-            .chain(p.iter().copied())
-            .chain(["--no-run"])
-            .collect();
-        let run: Vec<&str> = head
-            .iter()
-            .copied()
-            .chain(p.iter().copied())
-            .chain(["--no-tests=warn", "--no-fail-fast"])
-            .collect();
-        out.push(cmd(root, "cargo", &build));
-        out.push(cmd(root, "cargo", &run));
+    } else if let Some(filter) = gate_map::package_filterset(&packages) {
+        // The build is the whole workspace's, as the cache-warm job makes it, so a pull request
+        // reuses main's cached units; the filterset runs only the selected packages.
+        out.push(cmd(root, "cargo", &TEST_BUILD));
+        out.push(cmd(
+            root,
+            "cargo",
+            &[
+                "nextest",
+                "run",
+                "--locked",
+                "--all-features",
+                "--workspace",
+                "-E",
+                &filter,
+                "--no-tests=warn",
+                "--no-fail-fast",
+            ],
+        ));
     }
     if foundation_runs {
         // Red by design until the founding ingest lands; the verdict is the known-red ratchet.
@@ -1740,15 +1875,31 @@ pub(crate) mod tests {
             );
         }
         let l = test_labels(Some("mapeq hylla-search"));
-        assert!(
-            l.iter().any(|s| s
-                == "cargo nextest run --locked --all-features -p mapeq -p hylla-search \
-                    --no-tests=warn --no-fail-fast"),
+        assert_eq!(
+            l,
+            [
+                format!("cargo {}", TEST_BUILD.join(" ")),
+                "cargo nextest run --locked --all-features --workspace \
+                 -E package(=mapeq) | package(=hylla-search) --no-tests=warn --no-fail-fast"
+                    .to_owned(),
+                "tree leaks".to_owned(),
+            ],
             "{l:?}"
         );
-        assert!(!l.iter().any(|s| s.contains("--workspace")), "{l:?}");
-        assert!(!l.iter().any(|s| s.contains("ratchet")), "{l:?}");
-        assert_eq!(l.last().map(String::as_str), Some("tree leaks"));
+        assert!(!l.iter().any(|s| s.contains(" -p ")), "{l:?}");
+        assert!(!l.iter().any(|s| s.contains("--exclude")), "{l:?}");
+        // The foundation named beside another package stays out of the filter and runs its
+        // ratchet.
+        let l = test_labels(Some("mapeq hylla-foundation"));
+        assert!(
+            l.iter()
+                .any(|s| s.ends_with("-E package(=mapeq) --no-tests=warn --no-fail-fast")),
+            "{l:?}"
+        );
+        assert!(
+            l.iter().any(|s| s == "foundation known-red ratchet"),
+            "{l:?}"
+        );
         // The foundation alone runs its ratchet and no nextest.
         let l = test_labels(Some("hylla-foundation"));
         assert_eq!(l, ["foundation known-red ratchet", "tree leaks"]);
@@ -1803,11 +1954,11 @@ pub(crate) mod tests {
         assert_eq!(read, [["build", "-p", "x"]]);
     }
 
-    /// DL-676 item 3: the hosted e2e job runs every config whole, every project, with nothing
-    /// narrowing the matrix, and one red run cannot hide another run.
+    /// DL-676 item 3, DL-716 item 3: the full e2e job runs every config whole, every project,
+    /// with nothing narrowing the matrix, and one red run cannot hide another run.
     #[test]
     fn the_e2e_job_runs_the_whole_matrix_of_every_config() {
-        let s = e2e_steps(&root(), None);
+        let s = e2e_steps(&root(), None, E2eScope::Full);
         let labels: Vec<&str> = s.iter().map(|s| s.label.as_str()).collect();
         assert!(
             labels[0].ends_with("node_modules/.bin/tsc --noEmit -p tsconfig.e2e.json"),
@@ -1835,18 +1986,19 @@ pub(crate) mod tests {
         }
     }
 
-    /// A hosted shard runs its part of every config, each still failing on a flake and still
-    /// independent, and nothing else narrows the run; the shards' parts are 1..=total of one
-    /// total. A malformed shard value is refused, never read as "run everything".
+    /// A hosted shard of the full matrix runs its part of every config, each still failing on a
+    /// flake and still independent, and nothing else narrows the run; the shards' parts are
+    /// 1..=total of one total. A malformed shard value is refused, never read as "run everything".
     #[test]
     fn an_e2e_shard_runs_its_part_of_every_config_and_nothing_narrower() {
-        for i in 1..=E2E_SHARDS {
-            let s = e2e_steps(&root(), Some((i, E2E_SHARDS)));
+        for i in 1..=E2E_FULL_SHARDS {
+            let s = e2e_steps(&root(), Some((i, E2E_FULL_SHARDS)), E2eScope::Full);
             let labels: Vec<&str> = s.iter().map(|s| s.label.as_str()).collect();
             assert!(labels[0].ends_with("tsc --noEmit -p tsconfig.e2e.json"));
             for config in E2E_CONFIGS {
                 let want = format!(
-                    "playwright test -c {config} --fail-on-flaky-tests --shard={i}/{E2E_SHARDS}"
+                    "playwright test -c {config} --fail-on-flaky-tests \
+                     --shard={i}/{E2E_FULL_SHARDS}"
                 );
                 let step = s
                     .iter()
@@ -1887,7 +2039,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// The hosted e2e job is `pnpm test:e2e` run by xtask (DL-676 item 3), so the two must name
+    /// The full e2e job is `pnpm test:e2e` run by xtask (DL-676 item 3), so the two must name
     /// the same configs in the same order, with nothing narrowing the script's runs either: a
     /// config added to the script and not to [`E2E_CONFIGS`] would run locally and never on CI.
     #[test]
@@ -1898,7 +2050,7 @@ pub(crate) mod tests {
             .as_str()
             .expect("app/package.json has a test:e2e script")
             .to_owned();
-        let s = e2e_steps(&root(), None);
+        let s = e2e_steps(&root(), None, E2eScope::Full);
         assert_eq!(e2e_script_problems(&script, &s), Vec::<String>::new());
         // Each drift is named: a config the job lacks, a reordering, a narrowed run, another
         // type-check.
@@ -1946,6 +2098,118 @@ pub(crate) mod tests {
         assert_eq!(order, ["b.ts", "playwright.config.ts"]);
         assert!(e2e_script_plan("tsc -p e && npx playwright test").is_err());
         assert!(e2e_script_plan("tsc -p e").is_err());
+    }
+
+    /// The other projects of app/playwright.config.ts, none of which a pull request may run.
+    const NOT_ON_A_PULL_REQUEST: [&str; 5] = [
+        "mobile-375x667",
+        "tablet-768x1024",
+        "desktop-1280x800",
+        "webkit-375x667",
+        "webkit-768x1024",
+    ];
+
+    /// DL-716 item 3 as ruled: a pull request runs `webkit-1280x800` and nothing else, named
+    /// exactly so a missing project is refused, in one unsharded run so Playwright's "No tests
+    /// found" stays armed (it is skipped whenever `--shard` is set). The quiet and stale configs
+    /// have no WebKit project, so they run only in the full matrix.
+    #[test]
+    fn a_pull_request_runs_only_webkit_1280x800() {
+        assert_eq!(E2E_SHARDS, 1, "a pull request's e2e run is one shard");
+        let want = "playwright test -c playwright.config.ts --fail-on-flaky-tests \
+                    --project=webkit-1280x800";
+        for shard in [None, Some((1, E2E_SHARDS))] {
+            let s = e2e_steps(&root(), shard, E2eScope::PullRequest);
+            let labels: Vec<&str> = s.iter().map(|s| s.label.as_str()).collect();
+            assert_eq!(labels.len(), 3, "{shard:?}: {labels:?}");
+            assert!(
+                labels[0].ends_with("tsc --noEmit -p tsconfig.e2e.json"),
+                "{labels:?}"
+            );
+            assert!(labels[1].ends_with(want), "{shard:?}: {labels:?}");
+            assert_eq!(labels[2], "tree leaks");
+            for l in &labels {
+                for config in &E2E_CONFIGS[1..] {
+                    assert!(!l.contains(config), "{l} runs {config}");
+                }
+                assert!(
+                    !l.contains('*'),
+                    "{l}: a wildcard runs whatever names match it"
+                );
+                for other in NOT_ON_A_PULL_REQUEST {
+                    assert!(!l.contains(other), "{l} runs {other}");
+                }
+                for narrowing in ["--grep", "--shard", "--last-failed", "--only"] {
+                    assert!(!l.contains(narrowing), "{l}");
+                }
+            }
+        }
+        // `ci-job e2e` itself, with no shard variable, is the pull request's run.
+        let unsharded: Vec<String> = e2e_steps(&root(), None, E2eScope::PullRequest)
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(labels(E2E), unsharded);
+    }
+
+    /// The pull request's project name is read against app/playwright.config.ts: a WebKit project
+    /// of that size must exist under the `webkit-` template, with WebKit's device, and no Chromium
+    /// project may carry the name. Each mutation below is red, and red through the lint's parity
+    /// check, not only through this function.
+    #[test]
+    fn the_pull_request_project_is_held_to_the_playwright_config() {
+        let src = std::fs::read_to_string(root().join("app/playwright.config.ts")).unwrap();
+        assert_eq!(e2e_project_problems(&src), Vec::<String>::new());
+        for (from, to) in [
+            (
+                "name: `webkit-${width}x${height}`",
+                "name: `safari-${width}x${height}`",
+            ),
+            ("[1280, 800],", "[1280, 720],"),
+            (
+                "{ name: \"desktop-1280x800\"",
+                "{ name: \"webkit-1280x800\"",
+            ),
+            ("devices[\"Desktop Safari\"]", "devices[\"Desktop Chrome\"]"),
+        ] {
+            let mutated = src.replacen(from, to, 1);
+            assert_ne!(mutated, src, "{from}: the mutation must apply");
+            assert!(
+                !e2e_project_problems(&mutated).is_empty(),
+                "{from} -> {to} passed"
+            );
+            let d = tempfile::tempdir().unwrap();
+            for f in ["app/package.json", "app/tests/e2e-bins.ts"] {
+                let to = d.path().join(f);
+                std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+                std::fs::copy(root().join(f), to).unwrap();
+            }
+            std::fs::write(d.path().join("app/playwright.config.ts"), &mutated).unwrap();
+            let p = e2e_parity_problems(d.path());
+            assert!(
+                p.iter().any(|m| m.contains(E2E_PR_PROJECT)),
+                "{from}: {p:?}"
+            );
+        }
+        assert!(!e2e_project_problems("").is_empty());
+    }
+
+    /// The whole matrix still has a home (DL-716 item 3): `e2e-full`, registered to its own
+    /// workflow, off the push path, running exactly what `pnpm test:e2e` runs, split six ways.
+    #[test]
+    fn e2e_full_is_registered_off_the_push_path() {
+        let j = job(E2E_FULL).expect("e2e-full is registered");
+        assert_eq!(j.workflow, E2E_FULL_WORKFLOW);
+        assert!(!j.per_push, "the full matrix never runs per push");
+        assert!(j.host == Host::Any);
+        let tools = |j: &Job| j.tools.iter().map(|t| t.what).collect::<Vec<_>>();
+        assert_eq!(tools(j), tools(job(E2E).unwrap()));
+        let whole: Vec<String> = e2e_steps(&root(), None, E2eScope::Full)
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(labels(E2E_FULL), whole);
+        assert_eq!(E2E_FULL_SHARDS, 6);
     }
 
     /// The local gate's lint drops exactly lint's whole-workspace clippy, which it runs over the
@@ -2044,7 +2308,7 @@ pub(crate) mod tests {
     /// as one deleted.
     #[test]
     fn every_suite_job_ends_with_the_tree_leak_check() {
-        for name in ["test", "tauri-suites", "coverage", E2E] {
+        for name in ["test", "tauri-suites", "coverage", E2E, E2E_FULL] {
             let s = steps(job(name).unwrap(), &root());
             let last = s.last().unwrap_or_else(|| panic!("{name} runs nothing"));
             assert_eq!(

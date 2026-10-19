@@ -1,14 +1,14 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
-
 import { expect, test } from "@playwright/test";
 import {
   collectBrowserErrors,
   collectConsoleErrors,
   collectPageErrors,
 } from "./console-collectors";
+import { test as strict, expect as strictExpect } from "./strict-page";
 
 /**
  * POSITIVE CONTROLS plus RANGING LOCK for `console-collectors.ts`. A negative
@@ -29,6 +29,8 @@ const MERGED_PAGE_MARKER = "HYLLA_POSCTL_MERGED_PAGE_9f21";
 const SOURCED_CONSOLE_MARKER = "HYLLA_POSCTL_SOURCED_CONSOLE_9f21";
 const FALLBACK_CONSOLE_MARKER = "HYLLA_POSCTL_FALLBACK_CONSOLE_9f21";
 const CHILD_FRAME_MARKER = "HYLLA_POSCTL_CHILDFRAME_CONSOLE_9f21";
+const STRICT_CONSOLE_MARKER = "HYLLA_POSCTL_STRICT_CONSOLE_9f21";
+const STRICT_PAGE_MARKER = "HYLLA_POSCTL_STRICT_PAGE_9f21";
 
 const SPEC_DIR = import.meta.dirname;
 
@@ -453,4 +455,96 @@ test.describe("console + pageerror collector control", () => {
       `browser error listeners outside ${COLLECTOR_MODULE}; these sites bypass the positive controls in this file — route them through the shared collectors`,
     ).toEqual([]);
   });
+});
+
+/**
+ * POSITIVE CONTROLS for `strict-page.ts`: a page that logs a console error or
+ * throws a page error turns the test red, and only an error the test names
+ * passes. Each `fail` case is expected to go red in the fixture's teardown; if
+ * the teardown stops failing the test, Playwright reports that case as an
+ * unexpected pass.
+ */
+strict.describe("strict page control", () => {
+  strict.beforeEach(({ browserErrors: _ }, testInfo) => {
+    strict.skip(
+      testInfo.project.name !== "desktop-1280x800",
+      "fixture wiring is viewport-agnostic; one project",
+    );
+  });
+
+  strict.fail(
+    "a failed module request keeps its URL and HTTP status in failure evidence",
+    async ({ page, browserErrors }) => {
+      await page.route("**/module-diagnostic-control.js", (route) =>
+        route.fulfill({
+          status: 503,
+          contentType: "text/javascript",
+          body: "",
+        }),
+      );
+      await page.goto("/kanban.html");
+      await page.evaluate(async () => {
+        try {
+          const moduleUrl = "/module-diagnostic-control.js";
+          await import(/* @vite-ignore */ moduleUrl);
+        } catch {
+          console.error("module diagnostic control failed");
+        }
+      });
+      await strictExpect
+        .poll(() => browserErrors.seen.join("\n"))
+        .toContain("module diagnostic control failed");
+    },
+  );
+
+  strict.fail(
+    "a console error turns the test red",
+    async ({ page, browserErrors }) => {
+      await page.goto("about:blank");
+      await page.evaluate((m) => console.error(m), STRICT_CONSOLE_MARKER);
+      await strictExpect
+        .poll(() => browserErrors.seen)
+        .toContain(STRICT_CONSOLE_MARKER);
+    },
+  );
+
+  strict.fail(
+    "a page error turns the test red",
+    async ({ page, browserErrors }) => {
+      await page.goto("about:blank");
+      await page.evaluate((m) => {
+        setTimeout(() => {
+          throw new Error(m);
+        }, 0);
+      }, STRICT_PAGE_MARKER);
+      await strictExpect
+        .poll(() => browserErrors.seen)
+        .toContain(STRICT_PAGE_MARKER);
+    },
+  );
+
+  strict(
+    "an error the test names passes, and is still seen",
+    async ({ page, browserErrors }) => {
+      browserErrors.expect(new RegExp(`^${STRICT_CONSOLE_MARKER}$`));
+      await page.goto("about:blank");
+      await page.evaluate((m) => console.error(m), STRICT_CONSOLE_MARKER);
+      await strictExpect
+        .poll(() => browserErrors.seen)
+        .toContain(STRICT_CONSOLE_MARKER);
+    },
+  );
+
+  strict.fail(
+    "a named error lets no other error through",
+    async ({ page, browserErrors }) => {
+      browserErrors.expect(new RegExp(`^${STRICT_CONSOLE_MARKER}$`));
+      await page.goto("about:blank");
+      await page.evaluate((m) => console.error(m), STRICT_CONSOLE_MARKER);
+      await page.evaluate((m) => console.error(m), STRICT_PAGE_MARKER);
+      await strictExpect
+        .poll(() => browserErrors.seen)
+        .toContain(STRICT_PAGE_MARKER);
+    },
+  );
 });

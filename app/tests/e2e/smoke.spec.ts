@@ -1,5 +1,5 @@
-import { expect, test } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, test } from "./strict-page";
 import { installTauriStub } from "./tauri-stub";
 
 /**

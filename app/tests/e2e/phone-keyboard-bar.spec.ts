@@ -1,12 +1,6 @@
 import { copyFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import {
-  expect,
-  type Locator,
-  type Page,
-  type TestInfo,
-  test,
-} from "@playwright/test";
+import type { Locator, Page, TestInfo } from "@playwright/test";
 import { BACKEND, SETTINGS_ROUTES, transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
@@ -16,6 +10,7 @@ import {
   mountPhoneHandling,
   showKeyboard,
 } from "./fake-keyboard";
+import { expect, NO_DESKTOP, test } from "./strict-page";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 import { workWrite, workWrites } from "./work-writes";
 
@@ -1129,8 +1124,11 @@ for (const size of [
 
 test("the terminal's Compose keeps the terminal's own keys, with no second bar", async ({
   page,
+  browserErrors,
 }, info) => {
   phoneAndTabletOnly(info);
+  // Mounted with no desktop: the terminal modules' listens are refused.
+  browserErrors.expect(NO_DESKTOP);
   await page.goto("/kanban.html", { waitUntil: "load" });
   await page.addScriptTag({
     type: "module",

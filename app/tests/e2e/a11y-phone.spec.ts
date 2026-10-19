@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { boardDigest } from "../../src/lib/boardSync";
 import {
   answerCommands,
@@ -21,6 +21,7 @@ import {
 } from "./a11y-scan";
 import { phoneOrigin, stopPhoneVite } from "./phone-vite";
 import { pressOn } from "./press-on";
+import { expect, test } from "./strict-page";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 import { installTauriStub } from "./tauri-stub";
 
@@ -68,6 +69,8 @@ type Screen = {
   reach: (page: Page) => Promise<void>;
   /** Whether this state is meant to draw an error surface. */
   hasError: boolean;
+  /** The console error the state's answers provoke on purpose, if any. */
+  logs?: RegExp;
 };
 
 const SCREENS: readonly Screen[] = [
@@ -158,6 +161,7 @@ const SCREENS: readonly Screen[] = [
       ).toBeVisible();
     },
     hasError: true,
+    logs: /^hylla: this device's stored pairing is unreadable:.*pin: 3 bytes/,
   },
 ];
 
@@ -194,11 +198,13 @@ for (const scheme of ["light", "dark"] as const) {
     for (const screen of SCREENS) {
       test(`phone ${screen.name}: zero WCAG A/AA and target-size violations`, async ({
         page,
+        browserErrors,
       }, testInfo) => {
         test.skip(
           testInfo.project.name !== "mobile-375x667",
           "phone screens are judged at phone widths inside this one project",
         );
+        if (screen.logs) browserErrors.expect(screen.logs);
         for (const phone of PHONES) {
           await page.setViewportSize(phone);
           await openPhone(page, screen);
@@ -249,6 +255,14 @@ async function openPhoneSettings(page: Page): Promise<void> {
     wsl_list_distros: [],
     // The desktop's terminals, as the link carries them to the phone.
     pty_sessions: terminalSessions(Date.now()),
+    // The same computer's running terminals, as the phone lists them: the
+    // desktop always answers a list, never null.
+    remote_sessions: [1, 2].map((id) => ({
+      id,
+      cols: 80,
+      rows: 24,
+      shell_pid: 40_000 + id,
+    })),
     // The browser leg's answer: no theme authority serves this page.
     theme_authority_snapshot: null,
     // The phone app's own identity, which About shows.

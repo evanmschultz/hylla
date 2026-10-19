@@ -888,6 +888,43 @@ describe("mobile entry", () => {
     );
   });
 
+  // A kept name is read as the computer's own answer is: blanks around it go,
+  // and a name that is only blanks names nothing, never "on " and a gap. A
+  // blank or unreadable name kept under another fingerprint never costs this
+  // computer its own.
+  for (const [names, said] of [
+    [
+      { [PINNED.fingerprint]: "  Mac-104\t" },
+      "Unlock to reach Hylla on Mac-104.",
+    ],
+    [{ [PINNED.fingerprint]: "   " }, "Unlock to reach Hylla."],
+    [
+      { blank: "  ", unreadable: 42, [PINNED.fingerprint]: "Mac-104" },
+      "Unlock to reach Hylla on Mac-104.",
+    ],
+  ] as const) {
+    it(`locked, kept names ${JSON.stringify(names)} read ${JSON.stringify(said)}`, async () => {
+      const link = new FakeNativeLink();
+      link.paired = PINNED;
+      link.lock = { locked: true, enabled: true };
+      mockPhoneShell({
+        files: {
+          [PHONE_STORE]: { computer_names: names },
+        },
+        link,
+        answer: (cmd) => {
+          if (cmd === "plugin:app|name") return "Hylla Dev";
+          return undefined;
+        },
+      });
+      const App = await freshMobileApp();
+      render(<App />);
+
+      await screen.findByRole("heading", { name: /hylla is locked/i });
+      expect(screen.getByText(said)).toBeTruthy();
+    });
+  }
+
   // The lock screen draws before the app, whose theme follows the device. A
   // switch to light while it shows must reach it: left dark, the status bar
   // turns light and its black clock sits on black.

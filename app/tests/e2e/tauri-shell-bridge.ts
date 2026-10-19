@@ -346,6 +346,36 @@ export async function installTauriShellBridge(
           // What the desktop answers everywhere but Windows.
           case "wsl_list_distros":
             return [];
+          // `WatchLeaseResponse` (src/modules/explorer/lib/watch.ts): the
+          // desktop takes every watch asked for and lets each go when asked.
+          case "fs_watch_add":
+            return {
+              outcomes: (
+                args.leaseRequests as Array<{
+                  requestId: string;
+                  leaseId: string;
+                  path: string;
+                }>
+              ).map((r) => ({
+                requestId: r.requestId,
+                leaseId: r.leaseId,
+                status: "accepted",
+                canonical: r.path,
+                message: null,
+              })),
+            };
+          case "fs_watch_remove":
+            return {
+              outcomes: (
+                (args.leaseReleases as Array<{ leaseId: string }>) ?? []
+              ).map((r) => ({
+                requestId: null,
+                leaseId: r.leaseId,
+                status: "accepted",
+                canonical: null,
+                message: null,
+              })),
+            };
           // This page starts no shell (`pty_open` answers null below), so the
           // terminal service the bridge stands in for holds none.
           case "pty_sessions":

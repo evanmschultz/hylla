@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cliEnv, serveFolder, workWrite, workWrites } from "../e2e/work-writes";
+import { withLinksDiagnostic } from "./links-diagnostic";
+import { openScratchFile } from "./scratch-file";
 import { OPEN_PALETTE, WebDriver } from "./webdriver";
 
 /**
@@ -157,10 +159,12 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
     await dismissNotices();
     await showBoard();
     await wd.click(
-      await wd.until(
-        "the card on the board",
-        () => wd.find(`[data-board-card-id="${cardId}"]`),
-        30_000,
+      await withLinksDiagnostic(wd, { home: HOME as string, cardId }, () =>
+        wd.until(
+          "the card on the board",
+          () => wd.find(`[data-board-card-id="${cardId}"]`),
+          30_000,
+        ),
       ),
     );
     await wd.until("the card open", async () =>
@@ -219,9 +223,19 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
     // The same Markdown in a file: the file list opens on HOME.
     const row = (p: string) => `[role="tree"] [data-fs-path="${p}"]`;
     await wd.click(
-      await wd.until("this run's folder", () => wd.find(row(root)), 30_000),
+      await withLinksDiagnostic(
+        wd,
+        { home: HOME as string, paths: [root, file] },
+        () => wd.until("this run's folder", () => wd.find(row(root)), 30_000),
+      ),
     );
-    await wd.click(await wd.until("the file", () => wd.find(row(file))));
+    await wd.click(
+      await withLinksDiagnostic(
+        wd,
+        { home: HOME as string, paths: [root, file] },
+        () => wd.until("the file", () => wd.find(row(file))),
+      ),
+    );
     const preview = await wd.until(
       "the file rendered",
       () =>
@@ -2039,17 +2053,14 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       // the file list, so no file the links name is touched.
       const scratch = path.join(project, "space.rs");
       writeFileSync(scratch, "fn main() {}\n");
-      const row = (p: string) => `[role="tree"] [data-fs-path="${p}"]`;
-      for (const dir of [root, project]) {
-        const folded = await wd.run<boolean>(
-          `const r = document.querySelector(arguments[0]);
-           return !!r && r.getAttribute("aria-expanded") === "false";`,
-          row(dir),
-        );
-        if (folded) await wd.click((await wd.find(row(dir))) as string);
-      }
-      await wd.click(
-        await wd.until("the scratch file", () => wd.find(row(scratch)), 30_000),
+      await withLinksDiagnostic(
+        wd,
+        {
+          home: HOME as string,
+          paths: [root, project, scratch],
+          cardId: card.node_id,
+        },
+        () => openScratchFile(wd, root, project, scratch),
       );
       // Clicked into, as a person starts typing in it. An earlier run's
       // editor can still be open, laid out and holding the same text, so

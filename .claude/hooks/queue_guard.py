@@ -3,9 +3,13 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 
 import cargo_target_guard as shell
+
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools'))
+import worktrees  # noqa: E402
 
 # One registry owns the heavy command vocabulary. Unknown cargo work is heavy too.
 HEAVY = {
@@ -53,7 +57,21 @@ def lane_args(argv):
     return None
 
 
-def reason(command, background, subagent=False):
+def from_main(cwd):
+    """True when `cwd` is in the main checkout: there `run <job>` names no lane, so the queue
+    suggestion must be `run --main <job>`. Anything unreadable keeps the lane form."""
+    try:
+        top = subprocess.run(['git', '-C', cwd, 'rev-parse', '--show-toplevel'],
+                             capture_output=True, text=True, timeout=10)
+        if top.returncode:
+            return False
+        top = os.path.realpath(top.stdout.strip())
+        return top == worktrees.primary_checkout(top)
+    except (OSError, subprocess.TimeoutExpired, worktrees.WorktreeError):
+        return False
+
+
+def reason(command, background, subagent=False, cwd=None):
     out = shell.Analysis()
     heavy, queued = [], []
 
@@ -71,9 +89,11 @@ def reason(command, background, subagent=False):
                 if '--repo'.startswith(option) and len(option) > 2:
                     rest = rest[1:] if equals else rest[2:]
             if rest[:1] == ['run']:
+                # `--main` changes only where the command starts; the queue admits it the same.
+                words = rest[2:] if rest[1:2] == ['--main'] else rest[1:]
                 if os.path.realpath(path) not in TRUSTED_RUNNERS:
                     heavy.append(argv)
-                elif len(rest) >= 3 and re.fullmatch('[a-z0-9-]+', rest[1]):
+                elif len(words) >= 2 and re.fullmatch('[a-z0-9][a-z0-9-]*', words[0]):
                     queued.append(argv)
                 else:
                     heavy.append(argv)
@@ -114,7 +134,8 @@ def reason(command, background, subagent=False):
         return 'Cannot inspect shell input for heavy work; put the entire shell inside the queue. ' + GUIDANCE
     if heavy:
         runner = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'tools', 'lanes.py'))
-        wrapped = 'python3 -B ' + shlex.quote(runner) + ' run <job> -- bash -c ' + shlex.quote(command)
+        verb = ' run --main <job> -- ' if from_main(cwd or os.getcwd()) else ' run <job> -- '
+        wrapped = 'python3 -B ' + shlex.quote(runner) + verb + 'bash -c ' + shlex.quote(command)
         return f'Heavy work must use the run queue. Use {wrapped}. ' + GUIDANCE
     if queued and background is not True and not subagent:
         return 'Queued runs must use Bash run_in_background:true. ' + GUIDANCE
@@ -127,7 +148,8 @@ def main():
         return
     data = payload.get('tool_input', {})
     denied = reason(data.get('command', ''), data.get('run_in_background'),
-                    subagent=bool(payload.get('agent_id') or payload.get('agent_type')))
+                    subagent=bool(payload.get('agent_id') or payload.get('agent_type')),
+                    cwd=payload.get('cwd'))
     if denied:
         print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse',
               'permissionDecision': 'deny', 'permissionDecisionReason': denied}}))

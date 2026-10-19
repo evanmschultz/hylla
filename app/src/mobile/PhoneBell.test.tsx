@@ -121,7 +121,15 @@ beforeEach(() => {
   });
 });
 
-afterEach(async () => {
+afterEach(async ({ task }) => {
+  if (task.result?.state === "fail")
+    console.error("phone bell failure diagnostic", {
+      link: linkStatus(),
+      asked: desktop.asked,
+      notices: shown().map((notice) => notice.id),
+      told: toldErrors(),
+      visible: document.visibilityState,
+    });
   cleanup();
   await sleep(20);
   await bellSettled();
