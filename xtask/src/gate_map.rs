@@ -1574,7 +1574,8 @@ pub fn shell(
         out.push(format!("GATE_RUN_{var}={on}"));
         out.push(format!("GATE_WHY_{var}={}", sh_quote(why)));
     }
-    let ws = p.workspace(pkgs);
+    let mut ws = p.workspace(pkgs);
+    ws.sort_by(|a, b| a.name.cmp(&b.name));
     let scope = |filter: &dyn Fn(&Package) -> bool, tail: &[&str]| -> Vec<String> {
         if p.everything.is_some() {
             return vec!["--workspace".to_owned()];
@@ -1692,7 +1693,7 @@ pub fn changed_paths(root: &Path, base: &str) -> Result<Vec<String>> {
 const USAGE: &str = "usage: cargo xtask gate-plan [--base <rev>] [--path <p>...] \
      [--shell [--heavy <tier,...|all>] [--no-stamps] | --github-output [--event <github event>]] \
      | --backend [--path <p>...] \
-     | --record --tree <tree id or ''> --gate <GATE_NAME> --tiers <tier,...>";
+     | --record --tree <tree id or ''> --gate <GATE_NAME> --tiers <tier,...> --scope <JSON> --head <commit>";
 
 /// The plan for the change set since `base`'s merge-base with HEAD (the working tree included),
 /// the root lock and manifest compared against that merge-base. `None` when there is no base:
@@ -1752,9 +1753,21 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let mut tree: Option<String> = None;
     let mut gate: Option<String> = None;
     let mut tiers: Option<String> = None;
+    let mut recorded_scope: Option<String> = None;
+    let mut recorded_head: Option<String> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
+            "--head" => {
+                recorded_head = Some(
+                    it.next()
+                        .context("gate-plan: --head needs a commit")?
+                        .clone(),
+                )
+            }
+            "--scope" => {
+                recorded_scope = Some(it.next().context("gate-plan: --scope needs JSON")?.clone())
+            }
             "--no-stamps" => no_stamps = true,
             "--record" => record = true,
             // Empty is meaningful for these three: a dirty start, or a gate that ran no tier.
@@ -1817,10 +1830,24 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         if shell_out || github || backend || base_arg.is_some() || !paths.is_empty() {
             bail!("gate-plan: --record takes only --tree, --gate and --tiers\n{USAGE}");
         }
-        gate_stamp::record(root, &tree, &gate, &[tiers])?;
+        let scope: serde_json::Value =
+            serde_json::from_str(&recorded_scope.context("gate-plan: --record needs --scope")?)?;
+        if !scope.is_object() || scope["merge_base"].as_str().is_none() {
+            bail!("gate-plan: invalid scope");
+        }
+        let expected_head = recorded_head.context("gate-plan: --record needs --head")?;
+        if ci_job::git(root, &["rev-parse", "HEAD"])?.as_deref() != Some(expected_head.as_str()) {
+            bail!("gate-plan: HEAD moved during the gate run");
+        }
+        gate_stamp::record_scoped(root, &tree, &gate, &[tiers], &scope)?;
         return Ok(());
     }
-    if tree.is_some() || gate.is_some() || tiers.is_some() {
+    if tree.is_some()
+        || gate.is_some()
+        || tiers.is_some()
+        || recorded_scope.is_some()
+        || recorded_head.is_some()
+    {
         bail!("gate-plan: --tree, --gate and --tiers go with --record\n{USAGE}");
     }
     if no_stamps && !shell_out {
@@ -1855,6 +1882,14 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         );
     }
     let pkgs = Packages::load(root)?;
+    let resolved_base = match base_arg.as_deref() {
+        Some(rev) => {
+            ci_job::git(root, &["merge-base", "HEAD", rev])?.context("gate-plan: no merge-base")?
+        }
+        None => ci_job::local_base(root)?
+            .map(|(_, mb)| mb)
+            .unwrap_or_default(),
+    };
     let (label, n, p) = match (&event, base_arg.as_deref()) {
         (Some(e), _) if e != "pull_request" => {
             let p = plan_with(
@@ -1875,12 +1910,12 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             ("the paths named by --path".to_owned(), paths.len(), p)
         }
         (Some(_), None) => bail!("gate-plan: a pull_request event needs --base <base sha>"),
-        (_, Some(rev)) => {
-            let (label, changed, p) = plan_since(root, &pkgs, Some(rev))?;
+        (_, Some(_)) => {
+            let (label, changed, p) = plan_since(root, &pkgs, Some(&resolved_base))?;
             (label, changed.len(), p)
         }
         (None, None) => {
-            let base = ci_job::local_base(root)?;
+            let base = (!resolved_base.is_empty()).then_some(("resolved base", &resolved_base));
             let (label, changed, p) =
                 plan_since(root, &pkgs, base.as_ref().map(|(_, mb)| mb.as_str()))?;
             let label = match &base {
@@ -1890,7 +1925,20 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             (label, changed.len(), p)
         }
     };
-    let (tree, stamp, local) = local_plan(root, &p, &heavy, shell_out, no_stamps)?;
+    let mut scope = stamp_scope(&pkgs, &p, &resolved_base);
+    // Only the shell plan executes shared binaries from the base tip, not its merge-base.
+    let backend_commit = if shell_out {
+        let backend_ref = base_arg.as_deref().unwrap_or("origin/main");
+        let commit = ci_job::git(root, &["rev-parse", "--verify", backend_ref])?
+            .context("gate-plan: backend ref has no commit")?;
+        scope["backend_base"] = serde_json::json!(commit);
+        Some(commit)
+    } else {
+        None
+    };
+    let (tree, mut stamp, _) = local_plan(root, &p, &heavy, shell_out, no_stamps)?;
+    match_scope(&mut stamp, &scope);
+    let local = local_decisions(&p, &heavy, stamp.as_ref());
     for line in report(&pkgs, &p, &label, n, &local) {
         eprintln!("{line}");
     }
@@ -1909,6 +1957,22 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             (Ok(t), None) => eprintln!("gate-plan: tree {} carries no stamp", short(t)),
             (Err(why), _) => eprintln!("gate-plan: no stamp applies: {why}"),
         }
+        println!(
+            "GATE_HEAD={}",
+            sh_quote(&ci_job::git(root, &["rev-parse", "HEAD"])?.context("gate-plan: no HEAD")?)
+        );
+        println!(
+            "GATE_BACKEND_COMMIT={}",
+            sh_quote(
+                backend_commit
+                    .as_deref()
+                    .context("gate-plan: no shell backend commit")?
+            )
+        );
+        println!(
+            "GATE_STAMP_SCOPE={}",
+            sh_quote(&serde_json::to_string(&scope)?)
+        );
         for line in shell(root, &pkgs, &p, &local, &tree) {
             println!("{line}");
         }
@@ -1919,6 +1983,47 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn match_scope(stamp: &mut Option<gate_stamp::Stamp>, scope: &serde_json::Value) {
+    if let Some(s) = stamp {
+        s.passes.retain(|pass| pass.scope == *scope);
+    }
+}
+
+/// Uses the recipe's own argument builder so scope and execution cannot disagree.
+fn stamp_scope(pkgs: &Packages, p: &Plan, merge_base: &str) -> serde_json::Value {
+    let args: Vec<String> = shell(Path::new("/"), pkgs, p, &[], &Err(String::new()))
+        .into_iter()
+        .filter(|line| {
+            line.starts_with("GATE_SCOPE=")
+                || line.starts_with("GATE_TEST_SCOPE=")
+                || line.starts_with("GATE_DOC_SCOPE=")
+                || line.starts_with("GATE_VITEST_")
+                || line.starts_with("GATE_PARTITIONS=")
+        })
+        .collect();
+    let config: BTreeMap<&str, Option<String>> = [
+        "RUSTFLAGS",
+        "CARGO_ENCODED_RUSTFLAGS",
+        "CARGO_BUILD_TARGET",
+        "CARGO_PROFILE_TEST_DEBUG",
+        "CARGO_INCREMENTAL",
+        "NEXTEST_PROFILE",
+        "CI",
+        "HYLLA_E2E_REUSE_SERVER",
+        "XTASK_CI_E2E_SHARD",
+    ]
+    .into_iter()
+    .map(|key| (key, std::env::var(key).ok()))
+    .collect();
+    serde_json::json!({
+        "merge_base": merge_base,
+        "arguments": args,
+        "environment": config,
+        "features": ["workspace:all-features", "tauri:default", "mobile:default", "real-app:wdio,tauri/custom-protocol"],
+        "config": "tracked recipe and tier configuration are bound by the tree id",
+    })
 }
 
 type LocalPlan = (
@@ -3111,6 +3216,51 @@ mod tests {
         assert!(gone.lock.is_err() && gone.manifest.is_err());
     }
 
+    #[test]
+    fn stamp_scope_binds_packages_files_features_and_resolved_base() {
+        let package = |name: &str| Package {
+            name: name.to_owned(),
+            dir: format!("crates/{name}/"),
+            graph: Graph::Workspace,
+            lib: true,
+            deps: Vec::new(),
+        };
+        let pkgs = Packages(vec![package("a"), package("b")], BTreeMap::new());
+        let a = of(&pkgs, &["crates/a/src/lib.rs"]);
+        let ab = of(&pkgs, &["crates/a/src/lib.rs", "crates/b/src/lib.rs"]);
+        let scope = stamp_scope(&pkgs, &a, &"a".repeat(40));
+        assert_ne!(scope, stamp_scope(&pkgs, &ab, &"a".repeat(40)));
+        let mut stamped = stamp_of(&["tests"]);
+        stamped.passes[0].scope = scope.clone();
+        let mut candidate = Some(stamped.clone());
+        match_scope(&mut candidate, &stamp_scope(&pkgs, &ab, &"a".repeat(40)));
+        let decisions = local_decisions(&ab, &BTreeSet::new(), candidate.as_ref());
+        assert!(
+            decisions
+                .iter()
+                .find(|(t, _)| *t == Tier::Tests)
+                .unwrap()
+                .1
+                .is_ok()
+        );
+        let mut candidate = Some(stamped.clone());
+        match_scope(&mut candidate, &stamp_scope(&pkgs, &a, &"b".repeat(40)));
+        assert!(candidate.unwrap().passed("tests").is_none());
+        let mut candidate = Some(stamped);
+        match_scope(&mut candidate, &scope);
+        assert!(candidate.unwrap().passed("tests").is_some());
+        assert_ne!(scope, stamp_scope(&pkgs, &a, &"b".repeat(40)));
+        let reversed = Packages(vec![package("b"), package("a")], BTreeMap::new());
+        let same = of(&reversed, &["crates/a/src/lib.rs", "crates/b/src/lib.rs"]);
+        assert_eq!(
+            stamp_scope(&pkgs, &ab, "base"),
+            stamp_scope(&reversed, &same, "base")
+        );
+        let mut other = of(&pkgs, &["crates/a/src/lib.rs"]);
+        other.app = Vitest::Related(["app/src/a.ts".to_owned()].into());
+        assert_ne!(scope, stamp_scope(&pkgs, &other, &"a".repeat(40)));
+    }
+
     fn stamp_of(tiers: &[&str]) -> gate_stamp::Stamp {
         gate_stamp::Stamp {
             tree: "a".repeat(40),
@@ -3119,6 +3269,7 @@ mod tests {
                 head: "b".repeat(40),
                 gate: "hylla-gate-lane-x".to_owned(),
                 tiers: tiers.iter().map(|t| (*t).to_owned()).collect(),
+                scope: serde_json::Value::Null,
             }],
         }
     }
@@ -3264,6 +3415,8 @@ mod tests {
         let tail = recipe_verdict_tail();
         let base = [
             ("GATE_TREE", "t"),
+            ("GATE_STAMP_SCOPE", "{}"),
+            ("GATE_HEAD", "h"),
             ("GATE_NAME", "hylla-gate-lane-x"),
             ("GATE_RAN", "tests"),
             ("GATE_TARGET", "/nowhere"),
@@ -3280,7 +3433,7 @@ mod tests {
         let (out, log) = with_fake_cargo(&script, &passing, "", 0);
         assert_eq!(
             log.trim(),
-            "xtask gate-plan --record --tree t --gate hylla-gate-lane-x --tiers tests",
+            "xtask gate-plan --record --tree t --gate hylla-gate-lane-x --tiers tests --scope {} --head h",
             "a passing run records its pass once"
         );
         assert!(out.contains("GATE_RESULT: PASS"), "{out}");

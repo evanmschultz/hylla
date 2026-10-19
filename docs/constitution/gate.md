@@ -127,7 +127,9 @@ CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job> CARGO_BUILD_JOBS=4 \
 - **A tree a passing gate already tested is not tested again (DL-676 item 4).** A passing run
   records the tiers it ran against HEAD's tree, in `<git common dir>/hylla-gate-stamps/<tree>.json`
   (`xtask/src/gate_stamp.rs`), so every worktree reads the same records. A later run on the SAME
-  clean tree skips those tiers and names the stamp. Any difference runs them: an edit, an untracked
+  clean tree skips those tiers only when the resolved merge-base, tested package and vitest
+  arguments, features and tier environment match. It names the stamp. Legacy tier-only records do
+  not apply. The tree also binds the tracked recipe and tier config. Any difference runs them: an edit, an untracked
   file, or a commit that changes a byte. A run that starts with changes records nothing. A lane's
   check runs this recipe, so when the lane reaches main with the same tree, the gate on main skips
   what the lane already passed. `GATE_NO_STAMPS=1` runs everything the map selects.
@@ -232,7 +234,8 @@ while any lane holds unmerged commits with no standing lease or keep, and names 
 
 **LAND THROUGH A PULL REQUEST (DL-675).** After `GATE_RESULT: PASS` on local main's exact head, run
 `python3 -B .claude/tools/land.py pr`. It refuses unless this recipe recorded a PASS for that exact
-commit (the stamp above). It pushes the batch branch `land/<sha12>` with `--no-verify` (DL-436
+commit, with a distinct `e2e-full` tier. Only a successful full local e2e command requested with
+`GATE_HEAVY=e2e` (or `all`) adds that tier; a light PASS does not. It pushes the batch branch `land/<sha12>` with `--no-verify` (DL-436
 item 2), opens one pull request into main, and waits, bounded by `--timeout`, until the check named
 `ci-result` has passed on that head SHA and no required check is pending or red. It then merges
 with `gh pr merge --merge --match-head-commit <sha>`, never `--auto` and never `--admin`, and
@@ -447,14 +450,14 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # A checkout that differs from the base's TIP only in what the map calls prose or front end runs
 # real-app and e2e on the base's shared prebuilt binaries and compiles no Rust (DL-591 item 3):
 # `shared` here, else `lane`. The map's xtask builds in the gate's own dir.
-GATE_BACKEND="$(env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-backend --checkout . --base "${GATE_BASE:-origin/main}")" \
+GATE_BACKEND="$(env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-backend --checkout . --base "$GATE_BACKEND_COMMIT")" \
   || { echo "GATE_RESULT: FAIL (no backend decision)"; exit 1; }
 GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_card_drop) | binary(real_app_card_drop_entropy) | binary(real_app_board_control) | binary(real_app_board_specs) | binary(real_app_settings_request)'
 if runs real-app; then
   step real-app-frontend env -C app pnpm build
   if [ "$GATE_BACKEND" = shared ]; then
     step real-app-files env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-tier real-app --checkout . \
-      --base "${GATE_BASE:-origin/main}" --filter "$GATE_REALAPP_FILTER"
+      --base "$GATE_BACKEND_COMMIT" --filter "$GATE_REALAPP_FILTER"
   else
     step real-app-files env CARGO_TARGET_DIR="$GATE_TAURI" \
       HYLLA_REALAPP_BIN="$GATE_TAURI/debug/hylla-app" cargo nextest run \
@@ -465,11 +468,29 @@ fi
 # `test:e2e` type-checks only the e2e project; the src project is `frontend-static`'s, above. Its
 # devserver sits on hylla-fe-api, so a change reaching that crate runs it (DL-440 item 4).
 if runs e2e; then
+  # Caller-supplied binaries cannot prove the backend of this head.
+  if [ -n "${HYLLA_E2E_PREBUILT_DIR:-}" ]; then
+    printf 'GATE_RESULT: FAIL (unmanaged HYLLA_E2E_PREBUILT_DIR)\n'
+    exit 1
+  fi
+  if [ "${HYLLA_E2E_REUSE_SERVER:-}" = 1 ]; then
+    printf 'GATE_RESULT: FAIL (unmanaged HYLLA_E2E_REUSE_SERVER)\n'
+    exit 1
+  fi
+  E2E_FAILURES_BEFORE="$GATE_FAILURES"
   if [ "$GATE_BACKEND" = shared ]; then
-    step e2e env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-tier e2e --checkout . --base "${GATE_BASE:-origin/main}"
+    step e2e env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-tier e2e --checkout . --base "$GATE_BACKEND_COMMIT"
   else
     step e2e env -C app CARGO_TARGET_DIR="$GATE_TARGET" pnpm test:e2e
   fi
+  # Only this completed, unfiltered full command can prove the local matrix ran.
+  case ",${GATE_HEAVY:-}," in
+    *,e2e,*|*,all,*)
+      if [ "$GATE_FAILURES" = "$E2E_FAILURES_BEFORE" ]; then
+        GATE_RAN="${GATE_RAN:+$GATE_RAN,}e2e-full"
+      fi
+      ;;
+  esac
 fi
 
 # LAST, after every suite: a .profraw or a nested .hylla/ dir in the tree is a run that wrote
@@ -481,7 +502,7 @@ runs tree-leaks && step tree-leaks env CARGO_TARGET_DIR="$GATE_TARGET" cargo xta
 # record is what `land.py pr` asks for before it opens a pull request. A tree that moved during the
 # run fails the gate: its tests read bytes no tree id names. A run that started with changes records
 # nothing and says so.
-[ -z "$GATE_FAILURES" ] && step stamp env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-plan --record --tree "$GATE_TREE" --gate "$GATE_NAME" --tiers "$GATE_RAN"
+[ -z "$GATE_FAILURES" ] && step stamp env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-plan --record --tree "$GATE_TREE" --gate "$GATE_NAME" --tiers "$GATE_RAN" --scope "$GATE_STAMP_SCOPE" --head "$GATE_HEAD"
 GATE_DONE=1
 if [ -n "$GATE_FAILURES" ]; then
   printf 'GATE_RESULT: FAIL%b\n' "$GATE_FAILURES"; false
