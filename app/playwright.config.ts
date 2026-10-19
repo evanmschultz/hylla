@@ -384,7 +384,7 @@ export default defineConfig({
   globalSetup: "./tests/global-setup.ts",
   fullyParallel: true,
   grepInvert: STALE_BOARD_CASE,
-  forbidOnly: !!process.env.CI,
+  forbidOnly: true,
   retries: process.env.CI ? 1 : 0,
   repeatEach: isFe3bCanonicalRun ? 3 : 1,
   reporter: "list",
