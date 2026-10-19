@@ -411,7 +411,7 @@ Read `docs/constitution/process.md` §6 before committing or auditing a delegate
 ## 7. Code understanding — GRAPHIFY-FIRST (HARD RULE)
 
 - `graphify query`/`path`/`explain` to LOCATE, then read the real bytes; then rust-analyzer and
-  `rg`. bage contract = `HYLLA_NODE_CONTRACT.md` at the PINNED tag, never `main`.
+  `rg`. When the file and the exact text are already known, read or search them directly (DL-705). bage contract = `HYLLA_NODE_CONTRACT.md` at the PINNED tag, never `main`.
 - Lane hooks rebuild a checkout's graph on every move of HEAD; before every dispatch, and on a
   stale refusal, run `lanegraph.py wait <checkout>`. Never `graphify hook install`.
 - Graphify is TEMPORARY scaffolding for code, removed once Hylla dogfoods at parity (topological

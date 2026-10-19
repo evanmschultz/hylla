@@ -20664,3 +20664,15 @@ cannot be limited by time.
 
 Broken if: a builder works cards one at a time when they could run together; a heavy run starts above the
 threshold; a waiting agent exits instead of waiting; the queue's limit is hard-coded.
+
+## DL-705 · WHEN THE FILE AND THE EXACT TEXT ARE ALREADY KNOWN, AN AGENT MAY READ OR SEARCH DIRECTLY, WITHOUT GRAPHIFY FIRST (dev-ruled 2026-10-19, card de5ac8f3, question "When the file and the exact text are already known, may agents skip graphify and search or read directly? (rec yes)", answer "Yes"; narrows HYLLA.md §7)
+
+1. **Graphify-first stays the rule for LOCATING code**: finding where something lives, what uses it, and what
+   a change can break (DL-628).
+2. **When the file and the exact text are already known**, an agent reads that file or searches that text
+   directly. A graphify call adds nothing there.
+3. Graphify stays temporary scaffolding until Hylla dogfoods at parity (DL-173). Hylla is a likely win over
+   graphify for finding code, not yet proven by a benchmark (DL-348 item 9).
+
+Broken if: an agent skips graphify to locate code whose place it did not know; a check counts a known-file
+read as a graphify-first violation.
