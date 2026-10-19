@@ -1003,7 +1003,12 @@ def materialized_inputs(checkout):
 
 
 def prepare_inputs(checkout, target, set_name, preparing=False):
-    """Reuse only seed-identical materialized inputs; uncertainty leaves the clone unready."""
+    """Reuse only seed-identical materialized inputs; uncertainty leaves the clone unready.
+
+    Preparation runs at new and real reseed. Git merge writes changed files with current mtimes.
+    Direct Cargo trusts later mtimes; manually backdating a later edit is unsupported. Ordinary
+    edits and backdated changes present before preparation stay distinct.
+    """
     stamp = read_stamp(target, preparing=preparing)
     if not stamp or not stamp.get("inputs"):
         raise LaneError(f"{target}: seed has no materialized input identity; refresh it first")

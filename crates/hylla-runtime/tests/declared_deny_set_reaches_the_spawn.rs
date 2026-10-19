@@ -32,7 +32,7 @@ const PROGRAM: &str = "deny-set-program";
 
 /// The repo root, resolved from the manifest — nextest gives no cwd guarantee.
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    Path::new(hylla_config::source_root::test_package_dir_str()).join("../..")
 }
 
 /// Declares the deny set `name` through the real write door and returns the name a route stores.

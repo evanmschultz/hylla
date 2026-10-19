@@ -1538,10 +1538,10 @@ pub(crate) mod test_support {
     /// [`Spawned::outrun_viewers`] makes a viewer fall behind.
     pub(crate) fn resize_listener(id: u32, flood: Flood, on_data: Channel<Response>) -> Spawned {
         let mut program = CommandBuilder::new("node");
-        program.arg(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/resize_listener.mjs"
-        ));
+        program.arg(
+            std::path::Path::new(hylla_config::source_root::test_package_dir_str())
+                .join("tests/fixtures/resize_listener.mjs"),
+        );
         if matches!(flood, Flood::AtStart) {
             program.arg("flood");
         }

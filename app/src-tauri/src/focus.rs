@@ -881,7 +881,7 @@ mod tests {
     /// each one.
     #[test]
     fn nothing_in_the_backend_activates_the_app_but_this_module() {
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let src = Path::new(hylla_config::source_root::test_package_dir_str()).join("src");
         let hits = callers(&src, &["rs"], &BACKEND_CALLS, &["src/focus.rs"]);
         assert!(
             hits.is_empty(),
@@ -991,7 +991,7 @@ mod tests {
     /// module or a call gated on the build running unseen.
     #[test]
     fn nothing_in_the_backend_shows_a_window_ungated() {
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let src = Path::new(hylla_config::source_root::test_package_dir_str()).join("src");
         let hits = callers(&src, &["rs"], &SHOW_CALLS, &["src/focus.rs"]);
         let (open, stale) = ungated(&hits, &GATED_SHOWS);
         assert!(
@@ -1006,7 +1006,7 @@ mod tests {
     /// to, so every app this crate builds is told through [`at_launch`].
     #[test]
     fn every_app_built_here_asks_before_activating_at_launch() {
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let src = Path::new(hylla_config::source_root::test_package_dir_str()).join("src");
         let own = ["src/focus.rs"];
         let builders = callers(&src, &["rs"], &["tauri::Builder::default()"], &own);
         assert!(!builders.is_empty(), "no app builder found to check");
@@ -1031,7 +1031,7 @@ mod tests {
     /// rule, and the permissions for the direct calls are never granted.
     #[test]
     fn nothing_in_the_page_pulls_a_window_forward_directly() {
-        let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let app = Path::new(hylla_config::source_root::test_package_dir_str()).join("..");
         let mut hits: Vec<String> = callers(
             &app.join("src"),
             &["ts", "tsx"],
@@ -1048,7 +1048,8 @@ mod tests {
         .into_iter()
         .filter(|h| !h.contains(".test."))
         .collect();
-        let caps = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let caps =
+            Path::new(hylla_config::source_root::test_package_dir_str()).join("capabilities");
         hits.extend(callers(
             &caps,
             &["json"],

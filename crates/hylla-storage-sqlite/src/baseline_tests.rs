@@ -29,7 +29,7 @@ const VECTOR_TOLERANCE: f64 = 1e-6;
 const STORED_VECTORS: i64 = 17;
 
 fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../hylla-test-support/fixtures")
+    Path::new(hylla_test_support::test_package_dir_str()).join("../hylla-test-support/fixtures")
 }
 
 fn baseline() -> Json {

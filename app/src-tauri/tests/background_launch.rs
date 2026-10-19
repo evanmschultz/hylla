@@ -203,7 +203,7 @@ fn violations(files: &[(String, String)]) -> Vec<String> {
 /// at the top, and the shared modules they declare (`background/mod.rs`),
 /// whose names for `Command` reach every suite using them.
 fn suites() -> Vec<(String, String)> {
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let top = Path::new(hylla_config::source_root::test_package_dir_str()).join("tests");
     let mut files = Vec::new();
     let mut dirs = vec![top.clone()];
     while let Some(dir) = dirs.pop() {

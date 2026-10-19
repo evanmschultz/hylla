@@ -4722,7 +4722,7 @@ mod tests {
     }
 
     fn lockfile_fixture(rel: &str) -> Vec<u8> {
-        let path = Utf8Path::new(env!("CARGO_MANIFEST_DIR"))
+        let path = Utf8Path::new(hylla_config::source_root::test_package_dir_str())
             .join("../hylla-deps/tests/fixtures/lockfiles")
             .join(rel);
         std::fs::read(&path).unwrap_or_else(|e| panic!("read fixture {path}: {e}"))
@@ -9135,8 +9135,8 @@ while True:
             }
         }
         let dir = TempDir::new().expect("tempdir");
-        let fixture =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/foundation");
+        let fixture = std::path::Path::new(hylla_config::source_root::test_package_dir_str())
+            .join("../../fixtures/foundation");
         copy(&fixture, dir.path());
         dir
     }

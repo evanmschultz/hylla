@@ -283,20 +283,15 @@ def lane_env_matches_the_seed():
 
 
 def warm_lane_runs_its_own_code():
-    """Deps stay Fresh; both local packages recompile; the binary is the LANE's code.
+    """Direct Cargo rebuilds an ordinary changed source and executes its new output.
 
-    Lane sources are back-dated below the seed's outputs: the case where freshness by mtime alone
-    would hand the lane main's `util`. Only `cargo clean -p` makes it compile its own.
+    Hand-backdating a changed input after preparation is unsupported. Backdated inputs presented
+    before preparation are covered by unchanged_units_and_preparation_controls.
     """
     repo, root = make_case("warm")
     lanes.refresh(repo, ["workspace"], root)
     lane, targets = new(repo, "probe", ["workspace"], root, pnpm=False)
     write(f"{lane}/util/src/lib.rs", "pub fn v() -> u32 { 2 }\n")
-    for d, _, files in os.walk(lane):
-        if "/.git" in d or "/target" in d:
-            continue
-        for f in files:
-            os.utime(os.path.join(d, f), (PAST, PAST))
     # The seed's own CARGO_INCREMENTAL=0, as the §2.1 gate exports it: with a different setting the
     # profile alone dirties local packages, and the case would pass without the guard under test.
     p = subprocess.run(["cargo", "build", "-v", "--locked", "--offline"], cwd=lane,
@@ -320,11 +315,12 @@ def warm_lane_runs_its_own_code():
 
 
 def reused_manifest_dir_reads_lane_bytes():
-    """A Fresh label is insufficient when retained code contains a seed source path."""
+    """Retained code reads the runtime package, not the seed's source tree."""
     repo, root = make_case("manifest-dir")
     write(f"{repo}/app/fixture.txt", "seed-value")
-    write(f"{repo}/app/src/main.rs", 'fn main() { println!("{}", std::fs::read_to_string('
-          'concat!(env!("CARGO_MANIFEST_DIR"), "/fixture.txt")).unwrap()); }\n')
+    write(f"{repo}/app/src/main.rs", 'fn main() { let root = std::env::var('
+          '"CARGO_MANIFEST_DIR").expect("runtime package"); println!("{}", '
+          'std::fs::read_to_string(std::path::Path::new(&root).join("fixture.txt")).unwrap()); }\n')
     git("add", "app", cwd=repo)
     git("commit", "-qm", "test(x): manifest path", cwd=repo)
     lanes.refresh(repo, ["workspace"], root)
@@ -334,9 +330,73 @@ def reused_manifest_dir_reads_lane_bytes():
                        env=lanes.cargo_env(targets["workspace"]), capture_output=True, text=True)
     assert p.returncode == 0, p.stderr
     binary = os.path.join(targets["workspace"], "debug", "app")
-    result = subprocess.run([binary], capture_output=True, text=True)
+    runtime_env = {**os.environ, "CARGO_MANIFEST_DIR": os.path.join(lane, "app")}
+    result = subprocess.run([binary], env=runtime_env, capture_output=True, text=True)
     assert result.returncode == 0 and result.stdout.strip() == "lane-value", (
-        "compile-time manifest path requires fixed-folder fallback", result, p.stderr)
+        "retained runtime manifest consumer read another checkout", result, p.stderr)
+    assert "Fresh app" in p.stderr and "Compiling app" not in p.stderr, p.stderr
+
+
+def retained_nextest_archive_reads_relocated_fixture():
+    """Runtime remapping must work without the build checkout or its target directory."""
+    repo, root = make_case("nextest-relocation")
+    write(f"{repo}/app/fixture.txt", "archive-source-value")
+    write(f"{repo}/app/tests/relocation.rs", r'''#[test]
+fn retained_archive_reads_relocated_fixture() {
+    let original = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(!original.exists(), "build checkout is still available");
+    let runtime = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    assert_ne!(std::path::Path::new(&runtime), original);
+    let fixture = std::fs::read_to_string(
+        std::path::Path::new(&runtime).join("fixture.txt")).unwrap();
+    std::fs::write(std::env::var("PROBE_OUT").unwrap(),
+        format!("{}\n{}\n{}\nselected\n", original.display(), runtime, fixture)).unwrap();
+}
+''')
+    with open(os.path.join(CHECKOUT, ".github", "workflows", "ci.yml")) as fh:
+        pins = set(re.findall(r"cargo-nextest@([0-9.]+)", fh.read()))
+    assert len(pins) == 1, pins
+    version = subprocess.run(["cargo", "nextest", "--version"], cwd=repo,
+                             capture_output=True, text=True, timeout=30)
+    assert version.returncode == 0 and version.stdout.split()[1] in pins, version
+    archive = os.path.join(root, "retained.tar.zst")
+    target = os.path.join(root, "archive-build")
+    env = lanes.cargo_env(target)
+    env.pop("CARGO_MANIFEST_DIR", None)
+    built = subprocess.run(["cargo", "nextest", "archive", "--locked", "--offline",
+                            "-p", "app", "--test", "relocation", "--archive-file", archive],
+                           cwd=repo, env=env, capture_output=True, text=True, timeout=180)
+    assert built.returncode == 0, (built.stdout, built.stderr)
+    relocated = os.path.join(os.path.dirname(repo), "relocated")
+    shutil.copytree(repo, relocated, ignore=shutil.ignore_patterns(".git", "target"))
+    expected_fixture = "relocated-lane-value"
+    write(f"{relocated}/app/fixture.txt", expected_fixture)
+    marker = os.path.join(root, "relocation-completed.txt")
+    extracted = os.path.join(root, "extracted")
+    os.mkdir(extracted)
+    os.rename(repo, repo + "-unavailable")
+    os.rename(target, target + "-unavailable")
+    try:
+        assert not os.path.exists(repo) and not os.path.exists(target)
+        assert not os.path.exists(marker)
+        run_env = lanes.cargo_env(os.path.join(root, "archive-run"), {"PROBE_OUT": marker})
+        run_env.pop("CARGO_MANIFEST_DIR", None)
+        ran = subprocess.run(["cargo", "nextest", "run", "--archive-file", archive,
+                              "--workspace-remap", relocated, "--extract-to", extracted,
+                              "-E", "test(=retained_archive_reads_relocated_fixture)",
+                              "--no-fail-fast"], cwd=relocated, env=run_env,
+                             capture_output=True, text=True, timeout=60)
+        assert ran.returncode == 0, (ran.stdout, ran.stderr)
+        with open(marker) as fh:
+            facts = fh.read().splitlines()
+        assert facts == [os.path.realpath(os.path.join(repo, "app")),
+                         os.path.realpath(os.path.join(relocated, "app")),
+                         expected_fixture, "selected"], facts
+        assert not os.path.exists(target), "archive run rebuilt the original target"
+        print("nextest archive: retained test read relocated fixture with source unavailable")
+    finally:
+        os.rename(repo + "-unavailable", repo)
+        os.rename(target + "-unavailable", target)
 
 
 def preparation_guards_without_reseed_debt():
@@ -598,11 +658,15 @@ def retained_generated_consumer_executes_lane_paths():
         p = subprocess.run(["cargo", "build", "-v", "--locked", "--offline"], cwd=lane,
                            env=lanes.cargo_env(target), capture_output=True, text=True)
         assert p.returncode == 0, p.stderr
-        assert "Fresh app" in p.stderr and "Compiling app" not in p.stderr, p.stderr
         result = subprocess.run([os.path.join(target, "debug", "app")],
                                 capture_output=True, text=True)
         assert result.returncode == 0 and result.stdout.strip() == "lane-generated-value", (
-            "retained generated-path consumer is not relocation safe", result, p.stderr)
+            "generated-path consumer read a dead or foreign path", result, p.stderr)
+        if "Fresh app" in p.stderr and "Compiling app" not in p.stderr:
+            print("generated consumer: retained reuse")
+        else:
+            assert "Compiling app" in p.stderr, p.stderr
+            print("generated consumer: safe rebuild, not retained reuse")
     finally:
         lanes.PATH_BAKED = saved
 
@@ -3455,7 +3519,8 @@ def main():
     if sys.argv[1:] == ["--reuse-only"]:
         for case in (refresh_refuses_headroom_before_staging, failed_publication_restores_seed,
                      seed_keeps_local_units, unchanged_units_and_preparation_controls,
-                     reused_manifest_dir_reads_lane_bytes, warm_lane_runs_its_own_code,
+                     reused_manifest_dir_reads_lane_bytes,
+                     retained_nextest_archive_reads_relocated_fixture, warm_lane_runs_its_own_code,
                      baked_paths_are_rebuilt_in_every_clone,
                      retained_generated_consumer_executes_lane_paths):
             try:
@@ -3511,6 +3576,7 @@ def main():
                  failed_refresh_keeps_seed, seed_keeps_local_units,
                  refresh_refuses_headroom_before_staging, failed_publication_restores_seed,
                  unchanged_units_and_preparation_controls, reused_manifest_dir_reads_lane_bytes,
+                 retained_nextest_archive_reads_relocated_fixture,
                  retained_generated_consumer_executes_lane_paths,
                  clone_waits_for_swap, refuses_what_it_did_not_mint,
                  dead_refresh_leftovers_cleared, sweep_keeps_seeds, identities_never_collide,

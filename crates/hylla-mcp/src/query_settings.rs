@@ -327,7 +327,7 @@ mod tests {
     /// describing values no install runs.
     #[test]
     fn the_golden_benchmark_measures_exactly_the_shipped_defaults() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        let path = std::path::Path::new(hylla_config::source_root::test_package_dir_str())
             .join("../hylla-bench/tests/fixtures/golden/openrouter.json");
         let decl: Value =
             serde_json::from_slice(&std::fs::read(&path).expect("read the golden declaration"))

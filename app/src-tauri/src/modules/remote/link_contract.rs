@@ -192,7 +192,7 @@ async fn bridge(listener: TcpListener, desktop: PinnedDesktop, phone: Arc<Static
 }
 
 fn app_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    Path::new(hylla_config::source_root::test_package_dir_str())
         .parent()
         .expect("the Tauri crate sits in app/")
         .to_path_buf()

@@ -7441,7 +7441,7 @@ mod tests {
         let ingest = tokio::spawn(ingest_start(
             State(state.clone()),
             Json(IngestRequest {
-                repo: Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+                repo: Utf8PathBuf::from(hylla_config::source_root::test_package_dir_str()),
                 artifact: ArtifactRef::new("hylla-fixture/parked", "main").expect("artifact"),
                 version: "0.0.1".to_owned(),
                 artifact_type: "code".to_owned(),

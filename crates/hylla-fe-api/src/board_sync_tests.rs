@@ -789,10 +789,14 @@ fn the_board_digest_is_pinned_and_order_free() {
 /// (`kanban_board_since` from 0). `app/src/lib/boardSync.test.ts` feeds the
 /// board to the test desktop's `wholeChanges` and requires this answer back,
 /// so the stand-in the kanban specs rest on cannot drift from the desktop.
-const BOARD_SYNC_VECTORS: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../app/src/lib/board-sync-vectors.json"
-);
+fn board_sync_vectors() -> String {
+    hylla_config::source_root::test_workspace_root()
+        .expect("runtime workspace")
+        .join("app/src/lib/board-sync-vectors.json")
+        .to_str()
+        .expect("UTF-8 workspace")
+        .to_owned()
+}
 
 /// Every uuid and timestamp in `value` replaced by a stable name in order of
 /// first sight, so two runs over the same writes print the same bytes.
@@ -972,16 +976,17 @@ async fn the_test_desktops_whole_answer_is_held_to_the_real_one() {
         "{}\n",
         serde_json::to_string_pretty(&both).expect("vectors print")
     );
+    let board_sync_vectors = board_sync_vectors();
     if std::env::var_os("HYLLA_BOARD_SYNC_BLESS").is_some() {
-        std::fs::write(BOARD_SYNC_VECTORS, &now).expect("write vectors");
+        std::fs::write(&board_sync_vectors, &now).expect("write vectors");
         return;
     }
-    let held = std::fs::read_to_string(BOARD_SYNC_VECTORS).unwrap_or_else(|e| {
-        panic!("{BOARD_SYNC_VECTORS}: {e} (write with HYLLA_BOARD_SYNC_BLESS=1)")
+    let held = std::fs::read_to_string(&board_sync_vectors).unwrap_or_else(|e| {
+        panic!("{board_sync_vectors}: {e} (write with HYLLA_BOARD_SYNC_BLESS=1)")
     });
     assert_eq!(
         held, now,
-        "the desktop's board answers drifted from {BOARD_SYNC_VECTORS}: bring the app's test \
+        "the desktop's board answers drifted from {board_sync_vectors}: bring the app's test \
          desktop (`boardSync.test-support.ts`) to the new answer, then rewrite the file with \
          HYLLA_BOARD_SYNC_BLESS=1"
     );

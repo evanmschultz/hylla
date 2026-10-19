@@ -1154,7 +1154,7 @@ fn carry_legacy_state_dir(paths: &AuthorityPaths) -> Result<(), String> {
             return Err(format!(
                 "{} is not a regular authority directory",
                 legacy.display()
-            ))
+            ));
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.to_string()),
@@ -3019,7 +3019,7 @@ mod tests {
     /// refused by the other.
     #[test]
     fn color_keys_equal_the_frontend_validators_own_list() {
-        let validator = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        let validator = std::path::Path::new(hylla_config::source_root::test_package_dir_str())
             .join("../src/modules/theme/validateTheme.ts");
         let source = std::fs::read_to_string(&validator).expect("the frontend theme validator");
         let list = source

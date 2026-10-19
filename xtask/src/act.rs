@@ -1666,7 +1666,7 @@ mod tests {
     /// A moved or renamed sweep tool would turn teardown into a printed warning nobody reads.
     #[test]
     fn the_act_teardown_tool_exists_at_the_path_run_jobs_calls() {
-        let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let p = Path::new(crate::test_package_dir())
             .parent()
             .expect("workspace root")
             .join(SWEEP_TOOL);
@@ -2580,7 +2580,7 @@ version = "0.0.0"
         std::fs::create_dir_all(&scratch).unwrap();
         let real = scratch.canonicalize().unwrap();
         std::fs::write(real.join(".hylla-scratch-root"), real.display().to_string()).unwrap();
-        let tool = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let tool = Path::new(crate::test_package_dir())
             .parent()
             .unwrap()
             .join(REAP_TOOL);
