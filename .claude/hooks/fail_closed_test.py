@@ -2,7 +2,8 @@
 
 Claude Code blocks a PreToolUse call only on exit 2 or a deny decision, and a hook that times out
 or exits otherwise lets the call run. These cases lock: the settings wiring (one runner line per
-matcher, `|| exit 2` behind it); every way a guard can fail denies, naming the guard; a guard that
+matcher, `|| exit 2` behind it, and no PreToolUse hook outside a runner line); every way a guard
+can fail denies, naming the guard, the real queue_guard's own crash included; a guard that
 never returns denies within the runner's timeout; and the real guards keep their own verdicts
 under every `python3` this host can resolve to. An optional argument names another runner to test.
 """
@@ -10,6 +11,7 @@ under every `python3` this host can resolve to. An optional argument names anoth
 import json
 import os
 import random
+import re
 import shutil
 import signal
 import subprocess
@@ -127,8 +129,49 @@ def run_line(command, stdin, env, timeout=60):
     return p.returncode, out, err
 
 
+RUNNER_LINE = re.compile(
+    r'python3 -B "\$CLAUDE_PROJECT_DIR/\.claude/hooks/fail_closed\.py"( [a-z_]+\.py)+ \|\| exit 2')
+
+
+def unwrapped(groups):
+    """Every PreToolUse hook that is not a runner line. One such hook is a guard Claude Code runs
+    by itself, and a guard run by itself that crashes lets the call run."""
+    found = []
+    for g in groups:
+        for h in g.get("hooks", []):
+            command = h.get("command")
+            if h.get("type") != "command" or not isinstance(command, str) \
+                    or not RUNNER_LINE.fullmatch(command):
+                found.append((g.get("matcher"), h))
+    return found
+
+
 def settings_wiring():
     groups = json.loads(SETTINGS.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+    stray = unwrapped(groups)
+    check(not stray, "every PreToolUse hook is a runner line", "got %r" % stray)
+    # Positive controls: each stray hook below lets a call run, so the check must find it beside
+    # the runner lines. A shell tail after or before `|| exit 2` turns the runner's deny into 0.
+    runner = 'python3 -B "$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py" queue_guard.py'
+    good = {"type": "command", "command": runner + " || exit 2"}
+    for label, matcher, hooks in (
+            ("a guard wired outside the runner", "Task",
+             [{"type": "command",
+               "command": 'python3 -B "$CLAUDE_PROJECT_DIR/.claude/hooks/queue_guard.py"'}]),
+            ("a runner line without || exit 2", "Task", [{"type": "command", "command": runner}]),
+            ("a runner line with a shell tail", "Task",
+             [{"type": "command", "command": runner + " || exit 2; true"}]),
+            ("a runner line with a command before || exit 2", "Task",
+             [{"type": "command", "command": runner + "; true || exit 2"}]),
+            ("a runner line in a hook that is not a command", "Task",
+             [{"type": "prompt", "command": runner + " || exit 2"}]),
+            ("a stray second hook in a group", "Task",
+             [good, {"type": "command", "command": "true"}]),
+            ("a stray hook under a file-tool matcher", "Edit",
+             [{"type": "command", "command": "true"}])):
+        extra = {"matcher": matcher, "hooks": hooks}
+        check([m for m, _ in unwrapped(groups + [extra])] == [matcher],
+              "%s is found" % label, "got %r" % unwrapped(groups + [extra]))
     by_matcher = {g["matcher"]: [h["command"] for h in g["hooks"]] for g in groups}
     check(by_matcher.get("Bash") == [line(BASH_GUARDS)],
           "Bash runs every shell guard through ONE runner line",
@@ -388,6 +431,20 @@ def real_guards(tmp, python, newer):
         code, out, err = run_line(line(guards), "[1]", env)
         check(blocked(code, out), "under %s, a non-object payload to %s: blocked" % (
             tag, guards[0]), "exit=%s out=%r err=%r" % (code, out, err[-300:]))
+    # A NUL byte in the cwd raises inside queue_guard's deny path, which, run by itself, exits 1
+    # and so lets the heavy command run; under the runner it must deny, naming the guard. The
+    # guard alone runs under `newer`, so the crash is that payload's, not an old Python's import.
+    crash = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": "/tmp/a\0b",
+                        "tool_input": {"command": "cargo build", "run_in_background": True}})
+    alone = subprocess.run([newer, "-B", str(HERE / "queue_guard.py")],
+                           input=crash, capture_output=True, text=True, env=env, timeout=60)
+    check(alone.returncode not in (0, 2) and "ValueError" in alone.stderr,
+          "under %s, the crash payload crashes queue_guard run by itself" % newer,
+          "exit=%s out=%r err=%r" % (alone.returncode, alone.stdout, alone.stderr[-300:]))
+    code, out, err = run_line(line(["queue_guard.py"]), crash, env)
+    check(code == 2 and "queue_guard.py hook failed" in err and "ValueError" in err,
+          "under %s, queue_guard crashing under the runner: DENIES, naming it" % tag,
+          "exit=%s out=%r err=%r" % (code, out, err[-300:]))
 
 
 def no_capable_interpreter(tmp, python):
