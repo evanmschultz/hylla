@@ -20807,7 +20807,9 @@ disk writes; the cap is raised without measured numbers, or the ladder waits onc
    so checks aim at it. Supply-chain guards (exact pins, the 72-hour rule, advisories) stay.
 2. **No build or check step deletes and redoes good work "for safety"** unless a measured failure
    proves the need. The lane-side clean of our own crates (DL-411) was never his intent; lanes reuse
-   compiled work and rebuild only what changed, dependencies included when they move.
+   compiled work and rebuild only what changed, dependencies included when they move. This supersedes
+   DL-411's lane clean and its item 3 ("no same-path trick") wherever they block that reuse; one quick
+   proof that a changed file still rebuilds replaces them.
 3. **Local and hosted CI cost is a budget.** Every check names what it catches that a cheaper one does
    not; a check that duplicates another, or runs where nothing changed, is cut or narrowed.
 4. **Post-MVP, checks ratchet up gradually and deliberately**, each by its own ruling.
