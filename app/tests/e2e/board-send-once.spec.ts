@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
 import { openPinnedBox } from "./card-box";
@@ -8,6 +8,7 @@ import {
   mountPhoneHandling,
   showKeyboard,
 } from "./fake-keyboard";
+import { expect, test } from "./strict-page";
 import { workWrite } from "./work-writes";
 
 /**

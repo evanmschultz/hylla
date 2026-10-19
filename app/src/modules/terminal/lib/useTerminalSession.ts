@@ -1025,7 +1025,9 @@ function ensureLostListener(): void {
       e.payload.stopped === true,
       e.payload.unchecked === true,
     ),
-  );
+  ).catch((e: unknown) => {
+    console.error("[hylla] a lost shell will not be heard:", e);
+  });
 }
 
 /**

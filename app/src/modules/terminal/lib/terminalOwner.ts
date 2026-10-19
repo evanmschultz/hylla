@@ -267,9 +267,17 @@ export function watchOwnership(
     if (status === "live") read();
   });
 
+  // A refused listen is said at once: a rejection left until cleanup is an
+  // unhandled one. The reads above still keep the owner current.
   const stop = listen<unknown>(TERMINAL_OWNER_EVENT, (event) => {
     const next = ownershipOf(event.payload);
     if (next !== null) heard(next);
+  }).catch((e: unknown) => {
+    console.error(
+      "[hylla] a change of who holds this terminal will not be heard:",
+      e,
+    );
+    return () => {};
   });
 
   return () => {

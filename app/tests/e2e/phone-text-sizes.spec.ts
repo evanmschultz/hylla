@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
-import { expect, type Page, type TestInfo, test } from "@playwright/test";
+import type { Page, TestInfo } from "@playwright/test";
 import {
   answerCommands,
   BACKEND,
@@ -9,6 +9,7 @@ import {
   terminalSessions,
 } from "./a11y-ipc";
 import { phoneOrigin, stopPhoneVite } from "./phone-vite";
+import { expect, test } from "./strict-page";
 import { installTauriShellBridge, KANBAN_ROUTES } from "./tauri-shell-bridge";
 import { installTauriStub } from "./tauri-stub";
 

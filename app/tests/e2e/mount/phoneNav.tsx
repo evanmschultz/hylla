@@ -18,6 +18,7 @@
 import "@/mobile/phoneInputs.css";
 import { WorkspaceLayout } from "@/app/WorkspaceLayout";
 import { type LinkStatus, setLinkStatus } from "@/lib/remote/linkStatus";
+import { loadKeptComputerName } from "@/mobile/computerName";
 import { KeyboardBar } from "@/mobile/KeyboardKeysBar";
 import { useAgentStore } from "@/modules/agents/store/agentStore";
 import { PhoneNav, terminalsPanel, usePhoneDrawer } from "@/modules/phoneNav";
@@ -109,6 +110,34 @@ function TypingScreen({ title }: { title?: string }) {
       <textarea aria-label="Notes" className="rounded-md border p-2" />
     </div>
   );
+}
+
+type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+
+/** The paired computer, as `MobileApp` hands its fingerprint to the store read. */
+const FINGERPRINT = "e2e-paired-computer";
+/** The store's handle for `hylla-mobile.json` on this page. */
+const PHONE_STORE_RID = 7001;
+
+/**
+ * The phone's own store as a phone paired with `computer` keeps it, so the
+ * product's read (`loadKeptComputerName`) finds the name as it does at launch
+ * (DL-686 item 3). Null keeps no name: a computer that never said it.
+ */
+function keepInPhoneStore(computer: string | null): void {
+  const internals = (
+    window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }
+  ).__TAURI_INTERNALS__;
+  const rest = internals.invoke;
+  internals.invoke = async (cmd, args) => {
+    if (cmd === "plugin:store|load" && args?.path === "hylla-mobile.json")
+      return PHONE_STORE_RID;
+    if (cmd === "plugin:store|get" && args?.rid === PHONE_STORE_RID)
+      return args.key === "computer_names" && computer !== null
+        ? [{ [FINGERPRINT]: computer }, true]
+        : [null, false];
+    return rest(cmd, args);
+  };
 }
 
 /** What is new, per terminal tab, and on the board. */
@@ -240,17 +269,24 @@ function Chrome({ field, boardNews }: { field: boolean; boardNews: number }) {
  * @param link the phone's link to the computer: live by default, because the
  *   phone draws this chrome over a live link and a terminal it shows is on
  *   screen only then
+ * @param computer the paired computer's name the phone kept from pairing, or
+ *   null for a computer that never said its name
  */
-export function mountPhoneNav({
+export async function mountPhoneNav({
   field = false,
   news = { terminals: {}, board: 0 },
   link = "live",
+  computer,
 }: {
   field?: boolean;
   news?: PhoneNews;
   link?: LinkStatus;
-} = {}): void {
+  computer: string | null;
+}): Promise<void> {
   window.__phoneNav = [];
+  keepInPhoneStore(computer);
+  // Read before anything draws, as the phone's launch reads it.
+  await loadKeptComputerName(FINGERPRINT);
   setLinkStatus(link);
   seedNews(news);
   const host = document.createElement("div");
