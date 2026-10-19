@@ -1,5 +1,5 @@
 # The whole browser matrix (DL-716 item 3): every Chromium and WebKit project
-# of app/playwright.config.ts, then the quiet-board run, exactly what
+# of app/playwright.config.ts, then the quiet-board and stale-list runs, exactly what
 # `pnpm test:e2e` runs. A pull request runs only `webkit-1280x800` (ci.yml's
 # e2e job); this runs the rest weekly, on dispatch, and when release.yml calls
 # it before publishing. A failed scheduled run opens an issue
@@ -13,7 +13,7 @@
 #
 # SHARDED: the whole matrix on one 2-core runner ran past the 90-minute limit
 # (about 2.8 s a test, nearly 3,000 tests). Each shard is its own runner and
-# runs its part of BOTH configs (`--shard`); together they run every test.
+# runs its part of every config (`--shard`); together they run every test.
 # `fail-fast: false` so one red shard never cancels the others' verdicts.
 #
 # Pins: see ci.yml's header.
