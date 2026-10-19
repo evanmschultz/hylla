@@ -673,7 +673,7 @@ const E2E_BINARY_BUILDS: [&[&str]; 3] = [
     &["build", "-p", "hylla-cli", "--bin", "hylla"],
 ];
 
-/// The `-p` arguments for the test job from [`TEST_PACKAGES_ENV`]'s value: `None` runs the
+/// The package names the test job runs, from [`TEST_PACKAGES_ENV`]'s value: `None` runs the
 /// whole workspace. Only a list of names narrows; anything else is the whole workspace.
 fn test_scope(value: Option<&str>) -> Option<Vec<String>> {
     let v = value
@@ -761,8 +761,8 @@ fn bans_files(root: &Path) -> Result<()> {
 }
 
 /// Lint's one whole-workspace build. The local gate runs `lint` without it
-/// ([`LINT_NO_CLIPPY`]) and lints only the packages the change reaches (DL-440); hosted CI runs
-/// it always.
+/// ([`LINT_NO_CLIPPY`]) and runs the same clippy as its own `clippy` tier only when the change
+/// reaches a workspace package (DL-440); hosted CI runs it always.
 const WORKSPACE_CLIPPY: &[&str] = &[
     "clippy",
     "--all-targets",
@@ -1074,9 +1074,9 @@ fn e2e_steps(root: &Path, shard: Option<(u32, u32)>) -> Vec<Step> {
     out
 }
 
-/// The test job's steps for `scope` (`None`: the whole workspace). A narrowed scope runs its
-/// packages alone, a package without tests being a warning rather than a failure, and the
-/// foundation ratchet only when the scope names its package.
+/// The test job's steps for `scope` (`None`: the whole workspace). A narrowed scope builds the
+/// whole workspace and runs its packages alone, a package without tests being a warning rather
+/// than a failure, and the foundation ratchet only when the scope names its package.
 fn test_steps(root: &Path, scope: Option<Vec<String>>) -> Vec<Step> {
     let mut out = Vec::new();
     let (packages, foundation_runs): (Vec<String>, bool) = match &scope {
@@ -1106,26 +1106,25 @@ fn test_steps(root: &Path, scope: Option<Vec<String>>) -> Vec<Step> {
                 "--no-fail-fast",
             ],
         ));
-    } else if !packages.is_empty() {
-        let mut p: Vec<&str> = Vec::new();
-        for n in &packages {
-            p.extend(["-p", n.as_str()]);
-        }
-        let head = ["nextest", "run", "--locked", "--all-features"];
-        let build: Vec<&str> = head
-            .iter()
-            .copied()
-            .chain(p.iter().copied())
-            .chain(["--no-run"])
-            .collect();
-        let run: Vec<&str> = head
-            .iter()
-            .copied()
-            .chain(p.iter().copied())
-            .chain(["--no-tests=warn", "--no-fail-fast"])
-            .collect();
-        out.push(cmd(root, "cargo", &build));
-        out.push(cmd(root, "cargo", &run));
+    } else if let Some(filter) = gate_map::package_filterset(&packages) {
+        // The build is the whole workspace's, as the cache-warm job makes it, so a pull request
+        // reuses main's cached units; the filterset runs only the selected packages.
+        out.push(cmd(root, "cargo", &TEST_BUILD));
+        out.push(cmd(
+            root,
+            "cargo",
+            &[
+                "nextest",
+                "run",
+                "--locked",
+                "--all-features",
+                "--workspace",
+                "-E",
+                &filter,
+                "--no-tests=warn",
+                "--no-fail-fast",
+            ],
+        ));
     }
     if foundation_runs {
         // Red by design until the founding ingest lands; the verdict is the known-red ratchet.
@@ -1740,15 +1739,31 @@ pub(crate) mod tests {
             );
         }
         let l = test_labels(Some("mapeq hylla-search"));
-        assert!(
-            l.iter().any(|s| s
-                == "cargo nextest run --locked --all-features -p mapeq -p hylla-search \
-                    --no-tests=warn --no-fail-fast"),
+        assert_eq!(
+            l,
+            [
+                format!("cargo {}", TEST_BUILD.join(" ")),
+                "cargo nextest run --locked --all-features --workspace \
+                 -E package(=mapeq) | package(=hylla-search) --no-tests=warn --no-fail-fast"
+                    .to_owned(),
+                "tree leaks".to_owned(),
+            ],
             "{l:?}"
         );
-        assert!(!l.iter().any(|s| s.contains("--workspace")), "{l:?}");
-        assert!(!l.iter().any(|s| s.contains("ratchet")), "{l:?}");
-        assert_eq!(l.last().map(String::as_str), Some("tree leaks"));
+        assert!(!l.iter().any(|s| s.contains(" -p ")), "{l:?}");
+        assert!(!l.iter().any(|s| s.contains("--exclude")), "{l:?}");
+        // The foundation named beside another package stays out of the filter and runs its
+        // ratchet.
+        let l = test_labels(Some("mapeq hylla-foundation"));
+        assert!(
+            l.iter()
+                .any(|s| s.ends_with("-E package(=mapeq) --no-tests=warn --no-fail-fast")),
+            "{l:?}"
+        );
+        assert!(
+            l.iter().any(|s| s == "foundation known-red ratchet"),
+            "{l:?}"
+        );
         // The foundation alone runs its ratchet and no nextest.
         let l = test_labels(Some("hylla-foundation"));
         assert_eq!(l, ["foundation known-red ratchet", "tree leaks"]);

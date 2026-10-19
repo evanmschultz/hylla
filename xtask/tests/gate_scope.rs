@@ -139,8 +139,11 @@ fn executable_shell_plan_reuses_only_the_same_scope_and_base() {
     let a = ["crates/a/src/lib.rs"];
     let narrow = f.shell(&f.base, &a);
     assert!(narrow.runs_tests);
-    assert!(narrow.packages.contains("-p a"), "{}", narrow.packages);
-    assert!(!narrow.packages.contains("-p b"), "{}", narrow.packages);
+    assert_eq!(
+        narrow.packages, "--workspace -E package(=a) --no-tests=warn",
+        "{}",
+        narrow.packages
+    );
     f.plan(&[
         "--record",
         "--tree",
@@ -169,8 +172,11 @@ fn executable_shell_plan_reuses_only_the_same_scope_and_base() {
     assert_eq!(wider.tree, narrow.tree);
     assert_ne!(wider.scope, narrow.scope);
     assert!(wider.runs_tests, "{}", wider.reason);
-    assert!(wider.packages.contains("-p a"), "{}", wider.packages);
-    assert!(wider.packages.contains("-p b"), "{}", wider.packages);
+    assert_eq!(
+        wider.packages, "--workspace -E package(=a) | package(=b) --no-tests=warn",
+        "{}",
+        wider.packages
+    );
 
     let changed_base = f.shell(&f.head, &a);
     assert_eq!(changed_base.tree, narrow.tree);
