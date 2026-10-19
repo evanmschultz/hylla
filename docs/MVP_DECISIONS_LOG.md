@@ -20800,3 +20800,19 @@ Broken if: Hylla writes a managed-settings file; the docs present the allowlist 
 
 Broken if: a lane rebuilds or retests work its change cannot affect; an experiment reports speed without
 disk writes; the cap is raised without measured numbers, or the ladder waits once the hold lifts.
+
+## DL-715 · BEFORE MVP, CHECK WHAT OUR CHANGE NEEDS, NOT MORE; RATCHET UP AFTER MVP (dev-ruled 2026-10-19, card 19c40868, "I NEVER meant to say we delete and rebuild for safety ever… we do need to keep deps up to date and correct… we have the nightly gh ci coverage and full run… we are premvp and we are preventing shaihalud and other issues. it is only our code that is the likely issue. we don't need to check it that much yet. when we are post mvp we can ratchet up, gradually and deliberately… this is an app meant for users to run locally, and control locally, for mvp!")
+
+1. **Pre-MVP, Hylla is a local app the user runs and controls.** Our own new code is the likely fault,
+   so checks aim at it. Supply-chain guards (exact pins, the 72-hour rule, advisories) stay.
+2. **No build or check step deletes and redoes good work "for safety"** unless a measured failure
+   proves the need. The lane-side clean of our own crates (DL-411) was never his intent; lanes reuse
+   compiled work and rebuild only what changed, dependencies included when they move.
+3. **Local and hosted CI cost is a budget.** Every check names what it catches that a cheaper one does
+   not; a check that duplicates another, or runs where nothing changed, is cut or narrowed.
+4. **Post-MVP, checks ratchet up gradually and deliberately**, each by its own ruling.
+5. Hardened, safe and correct stays the bar (HYLLA §3). This changes how much we re-check, not what
+   counts as correct.
+
+Broken if: a step deletes and redoes good work with no measured reason; a hosted run repeats work
+another run already did on the same code; a check is added pre-MVP without naming what it alone catches.
