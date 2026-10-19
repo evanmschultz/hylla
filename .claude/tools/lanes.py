@@ -593,7 +593,7 @@ def _seed_lock(root, exclusive, wait_s=None):
             fcntl.flock(fh, fcntl.LOCK_UN)
 
 
-def clone(src, dest):
+def clone(src, dest, preparing=False):
     """APFS clone of `src` to `dest`, mtimes kept, tagged as cargo's. `dest` must not exist.
 
     WHY THE TAG: cargo tags only a target dir it creates, and a clone is created by `cp`, so an
@@ -602,9 +602,14 @@ def clone(src, dest):
     if os.path.lexists(dest):
         raise LaneError(f"{dest} already exists; refusing to clone over it")
     reap._confine(dest)
-    p = subprocess.run(["cp", "-c", "-p", "-R", src, dest], capture_output=True, text=True)
+    if preparing:
+        os.mkdir(dest)
+        with open(os.path.join(dest, ".hylla-preparing"), "x", encoding="utf-8") as fh:
+            fh.write("cloning\n")
+    source = os.path.join(src, ".") if preparing else src
+    p = subprocess.run(["cp", "-c", "-p", "-R", source, dest], capture_output=True, text=True)
     if p.returncode:
-        raise LaneError(f"cp -c -p -R {src} {dest}: {(p.stderr or p.stdout).strip()}")
+        raise LaneError(f"cp -c -p -R {source} {dest}: {(p.stderr or p.stdout).strip()}")
     try:
         reap.write_cargo_tag(dest)
     except OSError as e:
@@ -616,7 +621,9 @@ def clone(src, dest):
 # ------------------------------------------------------------------ seeds
 
 
-def read_stamp(target):
+def read_stamp(target, preparing=False):
+    if not preparing and os.path.lexists(os.path.join(target, ".hylla-preparing")):
+        raise LaneError(f"{target}: interrupted input preparation; refusing reuse")
     try:
         with open(os.path.join(target, STAMP), encoding="utf-8") as fh:
             return json.load(fh)
@@ -660,6 +667,8 @@ def seed_status(root, set_name, repo, base="main"):
     stamp = read_stamp(seed)
     if stamp is None:
         return "stale", f"{seed} has no {STAMP}: built by nothing this tool can vouch for"
+    if not stamp.get("inputs"):
+        return "stale", f"{seed} records no materialized input identity"
     want = lock_sha_at(repo, base, set_name)
     if stamp.get("lock_sha256") != want:
         return "stale", (f"built from Cargo.lock {stamp.get('lock_sha256', '?')[:12]} at "
@@ -713,6 +722,27 @@ def _minted_seed_child(root, path, prefix):
     reap._confine(path)
 
 
+def _valid_generation(stamp):
+    """Recovery must not discard the last complete generation for an incomplete publication."""
+    if not isinstance(stamp, dict):
+        return False
+    hashes = ("lock_sha256", "profile_sha256")
+    inputs = stamp.get("inputs")
+    return (all(isinstance(stamp.get(k), str) and re.fullmatch(r"[0-9a-f]{64}", stamp[k])
+                for k in hashes)
+            and isinstance(stamp.get("commit"), str)
+            and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", stamp["commit"]) is not None
+            and all(isinstance(stamp.get(k), str) and stamp[k] for k in ("toolchain", "built_at"))
+            and isinstance(stamp.get("profile_env"), dict)
+            and isinstance(stamp.get("steps"), list) and bool(stamp["steps"])
+            and all(isinstance(step, str) and step for step in stamp["steps"])
+            and isinstance(inputs, dict) and bool(inputs)
+            and all(isinstance(path, str) and path and not os.path.isabs(path)
+                    and ".." not in pathlib.PurePath(path).parts
+                    and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+                    for path, digest in inputs.items()))
+
+
 def _clear_dead_refreshes(repo, root):
     """What a killed refresh left: `build-`/`old-`/`src-<...>-<pid>` whose pid is gone.
 
@@ -727,6 +757,19 @@ def _clear_dead_refreshes(repo, root):
         if lanetest._alive(pid) and pid != os.getpid():
             continue
         path = os.path.join(seeds_dir(root), name)
+        if name.startswith("old-"):
+            set_name = name.split("-")[1]
+            current = seed_path(root, set_name)
+            with _seed_lock(root, exclusive=True):
+                if not _valid_generation(read_stamp(current)):
+                    if os.path.lexists(current):
+                        raise LaneError(f"{current}: invalid current seed; kept recovery {path}")
+                    _minted_seed_child(root, path, "old-")
+                    if not _valid_generation(read_stamp(path)):
+                        raise LaneError(f"{path}: recovery seed is incomplete; kept for inspection")
+                    os.rename(path, current)
+                    _say(f"ok restored {name}: sole published generation")
+                    continue
         if name.startswith("src-"):
             subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", path],
                            capture_output=True)
@@ -747,6 +790,8 @@ def refresh(repo, sets, root=None, steps=None, base="main", log=None, wait=False
     not fresh: two lanes merging one moved lock build the seed once.
     """
     root = reap._root(root)
+    # Refuse before staging a checkout or a cold build, not after a refresh filled the volume.
+    reap.check_free([root, worktrees.common_dir(repo)], root=root)
     os.makedirs(seeds_dir(root), exist_ok=True)
     times = {}
     with open(os.path.join(seeds_dir(root), REFRESH_LOCK), "a") as guard:
@@ -788,6 +833,7 @@ def _refresh_one(root, src, set_name, commit, steps, pid, log):
     # cargo will not tag it.
     os.mkdir(build)
     reap.write_cargo_tag(build)
+    inputs = materialized_inputs(src)
     _placeholder_frontend(src, set_name)
     times = {}
     try:
@@ -804,12 +850,9 @@ def _refresh_one(root, src, set_name, commit, steps, pid, log):
             _say(f"seed {set_name}: {name} ...")
             times[name] = _run(argv, os.path.join(src, rel), env, log)
             _say(f"seed {set_name}: {name} {times[name]:.0f}s")
-        # Every lane `cargo clean -p`s its local packages right after cloning, so in the seed they
-        # are only disk — Hylla's test binaries alone ran to tens of GiB. The stamp's steps still
-        # hold: the dependencies those steps need stay warm.
-        clean_local(src, build, set_name)
         with open(os.path.join(build, STAMP), "w", encoding="utf-8") as fh:
-            json.dump({**checkout_state(src, set_name), "commit": commit, "steps": sorted(times),
+            json.dump({**checkout_state(src, set_name), "commit": commit, "inputs": inputs,
+                       "steps": sorted(times),
                        "built_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}, fh, indent=1)
     except BaseException:
         shutil.rmtree(build, ignore_errors=True)
@@ -819,7 +862,12 @@ def _refresh_one(root, src, set_name, commit, steps, pid, log):
     with _seed_lock(root, exclusive=True):
         if os.path.isdir(seed):
             os.rename(seed, old)
-        os.rename(build, seed)
+        try:
+            os.rename(build, seed)
+        except BaseException:
+            if os.path.isdir(old) and not os.path.lexists(seed):
+                os.rename(old, seed)
+            raise
     if os.path.isdir(old):
         shutil.rmtree(old)
     return times
@@ -935,6 +983,65 @@ def _exported_files(output, old_out):
     return found
 
 
+def materialized_inputs(checkout):
+    """Hash real checkout bytes, not the index or a filter's normalized representation."""
+    paths = _git(checkout, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    result = {}
+    for rel in paths.split("\0"):
+        if not rel:
+            continue
+        path = pathlib.Path(checkout, rel)
+        # An intermediate symlink must not turn this into a read outside the checkout.
+        cursor = pathlib.Path(checkout)
+        for part in pathlib.PurePath(rel).parts:
+            cursor = cursor / part
+            if cursor.is_symlink():
+                raise LaneError(f"{cursor}: symlink input identity is uncertain; refusing reuse")
+        if path.is_file():
+            result[rel] = _sha256(path)
+    return result
+
+
+def prepare_inputs(checkout, target, set_name, preparing=False):
+    """Reuse only seed-identical materialized inputs; uncertainty leaves the clone unready."""
+    stamp = read_stamp(target, preparing=preparing)
+    if not stamp or not stamp.get("inputs"):
+        raise LaneError(f"{target}: seed has no materialized input identity; refresh it first")
+    commit = _git(checkout, "rev-parse", "--verify", f"{stamp['commit']}^{{commit}}").strip()
+    if commit != stamp["commit"]:
+        raise LaneError(f"{target}: seed commit is not a resolved commit")
+    pending = os.path.join(target, ".hylla-preparing")
+    if not os.path.lexists(pending):
+        with open(pending, "x", encoding="utf-8") as fh:
+            fh.write(commit + "\n")
+    now = time.time_ns()
+    oldest = now
+    for directory, dirs, files in os.walk(target, followlinks=False):
+        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(directory, d))]
+        for name in files:
+            path = os.path.join(directory, name)
+            if os.path.islink(path):
+                continue
+            mtime = os.stat(path, follow_symlinks=False).st_mtime_ns
+            if mtime > now:
+                raise LaneError(f"{path}: future cached timestamp; refusing uncertain reuse")
+            oldest = min(oldest, mtime)
+    changed = set(_git(checkout, "diff", "--no-ext-diff", "--no-textconv", "--name-only",
+                       "-z", commit, "--").split("\0"))
+    current = materialized_inputs(checkout)
+    kept = 0
+    for rel, digest in current.items():
+        same = rel not in changed and stamp["inputs"].get(rel) == digest
+        path = os.path.join(checkout, rel)
+        st = os.stat(path, follow_symlinks=False)
+        os.utime(path, ns=(st.st_atime_ns, max(0, oldest - 1_000_000_000) if same else now),
+                 follow_symlinks=False)
+        kept += same
+    rewrite_baked(target, set_name)
+    os.unlink(pending)
+    return kept, len(current) - kept
+
+
 def clean_local(checkout, target, set_name):
     """`cargo clean -p` every local package in `target`. Returns the names cleaned."""
     names = local_packages(checkout, set_name)
@@ -1014,6 +1121,9 @@ def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main", o
                             "refusing to clone over it")
     if os.path.lexists(lane):
         raise LaneError(f"{lane} already exists; a job name is never reused while its lane lives")
+    with reap.worktrees_lock(repo):
+        worktrees._ensure_free(repo, [root, worktrees.common_dir(repo)], None, root,
+                               free or reap.free_bytes, sweep or reap.sweep)
     install_hooks(repo)
     verdicts = {s: seed_status(root, s, repo, base) for s in sets}
     for s, (state, why) in verdicts.items():
@@ -1039,7 +1149,7 @@ def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main", o
             with _seed_lock(root, exclusive=False):
                 for s, t in targets.items():
                     t0 = time.monotonic()
-                    clone(seed_path(root, s), t)
+                    clone(seed_path(root, s), t, preparing=True)
                     made.append(t)
                     _say(f"ok {s}: cloned in {time.monotonic() - t0:.1f}s -> {t}")
                 _git(repo, "worktree", "add", "--lock", "--reason", worktrees.lock_reason(job, pid),
@@ -1055,10 +1165,8 @@ def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main", o
         # no target dir still lands in the lane's own dir.
         _say(f"ok tauri: pinned in {reap.write_cargo_pin(lane, targets['tauri'])}")
     for s, t in targets.items():
-        names = clean_local(lane, t, s)
-        baked = rewrite_baked(t, s)
-        _say(f"ok {s}: cleaned {len(names)} local packages"
-             + (f"; pointed {baked} baked file(s) at this dir" if baked else ""))
+        kept, changed = prepare_inputs(lane, t, s, preparing=True)
+        _say(f"ok {s}: {kept} seed-identical inputs; {changed} changed inputs current")
     if pnpm:
         for sub, needed in (("app", "tauri" in sets or "workspace" in sets),
                             ("mobile", "mobile" in sets)):
@@ -1147,11 +1255,10 @@ def reseed(repo, job, sets=None, root=None, base="main"):
         if os.path.lexists(target):
             raise LaneError(f"cargo clean left {target} in place; refusing to clone over it")
         with _seed_lock(root, exclusive=False):
-            clone(seed_path(root, s), target)
-        names = clean_local(lane, target, s)
-        rewrite_baked(target, s)
-        plan[s] = ("reseeded", f"{plan[s][1]} moved; cloned the current seed, cleaned "
-                               f"{len(names)} local packages")
+            clone(seed_path(root, s), target, preparing=True)
+        kept, changed = prepare_inputs(lane, target, s, preparing=True)
+        plan[s] = ("reseeded", f"{plan[s][1]} moved; cloned the current seed; "
+                               f"{kept} identical inputs, {changed} changed inputs current")
     _clear_owed(root, job, plan)
     return plan
 
@@ -1362,6 +1469,10 @@ def settle_owed(repo, job, root=None):
     even where its own change makes its state differ from its dirs'. Says what it did on stderr,
     so `env`'s stdout stays its env line."""
     root = reap._root(root)
+    for set_name in sorted(SETS):
+        target = lane_target(root, job, set_name)
+        if os.path.lexists(os.path.join(target, ".hylla-preparing")):
+            raise LaneError(f"{target}: interrupted input preparation; refusing reuse")
     owed = owed_sets(root, job)
     if not owed:
         return {}

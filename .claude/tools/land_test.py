@@ -608,6 +608,26 @@ def build_dir_failures() -> list[str]:
         if any(seeded.rglob("*.rlib")):
             bad.append("landing a seeded lane left its build dir full")
 
+        # A normal lane app can keep an executable open without holding Cargo's build lock.
+        live = built("hylla-gate-lane-ordinary")
+        holder = subprocess.Popen([sys.executable, "-c",
+                                   "import sys,time; f=open(sys.argv[1], 'rb'); "
+                                   "print('ready', flush=True); time.sleep(300)",
+                                   str(next(live.rglob("*.rlib")))],
+                                  stdout=subprocess.PIPE, text=True)
+        try:
+            assert holder.stdout.readline().strip() == "ready"
+            if land.clean_build_dirs("ordinary", root=scratch) != 0:
+                bad.append("live ordinary app cleanup did not report a deferred clean")
+            if not any(live.rglob("*.rlib")):
+                bad.append("exact land cleanup removed a live ordinary app's outputs")
+        finally:
+            holder.terminate()
+            holder.wait(timeout=10)
+        land.clean_build_dirs("ordinary", root=scratch)
+        if any(live.rglob("*.rlib")):
+            bad.append("ordinary app outputs were not reclaimed after their holder stopped")
+
         # The developer's Dev app runs from this dir; nothing holds it between runs.
         dev = built("hylla-gate-lane-dev-phone-tauri")
         land.clean_build_dirs("dev-phone", root=scratch)
