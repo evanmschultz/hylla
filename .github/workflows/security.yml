@@ -26,7 +26,7 @@ name: security
 on:
     pull_request:
     schedule:
-        # Daily 04:30 UTC, clear of the nightly coverage run.
+        # Daily 04:30 UTC, clear of the weekly coverage run.
         - cron: "30 4 * * *"
     workflow_dispatch:
 

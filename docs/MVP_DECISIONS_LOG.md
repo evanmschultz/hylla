@@ -20822,3 +20822,23 @@ disk writes; the cap is raised without measured numbers, or the ladder waits onc
 
 Broken if: a step deletes and redoes good work with no measured reason; a hosted run repeats work
 another run already did on the same code; a check is added pre-MVP without naming what it alone catches.
+
+## DL-716 · GITHUB CI COSTS CUT: CACHE WARM ON KEY CHANGES, WEEKLY COVERAGE, WEBKIT-ONLY BROWSER TESTS ON PULL REQUESTS (dev-ruled 2026-10-19, card e483ba95, "your recs for all, so yes to all!")
+
+Measured: October's hosted runs were worth about $58.6 at list price (6,670 Linux and 301 macOS
+minutes); full CI on every push to main was about 71% of it and stopped on 2026-10-17. Red pull
+request runs then took about 1,020 of 1,365 pull request minutes.
+
+1. **Cache warming runs only when its key's inputs change** (`Cargo.lock`, any `Cargo.toml`, the
+   toolchain file, `.cargo/`, its own workflow), plus once a week to refill an evicted cache.
+2. **Coverage runs weekly**, not nightly. Its 70% floor stays blocking where it runs.
+3. **Pull request browser tests run the WebKit projects only.** Chromium and the extra viewports run
+   weekly and before a release. WebKit stays because the Mac and iPhone apps use it; a hosted WebKit
+   pass is still not native-app acceptance.
+4. Under DL-683 and DL-715, without a further ruling: the full local e2e set passes before a pull
+   request opens (enforced in code), and a red run re-runs only its failed jobs while the code is
+   unchanged.
+
+Broken if: cache warming runs on a merge that touches none of its inputs; coverage runs more than
+weekly on schedule; a pull request runs the Chromium matrix; a pull request opens without a full local
+e2e pass on its head.

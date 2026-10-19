@@ -17,10 +17,22 @@
 
 name: cache-warm
 
+# Only a change to the cache key's inputs makes a new cache worth saving: an
+# exact key hit saves nothing, so a docs-only merge would pay a full cold build
+# for no reuse (DL-716). The weekly run refills a cache GitHub evicted after
+# seven days unused.
 on:
     push:
         branches:
             - main
+        paths:
+            - "Cargo.lock"
+            - "**/Cargo.toml"
+            - "rust-toolchain.toml"
+            - ".cargo/**"
+            - ".github/workflows/cache-warm.yml"
+    schedule:
+        - cron: "0 4 * * 1"
     workflow_dispatch:
 
 permissions: read-all

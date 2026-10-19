@@ -72,7 +72,7 @@ doesn't fit the roadmap.
   lowercase except proper nouns/acronyms. The PR title becomes the squash commit.
 - Merge gate: `cargo xtask ci` — fmt, clippy `-D warnings`, nextest and the storage contract
   suite are blocking. **The 70% coverage floor is NOT one of them locally**: with `cargo-llvm-cov`
-  absent it degrades to a reported SKIP (`coverage()` in `xtask/src/main.rs`). The nightly
+  absent it degrades to a reported SKIP (`coverage()` in `xtask/src/main.rs`). The weekly
   `.github/workflows/coverage.yml` IS blocking where it runs. Size is a measured DL-111
   regression tripwire: its command may be red until the result is diagnosed and either fixed
   or explicitly rebaselined. Never silently skip it, and never treat an old numeric goal as a
@@ -116,10 +116,10 @@ command, so a local green is the CI result without spending runner minutes. Run 
   step), the `rust-toolchain.toml` components, cargo-nextest, Node and pnpm as `app/package.json`
   declares them, TypeScript 7, the pinned `python3` (3.14.8), rust-analyzer, gopls and
   basedpyright.
-  OPTIONAL items are cargo-llvm-cov (nightly coverage), and Docker plus act (only Linux-only
+  OPTIONAL items are cargo-llvm-cov (weekly coverage), and Docker plus act (only Linux-only
   changes need them, and `ci-job pre-push` stops and says so when they are missing).
 - `cargo xtask ci-job list` — the jobs: `lint`, `frontend-static`, `test`, `tauri-suites`, and
-  `coverage` (nightly, by name only).
+  `coverage` (weekly, by name only).
 - `cargo xtask ci-job all` — every per-push job. Prints PASS/FAIL per job, ends with a
   `CI_JOB_RESULT:` line, and exits non-zero on any failure.
 - `cargo xtask ci-job changed [--base <rev>]` — only the jobs whose path filters match your
