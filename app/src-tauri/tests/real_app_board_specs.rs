@@ -44,6 +44,31 @@ async fn real_app_board_specs_pass_against_the_real_desktop() {
     }
 }
 
+/// A links regression can run alone without narrowing the gate's board coverage.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_links_pass_against_the_real_desktop() {
+    real_app::run_specs_as(
+        "real_app_links_pass_against_the_real_desktop",
+        &["tests/real-app/links.test.ts"],
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+/// Isolates pagination without accepting a filtered run as full-suite proof.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_links_show_more_passes_against_the_real_desktop() {
+    real_app::run_case_as(
+        "real_app_links_show_more_passes_against_the_real_desktop",
+        "tests/real-app/links.test.ts",
+        "links in card text on the real desktop app Show N more loads the next rows and adds them under the first",
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
 /// A comment's draft with a picked link survives an app relaunch (DL-576):
 /// `links-relaunch-before.test.ts` picks a link into the draft and quits the
 /// app as it quits; the app starts again on the same data dir, home and
