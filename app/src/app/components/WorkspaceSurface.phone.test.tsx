@@ -44,10 +44,12 @@ await vi.hoisted(async () => {
   mocks.mockIPC(() => null, { shouldMockEvents: true });
 });
 
-// The board still loads lazily, as the app loads it, but its module is in the
-// cache before any test runs. Its first import is a cold transform that takes
-// seconds under load; paid inside a test, it spent the test's whole time.
-await import("@/features/kanban/KanbanPage");
+// Cold transforms belong to collection, not the interaction's time budget.
+// The workspace still uses its real lazy wrappers and real component modules.
+await Promise.all([
+  import("@/features/kanban/KanbanPage"),
+  import("@/modules/editor/EditorStack"),
+]);
 
 const SHOT: KanbanAttachment = {
   attachment_id: "hylla.work@main/attachment/a1",
@@ -321,8 +323,7 @@ describe("a card's file on the phone (DL-456)", () => {
     const onOpenFile = await openCardFile();
     const tabs = screen.getByTestId("tabs");
     const pagers = () => screen.getAllByTestId("card-file-pager");
-    // The editor is loaded lazily, as the app loads it: the first import is slow.
-    await screen.findAllByTestId("card-file-pager", {}, { timeout: 15_000 });
+    await screen.findAllByTestId("card-file-pager");
     expect(
       within(pagers()[0]).getByTestId("card-file-position").textContent,
     ).toBe("choice-01.gif, 1 of 2");
