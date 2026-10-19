@@ -1082,7 +1082,7 @@ mod tests {
         let root = bounds.join("scratch");
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join(".hylla-scratch-root"), root.display().to_string()).unwrap();
-        let tools = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let tools = Path::new(crate::test_package_dir())
             .parent()
             .unwrap()
             .join(".claude/tools");

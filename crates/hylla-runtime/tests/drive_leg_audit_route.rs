@@ -491,7 +491,7 @@ fn yields_audit_db(text: &str) -> bool {
 }
 
 fn manifest() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    Path::new(hylla_config::source_root::test_package_dir_str())
 }
 
 fn composition_site() -> PathBuf {

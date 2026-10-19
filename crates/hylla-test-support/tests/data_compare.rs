@@ -15,7 +15,8 @@ use hylla_test_support::data_compare::{
 
 /// A scratch data directory of the four committed databases.
 fn data_dir() -> tempfile::TempDir {
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/data");
+    let fixture =
+        Path::new(hylla_config::source_root::test_package_dir_str()).join("fixtures/data");
     let scratch = tempfile::tempdir().expect("tempdir");
     for entry in std::fs::read_dir(fixture).expect("fixture dir") {
         let entry = entry.expect("entry");

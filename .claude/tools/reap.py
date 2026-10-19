@@ -1722,6 +1722,10 @@ def cargo_clean(target, repo=REPO):
     if why:
         return "kept", why
     _confine(target)
+    root_real = os.path.realpath(os.path.dirname(target))
+    why = held_refusal(target, root_real, _held_paths(lsof_snapshot(), root_real))
+    if why:
+        return "kept", why
     with _cargo_locks_held(target) as why:
         if why:
             return "kept", why

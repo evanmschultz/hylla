@@ -97,7 +97,7 @@ fn chat_only(name: &str) -> bool {
 }
 
 fn crate_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(hylla_config::source_root::test_package_dir_str())
 }
 
 fn read(path: &Path) -> String {

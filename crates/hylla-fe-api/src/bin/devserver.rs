@@ -284,9 +284,8 @@ fn settings_db_path_arg() -> Result<Option<Utf8PathBuf>, BoxError> {
 }
 
 /// `--seed-fixture-dir <dir>`: the tree `--seed-fixture` ingests, relative to the working dir.
-/// Absent = [`seed_fixture_repo`], the fixture beside this crate's source. A devserver built in
-/// one checkout and run for another (a front-end lane on main's prebuilt binary) seeds the
-/// checkout it serves, whose fixture the build checkout may no longer hold.
+/// Without an explicit directory, [`seed_fixture_repo`] resolves the runtime checkout so a
+/// retained devserver never reads fixtures from the checkout that compiled it.
 fn seed_fixture_dir_arg() -> Result<Option<Utf8PathBuf>, BoxError> {
     let mut args = std::env::args();
     while let Some(arg) = args.next() {
@@ -432,8 +431,8 @@ async fn open_corpus_storage(
 }
 
 /// The small, committed, STANDALONE Rust crate `--seed-fixture` ingests,
-/// resolved relative to this crate's manifest dir so it works regardless of
-/// the process's current working directory.
+/// resolved from the active Hylla workspace. Outside a checkout, declare
+/// `--seed-fixture-dir`.
 ///
 /// Standalone is the whole requirement. Ingest is language-server-first and a
 /// server reads a COPY of the ingest root alone, so a real workspace member
@@ -445,15 +444,11 @@ async fn open_corpus_storage(
 /// Not `fixtures/foundation`: that tree is ruled a deliberately-moving target
 /// (DL-348 item 10), and a browser tier pinned to it would go red on work that
 /// is supposed to move it.
-fn seed_fixture_repo() -> Utf8PathBuf {
-    let manifest_dir = Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    manifest_dir
-        .parent()
-        .expect("crates/hylla-fe-api has a parent crates/ dir")
-        .parent()
-        .expect("crates/ has a parent repository root")
-        .join("fixtures")
-        .join("e2e-seed")
+fn seed_fixture_repo() -> Result<Utf8PathBuf, BoxError> {
+    let root = hylla_config::source_root::active_workspace_root()?;
+    let root = Utf8PathBuf::from_path_buf(root)
+        .map_err(|path| format!("Hylla workspace path is not UTF-8: {}", path.display()))?;
+    Ok(root.join("fixtures/e2e-seed"))
 }
 
 /// The artifact identity `--seed-fixture` ingests the fixture repo under.
@@ -777,7 +772,11 @@ async fn main() -> Result<(), BoxError> {
             )
             .into());
         }
-        seed_fixture(api.as_ref(), seed_dir.unwrap_or_else(seed_fixture_repo)).await?;
+        let seed_dir = match seed_dir {
+            Some(path) => path,
+            None => seed_fixture_repo()?,
+        };
+        seed_fixture(api.as_ref(), seed_dir).await?;
     }
 
     // After the ingest: a concept is expressed BY nodes, so its members must

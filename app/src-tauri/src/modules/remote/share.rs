@@ -2138,7 +2138,7 @@ pub(crate) mod tests {
     /// side that owns the name.
     #[test]
     fn a_reader_maps_the_desktops_own_label_onto_its_own_word() {
-        let view = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        let view = std::path::Path::new(hylla_config::source_root::test_package_dir_str())
             .join("../src/modules/terminal/lib/terminalOwner.ts");
         let source = std::fs::read_to_string(&view).expect("the view that reads the label");
 
