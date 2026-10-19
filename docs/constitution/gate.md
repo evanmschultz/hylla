@@ -143,6 +143,12 @@ separate lanes from each taking the whole machine. Export the lane's build envir
 the queue preserves the environment and command exit status. The job must have a registered
 lane. A command starts in that lane, or keeps its current subfolder when already inside it.
 
+Work that belongs to the main checkout, such as `lanes.py seed refresh`, uses
+`lanes.py run --main <job> -- <command>`. The command starts in the main checkout, or keeps its
+current subfolder when already inside it. `<job>` is then only the queue label, so no job name
+can start a command in main. `--main` is refused inside a lane: there, use `run <job>`. From the
+main checkout, the queue guard's suggestion names `run --main <job>`.
+
 `python3 -B .claude/tools/lanes.py queue` shows holders, waiters and settings. The declared
 scratch root holds the machine-wide state. `queue --load-limit 36 --slots 2` changes admission
 settings even while jobs run or wait. Each admission reads these settings again. A lower slot
