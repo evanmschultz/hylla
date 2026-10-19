@@ -238,7 +238,8 @@ async function sendFirstScreen(page: Page): Promise<void> {
  * Reconnect is drawn over a mirrored terminal whose stream is away.
  */
 const MAIN: Record<string, Record<string, number>> = {
-  locked: { Unlock: 14, "Unlock to reach Hylla on your computer.": 14 },
+  // No computer name is kept on this page, so the lock screen names none.
+  locked: { Unlock: 14, "Unlock to reach Hylla.": 14 },
   app: { Keys: 14, Compose: 14, Dismiss: 14 },
   mirror: { Reconnect: 14 },
   board: { "New card": 14 },

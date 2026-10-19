@@ -42,7 +42,8 @@ async function mount(
   {
     field = false,
     news = { terminals: {}, board: 0 },
-  }: { field?: boolean; news?: News } = {},
+    link = "live",
+  }: { field?: boolean; news?: News; link?: "live" | "lost" } = {},
 ): Promise<void> {
   // The phone lays its page out 1/zoom as wide and scales it up.
   await page.setViewportSize({
@@ -57,7 +58,7 @@ async function mount(
   await page.goto("/settings.html?tab=about", { waitUntil: "load" });
   await page.addScriptTag({
     type: "module",
-    content: `import { mountPhoneNav } from "/tests/e2e/mount/phoneNav.tsx"; mountPhoneNav(${JSON.stringify({ field, news })});`,
+    content: `import { mountPhoneNav } from "/tests/e2e/mount/phoneNav.tsx"; mountPhoneNav(${JSON.stringify({ field, news, link })});`,
   });
   await expect(page.getByTestId("phone-chrome")).toBeVisible({
     timeout: 30_000,
@@ -296,6 +297,32 @@ for (const zoom of [1, 1.5, 2]) {
   });
 }
 
+// The terminal on screen is on screen only over a live link: with the link
+// lost, its row says so instead of claiming a screen it cannot reach.
+test("with the link lost, the terminal on screen says Not live", async ({
+  page,
+}, info) => {
+  oneProjectPerEngine(info);
+  test.setTimeout(90_000);
+  const errors = collectBrowserErrors(page);
+  await mount(page, 1, { link: "lost" });
+  await page
+    .getByRole("navigation", { name: "Main" })
+    .getByRole("button", { name: "Terminals" })
+    .click();
+  const rows = page
+    .getByRole("dialog", { name: "Sidebar" })
+    .getByTestId("terminal-rows")
+    .getByRole("button");
+  await expect(rows).toHaveText([
+    /^Terminal 1on your computerNot live$/,
+    /^Terminal 3on your computer$/,
+    /^Quiet terminalon your computer$/,
+  ]);
+  await expect(rows.first().getByTestId("shown-not-live")).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 test("the phone's chrome passes axe, and the keyboard reaches the bar in order", async ({
   page,
 }, info) => {
@@ -505,9 +532,9 @@ for (const [label, size] of [
     ).toBeVisible();
     const rows = sheet.getByTestId("terminal-rows").getByRole("button");
     await expect(rows).toHaveText([
-      /^Terminal 1(?:, \d+ new)?on the paired computerOn screen.*$/,
-      /^Terminal 3(?:, \d+ new)?on the paired computer.*$/,
-      /^Quiet terminalon the paired computer$/,
+      /^Terminal 1(?:, \d+ new)?on your computerOn screen.*$/,
+      /^Terminal 3(?:, \d+ new)?on your computer.*$/,
+      /^Quiet terminalon your computer$/,
     ]);
     const quiet = rows.filter({ hasText: "Quiet terminal" });
     const geometry = await quiet.evaluate(async (el) => {
