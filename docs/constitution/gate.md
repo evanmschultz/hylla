@@ -132,6 +132,21 @@ CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job> CARGO_BUILD_JOBS=4 \
   check runs this recipe, so when the lane reaches main with the same tree, the gate on main skips
   what the lane already passed. `GATE_NO_STAMPS=1` runs everything the map selects.
 
+### Machine-wide heavy-run queue
+
+Heavy runs go through `python3 -B .claude/tools/lanes.py run <job> -- <command>`: Cargo builds
+and tests, real-app tiers, simulator builds and tests, and full e2e runs. The shared queue prevents
+separate lanes from each taking the whole machine. Export the lane's build environment first;
+the queue preserves the working directory, environment and command exit status.
+
+`python3 -B .claude/tools/lanes.py queue` shows holders, waiters and settings. The declared
+scratch root holds the machine-wide state. While idle, `queue --load-limit 36 --slots 2
+--wait-s 7200 --poll-s 5` sets the admission threshold, slot count, wait bound and poll interval.
+A run waits in FIFO order for load1 below the threshold and a free slot. Past the wait bound it
+fails loudly, naming the holders. A child inherits its slot lock, so killing its wrapper does not
+release a slot while that child still runs. A leftover background process that inherits the lock
+keeps the slot; queue output and timeout errors name the PIDs with that slot file open.
+
 **A LOAD FLAKE IS RE-RUN, NEVER HIDDEN (DL-600 items 2-3, DL-602 items 1-2).**
 
 - A test that times out while the machine is loaded is re-run alone, by its exact id, twice. It

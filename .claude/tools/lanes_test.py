@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
@@ -2999,7 +3000,247 @@ def fe_lane_app_never_builds_rust():
         fail(f"`app` chose {calls}, not the shared build for front end then the lane's for Rust")
 
 
+def queue_root():
+    root = tempfile.mkdtemp(dir=BOX, prefix="queue-")
+    reap.init_root(root)
+    os.environ[reap.SCRATCH_VAR] = root
+    lanes.show_queue(root, {"slots": 1, "load_limit": 36.0, "poll_s": 0.02, "wait_s": 15.0},
+                     out=lambda _: None)
+    return root
+
+
+def queue_wait(check, what):
+    deadline = time.monotonic() + 15
+    while not check():
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"queue never reached {what}")
+        time.sleep(0.02)
+
+
+def queue_snapshot(root):
+    with lanes.queue_state(root) as state:
+        lanes.queue_prune(state, root)
+        return json.loads(json.dumps(state))
+
+
+def queue_process(root, job, code):
+    env = {**os.environ, reap.SCRATCH_VAR: root}
+    return subprocess.Popen([sys.executable, "-B", os.path.join(TOOLS, "lanes.py"),
+                             "run", job, "--", sys.executable, "-c", code], env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+def queue_serializes_fifo_and_keeps_a_killed_wrappers_child():
+    root = queue_root()
+    # This test replaces only the external load reader, never queue admission or locking.
+    launcher = ("import sys,os; sys.path.insert(0, sys.argv[1]); import lanes; "
+                "sys.exit(lanes.queued_run(sys.argv[3], [sys.executable,'-c',sys.argv[4]], "
+                "root=sys.argv[2], load=lambda:(0,0,0)))")
+    child = os.path.join(root, "child")
+    release = os.path.join(root, "release")
+    output = os.path.join(root, "order")
+    first_code = (f"import os,time,pathlib; pathlib.Path({child!r}).write_text(str(os.getpid())); "
+                  f"\nwhile not pathlib.Path({release!r}).exists(): time.sleep(.02)")
+    processes = []
+    child_pid = None
+    try:
+        first = subprocess.Popen([sys.executable, "-c", launcher, TOOLS, root, "first", first_code],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        processes.append(first)
+        queue_wait(lambda: os.path.exists(child), "first child")
+        with open(child) as fh:
+            child_pid = int(fh.read())
+        for job in ("second", "third"):
+            code = f"with open({output!r}, 'a') as f: f.write({job!r}+'\\n')"
+            processes.append(subprocess.Popen([sys.executable, "-c", launcher, TOOLS, root,
+                                                job, code], stdout=subprocess.PIPE,
+                                               stderr=subprocess.PIPE, text=True))
+            queue_wait(lambda: len(queue_snapshot(root)["waiters"]) == len(processes) - 1,
+                       job + " waiter")
+        first.kill()
+        first.wait(timeout=5)
+        time.sleep(0.15)
+        assert not os.path.exists(output), "killed wrapper released its living child's slot"
+        assert [w["job"] for w in queue_snapshot(root)["waiters"]] == ["second", "third"]
+        write(release, "go")
+        for process in processes[1:]:
+            stdout, stderr = process.communicate(timeout=15)
+            assert process.returncode == 0, (stdout, stderr)
+        with open(output) as fh:
+            assert fh.read().splitlines() == ["second", "third"]
+        assert queue_snapshot(root)["holders"] == []
+    finally:
+        write(release, "go")
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
+            process.communicate(timeout=5)
+        if child_pid and lanetest.identity(child_pid):
+            os.kill(child_pid, 15)
+
+
+def queue_waits_for_load_and_reports_timeout():
+    root = queue_root()
+    ticks, notes = [0], []
+    def sleep(_):
+        ticks[0] += 1
+    result = lanes.queued_run("load", [sys.executable, "-c", "raise SystemExit(7)"], root=root,
+                              load=lambda: (36 if ticks[0] < 2 else 35, 0, 0),
+                              sleep=sleep, clock=lambda: ticks[0], out=notes.append)
+    assert result == 7 and ticks[0] == 2, (result, ticks, notes)
+    assert "queue place 1" in notes[0] and "load1 36.00" in notes[0]
+    ticks[0] = 0
+    with lanes.queue_state(root) as state:
+        state["settings"]["wait_s"] = 1
+    _, error = attempt(lambda: lanes.queued_run("timeout", ["never-start"], root=root,
+                       load=lambda: (40, 0, 0), sleep=sleep, clock=lambda: ticks[0],
+                       out=lambda _: None))
+    assert isinstance(error, lanes.LaneError) and "holders: none" in str(error), error
+    assert not queue_snapshot(root)["waiters"]
+    ticks[0] = 0
+    _, error = attempt(lambda: lanes.queued_run("late", [sys.executable, "-c", "exit(23)"],
+                       root=root, load=lambda: (40 if ticks[0] == 0 else 0, 0, 0),
+                       sleep=lambda _: ticks.__setitem__(0, 2), clock=lambda: ticks[0],
+                       out=lambda _: None))
+    assert isinstance(error, lanes.LaneError), f"expired waiter was admitted: {error}"
+    assert not queue_snapshot(root)["waiters"]
+
+
+def queue_cli_settings_and_real_load():
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 1000000.0}, out=lambda _: None)
+    # The real load reader and real CLI must execute a child and preserve its exit status.
+    process = queue_process(root, "real", "raise SystemExit(9)")
+    stdout, stderr = process.communicate(timeout=15)
+    assert process.returncode == 9 and "admitted" in stdout, (stdout, stderr)
+    for changes in ({"slots": 0}, {"slots": 1.5}, {"load_limit": float("nan")},
+                    {"poll_s": -1}, {"wait_s": True}):
+        _, error = attempt(lambda: lanes.show_queue(root, changes, out=lambda _: None))
+        assert isinstance(error, lanes.LaneError), (changes, error)
+
+
+def queue_uses_two_slots_and_recovers_killed_children_and_waiters():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 2, "load_limit": 1000000.0}, out=lambda _: None)
+    processes = []
+    children = []
+    try:
+        for job in ("one", "two"):
+            marker = os.path.join(root, job)
+            code = (f"import os,time,pathlib; pathlib.Path({marker!r}).write_text(str(os.getpid())); "
+                    "time.sleep(30)")
+            processes.append(queue_process(root, job, code))
+            queue_wait(lambda: os.path.exists(marker), job + " concurrent child")
+            with open(marker) as fh:
+                children.append(int(fh.read()))
+        assert len(queue_snapshot(root)["holders"]) == 2
+        for job in ("dead-waiter", "next"):
+            processes.append(queue_process(root, job, "exit(0)"))
+            queue_wait(lambda: len(queue_snapshot(root)["waiters"]) == len(processes) - 2,
+                       job + " queued")
+        processes[2].kill()
+        processes[2].wait(timeout=5)
+        os.kill(children[0], 9)
+        stdout, stderr = processes[0].communicate(timeout=15)
+        assert processes[0].returncode == 137, (stdout, stderr)
+        stdout, stderr = processes[3].communicate(timeout=15)
+        assert processes[3].returncode == 0, (stdout, stderr)
+        assert not queue_snapshot(root)["waiters"]
+        _, error = attempt(lambda: lanes.show_queue(root, {"slots": 1}, out=lambda _: None))
+        assert isinstance(error, lanes.LaneError), "settings changed under a live holder"
+    finally:
+        for child in children:
+            if lanetest.identity(child):
+                os.kill(child, 9)
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
+            process.communicate(timeout=5)
+    assert not queue_snapshot(root)["holders"]
+
+
+def queue_rejects_bad_state_and_cleans_spawn_failure():
+    root = queue_root()
+    _, error = attempt(lambda: lanes.queued_run("spawn", ["/no-such-queue-test-command"],
+                       root=root, load=lambda: (0, 0, 0), out=lambda _: None))
+    assert isinstance(error, lanes.LaneError) and "cannot start command" in str(error), error
+    state = queue_snapshot(root)
+    assert not state["holders"] and not state["waiters"], state
+    for broken in ([], {}, {**state, "holders": [{}]}, {**state, "waiters": [None]}):
+        write(os.path.join(root, lanes.QUEUE_STATE), json.dumps(broken))
+        _, error = attempt(lambda: lanes.show_queue(root, out=lambda _: None))
+        assert isinstance(error, lanes.LaneError), (broken, error)
+    write(os.path.join(root, lanes.QUEUE_STATE), "{")
+    _, error = attempt(lambda: lanes.show_queue(root, out=lambda _: None))
+    assert isinstance(error, lanes.LaneError), error
+
+
+def queue_head_ticket_blocks_a_free_slot():
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 1000000.0, "wait_s": 0.3}, out=lambda _: None)
+    ticket = {"pid": os.getpid(), "identity": list(lanetest.identity(os.getpid())),
+              "job": "head", "token": "live-head"}
+    with lanes.queue_state(root) as state:
+        state["waiters"].append(ticket)
+    _, error = attempt(lambda: lanes.show_queue(root, {"slots": 2}, out=lambda _: None))
+    assert isinstance(error, lanes.LaneError), "settings changed while only a waiter exists"
+    process = queue_process(root, "behind", "exit(0)")
+    stdout, stderr = process.communicate(timeout=15)
+    assert process.returncode != 0 and "queue place 2" in stderr, (stdout, stderr)
+    assert "admitted" not in stdout, "CLI bypassed live head ticket with a free slot"
+    assert queue_snapshot(root)["waiters"] == [ticket]
+
+
+def queue_names_background_descendants():
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 1000000.0, "wait_s": 0.5}, out=lambda _: None)
+    marker = os.path.join(root, "background")
+    code = ("import subprocess,sys,pathlib; "
+            "p=subprocess.Popen([sys.executable,'-c','import time; time.sleep(30)'], "
+            "close_fds=False, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, "
+            "stderr=subprocess.DEVNULL); "
+            f"pathlib.Path({marker!r}).write_text(str(p.pid))")
+    process = queue_process(root, "leaky", code)
+    child = None
+    try:
+        stdout, stderr = process.communicate(timeout=15)
+        assert process.returncode == 0, (stdout, stderr)
+        with open(marker) as fh:
+            child = int(fh.read())
+        notes = []
+        lanes.show_queue(root, out=notes.append)
+        assert any(f"pids {child}" in note and "job leaky" in note for note in notes), notes
+        assert all(f"pids {process.pid}" not in note for note in notes), notes
+        blocked = queue_process(root, "blocked", "exit(0)")
+        stdout, stderr = blocked.communicate(timeout=15)
+        assert blocked.returncode != 0 and f"pids {child}" in stderr, (stdout, stderr)
+    finally:
+        if child and lanetest.identity(child):
+            os.kill(child, 9)
+        if process.poll() is None:
+            process.kill()
+        process.communicate(timeout=5)
+    queue_wait(lambda: not queue_snapshot(root)["holders"], "background lease released")
+
+
+QUEUE_CASES = (queue_head_ticket_blocks_a_free_slot, queue_names_background_descendants,
+               queue_uses_two_slots_and_recovers_killed_children_and_waiters,
+               queue_rejects_bad_state_and_cleans_spawn_failure,
+               queue_serializes_fifo_and_keeps_a_killed_wrappers_child,
+               queue_waits_for_load_and_reports_timeout, queue_cli_settings_and_real_load)
+
+
 def main():
+    for case in QUEUE_CASES:
+        try:
+            case()
+            print(f"PASS {case.__name__}")
+        except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
+            fail(f"{case.__name__} crashed: {type(e).__name__}: {e}")
+    if sys.argv[1:] == ["--queue-only"]:
+        for failure in failures:
+            print(failure)
+        return 1 if failures else 0
     if sys.platform != "darwin":
         # Seeds are APFS clones (`cp -c`) and lanes launch macOS apps and simulators; hosted lint
         # runs on Linux, where none of it exists.
