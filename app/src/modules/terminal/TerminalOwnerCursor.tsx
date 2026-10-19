@@ -14,6 +14,7 @@ import { createPortal } from "react-dom";
 import { computerWord, useDesktopName } from "./lib/desktopName";
 import {
   clearHeldRefusal,
+  clearUnclockedRefusal,
   heldRefusal,
   onHeldRefusals,
   renewHeldRefusal,
@@ -109,6 +110,12 @@ export function TerminalOwnerCursor({
     if (pty === null || !covered) return;
     return () => clearHeldRefusal(pty);
   }, [pty, covered]);
+  // Going to another tab or terminal is the person's next act: words with
+  // no clock go then, though this pane stays mounted, hidden, cover and all.
+  React.useEffect(() => {
+    if (pty === null || !inStrip) return;
+    return () => clearUnclockedRefusal(pty);
+  }, [pty, inStrip]);
   React.useEffect(() => {
     if (pty === null || !covered) return;
     return onTypingRefused((about, refusal) => {

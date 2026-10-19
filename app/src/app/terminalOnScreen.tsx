@@ -37,15 +37,19 @@ export function useTerminalOnScreen(
   );
   const names = useTerminalNames((s) => s.names);
   // Null until the computer has named the terminal: a number first would be
-  // a second name for it (DL-685 item 4).
+  // a second name for it (DL-685 item 4). A tab New just made has no shell
+  // yet, and its stand-in title is no name the computer gives either; only
+  // the reader's own name, or one the computer gave the tab, stands.
   const name =
     activeTab === undefined
       ? null
-      : knownShownName(
-          activeTab,
-          activeTab.kind === "terminal" ? pty : null,
-          names,
-        );
+      : activeTab.kind === "terminal" && pty === null
+        ? activeTab.customTitle || activeTab.sessionTitle || null
+        : knownShownName(
+            activeTab,
+            activeTab.kind === "terminal" ? pty : null,
+            names,
+          );
   React.useEffect(() => {
     if (isPhoneBuild()) setTerminalOnScreen(activeId, name);
   }, [activeId, name]);

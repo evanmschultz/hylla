@@ -9,7 +9,8 @@
  * by itself then. A typist who goes on typing goes on holding, so each word
  * that it still types renews the record ({@link renewHeldRefusal}). One with
  * no clock (no hold, or an opener's hold, too short to read) stays until
- * something changes it: the next act, or the cover going.
+ * something changes it: the next act (going to another tab or terminal is
+ * one), or the cover going.
  */
 
 import { holdingNow } from "./terminalOwner";
@@ -55,7 +56,9 @@ function clockFor(pty: number, ms: number): ReturnType<typeof setTimeout> {
     holdingNow(pty, now.holder).then(
       (left) => {
         if (standing.get(pty) !== now || now.timer !== timer) return;
-        if (left === null) {
+        // No time left is a burst ending: asked again at once, the desktop
+        // could say so for ever.
+        if (left === null || left <= 0) {
           takeDown();
           return;
         }
@@ -112,6 +115,18 @@ export function clearHeldRefusal(pty: number): void {
   const before = standing.get(pty);
   if (before === undefined) return;
   if (before.timer) clearTimeout(before.timer);
+  standing.delete(pty);
+  changed();
+}
+
+/**
+ * The person went to another tab or terminal, which is their next act: words
+ * on terminal `pty` with no clock of their own go. Words on a clock stay, true
+ * for as long as their hold is.
+ */
+export function clearUnclockedRefusal(pty: number): void {
+  const before = standing.get(pty);
+  if (before === undefined || before.timer !== null) return;
   standing.delete(pty);
   changed();
 }

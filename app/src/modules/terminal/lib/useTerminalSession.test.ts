@@ -2004,6 +2004,26 @@ describe("useTerminalSession writes that fail", () => {
   });
 
   /**
+   * An opener's hold is shorter than a person reads: a keystroke refused in
+   * it stands past `retry_after_ms`, until the next act or the cover going,
+   * never on the hold's clock.
+   */
+  it("a keystroke refused in an opener's hold stands past the hold", async () => {
+    const HELD =
+      'session_held: pty 41 was just opened by "iPhone" (connection 3); held_for=opened; retry_after_ms=40';
+    const { leafId } = await mountRefusing(() => HELD);
+    const { heldRefusal, clearHeldRefusal } = await import("./heldRefusal");
+    termOf(leafId).type("l");
+    await waitFor(() => expect(heldRefusal(41)).not.toBeNull());
+    // Five times the hold.
+    await new Promise((r) => setTimeout(r, 200));
+    const afterHold = heldRefusal(41);
+    clearHeldRefusal(41);
+
+    expect(afterHold).toBe("iPhone just opened this terminal. Try again.");
+  });
+
+  /**
    * A mirrored terminal whose attach has ended refuses the keystroke in plain
    * words. Read out behind a generic heading and an error's type name, they
    * are words a reader has to decode before they can act.

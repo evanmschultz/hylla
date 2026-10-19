@@ -349,6 +349,56 @@ describe("the terminal ownership cursor", () => {
   });
 
   /**
+   * Going to another tab or terminal is the person's next act: the words of an
+   * opener's hold go then, though the pane left behind keeps its cover
+   * mounted, hidden. Back on that terminal, they are not said again.
+   */
+  it("takes an 'opened' refusal down when the person goes to another terminal", async () => {
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "terminal_take") {
+        throw `session_held: pty ${PTY} was just opened by "iPhone" (connection 3); held_for=opened; retry_after_ms=150`;
+      }
+      return null;
+    });
+    const standing = await import("./lib/heldRefusal");
+    const mod = await import("./TerminalOwnerCursor");
+    const pane = (onScreen: boolean) => (
+      <div>
+        <textarea data-testid="terminal-input" />
+        <mod.TerminalOwnerCursor pty={PTY} inStrip={onScreen} />
+      </div>
+    );
+    const { rerender } = render(pane(true));
+    await vi.waitFor(() =>
+      expect(ipc.listening(OWNER_EVENT)).toBeGreaterThan(0),
+    );
+    emit({ payload: word(3) });
+    fireEvent.click(await screen.findByTestId("terminal-owner-blur"));
+    const said = (await screen.findByTestId("terminal-owner-refused"))
+      .textContent;
+
+    rerender(pane(false));
+    const away = [
+      standing.heldRefusal(PTY),
+      screen.queryByTestId("terminal-owner-blur") !== null,
+      screen.queryByTestId("terminal-owner-refused"),
+    ];
+    rerender(pane(true));
+
+    expect([
+      said,
+      ...away,
+      screen.queryByTestId("terminal-owner-refused"),
+    ]).toEqual([
+      "iPhone just opened this terminal. Try again.",
+      null,
+      true,
+      null,
+      null,
+    ]);
+  });
+
+  /**
    * A tap refused while the computer types is true for as long as the computer
    * goes on typing: each of its keystrokes renews the hold past the wait the
    * refusal first named. The words stay while that burst lasts, and go once it

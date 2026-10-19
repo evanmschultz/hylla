@@ -204,12 +204,8 @@ describe.skipIf(WEBDRIVER === undefined)(
       );
     }
 
-    /**
-     * A program in the terminal shown asks for the mouse and keeps running:
-     * the shell's own prompt turns the mouse off again, so only a reset can
-     * while the program runs. Ctrl+C first ends one an earlier step left.
-     */
-    async function leaveMouseOn(): Promise<void> {
+    /** Ctrl+C into the terminal the main window shows. */
+    async function interrupt(): Promise<void> {
       await wd.switchTo(main);
       await wd.run(
         `const ta = [...document.querySelectorAll('.xterm-helper-textarea')]
@@ -219,6 +215,47 @@ describe.skipIf(WEBDRIVER === undefined)(
            ta?.dispatchEvent(new KeyboardEvent(type,
              { key: 'c', code: 'KeyC', keyCode: 67, ctrlKey: true, bubbles: true, cancelable: true }));`,
       );
+    }
+
+    /**
+     * Waits until a press at `row`'s start would land on the shown grid, as
+     * the page itself hit-tests it. A grid just given to a terminal stays
+     * hidden until the page draws a frame, and a palette that just closed
+     * stays over the page until its fade ends; a window other windows cover
+     * does neither until it shows, and AppKit's press would land on whatever
+     * is there.
+     */
+    async function landsOnGrid(row: {
+      left: number;
+      y: number;
+    }): Promise<void> {
+      await wd.until("a press on the shown grid", async () => {
+        const at = await wd.run<{ on: boolean; hit: string; page: string }>(
+          `const x = [...document.querySelectorAll('.xterm')]
+             .find((t) => t.offsetParent !== null);
+           const screen = x?.querySelector('.xterm-screen');
+           const hit = document.elementFromPoint(arguments[0].left, arguments[0].y);
+           return {
+             on: !!screen && !!hit && screen.contains(hit),
+             hit: hit ? hit.tagName + '.' + String(hit.className).slice(0, 40) : 'nothing',
+             page: document.visibilityState,
+           };`,
+          row,
+        );
+        if (at.on) return true;
+        throw new Error(
+          `a press there lands on ${at.hit}; the page is ${at.page}`,
+        );
+      });
+    }
+
+    /**
+     * A program in the terminal shown asks for the mouse and keeps running:
+     * the shell's own prompt turns the mouse off again, so only a reset can
+     * while the program runs. Ctrl+C first ends one an earlier step left.
+     */
+    async function leaveMouseOn(): Promise<void> {
+      await interrupt();
       await typeLine("printf '\\033[?1000h\\033[?1006h'; sleep 600");
       await waitMouse(true, "the program's mouse on in the terminal");
     }
@@ -757,15 +794,18 @@ describe.skipIf(WEBDRIVER === undefined)(
         }
       };
 
-      // With no program holding the mouse, a plain drag selects. The line's
-      // own output is waited for: the shell's prompt was output already.
-      const promptOut = await lastOutput();
-      await typeLine("clear; printf 'a plain drag selects\\n'");
-      const plain = await wd.until("the terminal's first row", firstRow);
-      await wd.until("the printed line", async () =>
-        (await lastOutput()) > promptOut ? true : null,
+      // With no program holding the mouse, a plain drag selects. The grid
+      // reads the line before the mouse request after it, so the mouse on
+      // says the line is in; the prompt the interrupt brings back turns it
+      // off again.
+      await typeLine(
+        "clear; printf 'a plain drag selects\\n\\033[?1000h'; sleep 600",
       );
-      await new Promise((r) => setTimeout(r, 500));
+      await waitMouse(true, "the printed line, then the program's mouse on");
+      await interrupt();
+      await waitMouse(false, "the prompt back, the mouse off");
+      const plain = await wd.until("the terminal's first row", firstRow);
+      await landsOnGrid(plain);
       await appKitDrag(plain);
       expect(await menuCopy("BEFORE")).toBe("a plain drag selects");
       // As Claude Code does: every button reported, and output still coming.
@@ -776,6 +816,7 @@ describe.skipIf(WEBDRIVER === undefined)(
       const row = await wd.until("the terminal's first row", firstRow);
 
       // AppKit's own drag goes to the program: nothing is selected to copy.
+      await landsOnGrid(row);
       await appKitDrag(row);
       expect(await menuCopy("BEFORE")).toBe("BEFORE");
 

@@ -127,6 +127,42 @@ describe("the terminal on the phone's screen", () => {
     expect([first, result.current]).toEqual([null, "workspace · zsh 3"]);
   });
 
+  /**
+   * New in the phone's own drawer makes the tab before the computer has
+   * started its shell. The tab's stand-in title ("shell") is no name the
+   * computer gives, so the screen says nothing until the shell has a number
+   * and the computer has named it, then its name: one name, never two
+   * (DL-685 item 3, item 4).
+   */
+  it("names a terminal New just started only by the computer's name, never by the tab's stand-in", async () => {
+    let pty: number | null = null;
+    const heard = new Set<() => void>();
+    vi.doMock("@/modules/terminal/lib/useTerminalSession", () => ({
+      desktopPtyForLeaf: () => pty,
+      subscribeAnyPtyId: (cb: () => void) => {
+        heard.add(cb);
+        return () => heard.delete(cb);
+      },
+    }));
+    const { useTerminalOnScreen } = await import("./terminalOnScreen");
+    const { useTerminalNames } = await import(
+      "@/modules/terminal/lib/terminalNames"
+    );
+    const started = { ...terminalTab(7), title: "shell" } as TerminalTab;
+    const { result } = renderHook(() => useTerminalOnScreen(7, started));
+    const seen: (string | null)[] = [result.current];
+    act(() => {
+      pty = 4;
+      for (const cb of heard) cb();
+    });
+    seen.push(result.current);
+    act(() => useTerminalNames.setState({ names: new Map([[4, NAME]]) }));
+    seen.push(result.current);
+    vi.doUnmock("@/modules/terminal/lib/useTerminalSession");
+
+    expect(seen).toEqual([null, null, NAME]);
+  });
+
   it("holds the title's place while the name is not known, and says why", async () => {
     const { PhoneTerminalName } = await import("./terminalOnScreen");
     render(<PhoneTerminalName name={null} />);

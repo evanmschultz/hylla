@@ -835,6 +835,58 @@ describe("desktop session over the phone's link", () => {
   });
 
   /**
+   * An opener's hold has no clock on the band, which no cover carries here:
+   * its words go at the person's next act, and only then. Going to another
+   * tab or terminal is one; typing that goes through is another.
+   */
+  it("takes clock-less words in the band down at the person's next act, never on a clock", async () => {
+    vi.useFakeTimers();
+    let refuse = true;
+    const opened = `session_held: pty ${PTY} was just opened by "iPad" (connection 4); held_for=opened; retry_after_ms=1000`;
+    tauri.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "remote_pty_attach") return Promise.resolve(mine());
+      return refuse ? Promise.reject(opened) : Promise.resolve(null);
+    });
+    const standing = await import("@/modules/terminal/lib/heldRefusal");
+    const { connection } = session();
+    connection.attach(PTY);
+    await settle();
+
+    connection.sendInput("x");
+    await vi.advanceTimersByTimeAsync(10_500);
+    await settle();
+    const said = linkNotice();
+    await vi.advanceTimersByTimeAsync(60_000);
+    const aMinuteOn = linkNotice();
+    // The person goes to another terminal.
+    standing.clearUnclockedRefusal(PTY);
+    const moved = [linkNotice(), standing.heldRefusal(PTY)];
+    // Refused again, then typing goes through.
+    connection.sendInput("y");
+    await vi.advanceTimersByTimeAsync(10_500);
+    await settle();
+    const again = linkNotice();
+    refuse = false;
+    connection.sendInput("z");
+    await settle();
+
+    expect({
+      said,
+      aMinuteOn,
+      moved,
+      again,
+      through: [linkNotice(), standing.heldRefusal(PTY)],
+    }).toEqual({
+      said: `Typing in Terminal ${PTY} was not sent. iPad just opened this terminal. Try again.`,
+      aMinuteOn: said,
+      moved: [null, null],
+      again: said,
+      through: [null, null],
+    });
+    vi.useRealTimers();
+  });
+
+  /**
    * The desktop names itself in a refusal by a Rust label; dropped typing
    * names it by the word every view uses for it, as a refused take does
    * (`refusalText`, which reads the same `holderWord`, DL-685 item 4).

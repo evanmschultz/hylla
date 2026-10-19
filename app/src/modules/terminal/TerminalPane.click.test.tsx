@@ -33,6 +33,9 @@ installTerminalHost();
 
 const pool = await import("./lib/rendererPool");
 const session = await import("./lib/useTerminalSession");
+// The pane's module graph is transformed here, once, rather than inside
+// whichever test happens to render first.
+await Promise.all([import("./TerminalPane"), import("@/modules/theme")]);
 
 let nextLeaf = 9100;
 
