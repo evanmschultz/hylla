@@ -86,6 +86,7 @@ import {
   SIDEBAR_MIN_WIDTH,
   SIDEBAR_PANELS,
   SidebarDock,
+  sidebarFoldedByPerson,
   type SidebarPanelContext,
   useSidebarLayout,
 } from "@/modules/sidebar";
@@ -1846,7 +1847,10 @@ export default function App() {
       // the window, a restart or another panel caused is never written over
       // it (DL-606).
       onSizedByPerson: (size) => {
-        const isFolded = size.inPixels < SIDEBAR_MIN_WIDTH;
+        const isFolded = sidebarFoldedByPerson(
+          group.panelRef.current?.isCollapsed(),
+          size.inPixels,
+        );
         if (!isFolded) group.persistWidth(size.inPixels);
         group.persistCollapsed(isFolded);
       },
