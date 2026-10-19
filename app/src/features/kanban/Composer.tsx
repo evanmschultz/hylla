@@ -1857,11 +1857,20 @@ export function Composer({
     // Where the `[[` went, the link starts a word of its own: run on to the
     // text before it, its label read as part of that word.
     const apart = from > 0 && from === to && !/\s/.test(b.value[from - 1]);
+    const lead = apart ? " " : "";
     setLinkAt(null);
     b.focus();
+    // The box takes the link's words as one typed edit, so one Undo takes
+    // them out; the text keeps the link they stand for (`mentionView.ts`).
+    putInBox(b, from, to, `${lead}${label}`);
     setText(
-      fromBox(
-        putInBox(b, from, to, `${apart ? " " : ""}${linkMarkdown(label, key)}`),
+      putMention(
+        text,
+        view,
+        from,
+        to,
+        `${lead}${linkMarkdown(label, key)}`,
+        "",
       ),
     );
     linking.setLinks((was) => [...was, { key, target }]);

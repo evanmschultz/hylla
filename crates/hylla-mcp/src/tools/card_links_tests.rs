@@ -763,6 +763,171 @@ async fn a_link_to_what_turned_private_reads_as_unseen() {
     assert!(!read.contains(&said.id.to_string()), "{read}");
 }
 
+impl World {
+    /// A card keyed `key` in the column `mine`, which is then made the person's alone, after
+    /// `before` has run on it while it was still open to agents.
+    async fn turned_private<F, Fut>(&self, orch: &HyllaServer, key: &str, before: F)
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
+        self.settings
+            .board_column_add("mine", None)
+            .await
+            .expect("a column");
+        orch.run_card_create(CardCreateParams {
+            card_id: Some(key.into()),
+            author: "orchestrator".into(),
+            column: "mine".into(),
+            title: "Mine".into(),
+            body: "b".into(),
+            ..CardCreateParams::default()
+        })
+        .await
+        .expect("a card in it");
+        before().await;
+        self.settings
+            .board_column_set_private("mine", true)
+            .await
+            .expect("private");
+    }
+}
+
+/// A file attached to a card in a column that is the person's alone reads as unseen to an agent,
+/// wherever the link to it is written: the read asks the one access check of the file's own card
+/// (DL-691 items 2-3). No write makes such a link from another card today, so the stored link is
+/// handed to the read as a visible item would carry it.
+#[tokio::test]
+async fn a_file_on_a_private_card_reads_as_unseen_from_a_visible_item() {
+    let w = World::new().await;
+    let orch = w.orch().await;
+    w.turned_private(&orch, "mine-card", || async {
+        orch.run_card_comment(CardCommentParams {
+            card_key: Some("mine-card".into()),
+            ..comment(
+                "see [the notes](./ref/r1)",
+                vec![link("r1", notes_lines(&w, 1, 2))],
+            )
+        })
+        .await
+        .expect("a file linked there while the card was open");
+    })
+    .await;
+    let work = WorkGraph::open_at(&w.work_db, &cascade(STORAGE_WRITE_DEFAULTS_TOML))
+        .await
+        .expect("work.db");
+    let mine = work
+        .id_for(WorkNodeKind::Card, "mine-card")
+        .expect("the private card");
+    let [file] = work
+        .card_files(&mine)
+        .await
+        .expect("its files")
+        .try_into()
+        .unwrap_or_else(|files: Vec<WorkNode>| panic!("one file on the private card: {files:?}"));
+    let stored = [hylla_work::Link {
+        key: "f".into(),
+        target: hylla_work::LinkTarget::File {
+            attachment: file.id.clone(),
+            lines: None,
+        },
+    }];
+    let head = work.head().await.expect("head");
+    let ahead = orch
+        .decisions_ahead("test", &work, &head)
+        .await
+        .expect("decisions");
+    let read = |sight: &Sight| {
+        link_dtos(&head, None, &stored, &shows_in(&head, &ahead, sight)).expect("links read")
+    };
+
+    assert_eq!(
+        read(&orch.sight("test").await.expect("sight")),
+        vec![LinkDto {
+            key: "f".into(),
+            target: LinkTargetDto::Unseen,
+        }],
+        "an agent sees that a link is there and nothing of the file"
+    );
+    assert_eq!(
+        read(&Sight::person()),
+        vec![LinkDto {
+            key: "f".into(),
+            target: LinkTargetDto::File {
+                attachment_id: file.id.to_string(),
+                lines: None,
+            },
+        }],
+        "the person sees the file"
+    );
+}
+
+/// A card in a column that is the person's alone is not there to an agent: it cannot read it, nor
+/// write on it, whether it is pinned to it or is the orchestrator, and the refusal says the same as
+/// for a card that does not exist (DL-574 item 3, DL-691 item 3).
+#[tokio::test]
+async fn an_agent_cannot_read_or_write_a_private_card() {
+    let w = World::new().await;
+    let orch = w.orch().await;
+    w.turned_private(&orch, "mine-card", || async {}).await;
+    let pinned = w
+        .serve(Some(
+            CardPin::from_optional_parts(Some("mine-card".into()), Some("builder".into()))
+                .expect("pin")
+                .expect("bound"),
+        ))
+        .await;
+
+    // Every caller and tool is asked before any answer is judged, so a
+    // refusal missing anywhere is said with all the others.
+    let mut answers = Vec::new();
+    for (who, server) in [("pinned", &pinned), ("orchestrator", &orch)] {
+        let read = server
+            .run_card_get(CardGetParams {
+                card_id: "mine-card".into(),
+                include_threads: None,
+            })
+            .await
+            .map(|_| ())
+            .map_err(|e| e.code());
+        answers.push((who, "get", read));
+        let wrote = server
+            .run_card_comment(CardCommentParams {
+                card_key: server.card_pin().is_none().then(|| "mine-card".into()),
+                author: server.card_pin().is_none().then(|| "orchestrator".into()),
+                body: "on your card".into(),
+                ..CardCommentParams::default()
+            })
+            .await
+            .map(|_| ())
+            .map_err(|e| e.code());
+        answers.push((who, "comment", wrote));
+    }
+    assert_eq!(
+        answers,
+        [
+            ("pinned", "get", Err("card-not-found")),
+            ("pinned", "comment", Err("card-not-found")),
+            ("orchestrator", "get", Err("card-not-found")),
+            ("orchestrator", "comment", Err("card-not-found")),
+        ]
+    );
+    let work = WorkGraph::open_at(&w.work_db, &cascade(STORAGE_WRITE_DEFAULTS_TOML))
+        .await
+        .expect("work.db");
+    let mine = work
+        .id_for(WorkNodeKind::Card, "mine-card")
+        .expect("the private card");
+    assert!(
+        work.head()
+            .await
+            .expect("head")
+            .sources_into(&mine, WorkEdgeKind::On)
+            .is_empty(),
+        "nothing was written on it"
+    );
+}
+
 /// A file from outside the project is copied in to be linked; when a later link in the same write
 /// is refused, the copy goes again: no file is left in the project and nothing is attached.
 #[tokio::test]

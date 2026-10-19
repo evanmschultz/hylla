@@ -227,7 +227,9 @@ describe("the [[ picker", () => {
     ]);
     expect(screen.queryByRole("combobox", { name: "Link to" })).toBeNull();
     expect(document.activeElement).toBe(box);
-    expect(box.selectionStart).toBe(seen.text.length);
+    // The box shows the link as its words; the caret is after them.
+    expect(box.value).toBe("See Attachments ride the board");
+    expect(box.selectionStart).toBe(box.value.length);
   });
 
   it("selects the first match as the answer to a typed query lands, so Return picks it", async () => {
@@ -518,7 +520,7 @@ describe("the [[ picker", () => {
     expect(seen.links).toEqual([]);
   });
 
-  it("puts the whole link in with one insert over the [[, so one Undo takes it out", async () => {
+  it("puts the link's words in with one insert over the [[, so one Undo takes it out", async () => {
     const { box } = open();
     const input = await openPicker(box);
     const inserts: { text: string; from: number; to: number }[] = [];
@@ -540,10 +542,13 @@ describe("the [[ picker", () => {
       fireEvent.keyDown(input, { key: "Enter" });
       await waitFor(() => expect(inserts).toHaveLength(1));
       expect(inserts[0]).toEqual({
-        text: "[Attachments ride the board](./ref/r1)",
+        text: "Attachments ride the board",
         from: 4,
         to: 6,
       });
+      await waitFor(() =>
+        expect(seen.text).toBe("See [Attachments ride the board](./ref/r1)"),
+      );
     } finally {
       // biome-ignore lint/suspicious/noExplicitAny: jsdom has no execCommand of its own.
       delete (document as any).execCommand;

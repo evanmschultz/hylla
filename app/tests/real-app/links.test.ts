@@ -833,9 +833,11 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
     await wd.press(""); // Return
     return wd.until("the link in the box", () =>
       wd.run<string | null>(
+        // The box shows the link as its words, marked; the text keeps it.
         `const b = document.querySelector(arguments[0]);
-         return b && b.value.includes("](./ref/") && !document.querySelector("[data-link-picker]") ? b.value : null;`,
+         return b && document.querySelector(arguments[1] + " [data-link-shown]") && !document.querySelector("[data-link-picker]") ? b.value : null;`,
         box,
+        form,
       ),
     );
   }
@@ -909,7 +911,7 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       ),
     );
     expect(await linkCard(reply, "That one: ", `Sent target ${stamp}`)).toBe(
-      `That one: [Sent target ${stamp}](./ref/r1)`,
+      `That one: Sent target ${stamp}`,
     );
     await wd.click(
       await pick(
@@ -948,7 +950,7 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       title,
     );
     expect(await linkCard(newForm, "After ", `Sent target ${stamp}`)).toBe(
-      `After [Sent target ${stamp}](./ref/r1)`,
+      `After Sent target ${stamp}`,
     );
     await shot("sent-2-new-card");
     await wd.click(
@@ -1168,7 +1170,14 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
             box,
           ),
       );
-      expect(linked).toBe("See [attachment.rs L540–585](./ref/r1)");
+      // The box shows the link as its words, marked; the text keeps the link.
+      expect(linked).toBe("See attachment.rs L540–585");
+      expect(
+        await wd.run<string[]>(
+          `return [...document.querySelectorAll(arguments[0] + " [data-link-shown]")].map((m) => m.textContent);`,
+          form,
+        ),
+      ).toEqual(["attachment.rs L540–585"]);
 
       await wd.click(
         await pick(
@@ -1211,11 +1220,16 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       const again = await wd.until("the card linked", () =>
         wd.run<string | null>(
           `const b = document.querySelector(arguments[0]);
-           return b.value.includes("](./ref/") ? b.value : null;`,
+           const m = document.querySelector(arguments[1] + " [data-link-shown]");
+           return m && !document.querySelector("[data-link-picker]") ? b.value + "|" + m.textContent : null;`,
           box,
+          form,
         ),
       );
-      expect(again).toMatch(/^x \[.+\]\(\.\/ref\/r1\)$/);
+      // The box shows "x " then the card's words, and nothing of its link.
+      const [shown, words] = again.split("|");
+      expect(words).not.toBe("");
+      expect(shown).toBe(`x ${words}`);
     } finally {
       await wd.setSize(before.width, before.height);
       await wd.invoke("plugin:event|emit", {
@@ -1449,16 +1463,25 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       COMMENT_QUERY,
     );
     await wd.press(""); // Return
-    const box = await wd.until("the link in the box", () =>
-      wd.run<string | null>(
-        `const b = document.querySelector(arguments[0]);
-         return b.value.includes("](./ref/") && !document.querySelector("[data-link-picker]") ? b.value : null;`,
-        COMMENT_BOX,
-      ),
-    );
-    expect(box).toBe(`PASTED over all [${title}](./ref/r1)`);
+    const box = await wd.until("the link in the box", () => linkInBox());
+    expect(box).toEqual({ box: `PASTED over all ${title}`, words: [title] });
     await shot("paste-1-spaced");
   }, 240_000);
+
+  /**
+   * The comment box's text and the words of each link it shows marked, once
+   * a link is in and the picker is closed; null until then. The box shows a
+   * link as its words; the text sent keeps the link.
+   */
+  function linkInBox(): Promise<{ box: string; words: string[] } | null> {
+    return wd.run<{ box: string; words: string[] } | null>(
+      `const marks = [...document.querySelectorAll(arguments[1] + " [data-link-shown]")];
+       if (marks.length === 0 || document.querySelector("[data-link-picker]")) return null;
+       return { box: document.querySelector(arguments[0]).value, words: marks.map((m) => m.textContent) };`,
+      COMMENT_BOX,
+      COMMENT,
+    );
+  }
 
   /** Return on the row chosen, and the picker closed by the pick. */
   async function returnAndClose(): Promise<void> {
@@ -1520,14 +1543,8 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       );
       await returnAndClose();
     }
-    const box = await wd.until("the link in the box", () =>
-      wd.run<string | null>(
-        `const b = document.querySelector(arguments[0]);
-         return b.value.includes("](./ref/") && !document.querySelector("[data-link-picker]") ? b.value : null;`,
-        COMMENT_BOX,
-      ),
-    );
-    expect(box).toBe(`Q [${title}](./ref/r1)`);
+    const box = await wd.until("the link in the box", () => linkInBox());
+    expect(box).toEqual({ box: `Q ${title}`, words: [title] });
     await shot("quick-1-right-card");
   }, 240_000);
 

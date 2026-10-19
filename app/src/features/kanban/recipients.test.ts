@@ -43,6 +43,51 @@ describe("who a write goes to (DL-554, DL-555 item 3)", () => {
     expect(defaultRecipients(only([]), ME)).toEqual([]);
   });
 
+  it("a default taken off a card is left off its later items, and only that card's (DL-694)", () => {
+    const took = (to: string[], ...changes: Record<string, unknown>[]) =>
+      ({
+        id: "card",
+        author: "lead",
+        body: "",
+        to,
+        comments: changes.map((change, i) => ({
+          id: `c${i}`,
+          author: ME,
+          body: "changed",
+          change: { action: "recipients", ...change },
+        })),
+        questions: [],
+        outcomes: [],
+      }) as unknown as Parameters<typeof defaultRecipients>[2];
+    const names = { ...BOARD, defaults: ["orchestrator", "planner"] };
+    // Taken off by an older name: it is the same session.
+    const off = took(["planner"], { removed: ["hylla-main"] });
+    expect(defaultRecipients(names, ME, off)).toEqual(["planner"]);
+    expect(replyRecipients("valv", names, ME, off)).toEqual([
+      "valv",
+      "planner",
+    ]);
+    // A reply to the one taken off still goes to them: they asked.
+    expect(replyRecipients("orch", names, ME, off)).toEqual([
+      "orch",
+      "planner",
+    ]);
+    // Added back: on the card's list again, so it starts there again.
+    const back = took(
+      ["planner", "orch"],
+      { removed: ["orch"] },
+      { added: ["orch"] },
+    );
+    expect(defaultRecipients(names, ME, back)).toEqual(["orch", "planner"]);
+    // Never on the card's own list, never taken off: still a default.
+    expect(defaultRecipients(names, ME, took(["valv"]))).toEqual([
+      "orch",
+      "planner",
+    ]);
+    // Any other card, or a new one, has every default.
+    expect(defaultRecipients(names, ME)).toEqual(["orch", "planner"]);
+  });
+
   it("a reply goes to whoever asked, then the default recipients, each once", () => {
     expect(replyRecipients("builder", only(["lead", "builder"]), ME)).toEqual([
       "builder",

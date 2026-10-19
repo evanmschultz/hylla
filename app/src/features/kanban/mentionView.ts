@@ -1,24 +1,31 @@
 /**
  * The composer's box shows a picked "@" mention as the name a person reads,
- * never as the Markdown link the item stores (DL-681 item 1). The text a
- * caller holds, and sends, keeps the link: its key names the person link
- * that travels beside the text, so nothing is read out of the words.
+ * and a picked `[[` link as its words, never as the Markdown link the item
+ * stores (DL-681 item 1, Rule Zero). The text a caller holds, and sends,
+ * keeps the link: its key names the link that travels beside the text, so
+ * nothing is read out of the words.
  *
- * Only a link the item holds as a person, written exactly as a pick writes
- * it, is shown as its name. Any other text, a typed "@name" among it, shows
+ * Only a link the item holds, written as a pick writes it, is shown as its
+ * words: a person's exactly as "@name", any other by the words in its
+ * brackets. Any other text, a typed "@name" or a typed link among it, shows
  * as written.
  */
 
 import type { LinkRequest } from "@/lib/hylla";
 import { linkMarkdown } from "./LinkPicker";
 
-/** One mention: where its link sits in the text, and its name in the box. */
+/**
+ * One picked mention or link: where its Markdown sits in the text, and its
+ * words in the box.
+ */
 export interface MentionSpan {
   key: string;
+  /** A `[[` link to a file, card or comment; else an "@" mention. */
+  link: boolean;
   /** Its link in the stored text, `at` to `end`. */
   at: number;
   end: number;
-  /** Its name in the box, `shownAt` to `shownEnd`. */
+  /** Its words in the box, `shownAt` to `shownEnd`. */
   shownAt: number;
   shownEnd: number;
 }
@@ -34,19 +41,54 @@ export function mentionWords(name: string): string {
   return `@${name}`;
 }
 
-/** `text` as the box shows it: each picked mention as its name. */
+/**
+ * Where the link keyed `key` sits in `text`, and its words: what its brackets
+ * hold, with the marks a pick escapes them by taken off. A pick escapes every
+ * bracket in its words, so the link starts at the last bare `[` before them.
+ */
+function linkIn(
+  text: string,
+  key: string,
+): { at: number; end: number; words: string } | null {
+  const found = new RegExp(
+    `\\[((?:\\\\.|[^\\\\\\[\\]])*)\\]\\(\\./ref/${key.replace(/[^A-Za-z0-9]/g, "\\$&")}\\)`,
+  ).exec(text);
+  if (found === null) return null;
+  const words = (found[1] ?? "").replace(/\\(.)/g, "$1");
+  return { at: found.index, end: found.index + found[0].length, words };
+}
+
+/** `text` as the box shows it: each picked mention and link as its words. */
 export function viewMentions(
   text: string,
   links: readonly LinkRequest[],
 ): MentionView {
-  const found: { key: string; at: number; end: number; words: string }[] = [];
+  const found: {
+    key: string;
+    link: boolean;
+    at: number;
+    end: number;
+    words: string;
+  }[] = [];
   for (const link of links) {
-    if (link.target.kind !== "person") continue;
-    const words = mentionWords(link.target.name);
-    const markdown = linkMarkdown(words, link.key);
-    const at = text.indexOf(markdown);
-    if (at < 0) continue;
-    found.push({ key: link.key, at, end: at + markdown.length, words });
+    if (link.target.kind === "person") {
+      const words = mentionWords(link.target.name);
+      const markdown = linkMarkdown(words, link.key);
+      const at = text.indexOf(markdown);
+      if (at < 0) continue;
+      found.push({
+        key: link.key,
+        link: false,
+        at,
+        end: at + markdown.length,
+        words,
+      });
+      continue;
+    }
+    const placed = linkIn(text, link.key);
+    // Words of none would leave nothing in the box to edit: shown as written.
+    if (placed === null || placed.words === "") continue;
+    found.push({ key: link.key, link: true, ...placed });
   }
   found.sort((a, b) => a.at - b.at);
   let shown = "";
@@ -59,6 +101,7 @@ export function viewMentions(
     shown += f.words;
     spans.push({
       key: f.key,
+      link: f.link,
       at: f.at,
       end: f.end,
       shownAt,

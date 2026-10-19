@@ -202,6 +202,64 @@ describe("the comment box's recipients", () => {
     );
   });
 
+  it("start without a default taken off this card, and a send goes without it; another card still has it (DL-694)", async () => {
+    // The card no longer goes to lead: a recipients change took lead off.
+    const off = boardCard({
+      to: ["planner"],
+      comments: [
+        { id: "c-builder", author: "builder", body: "Built it." },
+        {
+          id: "c-off",
+          author: ME,
+          body: "Took lead off.",
+          change: { action: "recipients", removed: ["lead"] },
+        },
+      ],
+    });
+    const c = panel(off, client(), { defaults: ["lead", "planner"] });
+    expect(chips()).toEqual(["planner"]);
+    await sendComment("Without lead.");
+    expect(c.comment).toHaveBeenLastCalledWith(
+      CARD,
+      expect.any(String),
+      "Without lead.",
+      ["planner"],
+      [],
+    );
+    // After the send, the next comment still starts without lead.
+    expect(chips()).toEqual(["planner"]);
+    cleanup();
+    panel({ ...boardCard(), id: "hylla.work@main/card/other" }, client(), {
+      defaults: ["lead", "planner"],
+    });
+    expect(chips()).toEqual(["lead", "planner"]);
+  });
+
+  it("start with a default added back to the card it was taken off (DL-694 item 2)", () => {
+    panel(
+      boardCard({
+        to: ["planner", "lead"],
+        comments: [
+          {
+            id: "c-off",
+            author: ME,
+            body: "Took lead off.",
+            change: { action: "recipients", removed: ["lead"] },
+          },
+          {
+            id: "c-on",
+            author: ME,
+            body: "Added lead.",
+            change: { action: "recipients", added: ["lead"] },
+          },
+        ],
+      }),
+      client(),
+      { defaults: ["lead", "planner"] },
+    );
+    expect(chips()).toEqual(["lead", "planner"]);
+  });
+
   it("offer the default recipients and the card's writers, never the reader", async () => {
     panel(boardCard());
     fireEvent.keyDown(screen.getByRole("button", { name: "Add recipient" }), {

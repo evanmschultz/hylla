@@ -329,6 +329,60 @@ describe.skipIf(!declared)(
         words,
       );
 
+    /**
+     * How the first line of the entry holding `words` lies: whether its fold
+     * arrow shares a line with the writer's name, and how tall the line is
+     * against one line's height. Null until it shows.
+     */
+    const headOf = (words: string) =>
+      wd.run<{ withName: boolean; height: number; line: number } | null>(
+        `const e = [...document.querySelectorAll(arguments[0] + ' [data-entry-id]')]
+           .find((x) => (x.textContent ?? "").includes(arguments[1]));
+         const head = e?.querySelector("[data-entry-head]");
+         const by = head?.querySelector("[data-entry-by]");
+         const controls = head?.querySelector("[data-fold-controls]");
+         const arrow = controls?.parentElement?.lastElementChild;
+         if (!head || !by || !arrow) return null;
+         const a = arrow.getBoundingClientRect();
+         const b = by.getBoundingClientRect();
+         return {
+           withName: a.top < b.bottom && b.top < a.bottom,
+           height: head.getBoundingClientRect().height,
+           line: Number.parseFloat(getComputedStyle(head).minHeight),
+         };`,
+        DETAIL,
+        words,
+      );
+
+    /**
+     * `headOf(words)` in the app's first window, 800 by 600, where the card
+     * pane is narrowest: the size is set back after.
+     */
+    async function headAt800(words: string) {
+      const was = await wd.size();
+      await wd.setSize(800, 600);
+      try {
+        await wd.until("the 800x600 window", async () =>
+          (await wd.run<number>("return innerWidth;")) <= 800 ? true : null,
+        );
+        await wd.run(
+          `[...document.querySelectorAll(arguments[0] + ' [data-entry-id]')]
+             .find((x) => (x.textContent ?? "").includes(arguments[1]))
+             ?.scrollIntoView({ block: "center" });`,
+          DETAIL,
+          words,
+        );
+        const head = await wd.until("the entry's first line", () =>
+          headOf(words),
+        );
+        console.log(`800x600 head of "${words}": ${JSON.stringify(head)}`);
+        await shot(`head-800x600-${words.replace(/[^a-z]+/gi, "-")}`);
+        return head;
+      } finally {
+        await wd.setSize(was.width, was.height);
+      }
+    }
+
     /** The card as the desktop reads it now, over the app's own IPC. */
     async function cardRead(id: string): Promise<{
       to?: string[];
@@ -474,6 +528,11 @@ describe.skipIf(!declared)(
       const sent = await wd.until("the comment", () => entry("evan@example"));
       expect(sent.text).toContain(TEXT);
       expect(sent.marked).toEqual([]);
+      // Plain words, the reader's own: no Respond and no Rendered and Raw
+      // switch, so its writer, details and fold arrow share one line.
+      const head = await headAt800("evan@example");
+      expect(head?.withName, JSON.stringify(head)).toBe(true);
+      expect(head?.height, JSON.stringify(head)).toBe(head?.line);
       const read = await cardRead(card.id);
       const comment = read.comments.find((c) => c.body === TEXT);
       expect(comment?.links ?? []).toEqual([]);
@@ -572,18 +631,66 @@ describe.skipIf(!declared)(
       );
       await shot("modes-3-comments-in-card");
       await returnOn("A linked file is a pointer.");
+      // The box shows the link as its words, underlined, never its Markdown.
+      const words = `Comment by ${ORCH} on Attachments ride ${stamp}`;
       const linked = await wd.until("the comment link in the box", async () => {
         const v = await boxValue();
-        return v?.includes("](./ref/r1)") ? v : null;
+        return v?.includes(words) ? v : null;
       });
-      expect(linked).toBe(
-        `see [Comment by ${ORCH} on Attachments ride ${stamp}](./ref/r1)`,
+      expect(linked).toBe(`see ${words}`);
+      expect(
+        await wd.run<string[]>(
+          `return [...document.querySelectorAll(arguments[0] + " [data-link-shown]")].map((m) => m.textContent);`,
+          FORM,
+        ),
+      ).toEqual([words]);
+      await shot("modes-4-link-shown-as-words");
+      expect(await axe(FORM, null)).toEqual([]);
+      // Edited inside, by one Delete at its end, it is plain words.
+      await key("\u007f", KVK_DELETE);
+      await wd.until("the link gone to plain words", async () =>
+        (await wd.run<number>(
+          `return document.querySelectorAll(arguments[0] + " [data-link-shown]").length;`,
+          FORM,
+        )) === 0
+          ? true
+          : null,
       );
+      const edited = `see ${words.slice(0, -1)}`;
+      expect(await boxValue()).toBe(edited);
       await send();
       await wd.until("the comment sent", () => entry("see Comment by"));
       const read = await cardRead(card.id);
       const comment = read.comments.find((c) => c.body.startsWith("see "));
-      expect(comment?.links?.[0]?.target).toEqual(
+      // The link went with the edit: the words are sent as typed.
+      expect(comment?.body).toBe(edited);
+      expect(comment?.links ?? []).toEqual([]);
+
+      // Picked again and sent untouched: the text keeps the link.
+      await wd.click(await wd.until("the box", () => wd.find(BOX)));
+      await typeKeys("and [[");
+      await wd.until("the picker", () => wd.find(query));
+      await wd.click(
+        await wd.until("the Comment tab", () =>
+          wd.find('[data-link-picker] [data-link-mode-tab="comment"]'),
+        ),
+      );
+      await wd.type(
+        await wd.until("the query", () => wd.find(query)),
+        `attachments ride ${stamp}`,
+      );
+      await returnOn(`Attachments ride ${stamp}`);
+      await returnOn("A linked file is a pointer.");
+      await wd.until("the link in the box", async () =>
+        (await boxValue()) === `and ${words}` ? true : null,
+      );
+      await send();
+      await wd.until("the linked comment sent", () => entry("and Comment by"));
+      const again = (await cardRead(card.id)).comments.find((c) =>
+        c.body.startsWith("and "),
+      );
+      expect(again?.body).toBe(`and [${words}](./ref/r1)`);
+      expect(again?.links?.[0]?.target).toEqual(
         expect.objectContaining({ kind: "comment", card_id: rule.node_id }),
       );
       await shot("modes-4-sent");
@@ -680,6 +787,43 @@ describe.skipIf(!declared)(
       await new Promise((r) => setTimeout(r, 4 * POLL_MS));
       expect(peer.about(card.key)).toHaveLength(1);
       await shot("to-3-removed");
+
+      // DL-694: a default taken off this card is not pre-ticked on its next
+      // item; another card still starts with it.
+      const toRow = () =>
+        wd.run<string[] | null>(
+          `const r = document.querySelector(arguments[0] + " [data-recipients]");
+           return r ? JSON.parse(r.getAttribute("data-recipients") ?? "[]") : null;`,
+          FORM,
+        );
+      const theirs = `realapp-at-theirs-${stamp}`;
+      const made = workWrite("hylla_card_create", {
+        card_id: theirs,
+        author: PEER,
+        column: "backlog",
+        title: `At picker theirs ${stamp}`,
+        body: "Made by the peer, sent to the default.",
+        to: ["developer", ORCH],
+      }) as { node_id: string };
+      await openCard(made.node_id);
+      expect(await wd.until("the To row", toRow)).toEqual([ORCH]);
+      await wd.click(await change());
+      await tick(ORCH);
+      await save();
+      await line(`Removed ${ORCH}.`);
+      expect((await cardRead(made.node_id)).to).toEqual(["developer"]);
+      await wd.click(await wd.until("the box", () => wd.find(BOX)));
+      expect(
+        await wd.until("the To row without the removed default", async () => {
+          const r = await toRow();
+          return r !== null && !r.includes(ORCH) ? r : null;
+        }),
+      ).toEqual([]);
+      await shot("to-4-removed-default-not-ticked");
+      const other = mint("other", ["developer"]);
+      await openCard(other.id);
+      expect(await wd.until("the To row", toRow)).toEqual([ORCH]);
+      await shot("to-5-other-card-keeps-default");
     }, 240_000);
   },
 );

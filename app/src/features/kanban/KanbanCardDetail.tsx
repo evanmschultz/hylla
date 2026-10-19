@@ -315,7 +315,7 @@ function EntryHead({
       >
         <p
           data-entry-by=""
-          className="min-w-0 flex-[1_1_6rem] text-small wrap-anywhere text-muted-foreground"
+          className="min-w-0 flex-[1_1_3rem] text-small wrap-anywhere text-muted-foreground"
         >
           {children}
         </p>
@@ -340,7 +340,7 @@ function EntryHead({
           or the controls take the next line. */}
       <p
         data-entry-by=""
-        className="min-w-0 flex-[1_1_6rem] text-small wrap-anywhere text-muted-foreground"
+        className="min-w-0 flex-[1_1_3rem] text-small wrap-anywhere text-muted-foreground"
       >
         {children}
       </p>
@@ -3318,7 +3318,7 @@ export function KanbanCardDetail({
   const kept = card === null ? null : readKeptRecipients(commentToKey(card.id));
   const commentRecipients =
     kept === null
-      ? defaultRecipients(names, person)
+      ? defaultRecipients(names, person, card)
       : [...new Set(kept.map((n) => currentName(n, names)))];
   // Only on what someone else wrote: the reader does not respond to themself.
   // A desktop that names no reader cannot say which entries are someone
@@ -4233,7 +4233,12 @@ export function KanbanCardDetail({
                   boardError={boardError}
                   boxRef={dockBox}
                   dock={dock(() => pick(null))}
-                  defaultTo={replyRecipients(replyTo.author, names, person)}
+                  defaultTo={replyRecipients(
+                    replyTo.author,
+                    names,
+                    person,
+                    card,
+                  )}
                   choices={choices}
                 />
               ) : (
@@ -4253,7 +4258,10 @@ export function KanbanCardDetail({
                     // the order the person put them in.
                     setCommentTo(
                       card.id,
-                      nextAfterSend(defaultRecipients(names, person), sentTo),
+                      nextAfterSend(
+                        defaultRecipients(names, person, card),
+                        sentTo,
+                      ),
                     );
                     setSaved({ cardId: card.id, text: "Comment saved." });
                     // Said in the header, which a short window folded for the

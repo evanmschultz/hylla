@@ -182,7 +182,15 @@ async function link(form: HTMLElement, title: string): Promise<void> {
     ).toContain(title),
   );
   fireEvent.keyDown(input, { key: "Enter" });
-  await waitFor(() => expect(box.value).toContain(`[${title}](./ref/`));
+  // The box shows the link as its words; the text sent keeps the link.
+  await waitFor(() => expect(shownLinks(form)).toContain(title));
+}
+
+/** The words of each picked link the box shows marked, in order. */
+function shownLinks(form: HTMLElement): string[] {
+  return [...form.querySelectorAll("[data-link-shown]")].map(
+    (m) => m.textContent ?? "",
+  );
 }
 
 function boxOf(form: HTMLElement): HTMLTextAreaElement {
@@ -203,7 +211,7 @@ async function linkOwnComment(form: HTMLElement): Promise<string> {
   fireEvent.click(
     await within(form).findByRole("option", { name: /On the host card/ }),
   );
-  await waitFor(() => expect(box.value).toContain("](./ref/"));
+  await waitFor(() => expect(shownLinks(form)).toHaveLength(1));
   return box.value;
 }
 
@@ -211,15 +219,66 @@ describe("a comment linked on its own card", () => {
   it("names the card by its title in the comment box, never as 'this card'", async () => {
     const d = desk();
     panel(d.client);
-    const text = await linkOwnComment(commentForm());
-    expect(text).toBe("[Comment by planner on Host](./ref/r1)");
+    const form = commentForm();
+    const text = await linkOwnComment(form);
+    expect(text).toBe("Comment by planner on Host");
+    expect(shownLinks(form)).toEqual(["Comment by planner on Host"]);
   });
 
   it("names the card by its title in the reply box too", async () => {
     const d = desk();
     panel(d.client);
-    const text = await linkOwnComment(screen.getByTestId("kanban-answer-form"));
-    expect(text).toBe("[Comment by planner on Host](./ref/r1)");
+    const form = screen.getByTestId("kanban-answer-form");
+    const text = await linkOwnComment(form);
+    expect(text).toBe("Comment by planner on Host");
+    expect(shownLinks(form)).toEqual(["Comment by planner on Host"]);
+  });
+});
+
+describe("a picked link in the box (Rule Zero)", () => {
+  it("shows as its words, marked, never as its Markdown; the text sent keeps the link", async () => {
+    const d = desk();
+    panel(d.client);
+    const form = commentForm();
+    const box = boxOf(form);
+    typeInBox(box, "See ");
+    await link(form, "Target card");
+    expect(box.value).toBe("See Target card");
+    expect(box.value).not.toContain("./ref/");
+    expect(shownLinks(form)).toEqual(["Target card"]);
+    fireEvent.click(within(form).getByRole("button", { name: "Send comment" }));
+    await waitFor(() => expect(d.calls("hylla_card_comment")).toHaveLength(1));
+    const sent = d.calls("hylla_card_comment")[0].request as {
+      text: string;
+      links?: unknown;
+    };
+    expect(sent.text).toBe("See [Target card](./ref/r1)");
+    expect(sent.links).toEqual([
+      { key: "r1", target: { kind: "card", id: TARGET } },
+    ]);
+  });
+
+  it("turns to plain words once edited inside, and is sent with no link", async () => {
+    const d = desk();
+    panel(d.client);
+    const form = commentForm();
+    const box = boxOf(form);
+    typeInBox(box, "See ");
+    await link(form, "Target card");
+    // One letter taken out of the link's words.
+    fireEvent.change(box, {
+      target: { value: "See Targt card", selectionStart: 9 },
+    });
+    expect(box.value).toBe("See Targt card");
+    expect(shownLinks(form)).toEqual([]);
+    fireEvent.click(within(form).getByRole("button", { name: "Send comment" }));
+    await waitFor(() => expect(d.calls("hylla_card_comment")).toHaveLength(1));
+    const sent = d.calls("hylla_card_comment")[0].request as {
+      text: string;
+      links?: unknown[];
+    };
+    expect(sent.text).toBe("See Targt card");
+    expect(sent.links ?? []).toEqual([]);
   });
 });
 
@@ -292,14 +351,17 @@ describe("what each form sends with a picked link", () => {
     panel(d.client);
     form = commentForm();
     const box = boxOf(form);
-    expect(box.value).toBe("See [Target card](./ref/r1)");
+    expect(box.value).toBe("See Target card");
+    expect(shownLinks(form)).toEqual(["Target card"]);
     typeInBox(box, " and ");
     await link(form, "Other card");
-    expect(box.value).toBe(
-      "See [Target card](./ref/r1) and [Other card](./ref/r2)",
-    );
+    expect(box.value).toBe("See Target card and Other card");
+    expect(shownLinks(form)).toEqual(["Target card", "Other card"]);
     fireEvent.click(within(form).getByRole("button", { name: "Send comment" }));
     await waitFor(() => expect(d.calls("hylla_card_comment")).toHaveLength(1));
+    expect(
+      (d.calls("hylla_card_comment")[0].request as { text?: string }).text,
+    ).toBe("See [Target card](./ref/r1) and [Other card](./ref/r2)");
     expect(
       (d.calls("hylla_card_comment")[0].request as { links?: unknown }).links,
     ).toEqual([

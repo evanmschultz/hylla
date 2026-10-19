@@ -6,8 +6,8 @@ use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFA
 use hylla_model::NodeId;
 use hylla_settings::SettingsDb;
 use hylla_work::{
-    Author, NewCard, NewWorkNode, Place, Reader, Sight, Subject, WorkEdgeKind, WorkGraph, WorkNode,
-    WorkNodeKind, board_columns,
+    AttachPolicy, AttachmentFile, Author, NewCard, NewWorkNode, Place, Reader, Sight, Subject,
+    WorkEdgeKind, WorkGraph, WorkNode, WorkNodeKind, board_columns,
 };
 
 fn cascade() -> Cascade {
@@ -158,6 +158,53 @@ async fn the_check_sees_by_reader_and_by_where_the_target_lives() {
         column: Some("ideas")
     }));
     assert!(agent.sees_place(Place::Card { column: None }));
+}
+
+/// A file attached to a card, or to a comment on it, lives where that card
+/// lives: an agent sees it only when it sees the card.
+#[tokio::test]
+async fn a_file_is_seen_only_by_who_sees_its_card() {
+    let s = stores().await;
+    let open = card(&s, "open", "backlog").await;
+    let secret = card(&s, "secret", "ideas").await;
+    let said = entry(&s, "c", WorkNodeKind::Comment, WorkEdgeKind::On, &secret.id).await;
+    // Apart from the stores: nothing in Hylla's own data folder is attached.
+    let elsewhere = tempfile::tempdir().expect("tempdir");
+    let file = elsewhere.path().join("notes.md");
+    std::fs::write(&file, b"line 1\n").expect("a file");
+    let policy = AttachPolicy::new(std::num::NonZeroU64::new(1024).expect("non-zero"));
+    let attach = |on: NodeId| {
+        let probed = AttachmentFile::probe(&file, None, &policy).expect("probe");
+        let work = &s.work;
+        async move {
+            work.attach(&on, agent(), probed)
+                .await
+                .expect("attached")
+                .id
+        }
+    };
+    let on_open = attach(open.id.clone()).await;
+    let on_secret = attach(secret.id.clone()).await;
+    let on_comment = attach(said.id.clone()).await;
+    let columns = board_columns(&s.settings).await.expect("columns");
+    let head = s.work.head().await.expect("head");
+    let agent_sight = Sight::of(Reader::Agent, &columns);
+    let person = Sight::of(Reader::Person, &columns);
+    let sees = |sight: &Sight, id| {
+        sight
+            .sees(&head, None, Subject::Attachment(id))
+            .expect("check")
+    };
+
+    assert!(sees(&agent_sight, &on_open), "a file on an open card");
+    assert!(!sees(&agent_sight, &on_secret), "a file on a private card");
+    assert!(
+        !sees(&agent_sight, &on_comment),
+        "a file on a comment on a private card"
+    );
+    for id in [&on_open, &on_secret, &on_comment] {
+        assert!(sees(&person, id), "the person sees {id:?}");
+    }
 }
 
 /// Text written on a private card is the person's alone, so a link in it may

@@ -505,6 +505,68 @@ async fn the_picker_offers_cards_and_comments_by_the_rules() {
     ));
 }
 
+/// A file attached to a card in a private column, its copy saved in the open
+/// project, is offered to no text an agent reads: file mode lists the
+/// project's own files, and the copy is not among them (DL-691 item 2).
+#[tokio::test]
+async fn a_file_on_a_private_card_is_offered_to_no_agent() {
+    let w = world(&[("a.txt", b"a\n")]).await;
+    w.settings
+        .board_column_add("ideas", Some("Ideas"))
+        .await
+        .expect("add");
+    w.settings
+        .board_column_set_private("ideas", true)
+        .await
+        .expect("private");
+    let open = w.card("open", "Open plan", "todo", &["planner"]).await;
+    let secret = w.card("secret", "Secret plan", "ideas", &[]).await;
+    let outside = w._dir.path().join("secret-sketch.txt");
+    std::fs::write(&outside, b"the private sketch\n").expect("a file outside");
+    let root = w.repo.root().to_path_buf();
+    let saved = crate::attachment_save::copy_in(
+        &w.work,
+        &w.settings,
+        root.to_str().expect("utf8"),
+        outside.to_str().expect("utf8"),
+    )
+    .await
+    .expect("saved into the project");
+    crate::attachment_save::card_attach(
+        &w.work,
+        &w.settings,
+        &person(),
+        &secret,
+        None,
+        vec![saved.path.clone()],
+    )
+    .await
+    .expect("attached to the private card");
+    let saved_at = std::fs::canonicalize(&saved.path).expect("the copy is on disk");
+    assert!(
+        saved_at.starts_with(std::fs::canonicalize(&root).expect("root")),
+        "the copy lives in the project: {saved_at:?}"
+    );
+
+    let listed = w.page(Some(&open), "", None, 50).await.expect("page");
+    assert!(
+        listed
+            .items
+            .iter()
+            .any(|c| matches!(c, LinkCandidate::File { relative, .. } if relative == "a.txt")),
+        "the project's own file is offered: {listed:?}"
+    );
+    for query in ["", "secret-sketch", &saved.file_name] {
+        let page = w.page(Some(&open), query, None, 50).await.expect("page");
+        assert!(
+            !page.items.iter().any(|c| matches!(c,
+                LinkCandidate::File { path, .. }
+                    if std::fs::canonicalize(path).is_ok_and(|p| p == saved_at))),
+            "{query:?}: the private card's file is offered: {page:?}"
+        );
+    }
+}
+
 /// A realistic world: thousands of files, several cards, comments and
 /// people. Each mode offers its one kind and nothing else (DL-687 items 1-2):
 /// never a person, never two kinds in one list. A name match ranks before a

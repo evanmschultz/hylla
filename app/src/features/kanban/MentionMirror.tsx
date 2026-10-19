@@ -1,6 +1,7 @@
 /**
- * The highlight under a picked "@" name in the composer's box (DL-681 item
- * 1). A text box draws no highlight of its own, so a copy of its text lies
+ * The highlight under a picked "@" name, and the underline under a picked
+ * `[[` link's words, in the composer's box (DL-681 item 1, Rule Zero). A text
+ * box draws no highlight of its own, so a copy of its text lies
  * under it, laid out in the box's own font, padding and width, where only
  * each name's background shows. The box above it keeps every key, the caret
  * and what a screen reader hears; the copy is hidden from assistive tech.
@@ -86,15 +87,27 @@ export function MentionMirror({
   for (const s of view.spans) {
     parts.push(view.shown.slice(from, s.shownAt));
     parts.push(
-      <mark
-        key={s.key}
-        data-mention-shown=""
-        // A tint and an underline in the theme's own colour: seen without
-        // colour too, and the text above keeps its full contrast.
-        className="rounded-sm bg-primary/15 text-transparent underline decoration-primary decoration-2 underline-offset-4"
-      >
-        {view.shown.slice(s.shownAt, s.shownEnd)}
-      </mark>,
+      s.link ? (
+        <mark
+          key={s.key}
+          data-link-shown=""
+          // A link reads as one: an underline in the theme's own colour,
+          // seen without colour too, with no tint, which marks a name.
+          className="bg-transparent text-transparent underline decoration-primary decoration-2 underline-offset-4"
+        >
+          {view.shown.slice(s.shownAt, s.shownEnd)}
+        </mark>
+      ) : (
+        <mark
+          key={s.key}
+          data-mention-shown=""
+          // A tint and an underline in the theme's own colour: seen without
+          // colour too, and the text above keeps its full contrast.
+          className="rounded-sm bg-primary/15 text-transparent underline decoration-primary decoration-2 underline-offset-4"
+        >
+          {view.shown.slice(s.shownAt, s.shownEnd)}
+        </mark>
+      ),
     );
     from = s.shownEnd;
   }
