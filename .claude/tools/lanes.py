@@ -336,6 +336,11 @@ STEPS = {
                    "--no-run"]),
         ("clippy", ["cargo", "clippy", "--locked", "--workspace", "--all-targets",
                     "--all-features"]),
+        # Every `cargo xtask` is `cargo run -p xtask` and gate-tests is `nextest run -p xtask`:
+        # selected alone, xtask unifies a smaller feature set than `--workspace` gives it, so its
+        # dependency units are their own and need their own seed steps.
+        ("xtask", ["cargo", "build", "--locked", "-p", "xtask"]),
+        ("xtask-tests", ["cargo", "nextest", "run", "--locked", "-p", "xtask", "--no-run"]),
     ],
     # `app` goes through the tauri CLI itself, never an equivalent `cargo build`: the CLI exports
     # MACOSX_DEPLOYMENT_TARGET and TAURI_ENV_* into the build, and every build script tracking

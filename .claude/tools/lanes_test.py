@@ -2309,6 +2309,55 @@ def steps_cover_what_lanes_build():
              f"{seeded}")
 
 
+def xtask_key(argv):
+    """What decides xtask's dependency units: build or nextest, the `-p` selection, the feature
+    flags and the profile. `run` builds what `build` builds, so it keys as `build`."""
+    words = list(argv)
+    mode = {"run": "build", "build": "build", "nextest": "nextest"}.get(words[1], words[1])
+    cut = words.index("--") if "--" in words else len(words)
+    pkgs = frozenset(words[i + 1] for i in range(cut - 1) if words[i] in ("-p", "--package"))
+    flags = set(w for w in words[:cut] if w in ("--workspace", "--all-features",
+                                              "--all-targets", "--release"))
+    for i in range(cut - 1):
+        if words[i] in ("--profile", "--features", "-F"):
+            flags.add(f"{words[i]}={words[i + 1]}")
+    return (mode, pkgs, frozenset(flags))
+
+
+def workspace_steps_seed_xtask():
+    """Every gate step that selects xtask alone (`cargo xtask …` through the repo alias, and
+    gate-tests) has a workspace seed step with the same mode, selection and flags: selected alone,
+    xtask's dependencies unify fewer features than under `--workspace`, so with no such step they
+    build cold in every lane."""
+    import shlex
+    alias = read(os.path.join(CHECKOUT, ".cargo", "config.toml"))
+    line = [ln for ln in alias.splitlines() if ln.strip().startswith("xtask")]
+    if len(line) != 1:
+        return fail(f".cargo/config.toml holds {len(line)} xtask alias lines, not one")
+    expand = shlex.split(line[0].split("=", 1)[1].strip().strip('"'))
+    wanted = set()
+    for raw in gate_recipe().splitlines():
+        raw = raw.strip()
+        if not raw or raw.startswith("#"):
+            continue
+        words = shlex.split(raw, comments=True)
+        for i, w in enumerate(words[:-1]):
+            if w != "cargo":
+                continue
+            cmd = words[i:]
+            if cmd[1] == "xtask":
+                cmd = ["cargo", *expand]
+            elif "xtask" not in cmd:
+                continue
+            wanted.add(xtask_key(cmd))
+    if not any(k[0] == "nextest" for k in wanted) or not any(k[0] == "build" for k in wanted):
+        return fail(f"control: the gate recipe yields no xtask build and nextest pair: {wanted}")
+    have = {xtask_key(a) for _, a in DECLARED_STEPS["workspace"]}
+    for key in sorted(wanted, key=repr):
+        if key not in have:
+            fail(f"the gate selects xtask as {key}, which no workspace seed step does")
+
+
 def app_wdio_builds_the_seeded_argv():
     """`lanes.py app --wdio` runs the app-wdio step's own argv, bundling added, so the seed's
     WebDriver build is Fresh in the lane."""
@@ -3587,8 +3636,8 @@ def main():
                  baked_rewrite_touches_only_exported_files,
                  foreign_lane_builds_cold_on_its_own_base,
                  new_inside_another_repository_names_it,
-                 steps_cover_what_lanes_build, app_wdio_builds_the_seeded_argv,
-                 gate_env_is_the_lane_env,
+                 steps_cover_what_lanes_build, workspace_steps_seed_xtask,
+                 app_wdio_builds_the_seeded_argv, gate_env_is_the_lane_env,
                  pdfium_env_points_every_lane_at_the_integration_checkout,
                  file_modes_flag_rides_every_lane_and_the_gate,
                  seed_stamp_records_profile_tables,
