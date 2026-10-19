@@ -8,6 +8,10 @@ import {
 import { cn } from "@/lib/utils";
 import { openQuestion } from "@/modules/notices/open";
 import {
+  computerWord,
+  useKnownDesktopName,
+} from "@/modules/terminal/lib/desktopName";
+import {
   CheckmarkCircle02Icon,
   Loading03Icon,
   Notification01Icon,
@@ -45,8 +49,25 @@ type Props = {
  */
 const COMMANDS_PLACE = "What the phone may start";
 
-/** Where the computer's owner allows this device to see notifications. */
-const BARRED_FIX = `To allow it, open Hylla on your computer, then Settings > Pairing > ${COMMANDS_PLACE}.`;
+/**
+ * Why the bell shows less than it could, and where the computer's owner allows
+ * it. The computer is named as every other line names it, so one computer is
+ * never two names on one screen.
+ */
+function Barred({
+  what,
+  computer,
+}: {
+  what: "see" | "change";
+  computer: string | null;
+}) {
+  return (
+    <>
+      <p>{`${computerWord(true, computer)} does not let this device ${what} notifications.`}</p>
+      <p>{`To allow it, open Hylla on ${computerWord(false, computer)}, then Settings > Pairing > ${COMMANDS_PLACE}.`}</p>
+    </>
+  );
+}
 
 function relativeTime(ts: number): string {
   const s = Math.floor((Date.now() - ts) / 1000);
@@ -287,6 +308,10 @@ export function NotificationBell({
   const localAgent = useAgentStore((s) => s.localAgent);
   const notifications = useAgentStore((s) => s.notifications);
   const barred = useAgentStore((s) => s.notificationsBarred);
+  const changesBarred = useAgentStore((s) => s.notificationChangesBarred);
+  // A list it may not read says the wider thing; a change refused says less.
+  const refused = barred ? "see" : changesBarred ? "change" : null;
+  const computer = useKnownDesktopName();
   const markAllRead = useAgentStore((s) => s.markAllRead);
   const clearNotifications = useAgentStore((s) => s.clearNotifications);
   const dismissNotification = useAgentStore((s) => s.dismissNotification);
@@ -472,11 +497,8 @@ export function NotificationBell({
 
         {empty ? (
           <div className="border-t border-border/60 px-3 py-5 text-center text-body leading-relaxed text-muted-foreground">
-            {barred ? (
-              <>
-                <p>Your computer does not let this device see notifications.</p>
-                <p>{BARRED_FIX}</p>
-              </>
+            {refused !== null ? (
+              <Barred what={refused} computer={computer} />
             ) : (
               <>
                 <p>No notifications.</p>
@@ -485,36 +507,43 @@ export function NotificationBell({
             )}
           </div>
         ) : (
-          <div className="max-h-80 overflow-y-auto border-t border-border/60 p-1">
-            {localAgent ? (
-              <StatusRow
-                agent={localAgent.agent}
-                status={localAgent.status}
-                touch={touch}
-                onClick={activateLocal}
-              />
+          <>
+            {refused !== null ? (
+              <div className="border-t border-border/60 px-3 py-3 text-center text-body leading-relaxed text-muted-foreground">
+                <Barred what={refused} computer={computer} />
+              </div>
             ) : null}
-            {active.map((s) => (
-              <StatusRow
-                key={s.leafId}
-                agent={s.agent}
-                status={s.status}
-                touch={touch}
-                onClick={() => activate(s.tabId, s.leafId)}
-              />
-            ))}
-            {activeCount > 0 && notifications.length > 0 ? (
-              <div className="mx-2 my-1 h-px bg-border/50" />
-            ) : null}
-            {notifications.map((n) => (
-              <NotificationRow
-                key={n.id}
-                n={n}
-                touch={touch}
-                onClick={() => activateNotification(n)}
-              />
-            ))}
-          </div>
+            <div className="max-h-80 overflow-y-auto border-t border-border/60 p-1">
+              {localAgent ? (
+                <StatusRow
+                  agent={localAgent.agent}
+                  status={localAgent.status}
+                  touch={touch}
+                  onClick={activateLocal}
+                />
+              ) : null}
+              {active.map((s) => (
+                <StatusRow
+                  key={s.leafId}
+                  agent={s.agent}
+                  status={s.status}
+                  touch={touch}
+                  onClick={() => activate(s.tabId, s.leafId)}
+                />
+              ))}
+              {activeCount > 0 && notifications.length > 0 ? (
+                <div className="mx-2 my-1 h-px bg-border/50" />
+              ) : null}
+              {notifications.map((n) => (
+                <NotificationRow
+                  key={n.id}
+                  n={n}
+                  touch={touch}
+                  onClick={() => activateNotification(n)}
+                />
+              ))}
+            </div>
+          </>
         )}
 
         <div className="border-t border-border/60 p-1">

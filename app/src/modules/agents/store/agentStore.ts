@@ -249,6 +249,10 @@ function queue(w: Write): void {
     () => {
       w.done();
       forget(w);
+      // A change that went through is the computer allowing changes now.
+      if (useAgentStore.getState().notificationChangesBarred) {
+        useAgentStore.setState({ notificationChangesBarred: false });
+      }
     },
     (e: unknown) => {
       if (isLinkFailure(e) && (w.resend === "always" || neverSent(e))) {
@@ -285,7 +289,17 @@ function failed(w: Write, e: unknown): void {
       `[hylla] bell: notices not ${w.what}; this device is not allowed to:`,
       reason(e),
     );
-    useAgentStore.setState({ notificationsBarred: true });
+    // The computer never kept this change, so the bell shows what it keeps,
+    // and says why where the notices are: the owner's choice, not an error.
+    const { change } = w;
+    useAgentStore.setState((s) => ({
+      notificationChangesBarred: true,
+      notifications:
+        change.kind === "add"
+          ? s.notifications.filter((n) => n.id !== change.note.id)
+          : s.notifications,
+    }));
+    void useAgentStore.getState().loadNotifications();
     return;
   }
   console.error(`[hylla] bell: notices could not be ${w.what}:`, reason(e));
@@ -343,6 +357,12 @@ type AgentStoreState = {
    * answer said; the bell says so where the list would be.
    */
   notificationsBarred: boolean;
+  /**
+   * The computer's list refused a change this device made to the bell. Kept
+   * through later reads, which the list may still allow, until a change goes
+   * through: a notice that came and went must leave a reason behind.
+   */
+  notificationChangesBarred: boolean;
   start: (leafId: number, tabId: number, agent: string) => void;
   setStatus: (leafId: number, status: AgentStatus) => void;
   finish: (leafId: number) => void;
@@ -387,6 +407,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   localAgent: null,
   notifications: [],
   notificationsBarred: false,
+  notificationChangesBarred: false,
 
   start: (leafId, tabId, agent) =>
     set((s) => {

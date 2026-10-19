@@ -7,6 +7,7 @@ import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { thisDevice } from "@/modules/sidebar/lib/desktopSession";
 import { currentWorkspaceEnv } from "@/modules/workspace";
 import { invoke } from "@tauri-apps/api/core";
+import { computerWord } from "./desktopName";
 import type { OpenedElsewhere } from "./openedElsewhere";
 
 /**
@@ -61,8 +62,13 @@ export const DROPPED_WORDS =
  */
 const COMMANDS_PLACE = "What the phone may start";
 
-/** The computer has not let this device start terminals. */
-export const NOT_ALLOWED_WORDS = `Your computer does not let this device start terminals. To allow it, open Hylla on your computer, then Settings > Pairing > ${COMMANDS_PLACE}.`;
+/**
+ * The computer has not let this device start terminals, named as every other
+ * line on this device names it, so one computer is never two names.
+ */
+export function notAllowedWords(): string {
+  return `${computerWord(true)} does not let this device start terminals. To allow it, open Hylla on ${computerWord()}, then Settings > Pairing > ${COMMANDS_PLACE}.`;
+}
 
 export type StartRequest = {
   cols: number;
@@ -128,7 +134,7 @@ function refusal(e: unknown): unknown {
   }
   if (String(e).includes('"pty_open" is not declared')) {
     console.warn("[hylla] starting a terminal on the computer:", String(e));
-    return new StartRefused(NOT_ALLOWED_WORDS);
+    return new StartRefused(notAllowedWords());
   }
   return e;
 }

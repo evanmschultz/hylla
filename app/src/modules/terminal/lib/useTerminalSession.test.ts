@@ -2178,7 +2178,7 @@ describe("useTerminalSession starting a terminal from the phone", () => {
   it.each([
     {
       state: "not allowed",
-      words: "NOT_ALLOWED_WORDS" as const,
+      words: "notAllowedWords" as const,
       refuse: async () => {
         throw '"pty_open" is not declared in Settings > Pairing > What the phone may start';
       },
@@ -2201,7 +2201,8 @@ describe("useTerminalSession starting a terminal from the phone", () => {
     refuse,
   }) => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    const said = (await import("./startOnDesktop"))[words];
+    const kept = (await import("./startOnDesktop"))[words];
+    const said = typeof kept === "function" ? kept() : kept;
     const { linkNotices, setLinkStatus, clearLinkNotices } = await import(
       "@/lib/remote/linkStatus"
     );
@@ -2232,7 +2233,8 @@ describe("useTerminalSession starting a terminal from the phone", () => {
   it("a later refusal replaces the earlier line, and the link coming back leaves it", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const { RemoteNotConnected } = await import("@/mobile/ipc/routes");
-    const { NOT_ALLOWED_WORDS } = await import("./startOnDesktop");
+    const { notAllowedWords } = await import("./startOnDesktop");
+    const notAllowed = notAllowedWords();
     const { linkNotices, setLinkStatus, clearLinkNotices } = await import(
       "@/lib/remote/linkStatus"
     );
@@ -2251,9 +2253,9 @@ describe("useTerminalSession starting a terminal from the phone", () => {
       await waitFor(() =>
         expect(dropped).toEqual([first.leafId, second.leafId]),
       );
-      expect(linkNotices()).toEqual([NOT_ALLOWED_WORDS]);
+      expect(linkNotices()).toEqual([notAllowed]);
       setLinkStatus("live");
-      expect(linkNotices()).toEqual([NOT_ALLOWED_WORDS]);
+      expect(linkNotices()).toEqual([notAllowed]);
     } finally {
       off();
       clearLinkNotices();

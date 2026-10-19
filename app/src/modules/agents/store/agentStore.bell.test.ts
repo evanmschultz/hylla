@@ -113,7 +113,11 @@ beforeEach(() => {
   toastError.mockClear();
   // A fresh device store per spec; a relaunch inside one spec keeps it.
   stubDraftStorage();
-  useAgentStore.setState({ notifications: [], notificationsBarred: false });
+  useAgentStore.setState({
+    notifications: [],
+    notificationsBarred: false,
+    notificationChangesBarred: false,
+  });
   // Each spec starts with the link away, so its own "live" is a change.
   setLinkStatus("lost");
 });
@@ -306,7 +310,7 @@ describe("the bell's store", () => {
     useAgentStore.setState({ notificationsBarred: false });
     push();
     await bellSettled();
-    seen.push(useAgentStore.getState().notificationsBarred);
+    seen.push(useAgentStore.getState().notificationChangesBarred);
 
     failing = null;
     listed = [stored("y")];
@@ -325,6 +329,112 @@ describe("the bell's store", () => {
       "[hylla] bell: notices not saved; this device is not allowed to:",
     ]);
     vi.restoreAllMocks();
+  });
+
+  /**
+   * A change the computer's list refused was never kept: the bell shows the
+   * kept list again, and keeps saying why, quietly, through later good reads
+   * until a change goes through.
+   */
+  it("a refused change shows the kept list again, and the bell keeps saying why", async () => {
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    listed = [stored("x")];
+    await useAgentStore.getState().loadNotifications();
+    const ids = () => useAgentStore.getState().notifications.map((n) => n.id);
+
+    failing = "hylla_bell_add";
+    failure = () =>
+      '"hylla_bell_add" is not declared in Settings > Pairing > What the phone may start';
+    push();
+    expect(ids()).toHaveLength(2);
+    await bellSettled();
+    await vi.waitFor(() => expect(ids()).toEqual(["x"]));
+
+    failing = "hylla_bell_clear";
+    failure = () =>
+      '"hylla_bell_clear" is not declared in Settings > Pairing > What the phone may start';
+    useAgentStore.getState().dismissNotification("x");
+    expect(ids()).toEqual([]);
+    await bellSettled();
+    await vi.waitFor(() => expect(ids()).toEqual(["x"]));
+
+    failing = null;
+    await useAgentStore.getState().loadNotifications();
+    expect([
+      ids(),
+      useAgentStore.getState().notificationChangesBarred,
+      toastError.mock.calls.length,
+    ]).toEqual([["x"], true, 0]);
+    expect(warned).toHaveBeenCalled();
+
+    // A change that goes through says the computer allows it now.
+    push();
+    await bellSettled();
+    expect(useAgentStore.getState().notificationChangesBarred).toBe(false);
+    vi.restoreAllMocks();
+  });
+
+  /**
+   * A computer that lists nothing refuses the read that would show the kept
+   * list again, so the bell itself must take out what was never kept, and
+   * only that.
+   */
+  it("a change refused while the list is refused too shows nothing the computer never kept", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const g = globalThis as unknown as {
+      __bell: (cmd: string, args: Record<string, unknown>) => unknown;
+    };
+    const answer = g.__bell;
+    const refusedNow = new Set([
+      "hylla_bell_list",
+      "hylla_bell_add",
+      "hylla_bell_read",
+    ]);
+    g.__bell = (cmd, args) => {
+      if (!refusedNow.has(cmd)) return answer(cmd, args);
+      calls.push({ cmd, args });
+      throw `"${cmd}" is not declared in Settings > Pairing > What the phone may start`;
+    };
+    try {
+      useAgentStore.setState({
+        notifications: [
+          {
+            id: "x",
+            source: "terminal",
+            agent: "shell",
+            kind: "command",
+            tabId: 1,
+            leafId: 1,
+            at: Date.now() - 1000,
+            read: true,
+            title: "kept",
+          },
+        ],
+      });
+      const ids = () => useAgentStore.getState().notifications.map((n) => n.id);
+
+      push();
+      expect(ids()).toHaveLength(2);
+      await bellSettled();
+      await vi.waitFor(() =>
+        expect(useAgentStore.getState().notificationsBarred).toBe(true),
+      );
+      expect([
+        ids(),
+        useAgentStore.getState().notificationChangesBarred,
+        toastError.mock.calls.length,
+      ]).toEqual([["x"], true, 0]);
+
+      // A refused mark-read has no notice of its own to take out.
+      useAgentStore.setState((s) => ({
+        notifications: s.notifications.map((n) => ({ ...n, read: false })),
+      }));
+      useAgentStore.getState().markAllRead();
+      await bellSettled();
+      expect(ids()).toEqual(["x"]);
+    } finally {
+      g.__bell = answer;
+    }
   });
 
   /** Only the newest read says what the bell shows, as with the list itself. */
