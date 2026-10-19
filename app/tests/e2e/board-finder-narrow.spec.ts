@@ -296,9 +296,41 @@ async function mountFinder(page: Page, state: object): Promise<Locator> {
     content: `import { mountBoardFinder } from "/tests/e2e/mount/boardFinder.tsx"; mountBoardFinder(${JSON.stringify(state)});`,
   });
   const panel = page.getByTestId("finder-panel");
-  await expect(panel.getByTestId("kanban-search")).toBeVisible({
-    timeout: 30_000,
-  });
+  try {
+    await expect(panel.getByTestId("kanban-search")).toBeVisible({
+      timeout: 30_000,
+    });
+  } catch (error) {
+    console.error("finder mount failure", {
+      state,
+      observed: await page
+        .evaluate(() => {
+          const host = document.querySelector('[data-testid="finder-panel"]');
+          return {
+            url: location.href,
+            ready: document.readyState,
+            elapsed: performance.now(),
+            host:
+              host === null
+                ? null
+                : {
+                    connected: host.isConnected,
+                    children: host.childElementCount,
+                    textLength: host.textContent?.length,
+                    display: getComputedStyle(host).display,
+                    visibility: getComputedStyle(host).visibility,
+                  },
+            noticesInstalled: typeof window.setFinderNotices === "function",
+            scripts: [...document.scripts].map((script) => ({
+              src: script.src,
+              type: script.type,
+            })),
+          };
+        })
+        .catch(() => "page diagnostic unavailable"),
+    });
+    throw error;
+  }
   // Its options in their one fold (DL-557), opened to be judged.
   await panel.getByTestId("kanban-filters-toggle").click();
   await expect(panel.getByTestId("kanban-search-mode")).toBeVisible();
