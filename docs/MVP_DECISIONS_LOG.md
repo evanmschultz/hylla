@@ -20690,3 +20690,16 @@ read as a graphify-first violation.
 
 Broken if: a TOML table, CSS rule set or shell function embeds its own content; a byte of such a file is
 absent from every embedded node; another language's function loses its content vector.
+
+## DL-707 · A RESEARCH SESSION ON THE OPENAI FAMILY, researcher-oai, RUNS RESEARCH AND DEBATE TEAMS (dev-ruled 2026-10-19, card e52f0399, "I feel like we should start another oai model agent we can use to do research and debate things like this with so we don't load the context of other agents. what would it be called and do you agree?"; extends DL-690 item 1's amendment of DL-392 to this session)
+
+1. **researcher-oai** is a Claude Code session through the ocx proxy, on the OpenAI family. It runs research
+   and debate teams: independent readers, a synthesis, and a refuter of the winner.
+2. **Its agents run on the OpenAI family**, as the OpenAI builder's do (DL-690 item 1). Reports name the
+   actual model; none claims Opus.
+3. **It edits nothing**: no repository, config or session changes, no git writes, builds or heavy runs. It
+   posts results on the card, addressed to orch. The planner keeps planning and reviews the synthesis; orch
+   presents to the developer once.
+
+Broken if: researcher-oai edits a file or runs a build; a report claims a model it did not run on; two
+sessions present the same answer to him.
