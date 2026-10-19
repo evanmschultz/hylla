@@ -20620,3 +20620,30 @@ sub-cards out instead of adding; state is shown by colour alone.
 
 Broken if: a hand-back has no mutation report; a check mutates by hand what a tool covers; a survivor is
 called equivalent without a reason.
+
+## DL-703 · DONE VS ARCHIVE: OWNERS ARCHIVE BY HAND; THE SYSTEM ALSO AUTO-ARCHIVES BY A DECLARED AGE; ARCHIVES NOTIFY BY SIZE; BOARD SEARCH TAKES A TIME RANGE (dev-ruled 2026-10-18/19, card ee132dc8, answers "Yes", "Yes" and a long answer on item 3: "keep board clean, but, NEVER lose things that were supposed to be done but didn't actually get done!")
+
+1. **Done** = the card's purpose is complete, outcome and proof linked. **Archive** = off the active board,
+   kept, searchable, linkable; never deletion, never proof, never a hiding place. A replaced or cancelled card
+   is archived once its replacement is named, without being marked Done.
+2. **Agent discussions are a card kind** ("Agent discussion") with a board view switch Work / Agent
+   discussions / All, on the same columns. A discussion is archived once its result, open points and next
+   owner are recorded where they belong, with a link back.
+3. **Two separate mechanisms, both shipped:**
+   - **Owner rule (agent and repo rules, not a timer):** the owner archives by hand once everything connected
+     is done. For him the owner is **orch or him only**; no other agent may archive. Agents move finished
+     work to Done and ask orch at once; orch archives, or keeps it if connected work is still relevant.
+   - **System auto-archive (a setting, editable):** Done items older than N days move to Archive; shipped
+     default **7 days**. **His setting: 1 day**, and each auto-archive raises a notice card in Waiting on you
+     with a button to tag and send it to an agent of the user's choosing (never a fixed agent name).
+4. **Archive cleanup (settings):** the shipped default deletes archived items after 30 days. **His setting:
+   never auto-delete; notify by archive size** instead, with buttons to delete old items or to tag and send
+   to a chosen agent for discussion.
+5. **Never auto-archived:** a card waiting on him; open questions, drafts or failed checks; pinned cards;
+   current Memory, Planning, Deferred or role-rule cards; another session's handoff. Archiving a parent never
+   hides active sub-cards. Each session archives its own handoff after recovery.
+6. **Board search takes a time range** (for example "since last Friday"), on every search mode.
+
+Broken if: an agent other than orch or him archives his cards; an auto-archive raises no notice where the
+setting asks for one; the send button names a fixed agent; archives auto-delete with his setting on; search
+cannot be limited by time.
