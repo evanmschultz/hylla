@@ -37,6 +37,42 @@ export type EndedNotice =
 
 let boot: BootShells = { kind: "unasked" };
 
+/** `Detached` in `src-tauri/src/modules/pty/mod.rs`: what both reads answer. */
+type Detached = { live: number[]; closed: number[]; ended: ShellsEnded };
+
+const isShellIds = (v: unknown): v is number[] =>
+  Array.isArray(v) && v.every((id) => Number.isInteger(id));
+
+/**
+ * Asks `cmd` and refuses an answer not shaped as the desktop's. A wrong shape
+ * read as given could pass as "no shells" and close or keep the wrong tabs; as
+ * a failed read, every saved tab stays as saved (DL-661 item 3).
+ */
+async function readDetached(
+  cmd: "pty_detach_all" | "pty_shells_read",
+): Promise<Extract<BootShells, { kind: "read" }>> {
+  const got: unknown = await invoke(cmd);
+  const d =
+    typeof got === "object" && got !== null && !Array.isArray(got)
+      ? (got as Partial<Record<keyof Detached, unknown>>)
+      : {};
+  const { live, closed, ended } = d;
+  if (
+    !isShellIds(live) ||
+    !isShellIds(closed) ||
+    (ended !== "restart" && ended !== "stopped")
+  )
+    throw new Error(
+      `${cmd} answered ${JSON.stringify(got) ?? String(got)}, not {live, closed, ended}`,
+    );
+  return {
+    kind: "read",
+    live: new Set(live),
+    closed: new Set(closed),
+    ended,
+  };
+}
+
 /**
  * Cuts every desktop shell off the page that just went away, before any tab
  * of this page opens one. The shells keep running; their output waits in the
@@ -45,17 +81,7 @@ let boot: BootShells = { kind: "unasked" };
  */
 export async function detachForReload(): Promise<void> {
   try {
-    const got = await invoke<{
-      live: number[];
-      closed: number[];
-      ended: ShellsEnded;
-    }>("pty_detach_all");
-    boot = {
-      kind: "read",
-      live: new Set(got.live),
-      closed: new Set(got.closed),
-      ended: got.ended,
-    };
+    boot = await readDetached("pty_detach_all");
   } catch (e) {
     boot = { kind: "failed", error: String(e) };
     throw e;
@@ -136,17 +162,7 @@ export function claimLiveShells(tabs: Tab[], shells: BootShells): Claimed {
  */
 export async function readShellsAgain(): Promise<BootShells> {
   try {
-    const got = await invoke<{
-      live: number[];
-      closed: number[];
-      ended: ShellsEnded;
-    }>("pty_shells_read");
-    return {
-      kind: "read",
-      live: new Set(got.live),
-      closed: new Set(got.closed),
-      ended: got.ended,
-    };
+    return await readDetached("pty_shells_read");
   } catch (e) {
     return { kind: "failed", error: String(e) };
   }
