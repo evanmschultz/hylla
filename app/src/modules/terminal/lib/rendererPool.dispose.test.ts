@@ -109,13 +109,13 @@ const REPLAY_SIZE = [120, 40];
  * A tab a reload handed its live shell `pty` back, on screen and drawn, its
  * replay not yet sent.
  */
-async function reattachedLeaf(pty: number) {
+async function reattachedLeaf(pty: number, replay = REPLAY) {
   const leafId = nextLeaf++;
   shells.reattachReply = {
     cols: REPLAY_SIZE[0],
     rows: REPLAY_SIZE[1],
     replayed: "full",
-    replayBytes: REPLAY.length,
+    replayBytes: new TextEncoder().encode(replay).length,
     exited: null,
     lost: null,
   };
@@ -241,34 +241,32 @@ describe("a reset or size queued for a grid that is no longer the leaf's", () =>
   });
 
   it("a tab opening mid-replay never takes the replaying grid's sizes", async () => {
-    const restored = await reattachedLeaf(902);
+    const replay = `\x1b]7777;pause\x07${REPLAY}`;
+    const restored = await reattachedLeaf(902, replay);
     await fillPool();
     const grid = restored.term;
     const own = [grid.cols, grid.rows];
-    // xterm parses for 12ms a timer, then yields. A resize reflows every line
-    // the grid keeps, so on a long screen the replay's own resize spends that
-    // budget and the replay waits for the next timer. Spent here on purpose.
-    let reflowing = true;
-    const reflow = grid.onResize(() => {
-      if (!reflowing) return;
-      reflowing = false;
-      const from = performance.now();
-      while (performance.now() - from < 13) {}
+    expect(own).not.toEqual(REPLAY_SIZE);
+    // Hold the real parser after the replay's size lands but before its text.
+    // A promise keeps that boundary fixed even when other timers or frames run.
+    let entered!: () => void;
+    const paused = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let resume!: (handled: boolean) => void;
+    const released = new Promise<boolean>((resolve) => {
+      resume = resolve;
+    });
+    const pause = grid.parser.registerOscHandler(7777, () => {
+      entered();
+      return released;
     });
     const midway: unknown[] = [];
     let opened: typeof grid | null = null;
     let openedAt: number[] = [];
-    vi.useFakeTimers({
-      toFake: [
-        "setTimeout",
-        "clearTimeout",
-        "requestAnimationFrame",
-        "cancelAnimationFrame",
-      ],
-    });
     try {
-      shells.output(902, REPLAY);
-      await vi.advanceTimersByTimeAsync(0);
+      shells.output(902, replay);
+      await paused;
       midway.push(grid.cols, grid.rows, bufferText(grid).includes(REPLAY));
       // Hidden, then a new tab opens, before the replay parses.
       restored.show(false);
@@ -277,14 +275,17 @@ describe("a reset or size queued for a grid that is no longer the leaf's", () =>
       await microtasks();
       opened = gridOf(next);
       openedAt = [opened.cols, opened.rows];
-      await vi
-        .advanceTimersByTimeAsync(100)
-        .catch((e: unknown) => thrown.push(e));
+      expect(opened).not.toBe(grid);
+      expect([grid.cols, grid.rows]).toEqual(REPLAY_SIZE);
+      expect(bufferText(grid)).not.toContain(REPLAY.trim());
     } finally {
-      vi.useRealTimers();
-      reflow.dispose();
+      resume(true);
+      try {
+        await parsed(grid);
+      } finally {
+        pause.dispose();
+      }
     }
-    await parsed(grid);
     await settle();
     // Control: the replay's size landed, and the replay itself had not.
     expect(midway).toEqual([...REPLAY_SIZE, false]);
