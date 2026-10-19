@@ -218,8 +218,10 @@ and runs only what it selects.
 - **A front-end-only change compiles no Rust, and still runs real-app and e2e (DL-591 item 3).**
   When the checkout differs from the base's tip only in paths the map calls prose or front end
   (`lanes.py gate-backend`, which asks `cargo xtask gate-plan --backend`),
-  both tiers run on the base's shared builds, made once per base commit: the wdio dev app plus a
-  nextest archive of the Tauri crate's tests (`hylla-shared-app`), and the three e2e binaries
+  both tiers run on the base's shared builds, made once per base commit: the wdio dev app, the
+  terminal daemon's program it runs beside it (`hylla-sessions`, kept per variant, since the app
+  opens no terminal without it), and a nextest archive of the Tauri crate's tests
+  (`hylla-shared-app`), and the three e2e binaries
   (`hylla-shared-e2e`). The archived tests run remapped onto the checkout, and the app loads the
   checkout's own `app/dist` through `HYLLA_LANE__DEV_URL`; Playwright pins the binaries from
   `HYLLA_E2E_PREBUILT_DIR`. The dev app serves the front end over loopback http where a shipped

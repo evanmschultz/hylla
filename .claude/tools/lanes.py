@@ -1836,11 +1836,17 @@ def desktop_builds(checkout, tauri_target, identities, wdio=True, log_dir=None):
 # build (no `tauri/custom-protocol`) embeds no front end: it loads `lane.dev_url`, so each lane
 # points it at its own server and compiles no Rust. Each variant keeps its own binary name, since
 # cargo uplifts both to `debug/hylla-app`; `wdio` changes behaviour (a WebDriver server, a private
-# pasteboard), so it is never the plain variant.
+# pasteboard), so it is never the plain variant. The crate's second bin, the terminal daemon's own
+# program, is kept per variant for the same reason: the app opens no terminal without it beside
+# its executable, and cargo's one `debug/hylla-sessions` holds whichever variant built last.
 SHARED_APP = "hylla-shared-app"
 SHARED_STAMP = ".hylla-shared.json"
 SHARED_IDENTITY = {"identifier": "app.hylla.test.shared", "productName": "Hylla Test shared"}
 SHARED_VARIANTS = {False: ("hylla-app-plain", []), True: ("hylla-app-wdio", ["--features", "wdio"])}
+# The daemon's program as cargo and the app name it (`DAEMON_PROGRAM` in the Tauri crate's
+# tests/background/mod.rs), and each variant's kept copy in the shared `debug/`.
+DAEMON_PROGRAM = "hylla-sessions"
+SHARED_DAEMONS = {False: "hylla-sessions-plain", True: "hylla-sessions-wdio"}
 DEV_URL_VAR = "HYLLA_LANE__DEV_URL"
 SERVER_WAIT_S = 60.0
 
@@ -1965,16 +1971,19 @@ REALAPP_ARCHIVE = "realapp.tar.zst"
 
 def shared_app(repo, wdio, root=None, base="main", realapp=False):
     """`base`'s shared dev build for the variant, built only when `base` moved. Returns (target dir,
-    binary name in its `debug/`). `realapp` also brings the real-app test archive up to `base`."""
+    binary name in its `debug/`); the variant's daemon program is `SHARED_DAEMONS[wdio]` beside
+    it. `realapp` also brings the real-app test archive up to `base`."""
     root = reap._root(root)
     target = shared_app_dir(root)
     name, features = SHARED_VARIANTS[wdio]
     env = cargo_env(target, {"TAURI_CONFIG": json.dumps(SHARED_IDENTITY)})
     out = os.path.join(target, "debug", name)
+    daemon = os.path.join(target, "debug", SHARED_DAEMONS[wdio])
 
     def app(src):
         _run(_argv("tauri", ["cargo", "build", "--locked", *features])[0], src, env)
         _replace_with_clone(os.path.join(target, "debug", "hylla-app"), out)
+        _replace_with_clone(os.path.join(target, "debug", DAEMON_PROGRAM), daemon)
 
     archive = os.path.join(target, REALAPP_ARCHIVE)
 
@@ -1984,7 +1993,7 @@ def shared_app(repo, wdio, root=None, base="main", realapp=False):
                              "--archive-file", tmp])[0], src, env)
         os.replace(tmp, archive)
 
-    products = [(name, [out], app)]
+    products = [(name, [out, daemon], app)]
     if realapp:
         products.append((REALAPP_KEY, [archive], tests))
     _shared_build(repo, root, base, "tauri", target, products)
@@ -2074,6 +2083,9 @@ def gate_tier(repo, checkout, tier, root=None, base="main", filter_expr=None, ou
             target, name = shared_app(repo, True, root, base, realapp=True)
             with _shared_lock(root, exclusive=False):
                 _replace_with_clone(os.path.join(target, "debug", name), os.path.join(run, name))
+                # Beside the app, by the name the app and the suites' wrapper look it up by.
+                _replace_with_clone(os.path.join(target, "debug", SHARED_DAEMONS[True]),
+                                    os.path.join(run, DAEMON_PROGRAM))
                 _replace_with_clone(os.path.join(target, REALAPP_ARCHIVE),
                                     os.path.join(run, REALAPP_ARCHIVE))
             app_dir = os.path.join(checkout, TOOL_DIR["tauri"])
@@ -2163,8 +2175,8 @@ def shared_bundle(repo, job, root=None, wdio=False, base="main"):
 def bundle_shared(app_dir, target, name, override, conf, wdio, dest_dir):
     """The shared binary `name` in `target` bundled by `tauri bundle`, no compile, under `conf`'s
     identity (written to `override`, its binary named), then moved into `dest_dir`. The binary
-    keeps the identity it was compiled with (SHARED_IDENTITY); the bundle's is `conf`'s. Returns
-    the .app."""
+    keeps the identity it was compiled with (SHARED_IDENTITY); the bundle's is `conf`'s. The
+    daemon program beside it is the same variant's (`SHARED_DAEMONS`). Returns the .app."""
     conf["mainBinaryName"] = name
     with open(override, "w", encoding="utf-8") as fh:
         json.dump(conf, fh, indent=1)
@@ -2176,6 +2188,9 @@ def bundle_shared(app_dir, target, name, override, conf, wdio, dest_dir):
         if os.path.lexists(dest):
             shutil.rmtree(dest)
         os.rename(built, dest)
+        # tauri bundle took cargo's one `debug/hylla-sessions`, of whichever variant built last.
+        _replace_with_clone(os.path.join(target, "debug", SHARED_DAEMONS[wdio]),
+                            os.path.join(dest, "Contents", "MacOS", DAEMON_PROGRAM))
     return dest
 
 
