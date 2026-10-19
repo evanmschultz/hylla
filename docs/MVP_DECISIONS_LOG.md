@@ -20711,3 +20711,21 @@ sessions present the same answer to him.
 2. **The "Which terminal?" bottom sheet of DL-578 item 3 is retired**, on every size.
 
 Broken if: tapping Terminal opens a sheet or modal; the list it opens leaves out a terminal.
+
+## DL-709 · TOOL CHANGES RESTART THE AGENT FOR MVP; LAGOM IS BUILT FOR REAL HOT RELOAD AND IS FULLY BUILT INTO HYLLA; INTERACTIVE AGENTS ARE THE DEFAULT HYLLA RUNS (dev-ruled 2026-10-19, card 660b8afa, answer "1. for mvp yes … lagom should be built to allow, handle actual hot … a lot more agents should be "interactive" and we control their life cycle systematically through hylla and "hot reload" them as needed while they are lagom limited. and we make lagom a full built-in part of hylla such that user's don't need to run lagom as a cli thing even for none hylla stuff! we will also set things up for -p headless.")
+
+1. **For MVP, changing what an agent may do = a new approved tool list, then a resume-restart through the
+   lagom gate.** Live refresh covers descriptions and removals.
+2. **Lagom is built to handle real hot reload** of a running, lagom-limited agent (grant and revoke). The
+   design and its timing are open: the hot-reload research (card 0de023ec) lists what it needs.
+3. **Lagom is a full built-in part of Hylla.** Users never run a separate lagom command line, for Hylla agents
+   or for anything else they limit with it.
+4. **Interactive agents are the default kind Hylla runs**: Hylla starts them, talks to them over the board and
+   channels, limits them with lagom, and cleans them up with their project, space or level. The person can
+   watch any of them. Headless (`-p`) runs stay supported, and applets may use either.
+5. **Workflows change little:** a workflow step may be a command sent to a terminal instance. Whether and how
+   Hylla may answer a launch prompt (such as the development-channels confirmation) by injecting keys is open
+   research (card below), including the terms-of-service question. Nothing is built on it until he rules.
+
+Broken if: an MVP tool change claims to be live; a user must install a lagom command line; a Hylla-started
+interactive agent is left running after its scope closes; key injection ships before his ruling.
