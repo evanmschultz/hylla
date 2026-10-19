@@ -102,6 +102,7 @@ mod tests {
         const NAME: &str =
             "source_root::tests::manifest_environment_errors_remain_typed_in_subprocesses";
         const CHECKED: &str = "child-manifest-error-checked";
+        let _env = crate::lock_env();
         if let Some(case) = std::env::var_os(CHILD) {
             let error = test_package_dir().expect_err("invalid manifest environment");
             match case.to_str().expect("case") {
