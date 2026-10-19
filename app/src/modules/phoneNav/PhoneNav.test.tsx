@@ -42,7 +42,12 @@ const terminal = (id: number, title: string): Tab =>
 const feature = (id: number, kind: "kanban" | "graph"): Tab =>
   ({ id, kind, spaceId: "s", title: kind }) as Tab;
 
-const TABS = [terminal(1, "shell"), feature(2, "kanban"), terminal(3, "build")];
+const TABS = [
+  terminal(1, "shell"),
+  feature(2, "kanban"),
+  terminal(3, "build"),
+  terminal(4, "quiet"),
+];
 
 const panel = (
   id: string,
@@ -174,7 +179,7 @@ describe("what the phone's tab bar does in the app", () => {
       within(here)
         .getAllByRole("button")
         .map((b) => b.firstElementChild?.textContent),
-    ).toEqual(["shell", "build"]);
+    ).toEqual(["shell", "build", "quiet"]);
     // The drawer's own rail says the terminals are what it shows.
     expect(
       within(drawer() as HTMLElement)
@@ -387,9 +392,7 @@ describe("what is new shows as a dot on its place, never a count (DL-612)", () =
     expect(dot(/^Terminals/)).not.toBeNull();
   });
 
-  // DL-578 item 3 (D1): news in two terminals or more asks which one, in a
-  // bottom sheet with Cancel, on every size.
-  it("asks which terminal when two hold news, lists only those with their counts, and a pick opens it", () => {
+  it("two terminals with news still open the full drawer, including a terminal with no news", () => {
     useAgentStore.setState({
       sessions: { 10: waitingIn(1, 10) },
       notifications: [doneIn("n1", 3), doneIn("n2", 3)],
@@ -397,47 +400,27 @@ describe("what is new shows as a dot on its place, never a count (DL-612)", () =
     const jumped = vi.fn();
     render(<Host start={2} jumped={jumped} />);
     tap("Terminals, new");
-    const sheet = screen.getByRole("dialog", { name: "Which terminal?" });
-    // The sheet shows every terminal with news: that is going there. (The
-    // modal sheet hides the bar from the accessibility tree meanwhile.)
-    expect(
-      screen
-        .getByTestId("phone-tab-bar")
-        .querySelector('[data-bar-item="terminals"] [data-new-dot]'),
-    ).toBeNull();
-    // The sheet, not the drawer.
-    expect(drawer()).toBeNull();
-    const rows = within(sheet).getAllByRole("button", { name: /, \d+ new/ });
-    expect(rows.map((r) => r.firstElementChild?.textContent)).toEqual([
-      "shell, 1 new",
-      "build, 2 new",
-    ]);
-    expect(
-      rows.map(
-        (r) =>
-          r.parentElement?.querySelector("[data-count-bubble]")?.textContent,
-      ),
-    ).toEqual(["1", "2"]);
-
-    // Cancel leaves the screen as it was.
-    fireEvent.click(within(sheet).getByRole("button", { name: "Cancel" }));
     expect(
       screen.queryByRole("dialog", { name: "Which terminal?" }),
     ).toBeNull();
+    const rows = within(
+      within(drawer() as HTMLElement).getByTestId("terminal-rows"),
+    );
+    expect(rows.getAllByRole("button")).toHaveLength(3);
+    expect(rows.getByRole("button", { name: /^shell, 1 new/ })).toBeTruthy();
+    expect(rows.getByRole("button", { name: /^build, 2 new/ })).toBeTruthy();
+    expect(dot(/^Terminals/)).toBeNull();
     expect(jumped).not.toHaveBeenCalled();
-
-    // Still two terminals with news, so it still asks which.
+    tap("Terminals");
+    expect(drawer()).toBeNull();
     tap("Terminals");
     fireEvent.click(
-      within(screen.getByRole("dialog", { name: "Which terminal?" })).getByRole(
-        "button",
-        { name: /^build/ },
-      ),
+      within(screen.getByTestId("terminal-rows")).getByRole("button", {
+        name: /^quiet/,
+      }),
     );
-    expect(jumped).toHaveBeenCalledWith(3);
-    expect(
-      screen.queryByRole("dialog", { name: "Which terminal?" }),
-    ).toBeNull();
+    expect(jumped).toHaveBeenCalledWith(4);
+    expect(drawer()).toBeNull();
   });
 
   it("opens the list as before when only one terminal holds news, with its count on its row", () => {

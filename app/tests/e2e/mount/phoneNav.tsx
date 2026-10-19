@@ -58,6 +58,16 @@ const TABS: Tab[] = [
     activeLeafId: 20,
     remote: { connection: {}, sessionId: 1, shellPid: 100 },
   },
+  {
+    id: 3,
+    kind: "terminal",
+    spaceId: "s",
+    title: "Quiet terminal",
+    customTitle: "Quiet terminal",
+    paneTree: leaf(3),
+    activeLeafId: 30,
+    remote: { connection: {}, sessionId: 4, shellPid: 101 },
+  },
 ] as unknown as Tab[];
 
 /** The started terminal's shell, as the computer numbers it. */
