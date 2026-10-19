@@ -20773,3 +20773,14 @@ channel prompt waits unseen with no board or phone notice.
 
 Broken if: Hylla answers a prompt by injecting keys; a Hylla-started interactive agent waits on its channel
 prompt with no notice naming its terminal; the docs omit the warning.
+
+## DL-713 · THE MANAGED-SETTINGS CHANNEL ALLOWLIST IS TESTED FOR OUR OWN USE ONLY, NEVER SHIPPED (dev-ruled 2026-10-19, card caca7f9b, "yes, but this is something we do… NOT something we ship! we may mention it in docs and say confer with tos.")
+
+1. **We test** listing the Hylla board channel plugin in the machine's own Claude Code managed settings
+   (`allowedChannelPlugins`), so our agents connect by the normal channel route with no development
+   warning. The person writes the policy file himself after seeing the exact change and its undo.
+2. **Hylla does not ship it**: no installer, setting or code of Hylla writes a managed-settings file.
+3. **The docs may mention it** and tell users to check Anthropic's terms and docs themselves.
+4. DL-712's terminal approval stays the default and the fallback.
+
+Broken if: Hylla writes a managed-settings file; the docs present the allowlist as endorsed or cleared.
