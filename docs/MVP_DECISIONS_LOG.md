@@ -20745,3 +20745,16 @@ interactive agent is left running after its scope closes; key injection ships be
 
 Broken if: a 500-card listing with fields overflows one reply; a pinned listing shifts under a write; a
 private card appears or vanishes silently.
+
+## DL-711 · THE CHANNEL PROMPT IS APPROVED BY THE PERSON, ASKED ON THE BOARD AND PHONE, PER LAUNCH; CONSENT IS RELAYED, NEVER SYNTHESIZED (dev-ruled 2026-10-19, card d3cbad4a, answer "we will go with 1a. But, couldn't a mod theoretically do that? …")
+
+1. **When a Hylla-run interactive agent launches with the development channel, Hylla asks the person on the
+   board and the phone**, and the person approves it, once per launch.
+2. **A route that relays the person's own answer into the session is allowed** (for example a mod that shows
+   the confirmation on the phone and passes back the person's tap). Research into such routes, managed
+   settings on his own machine, and an allowlisted plugin is on card 7743ea52.
+3. **Nothing answers a security confirmation on the person's behalf**: no script, mod or hidden setting
+   clicks yes by itself.
+
+Broken if: an agent's channel is approved without the person's answer; Hylla launches an agent whose
+channel prompt waits unseen with no board or phone notice.
