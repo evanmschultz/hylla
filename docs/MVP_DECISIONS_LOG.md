@@ -20815,6 +20815,10 @@ disk writes; the cap is raised without measured numbers, or the ladder waits onc
 4. **Post-MVP, checks ratchet up gradually and deliberately**, each by its own ruling.
 5. Hardened, safe and correct stays the bar (HYLLA §3). This changes how much we re-check, not what
    counts as correct.
+6. **Clean up what is no longer useful, constantly; never what will be used again** (card a9356c67).
+   After a lane merges, its own build outputs go; outputs main still uses stay. The build volume, iOS
+   builds and front-end builds always keep their headroom, so low disk never slows a run or makes a
+   test flaky.
 
 Broken if: a step deletes and redoes good work with no measured reason; a hosted run repeats work
 another run already did on the same code; a check is added pre-MVP without naming what it alone catches.
