@@ -20784,3 +20784,19 @@ prompt with no notice naming its terminal; the docs omit the warning.
 4. DL-712's terminal approval stays the default and the fallback.
 
 Broken if: Hylla writes a managed-settings file; the docs present the allowlist as endorsed or cleared.
+
+## DL-714 · RUST THROUGHPUT IS A PRIORITY: BUILD AND TEST ONLY WHAT CHANGED, REUSE CACHED WORK FOR EVERYTHING ELSE, THEN MORE LANES (dev-ruled 2026-10-19, card 2404ff70, "we should be able to do more at once and test ONLY what is changed so we can do more rust lanes. and if we are properly reusing the cache for EVERYTHING then it is fast, AND doesnt load HYLLABUILD and doesn't kill my ssd from writes. And then we do full, still using cache with a batch before a pr!")
+
+1. **A lane compiles and tests only what its change affects** (DL-440's affected closure). Everything else
+   comes from cached work: dependencies, unchanged crates, and rustc's own incremental reuse.
+2. **The batch run before a pull request is full, and it also reuses cached work.** DL-683 stands.
+3. **Every throughput experiment measures disk writes and scratch growth** on the build volume, beside
+   time and load. A change that is faster but writes much more is not a win until he rules on it.
+4. **Order:** the two gate holes (research A); lane-only incremental compilation, measured; a shared
+   compiler cache, brought to him with a written justification (DL-382); then the DL-602 capacity
+   ladder, run as soon as the queue hold lifts.
+5. **DL-431's two-Rust-workflow cap stands until the ladder's numbers and his ruling raise it.** This
+   ruling makes raising it a goal, not a habit to defend.
+
+Broken if: a lane rebuilds or retests work its change cannot affect; an experiment reports speed without
+disk writes; the cap is raised without measured numbers, or the ladder waits once the hold lifts.
