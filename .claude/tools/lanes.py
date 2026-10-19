@@ -667,6 +667,12 @@ def lock_sha_at(repo, base, set_name):
     return hashlib.sha256(p.stdout).hexdigest()
 
 
+def step_argv_sha(argv):
+    """sha256 of one STEPS argv as declared, `{override}` unexpanded: the per-run override path
+    differs every refresh, and the seed's override content is fixed in SEED_OVERRIDES."""
+    return hashlib.sha256(json.dumps(list(argv)).encode()).hexdigest()
+
+
 def seed_status(root, set_name, repo, base="main"):
     """("missing" | "stale" | "fresh", why) of the set's seed against `base`'s lock + toolchain."""
     seed = seed_path(root, set_name)
@@ -698,6 +704,18 @@ def seed_status(root, set_name, repo, base="main"):
     if recorded is not None and recorded != PROFILE_ENV:
         return "stale", (f"built under profile env {recorded}; lanes build under {PROFILE_ENV}, "
                          "so its units may not match")
+    # A changed argv (a flag, a feature) builds other units under the same step name. No field
+    # means a seed from before it, built from argv nothing records.
+    recorded_argv = stamp.get("step_argv_sha256")
+    if not isinstance(recorded_argv, dict):
+        return "stale", f"{STAMP} records no step argv hash: the argv it was built from is unknown"
+    declared = dict(STEPS[set_name])
+    for name in stamp.get("steps", []):
+        if name not in recorded_argv:
+            return "stale", f"{STAMP} records no argv hash for step {name}"
+        if name in declared and recorded_argv[name] != step_argv_sha(declared[name]):
+            return "stale", (f"step {name}'s argv changed since the seed was built: it now runs "
+                             f"`{' '.join(declared[name])}`")
     # Fresh, not stale: `seed refresh --steps` builds a subset on purpose, and what it lacks only
     # starts cold.
     lacking = [n for n, _ in STEPS[set_name] if n not in stamp.get("steps", [])]
@@ -861,6 +879,7 @@ def _refresh_one(root, src, set_name, commit, steps, pid, log):
         with open(os.path.join(build, STAMP), "w", encoding="utf-8") as fh:
             json.dump({**checkout_state(src, set_name), "commit": commit, "inputs": inputs,
                        "steps": sorted(times),
+                       "step_argv_sha256": {n: step_argv_sha(a) for n, a in wanted},
                        "built_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}, fh, indent=1)
     except BaseException:
         shutil.rmtree(build, ignore_errors=True)
@@ -3451,15 +3470,37 @@ def queue_priority(job, priority, root=None, out=_say):
         "all waiters remain FIFO while any legacy ticket waits")
 
 
-def queue_cwd(job, caller=None, repo=None):
+def queue_cwd(job, caller=None, repo=None, main=False):
+    """The folder a queued command starts in: the job's lane, or with `main` the main checkout.
+    Either keeps the caller's subfolder when the caller is already inside it. `job` is only ever a
+    lane's name here, so no spelling of it can start a command in main."""
     repo = repo or reap.REPO
     lanetest.check_job(job)
+    caller = os.path.realpath(caller or os.getcwd())
+    if main:
+        return _main_queue_cwd(job, caller, repo)
     lane = os.path.realpath(_lane_path(repo, job))
+    # A lane path that resolves anywhere else is an alias (a link to main, say), never a lane.
+    if lane != os.path.join(os.path.realpath(worktrees.lanes_root(repo)), worktrees.PREFIX + job):
+        raise LaneError(f"run {job}: {_lane_path(repo, job)} resolves to {lane}, not a lane "
+                        f"folder; a run in the main checkout is `run --main {job}`")
     registered = {os.path.realpath(w['worktree']) for w in worktrees.list_worktrees(repo)}
     if lane not in registered or not os.path.isdir(lane):
         raise LaneError(f"run {job}: no registered lane at {lane}")
-    caller = os.path.realpath(caller or os.getcwd())
     return caller if os.path.commonpath([lane, caller]) == lane else lane
+
+
+def _main_queue_cwd(job, caller, repo):
+    main = worktrees.primary_checkout(repo)
+    inside = [p for p in (os.path.realpath(w['worktree']) for w in worktrees.list_worktrees(repo)
+                          if "bare" not in w)
+              if os.path.commonpath([p, caller]) == p]
+    # The deepest: a worktree may sit inside another's folder.
+    holder = max(inside, key=len, default=None)
+    if holder is not None and holder != main:
+        raise LaneError(f"run --main {job}: the caller is inside lane {holder}, not the main "
+                        f"checkout {main}; from a lane, run it there without --main")
+    return caller if holder == main else main
 
 
 def queue_order(state, policy=None):
@@ -3501,12 +3542,12 @@ def show_queue(root=None, changes=None, out=_say):
 
 
 def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
-               clock=time.monotonic, out=_say):
+               clock=time.monotonic, out=_say, main=False):
     lanetest.check_job(job)
     if not command:
         raise LaneError("run needs a command after --")
-    cwd = queue_cwd(job)
-    out(f"run {job}: command folder {cwd}")
+    cwd = queue_cwd(job, main=main)
+    out(f"run {'--main ' if main else ''}{job}: command folder {cwd}")
     root = reap._root(root)
     pid = os.getpid()
     identity = lanetest.identity(pid)
@@ -3582,6 +3623,9 @@ def main(argv):
                                    "(another repository's lane needs it named: `--repo <bage>`)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     run = sub.add_parser("run", help="wait for machine load and a FIFO heavy-run slot")
+    run.add_argument("--main", action="store_true",
+                     help="start the command in the main checkout; <job> is then only the "
+                          "queue label (refused from inside a lane)")
     run.add_argument("job")
     run.add_argument("command", nargs=argparse.REMAINDER)
     queue = sub.add_parser("queue", help="show heavy-run holders, waiters and settings")
@@ -3714,7 +3758,9 @@ def main(argv):
              "session that outlives the wait, or return it to your parent. "
              "Do not return while owning a pending background run.")
         command = args.command[1:] if args.command[:1] == ["--"] else args.command
-        return queued_run(args.job, command)
+        if args.command[:1] == ["--main"]:
+            run.error("--main goes before the job: run --main <job> -- <command>")
+        return queued_run(args.job, command, main=args.main)
     if args.cmd == "priority":
         queue_priority(args.job, args.value)
         return 0

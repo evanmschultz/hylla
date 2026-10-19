@@ -2,6 +2,7 @@
 import os
 import json
 import math
+import shlex
 import subprocess
 import sys
 import unittest
@@ -11,6 +12,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 import lanes
 import lanes_test as existing
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(__file__)), 'hooks'))
+import queue_guard
 from queue_guard_test import Guard
 from queue_guard_regression_test import Bypasses
 
@@ -197,21 +199,163 @@ class Admission(unittest.TestCase):
             lease.close()
 
 
+def tool_repo(prefix):
+    """(base, repo, tools): a committed repository carrying this checkout's tools, so a real CLI
+    run resolves ITS worktrees and never this machine's."""
+    import shutil
+    import tempfile
+    base = tempfile.mkdtemp(dir=existing.BOX, prefix=prefix)
+    repo = os.path.join(base, 'main')
+    os.makedirs(repo)
+    tools = os.path.join(repo, '.claude', 'tools')
+    shutil.copytree(existing.TOOLS, tools, ignore=shutil.ignore_patterns('__pycache__'))
+    existing.write(os.path.join(repo, 'app', 'fixture'), 'cwd fixture\n')
+    existing.git('init', '-q', '-b', 'main', cwd=repo)
+    existing.git('config', 'user.name', 'Queue Test', cwd=repo)
+    existing.git('config', 'user.email', 'test@example.invalid', cwd=repo)
+    existing.git('add', '.claude/tools', 'app/fixture', cwd=repo)
+    existing.git('commit', '-q', '-m', 'test: queue cwd fixture', cwd=repo)
+    return base, repo, tools
+
+
+PROBE = 'import os; print("CHILD_CWD=" + os.getcwd())'
+
+
+def cli_run(tools, cwd, root, words, code=PROBE):
+    env = {**os.environ, lanes.reap.SCRATCH_VAR: root}
+    return subprocess.run([sys.executable, '-B', os.path.join(tools, 'lanes.py'), *words, '--',
+                           sys.executable, '-c', code], cwd=cwd, env=env, capture_output=True,
+                          text=True, timeout=15)
+
+
+def admitting_root():
+    root = existing.queue_root()
+    lanes.show_queue(root, {'load_limit': 1000000}, out=lambda _: None)
+    return root
+
+
+class MainRun(unittest.TestCase):
+    """`run --main <job>` runs in the main checkout; no job name ever reaches it without the flag."""
+
+    def test_guard_suggestion_from_main_is_admitted_and_runs_in_main(self):
+        base, repo, tools = tool_repo('main-run-')
+        message = queue_guard.reason(f'python3 -B {queue_guard.RUNNER} seed refresh', True,
+                                     cwd=os.path.join(repo, 'app'))
+        self.assertIsNotNone(message)
+        words = shlex.split(message.split('Use ', 1)[1].split('. Use Bash', 1)[0])
+        runner_at = next(i for i, w in enumerate(words) if os.path.basename(w) == 'lanes.py')
+        self.assertEqual(words[runner_at + 1:runner_at + 4], ['run', '--main', '<job>'], message)
+        suggested = words[runner_at + 1:]
+        suggested[2] = 'seedrefresh'
+        # The suggestion as typed is admitted as a queued run, exactly as `run <job>` is.
+        self.assertIsNone(queue_guard.reason(shlex.join(['python3', '-B', queue_guard.RUNNER,
+                                                         *suggested]), True))
+        root = admitting_root()
+        result = cli_run(tools, repo, root, suggested[:suggested.index('--')])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('CHILD_CWD=' + os.path.realpath(repo), result.stdout.splitlines())
+        inside = os.path.join(repo, 'app')
+        result = cli_run(tools, inside, root, ['run', '--main', 'seedrefresh'])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('CHILD_CWD=' + os.path.realpath(inside), result.stdout.splitlines())
+        # Without the flag a job still needs its registered lane, as before.
+        result = cli_run(tools, repo, root, ['run', 'seedrefresh'])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('no registered lane', result.stderr)
+
+    def test_bare_layout_main_is_the_worktree_on_the_default_branch(self):
+        base, repo, tools = tool_repo('main-bare-')
+        bare = os.path.join(base, 'bare')
+        existing.git('clone', '-q', '--bare', repo, bare, cwd=base)
+        main = os.path.join(bare, 'main')
+        existing.git('worktree', 'add', '-q', main, 'main', cwd=bare)
+        lane = lanes._lane_path(main, 'assigned')
+        existing.git('worktree', 'add', '-q', '--detach', lane, 'main', cwd=bare)
+        self.assertEqual(lanes.worktrees.primary_checkout(lane), os.path.realpath(main))
+        self.assertEqual(lanes.queue_cwd('anyjob', caller=main, repo=main, main=True),
+                         os.path.realpath(main))
+        self.assertEqual(lanes.queue_cwd('assigned', caller=main, repo=main),
+                         os.path.realpath(lane))
+        root = admitting_root()
+        result = cli_run(os.path.join(main, '.claude', 'tools'), main, root,
+                         ['run', '--main', 'seedrefresh'])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('CHILD_CWD=' + os.path.realpath(main), result.stdout.splitlines())
+
+    def test_bare_layout_with_two_checkouts_of_main_names_none(self):
+        # `worktree add --force` lets a second worktree hold the default branch; either could be
+        # the main checkout, so neither is.
+        base, repo, tools = tool_repo('main-twice-')
+        bare = os.path.join(base, 'bare')
+        existing.git('clone', '-q', '--bare', repo, bare, cwd=base)
+        main = os.path.join(bare, 'main')
+        existing.git('worktree', 'add', '-q', main, 'main', cwd=bare)
+        existing.git('worktree', 'add', '-q', '--force', os.path.join(bare, 'again'), 'main',
+                     cwd=bare)
+        with self.assertRaises(lanes.worktrees.WorktreeError) as caught:
+            lanes.worktrees.primary_checkout(main)
+        self.assertIn('no single worktree', str(caught.exception))
+
+    def test_no_lane_name_resolves_to_main(self):
+        base, repo, tools = tool_repo('main-names-')
+        main = os.path.realpath(repo)
+        lanes_dir = lanes.worktrees.lanes_root(repo)
+        os.makedirs(lanes_dir, exist_ok=True)
+        # A lane path that is an alias of main: registered (main is) and a dir, so only the
+        # identity check can refuse it.
+        os.symlink(repo, lanes._lane_path(repo, 'main'))
+        refused = (lanes.LaneError, lanes.lanetest.LaneTestError, lanes.reap.ReapError)
+        for name in ('main', 'wt-main', '..', '../main', '.', '', 'Main', 'main/..', '/'):
+            with self.subTest(name=name):
+                try:
+                    got = lanes.queue_cwd(name, caller=repo, repo=repo)
+                except refused:
+                    continue
+                self.assertNotEqual(os.path.realpath(got), main)
+        with self.assertRaises(lanes.LaneError) as caught:
+            lanes.queue_cwd('main', caller=repo, repo=repo)
+        self.assertIn('main checkout', str(caught.exception))
+        root = admitting_root()
+        marker = os.path.join(root, 'must-not-run')
+        result = cli_run(tools, repo, root, ['run', 'main'],
+                         f'import pathlib; pathlib.Path({marker!r}).touch()')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(os.path.exists(marker))
+
+    def test_main_flag_from_inside_a_lane_is_refused_naming_it(self):
+        base, repo, tools = tool_repo('main-lane-')
+        lane = lanes._lane_path(repo, 'busy')
+        existing.git('worktree', 'add', '-q', '--detach', lane, 'HEAD', cwd=repo)
+        root = admitting_root()
+        marker = os.path.join(root, 'must-not-run')
+        for caller in (lane, os.path.join(lane, 'app')):
+            with self.subTest(caller=caller):
+                result = cli_run(tools, caller, root, ['run', '--main', 'seedrefresh'],
+                                 f'import pathlib; pathlib.Path({marker!r}).touch()')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(os.path.realpath(lane), result.stderr)
+                self.assertFalse(os.path.exists(marker))
+        self.assertFalse(existing.queue_snapshot(root)['waiters'])
+
+    def test_main_flag_after_the_job_is_refused_before_queueing(self):
+        # After the job, argparse hands `--main` to the command, which would wait for a slot and
+        # then try to run a program named `--main`.
+        base, repo, tools = tool_repo('main-late-')
+        lane = lanes._lane_path(repo, 'busy')
+        existing.git('worktree', 'add', '-q', '--detach', lane, 'HEAD', cwd=repo)
+        root = admitting_root()
+        marker = os.path.join(root, 'must-not-run')
+        result = cli_run(tools, lane, root, ['run', 'busy', '--main'],
+                         f'import pathlib; pathlib.Path({marker!r}).touch()')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('--main goes before the job', result.stderr)
+        self.assertNotIn('command folder', result.stdout)
+        self.assertFalse(os.path.exists(marker))
+
+
 class RegisteredCwd(unittest.TestCase):
     def test_real_cli_child_uses_assigned_lane_and_missing_lane_never_runs(self):
-        import shutil
-        import tempfile
-        base = tempfile.mkdtemp(dir=existing.BOX, prefix='cwd-cli-')
-        repo = os.path.join(base, 'main')
-        os.makedirs(repo)
-        tools = os.path.join(repo, '.claude', 'tools')
-        shutil.copytree(existing.TOOLS, tools, ignore=shutil.ignore_patterns('__pycache__'))
-        existing.write(os.path.join(repo, 'app', 'fixture'), 'cwd fixture\n')
-        existing.git('init', '-q', '-b', 'main', cwd=repo)
-        existing.git('config', 'user.name', 'Queue Test', cwd=repo)
-        existing.git('config', 'user.email', 'test@example.invalid', cwd=repo)
-        existing.git('add', '.claude/tools', 'app/fixture', cwd=repo)
-        existing.git('commit', '-q', '-m', 'test: queue cwd fixture', cwd=repo)
+        base, repo, tools = tool_repo('cwd-cli-')
         lane = lanes._lane_path(repo, 'assigned')
         other = lanes._lane_path(repo, 'other')
         for path in (lane, other):

@@ -51,6 +51,37 @@ class Guard(unittest.TestCase):
         self.assertIsNotNone(queue_guard.reason('printf lanes.py run job --; cargo test', True))
         self.assertIsNotNone(queue_guard.reason('python3 lanes.py run job -- "$(cargo test)"', True))
 
+    def test_run_main_is_a_queued_run(self):
+        command = 'python3 -B .claude/tools/lanes.py run --main seed-job -- cargo test'
+        self.assertIsNone(queue_guard.reason(command, True))
+        self.assertIn('run_in_background', queue_guard.reason(command, False))
+        for broken in ('run --main -- cargo test', 'run --main Bad_Job -- cargo test',
+                       'run --main seed-job'):
+            with self.subTest(broken=broken):
+                self.assertIsNotNone(queue_guard.reason(
+                    f'python3 -B .claude/tools/lanes.py {broken}', True))
+
+    def test_message_from_main_names_run_main(self):
+        import tempfile
+        base = tempfile.mkdtemp(prefix='queue-guard-main-')
+        repo = os.path.join(base, 'main')
+        os.makedirs(os.path.join(repo, 'sub'))
+        for args in (['init', '-q', '-b', 'main'], ['config', 'user.name', 'Queue Test'],
+                     ['config', 'user.email', 'test@example.invalid'],
+                     ['commit', '-q', '--allow-empty', '-m', 'test: guard fixture'],
+                     ['worktree', 'add', '-q', '--detach', os.path.join(base, 'lane'), 'HEAD']):
+            subprocess.run(['git', '-C', repo, *args], check=True, capture_output=True)
+        for command in ('python3 -B .claude/tools/lanes.py seed refresh', 'cargo test'):
+            for cwd in (repo, os.path.join(repo, 'sub')):
+                with self.subTest(command=command, cwd=cwd):
+                    self.assertIn(' run --main <job> -- ', queue_guard.reason(command, True, cwd=cwd))
+            with self.subTest(command=command, cwd='lane'):
+                message = queue_guard.reason(command, True, cwd=os.path.join(base, 'lane'))
+                self.assertIn(' run <job> -- ', message)
+                self.assertNotIn('--main', message)
+            with self.subTest(command=command, cwd='outside any repository'):
+                self.assertIn(' run <job> -- ', queue_guard.reason(command, True, cwd=base))
+
 
 if __name__ == '__main__':
     unittest.main()

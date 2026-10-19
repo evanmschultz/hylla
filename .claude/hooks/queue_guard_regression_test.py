@@ -14,8 +14,8 @@ class Bypasses(unittest.TestCase):
 
     def test_actual_run_syntax_requires_background(self):
         for prefix in ('', '--repo /some/repo ', '--repo=/some/repo ', '--rep=/some/repo '):
-            for separator in ('', '-- '):
-                command = f'python3 -B {RUNNER} {prefix}run job {separator}cargo test'
+            for separator, flag in (('', ''), ('-- ', ''), ('-- ', '--main ')):
+                command = f'python3 -B {RUNNER} {prefix}run {flag}job {separator}cargo test'
                 with self.subTest(command=command):
                     self.assertIsNotNone(queue_guard.reason(command, False))
                     self.assertIsNone(queue_guard.reason(command, True))
