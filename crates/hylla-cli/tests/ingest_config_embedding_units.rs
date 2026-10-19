@@ -73,6 +73,10 @@ fn ingest(data_dir: &Path, repo: &Path, embed_base_url: &str, artifact: &str) {
     );
 }
 
+/// A Rust crate ingested beside the three files: a free function and a method,
+/// the function-level units that must keep their own content vectors.
+const RUST: &str = "/// Adds one to a number.\npub fn bump(n: i32) -> i32 {\n    n + 1\n}\n\npub struct Counter {\n    pub value: i32,\n}\n\nimpl Counter {\n    pub fn next(&self) -> i32 {\n        bump(self.value)\n    }\n}\n";
+
 fn echo_server() -> String {
     format!(
         "{}/v1",
@@ -219,6 +223,90 @@ async fn no_byte_of_a_config_style_or_script_file_is_under_two_content_vectors()
         offences.is_empty(),
         "bytes embedded more than once: {offences:#?}"
     );
+}
+
+/// The open nodes of `artifact` under `file`, each with its kind and whether
+/// any content vector, open or closed, was ever written for it.
+fn content_vectors_by_node(
+    conn: &rusqlite::Connection,
+    artifact: &str,
+    file: &str,
+) -> Vec<(String, String, bool)> {
+    conn.prepare(
+        "SELECT n.node_id, n.kind, EXISTS (SELECT 1 FROM node_embeddings e \
+           WHERE e.artifact_id = n.artifact_id AND e.node_id = n.node_id \
+             AND e.facet = 'content') \
+         FROM nodes n WHERE n.artifact_id = ?1 AND n.file_path = ?2 \
+           AND n.version_end IS NULL",
+    )
+    .expect("prepare node vectors")
+    .query_map([artifact, file], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? != 0))
+    })
+    .expect("node vectors")
+    .collect::<Result<_, _>>()
+    .expect("row")
+}
+
+/// A TOML table, a CSS rule set and a shell function never embed their own
+/// bytes, since the file already does; a Rust function and method in the same
+/// ingest still embed theirs, since the carve-out is for these three only.
+#[tokio::test(flavor = "multi_thread")]
+async fn inner_config_style_and_script_units_embed_no_content_while_a_rust_function_does() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let data_dir = root.path().join("state");
+    let repo = root.path().join("repo");
+    std::fs::create_dir_all(&repo).expect("repo dir");
+    for (name, text, _) in FILES {
+        std::fs::write(repo.join(name), text).expect("write fixture");
+    }
+    hylla_test_support::fixtures::write_rust_crate(&repo, RUST);
+    let artifact = "github.com/hylla-io/config-units-with-rust";
+    ingest(&data_dir, &repo, &echo_server(), artifact);
+    let conn = rusqlite::Connection::open(data_dir.join("hylla.db")).expect("open corpus");
+
+    let mut offences = Vec::new();
+    let inner = FILES.iter().map(|(name, _, kind)| (*name, *kind)).chain([(
+        hylla_test_support::fixtures::RUST_CRATE_MANIFEST,
+        "code.table",
+    )]);
+    for (file, kind) in inner {
+        let nodes = content_vectors_by_node(&conn, artifact, file);
+        let file_embeds = nodes
+            .iter()
+            .any(|(_, k, embedded)| k == hylla_model::node::SOURCE_FILE_KIND && *embedded);
+        if !file_embeds {
+            offences.push(format!("{file}: its file node holds no content vector"));
+        }
+        let matching: Vec<_> = nodes.iter().filter(|(_, k, _)| k == kind).collect();
+        if matching.is_empty() {
+            offences.push(format!("precondition: {file} holds no {kind}"));
+        }
+        offences.extend(
+            matching
+                .iter()
+                .filter(|(_, _, embedded)| *embedded)
+                .map(|(id, _, _)| format!("{file}: {id} ({kind}) embeds its own content")),
+        );
+    }
+
+    let rust = content_vectors_by_node(&conn, artifact, "lib.rs");
+    let functions: Vec<_> = rust
+        .iter()
+        .filter(|(_, k, _)| k == "code.function_item")
+        .collect();
+    if functions.len() != 2 {
+        offences.push(format!(
+            "precondition: lib.rs must hold two function_item nodes, found {functions:?}"
+        ));
+    }
+    offences.extend(
+        functions
+            .iter()
+            .filter(|(_, _, embedded)| !*embedded)
+            .map(|(id, _, _)| format!("lib.rs: {id} (function_item) lost its content vector")),
+    );
+    assert!(offences.is_empty(), "{offences:#?}");
 }
 
 /// Every byte of each file sits under exactly one content vector: none is
