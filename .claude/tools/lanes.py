@@ -8,6 +8,10 @@
                                                        keep an unmerged lane past its lease
     python3 -B lanes.py renew <job> [--card <key>]     lease the lane another day
     python3 -B lanes.py env <job>
+    python3 -B lanes.py run <job> -- <command>       wait for load and a heavy-run slot
+    python3 -B lanes.py queue                        show holders, waiters and settings
+    python3 -B lanes.py queue [--load-limit N] [--slots N] [--wait-s N] [--poll-s N]
+                                                       change settings only while idle
     python3 -B lanes.py reseed <job> [--set S]... [--base main]
                                                        swap a moved lane's build dirs for the
                                                        current seed's (the hooks run it)
@@ -246,6 +250,7 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import math
 import os
 import pathlib
 import re
@@ -3175,11 +3180,197 @@ def refuse_unnamed_other_repo(cwd):
             f"lane of {reap.REPO}, run it from a checkout of that repository.")
 
 
+QUEUE_STATE = ".hylla-run-queue.json"
+QUEUE_LOCK = ".hylla-run-queue.lock"
+QUEUE_DEFAULTS = {"load_limit": 36.0, "slots": 2, "wait_s": 7200.0, "poll_s": 5.0}
+
+
+@contextlib.contextmanager
+def queue_state(root):
+    # One stable inode guards the state even when a writer replaces the JSON file.
+    with open(os.path.join(root, QUEUE_LOCK), "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        path = os.path.join(root, QUEUE_STATE)
+        try:
+            with open(path) as fh:
+                state = json.load(fh)
+        except FileNotFoundError:
+            state = {"settings": dict(QUEUE_DEFAULTS), "holders": [], "waiters": []}
+        except (ValueError, OSError) as e:
+            raise LaneError(f"cannot read run queue {path}: {e}") from None
+        if not isinstance(state, dict) or set(state) != {"settings", "holders", "waiters"} \
+                or not isinstance(state["settings"], dict) \
+                or not isinstance(state["holders"], list) or not isinstance(state["waiters"], list):
+            raise LaneError(f"invalid run queue state in {path}")
+        queue_settings(state["settings"])
+        for kind in ("holders", "waiters"):
+            for entry in state[kind]:
+                fields = {"pid", "identity", "job", "token"} | ({"slot"} if kind == "holders" else set())
+                if not isinstance(entry, dict) or set(entry) != fields \
+                        or type(entry["pid"]) is not int or entry["pid"] <= 0 \
+                        or not isinstance(entry["identity"], list) or len(entry["identity"]) != 2 \
+                        or not all(isinstance(v, str) and v for v in entry["identity"]) \
+                        or not isinstance(entry["job"], str) \
+                        or not isinstance(entry["token"], str) or not entry["token"]:
+                    raise LaneError(f"invalid run queue {kind} entry in {path}")
+                lanetest.check_job(entry["job"])
+                if kind == "holders" and (type(entry["slot"]) is not int
+                                           or not 0 <= entry["slot"] < state["settings"]["slots"]):
+                    raise LaneError(f"invalid run queue slot in {path}")
+        yield state
+        # A crash must leave either complete version, never a half-written queue.
+        with tempfile.NamedTemporaryFile(mode="w", dir=root, prefix=".run-queue-",
+                                         delete=False) as fh:
+            json.dump(state, fh)
+            temporary = fh.name
+        os.replace(temporary, path)
+
+
+def queue_slot(root, slot):
+    fh = open(os.path.join(root, f".hylla-run-slot-{slot}.lock"), "a+")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fh.close()
+        return None
+    return fh
+
+
+def queue_prune(state, root):
+    kept = []
+    for holder in state["holders"]:
+        probe = queue_slot(root, holder["slot"])
+        if probe is None:
+            kept.append(holder)
+        else:
+            probe.close()
+    state["holders"] = kept
+    state["waiters"] = [w for w in state["waiters"]
+                        if lanetest.identity(w["pid"]) == tuple(w["identity"])]
+
+
+def queue_holder(root, holder):
+    # Descendants can outlive both the command and its wrapper; the open file is the lease.
+    path = os.path.join(root, f".hylla-run-slot-{holder['slot']}.lock")
+    try:
+        result = subprocess.run(["lsof", "-t", path], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise LaneError(f"cannot identify run queue slot holders: {e}") from None
+    if result.returncode not in (0, 1):
+        raise LaneError(f"cannot identify run queue slot holders: {result.stderr.strip()}")
+    pids = sorted({int(p) for p in result.stdout.split() if p.isdecimal()})
+    return f"job {holder['job']} slot {holder['slot']} pids " + (
+        ",".join(map(str, pids)) if pids else "none (lease ended during inspection)")
+
+
+def queue_settings(settings):
+    if set(settings) != set(QUEUE_DEFAULTS):
+        raise LaneError("run queue settings must declare load_limit, slots, wait_s and poll_s")
+    for key, value in settings.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(value) or value <= 0:
+            raise LaneError(f"run queue {key} must be a finite positive number")
+    if not isinstance(settings["slots"], int):
+        raise LaneError("run queue slots must be an integer")
+
+
+def show_queue(root=None, changes=None, out=_say):
+    root = reap._root(root)
+    with queue_state(root) as state:
+        queue_prune(state, root)
+        settings = {**state["settings"], **(changes or {})}
+        queue_settings(settings)
+        if changes and (state["holders"] or state["waiters"]):
+            raise LaneError("cannot change run queue settings while jobs hold or wait for slots")
+        state["settings"] = settings
+        out("queue settings: " + json.dumps(settings, sort_keys=True))
+        for kind in ("holders", "waiters"):
+            for position, entry in enumerate(state[kind], 1):
+                detail = queue_holder(root, entry) if kind == "holders" else (
+                    f"job {entry['job']} pid {entry['pid']}")
+                out(f"{kind} {position}: {detail}")
+        if not state["holders"] and not state["waiters"]:
+            out("queue empty")
+
+
+def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
+               clock=time.monotonic, out=_say):
+    lanetest.check_job(job)
+    if not command:
+        raise LaneError("run needs a command after --")
+    root = reap._root(root)
+    pid = os.getpid()
+    identity = lanetest.identity(pid)
+    if identity is None:
+        raise LaneError(f"cannot identify run queue owner pid {pid}")
+    ticket = {"pid": pid, "identity": list(identity), "job": job,
+              "token": os.urandom(16).hex()}
+    slot = None
+    began = clock()
+    next_note = began
+    try:
+        with queue_state(root) as state:
+            queue_settings(state["settings"])
+            queue_prune(state, root)
+            state["waiters"].append(ticket)
+            settings = dict(state["settings"])
+        while slot is None:
+            now = clock()
+            current_load = load()[0]
+            with queue_state(root) as state:
+                queue_prune(state, root)
+                position = next(i for i, w in enumerate(state["waiters"], 1)
+                                if w["token"] == ticket["token"])
+                if now - began < settings["wait_s"] and position == 1 \
+                        and current_load < settings["load_limit"]:
+                    for number in range(settings["slots"]):
+                        slot = queue_slot(root, number)
+                        if slot is not None:
+                            state["waiters"].remove(ticket)
+                            state["holders"].append({**ticket, "slot": number})
+                            break
+                holders = "; ".join(queue_holder(root, h)
+                                    for h in state["holders"]) or "none"
+            if slot is not None:
+                break
+            if now - began >= settings["wait_s"]:
+                raise LaneError(f"run {job} waited {settings['wait_s']:g}s; holders: {holders}; "
+                                f"queue place {position}; load1 {current_load:.2f}, "
+                                f"limit {settings['load_limit']:g}")
+            if now >= next_note:
+                out(f"run {job}: waiting, queue place {position}; load1 {current_load:.2f}, "
+                    f"limit {settings['load_limit']:g}; holders: {holders}")
+                next_note = now + 60
+            sleep(min(settings["poll_s"], max(0, settings["wait_s"] - (now - began))))
+        out(f"run {job}: admitted; load1 {current_load:.2f}")
+        # The child inherits the lease: killing this wrapper cannot free a running child's slot.
+        try:
+            child = subprocess.Popen(command, pass_fds=(slot.fileno(),))
+        except OSError as e:
+            raise LaneError(f"run {job}: cannot start command ({e.strerror})") from None
+        result = child.wait()
+        return result if result >= 0 else 128 - result
+    finally:
+        if slot is not None:
+            slot.close()
+        with queue_state(root) as state:
+            state["waiters"] = [w for w in state["waiters"] if w["token"] != ticket["token"]]
+            queue_prune(state, root)
+
+
 def main(argv):
     ap = argparse.ArgumentParser(prog="lanes.py", description=__doc__.split("\n\n")[0])
     ap.add_argument("--repo", help="the repository to act on; default the one this tool lives in "
                                    "(another repository's lane needs it named: `--repo <bage>`)")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    run = sub.add_parser("run", help="wait for machine load and a FIFO heavy-run slot")
+    run.add_argument("job")
+    run.add_argument("command", nargs=argparse.REMAINDER)
+    queue = sub.add_parser("queue", help="show heavy-run holders, waiters and settings")
+    queue.add_argument("--load-limit", type=float)
+    queue.add_argument("--slots", type=int)
+    queue.add_argument("--wait-s", type=float)
+    queue.add_argument("--poll-s", type=float)
     seed = sub.add_parser("seed")
     seed.add_argument("action", choices=("status", "refresh"))
     seed.add_argument("--set", action="append", choices=sorted(SETS), dest="sets")
@@ -3295,6 +3486,14 @@ def main(argv):
     b.add_argument("--attach-card", metavar="KEY",
                    help="the card the files go on; default the one card the batch creates")
     args = ap.parse_args(argv)
+    if args.cmd == "run":
+        command = args.command[1:] if args.command[:1] == ["--"] else args.command
+        return queued_run(args.job, command)
+    if args.cmd == "queue":
+        changes = {key: getattr(args, key) for key in QUEUE_DEFAULTS
+                   if getattr(args, key) is not None}
+        show_queue(changes=changes)
+        return 0
     if args.cmd == "board-seed" and args.attach_card and not args.attach:
         b.error("--attach-card names where --attach files go; give at least one --attach")
     if args.cmd == "declare" and not args.check and not (args.port and 0 < args.port < 65536):
