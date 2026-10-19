@@ -37,7 +37,7 @@ use crate::modules::pty::{test_support, PtyState};
 /// What the contract run and the board session start; anything else they call
 /// must be refused.
 const COMMANDS: &str = "plugin:event|listen,plugin:event|unlisten,remote_sessions,\
-     remote_pty_attach,pty_open,pty_write,pty_resize,pty_close,remote_pty_reattach,\
+     remote_pty_attach,pty_open,pty_write,pty_resize,pty_close,\
      get_launch_dir,phone_push_register,hylla_card_create,hylla_card_comment,\
      hylla_kanban_board_mark,hylla_board_sync_settings,hylla_kanban_board_since,\
      hylla_kanban_card";

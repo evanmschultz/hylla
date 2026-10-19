@@ -92,6 +92,31 @@ enum Input {
     /// the key window, and an inactive app has none, so that step is taken
     /// here, to the responder the key window would have had.
     MenuItem { chars: String },
+    /// The main menu's Quit, chosen as a click on it chooses it: the menu
+    /// holding it performs it, sending `terminate:` up the responder chain.
+    QuitMenuItem,
+    /// The quit Apple Event the Dock's Quit sends, addressed to this process
+    /// by its pid and queued as one from the Dock is. With `reason`, the
+    /// four-character code the system's own quit carries at a shutdown
+    /// (`shut`), a restart (`rest`) or a logout (`logo`), as its `why?`
+    /// attribute.
+    QuitAppleEvent {
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    /// The main window's close button pressed, as a click on it presses it.
+    CloseWindow,
+    /// The main window's minimise button pressed, as a click on it presses
+    /// it: the window goes to the Dock.
+    MinimizeWindow,
+    /// The main window given another frame by something outside the app, as
+    /// a window manager tiling a window that comes back from the Dock does.
+    /// In AppKit's points, origin at the bottom left of the main screen.
+    SetFrame { x: f64, y: f64, w: f64, h: f64 },
+    /// What AppKit says of the app's windows: whether the app is active, and
+    /// for each webview window, front to back, its label and whether it is
+    /// minimised, visible and key.
+    WindowState,
     /// One step of a primary-button drag at a point given in the page's CSS
     /// pixels: the button going down, the mouse moving with it held, or the
     /// button coming up. Each step is its own request, so the page handles one
@@ -738,6 +763,132 @@ unsafe fn menu_item(menu: *mut AnyObject, chars: &str) -> Option<(String, Sel, *
     None
 }
 
+/// The item in `menu`, or any menu under it, whose action is `action`: the
+/// menu holding it, its index there, and its title.
+///
+/// # Safety
+/// Main thread only; `menu` is a live `NSMenu` or null.
+unsafe fn item_with_action(
+    menu: *mut AnyObject,
+    action: Sel,
+) -> Option<(*mut AnyObject, isize, String)> {
+    if menu.is_null() {
+        return None;
+    }
+    let count: isize = msg_send![menu, numberOfItems];
+    for i in 0..count {
+        let item: *mut AnyObject = msg_send![menu, itemAtIndex: i];
+        let its: Option<Sel> = msg_send![item, action];
+        if its == Some(action) {
+            let title: *mut NSString = msg_send![item, title];
+            let title = if title.is_null() {
+                String::new()
+            } else {
+                (*title).to_string()
+            };
+            return Some((menu, i, title));
+        }
+        let sub: *mut AnyObject = msg_send![item, submenu];
+        if let Some(found) = item_with_action(sub, action) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+extern "C" {
+    static _dispatch_main_q: std::ffi::c_void;
+    fn dispatch_async_f(
+        queue: *const std::ffi::c_void,
+        context: *mut std::ffi::c_void,
+        work: extern "C" fn(*mut std::ffi::c_void),
+    );
+}
+
+/// A menu and the index of the item to click in it.
+struct Click(*mut AnyObject, isize);
+
+extern "C" fn click(context: *mut std::ffi::c_void) {
+    // SAFETY: `context` is the box `click_later` leaked, taken back once, on
+    // the main queue, where the menu (held by the main menu) is still live.
+    unsafe {
+        let Click(menu, index) = *Box::from_raw(context.cast::<Click>());
+        let _: () = msg_send![menu, performActionForItemAtIndex: index];
+    }
+}
+
+/// Clicks item `index` of `menu` once the main queue next runs.
+///
+/// # Safety
+/// `menu` is a live `NSMenu` the main menu holds.
+unsafe fn click_later(menu: *mut AnyObject, index: isize) {
+    let context = Box::into_raw(Box::new(Click(menu, index))).cast();
+    dispatch_async_f(&raw const _dispatch_main_q, context, click);
+}
+
+/// AppKit's `kAENoReply`: the sender does not wait, as the Dock does not.
+const AE_NO_REPLY: usize = 1;
+
+/// Queues the core `quit` Apple Event to this process by its pid, carrying
+/// `reason`, a four-character code, as its `why?` attribute when given.
+///
+/// # Safety
+/// Main thread only.
+unsafe fn send_quit_event(reason: Option<&str>) -> serde_json::Value {
+    let descriptor = class(c"NSAppleEventDescriptor");
+    let pid = libc::getpid();
+    let reason = match reason.map(|r| <[u8; 4]>::try_from(r.as_bytes())) {
+        None => None,
+        Some(Ok(code)) => Some(u32::from_be_bytes(code)),
+        Some(Err(_)) => {
+            return serde_json::json!({ "error": format!("{reason:?} is not a four-character code") })
+        }
+    };
+    let target: *mut AnyObject = msg_send![descriptor, descriptorWithProcessIdentifier: pid];
+    if target.is_null() {
+        return serde_json::json!({ "error": "no descriptor for this process" });
+    }
+    let event: *mut AnyObject = msg_send![
+        descriptor,
+        appleEventWithEventClass: u32::from_be_bytes(*b"aevt"),
+        eventID: u32::from_be_bytes(*b"quit"),
+        targetDescriptor: target,
+        returnID: -1i16,
+        transactionID: 0i32
+    ];
+    if event.is_null() {
+        return serde_json::json!({ "error": "the quit event could not be made" });
+    }
+    if let Some(code) = reason {
+        let why: *mut AnyObject = msg_send![descriptor, descriptorWithTypeCode: code];
+        if why.is_null() {
+            return serde_json::json!({ "error": "no descriptor for the quit's reason" });
+        }
+        let _: () = msg_send![
+            event,
+            setAttributeDescriptor: why,
+            forKeyword: u32::from_be_bytes(*b"why?")
+        ];
+    }
+    let mut error: *mut AnyObject = std::ptr::null_mut();
+    let _reply: *mut AnyObject = msg_send![
+        event,
+        sendEventWithOptions: AE_NO_REPLY,
+        timeout: 5.0f64,
+        error: &mut error
+    ];
+    if !error.is_null() {
+        let why: *mut NSString = msg_send![error, localizedDescription];
+        let why = if why.is_null() {
+            "no reason given".to_owned()
+        } else {
+            (*why).to_string()
+        };
+        return serde_json::json!({ "error": format!("the quit event was not sent: {why}") });
+    }
+    serde_json::json!({ "sent": "aevt/quit", "to_pid": pid, "reason": reason })
+}
+
 /// A secondary click at (`x`, `y`) in the page's CSS pixels, handed to `window`.
 ///
 /// # Safety
@@ -838,6 +989,58 @@ unsafe fn mouse_event(
     ]
 }
 
+/// AppKit's account of the app's webview windows, front to back as
+/// `orderedWindows` lists them, which counts only windows on screen or in the
+/// Dock; a window it does not list is reported after them with `ordered: false`.
+///
+/// # Safety
+/// Main thread only; `ns_app` is the shared NSApplication.
+unsafe fn window_state(app: &AppHandle, ns_app: *mut AnyObject, active: bool) -> serde_json::Value {
+    let mut ours: Vec<(String, *mut AnyObject)> = Vec::new();
+    for (label, w) in app.webview_windows() {
+        if let Ok(ns) = w.ns_window() {
+            ours.push((label, ns as *mut AnyObject));
+        }
+    }
+    let describe = |label: &str, ns: *mut AnyObject, ordered: bool| {
+        let mini: Bool = msg_send![ns, isMiniaturized];
+        let visible: Bool = msg_send![ns, isVisible];
+        let key: Bool = msg_send![ns, isKeyWindow];
+        // The frame AppKit keeps, a minimised window's included: what a quit
+        // must leave as it found it.
+        let frame: Rect = msg_send![ns, frame];
+        serde_json::json!({
+            "label": label,
+            "ordered": ordered,
+            "miniaturized": mini.as_bool(),
+            "visible": visible.as_bool(),
+            "key": key.as_bool(),
+            "frame": [frame.origin.x, frame.origin.y, frame.size.width, frame.size.height],
+        })
+    };
+    let ordered: *mut AnyObject = msg_send![ns_app, orderedWindows];
+    let count: usize = if ordered.is_null() {
+        0
+    } else {
+        msg_send![ordered, count]
+    };
+    let mut windows = Vec::new();
+    let mut seen = Vec::new();
+    for i in 0..count {
+        let ns: *mut AnyObject = msg_send![ordered, objectAtIndex: i];
+        if let Some((label, _)) = ours.iter().find(|(_, w)| *w == ns) {
+            windows.push(describe(label, ns, true));
+            seen.push(ns);
+        }
+    }
+    for (label, ns) in &ours {
+        if !seen.contains(ns) {
+            windows.push(describe(label, *ns, false));
+        }
+    }
+    serde_json::json!({ "app_active": active, "windows": windows })
+}
+
 fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
     let label = match input {
         Input::Key { window, .. } => window.as_str(),
@@ -882,6 +1085,48 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                     "sent": sent.as_bool(),
                 });
             }
+            Input::QuitMenuItem => {
+                let menu: *mut AnyObject = msg_send![ns_app, mainMenu];
+                let Some((holder, index, title)) = item_with_action(menu, sel!(terminate:)) else {
+                    return serde_json::json!({ "error": "no menu item quits the app" });
+                };
+                // Clicked from the main queue, as AppKit's own menu tracking
+                // runs it, and not inside this event callback: a quit that
+                // goes through ends this process there, and the asker
+                // watches the pid.
+                click_later(holder, index);
+                return serde_json::json!({ "app_active": active.as_bool(), "item": title });
+            }
+            Input::QuitAppleEvent { reason } => return send_quit_event(reason.as_deref()),
+            Input::CloseWindow => {
+                let _: () = msg_send![window, performClose: std::ptr::null_mut::<AnyObject>()];
+                return serde_json::json!({ "app_active": active.as_bool(), "pressed": "close" });
+            }
+            Input::MinimizeWindow => {
+                let _: () =
+                    msg_send![window, performMiniaturize: std::ptr::null_mut::<AnyObject>()];
+                let done: Bool = msg_send![window, isMiniaturized];
+                return serde_json::json!({
+                    "app_active": active.as_bool(),
+                    "pressed": "minimize",
+                    "miniaturized": done.as_bool(),
+                });
+            }
+            Input::SetFrame { x, y, w, h } => {
+                let to = Rect {
+                    origin: Point { x: *x, y: *y },
+                    size: Size {
+                        width: *w,
+                        height: *h,
+                    },
+                };
+                let _: () = msg_send![window, setFrame: to, display: Bool::YES];
+                let now: Rect = msg_send![window, frame];
+                return serde_json::json!({
+                    "frame": [now.origin.x, now.origin.y, now.size.width, now.size.height],
+                });
+            }
+            Input::WindowState => return window_state(app, ns_app, active.as_bool()),
             Input::CommandKey { chars, key_code } => {
                 let event = |kind: usize| command_key(kind, chars, *key_code, uptime, number);
                 let down = event(KEY_DOWN);

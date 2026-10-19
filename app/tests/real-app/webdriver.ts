@@ -5,6 +5,7 @@
  */
 
 import { existsSync, readFileSync, rmSync } from "node:fs";
+import { KEYSTROKE_SCRIPT } from "./keystroke";
 
 /** The W3C name of an element reference in a reply. */
 const ELEMENT = "element-6066-11e4-a52e-4f735466cecf";
@@ -175,21 +176,13 @@ export class WebDriver {
   /**
    * Types `text` into whatever has focus, key by key, as a person does.
    * Element Send Keys also scrolls its element into view after typing, which
-   * hides what the page itself does with the scroll as text is typed.
+   * hides what the page itself does with the scroll as text is typed. Not the
+   * driver's key actions: they send the text even after the page cancelled
+   * the keydown, so a terminal, which writes from the keydown, would take
+   * every character twice (`keystroke.ts`).
    */
   async keys(text: string): Promise<void> {
-    await call(this.base, "POST", `/session/${this.id}/actions`, {
-      actions: [
-        {
-          type: "key",
-          id: "keyboard",
-          actions: [...text].flatMap((key) => [
-            { type: "keyDown", value: key },
-            { type: "keyUp", value: key },
-          ]),
-        },
-      ],
-    });
+    await this.run(KEYSTROKE_SCRIPT, text);
   }
 
   /** Types `text` into an element, as WebDriver's Element Send Keys does. */

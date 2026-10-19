@@ -102,7 +102,7 @@ const toldErrors = () =>
 beforeEach(() => {
   desktop = new FakeDesktop();
   desktop.bell = [{ ...NOTICE }];
-  useAgentStore.setState({ notifications: [] });
+  useAgentStore.setState({ notifications: [], notificationsBarred: false });
   // WKWebView keeps a held bell change in localStorage; jsdom here has none.
   stubDraftStorage();
   toastError = vi.spyOn(toast, "error");
@@ -200,6 +200,31 @@ describe("the phone's bell across a dropped link", { timeout: 20_000 }, () => {
       "Something went wrong on your computer. Try again soon.",
     );
     expect(linkStatus()).toBe("live");
+  });
+
+  /**
+   * Right after pairing, a computer may serve a list that does not let this
+   * device read the bell: its "not declared" is the owner's choice, not a
+   * fault on the computer, so no toast says something went wrong. The bell
+   * says why it is empty, and the list shows once a link grants it.
+   */
+  it("a list that does not let this device read the bell is no error, and the bell says why", async () => {
+    desktop.bellListRefusal =
+      '"hylla_bell_list" is not declared in Settings > Pairing > What the phone may start';
+    boot();
+    await live();
+    await waitFor(() => expect(asked("hylla_bell_list")).toBeGreaterThan(0));
+    await sleep(60);
+    const barredToasts = toldErrors();
+    const barred = useAgentStore.getState().notificationsBarred;
+
+    desktop.bellListRefusal = null;
+    act(() => desktop.link.end(BROKEN_PIPE));
+    await live();
+    await waitFor(() => expect(shown()).toHaveLength(1), BUSY);
+
+    expect([barredToasts, barred, toldErrors()]).toEqual([[], true, []]);
+    expect(useAgentStore.getState().notificationsBarred).toBe(false);
   });
 
   it("a mark-read the link dropped under stays read and is sent once more when the link is back", async () => {

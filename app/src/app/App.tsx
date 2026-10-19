@@ -9,9 +9,9 @@ import { createHyllaClient } from "@/lib/hylla";
 import { getLaunchDir } from "@/lib/launchDir";
 import { useOpenProjectSync } from "@/lib/openProject";
 import { useOpenBoardOnLinkedQuestion } from "@/lib/questionLink";
-import { sayLinkNotice } from "@/lib/remote/linkStatus";
 import { quoteShellArg } from "@/lib/shellQuote";
 import { mirrorTabs, useOpenLinkedTerminal } from "@/lib/terminalLink";
+import { UpdatingNotice } from "@/lib/updating/UpdatingNotice";
 import { usePresence } from "@/lib/usePresence";
 import { useZoom } from "@/lib/useZoom";
 import { isMarkdownPath } from "@/lib/utils";
@@ -91,7 +91,6 @@ import {
 } from "@/modules/sidebar";
 import {
   desktopSession,
-  listDesktopSessions,
   thisDevice,
 } from "@/modules/sidebar/lib/desktopSession";
 import { PhoneDrawerFoot } from "@/modules/sidebar/PhoneDrawerFoot";
@@ -112,12 +111,15 @@ import {
   useWindowTitle,
   useWorkspaceCwd,
 } from "@/modules/tabs";
-import { sessionName } from "@/modules/tabs/lib/sessionName";
-import { DEFAULT_SPACE_ID } from "@/modules/tabs/lib/useTabs";
+import { sessionName, shownName } from "@/modules/tabs/lib/sessionName";
+import {
+  DEFAULT_SPACE_ID,
+  terminalAfterClose,
+} from "@/modules/tabs/lib/useTabs";
+import { terminalTabCwd } from "@/modules/tabs/lib/useWorkspaceCwd";
 import {
   clearFocusedTerminal,
   disposeSession,
-  findLeafCwd,
   hasLeaf,
   leafIds,
   navigateFocusedBlocks,
@@ -126,9 +128,13 @@ import {
   useTerminalFileDrop,
   writeToSession,
 } from "@/modules/terminal";
+import { sayTabGone } from "@/modules/terminal/lib/closedHere";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
+import { listedComputer } from "@/modules/terminal/lib/terminalNames";
 import {
+  desktopPtyForLeaf,
   ptyIdForLeaf,
+  readDesktopListing,
   subscribeAnyPtyId,
 } from "@/modules/terminal/lib/useTerminalSession";
 import { ThemeProvider, useThemeFileEditing } from "@/modules/theme";
@@ -184,13 +190,22 @@ import {
 } from "./components/WorkspaceInputBar";
 import { WorkspaceSurface } from "./components/WorkspaceSurface";
 import { useAppCloseGuard } from "./hooks/useAppCloseGuard";
+import { usePhoneNewTerminal } from "./hooks/usePhoneNewTerminal";
 import { useTabCloseGuards } from "./hooks/useTabCloseGuards";
 import {
+  closeClosedTerminal,
   resetTabTerminal,
+  useCloseUnlistedTerminals,
   useRenameTerminalTab,
   useShellFolders,
   useTerminalNameSync,
 } from "./hooks/useTerminalNames";
+import {
+  usePhoneStartsOnDesktop,
+  usePublishKeptTabs,
+  useShellsReadAgain,
+  useTerminalsOpenedElsewhere,
+} from "./hooks/useTerminalsElsewhere";
 import {
   useActivateTerminalTarget,
   usePhoneLaunchMirror,
@@ -198,6 +213,7 @@ import {
 import { useWorkspaceSwitcher } from "./hooks/useWorkspaceSwitcher";
 import { openCardFile as openCardFileIn } from "./openCardFile";
 import { useTabTrail } from "./tabTrail";
+import { PhoneTerminalName, useTerminalOnScreen } from "./terminalOnScreen";
 import {
   type DockedSidebar,
   useBothSidebarsFit,
@@ -258,6 +274,8 @@ export default function App() {
     newMarkdownTab,
     openFeatureTab,
     attachDesktopSessionTab,
+    mirrorLeafTab,
+    adoptShellTab,
     setMarkdownView,
     setOverrideLanguage,
     openAiDiffTab,
@@ -286,6 +304,18 @@ export default function App() {
   tabsRef.current = tabs;
 
   useTerminalNameSync(tabs, setSessionTitles, updateTab);
+  // Every terminal is the desktop's, wherever it was started (DL-645 item 1,
+  // DL-653 item 1): one a phone starts is a tab here at once, and on the
+  // phone the tab that started it mirrors it.
+  useTerminalsOpenedElsewhere(
+    !isPhoneBuild() && booted,
+    adoptShellTab,
+    tabsRef,
+  );
+  // A tab here whose shell ended with nobody closing it is listed on every
+  // paired phone too, as this desktop shows it (DL-661).
+  usePublishKeptTabs(!isPhoneBuild() && booted, tabs);
+  usePhoneStartsOnDesktop(isPhoneBuild(), mirrorLeafTab);
 
   const activeTerminalTab = useMemo(() => {
     const t = tabs.find((x) => x.id === activeId);
@@ -371,6 +401,32 @@ export default function App() {
     enabled: spacesHydrated,
   });
 
+  // Read by the closes below, which the desktop's word starts, not a render.
+  const activeIdRef = useRef(activeId);
+  useEffect(() => {
+    activeIdRef.current = activeId;
+  }, [activeId]);
+
+  // The phone's terminal tab `closingId` is going. The screen showing it lands
+  // on another open terminal, which it then names; only with none left does
+  // it land on the board (DL-686 item 2). A space is never left empty either,
+  // and the board needs no terminal.
+  const landAfterPhoneTerminal = useCallback(
+    (closingId: number) => {
+      const now = tabsRef.current;
+      const closing = now.find((t) => t.id === closingId);
+      if (closing === undefined) return;
+      const alone = !now.some(
+        (t) => t.id !== closingId && t.spaceId === closing.spaceId,
+      );
+      if (!alone && activeIdRef.current !== closingId) return;
+      const next = terminalAfterClose(now, closingId);
+      if (next !== null) setActiveId(next);
+      else openFeatureTab("kanban");
+    },
+    [setActiveId, openFeatureTab],
+  );
+
   // Tabs for terminals the desktop no longer has are closed and said so where
   // the link is.
   usePhoneLaunchMirror(
@@ -378,27 +434,22 @@ export default function App() {
     tabsRef,
     attachDesktopSessionTab,
     (gone) => {
-      const now = tabsRef.current;
-      const closing = now.find((t) => t.id === gone.tabId);
-      // A space is never left empty, and the board needs no terminal.
-      if (
-        closing !== undefined &&
-        !now.some((t) => t.id !== gone.tabId && t.spaceId === closing.spaceId)
-      ) {
-        openFeatureTab("kanban");
-      }
+      landAfterPhoneTerminal(gone.tabId);
       closeTab(gone.tabId);
-      sayLinkNotice(
+      sayTabGone(
         `gone:${gone.tabId}`,
-        `Closed “${gone.name}”: the computer no longer has that terminal.`,
+        gone.name,
+        gone.sessionId,
+        listedComputer(),
+        gone.tabId,
       );
     },
+    mirrorLeafTab,
   );
 
-  // A shell the phone opened itself ends with the desktop that ran it, and
-  // its number is never handed out again. Its pane closes as a mirrored tab
-  // does, with the same words, wherever the phone learns it: a keystroke, or
-  // the ask each returning link makes.
+  // A terminal the computer no longer has, learned by a keystroke rather than
+  // by the list: its number is never handed out again. Its pane closes as a
+  // tab the list drops does, with the same words.
   useEffect(() => {
     if (!isPhoneBuild()) return;
     return subscribePtyGone((leafId) => {
@@ -407,23 +458,34 @@ export default function App() {
         (t) => t.kind === "terminal" && hasLeaf(t.paneTree, leafId),
       );
       if (tab?.kind !== "terminal") return;
-      const lastInSpace =
-        leafIds(tab.paneTree).length === 1 &&
-        !now.some((t) => t.id !== tab.id && t.spaceId === tab.spaceId);
-      if (lastInSpace) openFeatureTab("kanban");
+      // Only the tab's last pane takes the tab with it.
+      if (leafIds(tab.paneTree).length === 1) landAfterPhoneTerminal(tab.id);
       // Read before the pane closes, and said by the name the terminal list
       // gave it: a line naming it by its folder names nothing the reader saw
       // in that list.
-      const pty = ptyIdForLeaf(leafId);
-      const name =
-        tab.customTitle ?? (pty === null ? tab.title : sessionName(pty));
+      const pty = desktopPtyForLeaf(leafId);
+      const name = shownName(tab, pty);
       closePaneByLeaf(leafId);
-      sayLinkNotice(
-        `gone-leaf:${leafId}`,
-        `Closed “${name}”: the computer no longer has that terminal.`,
-      );
+      sayTabGone(`gone-leaf:${leafId}`, name, pty, listedComputer(), tab.id);
     });
-  }, [closePaneByLeaf, openFeatureTab]);
+  }, [closePaneByLeaf, landAfterPhoneTerminal]);
+
+  // A pane whose terminal a person closed, wherever: it goes (DL-660 item 2).
+  const closeClosedLeaf = useCallback(
+    (leafId: number) =>
+      closeClosedTerminal(tabsRef.current, leafId, closePaneByLeaf, () =>
+        openFeatureTab("kanban"),
+      ),
+    [closePaneByLeaf, openFeatureTab],
+  );
+  // The phone's tabs mirror desktop terminals and follow its listing above.
+  useCloseUnlistedTerminals(!isPhoneBuild(), tabsRef, closeClosedLeaf);
+  useShellsReadAgain(
+    !isPhoneBuild() && booted,
+    tabsRef,
+    closeClosedLeaf,
+    adoptShellTab,
+  );
 
   const prevSpaceRef = useRef(activeSpaceId);
   useEffect(() => {
@@ -719,6 +781,10 @@ export default function App() {
   useEffect(() => {
     if (isTerminalTab) markTabRead(activeId);
   }, [isTerminalTab, activeId, markTabRead]);
+  // A line about one terminal goes when the person moves to another one
+  // (DL-685 item 5): the phone's lines sit over whatever tab is on screen,
+  // and a close line names the tab it lands on (DL-686 item 2).
+  const activeName = useTerminalOnScreen(activeId, activeTab);
   const boardNews = useBoardNews(isPhoneBuild(), activeTab?.kind === "kanban");
   const isBlockTab = activeTerminalTab?.blocks === true;
   const isEditorTab = activeTab?.kind === "editor";
@@ -860,7 +926,8 @@ export default function App() {
   } = useTabCloseGuards({ tabs, disposeTab });
 
   const { pendingAppClose, confirmAppClose, cancelAppClose } =
-    useAppCloseGuard(tabsRef);
+    // The phone has no quit to ask about: iOS ends the app without asking.
+    useAppCloseGuard(tabsRef, { enabled: !isPhoneBuild() });
 
   // A file closed with unsaved changes is saved, or reverted (DL-456 item
   // 4). Revert drops the copy the phone keeps until a save or a revert.
@@ -1007,9 +1074,33 @@ export default function App() {
   });
   const askPresence = usePresence(Boolean(askPopup), 120);
 
-  const openNewTab = useCallback(() => {
+  const openNewTabHere = useCallback(() => {
     newTab(inheritedCwdForNewTab());
   }, [newTab, inheritedCwdForNewTab]);
+  // A leaf that started nothing holds no terminal, so it goes; a space it
+  // leaves empty gets the board, as a closed mirror's does.
+  const dropNothingStarted = useCallback(
+    (leafId: number) => {
+      const now = tabsRef.current;
+      const tab = now.find(
+        (t) => t.kind === "terminal" && hasLeaf(t.paneTree, leafId),
+      );
+      if (tab?.kind !== "terminal") return;
+      if (
+        leafIds(tab.paneTree).length === 1 &&
+        !now.some((t) => t.id !== tab.id && t.spaceId === tab.spaceId)
+      ) {
+        openFeatureTab("kanban");
+      }
+      closePaneByLeaf(leafId);
+    },
+    [closePaneByLeaf, openFeatureTab],
+  );
+  const openNewTab = usePhoneNewTerminal(
+    isPhoneBuild(),
+    openNewTabHere,
+    dropNothingStarted,
+  );
 
   const openNewPrivateTab = useCallback(() => {
     newPrivateTab(inheritedCwdForNewTab());
@@ -1092,9 +1183,7 @@ export default function App() {
 
   const activeTerminalLeafCwd =
     activeTab?.kind === "terminal"
-      ? (findLeafCwd(activeTab.paneTree, activeTab.activeLeafId) ??
-        activeTab.cwd ??
-        null)
+      ? terminalTabCwd(activeTab, shellFolders)
       : null;
 
   // A mirrored desktop session carries no cwd until the desktop shell's next
@@ -1426,15 +1515,17 @@ export default function App() {
     const back = activeId;
     return openTappedTerminal(id, pid, {
       tabs: mirrorTabs(tabsRef.current),
-      list: listDesktopSessions,
+      // The tab it opens learns from this listing whether the desktop keeps
+      // it ended, so it never asks to attach to a shell that is not there.
+      list: readDesktopListing,
       show: showTab,
-      attach: (sessionId) =>
+      attach: (sessionId, shellPid) =>
         attachDesktopSessionTab({
           ...desktopSession(thisDevice()),
           sessionId,
           // Checked against the listing before attaching, so a desktop that
           // later hands this number to another shell closes the tab.
-          shellPid: pid,
+          shellPid,
         }),
       back: () => showTab(back),
     });
@@ -1468,11 +1559,15 @@ export default function App() {
       // Last pane of the last tab: quit instead of respawning a shell.
       if (leafIds(tab.paneTree).length === 1 && all.length === 1) {
         void getCurrentWindow().close();
-      } else {
+      } else if (isPhoneBuild()) {
         closePaneByLeaf(leafId);
+      } else {
+        // A shell ended with `exit` is a close (DL-685 item 2), said once in
+        // the plain words every close is said in.
+        closeClosedLeaf(leafId);
       }
     },
-    [closePaneByLeaf],
+    [closePaneByLeaf, closeClosedLeaf],
   );
 
   const handleEditorDirty = useCallback(
@@ -2003,6 +2098,9 @@ export default function App() {
               }
               workspace={withMainViews(
                 <div className="flex h-full min-h-0 flex-col">
+                  {isPhoneBuild() && isTerminalTab ? (
+                    <PhoneTerminalName name={activeName} />
+                  ) : null}
                   <div className="relative min-h-0 flex-1">
                     <CardFileHome.Provider value={showBoard}>
                       <WorkspaceSurface
@@ -2062,6 +2160,7 @@ export default function App() {
               home={home}
               onCd={sendCd}
               fallbackLabel={activeSessionName}
+              showsFolder={isTerminalTab || activeFilePath !== null}
               onWorkspaceChange={handleWorkspaceChange}
               onOpenMini={openMini}
               hasComposer={hasComposer}
@@ -2117,6 +2216,15 @@ export default function App() {
           {isPhoneBuild() ? null : <PairApproval />}
           {/* Agents edit through the desktop's settings.db; the desktop asks. */}
           {isPhoneBuild() ? null : <GddTrustPrompt />}
+          {/* An update quits the desktop without "Quit Hylla?"; it names who
+              asked, and waits while any file is unsaved. */}
+          {isPhoneBuild() ? null : (
+            <UpdatingNotice
+              dirtyEditors={
+                tabs.filter((t) => t.kind === "editor" && t.dirty).length
+              }
+            />
+          )}
 
           {hasComposer ? (
             <>

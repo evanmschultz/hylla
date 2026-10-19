@@ -75,13 +75,13 @@ const VIEW_AND_TYPE = [
   "remote_sessions",
   "theme_authority_snapshot",
   "remote_pty_attach",
-  "remote_pty_reattach",
   "terminal_owner",
   "terminal_take",
   "pty_write",
   "pty_resize",
   "plugin:event|listen",
   "plugin:event|unlisten",
+  "desktop_name",
 ];
 
 const LISTEN = "100.101.102.103:47823";

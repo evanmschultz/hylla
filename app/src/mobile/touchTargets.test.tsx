@@ -154,9 +154,7 @@ describe("the pair screen", () => {
 
 describe("the lock screen", () => {
   it("sizes Unlock for a finger", () => {
-    render(
-      <LockScreen host="mac" error={null} busy={false} onUnlock={() => {}} />,
-    );
+    render(<LockScreen error={null} busy={false} onUnlock={() => {}} />);
     expect(touchSized(screen.getByRole("button", { name: "Unlock" }))).toBe(
       true,
     );

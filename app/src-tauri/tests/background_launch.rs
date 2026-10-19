@@ -487,6 +487,71 @@ fn a_listed_app_with_no_pid_yet_is_not_running() {
     }
 }
 
+/// LaunchServices lists a quit app under its id, pid and all, for a moment
+/// after the process is gone. Before a launch, such a pid is an app that
+/// already quit: neither one to end nor a stranger to refuse for. Only a
+/// running pid that runs something other than the wrapper is refused.
+#[test]
+fn a_launch_passes_a_listed_app_that_already_quit() {
+    // 40 quit; 41 runs from the wrapper; 42 runs something else.
+    let alive = |pid| pid != 40;
+    assert_eq!(
+        background::leftovers(vec![40], &[], &alive),
+        Ok(vec![]),
+        "a quit app read as a stranger"
+    );
+    assert_eq!(
+        background::leftovers(vec![40, 41], &[41], &alive),
+        Ok(vec![41])
+    );
+    assert_eq!(
+        background::leftovers(vec![40, 41, 42], &[41], &alive),
+        Err(vec![42])
+    );
+    assert_eq!(
+        background::still_running(vec![40, 41, 42], &alive),
+        vec![41, 42]
+    );
+}
+
+/// A launch's look for its app. Once `open` has ended, LaunchServices may
+/// still list the app that ended, pid and all: read as the launch's app, that
+/// pid would be watched and signalled after the system gave it to another
+/// process. A running pid is the app whether or not `open` has ended.
+#[test]
+fn a_launch_looks_past_a_listed_app_that_already_ended() {
+    use background::Look;
+    // 40 ended; 41 and 42 run.
+    let alive = |pid| pid != 40;
+    assert_eq!(
+        background::look(vec![40], true, &alive),
+        Look::Gone,
+        "an app that ended read as running"
+    );
+    assert_eq!(background::look(vec![40], false, &alive), Look::NotYet);
+    assert_eq!(background::look(vec![], true, &alive), Look::Gone);
+    assert_eq!(background::look(vec![], false, &alive), Look::NotYet);
+    assert_eq!(background::look(vec![40, 41], true, &alive), Look::App(41));
+    assert_eq!(background::look(vec![41], false, &alive), Look::App(41));
+    assert_eq!(
+        background::look(vec![41, 42], false, &alive),
+        Look::Many(vec![41, 42])
+    );
+}
+
+/// `open -W` also ends nonzero for an app that ended before it could start
+/// watching it, so an app whose own log grew ran, and its launch says it
+/// ended; an `open` that failed with the app silent is a failed launch.
+#[test]
+fn a_nonzero_open_after_the_app_ran_is_a_launch_that_ended() {
+    assert!(background::open_ended_well(true, false));
+    assert!(
+        background::open_ended_well(false, true),
+        "open ended nonzero after its app ran, and the launch called it failed"
+    );
+    assert!(!background::open_ended_well(false, false));
+}
+
 /// launchd's own lines from a gate run where a test app died before serving
 /// WebDriver, with its neighbours: the reason is read for that job and pid
 /// alone.
@@ -510,6 +575,106 @@ fn the_exit_reason_is_read_for_its_own_job_and_pid() {
     assert!(background::exit_lines(shown, "app.hylla.test.bg-62843", 10973).is_empty());
 }
 
+/// The daemons the app's log names: the one it started and the one it moved
+/// its terminals to, and nothing from a line that only looks like one.
+#[test]
+fn the_daemons_the_app_logged_are_read_from_its_own_lines() {
+    let log = "\
+[INFO] terminal sessions: started daemon pid 4101 on /x/sessions.sock
+[INFO] terminal sessions: moved every terminal from pid 4101 to this version's terminal service, pid 4202
+[INFO] something about pid 999
+[INFO] terminal sessions: started daemon pid  on nothing
+";
+    assert_eq!(background::logged_daemon_pids(log), [4101, 4202]);
+}
+
+/// Only a process running a file under one of the launch's own folders is
+/// the launch's, whatever the file is called; a folder whose name merely
+/// starts the same, a relative path and pid 1 are never.
+#[test]
+fn a_daemon_is_ours_only_by_the_folder_it_runs_from() {
+    let roots = [
+        PathBuf::from("/b/app.hylla.test.bg-x-1.app/Contents/MacOS"),
+        PathBuf::from("/private/var/folders/t/qa123"),
+    ];
+    let candidates = [
+        (
+            11,
+            "/b/app.hylla.test.bg-x-1.app/Contents/MacOS/hylla-sessions".to_owned(),
+        ),
+        (
+            12,
+            "/b/app.hylla.test.bg-x-1.app/Contents/MacOS/Hylla".to_owned(),
+        ),
+        (13, "/private/var/folders/t/qa123/Hylla".to_owned()),
+        (14, "/private/var/folders/t/qa1234/Hylla".to_owned()),
+        (
+            15,
+            "/Applications/Hylla.app/Contents/MacOS/hylla-sessions".to_owned(),
+        ),
+        (16, "Hylla".to_owned()),
+        (1, "/private/var/folders/t/qa123/launchd".to_owned()),
+        (17, "/private/var/folders/t/qa123".to_owned()),
+    ];
+    let (ours, theirs) = background::owned_by(&candidates, &roots);
+    assert_eq!(ours, [11, 12, 13]);
+    assert_eq!(
+        theirs.iter().map(|(p, _)| *p).collect::<Vec<_>>(),
+        [14, 15, 16, 1, 17]
+    );
+}
+
+/// Held by [`a_process_named_like_the_app_in_a_wrapper_is_found_by_its_path`]
+/// as a process of the test's own; returns at once unless asked to hold.
+#[test]
+fn hold_for_the_reap_check() {
+    if std::env::var_os("HYLLA_HOLD_FOR_REAP_CHECK").is_some() {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+}
+
+/// A process of the test's own, named `Hylla` inside a wrapper's folder, is
+/// found by that folder; one with the same name in another folder is not.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_process_named_like_the_app_in_a_wrapper_is_found_by_its_path() {
+    let dir = tempfile::tempdir().expect("dir");
+    let dir = std::fs::canonicalize(dir.path()).expect("canonical");
+    let start = |folder: &Path| {
+        std::fs::create_dir_all(folder).expect("folder");
+        let exe = folder.join("Hylla");
+        std::fs::copy(std::env::current_exe().expect("this test"), &exe).expect("copy");
+        let child = std::process::Command::new(&exe)
+            .args(["--exact", "hold_for_the_reap_check", "--nocapture"])
+            .env("HYLLA_HOLD_FOR_REAP_CHECK", "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("start");
+        struct Held(std::process::Child);
+        impl Drop for Held {
+            fn drop(&mut self) {
+                // Best effort: the child is this test's own and may be gone.
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        Held(child)
+    };
+    let wrapper = dir.join("app.hylla.test.bg-reap-1.app");
+    let inside = start(&wrapper.join("Contents/MacOS"));
+    let outside = start(&dir.join("elsewhere"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let found = loop {
+        let found = background::daemon_pids(&wrapper);
+        if !found.is_empty() || std::time::Instant::now() > deadline {
+            break found;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert_eq!(found, [inside.0.id()], "outside is pid {}", outside.0.id());
+}
+
 fn fake_binary(dir: &Path) -> (PathBuf, Vec<u8>) {
     let bin = dir.join("hylla-app");
     let bytes: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
@@ -519,7 +684,33 @@ fn fake_binary(dir: &Path) -> (PathBuf, Vec<u8>) {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     }
+    std::fs::write(dir.join(background::DAEMON_PROGRAM), b"the daemon")
+        .expect("write a fake daemon program");
     (bin, bytes)
+}
+
+/// A wrapper is laid out as the bundle is: the daemon's own program beside
+/// the app's executable, a file of its own, so the app's terminals start.
+#[test]
+fn a_wrapper_carries_the_daemon_program_beside_the_app() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (bin, _) = fake_binary(dir.path());
+    let wrapper = background::wrap_in(&bin, dir.path(), "app.hylla.test.bg-daemon");
+    let program = wrapper
+        .join("Contents/MacOS")
+        .join(background::DAEMON_PROGRAM);
+    assert_eq!(
+        std::fs::read(&program).expect("the wrapped daemon program"),
+        b"the daemon"
+    );
+    std::fs::remove_file(dir.path().join(background::DAEMON_PROGRAM)).expect("remove");
+    let refused = std::panic::catch_unwind(|| {
+        background::wrap_in(&bin, dir.path(), "app.hylla.test.bg-daemon")
+    });
+    assert!(
+        refused.is_err(),
+        "a wrapper was made with no daemon program"
+    );
 }
 
 /// The leftover a killed test leaves: a wrapper of the same id, whose
@@ -597,6 +788,39 @@ fn a_leftover_wrapper_of_the_same_id_leaves_the_binary_whole() {
         wrapped == bytes,
         "the wrapped binary is {} bytes",
         wrapped.len()
+    );
+}
+
+/// Every launch's wrapper holds new files, even where a leftover of the same
+/// id already holds the same bytes: macOS's check of each new app file
+/// spaces a run's launches out, and with kept files every app of a real-app
+/// run started at once and some failed their own setup.
+#[cfg(unix)]
+#[test]
+fn every_wrap_makes_new_files_even_for_the_same_bytes() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (bin, _) = fake_binary(dir.path());
+    let id = "app.hylla.test.bg-fresh";
+    let file = |w: &Path, name: &str| w.join("Contents/MacOS").join(name);
+    let ino = |p: &Path| std::fs::metadata(p).expect("a wrapped file").ino();
+    let first = background::wrap_in(&bin, dir.path(), id);
+    // Held open, so neither number can be handed to a new file meanwhile.
+    let held = [
+        std::fs::File::open(file(&first, "hylla-app")).expect("the first copy"),
+        std::fs::File::open(file(&first, background::DAEMON_PROGRAM)).expect("its program"),
+    ];
+    let before = held
+        .each_ref()
+        .map(|f| f.metadata().expect("a held file").ino());
+    let again = background::wrap_in(&bin, dir.path(), id);
+    let after = [
+        ino(&file(&again, "hylla-app")),
+        ino(&file(&again, background::DAEMON_PROGRAM)),
+    ];
+    assert!(
+        before[0] != after[0] && before[1] != after[1],
+        "a wrapper of the same bytes was kept: {before:?} then {after:?}"
     );
 }
 

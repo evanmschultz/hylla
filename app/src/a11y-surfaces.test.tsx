@@ -369,12 +369,7 @@ describe("phone screens", () => {
   for (const error of [null, "Face ID was cancelled."]) {
     it(`lock screen ${error ? "after a failed unlock" : "at launch"} passes axe`, async () => {
       const { container } = render(
-        <LockScreen
-          host="100.101.102.103:47823"
-          error={error}
-          busy={false}
-          onUnlock={() => {}}
-        />,
+        <LockScreen error={error} busy={false} onUnlock={() => {}} />,
       );
       await judge(container);
     });

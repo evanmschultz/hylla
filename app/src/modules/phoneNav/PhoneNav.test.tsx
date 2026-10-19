@@ -23,8 +23,8 @@ import {
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PhoneNav } from "./PhoneNav";
-import { forgetTerminalVisits } from "./terminalNews";
 import { terminalsPanel } from "./TerminalsList";
+import { forgetTerminalVisits } from "./terminalNews";
 import { usePhoneDrawer } from "./usePhoneDrawer";
 
 afterEach(cleanup);
@@ -89,7 +89,9 @@ function Host(props: {
     onPick: jump,
     onNew: () => props.created?.(),
     desktop: null,
-    shells: { of: () => null, subscribe: () => () => {} },
+    // Each tab's shell has started, numbered as its tab: a tab with none is
+    // no terminal, so no row.
+    shells: { of: (leaf: number) => leaf / 10, subscribe: () => () => {} },
   };
   return (
     <>

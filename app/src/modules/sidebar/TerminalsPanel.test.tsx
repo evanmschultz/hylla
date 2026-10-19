@@ -181,6 +181,61 @@ describe("the desktop's list of terminals", () => {
     expect(screen.queryByTestId("session-word")).toBeNull();
   });
 
+  /**
+   * A row whose tab is called what a paired device calls it says the name
+   * once: the same words twice read as two terminals. The hint about the grey
+   * name is said only while a grey name is on screen; with none, it explains
+   * nothing the reader can see.
+   */
+  it("says a name once where both are the same, and hints at the grey name only beside one", () => {
+    shells.set(20, 1);
+    const same = [
+      {
+        id: 7,
+        kind: "terminal",
+        spaceId: "s",
+        title: "shell",
+        sessionTitle: "Terminal 1",
+        paneTree: leaf(20),
+        activeLeafId: 20,
+      },
+    ] as unknown as Tab[];
+    const hint = "The grey name is what a paired device calls it.";
+    const { unmount } = render(
+      <TerminalsPanel
+        tabs={same}
+        activeId={0}
+        onPick={vi.fn()}
+        onNew={vi.fn()}
+        shells={reads}
+      />,
+    );
+    const row = screen
+      .getByTestId("sidebar-terminals")
+      .querySelector("li button");
+    const words = [...(row?.querySelectorAll("span") ?? [])]
+      .filter((s) => s.childElementCount === 0)
+      .map((s) => s.textContent);
+    const hintAlone = screen.queryByText(hint);
+    unmount();
+
+    render(
+      <TerminalsPanel
+        tabs={tabs}
+        activeId={0}
+        onPick={vi.fn()}
+        onNew={vi.fn()}
+        shells={reads}
+      />,
+    );
+
+    expect([words, hintAlone, screen.queryByText(hint) !== null]).toEqual([
+      ["Terminal 1"],
+      null,
+      true,
+    ]);
+  });
+
   it("says so when there is none, and starts one", () => {
     const onNew = vi.fn();
     render(

@@ -72,6 +72,12 @@ pub trait Window {
     /// # Errors
     /// The window could not be shown.
     fn show_window(&self) -> tauri::Result<()>;
+    /// Takes it out of the Dock when it is minimised, without making the app
+    /// active.
+    ///
+    /// # Errors
+    /// The window could not be restored.
+    fn unminimize_window(&self) -> tauri::Result<()>;
     /// Makes it the key window of the active app.
     ///
     /// # Errors
@@ -97,6 +103,9 @@ impl<R: tauri::Runtime> Window for tauri::WebviewWindow<R> {
     fn show_window(&self) -> tauri::Result<()> {
         self.show()
     }
+    fn unminimize_window(&self) -> tauri::Result<()> {
+        self.unminimize()
+    }
     fn make_key(&self) -> tauri::Result<()> {
         self.set_focus()
     }
@@ -116,6 +125,19 @@ impl<R: tauri::Runtime> Window for tauri::WebviewWindow<R> {
 pub fn bring_forward(window: &impl Window) -> tauri::Result<()> {
     window.show_window()?;
     raise_unless_unseen(&window.build_identifier(), || window.make_key()).map(|_| ())
+}
+
+/// Brings `window` back for a question the person must answer there: out of
+/// the Dock when minimised, shown, in front of the app's other windows, and,
+/// unless the build runs unseen, the key window of the active app. A minimised
+/// window, or one behind Settings, would hold the question where nobody sees
+/// it.
+///
+/// # Errors
+/// The window could not be restored, shown or focused.
+pub fn bring_back(window: &impl Window) -> tauri::Result<()> {
+    window.unminimize_window()?;
+    bring_forward(window)
 }
 
 /// Keeps `window` over the app's main window, unless the build runs unseen:
@@ -461,6 +483,9 @@ mod tests {
         fn show_window(&self) -> tauri::Result<()> {
             self.record("show")
         }
+        fn unminimize_window(&self) -> tauri::Result<()> {
+            self.record("unminimize")
+        }
         fn make_key(&self) -> tauri::Result<()> {
             self.record("make key")
         }
@@ -570,6 +595,28 @@ mod tests {
                 &["show"]
             } else {
                 &["show", "make key"]
+            };
+            assert_eq!(window.calls(), strs(want), "{shown}");
+        }
+    }
+
+    #[test]
+    fn bring_back_restores_and_shows_a_test_build_and_never_makes_it_key() {
+        let window = Seen::new(LANE);
+        bring_back(&window).expect("brought back");
+        assert_eq!(window.calls(), strs(&["unminimize", "show"]));
+    }
+
+    #[test]
+    fn bring_back_restores_shows_and_makes_the_real_app_key_unless_driven() {
+        let driven = cfg!(feature = "wdio");
+        for shown in SHOWN {
+            let window = Seen::new(shown);
+            bring_back(&window).expect("brought back");
+            let want: &[&str] = if driven {
+                &["unminimize", "show"]
+            } else {
+                &["unminimize", "show", "make key"]
             };
             assert_eq!(window.calls(), strs(want), "{shown}");
         }

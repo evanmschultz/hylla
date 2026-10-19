@@ -67,6 +67,14 @@ export type ServerFrame =
   | { kind: "sessions"; sessions: SessionInfo[] }
   | { kind: "size"; cols: number; rows: number }
   | { kind: "replay-begin"; truncated: boolean }
+  /**
+   * The size each part of the replay was drawn at, `at` counted in its bytes;
+   * between begin and the replay's first byte, in one or more frames.
+   */
+  | {
+      kind: "replay-sizes";
+      sizes: { at: number; cols: number; rows: number }[];
+    }
   | { kind: "replay-end" }
   | { kind: "output"; data: Uint8Array };
 
@@ -224,6 +232,9 @@ export function encodeServerFrame(f: ServerFrame): Uint8Array<ArrayBuffer> {
       ]);
     case "replay-end":
       return Uint8Array.from([SERVER_TAG.REPLAY, REPLAY_MARKER.END]);
+    case "replay-sizes":
+      // Only `remote_pty_attach` carries them; this wire has no tag for them.
+      throw new FrameError("replay sizes have no frame on this wire");
     case "output":
       return frame(SERVER_TAG.OUTPUT, f.data);
   }
