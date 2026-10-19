@@ -20676,3 +20676,17 @@ threshold; a waiting agent exits instead of waiting; the queue's limit is hard-c
 
 Broken if: an agent skips graphify to locate code whose place it did not know; a check counts a known-file
 read as a graphify-first violation.
+
+## DL-706 · TOML, CSS AND SHELL FILES EMBED ONCE: THE FILE EMBEDS ITS TEXT; TABLES, RULE SETS AND SHELL FUNCTIONS KEEP ONLY A SUMMARY VECTOR (dev-ruled 2026-10-19, card bcbc2807, question "TOML, CSS and shell files embed their text twice: fix A or B? (rec A)", answer "A."; carves shell functions out of DL-348 item 6)
+
+1. **For TOML, CSS and shell, the file node embeds its content.** Its tables, rule sets and shell functions do
+   not embed their content again; each keeps only its summary vector once a summary exists.
+2. **This carves shell functions out of DL-348 item 6** ("a function-level unit embeds its content"). Every
+   other language keeps that rule.
+3. Nothing is lost: every byte stays in some embedded node (DL-320). The built fix is commit 90d1f2172 on
+   branch `unitrules-parked`, and it lands through a lane, proven on a real ingest.
+4. The same kind of duplication in nested TS and Rust functions and in Markdown sections is not ruled here;
+   it belongs to the ingest lane (card 812b0ade).
+
+Broken if: a TOML table, CSS rule set or shell function embeds its own content; a byte of such a file is
+absent from every embedded node; another language's function loses its content vector.
