@@ -1,5 +1,6 @@
 # Hylla CI: the Rust lint/test tiers, the Tauri suites, the frontend static and
-# unit tiers, and the e2e browser matrix.
+# unit tiers, and the pull request's e2e browser project (the whole matrix is
+# e2e-full.yml).
 #
 # A PULL REQUEST RUNS ONLY WHAT ITS CHANGE NEEDS (DL-675, DL-676). The `changes`
 # job asks the ONE change map (`cargo xtask gate-plan --github-output`,
@@ -139,6 +140,7 @@ jobs:
               with:
                   shared-key: workspace-test
                   save-if: false
+                  prefix-key: v0-rust-${{ hashFiles('.github/workflows/cache-warm.yml') }}
 
             - name: Select jobs
               id: select
@@ -240,7 +242,7 @@ jobs:
                   toolchain: 1.99.0
 
             # Restores the cache the merge into main warmed (cache-warm.yml):
-            # the same shared key, toolchain and env. It never saves: a pull
+            # the same shared key, prefix, toolchain and env. It never saves: a pull
             # request's cache is scoped to its merge ref, no other run restores
             # it, and it would only crowd the warm one out of the repository's
             # cache budget.
@@ -249,6 +251,7 @@ jobs:
               with:
                   shared-key: workspace-test
                   save-if: false
+                  prefix-key: v0-rust-${{ hashFiles('.github/workflows/cache-warm.yml') }}
 
             - name: Install cargo-nextest
               uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2.87.18
@@ -476,32 +479,33 @@ jobs:
             - name: Checks
               run: cargo xtask ci-job frontend-unit
 
-    # The browser tier (DL-676 item 3): Playwright's whole matrix, Chromium and
-    # WebKit at every viewport, then quiet-board and stale-list runs. app/playwright.config.ts
-    # builds the devserver, seeds `fixtures/e2e-seed` through the real
-    # language-server-first ingest and starts it with Vite, so a green run is
-    # the real backend's. It runs when the map selects the e2e tier; the local
-    # gate leaves this tier to it (`GATE_HEAVY=e2e` runs it locally, unsharded).
+    # The browser tier (DL-676 item 3), on a pull request ONE WebKit project:
+    # `webkit-1280x800` (DL-716 item 3, E2E_PR_PROJECT in xtask/src/ci_job.rs).
+    # Chromium, the other WebKit sizes and the quiet-board and stale-list runs
+    # are the whole matrix, in e2e-full.yml: weekly, on dispatch, and before a
+    # release.
+    # app/playwright.config.ts builds the devserver, seeds `fixtures/e2e-seed`
+    # through the real language-server-first ingest and starts it with Vite, so
+    # a green run is the real backend's. It runs when the map selects the e2e
+    # tier; the local gate leaves this tier to it, and `GATE_HEAVY=e2e` runs the
+    # whole matrix locally, once per batch (DL-683).
     #
-    # SHARDED: the whole matrix on one 2-core runner ran past the 90-minute
-    # limit (about 2.8 s a test, nearly 3,000 tests). Each shard is its own
-    # runner and runs its part of every config (`--shard`, E2E_SHARD_ENV in
-    # xtask/src/ci_job.rs); together they run every test. Each shard builds the
-    # three binaries itself from the warm cache: a restore and a few minutes,
-    # where a build job's artifact would need the binaries' paths and cargo's
-    # freshness records carried across runners for the config to reuse them.
-    # `fail-fast: false` so one red shard never cancels the others' verdicts.
-    # `ci-result` needs `e2e`, whose result is every shard's taken together.
-    # The shard list and the total in the env line are held to E2E_SHARDS.
+    # ONE SHARD: the project measured about 20 minutes of test time against
+    # about 10.5 minutes of setup per shard, so a second shard costs a setup
+    # and does not shorten the pull request, whose test job takes longer. The
+    # matrix stays so a second shard is a change of E2E_SHARDS and this list;
+    # a total of one passes Playwright no `--shard`, which keeps its "No tests
+    # found" refusal armed. `ci-result` needs `e2e`. The shard list and the
+    # total in the env line are held to E2E_SHARDS.
     e2e:
-        name: e2e (Playwright · shard ${{ matrix.shard }}/6)
+        name: e2e (Playwright · shard ${{ matrix.shard }}/1)
         needs: changes
         if: ${{ !cancelled() && needs.changes.outputs.e2e != 'false' }}
         runs-on: ubuntu-24.04
         strategy:
             fail-fast: false
             matrix:
-                shard: [1, 2, 3, 4, 5, 6]
+                shard: [1]
         # The devserver and CLI builds are cold on a pull request's first run.
         timeout-minutes: 90
         steps:
@@ -529,6 +533,7 @@ jobs:
               with:
                   shared-key: workspace-test
                   save-if: false
+                  prefix-key: v0-rust-${{ hashFiles('.github/workflows/cache-warm.yml') }}
 
             # Before the language servers, so uv builds basedpyright on it.
             - name: Install Python
@@ -557,15 +562,15 @@ jobs:
               working-directory: app
               run: pnpm install --frozen-lockfile
 
-            # The two engines the projects name, at the version app/package.json
-            # pins, with the system libraries they need on this image.
+            # The one engine the pull request's project names, at the version
+            # app/package.json pins, with the system libraries it needs here.
             - name: Install Playwright browsers
               working-directory: app
-              run: node_modules/.bin/playwright install --with-deps chromium webkit
+              run: node_modules/.bin/playwright install --with-deps webkit
 
             - name: Checks
               env:
-                  XTASK_CI_E2E_SHARD: ${{ matrix.shard }}/6
+                  XTASK_CI_E2E_SHARD: ${{ matrix.shard }}/1
               run: cargo xtask ci-job e2e
 
     # The one required check this workflow adds (DL-676 item 6). It needs every
@@ -596,4 +601,4 @@ jobs:
                   done
 
     # Coverage: see .github/workflows/coverage.yml (own workflow + concurrency
-    # group so nightly and pull-request CI can't starve each other; DL-37).
+    # group so the weekly run and pull-request CI can't starve each other; DL-37).

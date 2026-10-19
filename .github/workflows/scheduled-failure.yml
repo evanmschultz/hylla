@@ -26,6 +26,8 @@ on:
             - security
             - coverage
             - upstream-advisories
+            - cache-warm
+            - e2e-full
         types:
             - completed
 
