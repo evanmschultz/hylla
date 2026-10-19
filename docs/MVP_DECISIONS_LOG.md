@@ -20647,3 +20647,20 @@ called equivalent without a reason.
 Broken if: an agent other than orch or him archives his cards; an auto-archive raises no notice where the
 setting asks for one; the send button names a fixed agent; archives auto-delete with his setting on; search
 cannot be limited by time.
+
+## DL-704 · BUILDERS RUN ALL THEIR CARDS AT ONCE AS A POOL; A LOAD-AWARE QUEUE ADMITS HEAVY RUNS; AGENTS WAIT, NEVER DIE (dev-ruled 2026-10-19, card 2363e960, "Can't it do pretty much all of that at once with many lanes … it just manages when cargo tests and the like run to prevent flakes from system load … So our system pretty much always stays just below capacity, but work is pooled and kept going like good async, but at the project level!"; amends DL-431 and DL-600 item 1)
+
+1. **Each builder works its whole queue at once**, one lane per card, through workflows. Editing, reading,
+   planning and light checks run freely.
+2. **Heavy runs go through one machine-wide, load-aware queue** (cargo builds and tests, real-app tiers,
+   simulators, full e2e). It admits a run when there is room under the flake threshold, and holds it
+   otherwise. The DL-431 count of Rust workflows becomes this queue's limit, not a cap on lanes.
+3. **An agent waiting for the queue waits; it does not die.** Workflow agents stay alive, watch their run's
+   result, and fix failures at once. The builder sessions do the same at their level.
+4. **The orchestrator keeps the machine near capacity, never past the flake line.** It mints lanes freely,
+   and it tunes the queue's threshold, a declared setting.
+5. More builder sessions may be started for management capacity. The queue, not the session count, bounds
+   the load.
+
+Broken if: a builder works cards one at a time when they could run together; a heavy run starts above the
+threshold; a waiting agent exits instead of waiting; the queue's limit is hard-coded.
