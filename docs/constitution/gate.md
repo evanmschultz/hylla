@@ -538,9 +538,10 @@ from every crate it depends on, so the gate itself covers this.
 dependencies runs that crate's clippy and suite, and one reaching hylla-fe-api runs `e2e`.
 
 **`step e2e` SUPPLIES ITS OWN BACKEND — NOT ITS OWN CORPUS.** `test:e2e` type-checks the e2e project
-and then runs `playwright test` and a second, quiet run, `playwright test -c
-playwright.quiet.config.ts`: board-poll needs a board no other spec writes, so it gets its own
-devserver; both runs always run and either failing fails the tier. `playwright.config.ts`'s `webServer` starts THREE processes — an embeddings fixture, the Rust
+and then runs `playwright test`, `playwright test -c playwright.quiet.config.ts`, and
+`playwright test -c playwright.stale.config.ts`. Board-poll needs a board no other spec writes;
+the stale-list case needs a declared cadence longer than its test budget. Each gets its own
+devserver. Every run executes, and any failure fails the tier. `playwright.config.ts`'s `webServer` starts THREE processes — an embeddings fixture, the Rust
 devserver on `:4952`, and Vite on `:1420` — so the tier RUNS with no operator setup
 (`app/playwright.config.ts`, `webServer`). **What it seeds is the committed standalone crate
 `fixtures/e2e-seed` as `hylla-fixture/e2e-seed@main` (`--seed-fixture`, no `--db`), plus the concept
@@ -582,7 +583,7 @@ map (`cargo xtask gate-plan --github-output`), and `lint`, `test`, `frontend-sta
 `frontend-unit`, `e2e` (Linux) and `tauri-suites` (macOS) each run unless the map said `false`. A
 selector that fails runs them all. The `test` job runs only the map's packages
 (`XTASK_CI_TEST_PACKAGES`), the whole workspace when everything is selected. `e2e` runs the whole
-Playwright matrix of both configs against the real devserver, seeded as the local tier seeds it,
+Playwright matrix of every config against the real devserver, seeded as the local tier seeds it,
 split across shard jobs (`XTASK_CI_E2E_SHARD`).
 `ci-result` needs every job and fails on any failure or cancellation, a failed `changes` included:
 it is the one required check a skipped job cannot block (DL-676 item 6). `cache-warm.yml` is all a
@@ -628,12 +629,13 @@ What the code cannot say for itself:
   answer is the dependency bump, never demoting the tier. A merge into `main` does not re-run it;
   the daily run does.
 - `e2e`: `tsc -p tsconfig.e2e.json`, then `playwright test -c playwright.config.ts` and `-c
-  playwright.quiet.config.ts`, each run whatever the other reports, from `app/node_modules/.bin`
+  playwright.quiet.config.ts` and `-c playwright.stale.config.ts`, each run regardless of the
+  others' results, from `app/node_modules/.bin`
   as `pnpm test:e2e` would run them. Nothing narrows the matrix: every Chromium and WebKit
   project, the settled-summary ledger spec included.
 - `e2e` is split into `E2E_SHARDS` hosted jobs (`xtask/src/ci_job.rs`), because the whole matrix
-  on one 2-core runner does not fit in the 90-minute job limit. Each shard runs its part of both
-  configs (`--shard=<i>/<n>`, from `XTASK_CI_E2E_SHARD`); together they run every test.
+  on one 2-core runner does not fit in the 90-minute job limit. Each shard runs its part of every
+  config (`--shard=<i>/<n>`, from `XTASK_CI_E2E_SHARD`); together they run every test.
   `ci-result` needs `e2e`, whose result counts every shard. `ci-job lint` holds the matrix and each
   shard's total to `E2E_SHARDS`. Without the variable, `ci-job e2e` and `GATE_HEAVY=e2e` run the
   whole matrix unsharded.
@@ -680,8 +682,8 @@ in `modules/` or a reasoned `@ts-expect-error`, never by a hand-edit a regenerat
 `cargo xtask ci-job frontend-static` and each vitest project by its own binary, so tsc, biome, the
 licence lists and vitest reach `GATE_RESULT`. Its
 other FE step is `step e2e env -C app CARGO_TARGET_DIR="$GATE_TARGET" pnpm test:e2e`, which is
-`tsc --noEmit -p tsconfig.e2e.json` followed by the main run and the quiet run
-(`playwright.quiet.config.ts`). **Do not read a green `frontend-static` as
+`tsc --noEmit -p tsconfig.e2e.json` followed by the main, quiet-board and stale-list runs
+(`playwright.config.ts`, `playwright.quiet.config.ts`, `playwright.stale.config.ts`). **Do not read a green `frontend-static` as
 "the frontend lints clean"** — see (1) and (2) above.
 
 **NEVER READ THE GATE'S STATUS THROUGH A PIPELINE OR A TRAILING `echo`. Redirect to a log and read

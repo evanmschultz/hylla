@@ -477,7 +477,7 @@ jobs:
               run: cargo xtask ci-job frontend-unit
 
     # The browser tier (DL-676 item 3): Playwright's whole matrix, Chromium and
-    # WebKit at every viewport, then the quiet-board run. app/playwright.config.ts
+    # WebKit at every viewport, then quiet-board and stale-list runs. app/playwright.config.ts
     # builds the devserver, seeds `fixtures/e2e-seed` through the real
     # language-server-first ingest and starts it with Vite, so a green run is
     # the real backend's. It runs when the map selects the e2e tier; the local
@@ -485,7 +485,7 @@ jobs:
     #
     # SHARDED: the whole matrix on one 2-core runner ran past the 90-minute
     # limit (about 2.8 s a test, nearly 3,000 tests). Each shard is its own
-    # runner and runs its part of BOTH configs (`--shard`, E2E_SHARD_ENV in
+    # runner and runs its part of every config (`--shard`, E2E_SHARD_ENV in
     # xtask/src/ci_job.rs); together they run every test. Each shard builds the
     # three binaries itself from the warm cache: a restore and a few minutes,
     # where a build job's artifact would need the binaries' paths and cargo's
