@@ -44,14 +44,14 @@ const isShellIds = (v: unknown): v is number[] =>
   Array.isArray(v) && v.every((id) => Number.isInteger(id));
 
 /**
- * Asks `cmd` and refuses an answer not shaped as the desktop's. A wrong shape
+ * Refuses an answer not shaped as the desktop's. A wrong shape
  * read as given could pass as "no shells" and close or keep the wrong tabs; as
  * a failed read, every saved tab stays as saved (DL-661 item 3).
  */
-async function readDetached(
+function readDetached(
   cmd: "pty_detach_all" | "pty_shells_read",
-): Promise<Extract<BootShells, { kind: "read" }>> {
-  const got: unknown = await invoke(cmd);
+  got: unknown,
+): Extract<BootShells, { kind: "read" }> {
   const d =
     typeof got === "object" && got !== null && !Array.isArray(got)
       ? (got as Partial<Record<keyof Detached, unknown>>)
@@ -81,7 +81,7 @@ async function readDetached(
  */
 export async function detachForReload(): Promise<void> {
   try {
-    boot = await readDetached("pty_detach_all");
+    boot = readDetached("pty_detach_all", await invoke("pty_detach_all"));
   } catch (e) {
     boot = { kind: "failed", error: String(e) };
     throw e;
@@ -162,7 +162,7 @@ export function claimLiveShells(tabs: Tab[], shells: BootShells): Claimed {
  */
 export async function readShellsAgain(): Promise<BootShells> {
   try {
-    return await readDetached("pty_shells_read");
+    return readDetached("pty_shells_read", await invoke("pty_shells_read"));
   } catch (e) {
     return { kind: "failed", error: String(e) };
   }
