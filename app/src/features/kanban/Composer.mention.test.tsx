@@ -112,6 +112,18 @@ function typeKeys(box: HTMLTextAreaElement, chars: string): void {
   }
 }
 
+/**
+ * The box's text as the browser's Undo or Redo leaves it: the edit comes as
+ * an input whose `inputType` names the step, as WebKit sends it.
+ */
+function history(
+  box: HTMLTextAreaElement,
+  step: "historyUndo" | "historyRedo",
+  value: string,
+): void {
+  fireEvent.input(box, { target: { value }, inputType: step });
+}
+
 function backspace(box: HTMLTextAreaElement): void {
   fireEvent.change(box, { target: { value: box.value.slice(0, -1) } });
 }
@@ -188,6 +200,39 @@ describe("typing @ in the box", () => {
       to: ["lead", "planner"],
       links: [{ key: "r1", target: { kind: "person", name: "planner" } }],
     });
+  });
+
+  it("brings the chosen name into the list's view as the arrows move, so a long list never hides it", () => {
+    // jsdom lays nothing out, so what is asked of the row stands for what
+    // the real app's list does (`atpicker.test.ts` measures it there).
+    const scrolled: { name: string | null; how: unknown }[] = [];
+    const was = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element, how?: unknown) {
+      scrolled.push({ name: this.textContent, how });
+    };
+    try {
+      const { box } = panel();
+      typeKeys(box, "@");
+      // Opening it scrolls nothing: the page stays where the person is.
+      expect(scrolled.filter((s) => s.name === "lead")).toEqual([]);
+      // Up from the first wraps to the last, below a long list's fold.
+      fireEvent.keyDown(box, { key: "ArrowUp" });
+      expect(
+        document.getElementById(box.getAttribute("aria-activedescendant") ?? "")
+          ?.textContent,
+      ).toBe("builder");
+      expect(scrolled[scrolled.length - 1]).toEqual({
+        name: "builder",
+        how: { block: "nearest" },
+      });
+      fireEvent.keyDown(box, { key: "ArrowDown" });
+      expect(scrolled[scrolled.length - 1]).toEqual({
+        name: "lead",
+        how: { block: "nearest" },
+      });
+    } finally {
+      Element.prototype.scrollIntoView = was;
+    }
   });
 
   it("picks with a press on a name, keeping focus in the box", () => {
@@ -507,6 +552,166 @@ describe("typing @ in the box", () => {
     box.focus();
     typeKeys(box, "next");
     expect(chips(form)).toContain("planner");
+  });
+
+  it("an Undo that brings back a pick's name edited into plain words brings back its recipient and its link with it", async () => {
+    const { box, form, sent } = panel();
+    typeKeys(box, "Ask @plan");
+    fireEvent.keyDown(box, { key: "Enter" });
+    typeKeys(box, "now");
+    fireEvent.change(box, { target: { value: "Ask @plannr now" } });
+    expect(chips(form)).toEqual(["lead"]);
+    history(box, "historyUndo", "Ask @planner now");
+    expect(box.value).toBe("Ask @planner now");
+    expect(
+      [...form.querySelectorAll("[data-mention-shown]")].map(
+        (m) => m.textContent,
+      ),
+    ).toEqual(["@planner"]);
+    expect(chips(form)).toEqual(["lead", "planner"]);
+    // Back from the Undo, the pick is a pick again: edited off, it goes.
+    fireEvent.change(box, { target: { value: "Ask @plannr now" } });
+    expect(chips(form)).toEqual(["lead"]);
+    history(box, "historyUndo", "Ask @planner now");
+    await send(form);
+    expect(sent()[0]).toMatchObject({
+      text: "Ask [@planner](./ref/r1) now",
+      to: ["lead", "planner"],
+      links: [{ key: "r1", target: { kind: "person", name: "planner" } }],
+    });
+  });
+
+  it("a Redo that brings back an undone pick brings back its recipient and its link too", async () => {
+    const { box, form, sent } = panel();
+    typeKeys(box, "Ask @plan");
+    // The pick goes in as the browser's own typed insert, so the box's next
+    // input is measured from it, as in the app; jsdom has no such insert.
+    document.execCommand = ((cmd: string, _ui: boolean, value?: string) => {
+      if (cmd !== "insertText" || value === undefined) return false;
+      fireEvent.input(box, {
+        target: {
+          value:
+            box.value.slice(0, box.selectionStart) +
+            value +
+            box.value.slice(box.selectionEnd),
+        },
+        inputType: "insertText",
+      });
+      return true;
+    }) as unknown as typeof document.execCommand;
+    try {
+      fireEvent.keyDown(box, { key: "Enter" });
+    } finally {
+      // biome-ignore lint/suspicious/noExplicitAny: jsdom has no execCommand of its own.
+      delete (document as any).execCommand;
+    }
+    expect(box.value).toBe("Ask @planner ");
+    expect(chips(form)).toEqual(["lead", "planner"]);
+    history(box, "historyUndo", "Ask @plan");
+    expect(chips(form)).toEqual(["lead"]);
+    history(box, "historyRedo", "Ask @planner ");
+    expect(chips(form)).toEqual(["lead", "planner"]);
+    await send(form);
+    expect(sent()[0]).toMatchObject({
+      text: "Ask [@planner](./ref/r1) ",
+      to: ["lead", "planner"],
+      links: [{ key: "r1", target: { kind: "person", name: "planner" } }],
+    });
+  });
+
+  it("a default's mention linked again by an Undo stays a default: edited off again, the name keeps its place on To", () => {
+    const { box, form } = panel();
+    typeKeys(box, "Hi @lea");
+    fireEvent.keyDown(box, { key: "Enter" });
+    fireEvent.change(box, { target: { value: "Hi @lad " } });
+    history(box, "historyUndo", "Hi @lead ");
+    expect(form.querySelectorAll("[data-mention-shown]")).toHaveLength(1);
+    fireEvent.change(box, { target: { value: "Hi @lad " } });
+    expect(form.querySelectorAll("[data-mention-shown]")).toHaveLength(0);
+    expect(chips(form)).toEqual(["lead"]);
+  });
+
+  it("typing a pick's name back by hand is typed text: it adds no one and links nothing", async () => {
+    const { box, form, sent } = panel();
+    typeKeys(box, "Ask @plan");
+    fireEvent.keyDown(box, { key: "Enter" });
+    typeKeys(box, "now");
+    fireEvent.change(box, { target: { value: "Ask @plannr now" } });
+    fireEvent.change(box, { target: { value: "Ask @planner now" } });
+    expect(form.querySelectorAll("[data-mention-shown]")).toHaveLength(0);
+    expect(chips(form)).toEqual(["lead"]);
+    await send(form);
+    expect(sent()[0]).toMatchObject({ text: "Ask @planner now", to: ["lead"] });
+    expect(sent()[0].links ?? []).toEqual([]);
+  });
+
+  it("an Undo never puts back a name the person took off the To row by hand", async () => {
+    const { box, form, sent } = panel();
+    typeKeys(box, "Ask @plan");
+    fireEvent.keyDown(box, { key: "Enter" });
+    typeKeys(box, "now");
+    // Edited off, which takes planner off "To", then put back by hand and
+    // taken off by hand: the person's own choice is the last word.
+    fireEvent.change(box, { target: { value: "Ask @plannr now" } });
+    fireEvent.keyDown(
+      within(form).getByRole("button", { name: "Add recipient" }),
+      { key: "Enter" },
+    );
+    fireEvent.click(
+      within(await screen.findByRole("menu")).getByRole("menuitemcheckbox", {
+        name: "planner",
+      }),
+    );
+    fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+    fireEvent.click(
+      within(form).getByRole("button", { name: "Remove planner" }),
+    );
+    expect(chips(form)).toEqual(["lead"]);
+    box.focus();
+    history(box, "historyUndo", "Ask @planner now");
+    expect(form.querySelectorAll("[data-mention-shown]")).toHaveLength(0);
+    expect(chips(form)).toEqual(["lead"]);
+    await send(form);
+    expect(sent()[0]).toMatchObject({ text: "Ask @planner now", to: ["lead"] });
+    expect(sent()[0].links ?? []).toEqual([]);
+  });
+
+  it("an Undo after the To row's Remove took a pick off leaves its name plain and off the row", async () => {
+    const { box, form, sent } = panel();
+    typeKeys(box, "Ask @plan");
+    fireEvent.keyDown(box, { key: "Enter" });
+    fireEvent.click(
+      within(form).getByRole("button", { name: "Remove planner" }),
+    );
+    box.focus();
+    fireEvent.change(box, { target: { value: "Ask @plannr " } });
+    history(box, "historyUndo", "Ask @planner ");
+    expect(form.querySelectorAll("[data-mention-shown]")).toHaveLength(0);
+    expect(chips(form)).toEqual(["lead"]);
+    await send(form);
+    expect(sent()[0]).toMatchObject({ text: "Ask @planner ", to: ["lead"] });
+    expect(sent()[0].links ?? []).toEqual([]);
+  });
+
+  it("an Undo that brings back a mention of a name the To row had by default links it and leaves the row as it is", async () => {
+    const { box, form, sent } = panel();
+    typeKeys(box, "Hi @lea");
+    fireEvent.keyDown(box, { key: "Enter" });
+    fireEvent.change(box, { target: { value: "Hi @lad " } });
+    expect(chips(form)).toEqual(["lead"]);
+    history(box, "historyUndo", "Hi @lead ");
+    expect(
+      [...form.querySelectorAll("[data-mention-shown]")].map(
+        (m) => m.textContent,
+      ),
+    ).toEqual(["@lead"]);
+    expect(chips(form)).toEqual(["lead"]);
+    await send(form);
+    expect(sent()[0]).toMatchObject({
+      text: "Hi [@lead](./ref/r1) ",
+      to: ["lead"],
+      links: [{ key: "r1", target: { kind: "person", name: "lead" } }],
+    });
   });
 
   it("types fast past an @ that matches no one, losing no key", () => {

@@ -809,6 +809,44 @@ describe("Respond and Respond all (DL-554 item 3, DL-555 item 3)", () => {
     expect(screen.queryByTestId("kanban-answer-form")).toBeNull();
     expect(chips()).toEqual(["builder"]);
   });
+
+  it("Respond, then Reply, then Comment instead keeps whom Respond picked, and the send goes to them", async () => {
+    const c = panel(
+      boardCard({
+        questions: [
+          {
+            id: "q-open",
+            author: "lead",
+            title: "Ready?",
+            body: "",
+            caused_by: null,
+            answers: [],
+          },
+        ],
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Respond to planner" }));
+    expect(chips()).toEqual(["planner"]);
+    // Moving the box to a question and back names nobody new: the comment's
+    // pick is the person's, and only they change it.
+    fireEvent.click(
+      within(screen.getByRole("listitem", { name: "Ready?" })).getByRole(
+        "button",
+        { name: "Reply" },
+      ),
+    );
+    expect(screen.getByTestId("kanban-answer-form")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Comment instead" }));
+    expect(chips()).toEqual(["planner"]);
+    await sendComment("Over to you.");
+    expect(c.comment).toHaveBeenCalledWith(
+      CARD,
+      expect.any(String),
+      "Over to you.",
+      ["planner"],
+      [],
+    );
+  });
 });
 
 describe("writing in a short window", () => {

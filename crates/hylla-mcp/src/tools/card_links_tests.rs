@@ -1513,11 +1513,11 @@ async fn a_linked_untracked_file_reads_back_pinned_by_its_bytes() {
     );
 }
 
-/// A file inside a declared attachments folder, hidden or not, may be a private card's, so an
-/// agent's link to it by path is refused through the one access check, as the picker never offers
-/// it; a file beside the folders links as any other. Nothing is written for the refusal.
+/// An agent that names a file by path has chosen it: a file inside a declared attachments folder,
+/// hidden or not, links and attaches as any other. Only the picker holds such files back, since
+/// it offers what the agent did not name.
 #[tokio::test]
-async fn an_agent_never_links_a_file_inside_a_declared_attachments_folder() {
+async fn an_agents_link_by_path_to_a_file_in_an_attachments_folder_attaches_it() {
     let w = World::new().await;
     let project = w.project.to_str().expect("utf8");
     w.settings
@@ -1538,42 +1538,45 @@ async fn an_agent_never_links_a_file_inside_a_declared_attachments_folder() {
         std::fs::write(file, b"saved for a card\n").expect("a saved file");
     }
     let orch = w.orch().await;
-    // A file beside the folders links as any other, and the card holds it:
-    // holding one file makes no other file the card's.
-    orch.run_card_comment(comment(
-        "[notes](./ref/r1)",
-        vec![link("r1", notes_lines(&w, 1, 2))],
-    ))
-    .await
-    .expect("a file beside the folders links");
     for file in &saved {
-        let refused = orch
-            .run_card_comment(comment(
-                "[it](./ref/r1)",
-                vec![link(
-                    "r1",
-                    LinkTargetWire::File {
-                        path: file.display().to_string(),
-                        lines: None,
-                        branch: None,
-                    },
-                )],
-            ))
-            .await
-            .unwrap_err();
-        assert_eq!(refused.code(), "link-invalid", "{file:?}: {refused:?}");
+        orch.run_card_comment(comment(
+            "[it](./ref/r1)",
+            vec![link(
+                "r1",
+                LinkTargetWire::File {
+                    path: file.display().to_string(),
+                    lines: None,
+                    branch: None,
+                },
+            )],
+        ))
+        .await
+        .unwrap_or_else(|e| panic!("{file:?} links: {e:?}"));
     }
-    assert_eq!(
-        w.card(&orch).await.comments.len(),
-        1,
-        "nothing was written for a refusal"
-    );
+    let card = w.card(&orch).await;
+    let attached: Vec<Vec<String>> = card
+        .comments
+        .iter()
+        .map(|c| c.attachments.iter().map(|a| a.path.clone()).collect())
+        .collect();
+    let want: Vec<Vec<String>> = saved
+        .iter()
+        .map(|f| vec![f.display().to_string()])
+        .collect();
+    assert_eq!(attached, want, "each comment holds the file it linked");
+    let links: Vec<usize> = card.comments.iter().map(|c| c.links.len()).collect();
+    assert_eq!(links, vec![1, 1], "each comment holds its link");
+}
 
-    // A file from outside is copied into the attachments folder for this
-    // card; linked again by its copy's path, it is a file this card holds.
-    let outside = w._dir.path().join("outside.md");
-    std::fs::write(&outside, b"from outside\n").expect("outside");
-    let copy_link = |path: String| {
+/// A file from outside is copied into the attachments folder; an agent that links that copy
+/// again by its path gets the copy itself, and no second copy is made.
+#[tokio::test]
+async fn an_agents_link_to_a_copy_by_its_path_attaches_the_copy_itself() {
+    let w = World::new().await;
+    let orch = w.orch().await;
+    let outside = w.outside().await;
+    let own = w.project.join(".hylla").join("attachments");
+    let file = |path: String| {
         link(
             "r1",
             LinkTargetWire::File {
@@ -1583,12 +1586,9 @@ async fn an_agent_never_links_a_file_inside_a_declared_attachments_folder() {
             },
         )
     };
-    orch.run_card_comment(comment(
-        "[outside](./ref/r1)",
-        vec![copy_link(outside.display().to_string())],
-    ))
-    .await
-    .expect("a file from outside is copied in");
+    orch.run_card_comment(comment("[outside](./ref/r1)", vec![file(outside)]))
+        .await
+        .expect("a file from outside is copied in");
     let copied = w
         .card(&orch)
         .await
@@ -1597,9 +1597,38 @@ async fn an_agent_never_links_a_file_inside_a_declared_attachments_folder() {
         .flat_map(|c| c.attachments.iter().map(|a| a.path.clone()))
         .find(|p| std::path::Path::new(p).starts_with(&own))
         .expect("the copy, in the attachments folder");
-    orch.run_card_comment(comment("[again](./ref/r1)", vec![copy_link(copied)]))
+    let before = files_under(&w.project);
+    orch.run_card_comment(comment("[again](./ref/r1)", vec![file(copied.clone())]))
         .await
-        .expect("a file this card already holds links again");
+        .expect("the copy links again by its path");
+    assert_eq!(files_under(&w.project), before, "no second copy");
+    let card = w.card(&orch).await;
+    let path_of: std::collections::BTreeMap<String, String> = card
+        .attachments
+        .iter()
+        .chain(card.comments.iter().flat_map(|c| c.attachments.iter()))
+        .map(|a| (a.attachment_id.clone(), a.path.clone()))
+        .collect();
+    let linked: Vec<Vec<Option<String>>> = card
+        .comments
+        .iter()
+        .map(|c| {
+            c.links
+                .iter()
+                .map(|l| match &l.target {
+                    LinkTargetDto::File { attachment_id, .. } => {
+                        path_of.get(attachment_id).cloned()
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        linked,
+        vec![vec![Some(copied.clone())], vec![Some(copied)]],
+        "both links reach the one copy"
+    );
 }
 
 /// Lines past the end of the file refuse the write whole: no comment, no file.

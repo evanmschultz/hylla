@@ -107,6 +107,7 @@ import {
   fromShown,
   mentionWords,
   putMention,
+  relinkRestored,
   viewMentions,
 } from "./mentionView";
 
@@ -1785,14 +1786,26 @@ export function Composer({
     } else {
       followMention(next, caret);
     }
-    const nextText = fromBox(next);
+    // An Undo or Redo that writes a pick's name back brings its link back
+    // with it (DL-681 item 6); typing the same name is typed text.
+    const step = (e.nativeEvent as Partial<InputEvent>).inputType;
+    const { text: nextText, names: back } =
+      linking !== undefined &&
+      (step === "historyUndo" || step === "historyRedo")
+        ? relinkRestored(fromBox(next), linking.links, view.shown, next)
+        : { text: fromBox(next), names: NO_NAMES };
     setText(nextText);
-    dropUnmentioned(nextText);
+    dropUnmentioned(nextText, back);
   };
   // Each name a pick added whose every mention `nextText` no longer holds
   // comes off "To". One whose pick is gone from the links, sent or
-  // discarded, is forgotten: "To" may hold it again by hand.
-  const dropUnmentioned = (nextText: string): void => {
+  // discarded, is forgotten: "To" may hold it again by hand. Each name in
+  // `back`, linked again by an Undo or Redo, is on "To" again: one not on
+  // it lost its place only to the edit the step took back.
+  const dropUnmentioned = (
+    nextText: string,
+    back: readonly string[] = NO_NAMES,
+  ): void => {
     if (recipients === undefined || linking === undefined) return;
     const named = (held: readonly LinkRequest[]) =>
       new Set(
@@ -1809,7 +1822,14 @@ export function Composer({
       if (picked.has(name)) gone.push(name);
     }
     const next = recipients.picked.filter((n) => !gone.includes(n));
-    if (next.length !== recipients.picked.length) recipients.onChange(next);
+    let changed = next.length !== recipients.picked.length;
+    for (const name of back) {
+      if (next.includes(name)) continue;
+      pickAdded.current.add(name);
+      next.push(name);
+      changed = true;
+    }
+    if (changed) recipients.onChange(next);
   };
   const onBoxSelect = (e: { currentTarget: HTMLTextAreaElement }): void => {
     const b = e.currentTarget;

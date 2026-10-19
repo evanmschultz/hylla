@@ -126,6 +126,28 @@ function toText(spans: readonly MentionSpan[], pos: number): number {
 }
 
 /**
+ * What one edit from `was` to `next` changed: the run between the text both
+ * share at the start and at the end, from `start` to `wasEnd` in `was` and to
+ * `nextEnd` in `next`. The shared start is taken first, so an edit that
+ * could lie in more than one place is read at its latest.
+ */
+function changedRun(
+  was: string,
+  next: string,
+): { start: number; wasEnd: number; nextEnd: number } {
+  const most = Math.min(was.length, next.length);
+  let start = 0;
+  while (start < most && was[start] === next[start]) start++;
+  let tail = 0;
+  while (
+    tail < most - start &&
+    was[was.length - 1 - tail] === next[next.length - 1 - tail]
+  )
+    tail++;
+  return { start, wasEnd: was.length - tail, nextEnd: next.length - tail };
+}
+
+/**
  * `text` with each mention `touched` holds put back to the plain words the
  * box shows for it: an edit inside a name ends that mention.
  */
@@ -167,17 +189,8 @@ export function fromShown(
 ): string {
   const was = view.shown;
   if (next === was) return text;
-  const most = Math.min(was.length, next.length);
-  let start = 0;
-  while (start < most && was[start] === next[start]) start++;
-  let tail = 0;
-  while (
-    tail < most - start &&
-    was[was.length - 1 - tail] === next[next.length - 1 - tail]
-  )
-    tail++;
-  const end = was.length - tail;
-  const put = next.slice(start, next.length - tail);
+  const { start, wasEnd: end, nextEnd } = changedRun(was, next);
+  const put = next.slice(start, nextEnd);
   const touched = (s: MentionSpan): boolean =>
     start === end
       ? start > s.shownAt && start < s.shownEnd
@@ -188,6 +201,49 @@ export function fromShown(
     put +
     plain.text.slice(toText(plain.spans, end))
   );
+}
+
+/**
+ * The stored text once an Undo or Redo took the box from `was` to `next`,
+ * `text` being that step read as any edit (`fromShown`): each person link
+ * `links` holds whose key the text lost, and whose exact "@name" the step
+ * wrote back, is linked there again. Answers the text and the names linked
+ * again. A link is held only while its name was taken off by no one's hand
+ * (`unmention`), so a step back never undoes the person's own choice.
+ */
+export function relinkRestored(
+  text: string,
+  links: readonly LinkRequest[],
+  was: string,
+  next: string,
+): { text: string; names: string[] } {
+  // Read as `fromShown` reads an edit.
+  const { start, nextEnd: end } = changedRun(was, next);
+  let out = text;
+  const names: string[] = [];
+  for (const link of links) {
+    if (link.target.kind !== "person" || out.includes(`](./ref/${link.key})`))
+      continue;
+    const words = mentionWords(link.target.name);
+    const view = viewMentions(out, links);
+    for (
+      let at = view.shown.indexOf(words);
+      at >= 0;
+      at = view.shown.indexOf(words, at + 1)
+    ) {
+      const to = at + words.length;
+      // The name overlaps the run the step wrote. A step that writes nothing
+      // reaches only a name it lies strictly inside: a letter typed against
+      // a name's edge never ended its mention (`fromShown`).
+      const reached = at < end && to > start;
+      if (!reached || view.spans.some((s) => at < s.shownEnd && to > s.shownAt))
+        continue;
+      out = putMention(out, view, at, to, linkMarkdown(words, link.key), "");
+      names.push(link.target.name);
+      break;
+    }
+  }
+  return { text: out, names };
 }
 
 /**

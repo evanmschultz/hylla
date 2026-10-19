@@ -10,7 +10,7 @@
  * and typing goes on in the box as if it had never opened.
  */
 
-import type { ReactElement } from "react";
+import { type ReactElement, useEffect, useRef } from "react";
 import { type Aliases, currentName } from "./recipients";
 
 /**
@@ -109,6 +109,18 @@ export function MentionList({
   listMax: number | null;
   onPick: (name: string) => void;
 }): ReactElement {
+  // Focus stays in the box, so the browser never scrolls the chosen row into
+  // sight as it would a focused one: a row an arrow chose below a long list's
+  // fold is brought in here, or a keyboard picks a name it cannot see. Only
+  // on a move, so opening the list never scrolls the page under it.
+  const shownActive = useRef(active);
+  useEffect(() => {
+    if (shownActive.current === active) return;
+    shownActive.current = active;
+    document
+      .getElementById(mentionOptionId(id, active))
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [id, active]);
   return (
     <div
       data-mention-picker=""

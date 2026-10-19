@@ -6053,20 +6053,13 @@ impl HyllaServer {
                             .insert(self.attach_project(tool, work, settings).await?)
                             .clone(),
                     };
-                    // A file saved in an attachments folder may be a private card's; one this
-                    // card already holds is a file on this card, which the caller reaches.
-                    let in_attachments = match &open {
-                        Some(dir) => {
-                            hylla_work::new_file::declared_attachment_folders(settings, dir)
-                                .await
-                                .map_err(|source| CardToolError::settings(tool, source))?
-                                .hold(std::path::Path::new(&path))
-                                && !reusable.iter().any(|f| f.path() == path)
-                        }
-                        None => false,
-                    };
+                    // An agent that names a file by path has chosen it, wherever it lies: only
+                    // a picker, which offers what no one named, holds back an attachments
+                    // folder's files.
                     unseen_as(
-                        Subject::ProjectFile { in_attachments },
+                        Subject::ProjectFile {
+                            in_attachments: false,
+                        },
                         format!("{path:?} cannot be linked"),
                     )?;
                     let lines = lines

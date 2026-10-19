@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { cliEnv, serveFolder, workWrite } from "../e2e/work-writes";
+import { cliEnv, serveFolder, workWrite, workWrites } from "../e2e/work-writes";
 import { WebDriver } from "./webdriver";
 
 /**
@@ -31,11 +31,14 @@ const declared =
 
 const ORCH = "realapp-orchestrator";
 const PEER = "realapp-peer";
+/** A session that asks on a card and is never told: only a name here. */
+const WRITER = "realapp-writer";
 const CHANNEL_METHOD = "notifications/claude/channel";
 const POLL_MS = 200;
 const WCAG = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 const DETAIL = '[data-testid="kanban-card-detail"]';
 const FORM = '[data-testid="kanban-comment-form"]';
+const ANSWER_FORM = '[data-testid="kanban-answer-form"]';
 const BOX = `${FORM} textarea`;
 const MENTIONS = `${FORM} [role="listbox"][aria-label="Who to mention"]`;
 const NATIVE_REPORT = path.join(
@@ -82,6 +85,8 @@ const KEY_CODES: Record<string, number> = {
 };
 const KVK_RETURN = 36;
 const KVK_DELETE = 51;
+const KVK_ESCAPE = 53;
+const KVK_UP = 126;
 
 interface ChannelEvent {
   content: string;
@@ -233,6 +238,13 @@ describe.skipIf(!declared)(
       wd.run<string | null>(
         `return document.querySelector(arguments[0])?.value ?? null;`,
         BOX,
+      );
+
+    /** The picked mentions the box shows, as their words. */
+    const mentionsShown = () =>
+      wd.run<string[]>(
+        `return [...document.querySelectorAll(arguments[0] + " [data-mention-shown]")].map((m) => m.textContent);`,
+        FORM,
       );
 
     /** The names the "@" list offers now, or null while it is shut. */
@@ -1005,6 +1017,437 @@ describe.skipIf(!declared)(
       ).toEqual([ORCH]);
       await shot("unpick-2-edited-off-to-row");
       expect(await axe(FORM)).toEqual([]);
+      // What is sent agrees with the row: plain words, no link, no pick.
+      await send();
+      await wd.until("the plain comment sent", () =>
+        entry(`ask @${PEER.slice(0, -1)}`),
+      );
+      const sent = (await cardRead(card.id)).comments.at(-1);
+      expect(sent?.body).toBe(`ask @${PEER.slice(0, -1)}`);
+      expect(sent?.to).toEqual([ORCH]);
+      expect(sent?.links ?? []).toEqual([]);
+    }, 240_000);
+
+    it("Edit > Undo in the comment box takes back the typing, and the app goes on", async () => {
+      const card = mint("undo", ["developer"]);
+      await openCard(card.id);
+      await typeKeys("ask hello");
+      await key("\u007f", KVK_DELETE);
+      await key("\u007f", KVK_DELETE);
+      await wd.until("the Deletes in the box", async () =>
+        (await boxValue()) === "ask hel" ? true : null,
+      );
+      // The Edit menu's Undo, as choosing it sends it: up the responder
+      // chain, where the window, not the webview, answers `undo:`.
+      const chosen = await wd.nativeInput(NATIVE_REPORT, {
+        kind: "menu_item",
+        chars: "z",
+      });
+      expect(chosen).toEqual(
+        expect.objectContaining({ action: "undo:", sent: true }),
+      );
+      // WebKit keeps one unbroken run of typing, its Deletes too, as one
+      // step to undo, as Safari does.
+      expect(
+        await wd.until("the typing undone", async () => {
+          const v = await boxValue();
+          return v !== null && v !== "ask hel" ? v : null;
+        }),
+      ).toBe("");
+      await shot("undo-1-typing-undone");
+      // Alive, and the box still takes keys.
+      await typeKeys("ok");
+      await wd.until("the box typed in again", async () =>
+        (await boxValue()) === "ok" ? true : null,
+      );
+    }, 240_000);
+
+    /** One click at a page point, by AppKit's own mouse. */
+    async function clickAt(at: {
+      x: number;
+      y: number;
+      dpr: number;
+    }): Promise<void> {
+      for (const phase of ["down", "up"])
+        await wd.nativeInput(NATIVE_REPORT, {
+          kind: "left_mouse",
+          phase,
+          x: at.x,
+          y: at.y,
+          device_pixel_ratio: at.dpr,
+        });
+    }
+
+    const caretAt = () =>
+      wd.run<number>(
+        "return document.querySelector(arguments[0]).selectionStart;",
+        BOX,
+      );
+
+    it("Edit > Undo that brings back a pick's @name edited off brings back its recipient and its link, and the send carries both", async () => {
+      const card = mint("undo-pick", ["developer"]);
+      await openCard(card.id);
+      expect(await wd.until("the To row", toRowNow)).toEqual([ORCH]);
+      await typeKeys("ask @realapp-p");
+      await wd.until("the list narrowed", async () => {
+        const o = await offered();
+        return o !== null && o.length === 1 ? o : null;
+      });
+      await key("\r", KVK_RETURN);
+      await wd.until("the pick in the box", async () =>
+        (await boxValue()) === `ask @${PEER} ` ? true : null,
+      );
+      expect(
+        await wd.until("the pick on the To row", async () => {
+          const r = await toRowNow();
+          return r?.includes(PEER) ? r : null;
+        }),
+      ).toEqual([ORCH, PEER]);
+      // WebKit keeps one unbroken run of typing as one step to undo. A click
+      // puts the caret by the name's last letter and ends the run, so the
+      // Delete is a step alone.
+      await clickAt(
+        await wd.run<{ x: number; y: number; dpr: number }>(
+          `const r = document.querySelector(arguments[0] + " [data-mention-shown]").getBoundingClientRect();
+           return { x: r.right - 1, y: (r.top + r.bottom) / 2, dpr: devicePixelRatio };`,
+          FORM,
+        ),
+      );
+      expect(await caretAt()).toBe(`ask @${PEER}`.length);
+      const edited = `ask @${PEER.slice(0, -1)} `;
+      await key("\u007f", KVK_DELETE);
+      await wd.until("the mention edited into plain words", async () =>
+        (await boxValue()) === edited && (await mentionsShown()).length === 0
+          ? true
+          : null,
+      );
+      expect(
+        await wd.until("the pick off the To row", async () => {
+          const r = await toRowNow();
+          return r !== null && !r.includes(PEER) ? r : null;
+        }),
+      ).toEqual([ORCH]);
+      await shot("undo-pick-1-edited-off");
+      const chosen = await wd.nativeInput(NATIVE_REPORT, {
+        kind: "menu_item",
+        chars: "z",
+      });
+      expect(chosen).toEqual(
+        expect.objectContaining({ action: "undo:", sent: true }),
+      );
+      // The Delete is taken back, and the name is a pick again.
+      expect(
+        await wd.until("the Delete undone", async () => {
+          const v = await boxValue();
+          return v !== edited ? v : null;
+        }),
+      ).toBe(`ask @${PEER} `);
+      expect(
+        await wd.until(
+          "the mention back",
+          async () => {
+            const m = await mentionsShown();
+            return m.length > 0 ? m : null;
+          },
+          10_000,
+        ),
+      ).toEqual([`@${PEER}`]);
+      expect(
+        await wd.until(
+          "the pick back on the To row",
+          async () => {
+            const r = await toRowNow();
+            return r?.includes(PEER) ? r : null;
+          },
+          10_000,
+        ),
+      ).toEqual([ORCH, PEER]);
+      await shot("undo-pick-2-undone");
+      expect(await axe(FORM)).toEqual([]);
+      // A click past the line's end puts the caret after the space, and the
+      // text goes on there.
+      await clickAt(
+        await wd.run<{ x: number; y: number; dpr: number }>(
+          `const r = document.querySelector(arguments[0] + " [data-mention-shown]").getBoundingClientRect();
+           return { x: r.right + 60, y: (r.top + r.bottom) / 2, dpr: devicePixelRatio };`,
+          FORM,
+        ),
+      );
+      expect(await caretAt()).toBe(`ask @${PEER} `.length);
+      await typeKeys("please look.");
+      await send();
+      const sentEntry = await wd.until(
+        "the comment with its mention",
+        () => entry("please look."),
+        30_000,
+      );
+      expect(sentEntry.marked).toEqual([
+        { name: PEER, key: "r1", text: `@${PEER}` },
+      ]);
+      await shot("undo-pick-3-sent");
+      const sent = (await cardRead(card.id)).comments.at(-1);
+      expect(sent?.body).toBe(`ask [@${PEER}](./ref/r1) please look.`);
+      expect(sent?.to).toEqual([ORCH, PEER]);
+      expect(sent?.links).toEqual([
+        {
+          key: "r1",
+          target: expect.objectContaining({ kind: "person", name: PEER }),
+        },
+      ]);
+    }, 240_000);
+
+    /** The reply box's To row, by name, in order; null while it is not drawn. */
+    const replyRowNow = () =>
+      wd.run<string[] | null>(
+        `const r = document.querySelector(arguments[0] + " [data-recipients]");
+         return r ? JSON.parse(r.getAttribute("data-recipients") ?? "[]") : null;`,
+        ANSWER_FORM,
+      );
+
+    /** A card by `WRITER` to the developer and both defaults, asking one question. */
+    function mintAsked(what: string): { key: string; id: string } {
+      const key = `realapp-at-${what}-${stamp}`;
+      const made = workWrite("hylla_card_create", {
+        card_id: key,
+        author: WRITER,
+        column: "backlog",
+        title: `At picker ${what} ${stamp}`,
+        body: "Minted by atpicker.test.ts.",
+        to: ["developer", ORCH, PEER],
+      }) as { node_id: string };
+      workWrite("hylla_question_ask", {
+        card_id: key,
+        author: WRITER,
+        title: "Ship it?",
+        body: "Say yes or no.",
+      });
+      return { key, id: made.node_id };
+    }
+
+    /** Opens `id` replying to its open question, the reply box drawn. */
+    async function openAsked(id: string): Promise<void> {
+      await showBoard();
+      // A card just made can be drawn again as the board takes it in, so a
+      // press on the one found first may miss: found and pressed afresh.
+      await wd.until(
+        "the card open",
+        async () => {
+          const opener = await wd.find(`[data-board-card-id="${id}"]`);
+          if (opener === null) return null;
+          await wd.run(
+            `document.querySelector('[data-board-card-id="${id}"]')?.scrollIntoView({ block: "center" });`,
+          );
+          try {
+            await wd.click(opener);
+          } catch (e) {
+            if (!String(e).includes("stale element reference")) throw e;
+            return null;
+          }
+          return wd.find(DETAIL);
+        },
+        30_000,
+      );
+      if (
+        (await wd.run<string | null>(
+          `return document.querySelector(arguments[0] + ' [data-testid="composer-fold"]')?.getAttribute("aria-expanded") ?? null;`,
+          DETAIL,
+        )) === "false"
+      )
+        await wd.click(
+          await wd.until("the box's fold", () =>
+            wd.find(`${DETAIL} [data-testid="composer-fold"]`),
+          ),
+        );
+      await wd.until("the reply box", () => wd.find(`${ANSWER_FORM} textarea`));
+    }
+
+    it("DL-694 in the reply box: a kept To list loses a default the card takes off after, live and reopened, and the reply goes without it", async () => {
+      settingsSet("board.recipients", { default: [ORCH, PEER] });
+      try {
+        const card = mintAsked("reply-kept");
+        await openAsked(card.id);
+        expect(
+          await wd.until("the reply's To row", async () => {
+            const r = await replyRowNow();
+            return r !== null && r.length === 3 ? r : null;
+          }),
+        ).toEqual([WRITER, ORCH, PEER]);
+        // A pick of the person's own, kept on the device: orchestrator off,
+        // then back on, last. Its button opens on a key, as Radix wants; at
+        // a narrow width the row folds into one button, so the drawn one.
+        const tickInList = async (name: string) => {
+          await wd.until("the list's button focused", () =>
+            wd.run<boolean | null>(
+              `const b = [...document.querySelectorAll(arguments[0] + ' [data-testid="composer-to-add"], ' + arguments[0] + ' [data-testid="composer-to-folded"], ' + arguments[0] + ' [data-testid="composer-to-line"]')]
+                 .find((x) => x.getBoundingClientRect().width > 0) ?? null;
+               b?.focus();
+               return (b !== null && document.activeElement === b) || null;`,
+              ANSWER_FORM,
+            ),
+          );
+          await key("\r", KVK_RETURN);
+          await wd.until("the list open", () => wd.find('[role="menu"]'));
+          await pressNamed('[role="menu"]', name);
+          await key("\u001b", KVK_ESCAPE);
+          await wd.until("the list shut", async () =>
+            (await wd.find('[role="menu"]')) === null ? true : null,
+          );
+        };
+        await tickInList(ORCH);
+        await tickInList(ORCH);
+        expect(await replyRowNow()).toEqual([WRITER, PEER, ORCH]);
+        await shot("reply-kept-1-picked");
+        // "Change who gets this card" takes orchestrator off the card.
+        await pressNamed(DETAIL, "Change who gets this card");
+        await wd.click(
+          await wd.until(`the ${ORCH} box`, () =>
+            wd
+              .run<boolean>(
+                `const l = [...document.querySelectorAll("fieldset label")].find((x) => x.textContent.trim() === arguments[0]);
+                 const i = l?.querySelector("input");
+                 i?.setAttribute("data-realapp-tick", arguments[0]);
+                 return i != null;`,
+                ORCH,
+              )
+              .then((f) =>
+                f ? wd.find(`[data-realapp-tick="${ORCH}"]`) : null,
+              ),
+          ),
+        );
+        await pressNamed("fieldset", "Save");
+        await wd.until(`the line "Removed ${ORCH}."`, () =>
+          entry(`Removed ${ORCH}.`),
+        );
+        expect((await cardRead(card.id)).to).toEqual(["developer", PEER]);
+        expect(
+          await wd.until(
+            "the reply's To row without the removed default",
+            async () => {
+              const r = await replyRowNow();
+              return r !== null && !r.includes(ORCH) ? r : null;
+            },
+            10_000,
+          ),
+        ).toEqual([WRITER, PEER]);
+        await shot("reply-kept-2-after-removal");
+        await showBoard();
+        await openAsked(card.id);
+        expect(
+          await wd.until("the reply's To row reopened", async () => {
+            const r = await replyRowNow();
+            return r !== null && r.length > 0 ? r : null;
+          }),
+        ).toEqual([WRITER, PEER]);
+        await shot("reply-kept-3-reopened");
+        expect(await axe(ANSWER_FORM)).toEqual([]);
+        await wd.click(
+          await wd.until("the reply box", () =>
+            wd.find(`${ANSWER_FORM} textarea`),
+          ),
+        );
+        await typeKeys("yes ship");
+        await wd.click(
+          await wd.until("Send reply", () =>
+            wd.find(`${ANSWER_FORM} button[type="submit"]`),
+          ),
+        );
+        const answer = await wd.until("the reply on the card", async () => {
+          const read = await wd.invoke("hylla_kanban_card", {
+            cardId: card.id,
+          });
+          if (!("ok" in read)) throw new Error(`card read: ${read.err}`);
+          const q = (
+            read.ok as {
+              free_card: {
+                questions?: { answers?: { body: string; to?: string[] }[] }[];
+              };
+            }
+          ).free_card.questions?.[0];
+          return q?.answers?.at(-1) ?? null;
+        });
+        expect(answer.body).toBe("yes ship");
+        expect(answer.to).toEqual([WRITER, PEER]);
+      } finally {
+        settingsSet("board.recipients", { default: [ORCH] });
+      }
+    }, 240_000);
+
+    it("a question's first line at 800x600 has its fold arrow leading its controls, never alone on a line", async () => {
+      const card = mintAsked("question-head");
+      await openAsked(card.id);
+      const was = await wd.size();
+      await wd.setSize(800, 600);
+      try {
+        await wd.until("the 800x600 window", async () =>
+          (await wd.run<number>("return innerWidth;")) <= 800 ? true : null,
+        );
+        const head = await wd.until("the question's first line", () =>
+          wd.run<{ alone: boolean; leads: boolean; controls: number } | null>(
+            `const q = document.querySelector(arguments[0] + ' [data-question-id]');
+             const head = q?.querySelector("[data-entry-head]");
+             const by = head?.querySelector("[data-entry-by]");
+             const arrow = head?.querySelector("[data-fold-arrow]")?.parentElement;
+             if (!head || !by || !arrow) return null;
+             head.scrollIntoView({ block: "center" });
+             const a = arrow.getBoundingClientRect();
+             const across = (r) => r.width > 0 && a.top < r.bottom && r.top < a.bottom;
+             const controls = [...head.querySelectorAll("[data-fold-controls] > *")]
+               .map((c) => c.getBoundingClientRect())
+               .filter((r) => r.width > 0);
+             return {
+               alone: !across(by.getBoundingClientRect()) && !controls.some(across),
+               leads: controls.every((r) => r.top >= a.bottom - 0.5 || r.left >= a.right - 0.5),
+               controls: controls.length,
+             };`,
+            DETAIL,
+          ),
+        );
+        await shot("question-head-800x600");
+        // At least one control, or "leads" holds of nothing.
+        expect(head.controls).toBeGreaterThan(0);
+        expect({ alone: head.alone, leads: head.leads }).toEqual({
+          alone: false,
+          leads: true,
+        });
+      } finally {
+        await wd.setSize(was.width, was.height);
+      }
+    }, 240_000);
+
+    it("an arrow key brings the chosen name into a long @ list's view", async () => {
+      const card = mint("long-list", ["developer"]);
+      const many = Array.from(
+        { length: 14 },
+        (_, i) => `realapp-m${String(i).padStart(2, "0")}`,
+      );
+      workWrites(
+        many.map((author) => [
+          "hylla_card_comment",
+          { card_key: card.key, author, body: `From ${author}.`, to: [ORCH] },
+        ]),
+      );
+      await openCard(card.id);
+      await typeKeys("@realapp-m");
+      await wd.until("the long list", async () => {
+        const o = await offered();
+        return o !== null && o.length === many.length ? o : null;
+      });
+      // Up from the first chooses the last, past the list's fold.
+      await key("", KVK_UP);
+      const chosen = await wd.until("the last name chosen", () =>
+        wd.run<{ text: string | null; inView: boolean } | null>(
+          `const b = document.querySelector(arguments[0]);
+           const o = document.getElementById(b?.getAttribute("aria-activedescendant") ?? "");
+           if (!o || o.textContent !== arguments[1]) return null;
+           const l = o.closest('[role="listbox"]').getBoundingClientRect();
+           const r = o.getBoundingClientRect();
+           return { text: o.textContent, inView: r.top >= l.top - 1 && r.bottom <= l.bottom + 1 };`,
+          BOX,
+          many.at(-1),
+        ),
+      );
+      await shot("long-list-last-chosen");
+      expect(chosen).toEqual({ text: many.at(-1), inView: true });
     }, 240_000);
   },
 );
