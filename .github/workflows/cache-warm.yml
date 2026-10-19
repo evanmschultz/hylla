@@ -17,10 +17,13 @@
 
 name: cache-warm
 
+# The weekly run refills a cache GitHub evicted after seven days unused.
 on:
     push:
         branches:
             - main
+    schedule:
+        - cron: "0 4 * * 1"
     workflow_dispatch:
 
 permissions: read-all

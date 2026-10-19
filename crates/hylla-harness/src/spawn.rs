@@ -38,6 +38,7 @@
 
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use camino::Utf8PathBuf;
@@ -299,6 +300,26 @@ pub enum SpawnError {
 #[derive(Debug, Clone)]
 pub struct SpawnEngine {
     permits: Arc<Semaphore>,
+    /// Runs waiting for a permit. Shared across clones, like the semaphore.
+    queued: Arc<AtomicUsize>,
+}
+
+/// Counts one run as queued for as long as it waits for a permit. A guard,
+/// so every way out of the wait (a permit, a cancel, the `run` future being
+/// dropped) takes the run off the count.
+struct QueueSlot<'a>(&'a AtomicUsize);
+
+impl<'a> QueueSlot<'a> {
+    fn enter(queued: &'a AtomicUsize) -> Self {
+        queued.fetch_add(1, Ordering::SeqCst);
+        Self(queued)
+    }
+}
+
+impl Drop for QueueSlot<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl SpawnEngine {
@@ -309,7 +330,17 @@ impl SpawnEngine {
         assert!(max_concurrency >= 1, "max_concurrency must be >= 1");
         Self {
             permits: Arc::new(Semaphore::new(max_concurrency)),
+            queued: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    /// How many runs are waiting for a permit right now: called, not
+    /// cancelled, and not yet allowed to spawn. The semaphore alone cannot say
+    /// this, and a caller needs it to tell "waiting for a slot" from "running"
+    /// (a queue depth to show, or a test proving a run was held back by the
+    /// bound rather than not yet scheduled).
+    pub fn queued(&self) -> usize {
+        self.queued.load(Ordering::SeqCst)
     }
 
     /// Drive `req` to a terminal [`RunOutcome`].
@@ -354,6 +385,7 @@ impl SpawnEngine {
         // a request cancelled WHILE QUEUED (all permits busy) must return without
         // ever spawning a process — biased so a fired token wins a free permit.
         // Semaphore is never closed, so the acquire itself cannot error.
+        let queue_slot = QueueSlot::enter(&self.queued);
         let _permit = tokio::select! {
             biased;
             _ = cancel.cancelled() => {
@@ -372,6 +404,7 @@ impl SpawnEngine {
                 permit.expect("spawn-engine semaphore is never closed")
             }
         };
+        drop(queue_slot);
 
         let transcript = tokio::fs::OpenOptions::new()
             .write(true)
@@ -896,6 +929,16 @@ mod tests {
         signal_group(own, 999);
     }
 
+    /// The teardown label carried in `SpawnError::ReapTimeout` names the race
+    /// arm that forced it, so an operator can tell a timeout from a cancel.
+    #[test]
+    fn reap_timeout_label_names_the_arm_that_forced_the_teardown() {
+        assert_eq!(TermReason::TimedOut.disposition(), "timed_out");
+        assert_eq!(TermReason::Cancelled.disposition(), "cancelled");
+        let exited = std::process::ExitStatus::default();
+        assert_eq!(TermReason::Exited(exited).disposition(), "exited");
+    }
+
     fn req(dir: &SeededRunDir, argv: Vec<&str>, timeout_ms: u64) -> SpawnRequest {
         SpawnRequest {
             argv: argv.into_iter().map(String::from).collect(),
@@ -952,37 +995,106 @@ mod tests {
         }
     }
 
-    /// Whether an EXACT pid is still live (`kill -0 <pid>` succeeds). Used to
-    /// assert a specific forked descendant was reaped — never `pkill -f` (which
-    /// would reach other sessions' processes).
-    async fn pid_alive(pid: i32) -> bool {
-        let status = Command::new("kill")
-            .arg("-0")
-            .arg(pid.to_string())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await
-            // Fail loud: a probe-spawn failure (missing `kill`, exec error) is
-            // NOT the same as "reaped" — silently mapping it to `false` would
-            // let a broken probe read as a false PASS on cleanup assertions.
-            .expect("kill probe must spawn");
-        status.success()
+    /// One generous bound for every rendezvous wait. It only turns a hang into
+    /// a loud failure; no assertion depends on how fast the host is.
+    const RENDEZVOUS_DEADLINE: Duration = Duration::from_secs(60);
+
+    /// How often a rendezvous wait re-reads its condition.
+    const POLL: Duration = Duration::from_millis(10);
+
+    /// Whether an EXACT pid names a process (`kill(pid, 0)`). A zombie still
+    /// counts, so "gone" means signalled AND reaped. `EPERM` means the pid
+    /// exists but is not ours (reused): counted alive, so a reuse can only
+    /// fail a test, never pass one. Any other errno fails loud.
+    fn pid_alive(pid: i32) -> bool {
+        assert!(pid > 0, "pid probe needs a positive pid, got {pid}");
+        // SAFETY: signal 0 delivers nothing; it only checks the pid exists.
+        if unsafe { libc::kill(pid, 0) } == 0 {
+            return true;
+        }
+        let err = std::io::Error::last_os_error();
+        match err.raw_os_error() {
+            Some(libc::ESRCH) => false,
+            Some(libc::EPERM) => true,
+            _ => panic!("kill({pid}, 0) failed unexpectedly: {err}"),
+        }
     }
 
-    /// Count live processes whose full command line matches `marker`.
-    async fn pgrep_count(marker: &str) -> usize {
-        let out = Command::new("pgrep")
-            .arg("-f")
-            .arg(marker)
-            .output()
-            .await
-            .expect("pgrep");
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .count()
+    /// Wait until `cond` holds, or fail loud naming `what` after
+    /// [`RENDEZVOUS_DEADLINE`]. This waits FOR a state; it never sleeps and
+    /// then asserts.
+    async fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !cond() {
+            assert!(
+                start.elapsed() < RENDEZVOUS_DEADLINE,
+                "rendezvous never reached within {RENDEZVOUS_DEADLINE:?}: {what}"
+            );
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// Wait for a child to report its own pid in `path`, and return it. The
+    /// child writes a temp file and renames it, so a reader never sees half a
+    /// pid.
+    async fn reported_pid(path: &std::path::Path) -> i32 {
+        wait_until(&format!("pid file {}", path.display()), || path.exists()).await;
+        read_pid(path)
+    }
+
+    /// Read a pid a child already reported in `path`.
+    fn read_pid(path: &std::path::Path) -> i32 {
+        let text = std::fs::read_to_string(path).expect("read pid file");
+        text.trim()
+            .parse()
+            .unwrap_or_else(|e| panic!("pid file {} holds {text:?}: {e}", path.display()))
+    }
+
+    /// Wait until an exact pid is gone (signalled and reaped).
+    async fn wait_pid_gone(pid: i32, what: &str) {
+        wait_until(&format!("{what} pid {pid} gone"), || !pid_alive(pid)).await;
+    }
+
+    /// Shell text that writes the running shell's own pid to `path`
+    /// atomically (temp file, then rename).
+    fn report_own_pid(path: &std::path::Path) -> String {
+        report_pid("$$", path)
+    }
+
+    /// Shell text that writes `pid_expr`'s value to `path` atomically.
+    fn report_pid(pid_expr: &str, path: &std::path::Path) -> String {
+        let p = path.display();
+        format!("printf '%s' {pid_expr} > '{p}.tmp' && mv '{p}.tmp' '{p}'")
+    }
+
+    /// SIGKILLs the given pids only if the test is unwinding, so a failed
+    /// assertion never leaks a 600 s `sleep`. On a passing test the pids are
+    /// already gone and may be reused, so nothing is signalled.
+    struct KillOnPanic(Vec<i32>);
+
+    impl Drop for KillOnPanic {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                for &pid in &self.0 {
+                    // SAFETY: plain signal delivery to a pid this test's own
+                    // child reported; ESRCH (already gone) is harmless.
+                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                }
+            }
+        }
+    }
+
+    /// Script for a leader that forks one grandchild and waits on it. Each
+    /// process writes its OWN pid (the grandchild from inside itself, so the
+    /// file proves it really ran), then the grandchild execs a long `sleep`.
+    fn leader_with_grandchild(leader_pid: &std::path::Path, gc_pid: &std::path::Path) -> String {
+        // `\$$` inside the double quotes: the GRANDCHILD shell expands it, so
+        // the file holds the grandchild's pid, not the leader's.
+        format!(
+            "sh -c \"{gc} && exec sleep 600\" & {leader}; wait",
+            gc = report_pid("\\$$", gc_pid),
+            leader = report_own_pid(leader_pid),
+        )
     }
 
     #[tokio::test]
@@ -1085,31 +1197,53 @@ mod tests {
         assert_eq!(out.exit_code, Some(0));
     }
 
+    /// The deadline tree-kills the leader AND a grandchild that provably ran.
+    ///
+    /// The grandchild writes its own pid before the deadline can matter, so
+    /// the test asserts on that exact pid. The deadline itself is wall-clock by
+    /// nature: if a loaded host has not even started the grandchild when it
+    /// fires, that attempt proves nothing, so it is re-run with a 4x longer
+    /// deadline, and fails loud if the grandchild never ran at all.
     #[tokio::test]
     async fn timeout_kills_process_and_all_descendants() {
-        let (_tmp, dir) = seeded("h3-timeout").await;
-        let marker = "hylla_h3_timeout_marker_zzz";
-        // Parent sh forks a long-lived grandchild `sleep`, then `wait`s on it —
-        // so both parent and descendant outlive the deadline. The marker rides in
-        // the sh -c arg (matched by pgrep -f). The grandchild's own cmdline is
-        // just `sleep <N>`, so N is a test-unique magic duration to make the
-        // descendant pgrep-able without colliding with other parallel tests.
-        let script = format!("sleep 98701 & echo forked $!; wait # {marker}");
-        let r = req(&dir, vec!["sh", "-c", &script], 300);
+        let mut timeout_ms = 1_000u64;
+        for attempt in 1..=3 {
+            let (_tmp, dir) = seeded(&format!("h3-timeout-{attempt}")).await;
+            let pids = tempfile::tempdir().expect("pid tempdir");
+            let leader_file = pids.path().join("leader");
+            let gc_file = pids.path().join("grandchild");
+            let script = leader_with_grandchild(&leader_file, &gc_file);
+            let r = req(&dir, vec!["sh", "-c", &script], timeout_ms);
 
-        assert_eq!(pgrep_count(marker).await, 0, "no stragglers pre-run");
+            let result = SpawnEngine::new(1)
+                .run(r, Box::new(RawLineParser), CancellationToken::new())
+                .await;
+            // Armed before any assertion, so a failed kill never leaks.
+            let _guard = KillOnPanic(
+                [&leader_file, &gc_file]
+                    .into_iter()
+                    .filter(|f| f.exists())
+                    .map(|f| read_pid(f))
+                    .collect(),
+            );
+            let out = result.expect("run");
+            assert_eq!(out.status, OutcomeStatus::TimedOut);
+            assert_eq!(out.exit_code, None);
 
-        let out = SpawnEngine::new(1)
-            .run(r, Box::new(RawLineParser), CancellationToken::new())
-            .await
-            .expect("run");
-        assert_eq!(out.status, OutcomeStatus::TimedOut);
-        assert_eq!(out.exit_code, None);
-
-        // The sh parent is gone. Assert the grandchild is dead too: pgrep the
-        // test-unique sleep duration.
-        let grandchild = pgrep_count("sleep 98701").await;
-        assert_eq!(grandchild, 0, "descendant sleep must be tree-killed");
+            if !(leader_file.exists() && gc_file.exists()) {
+                timeout_ms *= 4;
+                continue;
+            }
+            let leader = read_pid(&leader_file);
+            let grandchild = read_pid(&gc_file);
+            assert!(
+                !pid_alive(leader),
+                "leader {leader} must be killed AND reaped before run() returns"
+            );
+            wait_pid_gone(grandchild, "tree-killed grandchild").await;
+            return;
+        }
+        panic!("the grandchild never started in three attempts (deadlines 1 s, 4 s, 16 s)");
     }
 
     #[tokio::test]
@@ -1119,145 +1253,199 @@ mod tests {
         // group, so the sleeper leaked (falsifying the "all descendants reaped"
         // docstring). Post-fix the group is SIGKILLed on clean exit too.
         let (_tmp, dir) = seeded("h3-cleanexit-orphan").await;
-        // Test-unique magic duration ⇒ the orphan is identifiable without pkill -f.
-        let dur = 97313u32;
-        let script = format!("sleep {dur} & echo $!; exit 0");
-        let r = req(&dir, vec!["sh", "-c", &script], 10_000);
+        let pids = tempfile::tempdir().expect("pid tempdir");
+        let gc_file = pids.path().join("grandchild");
+        // The leader exits only once the grandchild has written its own pid, so
+        // the orphan provably exists when the leader's exit is reported.
+        let script = format!(
+            "sh -c \"{gc} && exec sleep 600\" & while test ! -e '{f}'; do sleep 0.01; done; exit 0",
+            gc = report_pid("\\$$", &gc_file),
+            f = gc_file.display(),
+        );
+        let r = req(&dir, vec!["sh", "-c", &script], 60_000);
 
-        let out = SpawnEngine::new(1)
+        let result = SpawnEngine::new(1)
             .run(r, Box::new(RawLineParser), CancellationToken::new())
-            .await
-            .expect("run");
+            .await;
+        // Armed before any assertion: a run that failed to kill the orphan
+        // must not leave it running after the test.
+        let grandchild = read_pid(&gc_file);
+        let _guard = KillOnPanic(vec![grandchild]);
+        let out = result.expect("run");
         assert_eq!(out.status, OutcomeStatus::Success);
-
-        // The forked PID rode stdout → first Raw event's `line`.
-        let forked_pid: i32 = out
-            .events
-            .iter()
-            .find_map(|e| match e {
-                RunEvent::Raw { value } => value
-                    .get("line")
-                    .and_then(Value::as_str)
-                    .and_then(|s| s.trim().parse().ok()),
-                _ => None,
-            })
-            .expect("forked pid printed on stdout");
-
-        // SIGKILL delivery + init reap is async; poll the EXACT pid briefly.
-        let mut alive = true;
-        for _ in 0..40 {
-            if !pid_alive(forked_pid).await {
-                alive = false;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        if alive {
-            // Clean up ONLY this exact pid — never a pattern.
-            let _ = Command::new("kill")
-                .arg("-9")
-                .arg(forked_pid.to_string())
-                .status()
-                .await;
-        }
-        assert!(
-            !alive,
-            "forked descendant pid {forked_pid} leaked after clean exit"
-        );
-        // Secondary check via the unique duration (no pattern-kill).
-        assert_eq!(
-            pgrep_count(&format!("sleep {dur}")).await,
-            0,
-            "no straggler by unique sleep duration"
-        );
+        // SIGKILL delivery and the reparented reap are async: wait for the
+        // exact pid to go, bounded only by the loud rendezvous deadline.
+        wait_pid_gone(grandchild, "orphaned grandchild after clean exit").await;
     }
 
+    /// Cancelling a RUNNING child tree-kills it. The cancel fires only after the
+    /// leader and its grandchild have each reported their own pid and both are
+    /// seen alive, so the queued-cancel path cannot answer for this one.
     #[tokio::test]
-    async fn cancellation_kills_and_reports_cancelled() {
+    async fn cancelling_a_running_child_kills_its_whole_tree() {
         let (_tmp, dir) = seeded("h3-cancel").await;
-        let r = req(&dir, vec!["sh", "-c", "sleep 90"], 60_000);
+        let pids = tempfile::tempdir().expect("pid tempdir");
+        let leader_file = pids.path().join("leader");
+        let gc_file = pids.path().join("grandchild");
+        let script = leader_with_grandchild(&leader_file, &gc_file);
+        // The deadline is far past the rendezvous bound, so only the cancel
+        // can end this run.
+        let r = req(&dir, vec!["sh", "-c", &script], 600_000);
         let cancel = CancellationToken::new();
         let engine = SpawnEngine::new(1);
 
         let child_cancel = cancel.clone();
-        let handle = tokio::spawn(async move {
-            engine
-                .run(r, Box::new(RawLineParser), child_cancel)
-                .await
-                .expect("run")
-        });
-        // Let the process actually start, then cancel.
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        let handle =
+            tokio::spawn(async move { engine.run(r, Box::new(RawLineParser), child_cancel).await });
+        let leader = reported_pid(&leader_file).await;
+        let grandchild = reported_pid(&gc_file).await;
+        let _guard = KillOnPanic(vec![leader, grandchild]);
+        assert!(pid_alive(leader), "leader {leader} running before cancel");
+        assert!(
+            pid_alive(grandchild),
+            "grandchild {grandchild} running before cancel"
+        );
+        assert!(!handle.is_finished(), "run still live before cancel");
+
         cancel.cancel();
 
-        let out = handle.await.expect("join");
+        let out = tokio::time::timeout(RENDEZVOUS_DEADLINE, handle)
+            .await
+            .expect("a cancelled run returns")
+            .expect("join")
+            .expect("run");
         assert_eq!(out.status, OutcomeStatus::Cancelled);
         assert_eq!(out.exit_code, None);
+        assert!(
+            !pid_alive(leader),
+            "leader {leader} must be killed AND reaped before run() returns"
+        );
+        wait_pid_gone(grandchild, "cancelled grandchild").await;
+    }
+
+    /// Pids that started and have not ended, in start order, from a run log
+    /// of `start <pid>` / `end <pid>` lines.
+    fn live_children(log: &std::path::Path) -> Vec<i32> {
+        let text = std::fs::read_to_string(log).expect("read run log");
+        let mut live = Vec::new();
+        for line in text.lines() {
+            let (kind, pid) = line
+                .split_once(' ')
+                .unwrap_or_else(|| panic!("bad run-log line {line:?}"));
+            let pid: i32 = pid.parse().expect("run-log pid");
+            match kind {
+                "start" => live.push(pid),
+                "end" => live.retain(|&p| p != pid),
+                _ => panic!("bad run-log line {line:?}"),
+            }
+        }
+        live
+    }
+
+    /// Largest number of children alive at once over a whole run log.
+    /// Children append `end` before they exit and the engine admits the next
+    /// run only after it reaps the last, so log order is causal order.
+    fn max_overlap(log: &std::path::Path) -> usize {
+        let text = std::fs::read_to_string(log).expect("read run log");
+        let (mut live, mut max) = (0usize, 0usize);
+        for line in text.lines() {
+            if line.starts_with("start ") {
+                live += 1;
+                max = max.max(live);
+            } else {
+                live -= 1;
+            }
+        }
+        max
+    }
+
+    /// Drive `total` runs through an engine bounded at `limit`, and return
+    /// the largest number of children the run log shows alive at once.
+    ///
+    /// Each child logs `start <pid>`, holds its slot until the test releases
+    /// it by pid, then logs `end <pid>` and exits. Before each release the
+    /// test waits until EVERY unfinished run is either a live child or
+    /// counted by [`SpawnEngine::queued`]. In that state nothing is between
+    /// the two, so the live count is exact, not sampled: it must equal
+    /// `min(limit, unfinished)`. An engine that ignored its bound would reach
+    /// that state only with every run live, and fail the equality.
+    async fn max_live_children(limit: usize, total: usize) -> usize {
+        let engine = SpawnEngine::new(limit);
+        let shared = tempfile::tempdir().expect("shared tempdir");
+        let log = shared.path().join("runs.log");
+        std::fs::write(&log, b"").expect("create run log");
+        let release = shared.path().join("release");
+        std::fs::create_dir(&release).expect("create release dir");
+        let script = format!(
+            "printf 'start %s\\n' $$ >> '{log}'; \
+             while test ! -e '{rel}/'$$; do sleep 0.01; done; \
+             printf 'end %s\\n' $$ >> '{log}'",
+            log = log.display(),
+            rel = release.display(),
+        );
+
+        // Each run gets its OWN seeded dir — SeededRunDir's Drop-GC removes the
+        // run tree, so a shared/cloned dir would nuke siblings' transcripts.
+        let mut set = tokio::task::JoinSet::new();
+        for i in 0..total {
+            let (tmp, d) = seeded(&format!("h3-conc-{limit}-{i}")).await;
+            let (e, script) = (engine.clone(), script.clone());
+            set.spawn(async move {
+                let _tmp = tmp;
+                let r = req(&d, vec!["sh", "-c", &script], 600_000);
+                e.run(r, Box::new(RawLineParser), CancellationToken::new())
+                    .await
+            });
+        }
+
+        let mut unfinished = total;
+        while unfinished > 0 {
+            let start = Instant::now();
+            let live = loop {
+                let live = live_children(&log);
+                if live.len() + engine.queued() == unfinished {
+                    break live;
+                }
+                assert!(
+                    start.elapsed() < RENDEZVOUS_DEADLINE,
+                    "runs never settled into live or queued: live {live:?}, queued {}, \
+                     unfinished {unfinished}",
+                    engine.queued()
+                );
+                tokio::time::sleep(POLL).await;
+            };
+            assert_eq!(
+                live.len(),
+                limit.min(unfinished),
+                "live children {live:?} with {} queued, limit {limit}",
+                engine.queued()
+            );
+
+            std::fs::write(release.join(live[0].to_string()), b"").expect("release child");
+            let out = tokio::time::timeout(RENDEZVOUS_DEADLINE, set.join_next())
+                .await
+                .expect("released run returns")
+                .expect("a run is still in the set")
+                .expect("join")
+                .expect("run");
+            assert_eq!(out.status, OutcomeStatus::Success);
+            unfinished -= 1;
+        }
+        assert_eq!(engine.queued(), 0, "no run left counted as queued");
+        max_overlap(&log)
     }
 
     #[tokio::test]
     async fn concurrency_is_bounded_by_the_semaphore() {
-        // Test-unique sleep duration = the pgrep marker, ANCHORED (`^…$`) so it
-        // counts ONLY the leaf `sleep` process, never an `sh` wrapper. Rationale:
-        // `sh -c 'sleep N'` is USUALLY exec-optimized in place (cmdline becomes
-        // exactly `sleep 90011`), but under load macOS `sh` may instead fork a
-        // `/bin/sh -c sleep 90011` parent + a `sleep 90011` child — an unanchored
-        // substring match then counts BOTH per run, double-counting live children
-        // and spuriously failing the `<= limit` assertion (observed flake). The
-        // anchor matches only the argv `sleep 90011`, so the count is exactly one
-        // live child per run regardless of sh's exec-vs-fork choice. N must not
-        // collide with other parallel tests.
-        let marker = "^sleep 90011$";
-        let limit = 2usize;
-        let total = 5usize;
-        let engine = SpawnEngine::new(limit);
+        assert_eq!(max_live_children(2, 5).await, 2);
+    }
 
-        // Each run gets its OWN seeded dir — SeededRunDir's Drop-GC removes the
-        // run tree, so a shared/cloned dir would nuke siblings' transcripts.
-        let mut dirs = Vec::new();
-        for i in 0..total {
-            dirs.push(seeded(&format!("h3-conc-{i}")).await);
-        }
-
-        // All runs block on the same long `sleep`; with `limit` permits at most
-        // `limit` children are ever live simultaneously.
-        let cancel = CancellationToken::new();
-        let mut set = tokio::task::JoinSet::new();
-        for (_tmp, d) in dirs {
-            let e = engine.clone();
-            let c = cancel.clone();
-            set.spawn(async move {
-                // Keep the tempdir alive for the run's duration.
-                let _tmp = _tmp;
-                let r = req(&d, vec!["sh", "-c", "sleep 90011"], 60_000);
-                e.run(r, Box::new(RawLineParser), c).await
-            });
-        }
-
-        // Poll live child count; the max observed must never exceed `limit`.
-        let mut max_seen = 0usize;
-        for _ in 0..15 {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            let n = pgrep_count(marker).await;
-            max_seen = max_seen.max(n);
-        }
-
-        cancel.cancel();
-        while let Some(res) = set.join_next().await {
-            let out = res.expect("join").expect("run");
-            assert_eq!(out.status, OutcomeStatus::Cancelled);
-        }
-
-        assert!(
-            max_seen <= limit,
-            "observed {max_seen} concurrent children, limit was {limit}"
-        );
-        assert!(
-            max_seen >= 2,
-            "expected the semaphore to admit up to the limit, saw only {max_seen}"
-        );
-        // All children reaped after cancel.
-        assert_eq!(pgrep_count(marker).await, 0, "no leaked children");
+    /// Positive control for the instrument above: given room for every run,
+    /// it does see them all alive at once, so a `2` from the bounded case is
+    /// the semaphore and not a blind instrument.
+    #[tokio::test]
+    async fn concurrency_instrument_sees_every_run_when_unbounded() {
+        assert_eq!(max_live_children(5, 5).await, 5);
     }
 
     /// Acceptance-(4): the bounded reap helper's TIMEOUT leg against a REAL,
@@ -1297,73 +1485,75 @@ mod tests {
             .expect("reap after SIGKILL");
         assert!(!status.success(), "killed child is not a success exit");
 
-        // Exact-pid liveness poll ⇒ no leak (never a pattern match).
-        let mut alive = true;
-        for _ in 0..40 {
-            if !pid_alive(pid).await {
-                alive = false;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        assert!(!alive, "reaped pid {pid} must be gone");
+        // Reaped by the wait above, so the exact pid is gone at once.
+        assert!(!pid_alive(pid), "reaped pid {pid} must be gone");
     }
 
-    /// Acceptance-(3): a request cancelled WHILE QUEUED on the semaphore never
-    /// spawns a process. One permit, held by a blocker; a second run queues on
-    /// acquire; cancel it while queued ⇒ it returns `Cancelled` with EMPTY events
-    /// and its argv marker NEVER appears in the process table (pgrep == 0 both
-    /// during the queue wait and after).
+    /// A request cancelled WHILE QUEUED never tries to start a process.
+    ///
+    /// One permit, held by a blocker whose child has reported its pid. The
+    /// second run is cancelled only once the engine counts it as queued. Its
+    /// program does not exist, so ANY spawn attempt would come back as
+    /// `SpawnError::Spawn`; an `Ok(Cancelled)` with nothing captured means the
+    /// engine never tried. No process-table scan is involved.
     #[tokio::test]
     async fn queued_cancelled_request_never_starts_a_process() {
         let engine = SpawnEngine::new(1);
+        let pids = tempfile::tempdir().expect("pid tempdir");
+        let blocker_file = pids.path().join("blocker");
 
         // Blocker occupies the single permit for the whole test.
         let (_tmp0, d0) = seeded("h3-q-blocker").await;
         let cancel0 = CancellationToken::new();
         let (e0, c0) = (engine.clone(), cancel0.clone());
+        let script0 = format!("{}; exec sleep 600", report_own_pid(&blocker_file));
         let blocker = tokio::spawn(async move {
             let _tmp0 = _tmp0;
-            let r = req(&d0, vec!["sh", "-c", "sleep 90"], 60_000);
+            let r = req(&d0, vec!["sh", "-c", &script0], 600_000);
             e0.run(r, Box::new(RawLineParser), c0).await
         });
-        tokio::time::sleep(Duration::from_millis(200)).await; // ensure permit taken
+        let blocker_pid = reported_pid(&blocker_file).await;
+        let _guard = KillOnPanic(vec![blocker_pid]);
 
-        // Queued run: its unique marker must never reach the process table.
-        let marker = "hylla_q_marker_never_runs_91733";
         let (_tmp1, d1) = seeded("h3-q-queued").await;
         let cancel1 = CancellationToken::new();
         let (e1, c1) = (engine.clone(), cancel1.clone());
         let queued = tokio::spawn(async move {
             let _tmp1 = _tmp1;
-            let script = format!("echo started; sleep 91733 # {marker}");
-            let r = req(&d1, vec!["sh", "-c", &script], 60_000);
+            let r = req(
+                &d1,
+                vec!["/nonexistent/hylla-queued-run-never-execs"],
+                600_000,
+            );
             e1.run(r, Box::new(RawLineParser), c1).await
         });
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert_eq!(
-            pgrep_count(marker).await,
-            0,
-            "queued run must not spawn while blocked on the permit"
-        );
+        wait_until("second run counted as queued", || engine.queued() == 1).await;
+        assert!(pid_alive(blocker_pid), "blocker still holds the permit");
 
         cancel1.cancel();
-        let out = queued.await.expect("join queued").expect("run");
+        let out = tokio::time::timeout(RENDEZVOUS_DEADLINE, queued)
+            .await
+            .expect("queued cancel returns while the permit is still held")
+            .expect("join queued")
+            .expect("a queued cancel never attempts the spawn");
         assert_eq!(out.status, OutcomeStatus::Cancelled);
+        assert_eq!(out.exit_code, None);
+        assert!(out.events.is_empty(), "events: {:?}", out.events);
+        assert_eq!(out.stderr, CapturedStderr::default());
+        assert_eq!(engine.queued(), 0, "the cancelled run left the queue");
         assert!(
-            out.events.is_empty(),
-            "cancelled-while-queued run produced no output: {:?}",
-            out.events
-        );
-        assert_eq!(
-            pgrep_count(marker).await,
-            0,
-            "queued cancelled run must never have started a process"
+            pid_alive(blocker_pid),
+            "the queued cancel returned while the blocker still ran"
         );
 
-        // Release the blocker.
         cancel0.cancel();
-        let _ = blocker.await.expect("join blocker");
+        let out0 = tokio::time::timeout(RENDEZVOUS_DEADLINE, blocker)
+            .await
+            .expect("cancelled blocker returns")
+            .expect("join blocker")
+            .expect("blocker run");
+        assert_eq!(out0.status, OutcomeStatus::Cancelled);
+        assert!(!pid_alive(blocker_pid), "blocker {blocker_pid} reaped");
     }
 
     /// SIGKILL-on-drop guard for the `setsid`-escaped test pid. WHY a drop guard
@@ -1440,15 +1630,7 @@ mod tests {
 
         // Confirm the recorded pid is gone. `EscapedPidGuard::new` above already
         // issued a synchronous SIGKILL, so this just polls for the reap.
-        let mut alive = true;
-        for _ in 0..40 {
-            if !pid_alive(escaped).await {
-                alive = false;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        assert!(!alive, "escaped pid {escaped} must be cleaned up");
+        wait_pid_gone(escaped, "escaped setsid descendant").await;
     }
 
     #[tokio::test]

@@ -11,7 +11,7 @@ import { noticesUndeclared } from "./tauri-shell-bridge";
  *
  * WHAT IT COSTS, and it is load-bearing for what a spec may claim: with this installed,
  * `isTauriRuntime()` is TRUE, so `createHyllaClient()` takes the TAURI transport and every Hylla
- * call goes to `invoke` — which answers `null` here. **A spec using this stub therefore cannot
+ * call goes to `invoke` — which answers `null` here for every call it does not name. **A spec using this stub therefore cannot
  * assert anything about a real backend answer on the workspace shell.** Assert reach and render;
  * prove backend behaviour with the narrow instrument instead (HYLLA.md §9).
  *
@@ -32,9 +32,36 @@ export async function installTauriStub(page: Page): Promise<void> {
       currentWebview: { windowLabel: "main", label: "main" },
     };
     const callbacks = new Map<number, (data: unknown) => unknown>();
+    // Every app store starts empty and keeps what the page writes, as the
+    // bridge's do (`installTauriShellBridge`); a flat `null` for its entries
+    // breaks the spaces, sessions and agents stores' boot.
+    const appStores = new Map<string, Map<string, unknown>>();
+    const appStore = (cmd: string, args: Record<string, unknown>) => {
+      const name = args.store as string;
+      const values = appStores.get(name) ?? new Map<string, unknown>();
+      appStores.set(name, values);
+      const key = args.key as string;
+      switch (cmd) {
+        case "hylla_app_store_entries":
+          return [...values.entries()];
+        case "hylla_app_store_get":
+          return values.get(key) ?? null;
+        case "hylla_app_store_set":
+          values.set(key, args.value);
+          return null;
+        case "hylla_app_store_delete":
+          return values.delete(key);
+        default:
+          throw new Error(`e2e stub has no app store command ${cmd}`);
+      }
+    };
     // The store plugin shapes its replies per-command (arrays for entries/keys/values, a
     // [value, exists] tuple for get); a flat `null` breaks destructuring on mount.
-    w.__TAURI_INTERNALS__.invoke = async (cmd: string) => {
+    w.__TAURI_INTERNALS__.invoke = async (
+      cmd: string,
+      args?: Record<string, unknown>,
+    ) => {
+      if (cmd.startsWith("hylla_app_store_")) return appStore(cmd, args ?? {});
       switch (cmd) {
         case "plugin:store|entries":
         case "plugin:store|keys":
@@ -59,6 +86,12 @@ export async function installTauriStub(page: Page): Promise<void> {
         // terminal service holds none.
         case "pty_sessions":
           return [];
+        // `Detached` in src-tauri/src/modules/pty/mod.rs: no shell is live
+        // and none was closed. `stopped` is the desktop's word when it cannot
+        // tell a restart, and here there is nothing to tell.
+        case "pty_detach_all":
+        case "pty_shells_read":
+          return { live: [], closed: [], ended: "stopped" };
         // No project is open, and this page opens none.
         case "hylla_open_project":
           return { project: null };

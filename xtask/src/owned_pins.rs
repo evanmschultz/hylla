@@ -672,7 +672,7 @@ future-owned = { git = "git@github.com:hylla-io/notyetbuilt.git", branch = "main
     fn the_real_workspace_declares_owned_git_deps() {
         // The guard must find the set on the real tree; an empty set would make every
         // other assertion here vacuous.
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let root = Path::new(crate::test_package_dir()).parent().unwrap();
         let deps = collect_owned_deps(root).unwrap();
         assert!(!deps.is_empty(), "no owned git deps found in {root:?}");
         assert!(deps.iter().all(|d| d.url.contains(OWNED_ORG)));

@@ -784,11 +784,11 @@ def step(name: str, cmd: list[str], cwd: Path, env: dict | None = None,
 
 
 def gate_pass_refusal(sha: str) -> str | None:
-    """Why `sha` may not be sent, or None when the §2.1 gate recorded a PASS on exactly it.
+    """Refuse unless the exact commit has a gate PASS that includes full local e2e evidence.
 
-    The gate records each PASS against the clean tree it ran on, naming the commit (DL-676 item 4,
-    xtask/src/gate_stamp.rs). A PASS on another commit with the same tree is not this commit's:
-    DL-675 item 4 asks for the gate on what is sent."""
+    A matching tree alone cannot prove that the commit being sent passed the local matrix.
+    Legacy records lack the scope needed to trust their tier names.
+    """
     tree = run(["git", "rev-parse", f"{sha}^{{tree}}"], REPO)
     common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], REPO)
     if tree.returncode or common.returncode:
@@ -804,12 +804,18 @@ def gate_pass_refusal(sha: str) -> str | None:
     except (OSError, ValueError) as e:
         return f"the gate record {path} cannot be read ({e}); {how}"
     passes = doc.get("passes") if isinstance(doc, dict) else None
-    if doc.get("tree") != tree.stdout.strip() or not isinstance(passes, list):
+    if not isinstance(doc, dict) or doc.get("schema") != 2 or \
+            doc.get("tree") != tree.stdout.strip() or not isinstance(passes, list):
         return f"the gate record {path} is not a record of tree {tree.stdout.strip()}; {how}"
     heads = [p.get("head") for p in passes if isinstance(p, dict)]
     if sha not in heads:
         seen = ", ".join(sorted({str(h)[:12] for h in heads})) or "none"
         return (f"the gate passed this tree on {seen}, never on {sha[:12]} itself; {how}")
+    if not any(isinstance(p, dict) and p.get("head") == sha
+               and isinstance(p.get("tiers"), list) and "e2e-full" in p["tiers"]
+               for p in passes):
+        return (f"no e2e-full PASS is recorded on {sha[:12]}; run the full local gate with "
+                f"GATE_HEAVY=e2e until GATE_RESULT: PASS before opening a pull request")
     return None
 
 

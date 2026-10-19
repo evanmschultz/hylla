@@ -1209,11 +1209,12 @@ mod tests {
     /// a refusal and the board can never say one item two ways.
     #[test]
     fn plain_words_match_the_apps_pairs() {
-        let vectors: serde_json::Value = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../app/src/modules/markdown/plain-words-vectors.json"
-        )))
-        .expect("the shared pairs are JSON");
+        let path = hylla_config::source_root::test_workspace_root()
+            .expect("runtime workspace")
+            .join("app/src/modules/markdown/plain-words-vectors.json");
+        let vectors: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).expect("read the shared pairs"))
+                .expect("the shared pairs are JSON");
         let pairs = vectors["pairs"].as_array().expect("a list of pairs");
         assert!(!pairs.is_empty(), "the shared file holds no pairs");
         for pair in pairs {

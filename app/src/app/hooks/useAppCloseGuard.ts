@@ -1,5 +1,6 @@
 import type { Tab } from "@/modules/tabs";
-import { leafHasForegroundProcess, leafIds } from "@/modules/terminal";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   type RefObject,
@@ -8,62 +9,177 @@ import {
   useRef,
   useState,
 } from "react";
+import { toast } from "sonner";
 
-async function anyTerminalBusy(tabs: Tab[]): Promise<boolean> {
-  const leaves = tabs.flatMap((t) =>
-    t.kind === "terminal" ? leafIds(t.paneTree) : [],
-  );
-  if (leaves.length === 0) return false;
-  const checks = await Promise.all(leaves.map(leafHasForegroundProcess));
-  return checks.some(Boolean);
+/** `ASK_EVENT` in `src-tauri/src/quit_guard.rs`. */
+export const QUIT_ASK_EVENT = "hylla:quit-asked";
+
+/**
+ * Why the app is quitting, as `Reason::word` in `src-tauri/src/quit_guard.rs`
+ * says it: a person's own quit, or the Mac shutting down, restarting or
+ * logging out, where macOS ends the terminals too.
+ */
+export const QUIT_REASONS = ["quit", "shutdown", "restart", "logout"] as const;
+export type QuitReason = (typeof QUIT_REASONS)[number];
+
+/**
+ * The reason a quit-asked event carries. One with none is a person's quit.
+ * An unknown word is a mismatch with the app; it is logged and read as the
+ * person's quit, so the question still shows.
+ */
+export function quitReasonOf(payload: unknown): QuitReason {
+  if (payload === null || payload === undefined) return "quit";
+  const known = QUIT_REASONS.find((r) => r === payload);
+  if (known) return known;
+  console.error("quit question: the app named an unknown reason:", payload);
+  return "quit";
 }
 
+/** What "Quit Hylla?" tells the person. */
 export type AppCloseBlocker = {
+  reason: QuitReason;
   dirtyEditors: number;
-  busyTerminal: boolean;
+  /** Terminals the quit ends; `null` when the app could not say. */
+  endingTerminals: number | null;
+  /** Why the app could not say, when it could not. */
+  countError?: string;
 };
 
-export function useAppCloseGuard(tabsRef: RefObject<Tab[]>) {
+/** How the page reaches the app to ask before a quit. */
+export interface QuitClient {
+  /** Closing the window; the close is held, never carried out here. */
+  onCloseRequested(ask: () => void): Promise<() => void>;
+  /**
+   * Cmd-Q, the menu's Quit, the Dock's Quit, or the Mac shutting down,
+   * restarting or logging out, held by the app, with its reason.
+   */
+  onQuitAsked(ask: (reason: QuitReason) => void): Promise<() => void>;
+  /** Tells the app this page asks from now on. */
+  ready(): Promise<void>;
+  /** How many terminals a quit now would end. */
+  endingTerminals(): Promise<number>;
+  /** Quits, the person having said so. */
+  quit(): Promise<void>;
+  /**
+   * The person said Cancel: the window they kept is theirs as it is now, so
+   * the app forgets the frame it kept from before the question.
+   */
+  cancelled(): Promise<void>;
+}
+
+export const tauriQuitClient: QuitClient = {
+  onCloseRequested: (ask) =>
+    getCurrentWindow().onCloseRequested((event) => {
+      event.preventDefault();
+      ask();
+    }),
+  onQuitAsked: (ask) =>
+    listen<unknown>(QUIT_ASK_EVENT, (e) => ask(quitReasonOf(e.payload))),
+  ready: () => invoke<void>("app_quit_guard_ready"),
+  endingTerminals: () => invoke<number>("pty_quit_ends"),
+  quit: () => invoke<void>("app_quit"),
+  cancelled: () => invoke<void>("app_quit_cancelled"),
+};
+
+/**
+ * Asks before every quit a person starts: closing the window, Cmd-Q, the
+ * menu's Quit, the Dock's Quit. Off where there is no quit to ask about.
+ */
+export function useAppCloseGuard(
+  tabsRef: RefObject<Tab[]>,
+  { enabled = true, client = tauriQuitClient } = {},
+) {
   const [pendingAppClose, setPendingAppClose] =
     useState<AppCloseBlocker | null>(null);
-  const forceClose = useRef(false);
+  const live = useRef(true);
+  /** A question is open and unanswered. */
+  const asking = useRef(false);
+
+  const ask = useCallback(
+    async (reason: QuitReason) => {
+      let endingTerminals: number | null = null;
+      let countError: string | undefined;
+      try {
+        endingTerminals = await client.endingTerminals();
+      } catch (e) {
+        countError = String(e);
+      }
+      // Counted after the await so edits made during it are seen.
+      const dirtyEditors = tabsRef.current.filter(
+        (t) => t.kind === "editor" && t.dirty,
+      ).length;
+      if (live.current) {
+        asking.current = true;
+        setPendingAppClose({
+          reason,
+          dirtyEditors,
+          endingTerminals,
+          countError,
+        });
+      }
+    },
+    [client, tabsRef],
+  );
 
   useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    let disposed = false;
-    void getCurrentWindow()
-      .onCloseRequested(async (event) => {
-        if (forceClose.current) return;
-        event.preventDefault();
-        const busyTerminal = await anyTerminalBusy(tabsRef.current);
-        // Count after the await so edits made during the IPC check are seen.
-        const dirtyEditors = tabsRef.current.filter(
-          (t) => t.kind === "editor" && t.dirty,
-        ).length;
-        if (dirtyEditors > 0 || busyTerminal) {
-          setPendingAppClose({ dirtyEditors, busyTerminal });
-        } else {
-          forceClose.current = true;
-          void getCurrentWindow().close();
+    if (!enabled) return;
+    live.current = true;
+    const stops = [
+      // Closing the window is the person's own quit.
+      client.onCloseRequested(() => void ask("quit")),
+      client.onQuitAsked((reason) => void ask(reason)),
+    ];
+    // Only once both listen does the app hold a quit for this page to ask.
+    void Promise.all(stops).then(
+      async () => {
+        if (!live.current) return;
+        try {
+          await client.ready();
+          // Read by the real-app suite: a quit sent before this goes through.
+          document.documentElement.dataset.quitGuard = "armed";
+        } catch (e) {
+          console.error("quit question not armed:", e);
+          toast.error("Quitting will not ask first", {
+            description: String(e),
+          });
         }
-      })
-      .then((un) => {
-        if (disposed) un();
-        else unlisten = un;
-      });
+      },
+      (e) => console.error("quit question not listening:", e),
+    );
     return () => {
-      disposed = true;
-      unlisten?.();
+      live.current = false;
+      delete document.documentElement.dataset.quitGuard;
+      for (const stop of stops) {
+        stop.then(
+          (unlisten) => unlisten(),
+          () => {},
+        );
+      }
     };
-  }, [tabsRef]);
+  }, [enabled, client, ask]);
 
   const confirmAppClose = useCallback(() => {
+    asking.current = false;
     setPendingAppClose(null);
-    forceClose.current = true;
-    void getCurrentWindow().close();
-  }, []);
+    client.quit().catch((e) => {
+      console.error("quit failed:", e);
+      toast.error("Hylla did not quit", { description: String(e) });
+    });
+  }, [client]);
 
-  const cancelAppClose = useCallback(() => setPendingAppClose(null), []);
+  const cancelAppClose = useCallback(() => {
+    setPendingAppClose(null);
+    // The dialog closing after Quit, or a second close of one Cancel, is no
+    // Cancel: only a question still open is answered here.
+    if (!asking.current) return;
+    asking.current = false;
+    client.cancelled().catch((e) => {
+      console.error("quit cancel not told:", e);
+      toast.error("Hylla may open at an old window size", {
+        description: String(e),
+      });
+    });
+  }, [client]);
 
   return { pendingAppClose, confirmAppClose, cancelAppClose };
 }

@@ -85,7 +85,7 @@ use std::path::{Path, PathBuf};
 const SKIP: [&str; 1] = ["endpoint.rs"];
 
 fn analytics_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    Path::new(hylla_test_support::test_package_dir_str())
         .join("src")
         .join("analytics")
 }

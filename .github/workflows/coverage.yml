@@ -1,4 +1,4 @@
-# Hylla nightly coverage — SEPARATE workflow on purpose.
+# Hylla weekly coverage — SEPARATE workflow on purpose.
 #
 # Coverage lived in ci.yml until 2026-07-14. A scheduled run uses the default
 # branch ref, so it shared ci.yml's `ci-ci-refs/heads/main` concurrency group
@@ -28,8 +28,8 @@ name: coverage
 
 on:
     schedule:
-        # Nightly 03:00 UTC.
-        - cron: "0 3 * * *"
+        # Weekly, Monday 03:00 UTC: before MVP the weekly trend is enough (DL-716).
+        - cron: "0 3 * * 1"
     workflow_dispatch:
 
 permissions: read-all
@@ -49,7 +49,7 @@ env:
 
 jobs:
     coverage:
-        name: coverage (llvm-cov · nightly)
+        name: coverage (llvm-cov · weekly)
         runs-on: ubuntu-24.04
         # 150min COLD cap: this job's cache key has never been warmed; a cold
         # instrumented build of the 567-dep workspace on 2 cores exceeds the

@@ -798,7 +798,9 @@ def a_repair_on_an_unlocked_phone_does_not_wait_for_unlock():
 
 
 @case
-def declare_runs_after_pairing_through_the_declare_verb():
+def declare_is_saved_before_the_link_admits_the_phone():
+    """An unlocked phone starts its first terminal at once, so a list saved after the unlock
+    reaches it too late: that terminal is refused as not declared."""
     with rig() as r:
         got = pair(r, "--declare", "full-app", "--lane", dt.LANE)
         expect("pair --declare full-app", got, 0)
@@ -806,13 +808,20 @@ def declare_runs_after_pairing_through_the_declare_verb():
         if code:
             return
         saved = r["desktop"].saves()
-        if len(saved) != 2 or saved[1].get("commands") != dt.SHIPPED:
-            return fail(f"pair --declare: saves {saved}")
-        if [saved[1]["enabled"], saved[1]["listen"]] != [True, saved[0]["listen"]]:
-            fail(f"pair --declare did not keep the link it turned on: {saved}")
+        if len(saved) != 2 or any(s.get("commands") != dt.SHIPPED for s in saved):
+            return fail(f"pair --declare: the link was on without the list: saves {saved}")
+        if saved[1].get("enabled") is not True or not saved[1].get("listen"):
+            fail(f"pair --declare did not turn the link on: {saved}")
+        steps = steps_of(r)
+        last_save = max(i for i, s in enumerate(steps)
+                        if s == ("desktop", "remote_link_settings_save"))
+        first_tap = min(i for i, s in enumerate(steps) if s[0] == "tap")
+        if last_save > first_tap:
+            fail("pair --declare: a save came after the phone was touched:\n  "
+                 + "\n  ".join(map(str, steps)))
         if f"declared full-app on app.hylla.test.slot1: {len(dt.SHIPPED)} commands" not in out:
             fail(f"pair --declare did not report the declaration: {out}")
-        # The declaration re-proves the desktop on its own session, after pairing ended its own.
+        # The declaration proves the desktop on its own session, before pairing opens its own.
         d = r["desktop"]
         if len(d.opened) != 2 or d.opened != d.closed:
             fail(f"pair --declare: sessions opened {d.opened}, ended {d.closed}")
@@ -827,11 +836,15 @@ def pair_hands_the_declaration_to_the_one_declare_function():
     import lanes
     calls = []
 
+    held = {}
+
     def fake_declare(repo, job, name, port, root=None):
         calls.append((repo, job, name, port))
+        # Saves nothing, so pair's check that the link came on with the list sees the row as is.
         return {"identifier": "app.hylla.test.slot1", "pid": os.getpid(), "data": "d",
-                "seed": "s", "commands": ["a"]}
+                "seed": "s", "commands": held["desktop"].current.get("commands")}
     with rig() as r:
+        held["desktop"] = r["desktop"]
         saved_env, real = dict(os.environ), lanes.declare
         os.environ.update({k: r["env"][k] for k in ("PATH", LOG_VAR, CONF_VAR)})
         lanes.declare = fake_declare

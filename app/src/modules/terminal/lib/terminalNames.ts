@@ -11,6 +11,8 @@ import { isLinkFailure } from "@/mobile/ipc/routes";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
+import { markClosedThere } from "./closedHere";
+import { terminalsReadAgain } from "./reattach";
 
 export type TerminalSession = {
   id: number;
@@ -29,10 +31,18 @@ export type TerminalSession = {
   ended: number | null;
   /** The terminal service holding it: one per data folder. */
   service: string;
+  /**
+   * The computer's own id, the same on every list it gives: numbers repeat
+   * across computers, so a terminal is its computer and its number.
+   */
+  computer: string;
 };
 
 /** `RENAMED_EVENT` in `src-tauri/src/modules/pty/mod.rs`. */
 export const RENAMED_EVENT = "hylla:pty-renamed";
+
+/** `SESSIONS_EVENT` in `src-tauri/src/modules/pty/mod.rs`: a terminal opened, ended, closed or runs another program. */
+export const SESSIONS_EVENT = "hylla:pty-sessions";
 
 /** The last part of a folder, as a terminal's name shows it. */
 export function folderName(folder: string): string {
@@ -55,30 +65,29 @@ export function describedName(s: TerminalSession): string | null {
 
 /**
  * Every terminal's name: the person's own where they gave one, else its folder
- * and running command, with a number only where two would otherwise read the
- * same. A terminal the service can describe in no way is called by its number.
+ * and running command and its number. The number is the terminal's own,
+ * given once when it opens and never handed out again, so two terminals never
+ * read the same and a close elsewhere never renames one (DL-685 item 3). A
+ * terminal the service can describe in no way is called by its number.
  */
 export function terminalNames(
   sessions: readonly TerminalSession[],
 ): Map<number, string> {
   const names = new Map<number, string>();
-  const described = new Map<string, TerminalSession[]>();
   for (const s of [...sessions].sort((a, b) => a.id - b.id)) {
     if (s.name !== null && s.name.trim() !== "") {
       names.set(s.id, s.name);
       continue;
     }
-    const base =
-      describedName(s) ??
-      (s.ended === null ? `Terminal ${s.id}` : `Ended terminal ${s.id}`);
-    const same = described.get(base) ?? [];
-    same.push(s);
-    described.set(base, same);
-  }
-  for (const [base, same] of described) {
-    same.forEach((s, i) => {
-      names.set(s.id, same.length > 1 ? `${base} ${i + 1}` : base);
-    });
+    const described = describedName(s);
+    names.set(
+      s.id,
+      described !== null
+        ? `${described} ${s.id}`
+        : s.ended === null
+          ? `Terminal ${s.id}`
+          : `Ended terminal ${s.id}`,
+    );
   }
   return names;
 }
@@ -98,6 +107,17 @@ export const useTerminalNames = create<State>(() => ({
   loaded: false,
 }));
 
+let computerListed: string | null = null;
+
+/**
+ * The id of the computer whose list was read last, or null before any list
+ * named one. A list with no terminal names none and changes nothing: the
+ * link it came over is the same computer's.
+ */
+export function listedComputer(): string | null {
+  return computerListed;
+}
+
 /** A terminal's name now, by its number, or its number where none is known. */
 export function terminalName(id: number): string {
   return useTerminalNames.getState().names.get(id) ?? `Terminal ${id}`;
@@ -105,6 +125,37 @@ export function terminalName(id: number): string {
 
 let inFlight: Promise<void> | null = null;
 let again = false;
+
+/**
+ * How long a read of the terminals may take. Past it the read fails loud, so
+ * nothing that waits on it (a tab a phone opened) waits for good on a service
+ * that never answers. The next read tries again.
+ */
+export const TERMINAL_LIST_LIMIT_MS = 10_000;
+
+function listTerminals(): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(
+      () =>
+        reject(
+          new Error(
+            `the terminal service did not answer within ${TERMINAL_LIST_LIMIT_MS / 1000} s`,
+          ),
+        ),
+      TERMINAL_LIST_LIMIT_MS,
+    );
+    invoke<unknown>("pty_sessions").then(
+      (sessions) => {
+        clearTimeout(timer);
+        resolve(sessions);
+      },
+      (e: unknown) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    );
+  });
+}
 
 /**
  * Reads every terminal from the service. One read at a time; a call made
@@ -119,19 +170,26 @@ export function refreshTerminalNames(): Promise<void> {
     do {
       again = false;
       try {
-        const sessions = await invoke<unknown>("pty_sessions");
+        const sessions = await listTerminals();
         // The answer crosses a process boundary: anything but a list is the
         // service's fault, named as such rather than as a crash further in.
         if (!Array.isArray(sessions))
           throw new Error(
             `pty_sessions answered ${JSON.stringify(sessions)}, not a list of terminals`,
           );
+        const named = (sessions as Partial<TerminalSession>[]).find(
+          (s) => typeof s.computer === "string",
+        )?.computer;
+        if (named !== undefined) computerListed = named;
         useTerminalNames.setState({
           sessions,
           names: terminalNames(sessions),
           error: null,
           loaded: true,
         });
+        // The service answered which terminals run: a banner saying they
+        // could not be read is no longer true.
+        terminalsReadAgain();
       } catch (e) {
         // The phone's link is away or coming back: its banner says so, the
         // names shown stay, and the list is read again once the link is live.
@@ -188,12 +246,25 @@ export function resetTerminalModes(id: number): Promise<void> {
   return invoke("pty_reset_modes", { id });
 }
 
+/**
+ * A terminal the computer says a person closed: anywhere, or with `exit`.
+ * Marked before the list that drops it is read, so its tab here goes as a
+ * close, in plain words, never as a terminal lost (DL-685 item 2).
+ */
+export function noteClosed(payload: unknown): void {
+  const told = payload as { id?: unknown; closed?: unknown } | null;
+  if (told?.closed !== true || !Number.isSafeInteger(told.id)) return;
+  if (computerListed === null) return;
+  markClosedThere(computerListed, told.id as number);
+}
+
 let started = false;
 
 /**
  * Keeps the names current for the life of the page: read now, again whenever
- * a terminal is renamed anywhere, when the window comes back, and when a
- * phone's link comes back up.
+ * a terminal is renamed anywhere or the service says one changed, when the
+ * window comes back, and when a phone's link comes back up. The service's word
+ * matters most for a terminal no screen shows, whose own output nobody reads.
  */
 export function startTerminalNames(): void {
   if (started) return;
@@ -204,6 +275,13 @@ export function startTerminalNames(): void {
       console.error("[hylla] terminal renames will not be heard:", e);
     },
   );
+  void listen<unknown>(SESSIONS_EVENT, (event) => {
+    // A word from an older computer may carry nothing.
+    noteClosed(event?.payload);
+    void refreshTerminalNames();
+  }).catch((e: unknown) => {
+    console.error("[hylla] terminal changes will not be heard:", e);
+  });
   window.addEventListener("focus", () => void refreshTerminalNames());
   onLinkStatus((status) => {
     if (status === "live") void refreshTerminalNames();

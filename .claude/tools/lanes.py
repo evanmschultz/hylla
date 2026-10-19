@@ -8,6 +8,10 @@
                                                        keep an unmerged lane past its lease
     python3 -B lanes.py renew <job> [--card <key>]     lease the lane another day
     python3 -B lanes.py env <job>
+    python3 -B lanes.py run <job> -- <command>       wait for load and a heavy-run slot
+    python3 -B lanes.py queue                        show holders, waiters and settings
+    python3 -B lanes.py queue [--load-limit N] [--slots N] [--wait-s N] [--poll-s N]
+                                                       wait/poll changes only while idle
     python3 -B lanes.py reseed <job> [--set S]... [--base main]
                                                        swap a moved lane's build dirs for the
                                                        current seed's (the hooks run it)
@@ -201,9 +205,10 @@ exits 1.
 `pair` TURNS A PHONE LINK ON AND ADMITS A PHONE, SO IT TAKES `declare`'S GUARDS AND ONE MORE: the
 simulator must be `cas-sim-<job>-<pid>`, booted, with pid a keeper `lanes.py sim <job>` recorded
 that still runs. Any other device, the developer's own above all, is refused, named or not. Then:
+`--declare` runs `declare` itself first, since an unlocked phone starts its first terminal at once;
 the link on at 127.0.0.1 on a free port (the rest of the row kept), a pairing link minted, typed
 into the phone's paste field by idb, the request allowed on the desktop, a new enrolled device
-seen, and the lock passed with a simulated Face ID. `--declare` then runs `declare` itself. Every
+seen, and the lock passed with a simulated Face ID. Every
 step prints its outcome; the link never prints, and an error that would carry it is redacted.
 Exit 3 on a refusal (nothing done), 1 on a failed step.
 
@@ -246,6 +251,7 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import math
 import os
 import pathlib
 import re
@@ -330,6 +336,11 @@ STEPS = {
                    "--no-run"]),
         ("clippy", ["cargo", "clippy", "--locked", "--workspace", "--all-targets",
                     "--all-features"]),
+        # Every `cargo xtask` is `cargo run -p xtask` and gate-tests is `nextest run -p xtask`:
+        # selected alone, xtask unifies a smaller feature set than `--workspace` gives it, so its
+        # dependency units are their own and need their own seed steps.
+        ("xtask", ["cargo", "build", "--locked", "-p", "xtask"]),
+        ("xtask-tests", ["cargo", "nextest", "run", "--locked", "-p", "xtask", "--no-run"]),
     ],
     # `app` goes through the tauri CLI itself, never an equivalent `cargo build`: the CLI exports
     # MACOSX_DEPLOYMENT_TARGET and TAURI_ENV_* into the build, and every build script tracking
@@ -588,7 +599,7 @@ def _seed_lock(root, exclusive, wait_s=None):
             fcntl.flock(fh, fcntl.LOCK_UN)
 
 
-def clone(src, dest):
+def clone(src, dest, preparing=False):
     """APFS clone of `src` to `dest`, mtimes kept, tagged as cargo's. `dest` must not exist.
 
     WHY THE TAG: cargo tags only a target dir it creates, and a clone is created by `cp`, so an
@@ -597,9 +608,14 @@ def clone(src, dest):
     if os.path.lexists(dest):
         raise LaneError(f"{dest} already exists; refusing to clone over it")
     reap._confine(dest)
-    p = subprocess.run(["cp", "-c", "-p", "-R", src, dest], capture_output=True, text=True)
+    if preparing:
+        os.mkdir(dest)
+        with open(os.path.join(dest, ".hylla-preparing"), "x", encoding="utf-8") as fh:
+            fh.write("cloning\n")
+    source = os.path.join(src, ".") if preparing else src
+    p = subprocess.run(["cp", "-c", "-p", "-R", source, dest], capture_output=True, text=True)
     if p.returncode:
-        raise LaneError(f"cp -c -p -R {src} {dest}: {(p.stderr or p.stdout).strip()}")
+        raise LaneError(f"cp -c -p -R {source} {dest}: {(p.stderr or p.stdout).strip()}")
     try:
         reap.write_cargo_tag(dest)
     except OSError as e:
@@ -611,7 +627,9 @@ def clone(src, dest):
 # ------------------------------------------------------------------ seeds
 
 
-def read_stamp(target):
+def read_stamp(target, preparing=False):
+    if not preparing and os.path.lexists(os.path.join(target, ".hylla-preparing")):
+        raise LaneError(f"{target}: interrupted input preparation; refusing reuse")
     try:
         with open(os.path.join(target, STAMP), encoding="utf-8") as fh:
             return json.load(fh)
@@ -655,6 +673,8 @@ def seed_status(root, set_name, repo, base="main"):
     stamp = read_stamp(seed)
     if stamp is None:
         return "stale", f"{seed} has no {STAMP}: built by nothing this tool can vouch for"
+    if not stamp.get("inputs"):
+        return "stale", f"{seed} records no materialized input identity"
     want = lock_sha_at(repo, base, set_name)
     if stamp.get("lock_sha256") != want:
         return "stale", (f"built from Cargo.lock {stamp.get('lock_sha256', '?')[:12]} at "
@@ -708,6 +728,27 @@ def _minted_seed_child(root, path, prefix):
     reap._confine(path)
 
 
+def _valid_generation(stamp):
+    """Recovery must not discard the last complete generation for an incomplete publication."""
+    if not isinstance(stamp, dict):
+        return False
+    hashes = ("lock_sha256", "profile_sha256")
+    inputs = stamp.get("inputs")
+    return (all(isinstance(stamp.get(k), str) and re.fullmatch(r"[0-9a-f]{64}", stamp[k])
+                for k in hashes)
+            and isinstance(stamp.get("commit"), str)
+            and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", stamp["commit"]) is not None
+            and all(isinstance(stamp.get(k), str) and stamp[k] for k in ("toolchain", "built_at"))
+            and isinstance(stamp.get("profile_env"), dict)
+            and isinstance(stamp.get("steps"), list) and bool(stamp["steps"])
+            and all(isinstance(step, str) and step for step in stamp["steps"])
+            and isinstance(inputs, dict) and bool(inputs)
+            and all(isinstance(path, str) and path and not os.path.isabs(path)
+                    and ".." not in pathlib.PurePath(path).parts
+                    and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+                    for path, digest in inputs.items()))
+
+
 def _clear_dead_refreshes(repo, root):
     """What a killed refresh left: `build-`/`old-`/`src-<...>-<pid>` whose pid is gone.
 
@@ -722,6 +763,19 @@ def _clear_dead_refreshes(repo, root):
         if lanetest._alive(pid) and pid != os.getpid():
             continue
         path = os.path.join(seeds_dir(root), name)
+        if name.startswith("old-"):
+            set_name = name.split("-")[1]
+            current = seed_path(root, set_name)
+            with _seed_lock(root, exclusive=True):
+                if not _valid_generation(read_stamp(current)):
+                    if os.path.lexists(current):
+                        raise LaneError(f"{current}: invalid current seed; kept recovery {path}")
+                    _minted_seed_child(root, path, "old-")
+                    if not _valid_generation(read_stamp(path)):
+                        raise LaneError(f"{path}: recovery seed is incomplete; kept for inspection")
+                    os.rename(path, current)
+                    _say(f"ok restored {name}: sole published generation")
+                    continue
         if name.startswith("src-"):
             subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", path],
                            capture_output=True)
@@ -742,6 +796,8 @@ def refresh(repo, sets, root=None, steps=None, base="main", log=None, wait=False
     not fresh: two lanes merging one moved lock build the seed once.
     """
     root = reap._root(root)
+    # Refuse before staging a checkout or a cold build, not after a refresh filled the volume.
+    reap.check_free([root, worktrees.common_dir(repo)], root=root)
     os.makedirs(seeds_dir(root), exist_ok=True)
     times = {}
     with open(os.path.join(seeds_dir(root), REFRESH_LOCK), "a") as guard:
@@ -783,6 +839,7 @@ def _refresh_one(root, src, set_name, commit, steps, pid, log):
     # cargo will not tag it.
     os.mkdir(build)
     reap.write_cargo_tag(build)
+    inputs = materialized_inputs(src)
     _placeholder_frontend(src, set_name)
     times = {}
     try:
@@ -799,12 +856,9 @@ def _refresh_one(root, src, set_name, commit, steps, pid, log):
             _say(f"seed {set_name}: {name} ...")
             times[name] = _run(argv, os.path.join(src, rel), env, log)
             _say(f"seed {set_name}: {name} {times[name]:.0f}s")
-        # Every lane `cargo clean -p`s its local packages right after cloning, so in the seed they
-        # are only disk — Hylla's test binaries alone ran to tens of GiB. The stamp's steps still
-        # hold: the dependencies those steps need stay warm.
-        clean_local(src, build, set_name)
         with open(os.path.join(build, STAMP), "w", encoding="utf-8") as fh:
-            json.dump({**checkout_state(src, set_name), "commit": commit, "steps": sorted(times),
+            json.dump({**checkout_state(src, set_name), "commit": commit, "inputs": inputs,
+                       "steps": sorted(times),
                        "built_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}, fh, indent=1)
     except BaseException:
         shutil.rmtree(build, ignore_errors=True)
@@ -814,7 +868,12 @@ def _refresh_one(root, src, set_name, commit, steps, pid, log):
     with _seed_lock(root, exclusive=True):
         if os.path.isdir(seed):
             os.rename(seed, old)
-        os.rename(build, seed)
+        try:
+            os.rename(build, seed)
+        except BaseException:
+            if os.path.isdir(old) and not os.path.lexists(seed):
+                os.rename(old, seed)
+            raise
     if os.path.isdir(old):
         shutil.rmtree(old)
     return times
@@ -930,6 +989,70 @@ def _exported_files(output, old_out):
     return found
 
 
+def materialized_inputs(checkout):
+    """Hash real checkout bytes, not the index or a filter's normalized representation."""
+    paths = _git(checkout, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    result = {}
+    for rel in paths.split("\0"):
+        if not rel:
+            continue
+        path = pathlib.Path(checkout, rel)
+        # An intermediate symlink must not turn this into a read outside the checkout.
+        cursor = pathlib.Path(checkout)
+        for part in pathlib.PurePath(rel).parts:
+            cursor = cursor / part
+            if cursor.is_symlink():
+                raise LaneError(f"{cursor}: symlink input identity is uncertain; refusing reuse")
+        if path.is_file():
+            result[rel] = _sha256(path)
+    return result
+
+
+def prepare_inputs(checkout, target, set_name, preparing=False):
+    """Reuse only seed-identical materialized inputs; uncertainty leaves the clone unready.
+
+    Preparation runs at new and real reseed. Git merge writes changed files with current mtimes.
+    Direct Cargo trusts later mtimes; manually backdating a later edit is unsupported. Ordinary
+    edits and backdated changes present before preparation stay distinct.
+    """
+    stamp = read_stamp(target, preparing=preparing)
+    if not stamp or not stamp.get("inputs"):
+        raise LaneError(f"{target}: seed has no materialized input identity; refresh it first")
+    commit = _git(checkout, "rev-parse", "--verify", f"{stamp['commit']}^{{commit}}").strip()
+    if commit != stamp["commit"]:
+        raise LaneError(f"{target}: seed commit is not a resolved commit")
+    pending = os.path.join(target, ".hylla-preparing")
+    if not os.path.lexists(pending):
+        with open(pending, "x", encoding="utf-8") as fh:
+            fh.write(commit + "\n")
+    now = time.time_ns()
+    oldest = now
+    for directory, dirs, files in os.walk(target, followlinks=False):
+        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(directory, d))]
+        for name in files:
+            path = os.path.join(directory, name)
+            if os.path.islink(path):
+                continue
+            mtime = os.stat(path, follow_symlinks=False).st_mtime_ns
+            if mtime > now:
+                raise LaneError(f"{path}: future cached timestamp; refusing uncertain reuse")
+            oldest = min(oldest, mtime)
+    changed = set(_git(checkout, "diff", "--no-ext-diff", "--no-textconv", "--name-only",
+                       "-z", commit, "--").split("\0"))
+    current = materialized_inputs(checkout)
+    kept = 0
+    for rel, digest in current.items():
+        same = rel not in changed and stamp["inputs"].get(rel) == digest
+        path = os.path.join(checkout, rel)
+        st = os.stat(path, follow_symlinks=False)
+        os.utime(path, ns=(st.st_atime_ns, max(0, oldest - 1_000_000_000) if same else now),
+                 follow_symlinks=False)
+        kept += same
+    rewrite_baked(target, set_name)
+    os.unlink(pending)
+    return kept, len(current) - kept
+
+
 def clean_local(checkout, target, set_name):
     """`cargo clean -p` every local package in `target`. Returns the names cleaned."""
     names = local_packages(checkout, set_name)
@@ -1009,6 +1132,9 @@ def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main", o
                             "refusing to clone over it")
     if os.path.lexists(lane):
         raise LaneError(f"{lane} already exists; a job name is never reused while its lane lives")
+    with reap.worktrees_lock(repo):
+        worktrees._ensure_free(repo, [root, worktrees.common_dir(repo)], None, root,
+                               free or reap.free_bytes, sweep or reap.sweep)
     install_hooks(repo)
     verdicts = {s: seed_status(root, s, repo, base) for s in sets}
     for s, (state, why) in verdicts.items():
@@ -1034,7 +1160,7 @@ def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main", o
             with _seed_lock(root, exclusive=False):
                 for s, t in targets.items():
                     t0 = time.monotonic()
-                    clone(seed_path(root, s), t)
+                    clone(seed_path(root, s), t, preparing=True)
                     made.append(t)
                     _say(f"ok {s}: cloned in {time.monotonic() - t0:.1f}s -> {t}")
                 _git(repo, "worktree", "add", "--lock", "--reason", worktrees.lock_reason(job, pid),
@@ -1050,10 +1176,8 @@ def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main", o
         # no target dir still lands in the lane's own dir.
         _say(f"ok tauri: pinned in {reap.write_cargo_pin(lane, targets['tauri'])}")
     for s, t in targets.items():
-        names = clean_local(lane, t, s)
-        baked = rewrite_baked(t, s)
-        _say(f"ok {s}: cleaned {len(names)} local packages"
-             + (f"; pointed {baked} baked file(s) at this dir" if baked else ""))
+        kept, changed = prepare_inputs(lane, t, s, preparing=True)
+        _say(f"ok {s}: {kept} seed-identical inputs; {changed} changed inputs current")
     if pnpm:
         for sub, needed in (("app", "tauri" in sets or "workspace" in sets),
                             ("mobile", "mobile" in sets)):
@@ -1142,11 +1266,10 @@ def reseed(repo, job, sets=None, root=None, base="main"):
         if os.path.lexists(target):
             raise LaneError(f"cargo clean left {target} in place; refusing to clone over it")
         with _seed_lock(root, exclusive=False):
-            clone(seed_path(root, s), target)
-        names = clean_local(lane, target, s)
-        rewrite_baked(target, s)
-        plan[s] = ("reseeded", f"{plan[s][1]} moved; cloned the current seed, cleaned "
-                               f"{len(names)} local packages")
+            clone(seed_path(root, s), target, preparing=True)
+        kept, changed = prepare_inputs(lane, target, s, preparing=True)
+        plan[s] = ("reseeded", f"{plan[s][1]} moved; cloned the current seed; "
+                               f"{kept} identical inputs, {changed} changed inputs current")
     _clear_owed(root, job, plan)
     return plan
 
@@ -1357,6 +1480,10 @@ def settle_owed(repo, job, root=None):
     even where its own change makes its state differ from its dirs'. Says what it did on stderr,
     so `env`'s stdout stays its env line."""
     root = reap._root(root)
+    for set_name in sorted(SETS):
+        target = lane_target(root, job, set_name)
+        if os.path.lexists(os.path.join(target, ".hylla-preparing")):
+            raise LaneError(f"{target}: interrupted input preparation; refusing reuse")
     owed = owed_sets(root, job)
     if not owed:
         return {}
@@ -2794,8 +2921,17 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
     pid = lane_listener(port, data, PairRefused)
     accepted = lane_identities(job, root, pid, PairRefused)
     ident = accepted[0]
+    declared = None
+    if declare_list is not None:
+        # Before the link admits the phone: an unlocked phone starts its first terminal at once,
+        # and a list saved after that is too late for it. `declare` proves the desktop again on
+        # its own session, which ends before pairing opens one.
+        declared = declare(checkout, job, declare_list, port, root)
     wd = lane_session(port, accepted, PairRefused)
     out(f"ok desktop {ident} (pid {pid}, {data}); simulator {sim['udid']} ({sim['name']})")
+    if declared is not None:
+        out(f"declared {declare_list} on {declared['identifier']}: "
+            f"{len(declared['commands'])} commands")
     phone = Phone(sim["udid"], sleep=sleep)
     link = None
     # Whether the desktop was told a code is shown and not yet told it stopped: left set, it
@@ -2815,6 +2951,9 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
                 or saved.get("listening") is not True:
             raise LaneError(f"the phone link was saved but is not listening at {listen}: "
                             f"{saved!r}")
+        if declared is not None and row.get("commands") != declared["commands"]:
+            raise LaneError(f"the phone link was turned on without the {declare_list} list: "
+                            f"{row.get('commands')!r}")
         out(f"ok link on at {listen}")
 
         shown = wd.invoke("remote_pairing_show")
@@ -2887,12 +3026,6 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
                           f"pairing: clearing the shown code failed: {e}", file=sys.stderr)
         finally:
             _end_session(wd, port)
-    declared = None
-    if declare_list is not None:
-        # The one implementation, which proves the desktop again on its own session.
-        declared = declare(checkout, job, declare_list, port, root)
-        out(f"declared {declare_list} on {declared['identifier']}: "
-            f"{len(declared['commands'])} commands")
     return {"udid": sim["udid"], "pid": pid, "link_port": link_port, "declared": declared}
 
 
@@ -3175,11 +3308,290 @@ def refuse_unnamed_other_repo(cwd):
             f"lane of {reap.REPO}, run it from a checkout of that repository.")
 
 
+QUEUE_STATE = ".hylla-run-queue.json"
+QUEUE_LOCK = ".hylla-run-queue.lock"
+QUEUE_DEFAULTS = {"load_limit": 36.0, "slots": 2, "wait_s": 7200.0, "poll_s": 5.0}
+QUEUE_POLICY = ".hylla-run-policy.json"
+
+
+def queue_policy(root):
+    try:
+        with open(os.path.join(root, QUEUE_POLICY)) as source:
+            policy = json.load(source)
+    except FileNotFoundError:
+        return {"priorities": {}, "no_deadline": False}
+    except (OSError, ValueError) as error:
+        raise LaneError(f"cannot read run policy: {error}") from None
+    if not isinstance(policy, dict) or set(policy) != {"priorities", "no_deadline"} \
+            or type(policy["no_deadline"]) is not bool \
+            or not isinstance(policy["priorities"], dict):
+        raise LaneError("invalid run policy")
+    for job, value in policy["priorities"].items():
+        lanetest.check_job(job)
+        if type(value) is not int:
+            raise LaneError("run queue priorities must be integers")
+    return policy
+
+
+def write_queue_policy(root, policy):
+    # The caller holds QUEUE_LOCK; legacy readers see only their unchanged state schema.
+    with tempfile.NamedTemporaryFile(mode="w", dir=root, prefix=".run-policy-",
+                                     delete=False) as target:
+        json.dump(policy, target)
+        temporary = target.name
+    os.replace(temporary, os.path.join(root, QUEUE_POLICY))
+
+
+@contextlib.contextmanager
+def queue_state(root):
+    # One stable inode guards the state even when a writer replaces the JSON file.
+    with open(os.path.join(root, QUEUE_LOCK), "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        path = os.path.join(root, QUEUE_STATE)
+        try:
+            with open(path) as fh:
+                state = json.load(fh)
+        except FileNotFoundError:
+            state = {"settings": dict(QUEUE_DEFAULTS), "holders": [], "waiters": []}
+            write_queue_policy(root, {"priorities": {}, "no_deadline": True})
+        except (ValueError, OSError) as e:
+            raise LaneError(f"cannot read run queue {path}: {e}") from None
+        if not isinstance(state, dict) or set(state) != {"settings", "holders", "waiters"} \
+                or not isinstance(state["settings"], dict) \
+                or not isinstance(state["holders"], list) or not isinstance(state["waiters"], list):
+            raise LaneError(f"invalid run queue state in {path}")
+        queue_settings(state["settings"])
+        for kind in ("holders", "waiters"):
+            for entry in state[kind]:
+                fields = {"pid", "identity", "job", "token"} | ({"slot"} if kind == "holders" else set())
+                if not isinstance(entry, dict) or set(entry) != fields \
+                        or type(entry["pid"]) is not int or entry["pid"] <= 0 \
+                        or not isinstance(entry["identity"], list) or len(entry["identity"]) != 2 \
+                        or not all(isinstance(v, str) and v for v in entry["identity"]) \
+                        or not isinstance(entry["job"], str) \
+                        or not isinstance(entry["token"], str) or not entry["token"]:
+                    raise LaneError(f"invalid run queue {kind} entry in {path}")
+                lanetest.check_job(entry["job"])
+                if kind == "holders" and (type(entry["slot"]) is not int
+                                           or entry["slot"] < 0):
+                    raise LaneError(f"invalid run queue slot in {path}")
+        yield state
+        # A crash must leave either complete version, never a half-written queue.
+        with tempfile.NamedTemporaryFile(mode="w", dir=root, prefix=".run-queue-",
+                                         delete=False) as fh:
+            json.dump(state, fh)
+            temporary = fh.name
+        os.replace(temporary, path)
+
+
+def queue_slot(root, slot):
+    fh = open(os.path.join(root, f".hylla-run-slot-{slot}.lock"), "a+")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fh.close()
+        return None
+    return fh
+
+
+def queue_prune(state, root):
+    kept = []
+    for holder in state["holders"]:
+        probe = queue_slot(root, holder["slot"])
+        if probe is None:
+            kept.append(holder)
+        else:
+            probe.close()
+    state["holders"] = kept
+    state["waiters"] = [w for w in state["waiters"]
+                        if lanetest.identity(w["pid"]) == tuple(w["identity"])]
+
+
+def queue_holder(root, holder):
+    # Descendants can outlive both the command and its wrapper; the open file is the lease.
+    path = os.path.join(root, f".hylla-run-slot-{holder['slot']}.lock")
+    try:
+        result = subprocess.run(["lsof", "-t", path], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise LaneError(f"cannot identify run queue slot holders: {e}") from None
+    if result.returncode not in (0, 1):
+        raise LaneError(f"cannot identify run queue slot holders: {result.stderr.strip()}")
+    pids = sorted({int(p) for p in result.stdout.split() if p.isdecimal()})
+    return f"job {holder['job']} slot {holder['slot']} pids " + (
+        ",".join(map(str, pids)) if pids else "none (lease ended during inspection)")
+
+
+def queue_settings(settings):
+    if set(settings) != set(QUEUE_DEFAULTS):
+        raise LaneError("run queue settings must declare load_limit, slots, wait_s and poll_s")
+    for key, value in settings.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(value) or value <= 0:
+            raise LaneError(f"run queue {key} must be a finite positive number")
+    if not isinstance(settings["slots"], int):
+        raise LaneError("run queue slots must be an integer")
+
+
+def queue_priority(job, priority, root=None, out=_say):
+    """Keep declarations separate so an already-running legacy reader cannot crash.
+
+    Priority waits until every waiter can apply it, so legacy FIFO readers cannot deadlock.
+    """
+    lanetest.check_job(job)
+    if type(priority) is not int:
+        raise LaneError("run queue priority must be an integer")
+    root = reap._root(root)
+    with queue_state(root):
+        policy = queue_policy(root)
+        policy["priorities"][job] = priority
+        write_queue_policy(root, policy)
+    out(f"queue priority: {job} = {priority}; new runners only, no preemption; "
+        "all waiters remain FIFO while any legacy ticket waits")
+
+
+def queue_cwd(job, caller=None, repo=None):
+    repo = repo or reap.REPO
+    lanetest.check_job(job)
+    lane = os.path.realpath(_lane_path(repo, job))
+    registered = {os.path.realpath(w['worktree']) for w in worktrees.list_worktrees(repo)}
+    if lane not in registered or not os.path.isdir(lane):
+        raise LaneError(f"run {job}: no registered lane at {lane}")
+    caller = os.path.realpath(caller or os.getcwd())
+    return caller if os.path.commonpath([lane, caller]) == lane else lane
+
+
+def queue_order(state, policy=None):
+    # Legacy runners only admit the FIFO head; every reader must agree while one waits.
+    if any(not waiter["token"].startswith("priority-v1:") for waiter in state["waiters"]):
+        return list(state["waiters"])
+    priorities = (policy or {}).get("priorities", {})
+    return sorted(state["waiters"], key=lambda w: -priorities.get(w["job"], 0))
+
+
+def show_queue(root=None, changes=None, out=_say):
+    root = reap._root(root)
+    with queue_state(root) as state:
+        queue_prune(state, root)
+        changes = dict(changes or {})
+        no_deadline = changes.get("wait_s", False) is None
+        if no_deadline:
+            changes.pop("wait_s")
+        settings = {**state["settings"], **changes}
+        queue_settings(settings)
+        if (no_deadline or set(changes) - {"slots", "load_limit"}) and (state["holders"] or state["waiters"]):
+            raise LaneError("only slots and load_limit can change while jobs hold or wait for slots")
+        policy = queue_policy(root)
+        if no_deadline or "wait_s" in changes:
+            policy["no_deadline"] = no_deadline
+            write_queue_policy(root, policy)
+        state["settings"] = settings
+        out("queue settings: " + json.dumps(settings, sort_keys=True))
+        out("queue policy: " + json.dumps(policy, sort_keys=True))
+        out("Old runners ignore policy: FIFO and captured finite deadline remain in force.")
+        for kind in ("holders", "waiters"):
+            entries = queue_order(state, policy) if kind == "waiters" else state[kind]
+            for position, entry in enumerate(entries, 1):
+                detail = queue_holder(root, entry) if kind == "holders" else (
+                    f"job {entry['job']} pid {entry['pid']}")
+                out(f"{kind} {position}: {detail}")
+        if not state["holders"] and not state["waiters"]:
+            out("queue empty")
+
+
+def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
+               clock=time.monotonic, out=_say):
+    lanetest.check_job(job)
+    if not command:
+        raise LaneError("run needs a command after --")
+    cwd = queue_cwd(job)
+    out(f"run {job}: command folder {cwd}")
+    root = reap._root(root)
+    pid = os.getpid()
+    identity = lanetest.identity(pid)
+    if identity is None:
+        raise LaneError(f"cannot identify run queue owner pid {pid}")
+    ticket = {"pid": pid, "identity": list(identity), "job": job,
+              "token": "priority-v1:" + os.urandom(16).hex()}
+    slot = None
+    began = clock()
+    next_note = began
+    try:
+        with queue_state(root) as state:
+            queue_settings(state["settings"])
+            queue_prune(state, root)
+            state["waiters"].append(ticket)
+            settings = dict(state["settings"])
+            if queue_policy(root)["no_deadline"]:
+                settings["wait_s"] = None
+        out("Queue policy applies to new runners only; old runners retain FIFO and finite waits.")
+        while slot is None:
+            now = clock()
+            current_load = load()[0]
+            with queue_state(root) as state:
+                queue_prune(state, root)
+                settings["slots"] = state["settings"]["slots"]
+                settings["load_limit"] = state["settings"]["load_limit"]
+                position = next(i for i, w in enumerate(queue_order(state, queue_policy(root)), 1)
+                                if w["token"] == ticket["token"])
+                expired = settings["wait_s"] is not None and now - began >= settings["wait_s"]
+                if not expired and position == 1 \
+                        and len(state["holders"]) < settings["slots"] \
+                        and current_load < settings["load_limit"]:
+                    for number in range(settings["slots"]):
+                        slot = queue_slot(root, number)
+                        if slot is not None:
+                            state["waiters"].remove(ticket)
+                            state["holders"].append({**ticket, "slot": number})
+                            break
+                holder_rows = list(state["holders"])
+            if slot is not None:
+                break
+            if expired or now >= next_note:
+                holders = "; ".join(queue_holder(root, h) for h in holder_rows) or "none"
+            if expired:
+                raise LaneError(f"run {job} waited {settings['wait_s']:g}s; holders: {holders}; "
+                                f"queue place {position}; load1 {current_load:.2f}, "
+                                f"limit {settings['load_limit']:g}")
+            if now >= next_note:
+                out(f"run {job}: waiting, queue place {position}; load1 {current_load:.2f}, "
+                    f"limit {settings['load_limit']:g}; holders: {holders}")
+                next_note = now + 60
+            sleep(settings["poll_s"] if settings["wait_s"] is None else
+                  min(settings["poll_s"], max(0, settings["wait_s"] - (now - began))))
+        out(f"run {job}: admitted; load1 {current_load:.2f}")
+        # The child inherits the lease: killing this wrapper cannot free a running child's slot.
+        try:
+            child = subprocess.Popen(command, pass_fds=(slot.fileno(),), cwd=cwd)
+        except OSError as e:
+            raise LaneError(f"run {job}: cannot start command ({e.strerror})") from None
+        result = child.wait()
+        return result if result >= 0 else 128 - result
+    finally:
+        if slot is not None:
+            slot.close()
+        with queue_state(root) as state:
+            state["waiters"] = [w for w in state["waiters"] if w["token"] != ticket["token"]]
+            queue_prune(state, root)
+
+
 def main(argv):
     ap = argparse.ArgumentParser(prog="lanes.py", description=__doc__.split("\n\n")[0])
     ap.add_argument("--repo", help="the repository to act on; default the one this tool lives in "
                                    "(another repository's lane needs it named: `--repo <bage>`)")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    run = sub.add_parser("run", help="wait for machine load and a FIFO heavy-run slot")
+    run.add_argument("job")
+    run.add_argument("command", nargs=argparse.REMAINDER)
+    queue = sub.add_parser("queue", help="show heavy-run holders, waiters and settings")
+    queue.add_argument("--load-limit", type=float)
+    queue.add_argument("--slots", type=int)
+    queue.add_argument("--wait-s", type=float)
+    queue.add_argument("--no-deadline", action="store_true",
+                       help="explicitly remove an idle queue's finite deadline")
+    queue.add_argument("--poll-s", type=float)
+    priority = sub.add_parser("priority", help="set a job's priority for the next admission")
+    priority.add_argument("job")
+    priority.add_argument("value", type=int, help="higher goes first; equal priorities stay FIFO")
     seed = sub.add_parser("seed")
     seed.add_argument("action", choices=("status", "refresh"))
     seed.add_argument("--set", action="append", choices=sorted(SETS), dest="sets")
@@ -3295,6 +3707,24 @@ def main(argv):
     b.add_argument("--attach-card", metavar="KEY",
                    help="the card the files go on; default the one card the batch creates")
     args = ap.parse_args(argv)
+    if args.cmd == "run":
+        _say("Use Bash run_in_background:true; subagents: run this in the foreground of a "
+             "session that outlives the wait, or return it to your parent. "
+             "Do not return while owning a pending background run.")
+        command = args.command[1:] if args.command[:1] == ["--"] else args.command
+        return queued_run(args.job, command)
+    if args.cmd == "priority":
+        queue_priority(args.job, args.value)
+        return 0
+    if args.cmd == "queue":
+        changes = {key: getattr(args, key) for key in QUEUE_DEFAULTS
+                   if getattr(args, key) is not None}
+        if args.no_deadline:
+            if args.wait_s is not None:
+                queue.error("--no-deadline and --wait-s conflict")
+            changes["wait_s"] = None
+        show_queue(changes=changes)
+        return 0
     if args.cmd == "board-seed" and args.attach_card and not args.attach:
         b.error("--attach-card names where --attach files go; give at least one --attach")
     if args.cmd == "declare" and not args.check and not (args.port and 0 < args.port < 65536):

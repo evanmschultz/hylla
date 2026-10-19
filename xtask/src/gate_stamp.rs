@@ -1,14 +1,6 @@
-//! Gate stamps (DL-676 item 4): the tiers a passing gate ran, recorded against the exact tree.
-//!
-//! A lane's check runs the §2.1 recipe on the lane's tree. When that tree reaches main unchanged,
-//! the gate on main would run the same tests on the same bytes again. So a passing run records the
-//! tiers it ran, keyed by HEAD's tree, and a later run on the SAME tree skips them and names the
-//! stamp. Any difference in the tree, committed or not, runs every tier the map selects: only a
-//! clean checkout has a tree id that describes what the tests read.
-//!
-//! One file per tree, `<git common dir>/hylla-gate-stamps/<tree>.json`, so every worktree of the
-//! repository reads the same stamps and two gates never write one file's entry over another's.
-//! `land.py pr` reads the same file to refuse a pull request whose exact head no gate passed.
+//! Gate evidence binds a clean tree and the tested scope. Tier names alone cannot prove
+//! that a wider package or file selection ran. Shared records let worktrees reuse only equal
+//! scopes; PR preflight also requires full local e2e evidence on the exact commit.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -28,6 +20,7 @@ pub struct Pass {
     /// `GATE_NAME`: the build dirs it ran in, which names the lane.
     pub gate: String,
     pub tiers: BTreeSet<String>,
+    pub scope: serde_json::Value,
 }
 
 /// Every passing run recorded against one tree.
@@ -97,6 +90,10 @@ pub fn load(root: &Path, tree: &str) -> Result<Option<Stamp>> {
     if doc["tree"].as_str() != Some(tree) {
         bail!("{} names tree {}, not {tree}", path.display(), doc["tree"]);
     }
+    // Old tier-only records cannot prove the tested scope.
+    if doc["schema"] != 2 {
+        return Ok(None);
+    }
     let mut passes = Vec::new();
     for p in doc["passes"]
         .as_array()
@@ -118,6 +115,7 @@ pub fn load(root: &Path, tree: &str) -> Result<Option<Stamp>> {
             head: field("head")?,
             gate: field("gate")?,
             tiers,
+            scope: p.get("scope").context("gate-stamp: missing scope")?.clone(),
         });
     }
     Ok(Some(Stamp {
@@ -142,7 +140,18 @@ pub fn current(root: &Path) -> Result<(Result<String, String>, Option<Stamp>)> {
 /// checkout is no longer exactly that tree: the tests then read bytes no id names. An empty `tree`
 /// is a run that started on a checkout with changes, which no stamp can describe, so nothing is
 /// recorded and the line says so.
+#[cfg(test)]
 pub fn record(root: &Path, tree: &str, gate: &str, tiers: &[String]) -> Result<Option<PathBuf>> {
+    record_scoped(root, tree, gate, tiers, &serde_json::Value::Null)
+}
+
+pub fn record_scoped(
+    root: &Path,
+    tree: &str,
+    gate: &str,
+    tiers: &[String],
+    scope: &serde_json::Value,
+) -> Result<Option<PathBuf>> {
     if tree.is_empty() {
         println!(
             "gate-stamp: none recorded: the gate started on a checkout with changes, which no \
@@ -181,13 +190,16 @@ pub fn record(root: &Path, tree: &str, gate: &str, tiers: &[String]) -> Result<O
         head,
         gate: gate.to_owned(),
         tiers,
+        scope: scope.clone(),
     });
     let doc = serde_json::json!({
+        "schema": 2,
         "tree": stamp.tree,
         "passes": stamp.passes.iter().map(|p| serde_json::json!({
             "head": p.head,
             "gate": p.gate,
             "tiers": p.tiers,
+            "scope": p.scope,
         })).collect::<Vec<_>>(),
     });
     let parent = stamp.path.parent().expect("a stamp path has a directory");
@@ -332,6 +344,24 @@ mod tests {
         for field in ["\"tree\"", "\"passes\"", "\"head\""] {
             assert!(land.contains(field), "land.py no longer reads {field}");
         }
+    }
+
+    #[test]
+    fn legacy_tier_only_evidence_cannot_skip_a_tier() {
+        let d = repo();
+        let root = d.path();
+        let tree = clean_tree(root).unwrap().unwrap();
+        let path = dir(root).unwrap().join(format!("{tree}.json"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            serde_json::json!({
+                "tree": tree, "passes": [{"head": "a".repeat(40), "gate": "g", "tiers": ["tests"]}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(load(root, &tree).unwrap().is_none());
     }
 
     #[test]

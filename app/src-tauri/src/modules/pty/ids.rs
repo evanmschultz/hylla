@@ -43,7 +43,7 @@ impl IdFile {
 
     /// This data directory's uuid, written the first time it is asked for.
     /// Two first askers racing both read the one that landed.
-    fn namespace(&self) -> Result<&str, String> {
+    pub(crate) fn namespace(&self) -> Result<&str, String> {
         if let Some(ns) = self.namespace.get() {
             return Ok(ns);
         }
@@ -169,6 +169,14 @@ pub(crate) fn store() -> Result<&'static IdFile, String> {
 /// The name of terminal `id` in the data directory this app holds.
 pub(crate) fn identity(id: u32) -> Result<String, String> {
     store()?.identity(id)
+}
+
+/// This computer's own id, as every list of its terminals carries it: the
+/// data directory's uuid, which no other computer's ids share. A device
+/// paired with two computers meets the same terminal numbers on both, so a
+/// terminal is its computer and its number.
+pub(crate) fn computer() -> Result<String, String> {
+    store()?.namespace().map(str::to_owned)
 }
 
 /// Lifts `next` above every id `ids` ever handed out.

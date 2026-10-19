@@ -59,6 +59,8 @@ afterEach(async () => {
   setLinkStatus("live");
 });
 
+const PROMPT = new TextEncoder().encode("$ ");
+
 /** Time passing with no stream, under fake timers. */
 const pass = (ms: number) =>
   act(async () => {
@@ -80,10 +82,20 @@ describe("TerminalPane says when its screen is not the terminal now", () => {
       remote: { connection, sessionId: PTY },
     });
     await waitFor(() => expect(connection.streaming).toBe(true));
+    // Its first screen: an answered view with nothing drawn is on its way,
+    // and stays so until the grid has drawn it, never a blank frame between.
+    act(() => mirror.send({ kind: "output", data: PROMPT }));
     const pane = container.firstElementChild as HTMLElement;
     const grid = pane.querySelector("[data-mirror-scroll]");
     expect(grid).not.toBeNull();
-    expect(pane.querySelector('[data-testid="mirror-not-live"]')).toBeNull();
+    expect(
+      pane
+        .querySelector('[data-testid="mirror-not-live"]')
+        ?.getAttribute("data-connecting"),
+    ).toBe("true");
+    await waitFor(() =>
+      expect(pane.querySelector('[data-testid="mirror-not-live"]')).toBeNull(),
+    );
     heldBy(PTY);
     await waitFor(() => expect(ownerMark(pane)).not.toBeNull());
 
@@ -118,14 +130,24 @@ describe("TerminalPane says when its screen is not the terminal now", () => {
     expect(ownerMark(pane)).not.toBeNull();
   }, 60_000);
 
-  it("covers the phone's own terminal while the link is away", async () => {
+  // No phone owns a terminal (DL-656): in the phone build every pane mirrors
+  // a desktop terminal, so every pane there is covered while the link is away.
+  it("covers a pane in the phone build while the link is away", async () => {
     vi.stubEnv("MODE", "mobile");
     setLinkStatus("live");
-    ipc.reset((cmd, args) => (cmd === "pty_open" ? 41 : desktop(cmd, args)));
-    const { container } = await renderPane({ leafId: 2 });
-    await waitFor(() => expect(session.ptyIdForLeaf(2)).toBe(41));
+    const mirror = new DesktopMirror(ipc, desktop);
+    const connection = await mirror.connection();
+    const { container } = await renderPane({
+      leafId: 2,
+      remote: { connection, sessionId: PTY },
+    });
+    await waitFor(() => expect(connection.streaming).toBe(true));
+    act(() => mirror.send({ kind: "output", data: PROMPT }));
     const pane = container.firstElementChild as HTMLElement;
-    expect(pane.querySelector('[data-testid="mirror-not-live"]')).toBeNull();
+    // Once the grid has drawn the first screen.
+    await waitFor(() =>
+      expect(pane.querySelector('[data-testid="mirror-not-live"]')).toBeNull(),
+    );
 
     vi.useFakeTimers();
     act(() => setLinkStatus("lost"));
@@ -134,7 +156,11 @@ describe("TerminalPane says when its screen is not the terminal now", () => {
       pane.querySelector('[data-testid="mirror-not-live"]'),
     ).not.toBeNull();
 
-    act(() => setLinkStatus("live"));
+    // The link back, and the attach over it answered.
+    await act(async () => {
+      setLinkStatus("live");
+      await vi.advanceTimersByTimeAsync(0);
+    });
     expect(pane.querySelector('[data-testid="mirror-not-live"]')).toBeNull();
   });
 

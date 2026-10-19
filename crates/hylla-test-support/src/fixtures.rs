@@ -225,14 +225,15 @@ pub fn corrupt_open_node_row(db: &std::path::Path, node_id: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{collections::BTreeMap, path::Path};
+    use std::collections::BTreeMap;
 
     const BASE_URL: &str = "http://127.0.0.1:1/v1";
     const PLAYWRIGHT_BASE_URL: &str = "http://127.0.0.1:4953/v1";
-    const PLAYWRIGHT_DECLARATION_PATH: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../app/tests/e2e/fixtures/embedding-declaration.json"
-    );
+    fn playwright_declaration_path() -> std::path::PathBuf {
+        hylla_config::source_root::test_workspace_root()
+            .expect("runtime workspace")
+            .join("app/tests/e2e/fixtures/embedding-declaration.json")
+    }
 
     /// SHAPE is the assertable half here. RESOLUTION is NOT asserted: this
     /// crate depends on neither `hylla-config` nor `hylla-ingest`, and a
@@ -282,7 +283,8 @@ mod tests {
     #[test]
     fn playwright_embedding_declaration_matches_emitter() {
         let expected = playwright_declaration_json();
-        let path = Path::new(PLAYWRIGHT_DECLARATION_PATH);
+        let declaration_path = playwright_declaration_path();
+        let path = declaration_path.as_path();
         if std::env::var("HYLLA_UPDATE_EMBEDDING_DECLARATION").as_deref() == Ok("1") {
             std::fs::write(path, &expected).unwrap_or_else(|error| {
                 panic!("failed to write {}: {error}", path.display());

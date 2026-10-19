@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nextActiveInSpace, type Tab } from "./useTabs";
+import { nextActiveInSpace, type Tab, terminalAfterClose } from "./useTabs";
 
 function term(id: number, spaceId: string): Tab {
   return {
@@ -38,5 +38,29 @@ describe("nextActiveInSpace", () => {
 
   it("returns null for an unknown id", () => {
     expect(nextActiveInSpace([term(1, "a")], 99)).toBeNull();
+  });
+});
+
+function board(id: number, spaceId: string): Tab {
+  return { id, kind: "kanban", spaceId, title: "Board" } as Tab;
+}
+
+// DL-686 item 2: the phone lands on a terminal, never on a board beside it.
+describe("terminalAfterClose", () => {
+  it("passes over a board beside the closed tab to the terminal past it", () => {
+    const tabs = [term(1, "a"), board(2, "a"), term(3, "a")];
+    expect(terminalAfterClose(tabs, 1)).toBe(3);
+    expect(terminalAfterClose(tabs, 3)).toBe(1);
+  });
+
+  it("takes the nearest terminal before the closed tab first", () => {
+    const tabs = [term(1, "a"), term(2, "a"), board(3, "a"), term(4, "a")];
+    expect(terminalAfterClose(tabs, 4)).toBe(2);
+  });
+
+  it("is null when no other terminal is open in the space", () => {
+    const tabs = [board(1, "a"), term(2, "a"), term(3, "b")];
+    expect(terminalAfterClose(tabs, 2)).toBeNull();
+    expect(terminalAfterClose(tabs, 99)).toBeNull();
   });
 });

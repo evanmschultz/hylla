@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 /** What the terminal service answers `pty_sessions` with, per test. */
@@ -11,13 +12,26 @@ vi.mock("@tauri-apps/api/core", () => ({
     throw new Error(`unexpected ${cmd}`);
   }),
 }));
+/** The page's event handlers by event name, so a test can raise one. */
+const heard = vi.hoisted(() => new Map<string, Array<() => void>>());
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (event: string, handler: () => void) => {
+    heard.set(event, [...(heard.get(event) ?? []), handler]);
+    return () => {};
+  }),
+}));
 
+import { linkInfos, linkNotices } from "@/lib/remote/linkStatus";
 import { RemoteError } from "@/lib/remote/rpcClient";
 import { RemoteNotConnected } from "@/mobile/ipc/routes";
+import { closedWords, sayTabGone } from "./closedHere";
 import {
   describedName,
   folderName,
+  listedComputer,
   refreshTerminalNames,
+  SESSIONS_EVENT,
+  startTerminalNames,
   type TerminalSession,
   terminalNames,
   useTerminalNames,
@@ -37,6 +51,7 @@ function session(
     outputMs: 2,
     ended: null,
     service: "/data/sessions.sock",
+    computer: "3f1c9a52-7d10-4c1e-9a7b-0d5e2f6a8b41",
     ...over,
   };
 }
@@ -49,21 +64,33 @@ describe("terminal names (DL-462)", () => {
       session(3, { folder: "/Users/me/notes", command: "vim" }),
     ]);
     expect([...names]).toEqual([
-      [1, "hylla · zsh"],
-      [2, "hylla · claude"],
-      [3, "notes · vim"],
+      [1, "hylla · zsh 1"],
+      [2, "hylla · claude 2"],
+      [3, "notes · vim 3"],
     ]);
   });
 
-  it("numbers only the terminals that would otherwise read the same, in id order", () => {
-    const names = terminalNames([
-      session(9, { command: "claude" }),
+  // DL-685 item 3: a terminal's number is its own, given once at open and
+  // the same on every screen, so a close elsewhere never moves it.
+  it("a terminal keeps its number when another one closes", () => {
+    const before = terminalNames([
       session(4, { command: "claude" }),
+      session(9, { command: "claude" }),
+      session(12, { command: "claude" }),
       session(5),
     ]);
-    expect(names.get(4)).toBe("hylla · claude 1");
-    expect(names.get(9)).toBe("hylla · claude 2");
-    expect(names.get(5)).toBe("hylla · zsh");
+    const after = terminalNames([
+      session(9, { command: "claude" }),
+      session(12, { command: "claude" }),
+    ]);
+    expect([after.get(9), after.get(12)]).toEqual([
+      before.get(9),
+      before.get(12),
+    ]);
+    expect([before.get(9), before.get(5)]).toEqual([
+      "hylla · claude 9",
+      "hylla · zsh 5",
+    ]);
   });
 
   it("shows a given name as it is, and it takes no number", () => {
@@ -74,7 +101,7 @@ describe("terminal names (DL-462)", () => {
     ]);
     expect(names.get(1)).toBe("HYLLA - MAIN");
     expect(names.get(2)).toBe("HYLLA - SIG");
-    expect(names.get(3)).toBe("hylla · claude");
+    expect(names.get(3)).toBe("hylla · claude 3");
   });
 
   it("says what it can when the service knows only part, and the number when it knows nothing", () => {
@@ -85,8 +112,8 @@ describe("terminal names (DL-462)", () => {
       session(4, { folder: null, command: null, ended: 0 }),
     ]);
     expect([...names.values()]).toEqual([
-      "zsh",
-      "hylla",
+      "zsh 1",
+      "hylla 2",
       "Terminal 3",
       "Ended terminal 4",
     ]);
@@ -136,7 +163,7 @@ describe("reading the terminals from the service", () => {
     }
     const state = useTerminalNames.getState();
     expect(state.error).toBeNull();
-    expect([...state.names]).toEqual([[1, "hylla · zsh"]]);
+    expect([...state.names]).toEqual([[1, "hylla · zsh 1"]]);
     expect(logged).toHaveBeenCalledTimes(2);
   });
 
@@ -153,5 +180,61 @@ describe("reading the terminals from the service", () => {
       "[hylla] could not list the terminals:",
       error,
     );
+  });
+
+  // A close is matched by computer and number; the computer is the one whose
+  // list was read last. A list with no terminal is the same computer's.
+  it("knows which computer listed its terminals last, through an empty list", async () => {
+    service.answer = [session(1, { computer: "computer-a" })];
+    await refreshTerminalNames();
+    const first = listedComputer();
+    service.answer = [];
+    await refreshTerminalNames();
+    const empty = listedComputer();
+    service.answer = [session(1, { computer: "computer-b" })];
+    await refreshTerminalNames();
+    expect([first, empty, listedComputer()]).toEqual([
+      "computer-a",
+      "computer-a",
+      "computer-b",
+    ]);
+  });
+
+  it("a terminal running another program is renamed when the service says so, shown or not", async () => {
+    service.answer = [session(1)];
+    startTerminalNames();
+    await vi.waitFor(() =>
+      expect([...useTerminalNames.getState().names]).toEqual([
+        [1, "hylla · zsh 1"],
+      ]),
+    );
+    service.answer = [session(1, { command: "sleep" })];
+    expect(heard.get(SESSIONS_EVENT)?.length ?? 0).toBeGreaterThan(0);
+    for (const handler of heard.get(SESSIONS_EVENT) ?? []) handler();
+    await vi.waitFor(() =>
+      expect([...useTerminalNames.getState().names]).toEqual([
+        [1, "hylla · sleep 1"],
+      ]),
+    );
+  });
+
+  // DL-685 item 2: a close the computer reports, an `exit` included, is said
+  // on the phone as a close, in plain words, never as a terminal lost.
+  it("a terminal the computer says was closed goes from a phone tab as a close", async () => {
+    const MAC = "computer-mac";
+    service.answer = [session(4, { computer: MAC })];
+    startTerminalNames();
+    await refreshTerminalNames();
+    const handlers = (heard.get(SESSIONS_EVENT) ?? []) as unknown as Array<
+      (e: { payload: unknown }) => void
+    >;
+    expect(handlers.length).toBeGreaterThan(0);
+    for (const handler of handlers)
+      handler({ payload: { id: 4, closed: true } });
+    sayTabGone("gone:1", "hylla · zsh 4", 4, MAC, 1);
+    expect([linkInfos(), linkNotices()]).toEqual([
+      [closedWords("hylla · zsh 4")],
+      [],
+    ]);
   });
 });

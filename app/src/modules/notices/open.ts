@@ -2,6 +2,10 @@ import { sharedBoardReader } from "@/lib/boardReader";
 import type { KanbanBoard } from "@/lib/hylla/types";
 import { requestQuestion } from "@/lib/questionLink";
 import { type OpenTerminalDeps, openLinkedTerminal } from "@/lib/terminalLink";
+import {
+  DesktopSessionsMalformed,
+  SESSIONS_UNREADABLE,
+} from "@/modules/sidebar/lib/desktopSession";
 import type { Tab } from "@/modules/tabs";
 import { hasLeaf, leafIdForPty, type PaneNode } from "@/modules/terminal";
 import { toast } from "sonner";
@@ -204,6 +208,11 @@ export async function openTappedTerminal(
     }
     offerWayBack(deps.back);
   } catch (e) {
+    if (e instanceof DesktopSessionsMalformed) {
+      console.error(e);
+      toast.error(SESSIONS_UNREADABLE, { description: STAYED });
+      return;
+    }
     const why = e instanceof Error ? e.message : String(e);
     toast.error("Could not reach your computer.", {
       description: `${why} ${STAYED}`,

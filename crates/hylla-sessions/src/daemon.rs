@@ -1,7 +1,7 @@
 //! The daemon: owns every session's PTY, so a shell keeps running while no
 //! client is connected, and hands the next client what it missed.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Read, Write};
@@ -21,7 +21,8 @@ use serde::{Deserialize, Serialize};
 use crate::exits::Board;
 use crate::proto::{
     self, AttachOnly, Attached, Dismiss, Exited, Handover, Hello, Identity, InputStalled, Listed,
-    Mismatch, NoSession, Open, PROTOCOL, ProtoError, Refused, Rename, ResetModes, Resize, Tag,
+    Mismatch, NoSession, Open, Own, Owner, PROTOCOL, ProtoError, Refused, Rename, ResetModes,
+    Resize, Tag,
 };
 use crate::pty::{self, InputError, Wake, Woke};
 use crate::ring::Ring;
@@ -145,6 +146,10 @@ pub(crate) type Sessions = Mutex<HashMap<String, Arc<Session>>>;
 /// The pause after a failed accept, so a condition that persists (out of
 /// descriptors) costs a log line per pause, not a busy core.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
+
+/// The test fault under which a debug daemon cannot read a request for the
+/// closed terminals, as a daemon from before that request could not.
+pub const NO_LIST_CLOSED_FAULT: &str = "no-list-closed";
 
 /// A worker thread's gate: paused or held, it parks between units of work,
 /// where nothing it has taken is half done; stopped, it ends there.
@@ -312,6 +317,11 @@ pub(crate) struct Core {
     /// get it.
     pub(crate) frozen: AtomicBool,
     pub(crate) host: Option<Host>,
+    /// Sessions a person closed in this daemon's life, so an app relaunched
+    /// after the session is gone can tell a closed terminal, whose saved tab
+    /// goes, from one whose shell ended some other way, whose tab stays and
+    /// says so (DL-661). Taken off again when a new session takes the name.
+    pub(crate) closed: Mutex<BTreeSet<String>>,
 }
 
 /// What a client asking for something a handover would miss is told.
@@ -331,6 +341,7 @@ impl Core {
             handing_over: AtomicBool::new(false),
             frozen: AtomicBool::new(false),
             host,
+            closed: Mutex::default(),
         }
     }
 
@@ -725,6 +736,10 @@ pub(crate) enum ExitSource {
 pub(crate) struct About {
     #[serde(default)]
     pub(crate) name: Option<String>,
+    /// The device with control: the terminal's own state, so it outlives
+    /// every app and link that draws it (DL-660).
+    #[serde(default)]
+    pub(crate) owner: Option<Owner>,
     #[serde(default)]
     pub(crate) argv: Vec<String>,
     #[serde(default)]
@@ -874,9 +889,11 @@ enum Request {
     Open(Open),
     Attach(AttachOnly),
     List,
+    ListClosed,
     Dismiss(Dismiss),
     Rename(Rename),
     ResetModes(String),
+    Own(Own),
 }
 
 impl Sink {
@@ -1005,6 +1022,12 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             .map(Request::Attach)
             .map(Some),
         Some((Tag::List, _)) => Ok(Some(Request::List)),
+        // A test fault: answered as a daemon from before the closed record
+        // reads it, so the app's tests meet that daemon for real.
+        Some((Tag::ListClosed, _)) if crate::handover::fault(NO_LIST_CLOSED_FAULT) => {
+            Err(ProtoError::UnknownTag(Tag::ListClosed as u8))
+        }
+        Some((Tag::ListClosed, _)) => Ok(Some(Request::ListClosed)),
         Some((Tag::Dismiss, body)) => proto::parse::<Dismiss>(Tag::Dismiss, &body)
             .map(Request::Dismiss)
             .map(Some),
@@ -1013,6 +1036,9 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             .map(Some),
         Some((Tag::ResetModes, body)) => proto::parse::<ResetModes>(Tag::ResetModes, &body)
             .map(|r| Request::ResetModes(r.session))
+            .map(Some),
+        Some((Tag::Own, body)) => proto::parse::<Own>(Tag::Own, &body)
+            .map(Request::Own)
             .map(Some),
         Some((got, _)) => Err(ProtoError::Unexpected {
             expected: Tag::Open,
@@ -1034,9 +1060,15 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
     stream.set_read_timeout(None)?;
     stream.set_write_timeout(Some(timeouts.client_write))?;
     let mut from = None;
+    // The session this connection attaches to, for a close sent over it.
+    let mut held_name = String::new();
     let found = match request {
         Request::List => {
             return proto::write_json(&mut stream, Tag::Listing, &listing(&core.sessions));
+        }
+        Request::ListClosed => {
+            let closed: Vec<String> = lock(&core.closed).iter().cloned().collect();
+            return proto::write_json(&mut stream, Tag::ClosedListing, &closed);
         }
         Request::Dismiss(Dismiss {
             session: name,
@@ -1046,6 +1078,9 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
                 let message = MOVING_WORDS.to_owned();
                 return proto::write_json(&mut stream, Tag::Refused, &Refused { message });
             }
+            // A person closed it, even where it was already gone: a saved tab
+            // on it must not come back.
+            lock(&core.closed).insert(name.clone());
             return if dismiss(&core.sessions, &name, grace_ms.map(Duration::from_millis)) {
                 proto::write_frame(&mut stream, Tag::Dismissed, &[])
             } else {
@@ -1084,6 +1119,42 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
                 ),
             };
         }
+        Request::Own(own) => {
+            let unreadable =
+                |text: &str| text.trim().is_empty() || text.chars().any(char::is_control);
+            if let Some(owner) = &own.owner
+                && (unreadable(&owner.device) || unreadable(&owner.label))
+            {
+                let message = format!(
+                    "the device with control of a terminal must be named, on one line with no \
+                     control characters: {owner:?}"
+                );
+                return proto::write_json(&mut stream, Tag::Refused, &Refused { message });
+            }
+            let held = lock(&core.sessions).get(&own.session).cloned();
+            return match held {
+                Some(session) => {
+                    // Under the sink lock, as a rename is: a handover's picture
+                    // carries who has control, or the change is refused.
+                    let sink = lock(&session.sink);
+                    if core.frozen() {
+                        drop(sink);
+                        let message = MOVING_WORDS.to_owned();
+                        return proto::write_json(&mut stream, Tag::Refused, &Refused { message });
+                    }
+                    lock(&session.about).owner = own.owner;
+                    drop(sink);
+                    proto::write_frame(&mut stream, Tag::Done, &[])
+                }
+                None => proto::write_json(
+                    &mut stream,
+                    Tag::NoSession,
+                    &NoSession {
+                        session: own.session,
+                    },
+                ),
+            };
+        }
         Request::ResetModes(name) => {
             let held = lock(&core.sessions).get(&name).cloned();
             let Some(session) = held else {
@@ -1107,9 +1178,13 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             drop(sink);
             return proto::write_frame(&mut stream, Tag::Done, &[]);
         }
-        Request::Open(open) => open_session(core, &open),
+        Request::Open(open) => {
+            held_name.clone_from(&open.session);
+            open_session(core, &open)
+        }
         Request::Attach(attach) => {
             from = attach.from;
+            held_name.clone_from(&attach.session);
             let held = lock(&core.sessions).get(&attach.session).cloned();
             match held {
                 Some(session) => Ok((session, false)),
@@ -1159,6 +1234,11 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
         } else {
             sink.ring.front().header()
         };
+        let replay_from = match from {
+            Some(from) if resumed => from,
+            _ => sink.ring.start(),
+        };
+        let sizes = crate::ring::behind(sink.ring.sizes_from(replay_from), header.len());
         let replay = match from {
             Some(from) if resumed => sink.ring.since(from).unwrap_or_default(),
             _ => sink.ring.contents(),
@@ -1172,6 +1252,7 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             rows,
             offset,
             resumed,
+            sizes,
         };
         proto::write_json(&mut stream, Tag::Attached, &attached)?;
         // The client reads frames until the declared length, so an empty ring
@@ -1225,6 +1306,7 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
                 }
             }
             Ok(Some((Tag::Close, _))) => {
+                lock(&core.closed).insert(held_name.clone());
                 if let Err(e) = session.hang_up()
                     && terminal_failed(id, &session, "hanging up", &e)
                 {
@@ -1236,10 +1318,15 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
                     Ok(size) => size,
                     Err(e) => break refuse_frame(id, &session, e),
                 };
-                if let Err(e) = pty::set_size(&session.control, size.cols, size.rows)
-                    && terminal_failed(id, &session, "resizing", &e)
-                {
-                    break Ok(());
+                match pty::set_size(&session.control, size.cols, size.rows) {
+                    // Output the reader has not yet taken is counted at the
+                    // new size; a shell redraws for the new size once told.
+                    Ok(()) => lock(&session.sink).ring.resized(size.cols, size.rows),
+                    Err(e) => {
+                        if terminal_failed(id, &session, "resizing", &e) {
+                            break Ok(());
+                        }
+                    }
                 }
             }
             Ok(Some((got, _))) => {
@@ -1366,6 +1453,7 @@ fn listing(sessions: &Sessions) -> Vec<Listed> {
                 ring_bytes: sink.ring.cap(),
                 exited: sink.exited,
                 name: about.name,
+                owner: about.owner,
                 argv: about.argv,
                 command: None,
                 folder: None,
@@ -1526,14 +1614,17 @@ fn open_session(core: &Arc<Core>, open: &Open) -> Result<(Arc<Session>, bool), S
         pty::spawn(open).map_err(|e| format!("cannot start {:?}: {e}", open.argv))?;
     let about = About {
         name: None,
+        owner: None,
         argv: open.argv.clone(),
         started_ms: Some(now_ms()),
     };
+    let mut ring = Ring::new(open.ring_bytes);
+    ring.resized(open.cols, open.rows);
     let (session, output) = match Session::new(
         child.id(),
         about,
         master,
-        Ring::new(open.ring_bytes),
+        ring,
         ExitSource::Child(Mutex::new(None)),
         None,
     ) {
@@ -1559,6 +1650,7 @@ fn open_session(core: &Arc<Core>, open: &Open) -> Result<(Arc<Session>, bool), S
         return Err(format!("cannot start the exit waiter: {e}"));
     }
     map.insert(open.session.clone(), session.clone());
+    lock(&core.closed).remove(&open.session);
     Ok((session, true))
 }
 

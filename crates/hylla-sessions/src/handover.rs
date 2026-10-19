@@ -42,6 +42,11 @@ pub const HANDOVER_VERSION: u32 = 1;
 /// 250 on macOS and Linux), so no batch is ever cut short.
 const FDS_PER_MESSAGE: usize = 64;
 
+/// How long a closed channel waits for the new daemon's exit to become
+/// readable: ample for a process that is ending, short enough that one that
+/// closed its channel and lives on never holds the paused terminals long.
+const EXIT_AFTER_CLOSE: Duration = Duration::from_millis(500);
+
 /// The descriptor the new daemon finds its channel on.
 pub const CHANNEL_FD: RawFd = 3;
 
@@ -138,6 +143,9 @@ enum Step {
     Manifest {
         socket: PathBuf,
         sessions: Vec<Carried>,
+        /// The sessions a person closed. Absent from a daemon that kept none.
+        #[serde(default)]
+        closed: Vec<String>,
     },
     /// Old → new: the next message carries this many descriptors.
     Fds {
@@ -187,6 +195,10 @@ struct Carried {
     /// When it last printed anything; 0 if never.
     #[serde(default)]
     output_ms: u64,
+    /// The sizes its kept output was drawn at. Absent from a daemon that
+    /// kept none; its replay then parses at the size a client attaches at.
+    #[serde(default)]
+    sizes: Vec<crate::proto::SizeAt>,
 }
 
 fn failed(reason: impl Into<String>) -> HandoverResult {
@@ -484,6 +496,7 @@ fn run_give(
             moved: moved.get(name).copied(),
             about: lock(&session.about).clone(),
             output_ms: session.output_ms.load(Ordering::Relaxed),
+            sizes: sink.ring.sizes(),
         });
         rings.push(bytes);
     }
@@ -492,6 +505,7 @@ fn run_give(
         &Step::Manifest {
             socket: host.socket.clone(),
             sessions: carried,
+            closed: lock(&core.closed).iter().cloned().collect(),
         },
         deadline,
     )?;
@@ -680,6 +694,17 @@ fn read_step(channel: &UnixStream, deadline: Instant, child: &mut Child) -> Resu
     match read_step_raw(channel, deadline) {
         Ok(step) => Ok(step),
         Err(e) => {
+            // A process's descriptors close a moment before its exit can be
+            // read, so a channel that closed waits briefly for the exit that
+            // closed it: the reason names how it ended. Only briefly: a child
+            // that closed its channel yet lives sends nothing more, and every
+            // terminal here stays paused while this waits.
+            if matches!(e, ChannelError::Gone(_)) {
+                let until = deadline.min(Instant::now() + EXIT_AFTER_CLOSE);
+                while matches!(child.try_wait(), Ok(None)) && Instant::now() < until {
+                    thread::sleep(Duration::from_millis(2));
+                }
+            }
             let e = String::from(e);
             match child.try_wait() {
                 Ok(Some(status)) => Err(format!("the new terminal service exited ({status}): {e}")),
@@ -964,7 +989,12 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
     )
     .map_err(fail)?;
     let manifest = read_step_raw(&channel, deadline).map_err(fail)?;
-    let Step::Manifest { socket, sessions } = manifest else {
+    let Step::Manifest {
+        socket,
+        sessions,
+        closed,
+    } = manifest
+    else {
         return Err(fail(unexpected("manifest", &manifest)));
     };
     let mut rings = Vec::with_capacity(sessions.len());
@@ -1025,6 +1055,7 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
     )
     .map_err(|e| fail(format!("the socket that arrived: {e}")))?;
     let core = Arc::new(Core::new(timeouts, Some(host)));
+    lock(&core.closed).extend(closed);
     let unwatched: HashMap<u32, i32> = failed.into_iter().collect();
     let mut built = Vec::with_capacity(sessions.len());
     for (carried, ring) in sessions.into_iter().zip(rings) {
@@ -1047,13 +1078,14 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
         };
         let mut front = Modes::default();
         front.feed(&carried.front);
-        let ring = Ring::restore(
+        let mut ring = Ring::restore(
             carried.ring_cap,
             carried.truncated,
             carried.written,
             ring,
             front,
         );
+        ring.restore_sizes(carried.sizes);
         let (session, output) = Session::new(
             carried.pid,
             carried.about,
@@ -1214,4 +1246,35 @@ fn read_ring(channel: &UnixStream, len: u64, deadline: Instant) -> Result<Vec<u8
         }
     }
     Ok(ring)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A new daemon that closes its channel yet goes on running must not
+    /// hold the old one, every terminal paused, until the whole handover
+    /// deadline: the old daemon cannot serve anyone while it waits.
+    #[test]
+    fn a_closed_channel_ends_the_wait_while_the_child_lives() {
+        let (ours, theirs) = UnixStream::pair().expect("a socket pair");
+        let mut child = Command::new("/bin/sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("a child that keeps running");
+        drop(theirs);
+        let started = Instant::now();
+        let got = read_step(&ours, started + Duration::from_secs(20), &mut child);
+        let waited = started.elapsed();
+        let _ = child.kill(); // ends the stand-in; already gone is fine
+        let _ = child.wait(); // reaps it; nothing to report either way
+        let e = got.expect_err("a closed channel is a failed step");
+        assert!(e.contains("closed the channel"), "{e}");
+        assert!(
+            waited < Duration::from_secs(5),
+            "a closed channel held the handover for {waited:?}"
+        );
+    }
 }

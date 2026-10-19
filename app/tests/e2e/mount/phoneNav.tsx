@@ -17,6 +17,7 @@
 // lays its items out sideways from it.
 import "@/mobile/phoneInputs.css";
 import { WorkspaceLayout } from "@/app/WorkspaceLayout";
+import { type LinkStatus, setLinkStatus } from "@/lib/remote/linkStatus";
 import { KeyboardBar } from "@/mobile/KeyboardKeysBar";
 import { useAgentStore } from "@/modules/agents/store/agentStore";
 import { PhoneNav, terminalsPanel, usePhoneDrawer } from "@/modules/phoneNav";
@@ -57,6 +58,16 @@ const TABS: Tab[] = [
     paneTree: leaf(2),
     activeLeafId: 20,
     remote: { connection: {}, sessionId: 1, shellPid: 100 },
+  },
+  {
+    id: 3,
+    kind: "terminal",
+    spaceId: "s",
+    title: "Quiet terminal",
+    customTitle: "Quiet terminal",
+    paneTree: leaf(3),
+    activeLeafId: 30,
+    remote: { connection: {}, sessionId: 4, shellPid: 101 },
   },
 ] as unknown as Tab[];
 
@@ -226,15 +237,21 @@ function Chrome({ field, boardNews }: { field: boolean; boardNews: number }) {
  *
  * @param field a screen with a field and the bar above the keyboard
  * @param news what is new in the terminals and on the board
+ * @param link the phone's link to the computer: live by default, because the
+ *   phone draws this chrome over a live link and a terminal it shows is on
+ *   screen only then
  */
 export function mountPhoneNav({
   field = false,
   news = { terminals: {}, board: 0 },
+  link = "live",
 }: {
   field?: boolean;
   news?: PhoneNews;
+  link?: LinkStatus;
 } = {}): void {
   window.__phoneNav = [];
+  setLinkStatus(link);
   seedNews(news);
   const host = document.createElement("div");
   // Above the page it mounts on, and below the sheets the chrome opens, which

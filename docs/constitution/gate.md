@@ -127,10 +127,32 @@ CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job> CARGO_BUILD_JOBS=4 \
 - **A tree a passing gate already tested is not tested again (DL-676 item 4).** A passing run
   records the tiers it ran against HEAD's tree, in `<git common dir>/hylla-gate-stamps/<tree>.json`
   (`xtask/src/gate_stamp.rs`), so every worktree reads the same records. A later run on the SAME
-  clean tree skips those tiers and names the stamp. Any difference runs them: an edit, an untracked
+  clean tree skips those tiers only when the resolved merge-base, tested package and vitest
+  arguments, features and tier environment match. It names the stamp. Legacy tier-only records do
+  not apply. The tree also binds the tracked recipe and tier config. Any difference runs them: an edit, an untracked
   file, or a commit that changes a byte. A run that starts with changes records nothing. A lane's
   check runs this recipe, so when the lane reaches main with the same tree, the gate on main skips
   what the lane already passed. `GATE_NO_STAMPS=1` runs everything the map selects.
+
+### Machine-wide heavy-run queue
+
+Heavy runs go through `python3 -B .claude/tools/lanes.py run <job> -- <command>`: Cargo builds
+and tests, real-app tiers, simulator builds and tests, and full e2e runs. The shared queue prevents
+separate lanes from each taking the whole machine. Export the lane's build environment first;
+the queue preserves the environment and command exit status. The job must have a registered
+lane. A command starts in that lane, or keeps its current subfolder when already inside it.
+
+`python3 -B .claude/tools/lanes.py queue` shows holders, waiters and settings. The declared
+scratch root holds the machine-wide state. `queue --load-limit 36 --slots 2` changes admission
+settings even while jobs run or wait. Each admission reads these settings again. A lower slot
+count keeps current holders and blocks new admissions until the holder count falls below it.
+Only an idle queue accepts `--wait-s 7200`, `--no-deadline` or `--poll-s 5`.
+New queues have no wait deadline. A declared finite wait fails loudly and names the holders.
+`priority <job> <integer>` changes waiting order without preemption; higher values go first,
+and equal values keep FIFO order. Any legacy waiter forces FIFO for all waiters.
+A run waits for load1 below the threshold and a free slot. A child inherits its slot lock, so killing its wrapper does not
+release a slot while that child still runs. A leftover background process that inherits the lock
+keeps the slot; queue output and timeout errors name the PIDs with that slot file open.
 
 **A LOAD FLAKE IS RE-RUN, NEVER HIDDEN (DL-600 items 2-3, DL-602 items 1-2).**
 
@@ -212,7 +234,8 @@ while any lane holds unmerged commits with no standing lease or keep, and names 
 
 **LAND THROUGH A PULL REQUEST (DL-675).** After `GATE_RESULT: PASS` on local main's exact head, run
 `python3 -B .claude/tools/land.py pr`. It refuses unless this recipe recorded a PASS for that exact
-commit (the stamp above). It pushes the batch branch `land/<sha12>` with `--no-verify` (DL-436
+commit, with a distinct `e2e-full` tier. Only a successful full local e2e command requested with
+`GATE_HEAVY=e2e` (or `all`) adds that tier; a light PASS does not. It pushes the batch branch `land/<sha12>` with `--no-verify` (DL-436
 item 2), opens one pull request into main, and waits, bounded by `--timeout`, until the check named
 `ci-result` has passed on that head SHA and no required check is pending or red. It then merges
 with `gh pr merge --merge --match-head-commit <sha>`, never `--auto` and never `--admin`, and
@@ -419,6 +442,13 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # `real_app_client_commands_reach_the_stores_over_ipc` calls the client's other commands: the
 # card and board reads and writes, files and their trust, harness and model settings, the
 # workflow events, and an ingest the app refuses.
+# `real_app_update_keeps_shells` opens a terminal, asks the app to update now, makes its
+# executables new files, relaunches it, and needs the same shell running in the new daemon; its
+# twin kills the daemon in between and needs that check to fail.
+# `real_app_every_quit_asks` sends Cmd-Q, the menu's Quit, the Dock's quit event and the window's
+# close through AppKit, needs "Quit Hylla?" for each with the app still running, and needs its
+# Quit to end the app with the terminal service and its shell still running; Cmd-Q with the main
+# window minimised behind Settings must bring it back in front to ask, the app never made active.
 # `real_app_settings_request` asks for a settings change through `hylla serve`, quits the app
 # through its own exit, relaunches it and approves in the UI: the change applies exactly once.
 # The binary embeds the front end, so the front end is built first. The WebDriver build shares
@@ -427,14 +457,14 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # A checkout that differs from the base's TIP only in what the map calls prose or front end runs
 # real-app and e2e on the base's shared prebuilt binaries and compiles no Rust (DL-591 item 3):
 # `shared` here, else `lane`. The map's xtask builds in the gate's own dir.
-GATE_BACKEND="$(env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-backend --checkout . --base "${GATE_BASE:-origin/main}")" \
+GATE_BACKEND="$(env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-backend --checkout . --base "$GATE_BACKEND_COMMIT")" \
   || { echo "GATE_RESULT: FAIL (no backend decision)"; exit 1; }
-GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_card_drop) | binary(real_app_card_drop_entropy) | binary(real_app_board_control) | binary(real_app_board_specs) | binary(real_app_settings_request)'
+GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_card_drop) | binary(real_app_card_drop_entropy) | binary(real_app_board_control) | binary(real_app_board_specs) | binary(real_app_settings_request) | binary(real_app_update_keeps_shells) | binary(real_app_every_quit_asks)'
 if runs real-app; then
   step real-app-frontend env -C app pnpm build
   if [ "$GATE_BACKEND" = shared ]; then
     step real-app-files env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-tier real-app --checkout . \
-      --base "${GATE_BASE:-origin/main}" --filter "$GATE_REALAPP_FILTER"
+      --base "$GATE_BACKEND_COMMIT" --filter "$GATE_REALAPP_FILTER"
   else
     step real-app-files env CARGO_TARGET_DIR="$GATE_TAURI" \
       HYLLA_REALAPP_BIN="$GATE_TAURI/debug/hylla-app" cargo nextest run \
@@ -445,11 +475,29 @@ fi
 # `test:e2e` type-checks only the e2e project; the src project is `frontend-static`'s, above. Its
 # devserver sits on hylla-fe-api, so a change reaching that crate runs it (DL-440 item 4).
 if runs e2e; then
+  # Caller-supplied binaries cannot prove the backend of this head.
+  if [ -n "${HYLLA_E2E_PREBUILT_DIR:-}" ]; then
+    printf 'GATE_RESULT: FAIL (unmanaged HYLLA_E2E_PREBUILT_DIR)\n'
+    exit 1
+  fi
+  if [ "${HYLLA_E2E_REUSE_SERVER:-}" = 1 ]; then
+    printf 'GATE_RESULT: FAIL (unmanaged HYLLA_E2E_REUSE_SERVER)\n'
+    exit 1
+  fi
+  E2E_FAILURES_BEFORE="$GATE_FAILURES"
   if [ "$GATE_BACKEND" = shared ]; then
-    step e2e env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-tier e2e --checkout . --base "${GATE_BASE:-origin/main}"
+    step e2e env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-tier e2e --checkout . --base "$GATE_BACKEND_COMMIT"
   else
     step e2e env -C app CARGO_TARGET_DIR="$GATE_TARGET" pnpm test:e2e
   fi
+  # Only this completed, unfiltered full command can prove the local matrix ran.
+  case ",${GATE_HEAVY:-}," in
+    *,e2e,*|*,all,*)
+      if [ "$GATE_FAILURES" = "$E2E_FAILURES_BEFORE" ]; then
+        GATE_RAN="${GATE_RAN:+$GATE_RAN,}e2e-full"
+      fi
+      ;;
+  esac
 fi
 
 # LAST, after every suite: a .profraw or a nested .hylla/ dir in the tree is a run that wrote
@@ -461,7 +509,7 @@ runs tree-leaks && step tree-leaks env CARGO_TARGET_DIR="$GATE_TARGET" cargo xta
 # record is what `land.py pr` asks for before it opens a pull request. A tree that moved during the
 # run fails the gate: its tests read bytes no tree id names. A run that started with changes records
 # nothing and says so.
-[ -z "$GATE_FAILURES" ] && step stamp env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-plan --record --tree "$GATE_TREE" --gate "$GATE_NAME" --tiers "$GATE_RAN"
+[ -z "$GATE_FAILURES" ] && step stamp env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-plan --record --tree "$GATE_TREE" --gate "$GATE_NAME" --tiers "$GATE_RAN" --scope "$GATE_STAMP_SCOPE" --head "$GATE_HEAD"
 GATE_DONE=1
 if [ -n "$GATE_FAILURES" ]; then
   printf 'GATE_RESULT: FAIL%b\n' "$GATE_FAILURES"; false
@@ -490,9 +538,10 @@ from every crate it depends on, so the gate itself covers this.
 dependencies runs that crate's clippy and suite, and one reaching hylla-fe-api runs `e2e`.
 
 **`step e2e` SUPPLIES ITS OWN BACKEND — NOT ITS OWN CORPUS.** `test:e2e` type-checks the e2e project
-and then runs `playwright test` and a second, quiet run, `playwright test -c
-playwright.quiet.config.ts`: board-poll needs a board no other spec writes, so it gets its own
-devserver; both runs always run and either failing fails the tier. `playwright.config.ts`'s `webServer` starts THREE processes — an embeddings fixture, the Rust
+and then runs `playwright test`, `playwright test -c playwright.quiet.config.ts`, and
+`playwright test -c playwright.stale.config.ts`. Board-poll needs a board no other spec writes;
+the stale-list case needs a declared cadence longer than its test budget. Each gets its own
+devserver. Every run executes, and any failure fails the tier. `playwright.config.ts`'s `webServer` starts THREE processes — an embeddings fixture, the Rust
 devserver on `:4952`, and Vite on `:1420` — so the tier RUNS with no operator setup
 (`app/playwright.config.ts`, `webServer`). **What it seeds is the committed standalone crate
 `fixtures/e2e-seed` as `hylla-fixture/e2e-seed@main` (`--seed-fixture`, no `--db`), plus the concept
@@ -534,7 +583,7 @@ map (`cargo xtask gate-plan --github-output`), and `lint`, `test`, `frontend-sta
 `frontend-unit`, `e2e` (Linux) and `tauri-suites` (macOS) each run unless the map said `false`. A
 selector that fails runs them all. The `test` job runs only the map's packages
 (`XTASK_CI_TEST_PACKAGES`), the whole workspace when everything is selected. `e2e` runs the whole
-Playwright matrix of both configs against the real devserver, seeded as the local tier seeds it,
+Playwright matrix of every config against the real devserver, seeded as the local tier seeds it,
 split across shard jobs (`XTASK_CI_E2E_SHARD`).
 `ci-result` needs every job and fails on any failure or cancellation, a failed `changes` included:
 it is the one required check a skipped job cannot block (DL-676 item 6). `cache-warm.yml` is all a
@@ -580,12 +629,13 @@ What the code cannot say for itself:
   answer is the dependency bump, never demoting the tier. A merge into `main` does not re-run it;
   the daily run does.
 - `e2e`: `tsc -p tsconfig.e2e.json`, then `playwright test -c playwright.config.ts` and `-c
-  playwright.quiet.config.ts`, each run whatever the other reports, from `app/node_modules/.bin`
+  playwright.quiet.config.ts` and `-c playwright.stale.config.ts`, each run regardless of the
+  others' results, from `app/node_modules/.bin`
   as `pnpm test:e2e` would run them. Nothing narrows the matrix: every Chromium and WebKit
   project, the settled-summary ledger spec included.
 - `e2e` is split into `E2E_SHARDS` hosted jobs (`xtask/src/ci_job.rs`), because the whole matrix
-  on one 2-core runner does not fit in the 90-minute job limit. Each shard runs its part of both
-  configs (`--shard=<i>/<n>`, from `XTASK_CI_E2E_SHARD`); together they run every test.
+  on one 2-core runner does not fit in the 90-minute job limit. Each shard runs its part of every
+  config (`--shard=<i>/<n>`, from `XTASK_CI_E2E_SHARD`); together they run every test.
   `ci-result` needs `e2e`, whose result counts every shard. `ci-job lint` holds the matrix and each
   shard's total to `E2E_SHARDS`. Without the variable, `ci-job e2e` and `GATE_HEAVY=e2e` run the
   whole matrix unsharded.
@@ -632,8 +682,8 @@ in `modules/` or a reasoned `@ts-expect-error`, never by a hand-edit a regenerat
 `cargo xtask ci-job frontend-static` and each vitest project by its own binary, so tsc, biome, the
 licence lists and vitest reach `GATE_RESULT`. Its
 other FE step is `step e2e env -C app CARGO_TARGET_DIR="$GATE_TARGET" pnpm test:e2e`, which is
-`tsc --noEmit -p tsconfig.e2e.json` followed by the main run and the quiet run
-(`playwright.quiet.config.ts`). **Do not read a green `frontend-static` as
+`tsc --noEmit -p tsconfig.e2e.json` followed by the main, quiet-board and stale-list runs
+(`playwright.config.ts`, `playwright.quiet.config.ts`, `playwright.stale.config.ts`). **Do not read a green `frontend-static` as
 "the frontend lints clean"** — see (1) and (2) above.
 
 **NEVER READ THE GATE'S STATUS THROUGH A PIPELINE OR A TRAILING `echo`. Redirect to a log and read

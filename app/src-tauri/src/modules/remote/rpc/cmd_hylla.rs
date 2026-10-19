@@ -524,7 +524,6 @@ mod tests {
             1,
             super::super::frames::shipped_max_frame(),
             super::super::tests::parts(),
-            crate::modules::pty::PhoneKey([0; 32]),
             None,
         );
         let got = arm(super::super::Args::Json(serde_json::Map::new()), out).await;

@@ -359,6 +359,9 @@ export const CHROMIUM_VIEWPORTS = [
  */
 export const QUIET_BOARD_SPECS = /board-poll\.spec\.ts$/;
 
+// This case needs a stale list, not a board updated by the next poll.
+export const STALE_BOARD_CASE = /the session list survives careless use:/;
+
 /**
  * Playwright e2e harness (FE0e). Starts its own embeddings fixture, Rust
  * devserver (:4952) and Vite dev server (:1420, strictPort per
@@ -380,6 +383,7 @@ export default defineConfig({
   // up, so it seeds and projects into the dbs that server already serves.
   globalSetup: "./tests/global-setup.ts",
   fullyParallel: true,
+  grepInvert: STALE_BOARD_CASE,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
   repeatEach: isFe3bCanonicalRun ? 3 : 1,

@@ -1,0 +1,137 @@
+"""Keep heavy Bash work in the machine queue, without granting any tool permission."""
+import json
+import os
+import re
+import shlex
+import sys
+
+import cargo_target_guard as shell
+
+# One registry owns the heavy command vocabulary. Unknown cargo work is heavy too.
+HEAVY = {
+    'cargo_light': {'fmt', 'clean', 'metadata', 'tree', 'search', 'info', '--version', '-V',
+                    '--help', '-h', 'locate-project', 'fetch'},
+    'executables': {'nextest', 'clippy', 'playwright', 'wdio', 'tauri', 'vitest'},
+    'scripts': {'gate.sh', 'pre-push.sh', 'self-pair.sh', 'pre-push', 'gate.py',
+                'build-desktop-wdio.sh', 'sim-run.ts', 'ios-build-sim-signed.ts'},
+    'interpreters': {'python3', 'python', 'node', 'tsx', 'ts-node'},
+    'package_managers': {'pnpm', 'npm', 'npx', 'yarn', 'bun', 'bunx'},
+    'package_actions': {'build', 'test', 'test:e2e', 'e2e', 'test:unit', 'test:wdio'},
+}
+
+
+GUIDANCE = ('Use Bash run_in_background:true; subagents: run this in the foreground of a '
+            'session that outlives the wait, or return it to your parent. '
+            'Do not return while owning a pending background run.')
+RUNNER = os.path.realpath(os.path.join(os.path.dirname(__file__), '../tools/lanes.py'))
+# Main is the queue entrypoint while a lane is under repair.
+_CHECKOUT = os.path.dirname(os.path.dirname(os.path.dirname(RUNNER)))
+_MAIN = os.path.join(os.path.dirname(os.path.dirname(_CHECKOUT)), 'main/.claude/tools/lanes.py')
+TRUSTED_RUNNERS = {RUNNER, os.path.realpath(_MAIN)}
+HEAVY['lane_actions'] = {'cli', 'app', 'gate-backend', 'gate-tier', 'sim', 'pair',
+                         'reseed', 'after-merge', 'graph'}
+# `new` is left out: `lanes.py run <job>` refuses a job whose lane does not exist yet, so a
+# queued mint could never start. `new` keeps its own disk and seed checks.
+
+
+def lane_args(argv):
+    base = os.path.basename(argv[0])
+    if base == 'lanes.py':
+        return argv[0], argv[1:]
+    if base.startswith('python'):
+        args = argv[1:]
+        i = 0
+        while i < len(args) and args[i] in {'-B', '-I', '-E', '-s', '-S', '-u', '-O', '-OO'}:
+            i += 1
+        while i < len(args) and args[i].startswith('-'):
+            if args[i] in {'-X', '-W', '--check-hash-based-pycs'}:
+                i += 2
+            else:
+                break
+        if i < len(args) and os.path.basename(args[i]) == 'lanes.py':
+            return args[i], args[i + 1:]
+    return None
+
+
+def reason(command, background, subagent=False):
+    out = shell.Analysis()
+    heavy, queued = [], []
+
+    def visit(argv):
+        base, args = os.path.basename(argv[0]), argv[1:]
+        if base.startswith('python') and any(os.path.basename(arg) == 'lanes.py' for arg in args):
+            if len(args) < 2 or args[0] != '-B' or os.path.basename(args[1]) != 'lanes.py':
+                raise shell.Undecidable(
+                    'Non-canonical lanes.py invocation; use python3 -B <path>/lanes.py <verb> …')
+        lane = lane_args(argv)
+        if lane:
+            path, rest = lane
+            if rest and rest[0].startswith('--'):
+                option, equals, _ = rest[0].partition('=')
+                if '--repo'.startswith(option) and len(option) > 2:
+                    rest = rest[1:] if equals else rest[2:]
+            if rest[:1] == ['run']:
+                if os.path.realpath(path) not in TRUSTED_RUNNERS:
+                    heavy.append(argv)
+                elif len(rest) >= 3 and re.fullmatch('[a-z0-9-]+', rest[1]):
+                    queued.append(argv)
+                else:
+                    heavy.append(argv)
+                return True
+            if rest and (rest[0] in HEAVY['lane_actions'] or rest[:2] == ['seed', 'refresh']):
+                heavy.append(argv)
+                return True
+        if base == 'cargo' or base.startswith('cargo-'):
+            # Options with values are deliberately conservative: queue rather than guess.
+            words = [a for a in args if not a.startswith('-')]
+            if base != 'cargo' or not (words and words[0] in HEAVY['cargo_light']) \
+                    and not (args and args[0] in HEAVY['cargo_light']):
+                heavy.append(argv)
+        elif base in HEAVY['executables'] or base in HEAVY['scripts']:
+            heavy.append(argv)
+        elif base in HEAVY['package_managers'] and any(
+                a in HEAVY['executables'] | HEAVY['package_actions'] or a.startswith('test:')
+                for a in args):
+            heavy.append(argv)
+        elif base == 'xcodebuild' and not any(a in {'-version', '-help', '-showsdks',
+                '-list', '-showBuildSettings', '-showdestinations'} for a in args):
+            heavy.append(argv)
+        elif base in shell.SHELLS | HEAVY['interpreters'] and any(
+                os.path.basename(a) in HEAVY['scripts'] for a in args):
+            heavy.append(argv)
+        return False
+
+    out.visitor = visit
+    try:
+        shell._analyze(command, {}, out, 0)
+    except shell.Undecidable as error:
+        return f'Cannot inspect command for queued heavy work: {error}'
+    if out.undecidable:
+        return 'Cannot inspect command for queued heavy work: ' + '; '.join(out.undecidable)
+    if queued and (out.defines or out.relocates):
+        return 'Cannot verify queue runner after shell definitions or directory changes; use an absolute runner in a separate call.'
+    if out.stdin_shell:
+        return 'Cannot inspect shell input for heavy work; put the entire shell inside the queue. ' + GUIDANCE
+    if heavy:
+        runner = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'tools', 'lanes.py'))
+        wrapped = 'python3 -B ' + shlex.quote(runner) + ' run <job> -- bash -c ' + shlex.quote(command)
+        return f'Heavy work must use the run queue. Use {wrapped}. ' + GUIDANCE
+    if queued and background is not True and not subagent:
+        return 'Queued runs must use Bash run_in_background:true. ' + GUIDANCE
+    return None
+
+
+def main():
+    payload = json.load(sys.stdin)
+    if payload.get('tool_name') != 'Bash':
+        return
+    data = payload.get('tool_input', {})
+    denied = reason(data.get('command', ''), data.get('run_in_background'),
+                    subagent=bool(payload.get('agent_id') or payload.get('agent_type')))
+    if denied:
+        print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse',
+              'permissionDecision': 'deny', 'permissionDecisionReason': denied}}))
+
+
+if __name__ == '__main__':
+    main()

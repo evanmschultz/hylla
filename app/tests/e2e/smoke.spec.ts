@@ -1,7 +1,6 @@
 import { expect, test } from "@playwright/test";
-
 import { collectBrowserErrors } from "./console-collectors";
-import { noticesUndeclared } from "./tauri-shell-bridge";
+import { installTauriStub } from "./tauri-stub";
 
 /**
  * FE0e smoke suite — proves the e2e harness talks to a REAL backend, never a
@@ -41,70 +40,10 @@ test.describe("app shell", () => {
     // The app is a Tauri webview client — main.tsx/ThemeProvider/terminal
     // session hooks call window.__TAURI_INTERNALS__ unconditionally on
     // mount. A bare Chromium tab has no Tauri IPC bridge, so without a stub
-    // every mount throws. Install the same minimal mock Tauri's own test
-    // docs recommend (@tauri-apps/api/mocks: mockWindows + mockIPC) via
-    // addInitScript so it's live before any page script runs — this proves
-    // the REST-facing app shell renders cleanly, it does not paper over
-    // real bugs (still page-context JS, no app source touched).
-    await page.addInitScript((notices) => {
-      const w = window as unknown as {
-        __TAURI_INTERNALS__?: Record<string, unknown>;
-        __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
-      };
-      w.__TAURI_INTERNALS__ = w.__TAURI_INTERNALS__ ?? {};
-      w.__TAURI_EVENT_PLUGIN_INTERNALS__ =
-        w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
-      w.__TAURI_INTERNALS__.metadata = {
-        currentWindow: { label: "main" },
-        currentWebview: { windowLabel: "main", label: "main" },
-      };
-      const callbacks = new Map<number, (data: unknown) => unknown>();
-      // An app store's entries are always an array; a flat `null` breaks the
-      // iteration in the spaces and settings stores on mount.
-      w.__TAURI_INTERNALS__.invoke = async (cmd: string) => {
-        switch (cmd) {
-          case "hylla_app_store_entries":
-            return [];
-          // The main window's trust prompt polls this; none pending here.
-          case "hylla_trust_requests":
-            return [];
-          // The main window's notices poll reads this; no row declared here.
-          case "hylla_notices_get":
-            return notices;
-          // The bell reads the notices the desktop keeps; none kept here.
-          case "hylla_bell_list":
-            return [];
-          // This page starts no shell (`pty_open` answers null), so the
-          // terminal service holds none.
-          case "pty_sessions":
-            return [];
-          // No project is open, and this page opens none.
-          case "hylla_open_project":
-            return { project: null };
-          case "hylla_open_project_set":
-            throw { error: "this page opens no project", choose_project: true };
-          default:
-            return null;
-        }
-      };
-      w.__TAURI_INTERNALS__.transformCallback = (
-        callback?: (data: unknown) => unknown,
-        once = false,
-      ) => {
-        const id = Math.floor(Math.random() * 2 ** 31);
-        callbacks.set(id, (data: unknown) => {
-          if (once) callbacks.delete(id);
-          return callback?.(data);
-        });
-        return id;
-      };
-      w.__TAURI_INTERNALS__.unregisterCallback = (id: number) =>
-        callbacks.delete(id);
-      w.__TAURI_INTERNALS__.runCallback = (id: number, data: unknown) =>
-        callbacks.get(id)?.(data);
-      w.__TAURI_INTERNALS__.callbacks = callbacks;
-      w.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener = () => {};
-    }, noticesUndeclared());
+    // every mount throws. The shared stub is page-context JS only, the mock
+    // Tauri's own test docs recommend: it proves the app shell renders
+    // cleanly and touches no app source.
+    await installTauriStub(page);
 
     const consoleErrors = collectBrowserErrors(page);
 

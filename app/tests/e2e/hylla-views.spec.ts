@@ -672,6 +672,68 @@ test.describe("Hylla views: sidebar, main area, and back", () => {
 test.describe("the layout row in settings.db", () => {
   test.describe.configure({ mode: "serial" });
 
+  test("a real drag saves the chosen sidebar width in settings.db", async ({
+    page,
+    request,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "desktop-1280x800",
+      "one project owns the backend layout row",
+    );
+    const row = `http://${BACKEND}/ui_layout`;
+    expect((await request.delete(row)).ok()).toBe(true);
+    try {
+      await installTauriShellBridge(page, BACKEND, UI_LAYOUT_ROUTES);
+      await page.goto("/", { waitUntil: "load" });
+      const aside = page.getByRole("complementary", { name: "Workspace" });
+      await expect(aside).toBeVisible();
+      const handle = page.locator('[data-slot="resizable-handle"]').first();
+      const chosen = 280;
+      await handle.hover();
+      const start = await handle.boundingBox();
+      const before = await aside.boundingBox();
+      if (!start || !before)
+        throw new Error("the sidebar or its handle is not drawn");
+      expect(
+        Math.abs(before.width - chosen),
+        "the drag must change the width",
+      ).toBeGreaterThan(10);
+      const x = start.x + start.width / 2;
+      const y = start.y + start.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + chosen - before.width, y, { steps: 8 });
+      await page.mouse.up();
+      await expect
+        .poll(async () => Math.round((await aside.boundingBox())?.width ?? 0))
+        .toBe(chosen);
+      const saved = async () => {
+        const response = await request.get(row);
+        expect(response.ok()).toBe(true);
+        return response.json();
+      };
+      await expect.poll(saved).toMatchObject({ sizes: { primary: chosen } });
+      await page.reload();
+      await expect
+        .poll(async () => Math.round((await aside.boundingBox())?.width ?? 0))
+        .toBe(chosen);
+      await expect.poll(saved).toMatchObject({ sizes: { primary: chosen } });
+      await testInfo.attach("chosen-saved-restored.json", {
+        body: JSON.stringify({
+          chosen,
+          saved: await saved(),
+          restored: (await aside.boundingBox())?.width,
+        }),
+        contentType: "application/json",
+      });
+      await page.screenshot({
+        path: testInfo.outputPath("drag-saved-restored.png"),
+      });
+    } finally {
+      expect((await request.delete(row)).ok()).toBe(true);
+    }
+  });
+
   test("a change is saved to settings.db and read back on the next launch", async ({
     page,
     request,

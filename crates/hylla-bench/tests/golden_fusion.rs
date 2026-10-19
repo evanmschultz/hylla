@@ -13,7 +13,7 @@ use std::process::Command;
 use hylla_bench::{BenchError, Manifest};
 
 fn golden() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/golden")
+    Path::new(hylla_config::source_root::test_package_dir_str()).join("tests/fixtures/golden")
 }
 
 /// The tree whose commit the manifest records as the code under test.

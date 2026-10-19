@@ -5,6 +5,9 @@ description = "Hylla desktop app — local-first knowledge-graph workbench on a 
 authors = ["Hylla, Inc"]
 license = "Apache-2.0"
 edition = "2021"
+# Two programs ship from this package: the app, and the terminal-session
+# daemon's own (`src/bin/hylla-sessions.rs`), which the bundle carries beside it.
+default-run = "hylla-app"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

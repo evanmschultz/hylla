@@ -1,0 +1,16 @@
+# nextest config for this workspace (app/ is excluded from the root one, so
+# the root's .config/nextest.toml never reaches it).
+
+# Runs with no other test beside it. macOS checks each new app file, one
+# file at a time, before the app runs a line; meanwhile the process waits
+# with no architecture mapped (`lsappinfo`: `Arch=!!none`, no window-server
+# connection). This test starts nine fresh copies of the 338 MB app at once,
+# by design, so it fills that one line for about 30 s, and any app another
+# test launches meanwhile waits behind all nine.
+[[profile.default.overrides]]
+filter = 'binary(background_exit) & test(=launches_that_start_together_outlive_siblings_that_end_early)'
+threads-required = "num-test-threads"
+
+[[profile.ci.overrides]]
+filter = 'binary(background_exit) & test(=launches_that_start_together_outlive_siblings_that_end_early)'
+threads-required = "num-test-threads"
