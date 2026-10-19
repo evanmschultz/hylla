@@ -3227,15 +3227,19 @@ def queue_snapshot(root):
 
 def queue_process(root, job, code):
     env = {**os.environ, reap.SCRATCH_VAR: root}
-    return subprocess.Popen([sys.executable, "-B", os.path.join(TOOLS, "lanes.py"),
-                             "run", job, "--", sys.executable, "-c", code], env=env,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    # Synthetic jobs isolate admission; the registered-lane CLI proof is in queueguard_test.
+    launcher = ("import sys; sys.path.insert(0, sys.argv[1]); import lanes; "
+                "lanes.queue_cwd=lambda job: sys.argv[2]; "
+                "sys.exit(lanes.main(['run',sys.argv[3],'--',sys.executable,'-c',sys.argv[4]]))")
+    return subprocess.Popen([sys.executable, "-B", "-c", launcher, TOOLS, root, job, code],
+                            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
 
 def queue_serializes_fifo_and_keeps_a_killed_wrappers_child():
     root = queue_root()
     # This test replaces only the external load reader, never queue admission or locking.
     launcher = ("import sys,os; sys.path.insert(0, sys.argv[1]); import lanes; "
+                "lanes.queue_cwd=lambda job: sys.argv[2]; "
                 "sys.exit(lanes.queued_run(sys.argv[3], [sys.executable,'-c',sys.argv[4]], "
                 "root=sys.argv[2], load=lambda:(0,0,0)))")
     child = os.path.join(root, "child")
@@ -3290,7 +3294,7 @@ def queue_waits_for_load_and_reports_timeout():
                               load=lambda: (36 if ticks[0] < 2 else 35, 0, 0),
                               sleep=sleep, clock=lambda: ticks[0], out=notes.append)
     assert result == 7 and ticks[0] == 2, (result, ticks, notes)
-    assert "queue place 1" in notes[0] and "load1 36.00" in notes[0]
+    assert any("queue place 1" in note and "load1 36.00" in note for note in notes), notes
     ticks[0] = 0
     with lanes.queue_state(root) as state:
         state["settings"]["wait_s"] = 1
@@ -3348,8 +3352,11 @@ def queue_uses_two_slots_and_recovers_killed_children_and_waiters():
         stdout, stderr = processes[3].communicate(timeout=15)
         assert processes[3].returncode == 0, (stdout, stderr)
         assert not queue_snapshot(root)["waiters"]
-        _, error = attempt(lambda: lanes.show_queue(root, {"slots": 1}, out=lambda _: None))
-        assert isinstance(error, lanes.LaneError), "settings changed under a live holder"
+        lanes.show_queue(root, {"slots": 1}, out=lambda _: None)
+        assert len(queue_snapshot(root)["holders"]) == 1
+        for changes in ({"wait_s": 2}, {"wait_s": None}, {"poll_s": 0.1}):
+            _, error = attempt(lambda: lanes.show_queue(root, changes, out=lambda _: None))
+            assert isinstance(error, lanes.LaneError), "wait policy changed under a live holder"
     finally:
         for child in children:
             if lanetest.identity(child):
@@ -3384,8 +3391,10 @@ def queue_head_ticket_blocks_a_free_slot():
               "job": "head", "token": "live-head"}
     with lanes.queue_state(root) as state:
         state["waiters"].append(ticket)
-    _, error = attempt(lambda: lanes.show_queue(root, {"slots": 2}, out=lambda _: None))
-    assert isinstance(error, lanes.LaneError), "settings changed while only a waiter exists"
+    lanes.show_queue(root, {"slots": 2}, out=lambda _: None)
+    for changes in ({"wait_s": 2}, {"wait_s": None}, {"poll_s": 0.1}):
+        _, error = attempt(lambda: lanes.show_queue(root, changes, out=lambda _: None))
+        assert isinstance(error, lanes.LaneError), "wait policy changed while a waiter exists"
     process = queue_process(root, "behind", "exit(0)")
     stdout, stderr = process.communicate(timeout=15)
     assert process.returncode != 0 and "queue place 2" in stderr, (stdout, stderr)
@@ -3458,7 +3467,9 @@ def main():
         return 1 if failures else 0
     for case in QUEUE_CASES:
         try:
-            case()
+            from unittest.mock import patch
+            with patch.object(lanes, "queue_cwd", return_value=BOX):
+                case()
             print(f"PASS {case.__name__}")
         except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
             fail(f"{case.__name__} crashed: {type(e).__name__}: {e}")

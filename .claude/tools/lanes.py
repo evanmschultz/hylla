@@ -11,7 +11,7 @@
     python3 -B lanes.py run <job> -- <command>       wait for load and a heavy-run slot
     python3 -B lanes.py queue                        show holders, waiters and settings
     python3 -B lanes.py queue [--load-limit N] [--slots N] [--wait-s N] [--poll-s N]
-                                                       change settings only while idle
+                                                       wait/poll changes only while idle
     python3 -B lanes.py reseed <job> [--set S]... [--base main]
                                                        swap a moved lane's build dirs for the
                                                        current seed's (the hooks run it)
@@ -3294,6 +3294,35 @@ def refuse_unnamed_other_repo(cwd):
 QUEUE_STATE = ".hylla-run-queue.json"
 QUEUE_LOCK = ".hylla-run-queue.lock"
 QUEUE_DEFAULTS = {"load_limit": 36.0, "slots": 2, "wait_s": 7200.0, "poll_s": 5.0}
+QUEUE_POLICY = ".hylla-run-policy.json"
+
+
+def queue_policy(root):
+    try:
+        with open(os.path.join(root, QUEUE_POLICY)) as source:
+            policy = json.load(source)
+    except FileNotFoundError:
+        return {"priorities": {}, "no_deadline": False}
+    except (OSError, ValueError) as error:
+        raise LaneError(f"cannot read run policy: {error}") from None
+    if not isinstance(policy, dict) or set(policy) != {"priorities", "no_deadline"} \
+            or type(policy["no_deadline"]) is not bool \
+            or not isinstance(policy["priorities"], dict):
+        raise LaneError("invalid run policy")
+    for job, value in policy["priorities"].items():
+        lanetest.check_job(job)
+        if type(value) is not int:
+            raise LaneError("run queue priorities must be integers")
+    return policy
+
+
+def write_queue_policy(root, policy):
+    # The caller holds QUEUE_LOCK; legacy readers see only their unchanged state schema.
+    with tempfile.NamedTemporaryFile(mode="w", dir=root, prefix=".run-policy-",
+                                     delete=False) as target:
+        json.dump(policy, target)
+        temporary = target.name
+    os.replace(temporary, os.path.join(root, QUEUE_POLICY))
 
 
 @contextlib.contextmanager
@@ -3307,6 +3336,7 @@ def queue_state(root):
                 state = json.load(fh)
         except FileNotFoundError:
             state = {"settings": dict(QUEUE_DEFAULTS), "holders": [], "waiters": []}
+            write_queue_policy(root, {"priorities": {}, "no_deadline": True})
         except (ValueError, OSError) as e:
             raise LaneError(f"cannot read run queue {path}: {e}") from None
         if not isinstance(state, dict) or set(state) != {"settings", "holders", "waiters"} \
@@ -3326,7 +3356,7 @@ def queue_state(root):
                     raise LaneError(f"invalid run queue {kind} entry in {path}")
                 lanetest.check_job(entry["job"])
                 if kind == "holders" and (type(entry["slot"]) is not int
-                                           or not 0 <= entry["slot"] < state["settings"]["slots"]):
+                                           or entry["slot"] < 0):
                     raise LaneError(f"invalid run queue slot in {path}")
         yield state
         # A crash must leave either complete version, never a half-written queue.
@@ -3385,18 +3415,65 @@ def queue_settings(settings):
         raise LaneError("run queue slots must be an integer")
 
 
+def queue_priority(job, priority, root=None, out=_say):
+    """Keep declarations separate so an already-running legacy reader cannot crash.
+
+    Priority waits until every waiter can apply it, so legacy FIFO readers cannot deadlock.
+    """
+    lanetest.check_job(job)
+    if type(priority) is not int:
+        raise LaneError("run queue priority must be an integer")
+    root = reap._root(root)
+    with queue_state(root):
+        policy = queue_policy(root)
+        policy["priorities"][job] = priority
+        write_queue_policy(root, policy)
+    out(f"queue priority: {job} = {priority}; new runners only, no preemption; "
+        "all waiters remain FIFO while any legacy ticket waits")
+
+
+def queue_cwd(job, caller=None, repo=None):
+    repo = repo or reap.REPO
+    lanetest.check_job(job)
+    lane = os.path.realpath(_lane_path(repo, job))
+    registered = {os.path.realpath(w['worktree']) for w in worktrees.list_worktrees(repo)}
+    if lane not in registered or not os.path.isdir(lane):
+        raise LaneError(f"run {job}: no registered lane at {lane}")
+    caller = os.path.realpath(caller or os.getcwd())
+    return caller if os.path.commonpath([lane, caller]) == lane else lane
+
+
+def queue_order(state, policy=None):
+    # Legacy runners only admit the FIFO head; every reader must agree while one waits.
+    if any(not waiter["token"].startswith("priority-v1:") for waiter in state["waiters"]):
+        return list(state["waiters"])
+    priorities = (policy or {}).get("priorities", {})
+    return sorted(state["waiters"], key=lambda w: -priorities.get(w["job"], 0))
+
+
 def show_queue(root=None, changes=None, out=_say):
     root = reap._root(root)
     with queue_state(root) as state:
         queue_prune(state, root)
-        settings = {**state["settings"], **(changes or {})}
+        changes = dict(changes or {})
+        no_deadline = changes.get("wait_s", False) is None
+        if no_deadline:
+            changes.pop("wait_s")
+        settings = {**state["settings"], **changes}
         queue_settings(settings)
-        if changes and (state["holders"] or state["waiters"]):
-            raise LaneError("cannot change run queue settings while jobs hold or wait for slots")
+        if (no_deadline or set(changes) - {"slots", "load_limit"}) and (state["holders"] or state["waiters"]):
+            raise LaneError("only slots and load_limit can change while jobs hold or wait for slots")
+        policy = queue_policy(root)
+        if no_deadline or "wait_s" in changes:
+            policy["no_deadline"] = no_deadline
+            write_queue_policy(root, policy)
         state["settings"] = settings
         out("queue settings: " + json.dumps(settings, sort_keys=True))
+        out("queue policy: " + json.dumps(policy, sort_keys=True))
+        out("Old runners ignore policy: FIFO and captured finite deadline remain in force.")
         for kind in ("holders", "waiters"):
-            for position, entry in enumerate(state[kind], 1):
+            entries = queue_order(state, policy) if kind == "waiters" else state[kind]
+            for position, entry in enumerate(entries, 1):
                 detail = queue_holder(root, entry) if kind == "holders" else (
                     f"job {entry['job']} pid {entry['pid']}")
                 out(f"{kind} {position}: {detail}")
@@ -3409,13 +3486,15 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
     lanetest.check_job(job)
     if not command:
         raise LaneError("run needs a command after --")
+    cwd = queue_cwd(job)
+    out(f"run {job}: command folder {cwd}")
     root = reap._root(root)
     pid = os.getpid()
     identity = lanetest.identity(pid)
     if identity is None:
         raise LaneError(f"cannot identify run queue owner pid {pid}")
     ticket = {"pid": pid, "identity": list(identity), "job": job,
-              "token": os.urandom(16).hex()}
+              "token": "priority-v1:" + os.urandom(16).hex()}
     slot = None
     began = clock()
     next_note = began
@@ -3425,14 +3504,21 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
             queue_prune(state, root)
             state["waiters"].append(ticket)
             settings = dict(state["settings"])
+            if queue_policy(root)["no_deadline"]:
+                settings["wait_s"] = None
+        out("Queue policy applies to new runners only; old runners retain FIFO and finite waits.")
         while slot is None:
             now = clock()
             current_load = load()[0]
             with queue_state(root) as state:
                 queue_prune(state, root)
-                position = next(i for i, w in enumerate(state["waiters"], 1)
+                settings["slots"] = state["settings"]["slots"]
+                settings["load_limit"] = state["settings"]["load_limit"]
+                position = next(i for i, w in enumerate(queue_order(state, queue_policy(root)), 1)
                                 if w["token"] == ticket["token"])
-                if now - began < settings["wait_s"] and position == 1 \
+                expired = settings["wait_s"] is not None and now - began >= settings["wait_s"]
+                if not expired and position == 1 \
+                        and len(state["holders"]) < settings["slots"] \
                         and current_load < settings["load_limit"]:
                     for number in range(settings["slots"]):
                         slot = queue_slot(root, number)
@@ -3440,11 +3526,12 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                             state["waiters"].remove(ticket)
                             state["holders"].append({**ticket, "slot": number})
                             break
-                holders = "; ".join(queue_holder(root, h)
-                                    for h in state["holders"]) or "none"
+                holder_rows = list(state["holders"])
             if slot is not None:
                 break
-            if now - began >= settings["wait_s"]:
+            if expired or now >= next_note:
+                holders = "; ".join(queue_holder(root, h) for h in holder_rows) or "none"
+            if expired:
                 raise LaneError(f"run {job} waited {settings['wait_s']:g}s; holders: {holders}; "
                                 f"queue place {position}; load1 {current_load:.2f}, "
                                 f"limit {settings['load_limit']:g}")
@@ -3452,11 +3539,12 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                 out(f"run {job}: waiting, queue place {position}; load1 {current_load:.2f}, "
                     f"limit {settings['load_limit']:g}; holders: {holders}")
                 next_note = now + 60
-            sleep(min(settings["poll_s"], max(0, settings["wait_s"] - (now - began))))
+            sleep(settings["poll_s"] if settings["wait_s"] is None else
+                  min(settings["poll_s"], max(0, settings["wait_s"] - (now - began))))
         out(f"run {job}: admitted; load1 {current_load:.2f}")
         # The child inherits the lease: killing this wrapper cannot free a running child's slot.
         try:
-            child = subprocess.Popen(command, pass_fds=(slot.fileno(),))
+            child = subprocess.Popen(command, pass_fds=(slot.fileno(),), cwd=cwd)
         except OSError as e:
             raise LaneError(f"run {job}: cannot start command ({e.strerror})") from None
         result = child.wait()
@@ -3481,7 +3569,12 @@ def main(argv):
     queue.add_argument("--load-limit", type=float)
     queue.add_argument("--slots", type=int)
     queue.add_argument("--wait-s", type=float)
+    queue.add_argument("--no-deadline", action="store_true",
+                       help="explicitly remove an idle queue's finite deadline")
     queue.add_argument("--poll-s", type=float)
+    priority = sub.add_parser("priority", help="set a job's priority for the next admission")
+    priority.add_argument("job")
+    priority.add_argument("value", type=int, help="higher goes first; equal priorities stay FIFO")
     seed = sub.add_parser("seed")
     seed.add_argument("action", choices=("status", "refresh"))
     seed.add_argument("--set", action="append", choices=sorted(SETS), dest="sets")
@@ -3598,11 +3691,21 @@ def main(argv):
                    help="the card the files go on; default the one card the batch creates")
     args = ap.parse_args(argv)
     if args.cmd == "run":
+        _say("Use Bash run_in_background:true; subagents: run this in the foreground of a "
+             "session that outlives the wait, or return it to your parent. "
+             "Do not return while owning a pending background run.")
         command = args.command[1:] if args.command[:1] == ["--"] else args.command
         return queued_run(args.job, command)
+    if args.cmd == "priority":
+        queue_priority(args.job, args.value)
+        return 0
     if args.cmd == "queue":
         changes = {key: getattr(args, key) for key in QUEUE_DEFAULTS
                    if getattr(args, key) is not None}
+        if args.no_deadline:
+            if args.wait_s is not None:
+                queue.error("--no-deadline and --wait-s conflict")
+            changes["wait_s"] = None
         show_queue(changes=changes)
         return 0
     if args.cmd == "board-seed" and args.attach_card and not args.attach:
