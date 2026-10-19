@@ -67,6 +67,12 @@ export function leafIds(n: PaneNode): PaneId[] {
   return n.children.flatMap(leafIds);
 }
 
+/** The shell each leaf was restored or adopted with, by leaf. */
+export function leafPtys(n: PaneNode): Map<PaneId, number> {
+  if (isLeaf(n)) return new Map(n.pty === undefined ? [] : [[n.id, n.pty]]);
+  return new Map(n.children.flatMap((c) => [...leafPtys(c)]));
+}
+
 export function findLeafCwd(n: PaneNode, id: PaneId): string | undefined {
   if (isLeaf(n)) return n.id === id ? n.cwd : undefined;
   for (const c of n.children) {

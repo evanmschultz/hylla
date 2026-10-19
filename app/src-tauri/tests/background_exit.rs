@@ -94,6 +94,13 @@ fn the_same_test_from_two_build_dirs_takes_turns() {
         .expect("a second build dir");
     let other_bin = other.path().join("hylla-app");
     std::fs::copy(bin, &other_bin).expect("the binary in the second build dir");
+    // A build dir holds the daemon's own program beside the app, and the
+    // wrapper takes it from there.
+    std::fs::copy(
+        sibling(bin, background::DAEMON_PROGRAM),
+        other.path().join(background::DAEMON_PROGRAM),
+    )
+    .expect("the daemon's program in the second build dir");
     let path = |p: &Path| p.to_str().expect("a utf-8 temp dir").to_owned();
     // What `launch` gives this test in either build dir: nothing of the dir
     // enters it.
@@ -186,6 +193,11 @@ fn one_test_launches_as_one_app_from_any_build_dir() {
     std::fs::create_dir_all(other_profile.join("deps")).expect("the second deps dir");
     let other_bin = other_profile.join("hylla-app");
     std::fs::copy(bin, &other_bin).expect("the app in the second build dir");
+    std::fs::copy(
+        sibling(bin, background::DAEMON_PROGRAM),
+        other_profile.join(background::DAEMON_PROGRAM),
+    )
+    .expect("the daemon's program in the second build dir");
     let other_suite = other_profile
         .join("deps")
         .join(suite.file_name().expect("a suite file name"));
@@ -244,6 +256,11 @@ fn one_test_launches_as_one_app_from_any_build_dir() {
             build.display()
         );
     }
+}
+
+/// The file named `name` in the folder that holds `bin`.
+fn sibling(bin: &Path, name: &str) -> std::path::PathBuf {
+    bin.parent().expect("a binary has a parent").join(name)
 }
 
 /// Run only by [`a_process_is_found_by_a_path_through_a_symlink`]: a process
@@ -326,7 +343,27 @@ fn a_process_is_found_by_a_path_through_a_symlink() {
 /// end with one: a bad `RUST_TEST_THREADS` stops the test harness at once.
 #[test]
 fn a_launch_whose_app_ends_before_it_is_seen_says_it_ended() {
-    let suite = std::env::current_exe().expect("this suite's binary");
+    let here = std::env::current_exe().expect("this suite's binary");
+    let deps = here.parent().expect("a suite sits in a deps dir");
+    // A build dir of its own, on the binary's volume where the copy clones: a
+    // wrapper takes the daemon's program from beside the binary it wraps, and
+    // the suite's deps dir holds none.
+    let build = tempfile::Builder::new()
+        .prefix("ends-before-seen")
+        .tempdir_in(deps)
+        .expect("a build dir beside this suite");
+    let suite = build
+        .path()
+        .join(here.file_name().expect("a suite file name"));
+    std::fs::copy(&here, &suite).expect("this suite in its own build dir");
+    std::fs::copy(
+        sibling(
+            Path::new(env!("CARGO_BIN_EXE_hylla-app")),
+            background::DAEMON_PROGRAM,
+        ),
+        build.path().join(background::DAEMON_PROGRAM),
+    )
+    .expect("the daemon's program beside it");
     let cases: [(&[(&str, String)], &str); 2] = [
         (&[], "running 0 tests"),
         (
@@ -352,6 +389,47 @@ fn a_launch_whose_app_ends_before_it_is_seen_says_it_ended() {
             "launch {n}: an app that ended reads as running"
         );
     }
+}
+
+/// An `open` that cannot launch the app at all fails the launch, saying what
+/// `open` said, even though `open` wrote that complaint: only the app's own
+/// output shows that it ran. Here the wrapped file is not executable, so no
+/// app ever starts and `open` ends nonzero with its complaint.
+#[test]
+fn an_open_that_launches_nothing_fails_though_open_wrote_why() {
+    let here = std::env::current_exe().expect("this suite's binary");
+    let deps = here.parent().expect("a suite sits in a deps dir");
+    let build = tempfile::Builder::new()
+        .prefix("launches-nothing")
+        .tempdir_in(deps)
+        .expect("a build dir beside this suite");
+    let bin = build.path().join("not-an-app");
+    std::fs::write(&bin, b"plain text, mode 0644: nothing can run it\n").expect("the file");
+    std::fs::write(build.path().join(background::DAEMON_PROGRAM), b"").expect("a daemon file");
+    let id = background::site("hylla-app::background_exit", "launches-nothing", 0).id;
+    let failed = std::panic::catch_unwind(|| {
+        drop(background::launch_looking(
+            &bin,
+            &[],
+            None,
+            &id,
+            background::FirstLook::AtOnce,
+        ));
+    });
+    let said = match failed {
+        Ok(()) => panic!("a launch that started no app read as one that ran and ended"),
+        Err(panic) => panic
+            .downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_else(|| "<a panic with no message>".to_owned()),
+    };
+    assert!(
+        said.contains("the app wrote nothing") && said.contains("open said:\n") && {
+            let (_, open) = said.split_once("open said:\n").expect("checked");
+            !open.trim_start().starts_with("the app's output")
+        },
+        "the launch did not fail as one that launched nothing, naming open's words:\n{said}"
+    );
 }
 
 fn alive(pid: u32) -> bool {

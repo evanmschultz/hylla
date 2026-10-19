@@ -735,6 +735,13 @@ test.describe("who the person's writes go to (live devserver)", () => {
           r.url().endsWith("/board_session_remove"),
       );
     try {
+      await page.goto(KANBAN_URL);
+      await page.getByTestId("kanban-new-card-open").click();
+      await form.getByRole("button", { name: "Add recipient" }).click();
+      await expect(
+        page.getByRole("menu").getByRole("menuitemcheckbox", { name: session }),
+      ).toHaveCount(0);
+      await page.keyboard.press("Escape");
       serve.stdin?.write(
         `${JSON.stringify({
           jsonrpc: "2.0",
@@ -754,8 +761,6 @@ test.describe("who the person's writes go to (live devserver)", () => {
         .poll(async () => (await boardRead(page)) as { sessions?: string[] })
         .toMatchObject({ sessions: expect.arrayContaining([session]) });
 
-      await page.goto(KANBAN_URL);
-      await page.getByTestId("kanban-new-card-open").click();
       await form.getByRole("button", { name: "Add recipient" }).click();
       const menu = page.getByRole("menu");
       await expect(
@@ -898,6 +903,12 @@ test.describe("who the person's writes go to (live devserver)", () => {
     await expect(page.getByRole("menu")).toHaveCount(0);
     await expect(form).toBeVisible();
 
+    // This run keeps the list stale until its own removal refreshes it.
+    const sync = await page.request.get(`${BACKEND_URL}/board_sync_settings`);
+    expect(sync.ok(), `GET /board_sync_settings → ${sync.status()}`).toBe(true);
+    expect(
+      ((await sync.json()) as { mark_poll_ms: number }).mark_poll_ms,
+    ).toBeGreaterThan(info.timeout);
     // The list is open on the session; behind it, the session is taken off.
     await add.click();
     await page
@@ -929,9 +940,9 @@ test.describe("who the person's writes go to (live devserver)", () => {
 
     // A reload keeps the board readable, and a session that connects again
     // is on the list again.
-    await page.reload();
     await connectOnce();
     await expect.poll(listed).toContain(session);
+    await page.reload();
     await page.getByTestId("kanban-new-card-open").click();
     await add.click();
     await expect(

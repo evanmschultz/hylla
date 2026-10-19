@@ -166,8 +166,8 @@ keeps the slot; queue output and timeout errors name the PIDs with that slot fil
   timeout to hide it.
 - The pull request's CI runs one browser project, `webkit-1280x800`, in the hosted `e2e` job
   (DL-676 item 3, DL-716 item 3), when the map selects the e2e tier. Chromium, the other WebKit
-  sizes and the quiet-board run are the whole matrix, in `e2e-full.yml`: weekly, on dispatch, and
-  before a release publishes. **Before a batch's pull request opens, the full set runs locally
+  sizes and the quiet-board and stale-list runs are the whole matrix, in `e2e-full.yml`: weekly,
+  on dispatch, and before a release publishes. **Before a batch's pull request opens, the full set runs locally
   once on that exact commit and must pass (DL-683):** `GATE_HEAVY=e2e` on the batch's gate run.
   Hosted CI then confirms rather than discovers.
   There, a test that passes only on Playwright's CI retry fails the job and is named "flaky"
@@ -445,6 +445,13 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # `real_app_client_commands_reach_the_stores_over_ipc` calls the client's other commands: the
 # card and board reads and writes, files and their trust, harness and model settings, the
 # workflow events, and an ingest the app refuses.
+# `real_app_update_keeps_shells` opens a terminal, asks the app to update now, makes its
+# executables new files, relaunches it, and needs the same shell running in the new daemon; its
+# twin kills the daemon in between and needs that check to fail.
+# `real_app_every_quit_asks` sends Cmd-Q, the menu's Quit, the Dock's quit event and the window's
+# close through AppKit, needs "Quit Hylla?" for each with the app still running, and needs its
+# Quit to end the app with the terminal service and its shell still running; Cmd-Q with the main
+# window minimised behind Settings must bring it back in front to ask, the app never made active.
 # `real_app_settings_request` asks for a settings change through `hylla serve`, quits the app
 # through its own exit, relaunches it and approves in the UI: the change applies exactly once.
 # The binary embeds the front end, so the front end is built first. The WebDriver build shares
@@ -455,7 +462,7 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # `shared` here, else `lane`. The map's xtask builds in the gate's own dir.
 GATE_BACKEND="$(env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-backend --checkout . --base "$GATE_BACKEND_COMMIT")" \
   || { echo "GATE_RESULT: FAIL (no backend decision)"; exit 1; }
-GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_card_drop) | binary(real_app_card_drop_entropy) | binary(real_app_board_control) | binary(real_app_board_specs) | binary(real_app_settings_request)'
+GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_card_drop) | binary(real_app_card_drop_entropy) | binary(real_app_board_control) | binary(real_app_board_specs) | binary(real_app_settings_request) | binary(real_app_update_keeps_shells) | binary(real_app_every_quit_asks)'
 if runs real-app; then
   step real-app-frontend env -C app pnpm build
   if [ "$GATE_BACKEND" = shared ]; then
@@ -534,9 +541,10 @@ from every crate it depends on, so the gate itself covers this.
 dependencies runs that crate's clippy and suite, and one reaching hylla-fe-api runs `e2e`.
 
 **`step e2e` SUPPLIES ITS OWN BACKEND — NOT ITS OWN CORPUS.** `test:e2e` type-checks the e2e project
-and then runs `playwright test` and a second, quiet run, `playwright test -c
-playwright.quiet.config.ts`: board-poll needs a board no other spec writes, so it gets its own
-devserver; both runs always run and either failing fails the tier. `playwright.config.ts`'s `webServer` starts THREE processes — an embeddings fixture, the Rust
+and then runs `playwright test`, `playwright test -c playwright.quiet.config.ts`, and
+`playwright test -c playwright.stale.config.ts`. Board-poll needs a board no other spec writes;
+the stale-list case needs a declared cadence longer than its test budget. Each gets its own
+devserver. Every run executes, and any failure fails the tier. `playwright.config.ts`'s `webServer` starts THREE processes — an embeddings fixture, the Rust
 devserver on `:4952`, and Vite on `:1420` — so the tier RUNS with no operator setup
 (`app/playwright.config.ts`, `webServer`). **What it seeds is the committed standalone crate
 `fixtures/e2e-seed` as `hylla-fixture/e2e-seed@main` (`--seed-fixture`, no `--db`), plus the concept
@@ -579,7 +587,7 @@ map (`cargo xtask gate-plan --github-output`), and `lint`, `test`, `frontend-sta
 selector that fails runs them all. The `test` job runs only the map's packages
 (`XTASK_CI_TEST_PACKAGES`), the whole workspace when everything is selected. `e2e` runs the
 Playwright project `webkit-1280x800` against the real devserver, seeded as the local tier seeds
-it (DL-716 item 3). `e2e-full.yml` runs the whole matrix of both configs, split across shard jobs
+it (DL-716 item 3). `e2e-full.yml` runs the whole matrix of every config, split across shard jobs
 (`XTASK_CI_E2E_SHARD`): weekly, on dispatch, and called by `release.yml`, whose every other job
 needs it, so nothing publishes past a red matrix.
 `ci-result` needs every job and fails on any failure or cancellation, a failed `changes` included:
@@ -636,7 +644,8 @@ What the code cannot say for itself:
   answer is the dependency bump, never demoting the tier. A merge into `main` does not re-run it;
   the daily run does.
 - `e2e-full`: `tsc -p tsconfig.e2e.json`, then `playwright test -c playwright.config.ts` and `-c
-  playwright.quiet.config.ts`, each run whatever the other reports, from `app/node_modules/.bin`
+  playwright.quiet.config.ts` and `-c playwright.stale.config.ts`, each run regardless of the
+  others' results, from `app/node_modules/.bin`
   as `pnpm test:e2e` would run them. Nothing narrows the matrix: every Chromium and WebKit
   project, the settled-summary ledger spec included. `ci-job lint` holds it to `pnpm test:e2e`.
 - `e2e` (the pull request's): the same type-check, then only `playwright test -c
@@ -646,7 +655,7 @@ What the code cannot say for itself:
   WebKit project of
   `app/playwright.config.ts`.
 - `e2e-full` is split into `E2E_FULL_SHARDS` hosted jobs, because the whole matrix on one 2-core
-  runner does not fit in the 90-minute job limit. Each shard runs its part of both configs
+  runner does not fit in the 90-minute job limit. Each shard runs its part of every config
   (`--shard=<i>/<n>`, from `XTASK_CI_E2E_SHARD`); together they run every test. `e2e` is one
   shard (`E2E_SHARDS`): a total of one passes no `--shard`, so Playwright's "No tests found" stays
   armed. `ci-result` needs `e2e`. `ci-job lint` holds each matrix and each shard's total to its
@@ -696,8 +705,8 @@ in `modules/` or a reasoned `@ts-expect-error`, never by a hand-edit a regenerat
 `cargo xtask ci-job frontend-static` and each vitest project by its own binary, so tsc, biome, the
 licence lists and vitest reach `GATE_RESULT`. Its
 other FE step is `step e2e env -C app CARGO_TARGET_DIR="$GATE_TARGET" pnpm test:e2e`, which is
-`tsc --noEmit -p tsconfig.e2e.json` followed by the main run and the quiet run
-(`playwright.quiet.config.ts`). **Do not read a green `frontend-static` as
+`tsc --noEmit -p tsconfig.e2e.json` followed by the main, quiet-board and stale-list runs
+(`playwright.config.ts`, `playwright.quiet.config.ts`, `playwright.stale.config.ts`). **Do not read a green `frontend-static` as
 "the frontend lints clean"** — see (1) and (2) above.
 
 **NEVER READ THE GATE'S STATUS THROUGH A PIPELINE OR A TRAILING `echo`. Redirect to a log and read

@@ -1914,7 +1914,8 @@ mod tests {
             }
         }
 
-        let src_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let src_root =
+            std::path::Path::new(hylla_config::source_root::test_package_dir_str()).join("src");
         let mut sources = Vec::new();
         walk(&src_root, &mut sources);
         assert!(sources.len() > 1, "the source walk found real files");

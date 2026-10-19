@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
@@ -10,8 +11,8 @@ import { installTauriShellBridge } from "./tauri-shell-bridge";
  * axe — at 100%, 150% and 200%. Terminals opens the sidebar on the list of
  * terminals.
  *
- * What is new shows as a count on its item (DL-556 item 3), and news in two
- * terminals or more asks "Which terminal?" in a bottom sheet (DL-578 item 3).
+ * What is new shows as a dot on its item. The full terminal list stays one
+ * tap away, regardless of how many terminals hold news.
  *
  * The phone build's own page needs a paired desktop, so this mounts the same
  * drawer and the same `PhoneNav` the phone build draws (`mount/phoneNav.tsx`)
@@ -41,7 +42,8 @@ async function mount(
   {
     field = false,
     news = { terminals: {}, board: 0 },
-  }: { field?: boolean; news?: News } = {},
+    link = "live",
+  }: { field?: boolean; news?: News; link?: "live" | "lost" } = {},
 ): Promise<void> {
   // The phone lays its page out 1/zoom as wide and scales it up.
   await page.setViewportSize({
@@ -56,7 +58,7 @@ async function mount(
   await page.goto("/settings.html?tab=about", { waitUntil: "load" });
   await page.addScriptTag({
     type: "module",
-    content: `import { mountPhoneNav } from "/tests/e2e/mount/phoneNav.tsx"; mountPhoneNav(${JSON.stringify({ field, news })});`,
+    content: `import { mountPhoneNav } from "/tests/e2e/mount/phoneNav.tsx"; mountPhoneNav(${JSON.stringify({ field, news, link })});`,
   });
   await expect(page.getByTestId("phone-chrome")).toBeVisible({
     timeout: 30_000,
@@ -216,11 +218,13 @@ for (const zoom of [1, 1.5, 2]) {
       // the computer it runs on, and the one on screen says so.
       const list = sheet.getByTestId("terminals-list");
       await expect(list.getByRole("list")).toHaveCount(1);
-      await expect(list).not.toContainText(/this phone|your computer/i);
+      await expect(list).not.toContainText(/this phone/i);
       const rows = sheet.getByTestId("terminal-rows").getByRole("button");
+      // The computer named as every line names it (DL-685 item 4).
       await expect(rows).toHaveText([
-        /^Terminal 1on the paired computerOn screen$/,
-        /^Terminal 3on the paired computer$/,
+        /^Terminal 1on your computerOn screen$/,
+        /^Terminal 3on your computer$/,
+        /^Quiet terminalon your computer$/,
       ]);
       // Each line of a row is whole on the glass, at every zoom.
       const cutLines = await rows.evaluateAll((els) =>
@@ -292,6 +296,32 @@ for (const zoom of [1, 1.5, 2]) {
     });
   });
 }
+
+// The terminal on screen is on screen only over a live link: with the link
+// lost, its row says so instead of claiming a screen it cannot reach.
+test("with the link lost, the terminal on screen says Not live", async ({
+  page,
+}, info) => {
+  oneProjectPerEngine(info);
+  test.setTimeout(90_000);
+  const errors = collectBrowserErrors(page);
+  await mount(page, 1, { link: "lost" });
+  await page
+    .getByRole("navigation", { name: "Main" })
+    .getByRole("button", { name: "Terminals" })
+    .click();
+  const rows = page
+    .getByRole("dialog", { name: "Sidebar" })
+    .getByTestId("terminal-rows")
+    .getByRole("button");
+  await expect(rows).toHaveText([
+    /^Terminal 1on your computerNot live$/,
+    /^Terminal 3on your computer$/,
+    /^Quiet terminalon your computer$/,
+  ]);
+  await expect(rows.first().getByTestId("shown-not-live")).toBeVisible();
+  expect(errors).toEqual([]);
+});
 
 test("the phone's chrome passes axe, and the keyboard reaches the bar in order", async ({
   page,
@@ -385,16 +415,15 @@ test("the tab bar steps aside while the bar above the keyboard stands", async ({
  * What is new, as a dot on its item, never a count (DL-612): on the icon's
  * corner, inside the screen, never over its word or another item, in the
  * theme's own accent at 3:1 on the bar, and said in the item's name as
- * "new". It goes once the reader goes there. With news in two terminals,
- * Terminals asks which one in a bottom sheet with Cancel (DL-578 item 3), on
- * every size.
+ * "new". It goes once the reader goes there. News never filters the drawer:
+ * Terminals opens the full list, including quiet terminals, on every size.
  */
 for (const [label, size] of [
   ["iPhone SE", { width: 375, height: 667 }],
   ["iPhone 17 Pro Max sideways", { width: 956, height: 440 }],
   ["iPad Pro 13", { width: 1032, height: 1376 }],
 ] as const) {
-  test(`${label}: dots sit on their icons, and two terminals with news ask which one`, async ({
+  test(`${label}: dots sit on their icons, and news opens the full terminal drawer`, async ({
     page,
   }, info) => {
     oneProjectPerEngine(info);
@@ -480,8 +509,13 @@ for (const [label, size] of [
     });
 
     await terminals.click();
-    const sheet = page.getByRole("dialog", { name: "Which terminal?" });
+    const sheet = page.getByRole("dialog", { name: "Sidebar" });
     await expect(sheet).toBeVisible();
+    await expect(
+      page.getByRole("dialog", { name: "Which terminal?" }),
+    ).toHaveCount(0);
+    await expect(sheet.getByTestId("terminals-list")).toBeVisible();
+    expect(await routes(page)).toEqual(["drawer open"]);
     // Gone there: the Terminals dot goes; the Board's stays.
     await expect(
       page.locator('[data-bar-item="terminals"] [data-new-dot]'),
@@ -489,18 +523,64 @@ for (const [label, size] of [
     await expect(
       page.locator('[data-bar-item="board"] [data-new-dot]'),
     ).toHaveCount(1);
-    // Settled: it slides up from the bottom edge.
     await page.waitForFunction(() =>
       document.getAnimations().every((a) => a.playState !== "running"),
     );
-    // On the bottom edge, inside the screen, with Cancel in words.
-    const at = await sheet.boundingBox();
-    if (at === null) throw new Error("the sheet is not laid out");
-    expect(Math.abs(at.y + at.height - size.height)).toBeLessThanOrEqual(1);
-    const cancel = sheet.getByRole("button", { name: "Cancel" });
-    await expect(cancel).toBeInViewport({ ratio: 1 });
+    await expect(sheet).toBeInViewport({ ratio: 1 });
+    await expect(
+      sheet.getByRole("button", { name: "New terminal" }),
+    ).toBeVisible();
     const rows = sheet.getByTestId("terminal-rows").getByRole("button");
-    await expect(rows).toHaveCount(2);
+    await expect(rows).toHaveText([
+      /^Terminal 1(?:, \d+ new)?on your computerOn screen.*$/,
+      /^Terminal 3(?:, \d+ new)?on your computer.*$/,
+      /^Quiet terminalon your computer$/,
+    ]);
+    const quiet = rows.filter({ hasText: "Quiet terminal" });
+    const geometry = await quiet.evaluate(async (el) => {
+      const intersection = await new Promise((resolve) => {
+        const observer = new IntersectionObserver(([entry]) => {
+          resolve({
+            ratio: entry.intersectionRatio,
+            bounding: entry.boundingClientRect.toJSON(),
+            intersection: entry.intersectionRect.toJSON(),
+            root: entry.rootBounds?.toJSON(),
+          });
+          observer.disconnect();
+        });
+        observer.observe(el);
+      });
+      const ancestors = [];
+      for (let p: Element | null = el; p; p = p.parentElement) {
+        const css = getComputedStyle(p);
+        ancestors.push({
+          tag: p.tagName,
+          role: p.getAttribute("role"),
+          rect: p.getBoundingClientRect().toJSON(),
+          client: [p.clientWidth, p.clientHeight],
+          scroll: [p.scrollWidth, p.scrollHeight, p.scrollLeft, p.scrollTop],
+          overflow: [css.overflowX, css.overflowY],
+          transform: css.transform,
+        });
+      }
+      return {
+        intersection,
+        ancestors,
+        viewport: [innerWidth, innerHeight],
+        dpr: devicePixelRatio,
+      };
+    });
+    writeFileSync(
+      info.outputPath("quiet-geometry.json"),
+      JSON.stringify(geometry, null, 2),
+    );
+    await info.attach("quiet-geometry", {
+      body: JSON.stringify(geometry, null, 2),
+      contentType: "application/json",
+    });
+    await page.screenshot({ path: info.outputPath("quiet-before-ratio.png") });
+    // WebKit rounds the scrollport's 279.25px box to 279px for intersection.
+    await expect(quiet).toBeInViewport({ ratio: 0.99 });
     for (const box of await rows.evaluateAll((els) =>
       els.map((e) => e.getBoundingClientRect().height),
     )) {
@@ -510,29 +590,33 @@ for (const [label, size] of [
       document.getAnimations().every((a) => a.playState !== "running"),
     );
     const scan = await new AxeBuilder({ page })
-      .include('[data-testid="terminal-picker"]')
+      .include('[role="dialog"]')
       .withTags(WCAG_TAGS)
       .analyze();
     expect(scan.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
     await page.screenshot({
-      path: info.outputPath(`which-terminal-${label.replaceAll(" ", "-")}.png`),
+      path: info.outputPath(
+        `terminal-drawer-${label.replaceAll(" ", "-")}.png`,
+      ),
     });
 
-    await cancel.click();
+    // A quiet terminal is reachable even while other terminals hold news.
+    await quiet.click();
     await expect(sheet).toBeHidden();
-    expect(await routes(page)).toEqual([]);
-
-    // Still gone once the sheet shuts: nothing newer has come.
+    expect(await routes(page)).toEqual(["drawer open", "jump 3"]);
     const seen = bar.getByRole("button", { name: "Terminals", exact: true });
     await expect(seen).toBeVisible();
     await seen.click();
-    await page
-      .getByRole("dialog", { name: "Which terminal?" })
-      .getByTestId("terminal-rows")
-      .getByRole("button", { name: /^Terminal 1/ })
-      .click();
+    await expect(sheet).toBeVisible();
+    await expect(rows).toHaveCount(3);
+    await rows.filter({ hasText: "Terminal 1" }).click();
     await expect(sheet).toBeHidden();
-    expect(await routes(page)).toEqual(["jump 2"]);
+    expect(await routes(page)).toEqual([
+      "drawer open",
+      "jump 3",
+      "drawer open",
+      "jump 2",
+    ]);
     expect(errors).toEqual([]);
   });
 }

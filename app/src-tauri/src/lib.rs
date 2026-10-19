@@ -11,12 +11,15 @@ pub mod modules;
 pub mod notices;
 pub mod pair_approval;
 pub mod phone_link;
+pub mod quit_guard;
 pub mod refusal;
 pub mod settings_cmds;
 pub mod settings_groups;
 #[cfg(unix)]
 mod terminal_env;
 pub mod trust;
+#[cfg(unix)]
+pub mod update_now;
 #[cfg(all(feature = "wdio", target_os = "macos"))]
 mod wdio_native;
 
@@ -2010,6 +2013,67 @@ async fn remote_link_network_check_save<R: tauri::Runtime>(
     host.save_network_check(every_ms).await
 }
 
+/// The main page's answer to an update that asked to quit the app. The quit
+/// waits for it: "shown" lets it go on, "held" with the count of unsaved files
+/// makes it wait while the person saves them, "declined" calls it off.
+#[tauri::command]
+fn app_update_answer(
+    app: tauri::AppHandle,
+    answer: String,
+    unsaved: Option<u32>,
+) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use update_now::PageAnswer;
+        let answer = match (answer.as_str(), unsaved) {
+            ("shown", None) => PageAnswer::Shown,
+            ("held", Some(n)) if n > 0 => PageAnswer::Held(n),
+            ("declined", None) => PageAnswer::Declined,
+            _ => {
+                return Err(format!(
+                    "app_update_answer: {answer:?} with unsaved {unsaved:?} is no answer; it is \
+                     \"shown\", \"held\" with a count above zero, or \"declined\""
+                ))
+            }
+        };
+        let page = app
+            .try_state::<std::sync::Arc<update_now::Page>>()
+            .ok_or("app_update_answer: nothing is listening for an update")?;
+        page.answer(answer);
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        // Read only where an update socket exists.
+        let _ = (app, answer, unsaved);
+        Err("app_update_answer: this system has no update socket".to_owned())
+    }
+}
+
+/// The page in this window asks before every quit from now on; until it says
+/// so, a quit goes through, as nobody could be asked.
+#[tauri::command]
+fn app_quit_guard_ready(window: tauri::Window) {
+    quit_guard::listening(window.label());
+}
+
+/// The person answered Quit to "Quit Hylla?".
+#[tauri::command]
+fn app_quit(app: tauri::AppHandle) {
+    quit_guard::quit_now(&app);
+}
+
+/// The person answered Cancel: the window they kept is theirs as it is now.
+#[tauri::command]
+fn app_quit_cancelled() {
+    quit_guard::forget_kept_frames();
+}
+
+/// What the window-state store saves and restores. Not VISIBLE: the front end
+/// shows the window after first paint, so the user never sees a transparent
+/// window-shadow flash on Windows/Linux.
+const WINDOW_STATE_FLAGS: StateFlags = StateFlags::all().difference(StateFlags::VISIBLE);
+
 /// Why the phone link is not working right now, or `null`. The launch's own
 /// fault is announced before any window listens, so a window reads it here.
 #[tauri::command]
@@ -2032,12 +2096,12 @@ fn terminal_owner(id: u32) -> Option<remote::Ownership> {
     remote::terminal_owner(id)
 }
 
-/// The desktop takes its own terminal by pointer. Never refused: a click at the
-/// machine the user is sitting at carries what its keyboard does. A phone's
-/// take is not this — it goes through the typing floor, as its keystrokes do.
+/// The desktop takes its own terminal by pointer. Refused only inside another
+/// device's hold on a terminal it just opened (DL-685 item 1), with the
+/// `session_held:` words a phone's tap gets there, which the cover shows.
 #[tauri::command]
-fn terminal_take(id: u32) {
-    remote::terminal_take(id);
+fn terminal_take(id: u32) -> Result<(), String> {
+    remote::terminal_take(id)
 }
 
 /// Holds every paired phone off, or lets them back; answers the state that
@@ -2346,12 +2410,19 @@ pub fn run() {
     // Not a refusal: the app runs without it, and each terminal says why it
     // cannot open.
     #[cfg(unix)]
-    pty::daemon::install(
-        &claim,
-        remote_root.as_std_path(),
-        tauri::async_runtime::block_on(hylla_state.settings().terminal_sessions())
-            .map_err(|e| e.to_string()),
-    );
+    let session_bounds = tauri::async_runtime::block_on(hylla_state.settings().terminal_sessions())
+        .map_err(|e| e.to_string());
+    #[cfg(unix)]
+    pty::daemon::install(&claim, remote_root.as_std_path(), session_bounds.clone());
+    // The declared bound on a local socket's peer, which the update listener
+    // holds an asker to as the session link holds the daemon.
+    #[cfg(unix)]
+    let update_io = session_bounds.and_then(|b| {
+        b.map(|b| std::time::Duration::from_millis(b.connect_timeout_ms.get()))
+            .ok_or_else(|| "settings.db declares no terminal-session bounds".to_owned())
+    });
+    #[cfg(unix)]
+    let update_root = remote_root.clone();
     if INSTANCE.set(claim).is_err() {
         log::error!("hylla: the data directory was claimed twice; the first claim is kept");
     }
@@ -2369,12 +2440,9 @@ pub fn run() {
     let mut app = builder
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_process::init())
-        // Skip restoring VISIBLE: the front end shows the window after first
-        // paint so the user never sees a transparent window-shadow flash on
-        // Windows/Linux.
         .plugin(
             tauri_plugin_window_state::Builder::new()
-                .with_state_flags(StateFlags::all() & !StateFlags::VISIBLE)
+                .with_state_flags(WINDOW_STATE_FLAGS)
                 .build(),
         )
         .plugin(tauri_plugin_autostart::Builder::new().build())
@@ -2412,6 +2480,18 @@ pub fn run() {
                 log::info!("{path} holds only comments; nothing reads it, and it may be deleted");
             }
             tauri::async_runtime::spawn(notices::warn_if_ntfy_declared(notify_settings));
+            // Not a refusal: without it the app runs, and an install tool
+            // asking it to update hears that nothing listens.
+            #[cfg(unix)]
+            {
+                let page = std::sync::Arc::new(update_now::Page::default());
+                _app.manage(page.clone());
+                if let Err(e) = update_io.and_then(|io| {
+                    update_now::install(_app.handle(), update_root.as_std_path(), io, page)
+                }) {
+                    log::error!("update now: nothing can ask this app to update: {e}");
+                }
+            }
             // Not a refusal: the hooks live in the agents' own config files, and
             // one that stays unconverted shows as off in the notifications panel,
             // where enabling it again rewrites it.
@@ -2421,6 +2501,12 @@ pub fn run() {
                 log::error!("agent notifications: {failure}");
             }
             notices::install(_app.handle());
+            // Not a refusal: without it the window's close still asks, and
+            // the log says Cmd-Q and the Dock's Quit do not.
+            #[cfg(target_os = "macos")]
+            if let Err(e) = quit_guard::install(_app.handle()) {
+                log::error!("quit: Cmd-Q, the menu's Quit and the Dock's Quit will not ask: {e}");
+            }
             // productName is the one source: the dev overlay renames the build, a
             // compiled title would not follow it.
             if let Some(main) = _app.get_webview_window("main") {
@@ -2482,11 +2568,13 @@ pub fn run() {
         .on_window_event(|window, event| {
             if matches!(event, WindowEvent::Destroyed) {
                 forget_pairing_page(window.app_handle(), window.label());
+                quit_guard::page_gone(window.label());
             }
         })
         .on_page_load(|webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                 forget_pairing_page(webview.app_handle(), webview.label());
+                quit_guard::page_gone(webview.label());
             }
         })
         .manage(shell::ShellState::default())
@@ -2524,6 +2612,9 @@ pub fn run() {
                 code: None, api, ..
             } if LAUNCH_REFUSED.load(Ordering::SeqCst) => api.prevent_exit(),
             tauri::RunEvent::Exit => {
+                // After the window-state plugin saved what it saw: this
+                // callback runs after every plugin's.
+                quit_guard::put_kept_frames_back();
                 if let Some(state) = app.try_state::<lsp::LspState>() {
                     state.kill_all();
                 }
@@ -2589,13 +2680,16 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         pty::pty_close,
         pty::pty_end,
         pty::pty_detach_all,
+        pty::pty_shells_read,
         pty::pty_service_notice,
         pty::pty_reattach,
         pty::pty_idle,
+        pty::pty_quit_ends,
         pty::pty_has_foreground_process,
         pty::pty_has_foreground_job,
         pty::pty_cwd,
         pty::pty_sessions,
+        pty::pty_kept_set,
         pty::pty_rename,
         pty::pty_reset_modes,
         pty::pty_shell_name,
@@ -2682,6 +2776,10 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         remote_link_network_check_show,
         remote_link_network_check_save,
         remote_link_fault,
+        app_update_answer,
+        app_quit_guard_ready,
+        app_quit,
+        app_quit_cancelled,
         remote_connections,
         terminal_owner,
         terminal_take,

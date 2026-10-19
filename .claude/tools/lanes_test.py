@@ -283,20 +283,15 @@ def lane_env_matches_the_seed():
 
 
 def warm_lane_runs_its_own_code():
-    """Deps stay Fresh; both local packages recompile; the binary is the LANE's code.
+    """Direct Cargo rebuilds an ordinary changed source and executes its new output.
 
-    Lane sources are back-dated below the seed's outputs: the case where freshness by mtime alone
-    would hand the lane main's `util`. Only `cargo clean -p` makes it compile its own.
+    Hand-backdating a changed input after preparation is unsupported. Backdated inputs presented
+    before preparation are covered by unchanged_units_and_preparation_controls.
     """
     repo, root = make_case("warm")
     lanes.refresh(repo, ["workspace"], root)
     lane, targets = new(repo, "probe", ["workspace"], root, pnpm=False)
     write(f"{lane}/util/src/lib.rs", "pub fn v() -> u32 { 2 }\n")
-    for d, _, files in os.walk(lane):
-        if "/.git" in d or "/target" in d:
-            continue
-        for f in files:
-            os.utime(os.path.join(d, f), (PAST, PAST))
     # The seed's own CARGO_INCREMENTAL=0, as the §2.1 gate exports it: with a different setting the
     # profile alone dirties local packages, and the case would pass without the guard under test.
     p = subprocess.run(["cargo", "build", "-v", "--locked", "--offline"], cwd=lane,
@@ -313,11 +308,207 @@ def warm_lane_runs_its_own_code():
                          capture_output=True, text=True).stdout.strip()
     if out != "2":
         fail(f"lane binary printed {out!r}, not the lane's 2: another checkout's code ran")
-    # The seed holds no local unit, so any local unit there now was written by the lane's build.
-    reached = seed_units(lanes.seed_path(root, "workspace"), "app") \
-        + seed_units(lanes.seed_path(root, "workspace"), "util")
-    if reached:
-        fail(f"the lane's build reached back into the seed: {sorted(reached)[:6]}")
+    seed_result = subprocess.run([os.path.join(lanes.seed_path(root, "workspace"), "debug", "app")],
+                                 capture_output=True, text=True)
+    if seed_result.returncode or seed_result.stdout.strip() != "1":
+        fail(f"the lane build changed the seed binary: {seed_result}")
+
+
+def reused_manifest_dir_reads_lane_bytes():
+    """Retained code reads the runtime package, not the seed's source tree."""
+    repo, root = make_case("manifest-dir")
+    write(f"{repo}/app/fixture.txt", "seed-value")
+    write(f"{repo}/app/src/main.rs", 'fn main() { let root = std::env::var('
+          '"CARGO_MANIFEST_DIR").expect("runtime package"); println!("{}", '
+          'std::fs::read_to_string(std::path::Path::new(&root).join("fixture.txt")).unwrap()); }\n')
+    git("add", "app", cwd=repo)
+    git("commit", "-qm", "test(x): manifest path", cwd=repo)
+    lanes.refresh(repo, ["workspace"], root)
+    lane, targets = new(repo, "manifest-dir", ["workspace"], root, pnpm=False)
+    write(f"{lane}/app/fixture.txt", "lane-value")
+    p = subprocess.run(["cargo", "build", "-v", "--locked", "--offline"], cwd=lane,
+                       env=lanes.cargo_env(targets["workspace"]), capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
+    binary = os.path.join(targets["workspace"], "debug", "app")
+    runtime_env = {**os.environ, "CARGO_MANIFEST_DIR": os.path.join(lane, "app")}
+    result = subprocess.run([binary], env=runtime_env, capture_output=True, text=True)
+    assert result.returncode == 0 and result.stdout.strip() == "lane-value", (
+        "retained runtime manifest consumer read another checkout", result, p.stderr)
+    assert "Fresh app" in p.stderr and "Compiling app" not in p.stderr, p.stderr
+
+
+def retained_nextest_archive_reads_relocated_fixture():
+    """Runtime remapping must work without the build checkout or its target directory."""
+    repo, root = make_case("nextest-relocation")
+    write(f"{repo}/app/fixture.txt", "archive-source-value")
+    write(f"{repo}/app/tests/relocation.rs", r'''#[test]
+fn retained_archive_reads_relocated_fixture() {
+    let original = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(!original.exists(), "build checkout is still available");
+    let runtime = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    assert_ne!(std::path::Path::new(&runtime), original);
+    let fixture = std::fs::read_to_string(
+        std::path::Path::new(&runtime).join("fixture.txt")).unwrap();
+    std::fs::write(std::env::var("PROBE_OUT").unwrap(),
+        format!("{}\n{}\n{}\nselected\n", original.display(), runtime, fixture)).unwrap();
+}
+''')
+    with open(os.path.join(CHECKOUT, ".github", "workflows", "ci.yml")) as fh:
+        pins = set(re.findall(r"cargo-nextest@([0-9.]+)", fh.read()))
+    assert len(pins) == 1, pins
+    version = subprocess.run(["cargo", "nextest", "--version"], cwd=repo,
+                             capture_output=True, text=True, timeout=30)
+    assert version.returncode == 0 and version.stdout.split()[1] in pins, version
+    archive = os.path.join(root, "retained.tar.zst")
+    target = os.path.join(root, "archive-build")
+    env = lanes.cargo_env(target)
+    env.pop("CARGO_MANIFEST_DIR", None)
+    built = subprocess.run(["cargo", "nextest", "archive", "--locked", "--offline",
+                            "-p", "app", "--test", "relocation", "--archive-file", archive],
+                           cwd=repo, env=env, capture_output=True, text=True, timeout=180)
+    assert built.returncode == 0, (built.stdout, built.stderr)
+    relocated = os.path.join(os.path.dirname(repo), "relocated")
+    shutil.copytree(repo, relocated, ignore=shutil.ignore_patterns(".git", "target"))
+    expected_fixture = "relocated-lane-value"
+    write(f"{relocated}/app/fixture.txt", expected_fixture)
+    marker = os.path.join(root, "relocation-completed.txt")
+    extracted = os.path.join(root, "extracted")
+    os.mkdir(extracted)
+    os.rename(repo, repo + "-unavailable")
+    os.rename(target, target + "-unavailable")
+    try:
+        assert not os.path.exists(repo) and not os.path.exists(target)
+        assert not os.path.exists(marker)
+        run_env = lanes.cargo_env(os.path.join(root, "archive-run"), {"PROBE_OUT": marker})
+        run_env.pop("CARGO_MANIFEST_DIR", None)
+        ran = subprocess.run(["cargo", "nextest", "run", "--archive-file", archive,
+                              "--workspace-remap", relocated, "--extract-to", extracted,
+                              "-E", "test(=retained_archive_reads_relocated_fixture)",
+                              "--no-fail-fast"], cwd=relocated, env=run_env,
+                             capture_output=True, text=True, timeout=60)
+        assert ran.returncode == 0, (ran.stdout, ran.stderr)
+        with open(marker) as fh:
+            facts = fh.read().splitlines()
+        assert facts == [os.path.realpath(os.path.join(repo, "app")),
+                         os.path.realpath(os.path.join(relocated, "app")),
+                         expected_fixture, "selected"], facts
+        assert not os.path.exists(target), "archive run rebuilt the original target"
+        print("nextest archive: retained test read relocated fixture with source unavailable")
+    finally:
+        os.rename(repo + "-unavailable", repo)
+        os.rename(target + "-unavailable", target)
+
+
+def preparation_guards_without_reseed_debt():
+    from unittest.mock import patch
+
+    for set_name in lanes.SETS:
+        target = lanes.lane_target("/control", "control", set_name)
+        marker = os.path.join(target, ".hylla-preparing")
+        with patch.object(lanes.reap, "_root", return_value="/control"), \
+                patch.object(lanes.os.path, "lexists", side_effect=lambda path: path == marker), \
+                patch.object(lanes, "owed_sets") as owed:
+            _, err = attempt(lambda: lanes.settle_owed("/repo", "control"))
+            assert isinstance(err, lanes.LaneError) and "interrupted" in str(err), err
+            owed.assert_not_called()
+        for command in ("env", "cli", "app", "graph"):
+            with patch.object(lanes.reap, "_root", return_value="/control"), \
+                    patch.object(lanes.os.path, "lexists", side_effect=lambda path: path == marker), \
+                    patch.object(lanes, "owed_sets") as owed, \
+                    patch.object(lanes.worktrees, "lease_from_checkout") as lease:
+                _, err = attempt(lambda: lanes.main([command, "control"]))
+                assert isinstance(err, lanes.LaneError) and "interrupted" in str(err), err
+                owed.assert_not_called()
+                lease.assert_not_called()
+
+
+def clone_marks_before_copying_any_stamp():
+    from unittest.mock import mock_open, patch
+
+    for set_name in lanes.SETS:
+        target = lanes.lane_target("/control", "control", set_name)
+        events = []
+        with patch.object(lanes.os.path, "lexists", return_value=False), \
+                patch.object(lanes.reap, "_confine"), \
+                patch.object(lanes.os, "mkdir", side_effect=lambda path: events.append("mkdir")), \
+                patch("builtins.open", mock_open()) as opened, \
+                patch.object(lanes.reap, "write_cargo_tag"), \
+                patch.object(lanes.subprocess, "run") as run:
+            def copied(*args, **kwargs):
+                opened.assert_called_once_with(os.path.join(target, ".hylla-preparing"),
+                                               "x", encoding="utf-8")
+                assert events == ["mkdir"]
+                assert args[0][-2:] == ["/seed/.", target]
+                return subprocess.CompletedProcess(args[0], 0)
+            run.side_effect = copied
+            lanes.clone("/seed", target, preparing=True)
+
+
+def recovery_requires_complete_generation():
+    from unittest.mock import patch
+
+    stamp = {"lock_sha256": "a" * 64, "profile_sha256": "b" * 64, "commit": "c" * 40,
+             "toolchain": "rustc control", "built_at": "control", "profile_env": {},
+             "steps": ["cli"], "inputs": {"src/lib.rs": "d" * 64}}
+    assert lanes._valid_generation(stamp)
+    for field in stamp:
+        incomplete = {k: v for k, v in stamp.items() if k != field}
+        assert not lanes._valid_generation(incomplete), field
+    for current, recovery in (({}, stamp), (None, {})):
+        old = "/control/hylla-seeds/old-workspace-999999999"
+        with patch.object(lanes.os, "listdir", return_value=[os.path.basename(old)]), \
+                patch.object(lanes.lanetest, "_alive", return_value=False), \
+                patch.object(lanes, "_seed_lock", return_value=contextlib.nullcontext()), \
+                patch.object(lanes, "read_stamp", side_effect=[current, recovery]), \
+                patch.object(lanes.os.path, "lexists", return_value=current is not None), \
+                patch.object(lanes, "_minted_seed_child"), \
+                patch.object(lanes.os, "rename") as rename, \
+                patch.object(lanes.shutil, "rmtree") as remove:
+            _, err = attempt(lambda: lanes._clear_dead_refreshes("/repo", "/control"))
+            assert isinstance(err, lanes.LaneError), err
+            rename.assert_not_called()
+            remove.assert_not_called()
+
+
+LIGHT_REUSE_CASES = (preparation_guards_without_reseed_debt, clone_marks_before_copying_any_stamp,
+                     recovery_requires_complete_generation)
+
+
+def unchanged_units_and_preparation_controls():
+    repo, root = make_case("reuse-inputs")
+    lanes.refresh(repo, ["workspace"], root)
+    lane, targets = new(repo, "reuse-inputs", ["workspace"], root, pnpm=False)
+    target = targets["workspace"]
+    p = subprocess.run(["cargo", "build", "-v", "--locked", "--offline"], cwd=lane,
+                       env=lanes.cargo_env(target), capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
+    assert "Fresh util" in p.stderr and "Fresh app" in p.stderr, p.stderr
+    # Different committed branch and dirty materialized bytes are separate controls.
+    write(f"{lane}/util/src/lib.rs", "pub fn v() -> u32 { 2 }\n")
+    git("commit", "-qam", "test(x): branch leaf", cwd=lane)
+    os.utime(f"{lane}/util/src/lib.rs", (PAST, PAST))
+    lanes.prepare_inputs(lane, target, "workspace")
+    assert os.stat(f"{lane}/util/src/lib.rs").st_mtime > PAST
+    p = subprocess.run(["cargo", "build", "-v", "--locked", "--offline"], cwd=lane,
+                       env=lanes.cargo_env(target), capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
+    assert "Compiling util" in p.stderr and "Compiling app" in p.stderr, p.stderr
+    assert "Fresh cfg-if" in p.stderr, p.stderr
+    for folder, expected in ((target, "2"), (lanes.seed_path(root, "workspace"), "1")):
+        result = subprocess.run([os.path.join(folder, "debug", "app")],
+                                capture_output=True, text=True)
+        assert result.returncode == 0 and result.stdout.strip() == expected, result
+    write(f"{lane}/util/src/lib.rs", "pub fn v() -> u32 { 3 }\n")
+    os.utime(f"{lane}/util/src/lib.rs", (PAST, PAST))
+    lanes.prepare_inputs(lane, target, "workspace")
+    assert os.stat(f"{lane}/util/src/lib.rs").st_mtime > PAST
+    future = os.path.join(target, "future-cache-control")
+    write(future, "future")
+    os.utime(future, (time.time() + 3600, time.time() + 3600))
+    _, err = attempt(lambda: lanes.prepare_inputs(lane, target, "workspace"))
+    assert isinstance(err, lanes.LaneError) and "future cached" in str(err), err
+    _, err = attempt(lambda: lanes.read_stamp(target))
+    assert isinstance(err, lanes.LaneError) and "interrupted" in str(err), err
 
 
 BAKER_BUILD = """fn main() {
@@ -444,6 +635,40 @@ def baked_paths_are_rebuilt_in_every_clone():
     for s in ("tauri", "mobile"):
         if "tauri" not in lanes.PATH_BAKED[s]:
             fail(f"the {s} set no longer cleans tauri, whose permission lists bake its OUT_DIR")
+
+
+def retained_generated_consumer_executes_lane_paths():
+    repo, root = make_baked_case("retained-consumer")
+    write(f"{repo}/app/build.rs", READER_BUILD.replace(
+        'let data =', 'println!("cargo:rustc-env=RETAINED_LIST={list}");\n    let data ='))
+    write(f"{repo}/app/src/main.rs", 'fn main() { let list = std::fs::read_to_string('
+          'env!("RETAINED_LIST")).unwrap(); println!("{}", '
+          'std::fs::read_to_string(list.trim()).unwrap()); }\n')
+    git("commit", "-qam", "test(x): retained generated consumer", cwd=repo)
+    saved = lanes.PATH_BAKED
+    lanes.PATH_BAKED = {**saved, "workspace": ["baker"]}
+    try:
+        lanes.refresh(repo, ["workspace"], root)
+        lane, targets = new(repo, "retained", ["workspace"], root, pnpm=False)
+        target = targets["workspace"]
+        assert seed_units(target, "app"), "consumer removed before relocation control"
+        for directory, _, files in os.walk(target):
+            if "data.txt" in files:
+                write(os.path.join(directory, "data.txt"), "lane-generated-value")
+        p = subprocess.run(["cargo", "build", "-v", "--locked", "--offline"], cwd=lane,
+                           env=lanes.cargo_env(target), capture_output=True, text=True)
+        assert p.returncode == 0, p.stderr
+        result = subprocess.run([os.path.join(target, "debug", "app")],
+                                capture_output=True, text=True)
+        assert result.returncode == 0 and result.stdout.strip() == "lane-generated-value", (
+            "generated-path consumer read a dead or foreign path", result, p.stderr)
+        if "Fresh app" in p.stderr and "Compiling app" not in p.stderr:
+            print("generated consumer: retained reuse")
+        else:
+            assert "Compiling app" in p.stderr, p.stderr
+            print("generated consumer: safe rebuild, not retained reuse")
+    finally:
+        lanes.PATH_BAKED = saved
 
 
 def baked_rewrite_touches_only_exported_files():
@@ -596,9 +821,8 @@ def seed_units(seed, package):
     return found
 
 
-def seed_holds_only_dependencies():
-    """A refreshed seed keeps no unit of a local package: every lane `cargo clean -p`s them right
-    after cloning, so in the seed they are only disk."""
+def seed_keeps_local_units():
+    """Local units must survive publication, or lane reuse has no positive control."""
     repo, root = make_case("slim")
     lanes.refresh(repo, ["workspace"], root)
     seed = lanes.seed_path(root, "workspace")
@@ -607,10 +831,52 @@ def seed_holds_only_dependencies():
         fail("control: the refreshed seed holds no cfg-if unit, so nothing below can discriminate")
     for local in ("app", "util"):
         left = seed_units(seed, local)
-        if left:
-            fail(f"the refreshed seed still holds local package {local}: {sorted(left)[:6]}")
+        if not left:
+            fail(f"the refreshed seed lost local package {local}")
     if lanes.seed_status(root, "workspace", repo)[0] != "fresh":
-        fail("a seed cleaned of local packages no longer reads fresh")
+        fail("a seed retaining local packages no longer reads fresh")
+
+
+def failed_publication_restores_seed():
+    repo, root = make_case("publish-rollback")
+    lanes.refresh(repo, ["workspace"], root)
+    seed = lanes.seed_path(root, "workspace")
+    before = lanes.read_stamp(seed)
+    rename = os.rename
+
+    def fail_publication(src, dest):
+        if os.path.basename(src).startswith("build-") and dest == seed:
+            raise OSError("second rename control")
+        return rename(src, dest)
+
+    lanes.os.rename = fail_publication
+    try:
+        _, err = attempt(lambda: lanes.refresh(repo, ["workspace"], root))
+    finally:
+        lanes.os.rename = rename
+    assert isinstance(err, OSError) and "second rename control" in str(err), err
+    assert lanes.read_stamp(seed) == before
+    # A crash between renames leaves only old; dead-refresh recovery must restore it.
+    old = os.path.join(lanes.seeds_dir(root), "old-workspace-999999999")
+    rename(seed, old)
+    lanes._clear_dead_refreshes(repo, root)
+    assert lanes.read_stamp(seed) == before and not os.path.exists(old)
+
+
+def refresh_refuses_headroom_before_staging():
+    repo, root = make_case("refresh-headroom")
+    check_free = lanes.reap.check_free
+
+    def refuse(*args, **kwargs):
+        raise reap.DiskGuardError("headroom control")
+
+    lanes.reap.check_free = refuse
+    try:
+        _, err = attempt(lambda: lanes.refresh(repo, ["workspace"], root))
+    finally:
+        lanes.reap.check_free = check_free
+    assert isinstance(err, reap.DiskGuardError), err
+    assert not os.path.lexists(lanes.seeds_dir(root))
 
 
 def failed_refresh_keeps_seed():
@@ -2043,6 +2309,55 @@ def steps_cover_what_lanes_build():
              f"{seeded}")
 
 
+def xtask_key(argv):
+    """What decides xtask's dependency units: build or nextest, the `-p` selection, the feature
+    flags and the profile. `run` builds what `build` builds, so it keys as `build`."""
+    words = list(argv)
+    mode = {"run": "build", "build": "build", "nextest": "nextest"}.get(words[1], words[1])
+    cut = words.index("--") if "--" in words else len(words)
+    pkgs = frozenset(words[i + 1] for i in range(cut - 1) if words[i] in ("-p", "--package"))
+    flags = set(w for w in words[:cut] if w in ("--workspace", "--all-features",
+                                              "--all-targets", "--release"))
+    for i in range(cut - 1):
+        if words[i] in ("--profile", "--features", "-F"):
+            flags.add(f"{words[i]}={words[i + 1]}")
+    return (mode, pkgs, frozenset(flags))
+
+
+def workspace_steps_seed_xtask():
+    """Every gate step that selects xtask alone (`cargo xtask …` through the repo alias, and
+    gate-tests) has a workspace seed step with the same mode, selection and flags: selected alone,
+    xtask's dependencies unify fewer features than under `--workspace`, so with no such step they
+    build cold in every lane."""
+    import shlex
+    alias = read(os.path.join(CHECKOUT, ".cargo", "config.toml"))
+    line = [ln for ln in alias.splitlines() if ln.strip().startswith("xtask")]
+    if len(line) != 1:
+        return fail(f".cargo/config.toml holds {len(line)} xtask alias lines, not one")
+    expand = shlex.split(line[0].split("=", 1)[1].strip().strip('"'))
+    wanted = set()
+    for raw in gate_recipe().splitlines():
+        raw = raw.strip()
+        if not raw or raw.startswith("#"):
+            continue
+        words = shlex.split(raw, comments=True)
+        for i, w in enumerate(words[:-1]):
+            if w != "cargo":
+                continue
+            cmd = words[i:]
+            if cmd[1] == "xtask":
+                cmd = ["cargo", *expand]
+            elif "xtask" not in cmd:
+                continue
+            wanted.add(xtask_key(cmd))
+    if not any(k[0] == "nextest" for k in wanted) or not any(k[0] == "build" for k in wanted):
+        return fail(f"control: the gate recipe yields no xtask build and nextest pair: {wanted}")
+    have = {xtask_key(a) for _, a in DECLARED_STEPS["workspace"]}
+    for key in sorted(wanted, key=repr):
+        if key not in have:
+            fail(f"the gate selects xtask as {key}, which no workspace seed step does")
+
+
 def app_wdio_builds_the_seeded_argv():
     """`lanes.py app --wdio` runs the app-wdio step's own argv, bundling added, so the seed's
     WebDriver build is Fresh in the lane."""
@@ -2215,9 +2530,10 @@ def sentinel(target):
 
 def reseed_swaps_a_moved_lane_for_the_new_seed():
     """After main's lock moves and the seed is refreshed, merging main into a lane and running
-    `reseed` swaps its build dir for the new seed: the new dependency is Fresh, the lane's own
-    packages compile, its code runs. Run again it does nothing. A stale seed, a held cargo lock
-    and a running lane app each refuse with the dir untouched."""
+    `reseed` swaps its build dir for the new seed: the new dependency and the local package
+    identical to the seed's are Fresh, the package the lane changed compiles, its code runs. Run
+    again it does nothing. A stale seed, a held cargo lock and a running lane app each refuse with
+    the dir untouched."""
     repo, root = make_case("reseed")
     lanes.refresh(repo, ["workspace"], root)
     lane, targets = new(repo, "reseed", ["workspace"], root, pnpm=False)
@@ -2226,6 +2542,14 @@ def reseed_swaps_a_moved_lane_for_the_new_seed():
     got = lanes.reseed(repo, "reseed", root=root)
     if got.get("workspace", ("",))[0] != "current" or not os.path.isfile(mark):
         fail(f"reseed of a lane that matches its seed did more than nothing: {got}")
+
+    # The lane's own change, which no seed holds: stdout stays util's answer, stderr marks the
+    # lane's app.
+    git("config", "user.email", "t@t", cwd=lane)
+    git("config", "user.name", "t", cwd=lane)
+    write(f"{lane}/app/src/main.rs",
+          'fn main() { println!("{}", util::v()); eprintln!("lane app"); }\n')
+    git("commit", "-q", "-am", "feat(x): lane app", cwd=lane)
 
     write(f"{repo}/util/Cargo.toml", '[package]\nname = "util"\nversion = "0.0.0"\n'
           'edition = "2021"\n[dependencies]\nitoa = "=1.0.18"\n')
@@ -2277,13 +2601,17 @@ def reseed_swaps_a_moved_lane_for_the_new_seed():
         return fail(f"the reseeded lane does not build: {p.stderr[-800:]}")
     if "Fresh itoa" not in p.stderr:
         fail("the new dependency was not Fresh from the new seed")
-    for local in ("util", "app"):
-        if f"Compiling {local} " not in p.stderr:
-            fail(f"local package {local} was not compiled in the reseeded lane")
-    out = subprocess.run([os.path.join(target, "debug", "app")], capture_output=True,
-                         text=True).stdout.strip()
+    # util's bytes are main's, which the new seed compiled: reused. app's are the lane's own.
+    if "Fresh util " not in p.stderr or "Compiling util " in p.stderr:
+        fail("local package util, identical to the new seed's, was not reused Fresh")
+    if "Compiling app " not in p.stderr:
+        fail("local package app, changed by the lane, was not compiled in the reseeded lane")
+    ran = subprocess.run([os.path.join(target, "debug", "app")], capture_output=True, text=True)
+    out = ran.stdout.strip()
     if out != "3":
         fail(f"the reseeded lane ran {out!r}, not its merged code's 3")
+    if ran.stderr.strip() != "lane app":
+        fail(f"the reseeded lane ran the seed's app, not the lane's own: {ran.stderr!r}")
 
     mark = sentinel(target)
     got = lanes.reseed(repo, "reseed", root=root)
@@ -3240,6 +3568,30 @@ QUEUE_CASES = (queue_head_ticket_blocks_a_free_slot, queue_names_background_desc
 
 
 def main():
+    for case in LIGHT_REUSE_CASES:
+        try:
+            case()
+            print(f"PASS {case.__name__}")
+        except Exception as e:  # noqa: BLE001 - a broken control must fail the suite
+            fail(f"{case.__name__}: {type(e).__name__}: {e}")
+    if sys.argv[1:] == ["--reuse-light-only"]:
+        for failure in failures:
+            print(failure)
+        return 1 if failures else 0
+    if sys.argv[1:] == ["--reuse-only"]:
+        for case in (refresh_refuses_headroom_before_staging, failed_publication_restores_seed,
+                     seed_keeps_local_units, unchanged_units_and_preparation_controls,
+                     reused_manifest_dir_reads_lane_bytes,
+                     retained_nextest_archive_reads_relocated_fixture, warm_lane_runs_its_own_code,
+                     baked_paths_are_rebuilt_in_every_clone,
+                     retained_generated_consumer_executes_lane_paths):
+            try:
+                case()
+            except Exception as e:  # noqa: BLE001 - preserve the failing control's evidence
+                fail(f"{case.__name__}: {type(e).__name__}: {e}")
+        for failure in failures:
+            print(failure)
+        return 1 if failures else 0
     for case in QUEUE_CASES:
         try:
             from unittest.mock import patch
@@ -3283,7 +3635,11 @@ def main():
                  gate_tiers_run_on_mains_prebuilt_binaries,
                  e2e_bins_match_the_playwright_declaration,
                  refresh_builds_from_empty,
-                 failed_refresh_keeps_seed, seed_holds_only_dependencies,
+                 failed_refresh_keeps_seed, seed_keeps_local_units,
+                 refresh_refuses_headroom_before_staging, failed_publication_restores_seed,
+                 unchanged_units_and_preparation_controls, reused_manifest_dir_reads_lane_bytes,
+                 retained_nextest_archive_reads_relocated_fixture,
+                 retained_generated_consumer_executes_lane_paths,
                  clone_waits_for_swap, refuses_what_it_did_not_mint,
                  dead_refresh_leftovers_cleared, sweep_keeps_seeds, identities_never_collide,
                  seed_child_symlink_refused, locked_lane_is_recoverable, owner_is_never_guessed,
@@ -3293,8 +3649,8 @@ def main():
                  baked_rewrite_touches_only_exported_files,
                  foreign_lane_builds_cold_on_its_own_base,
                  new_inside_another_repository_names_it,
-                 steps_cover_what_lanes_build, app_wdio_builds_the_seeded_argv,
-                 gate_env_is_the_lane_env,
+                 steps_cover_what_lanes_build, workspace_steps_seed_xtask,
+                 app_wdio_builds_the_seeded_argv, gate_env_is_the_lane_env,
                  pdfium_env_points_every_lane_at_the_integration_checkout,
                  file_modes_flag_rides_every_lane_and_the_gate,
                  seed_stamp_records_profile_tables,

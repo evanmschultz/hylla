@@ -220,15 +220,16 @@ describe("TerminalPane touch scrolling", () => {
     expect(moved(term, from)).toBe(5);
   });
 
-  it("a drag on the phone's own terminal scrolls its history", async () => {
+  // No phone owns a terminal (DL-656): every pane in the phone build mirrors.
+  it("a drag on a pane in the phone build scrolls the terminal's history", async () => {
     vi.stubEnv("MODE", "mobile");
-    const { root, term } = await ownWithHistory();
-    const surface = grid(root);
+    const { root, term } = await mirroredWithHistory();
+    const scroller = root.querySelector("[data-mirror-scroll]") as Element;
     // The view at its top, as a browser holds it: the drag is the history's.
-    Object.defineProperty(surface, "scrollTop", { get: () => 0, set() {} });
+    Object.defineProperty(scroller, "scrollTop", { get: () => 0, set() {} });
     const from = term.buffer.active.viewportY;
 
-    dragDown(surface);
+    dragDown(scroller);
 
     expect(moved(term, from)).toBe(-5);
   });

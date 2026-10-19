@@ -72,12 +72,13 @@ describe.skipIf(!declaredFor("before"))(
         stamp,
       };
       writeFileSync(RELAUNCH_FILE as string, JSON.stringify(made));
-      // Quit as the app quits, so the web view keeps what it stored. The
-      // answer never comes: the app is gone.
+      // Quit as a person's answered Quit does, so the web view keeps what it
+      // stored; the page holds no process permission, so `app_quit` is its
+      // one exit. The answer never comes: the app is gone.
       await wd
         .runAsync(
           `const done = arguments[arguments.length - 1];
-           setTimeout(() => window.__TAURI_INTERNALS__.invoke("plugin:process|exit", { code: 0 }), 300);
+           setTimeout(() => window.__TAURI_INTERNALS__.invoke("app_quit"), 300);
            done(true);`,
         )
         .catch(() => null);

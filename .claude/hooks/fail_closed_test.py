@@ -25,9 +25,12 @@ RUNNER = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else HERE / "fail_clos
 
 BASH_GUARDS = ["secret_guard.py", "tcc_guard.py", "lane_mint_guard.py", "subagent_gate.py",
                "rg_replace_guard.py", "cargo_target_guard.py", "queue_guard.py", "graph_query_guard.py",
-               "build_nice.py"]
+               "app_control_guard.py", "build_nice.py"]
 BOARD_GUARDS = ["board_write_guard.py"]
 GRAPH_GUARDS = ["graph_query_guard.py"]
+# The file tools reach the app's update token as surely as a shell does.
+FILE_MATCHER = "Read|Write|Edit|MultiEdit|NotebookEdit|Glob|Grep"
+FILE_GUARDS = ["app_control_guard.py"]
 # The runner's own budget, and how long past it a deny may take to arrive.
 TIMEOUT_S = 10
 SLACK_S = 8
@@ -55,11 +58,18 @@ def board(tool, agent=False):
     return json.dumps(event)
 
 
+def file_tool(tool, args):
+    return json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": args,
+                       "cwd": str(REPO)})
+
+
 BENIGN = payload("ls")
 HONEST = [payload("ls"), payload("git status --short"), payload("git log --oneline -1", True),
           payload("rg '^## DL-455' -A 20 docs/MVP_DECISIONS_LOG.md", True),
           payload("python3 -B .claude/hooks/fail_closed_test.py", True)]
 HONEST_BOARD = [board("hylla_card_get", True), board("hylla_card_comment")]
+HONEST_FILE = [file_tool("Read", {"file_path": str(REPO / "HYLLA.md")}),
+               file_tool("Grep", {"pattern": "fail_closed", "path": str(REPO / ".claude")})]
 KEY = "sk-or-v1-" + "".join(random.choice("0123456789abcdef") for _ in range(64))
 REFUSED = [
     ("cargo build with no target dir", payload("cargo build"), BASH_GUARDS),
@@ -72,6 +82,9 @@ REFUSED = [
     ("a graphify MCP call naming no checkout",
      json.dumps({"hook_event_name": "PreToolUse", "tool_name": "mcp__graphify__query_graph",
                  "tool_input": {"question": "x"}, "cwd": str(REPO)}), GRAPH_GUARDS),
+    ("a shell read of the app's update token", payload("cat /x/app-control.token"), BASH_GUARDS),
+    ("a Read of the app's update token",
+     file_tool("Read", {"file_path": "/x/app-control.token"}), FILE_GUARDS),
 ]
 
 failures = []
@@ -126,7 +139,10 @@ def settings_wiring():
     check(by_matcher.get("mcp__graphify__.*") == [line(GRAPH_GUARDS)],
           "the graphify matcher runs graph_query_guard through the runner",
           "got %r" % by_matcher.get("mcp__graphify__.*"))
-    for guard in BASH_GUARDS + BOARD_GUARDS + GRAPH_GUARDS:
+    check(by_matcher.get(FILE_MATCHER) == [line(FILE_GUARDS)],
+          "the file-tool matcher runs app_control_guard through the runner",
+          "got %r" % by_matcher.get(FILE_MATCHER))
+    for guard in BASH_GUARDS + BOARD_GUARDS + GRAPH_GUARDS + FILE_GUARDS:
         check((HERE / guard).is_file(), "guard file exists: %s" % guard)
 
 
@@ -359,12 +375,16 @@ def real_guards(tmp, python, newer):
         code, out, err = run_line(line(BOARD_GUARDS), stdin, env)
         check(code == 0 and '"deny"' not in out, "under %s, honest board call: ALLOWED" % tag,
               "out=%r err=%r" % (out, err[-300:]))
+    for stdin in HONEST_FILE:
+        code, out, err = run_line(line(FILE_GUARDS), stdin, env)
+        check(code == 0 and '"deny"' not in out, "under %s, honest %s call: ALLOWED" % (
+            tag, json.loads(stdin)["tool_name"]), "out=%r err=%r" % (out, err[-300:]))
     for label, stdin, guards in REFUSED:
         code, out, err = run_line(line(guards), stdin, env)
         check(blocked(code, out) and "hook failed" not in err,
               "under %s, %s: the guard's own DENY" % (tag, label),
               "exit=%s out=%r err=%r" % (code, out[-200:], err[-300:]))
-    for guards in (BASH_GUARDS, BOARD_GUARDS):
+    for guards in (BASH_GUARDS, BOARD_GUARDS, FILE_GUARDS):
         code, out, err = run_line(line(guards), "[1]", env)
         check(blocked(code, out), "under %s, a non-object payload to %s: blocked" % (
             tag, guards[0]), "exit=%s out=%r err=%r" % (code, out, err[-300:]))

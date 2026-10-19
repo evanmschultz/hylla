@@ -2502,7 +2502,8 @@ mod tests {
     /// The workspace lockfile as bytes, so a test can grade the parsed graph
     /// against the same text a second, independent reader tallies.
     fn lockfile_text() -> String {
-        let lock = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
+        let lock = std::path::Path::new(hylla_config::source_root::test_package_dir_str())
+            .join("../../Cargo.lock");
         std::fs::read_to_string(&lock).unwrap_or_else(|e| panic!("read {}: {e}", lock.display()))
     }
 

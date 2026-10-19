@@ -29,7 +29,9 @@ _CHECKOUT = os.path.dirname(os.path.dirname(os.path.dirname(RUNNER)))
 _MAIN = os.path.join(os.path.dirname(os.path.dirname(_CHECKOUT)), 'main/.claude/tools/lanes.py')
 TRUSTED_RUNNERS = {RUNNER, os.path.realpath(_MAIN)}
 HEAVY['lane_actions'] = {'cli', 'app', 'gate-backend', 'gate-tier', 'sim', 'pair',
-                         'new', 'reseed', 'after-merge', 'graph'}
+                         'reseed', 'after-merge', 'graph'}
+# `new` is left out: `lanes.py run <job>` refuses a job whose lane does not exist yet, so a
+# queued mint could never start. `new` keeps its own disk and seed checks.
 
 
 def lane_args(argv):

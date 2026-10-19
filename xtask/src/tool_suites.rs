@@ -118,7 +118,7 @@ mod tests {
     use super::*;
 
     fn root() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
+        Path::new(crate::test_package_dir())
             .parent()
             .unwrap()
             .to_path_buf()

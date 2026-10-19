@@ -189,9 +189,13 @@ export async function windowRequests(page: Page): Promise<WindowRequest[]> {
  * `isTauriRuntime()` and routes the Hylla client onto the `invoke` leg, it also
  * bridges the caller's `hylla_*` commands onto the devserver's own HTTP routes.
  *
- * A TRANSPORT shim, never a data fixture: every byte comes from the live
- * backend, and an unmapped `hylla_*` command REJECTS so the bridge can never
- * silently answer `null` for a call it does not implement.
+ * A TRANSPORT shim for `hylla_*` commands: every byte of a mapped one comes
+ * from the live backend, and an unmapped `hylla_*` command REJECTS, so the
+ * bridge never silently answers `null` for a `hylla_*` call it does not
+ * implement. The desktop-only commands below it answer in the desktop's own
+ * shape for a page that starts no shell and opens no project. Any OTHER
+ * command it does not name still answers `null`, which a real desktop never
+ * sends for most of them.
  *
  * @param routes one entry per `hylla_*` command the surface under test issues,
  *   receiving the invoke args and the `http` helpers bound to the backend.
@@ -346,6 +350,12 @@ export async function installTauriShellBridge(
           // terminal service the bridge stands in for holds none.
           case "pty_sessions":
             return [];
+          // `Detached` in src-tauri/src/modules/pty/mod.rs: no shell is live
+          // and none was closed. `stopped` is the desktop's word when it
+          // cannot tell a restart, and here there is nothing to tell.
+          case "pty_detach_all":
+          case "pty_shells_read":
+            return { live: [], closed: [], ended: "stopped" };
           case "plugin:window|get_all_windows":
             return ["main", ...windowRequests.map((r) => r.label)];
           case "plugin:webview|create_webview_window": {

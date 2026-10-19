@@ -352,13 +352,21 @@ fn run(program: &str, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// The workspace the gate is STANDING IN, resolved at run time from the process's cwd.
-///
-/// WHY not `env!("CARGO_MANIFEST_DIR")`: the constant names the tree that COMPILED the binary.
-/// `cargo xtask` makes the two agree; executing the uplifted `<target-dir>/debug/xtask` does not,
-/// and one target dir holds one such slot for every tree that builds into it — the standing gate
-/// dirs are shared across worktrees, and the pre-push hook builds the pushed commit's own `xtask`
-/// from a checkout it then deletes. A gate's subject is the tree it is run in.
+#[cfg(test)]
+fn test_package_dir() -> &'static str {
+    static ROOT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        let root = std::env::var("CARGO_MANIFEST_DIR")
+            .expect("test runner must supply CARGO_MANIFEST_DIR");
+        assert!(
+            Path::new(&root).is_absolute(),
+            "CARGO_MANIFEST_DIR must be absolute"
+        );
+        root
+    })
+}
+
+/// A gate grades its runtime checkout, not the tree that built its executable.
 fn workspace_root() -> Result<PathBuf> {
     let cwd = std::env::current_dir().context("reading the current directory")?;
     workspace_root_from(&cwd)
@@ -477,7 +485,7 @@ mod env_namespace_tests {
     fn no_xtask_source_names_a_variable_in_the_product_namespace() {
         // Built from parts so this file does not contain the literal it hunts.
         let needle = format!("\"{}_", "HYLLA");
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let src = std::path::Path::new(crate::test_package_dir()).join("src");
         let mut read = 0;
         let mut found = Vec::new();
         for entry in std::fs::read_dir(&src).unwrap() {
@@ -542,7 +550,7 @@ mod root_tests {
         assert_eq!(found, elsewhere, "the walk stopped somewhere else");
         assert_ne!(
             found,
-            Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap(),
+            Path::new(crate::test_package_dir()).parent().unwrap(),
             "the root came from the build, not the run"
         );
     }

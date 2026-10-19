@@ -21,21 +21,14 @@ const PTY = 7;
 
 /** Who the desktop says has the terminal now; nobody until a test says. */
 let owner: unknown = null;
-/** The phone's own shell's output channel, once `pty_open` has handed it over. */
-let shellOutput: { onmessage: (m: ArrayBuffer) => void } | null = null;
-/** Other devices on the link, as `remote_connections` lists them. */
-let others: unknown[] = [];
 // The desktop's side of the link is the boundary: every word about who holds
 // the terminal arrives across it.
-const desktop: IpcAnswer = (cmd, args) => {
+const desktop: IpcAnswer = (cmd) => {
   switch (cmd) {
     case "terminal_owner":
       return owner;
     case "remote_connections":
-      return others;
-    case "pty_open":
-      shellOutput = (args as { onData: typeof shellOutput }).onData;
-      return PTY;
+      return [];
     default:
       return null;
   }
@@ -47,7 +40,6 @@ installTerminalHost();
 layOutCells({ width: 8, height: ROW });
 
 const { setLinkStatus } = await import("@/lib/remote/linkStatus");
-const { REMOTE_CONNECTIONS_EVENT } = await import("@/lib/remote/phoneLink");
 const { DESKTOP_CONNECTION, TERMINAL_OWNER_EVENT, rememberMyConnection } =
   await import("./lib/terminalOwner");
 const pool = await import("./lib/rendererPool");
@@ -86,6 +78,9 @@ async function mirrored({ count = 200, cut = false } = {}) {
     mirror.send({ kind: "replay-end" });
   });
   await act(() => parsed(term));
+  // On screen, as a person sees it: the grid has drawn the replay.
+  const { leafHasScreen } = await import("./lib/leafScreen");
+  await waitFor(() => expect(leafHasScreen(leafId)).toBe(true));
   const scroller = container.querySelector(
     "[data-mirror-scroll]",
   ) as HTMLElement;
@@ -135,8 +130,6 @@ afterEach(async () => {
     session.disposeSession(s.leafId);
   vi.unstubAllEnvs();
   owner = null;
-  others = [];
-  shellOutput = null;
   ipc.reset(desktop);
   setLinkStatus("live");
 });
@@ -204,29 +197,21 @@ describe("control leaving this phone", () => {
     }
   });
 
-  it("puts the keyboard away when another device takes the phone's own terminal", async () => {
+  // No phone owns a terminal (DL-656): what the phone shows is always a
+  // desktop terminal, here a tab the phone itself started.
+  it("does the same in the phone build, where every terminal is the desktop's", async () => {
     vi.stubEnv("MODE", "mobile");
-    // The cursor is drawn only while another device is on the link.
-    others = [{ connection: 3, deviceId: "mac", label: "Mac" }];
     rememberMyConnection(5);
     try {
-      const leafId = nextLeaf++;
-      const { container } = await renderPane({ leafId });
-      await waitFor(() => expect(session.ptyIdForLeaf(leafId)).toBe(PTY));
-      await waitFor(() =>
-        expect(ipc.listening(REMOTE_CONNECTIONS_EVENT)).toBeGreaterThan(0),
-      );
+      const { scroller } = await mirrored({ count: 20 });
       await waitFor(() =>
         expect(ipc.listening(TERMINAL_OWNER_EVENT)).toBeGreaterThan(0),
       );
       ownerIs("iPhone", 5);
       await screen.findByTestId("terminal-owner-dot");
       // The terminal's input, where the phone was typing.
-      const scroller = container.querySelector(
-        "[data-phone-scroll]",
-      ) as HTMLElement;
       const field = document.createElement("textarea");
-      scroller.append(field);
+      scroller.lastElementChild?.append(field);
       field.focus();
       expect(document.activeElement).toBe(field);
 
@@ -334,6 +319,108 @@ describe("the note at the top of a cut history", () => {
     await waitFor(() =>
       expect(screen.queryByTestId("history-top-note")).toBeNull(),
     );
+  });
+});
+
+/**
+ * Seen on a simulator, with the desktop in control: read back to the very top,
+ * the mirror began mid-command. The prompt and the lines above it were in the
+ * grid but under the "has control" bar, and a reader already at the oldest
+ * row had nowhere further to scroll them out from under it. Taking control
+ * took the bar away, and there they were.
+ */
+describe("the oldest rows under a cover's bar", () => {
+  const BAR = 40;
+
+  /** jsdom lays nothing out: the bar says its own height, as a browser would. */
+  function barIsDrawn() {
+    const measured = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "offsetHeight",
+    );
+    return vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.dataset.testid === "terminal-cover-bar") return BAR;
+        return (measured?.get?.call(this) as number | undefined) ?? 0;
+      });
+  }
+
+  /** Read back past the live rows, then to the oldest one the grid holds. */
+  async function readToTheTop(cover: HTMLElement, term: Terminal) {
+    slow(cover, "touchStart", 100, 0);
+    slow(cover, "touchMove", 150, 1000);
+    slow(cover, "touchMove", 100 + 5 * ROW, 2000);
+    slow(cover, "touchEnd", null, 2000);
+    await screen.findByTestId("terminal-cover-bar");
+    act(() => term.scrollToTop());
+  }
+
+  const clearance = () => screen.queryByTestId("cover-bar-clearance");
+
+  it("are given the bar's height ahead of the grid, so they come out from under it", async () => {
+    const drawn = barIsDrawn();
+    try {
+      const { scroller, term } = await mirrored();
+      const cover = await heldElsewhere();
+      await readToTheTop(cover, term);
+
+      await waitFor(() => expect(clearance()).not.toBeNull());
+      const room = clearance() as HTMLElement;
+      expect(room.parentElement).toBe(scroller);
+      expect(room.nextElementSibling).toBe(scroller.lastElementChild);
+      expect(room.style.height).toBe(`${BAR}px`);
+
+      // At the newest rows the whole cover is back, and no room is kept.
+      act(() => term.scrollToBottom());
+      await waitFor(() => expect(clearance()).toBeNull());
+    } finally {
+      drawn.mockRestore();
+    }
+  });
+
+  it("are reached by a drag: the pane moves over that room before the history does", async () => {
+    const drawn = barIsDrawn();
+    try {
+      const { scroller, term } = await mirrored();
+      // The grid's ten rows fill the view exactly: only the room overflows.
+      Object.defineProperty(scroller, "clientWidth", { value: 320 });
+      Object.defineProperty(scroller, "clientHeight", { value: 10 * ROW });
+      const cover = await heldElsewhere();
+      await readToTheTop(cover, term);
+      await waitFor(() => expect(clearance()).not.toBeNull());
+      scroller.scrollTop = 0;
+
+      // Toward the newer rows, by one row's travel.
+      slow(cover, "touchStart", 300, 3000);
+      slow(cover, "touchMove", 300 - 15, 4000);
+      slow(cover, "touchMove", 300 - 15 - ROW, 5000);
+      slow(cover, "touchEnd", null, 5000);
+
+      expect(term.buffer.active.viewportY, "the history did not move").toBe(0);
+      // The whole travel, inside the room's 40 px.
+      expect(scroller.scrollTop, "the pane moved").toBe(15 + ROW);
+    } finally {
+      drawn.mockRestore();
+    }
+  });
+
+  it("keeps the note of a cut history above that room, never under the bar", async () => {
+    const drawn = barIsDrawn();
+    try {
+      const { scroller, term } = await mirrored({ cut: true });
+      const cover = await heldElsewhere();
+      await readToTheTop(cover, term);
+
+      await waitFor(() => expect(clearance()).not.toBeNull());
+      expect(
+        [...scroller.children].map(
+          (c) => (c as HTMLElement).dataset.testid ?? "grid",
+        ),
+      ).toEqual(["history-top-note", "cover-bar-clearance", "grid"]);
+    } finally {
+      drawn.mockRestore();
+    }
   });
 });
 
@@ -514,14 +601,9 @@ describe("a cover over history being read", () => {
     await waitFor(() => expect(washed(cover)).toBe(true));
   });
 
-  it("does the same for the Not live cover of the phone's own terminal", async () => {
+  it("does the same for the Not live cover in the phone build", async () => {
     vi.stubEnv("MODE", "mobile");
-    const leafId = nextLeaf++;
-    await renderPane({ leafId });
-    await waitFor(() => expect(session.ptyIdForLeaf(leafId)).toBe(PTY));
-    const term = pool.getSlotForLeaf(leafId)?.term as Terminal;
-    shellOutput?.onmessage(new TextEncoder().encode(lines(200)).buffer);
-    await act(() => parsed(term));
+    const { term } = await mirrored();
     act(() => setLinkStatus("lost"));
     const cover = await screen.findByTestId(
       "mirror-not-live",

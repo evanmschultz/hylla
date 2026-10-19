@@ -451,11 +451,15 @@ pub const E2E_FULL_WORKFLOW: &str = ".github/workflows/e2e-full.yml";
 /// request runs with no error. [`e2e_project_problems`] holds it to `app/playwright.config.ts`.
 pub const E2E_PR_PROJECT: &str = "webkit-1280x800";
 
-/// The Playwright configs `pnpm test:e2e` runs, in its order: the main matrix, then the board
-/// specs that need a board no other spec writes. No `--project` and no `--grep`: the full job
-/// runs every project of each config, the whole matrix (DL-676 item 3). A pull request runs only
-/// the first, narrowed to [`E2E_PR_PROJECT`]; the quiet config has no WebKit project.
-pub const E2E_CONFIGS: [&str; 2] = ["playwright.config.ts", "playwright.quiet.config.ts"];
+/// The Playwright configs `pnpm test:e2e` runs, in its order: the main matrix, the quiet board,
+/// and the stale list. No `--project` and no `--grep`: the full job runs every project of each
+/// config, the whole matrix (DL-676 item 3). A pull request runs only the first, narrowed to
+/// [`E2E_PR_PROJECT`].
+pub const E2E_CONFIGS: [&str; 3] = [
+    "playwright.config.ts",
+    "playwright.quiet.config.ts",
+    "playwright.stale.config.ts",
+];
 
 /// The configs retry a failed test once when `CI` is set, and Playwright exits 0 when the retry
 /// passes, so a hosted run would turn a flake silently green. With this flag the run still names
@@ -473,7 +477,7 @@ pub const E2E_SHARDS: u32 = 1;
 
 /// How many hosted jobs the whole matrix ([`E2E_FULL`]) is split across. One 2-core runner cannot
 /// finish it inside a job's time limit; each shard is its own runner, and together they still run
-/// every test of both configs. `workflow_drift` holds e2e-full.yml's shard list to this number.
+/// every test of every config. `workflow_drift` holds e2e-full.yml's shard list to this number.
 pub const E2E_FULL_SHARDS: u32 = 6;
 
 /// What an e2e run covers: a pull request's one project, or the whole matrix.
@@ -935,13 +939,17 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
 /// The remaining guards' suites: each refusal is one no other gate re-checks. The first proves a
 /// crashing PreToolUse guard denies, since Claude Code runs a call whose hook exits 1. The
 /// `.githooks/` suites drive the commit hook through real `git commit`s.
-const HOOK_GUARD_SUITES: [&str; 9] = [
+const HOOK_GUARD_SUITES: [&str; 13] = [
     ".claude/hooks/fail_closed_test.py",
+    ".claude/hooks/app_control_guard_test.py",
     ".claude/hooks/subagent_gate_test.py",
     ".claude/hooks/board_write_guard_test.py",
     ".claude/hooks/lane_mint_guard_test.py",
+    ".claude/hooks/queue_guard_regression_test.py",
+    ".claude/hooks/queue_guard_test.py",
     ".claude/hooks/rg_replace_guard_test.py",
     ".claude/hooks/tcc_guard_test.py",
+    ".claude/hooks/signal_guard_test.py",
     ".githooks/commit_fmt_guard_test.py",
     ".githooks/image_location_guard_test.py",
     ".githooks/image_location_guard_e2e_test.py",
@@ -1161,12 +1169,12 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
 
 /// `pnpm test:e2e` without the script indirection, which has masked an exit status: the e2e
 /// type-check, then the runs `scope` names, each whole or `shard`'s part of it (`None`: all of
-/// it). [`E2eScope::Full`] runs each config's whole matrix, both runs always, as the script's do,
-/// so a red main run cannot hide the quiet run's verdict; [`E2eScope::PullRequest`] runs the main
+/// it). [`E2eScope::Full`] runs each config's whole matrix, every run always, as the script's do,
+/// so one red run cannot hide another run's verdict; [`E2eScope::PullRequest`] runs the main
 /// config's [`E2E_PR_PROJECT`] alone.
 ///
-/// Each config is sharded by itself, so every shard runs its part of both and the shards together
-/// run every test of each. A shard the quiet config's few tests do not reach runs none of them and
+/// Each config is sharded by itself, so every shard runs its part of each and the shards together
+/// run every test of each. A shard a small config's tests do not reach runs none of them and
 /// passes: Playwright raises "No tests found" only for an unsharded run (1.64.1's runner skips
 /// it whenever `config.shard` is set). So a total of one passes no `--shard` at all, keeping that
 /// refusal armed for the one-shard pull request run.
@@ -1931,10 +1939,10 @@ pub(crate) mod tests {
         assert_eq!(read, [["build", "-p", "x"]]);
     }
 
-    /// DL-676 item 3, DL-716 item 3: the full e2e job runs both configs whole, every project,
-    /// with nothing narrowing the matrix, and a red main run cannot hide the quiet run.
+    /// DL-676 item 3, DL-716 item 3: the full e2e job runs every config whole, every project,
+    /// with nothing narrowing the matrix, and one red run cannot hide another run.
     #[test]
-    fn the_e2e_job_runs_the_whole_matrix_of_both_configs() {
+    fn the_e2e_job_runs_the_whole_matrix_of_every_config() {
         let s = e2e_steps(&root(), None, E2eScope::Full);
         let labels: Vec<&str> = s.iter().map(|s| s.label.as_str()).collect();
         assert!(
@@ -1957,17 +1965,17 @@ pub(crate) mod tests {
                 assert!(!l.contains(narrowing), "{l} narrows the matrix");
             }
         }
-        // Both configs exist, and the main one still runs every viewport project.
+        // Every config exists, and the main one still runs every viewport project.
         for config in E2E_CONFIGS {
             assert!(root().join("app").join(config).is_file(), "{config}");
         }
     }
 
-    /// A hosted shard of the full matrix runs its part of BOTH configs, each still failing on a
+    /// A hosted shard of the full matrix runs its part of every config, each still failing on a
     /// flake and still independent, and nothing else narrows the run; the shards' parts are
     /// 1..=total of one total. A malformed shard value is refused, never read as "run everything".
     #[test]
-    fn an_e2e_shard_runs_its_part_of_both_configs_and_nothing_narrower() {
+    fn an_e2e_shard_runs_its_part_of_every_config_and_nothing_narrower() {
         for i in 1..=E2E_FULL_SHARDS {
             let s = e2e_steps(&root(), Some((i, E2E_FULL_SHARDS)), E2eScope::Full);
             let labels: Vec<&str> = s.iter().map(|s| s.label.as_str()).collect();
@@ -1998,6 +2006,24 @@ pub(crate) mod tests {
         }
     }
 
+    /// A lost config status would let the local gate pass a failed browser run.
+    #[test]
+    fn the_e2e_script_returns_failure_for_each_failed_config() {
+        let text = std::fs::read_to_string(root().join("app/package.json")).unwrap();
+        let pkg: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let script = pkg["scripts"]["test:e2e"].as_str().unwrap();
+        for failed in 0..=E2E_CONFIGS.len() {
+            let probe = format!(
+                "calls=0; tsc() {{ return 0; }}; playwright() {{ calls=$((calls + 1)); test \"$calls\" -ne {failed}; }}; {script}"
+            );
+            let status = std::process::Command::new("sh")
+                .args(["-c", &probe])
+                .status()
+                .expect("run the package script's exit logic");
+            assert_eq!(status.success(), failed == 0, "failed config {failed}");
+        }
+    }
+
     /// The full e2e job is `pnpm test:e2e` run by xtask (DL-676 item 3), so the two must name
     /// the same configs in the same order, with nothing narrowing the script's runs either: a
     /// config added to the script and not to [`E2E_CONFIGS`] would run locally and never on CI.
@@ -2014,6 +2040,11 @@ pub(crate) mod tests {
         // Each drift is named: a config the job lacks, a reordering, a narrowed run, another
         // type-check.
         for (from, to, want) in [
+            (
+                "playwright test -c playwright.stale.config.ts;",
+                "",
+                "playwright.stale.config.ts",
+            ),
             (
                 "playwright test -c playwright.quiet.config.ts",
                 "playwright test -c playwright.quiet.config.ts; playwright test -c x.config.ts",
@@ -2065,8 +2096,8 @@ pub(crate) mod tests {
 
     /// DL-716 item 3 as ruled: a pull request runs `webkit-1280x800` and nothing else, named
     /// exactly so a missing project is refused, in one unsharded run so Playwright's "No tests
-    /// found" stays armed (it is skipped whenever `--shard` is set). The quiet config has no
-    /// WebKit project, so it runs only in the full matrix.
+    /// found" stays armed (it is skipped whenever `--shard` is set). The quiet and stale configs
+    /// have no WebKit project, so they run only in the full matrix.
     #[test]
     fn a_pull_request_runs_only_webkit_1280x800() {
         assert_eq!(E2E_SHARDS, 1, "a pull request's e2e run is one shard");
@@ -2083,7 +2114,9 @@ pub(crate) mod tests {
             assert!(labels[1].ends_with(want), "{shard:?}: {labels:?}");
             assert_eq!(labels[2], "tree leaks");
             for l in &labels {
-                assert!(!l.contains("playwright.quiet.config.ts"), "{l}");
+                for config in &E2E_CONFIGS[1..] {
+                    assert!(!l.contains(config), "{l} runs {config}");
+                }
                 assert!(
                     !l.contains('*'),
                     "{l}: a wildcard runs whatever names match it"
@@ -2290,11 +2323,13 @@ pub(crate) mod tests {
             ".claude/hooks/cargo_target_guard_test.py",
             ".claude/hooks/secret_guard_test.py",
             ".claude/hooks/fail_closed_test.py",
+            ".claude/hooks/app_control_guard_test.py",
             ".claude/hooks/subagent_gate_test.py",
             ".claude/hooks/board_write_guard_test.py",
             ".claude/hooks/lane_mint_guard_test.py",
             ".claude/hooks/rg_replace_guard_test.py",
             ".claude/hooks/tcc_guard_test.py",
+            ".claude/hooks/signal_guard_test.py",
             ".githooks/commit_fmt_guard_test.py",
             ".githooks/image_location_guard_test.py",
             ".githooks/image_location_guard_e2e_test.py",

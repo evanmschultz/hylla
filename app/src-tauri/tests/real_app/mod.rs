@@ -9,7 +9,7 @@
 #![allow(dead_code)]
 
 #[path = "../background/mod.rs"]
-mod background;
+pub mod background;
 pub mod clipboard;
 
 use std::path::Path;
@@ -47,7 +47,14 @@ impl RealApp {
     /// Starts `bin` on `data_dir` and opens a session once its WebDriver answers.
     /// The app gets a home of its own, removed when it stops.
     pub async fn launch(bin: &str, data_dir: &Path) -> Self {
-        Self::launch_with(bin, data_dir, None).await
+        Self::start(bin, data_dir, None, None).await
+    }
+
+    /// [`Self::launch`] under the bundle id `id`, which must be one
+    /// [`background::next_launch_id`] minted.
+    #[cfg(target_os = "macos")]
+    pub async fn launch_as(bin: &str, data_dir: &Path, id: &str) -> Self {
+        Self::start(bin, data_dir, Some(id), None).await
     }
 
     /// [`Self::launch`] with `home` as the app's HOME, which the caller owns
@@ -55,7 +62,7 @@ impl RealApp {
     /// the app restores its saved tabs, whose folders are in the first
     /// launch's home, and a home made per launch is gone by then.
     pub async fn launch_in_home(bin: &str, data_dir: &Path, home: &Path) -> Self {
-        Self::launch_with(bin, data_dir, Some(home)).await
+        Self::start(bin, data_dir, None, Some(home)).await
     }
 
     /// Starts `bin` again after `before` has exited by itself, on the same
@@ -84,19 +91,10 @@ impl RealApp {
             );
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
-        Self::launch_inner(bin, data_dir, Some(&home), Some(&id)).await
+        Self::start(bin, data_dir, Some(&id), Some(&home)).await
     }
 
-    async fn launch_with(bin: &str, data_dir: &Path, home: Option<&Path>) -> Self {
-        Self::launch_inner(bin, data_dir, home, None).await
-    }
-
-    async fn launch_inner(
-        bin: &str,
-        data_dir: &Path,
-        home: Option<&Path>,
-        id: Option<&str>,
-    ) -> Self {
+    async fn start(bin: &str, data_dir: &Path, id: Option<&str>, home: Option<&Path>) -> Self {
         let port = free_port();
         let base = format!("http://127.0.0.1:{port}");
         let mut env = vec![
@@ -172,6 +170,31 @@ impl RealApp {
         )
         .await;
         answer["value"].clone()
+    }
+
+    /// [`Self::run_async_with`], with a WebDriver that stops answering
+    /// reported, not panicked on: for a script that may end the app.
+    pub async fn try_run_async_with(
+        &self,
+        script: &str,
+        args: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let url = format!("{}/session/{}/execute/async", self.base, self.session);
+        let sent = self
+            .client
+            .post(&url)
+            .header("content-type", "application/json")
+            .body(serde_json::json!({ "script": script, "args": args }).to_string())
+            .send()
+            .await
+            .map_err(|e| format!("POST {url}: {e}"))?;
+        let text = sent
+            .text()
+            .await
+            .map_err(|e| format!("POST {url} body: {e}"))?;
+        let answer: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("POST {url} -> {text}: {e}"))?;
+        Ok(answer["value"].clone())
     }
 
     /// Re-runs `script` until its answer carries `"ok": true`, or panics with
@@ -395,13 +418,31 @@ pub enum Writer {
 /// `HYLLA_REALAPP_DATA_DIR` (the app's data dir) and `HYLLA_REALAPP_CLI`.
 pub async fn run_specs_as(test: &str, specs: &[&str], writer: Writer) {
     let data = tempfile::tempdir().expect("data dir");
-    run_specs_in(test, specs, data.path(), &[], writer).await;
+    run_specs_in(test, specs, data.path(), &[], writer, Ending::Runs).await;
 }
 
 /// [`run_specs`] on `data`, a data dir the caller has already seeded, with
 /// `env` set for the specs as well.
 pub async fn run_specs_on(test: &str, specs: &[&str], data: &Path, env: &[(&str, &Path)]) {
-    run_specs_in(test, specs, data, env, Writer::None).await;
+    run_specs_in(test, specs, data, env, Writer::None, Ending::Runs).await;
+}
+
+/// [`run_specs`] for specs that end the app themselves, as an install's
+/// update does: the app must be gone when they finish. They are given its data
+/// directory as `HYLLA_REALAPP_DATA_DIR`.
+pub async fn run_specs_quitting(test: &str, specs: &[&str]) {
+    let data = tempfile::tempdir().expect("data dir");
+    let env = [("HYLLA_REALAPP_DATA_DIR", data.path())];
+    run_specs_in(test, specs, data.path(), &env, Writer::None, Ending::Quits).await;
+}
+
+/// How the app stands once the specs finish.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    /// Still running: a spec that ended it failed.
+    Runs,
+    /// Gone: the specs end it, and one still running failed.
+    Quits,
 }
 
 async fn run_specs_in(
@@ -410,6 +451,7 @@ async fn run_specs_in(
     data: &Path,
     env: &[(&str, &Path)],
     writer: Writer,
+    ending: Ending,
 ) {
     let bin = wdio_bin(test);
     let app = RealApp::launch(&bin, data).await;
@@ -428,11 +470,16 @@ async fn run_specs_in(
     .await;
     // A spec that timed out on an app that had died would otherwise read as
     // the page's fault.
-    let gone = (!running.alive()).then(|| running.exit_report());
+    let still = running.alive();
+    let gone = (!still && ending == Ending::Runs).then(|| running.exit_report());
     running.stop();
     if let Some(gone) = gone {
         panic!("while the specs ran, {gone}");
     }
+    assert!(
+        !(still && ending == Ending::Quits),
+        "{test}: the specs were to end the app, and it still ran"
+    );
     ran.check();
 }
 
