@@ -17,6 +17,13 @@
 > answer or action, move it to where its work is (Running, Ready, Backlog or Done). One short card
 > per ask, titled `Q: <what>`, saying what it unblocks and what to reply, pointing to the detail card.
 >
+> **EVERY CARD SITS IN ITS TRUE COLUMN, WITH A NAMED OWNER, ALWAYS.** Running = an agent works it
+> now. Ready = fully specified, owner named, can start now. Backlog = owed work not yet ready.
+> Blocked = waits on a named card or event. Done = purpose complete, outcome recorded (a research
+> card whose decision is made is Done; its live follow-up is a card of its own). Archive =
+> duplicate, superseded or obsolete, replacement named; never owed work left undone. Deferred =
+> ruled post-MVP. Whoever changes a card's state moves it in the same turn.
+>
 > **NOTIFY HIM ONLY WHEN IT NEEDS HIM (DL-695).** A comment, card or move notifies the developer
 > only when it asks him something or answers his question. Every other write is addressed to the
 > session it is for (`to: ["orch"]` and so on) or sent with `notify: false`. Status goes on the card,
