@@ -35,11 +35,53 @@ export const NO_DESKTOP =
 
 export const test = base.extend<{ browserErrors: BrowserErrors }>({
   browserErrors: [
-    async ({ page }, use) => {
+    async ({ page }, use, testInfo) => {
+      const scriptFailures: object[] = [];
+      const navigations: object[] = [];
+      page.on("requestfailed", (request) => {
+        if (request.resourceType() === "script")
+          scriptFailures.push({
+            url: request.url(),
+            error: request.failure()?.errorText,
+            page: page.url(),
+            at: Date.now(),
+          });
+      });
+      page.on("response", (response) => {
+        if (
+          response.request().resourceType() === "script" &&
+          response.status() >= 400
+        )
+          scriptFailures.push({
+            url: response.url(),
+            status: response.status(),
+            contentType: response.headers()["content-type"],
+            at: Date.now(),
+          });
+      });
+      page.on("framenavigated", (frame) => {
+        if (frame === page.mainFrame())
+          navigations.push({ url: frame.url(), at: Date.now() });
+      });
       const seen = collectBrowserErrors(page);
       const expected: RegExp[] = [];
       await use({ seen, expect: (pattern) => expected.push(pattern) });
       const unexpected = seen.filter((e) => !expected.some((p) => p.test(e)));
+      if (
+        unexpected.length > 0 ||
+        testInfo.status !== testInfo.expectedStatus
+      ) {
+        const body = JSON.stringify({
+          scriptFailures,
+          navigations,
+          errors: seen,
+        });
+        console.log("module-load-diagnostic", body);
+        await testInfo.attach("module-load-diagnostic", {
+          body,
+          contentType: "application/json",
+        });
+      }
       // An expect() error, so a `test.fail` control keeps its worker.
       expect(unexpected, unexpected.join("\n")).toEqual([]);
     },

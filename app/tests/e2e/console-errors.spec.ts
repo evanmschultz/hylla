@@ -473,6 +473,31 @@ strict.describe("strict page control", () => {
   });
 
   strict.fail(
+    "a failed module request keeps its URL and HTTP status in failure evidence",
+    async ({ page, browserErrors }) => {
+      await page.route("**/module-diagnostic-control.js", (route) =>
+        route.fulfill({
+          status: 503,
+          contentType: "text/javascript",
+          body: "",
+        }),
+      );
+      await page.goto("/kanban.html");
+      await page.evaluate(async () => {
+        try {
+          const moduleUrl = "/module-diagnostic-control.js";
+          await import(/* @vite-ignore */ moduleUrl);
+        } catch {
+          console.error("module diagnostic control failed");
+        }
+      });
+      await strictExpect
+        .poll(() => browserErrors.seen.join("\n"))
+        .toContain("module diagnostic control failed");
+    },
+  );
+
+  strict.fail(
     "a console error turns the test red",
     async ({ page, browserErrors }) => {
       await page.goto("about:blank");
