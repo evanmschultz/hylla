@@ -529,6 +529,12 @@ pub const READS: &[(&str, &str)] = &[
         "crates/hylla-test-support/",
         "app/tests/e2e/fixtures/embedding-declaration.json",
     ),
+    // The self-ingest test checks that the declaration excludes generated licence data.
+    ("crates/hylla-ingest/", "app/src/settings/licences.json"),
+    (
+        "crates/hylla-ingest/",
+        "app/src/settings/licence-texts.json",
+    ),
     // The app and the desktop say an item's Markdown as the same plain words.
     (
         "crates/hylla-work/",
@@ -540,6 +546,20 @@ pub const READS: &[(&str, &str)] = &[
     // The background launcher asks it for the declared scratch root its shared folder sits in.
     ("app/src-tauri/", ".claude/tools/reap.py"),
     ("app/src-tauri/", "app/src/lib/appStore.ts"),
+    ("app/src-tauri/", "app/src/app/hooks/useAppCloseGuard.ts"),
+    ("app/src-tauri/", "app/src/modules/terminal/lib/reattach.ts"),
+    (
+        "app/src-tauri/",
+        "app/src/modules/terminal/lib/openedElsewhere.ts",
+    ),
+    (
+        "app/src-tauri/",
+        "app/src/modules/terminal/lib/terminalNames.ts",
+    ),
+    (
+        "app/src-tauri/",
+        "app/src/modules/sidebar/lib/desktopSession.ts",
+    ),
     (
         "app/src-tauri/",
         "app/src/modules/terminal/lib/useTerminalSession.ts",
@@ -2021,7 +2041,6 @@ fn stamp_scope(pkgs: &Packages, p: &Plan, merge_base: &str) -> serde_json::Value
         "CARGO_INCREMENTAL",
         "NEXTEST_PROFILE",
         "CI",
-        "HYLLA_E2E_REUSE_SERVER",
         "XTASK_CI_E2E_SHARD",
     ]
     .into_iter()
