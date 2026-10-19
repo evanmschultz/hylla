@@ -16,6 +16,9 @@
 > **"WAITING ON YOU" HOLDS ONLY WHAT WAITS ON HIM (DL-561).** The moment a card no longer needs his
 > answer or action, move it to where its work is (Running, Ready, Backlog or Done). One short card
 > per ask, titled `Q: <what>`, saying what it unblocks and what to reply, pointing to the detail card.
+> **An answer to him stays in Waiting on you until he says "heard"**: never move a card he has not
+> seen. If it needs nothing from him, mark it kind `note` (grey, info only, not blocking) and end with
+> "Reply heard". On "heard", move it to where its work is.
 >
 > **EVERY CARD SITS IN ITS TRUE COLUMN, WITH A NAMED OWNER, ALWAYS.** Running = an agent works it
 > now. Ready = fully specified, owner named, can start now. Backlog = owed work not yet ready.
