@@ -39,7 +39,12 @@ pub enum Place<'a> {
     Person,
     /// A file in the open project, before it is attached: once linked it is
     /// a file on the card the link is written on.
-    ProjectFile,
+    ProjectFile {
+        /// It lies inside a declared attachments folder, hidden or not,
+        /// where files attached to any card, a private one among them, are
+        /// saved ([`crate::new_file::AttachmentFolders`]).
+        in_attachments: bool,
+    },
 }
 
 /// A link's target, by id where it has one.
@@ -53,8 +58,11 @@ pub enum Subject<'a> {
     Attachment(&'a NodeId),
     /// A person or agent.
     Person,
-    /// A file in the open project.
-    ProjectFile,
+    /// A file in the open project; `in_attachments` as in [`Place`].
+    ProjectFile {
+        /// It lies inside a declared attachments folder.
+        in_attachments: bool,
+    },
 }
 
 /// What one reader may see.
@@ -110,7 +118,10 @@ impl Sight {
     #[must_use]
     pub fn sees_place(&self, place: Place<'_>) -> bool {
         match (self.reader, place) {
-            (Reader::Person, _) | (Reader::Agent, Place::Person | Place::ProjectFile) => true,
+            (Reader::Person, _) | (Reader::Agent, Place::Person) => true,
+            // A file saved for a card may be a private card's: no agent is
+            // offered one, whichever card it was saved for.
+            (Reader::Agent, Place::ProjectFile { in_attachments }) => !in_attachments,
             (Reader::Agent, Place::Card { column }) => {
                 !column.is_some_and(|c| self.private.contains(c))
             }
@@ -132,7 +143,9 @@ impl Sight {
     ) -> Result<bool, WorkError> {
         let card = match subject {
             Subject::Person => return Ok(self.sees_place(Place::Person)),
-            Subject::ProjectFile => return Ok(self.sees_place(Place::ProjectFile)),
+            Subject::ProjectFile { in_attachments } => {
+                return Ok(self.sees_place(Place::ProjectFile { in_attachments }));
+            }
             Subject::Card(id) => Some(id.clone()),
             Subject::Entry(id) => card_of_entry(head, id)?,
             Subject::Attachment(id) => card_of_attachment(head, id)?,

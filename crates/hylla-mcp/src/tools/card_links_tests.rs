@@ -1513,6 +1513,95 @@ async fn a_linked_untracked_file_reads_back_pinned_by_its_bytes() {
     );
 }
 
+/// A file inside a declared attachments folder, hidden or not, may be a private card's, so an
+/// agent's link to it by path is refused through the one access check, as the picker never offers
+/// it; a file beside the folders links as any other. Nothing is written for the refusal.
+#[tokio::test]
+async fn an_agent_never_links_a_file_inside_a_declared_attachments_folder() {
+    let w = World::new().await;
+    let project = w.project.to_str().expect("utf8");
+    w.settings
+        .attachment_folder_default_set(&hylla_settings::AttachmentFolderDefault {
+            in_repo: "shared".to_owned(),
+        })
+        .await
+        .expect("a default folder that is not hidden");
+    let own = w.project.join(".hylla/attachments");
+    std::fs::create_dir_all(&own).expect("own folder");
+    w.settings
+        .attachment_folder_for_set(project, Some(own.to_str().expect("utf8")))
+        .await
+        .expect("the project's own folder");
+    std::fs::create_dir_all(w.project.join("shared")).expect("shared");
+    let saved = [w.project.join("shared/plan.md"), own.join("sketch.md")];
+    for file in &saved {
+        std::fs::write(file, b"saved for a card\n").expect("a saved file");
+    }
+    let orch = w.orch().await;
+    // A file beside the folders links as any other, and the card holds it:
+    // holding one file makes no other file the card's.
+    orch.run_card_comment(comment(
+        "[notes](./ref/r1)",
+        vec![link("r1", notes_lines(&w, 1, 2))],
+    ))
+    .await
+    .expect("a file beside the folders links");
+    for file in &saved {
+        let refused = orch
+            .run_card_comment(comment(
+                "[it](./ref/r1)",
+                vec![link(
+                    "r1",
+                    LinkTargetWire::File {
+                        path: file.display().to_string(),
+                        lines: None,
+                        branch: None,
+                    },
+                )],
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code(), "link-invalid", "{file:?}: {refused:?}");
+    }
+    assert_eq!(
+        w.card(&orch).await.comments.len(),
+        1,
+        "nothing was written for a refusal"
+    );
+
+    // A file from outside is copied into the attachments folder for this
+    // card; linked again by its copy's path, it is a file this card holds.
+    let outside = w._dir.path().join("outside.md");
+    std::fs::write(&outside, b"from outside\n").expect("outside");
+    let copy_link = |path: String| {
+        link(
+            "r1",
+            LinkTargetWire::File {
+                path,
+                lines: None,
+                branch: None,
+            },
+        )
+    };
+    orch.run_card_comment(comment(
+        "[outside](./ref/r1)",
+        vec![copy_link(outside.display().to_string())],
+    ))
+    .await
+    .expect("a file from outside is copied in");
+    let copied = w
+        .card(&orch)
+        .await
+        .comments
+        .iter()
+        .flat_map(|c| c.attachments.iter().map(|a| a.path.clone()))
+        .find(|p| std::path::Path::new(p).starts_with(&own))
+        .expect("the copy, in the attachments folder");
+    orch.run_card_comment(comment("[again](./ref/r1)", vec![copy_link(copied)]))
+        .await
+        .expect("a file this card already holds links again");
+}
+
 /// Lines past the end of the file refuse the write whole: no comment, no file.
 #[tokio::test]
 async fn lines_past_the_file_write_nothing() {

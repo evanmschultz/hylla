@@ -90,6 +90,7 @@ import {
   type ComposerLinking,
   LinkPicker,
   linkMarkdown,
+  linksInText,
   nextKey,
   opensPicker,
   putInBox,
@@ -1717,6 +1718,10 @@ export function Composer({
     null,
   );
   const [mentionActive, setMentionActive] = useState(0);
+  // The names a pick put on "To" that were not on it before: a mention of
+  // one edited into plain words takes it off again, while a name on "To" by
+  // default or by hand stays (DL-681).
+  const pickAdded = useRef(new Set<string>());
   const mentionChoices = recipients?.choices ?? NO_NAMES;
   // Older names find the one they lead to, as the "To" list's names do.
   const mentionAliases = useBoardNames().aliases;
@@ -1780,7 +1785,31 @@ export function Composer({
     } else {
       followMention(next, caret);
     }
-    setText(fromBox(next));
+    const nextText = fromBox(next);
+    setText(nextText);
+    dropUnmentioned(nextText);
+  };
+  // Each name a pick added whose every mention `nextText` no longer holds
+  // comes off "To". One whose pick is gone from the links, sent or
+  // discarded, is forgotten: "To" may hold it again by hand.
+  const dropUnmentioned = (nextText: string): void => {
+    if (recipients === undefined || linking === undefined) return;
+    const named = (held: readonly LinkRequest[]) =>
+      new Set(
+        held.flatMap((l) =>
+          l.target.kind === "person" ? [l.target.name] : [],
+        ),
+      );
+    const picked = named(linking.links);
+    const still = named(linksInText(nextText, linking.links));
+    const gone: string[] = [];
+    for (const name of pickAdded.current) {
+      if (still.has(name)) continue;
+      pickAdded.current.delete(name);
+      if (picked.has(name)) gone.push(name);
+    }
+    const next = recipients.picked.filter((n) => !gone.includes(n));
+    if (next.length !== recipients.picked.length) recipients.onChange(next);
   };
   const onBoxSelect = (e: { currentTarget: HTMLTextAreaElement }): void => {
     const b = e.currentTarget;
@@ -1805,8 +1834,10 @@ export function Composer({
       ...was,
       { key, target: { kind: "person", name } },
     ]);
-    if (recipients !== undefined && !recipients.picked.includes(name))
+    if (recipients !== undefined && !recipients.picked.includes(name)) {
+      pickAdded.current.add(name);
       recipients.onChange([...recipients.picked, name]);
+    }
   };
   // The keys the "@" list uses while it is open; any other goes to the box.
   // Answers whether the key was the list's.
@@ -1955,6 +1986,8 @@ export function Composer({
           ...recipients,
           onChange: (next) => {
             const gone = recipients.picked.filter((n) => !next.includes(n));
+            // Taken off by hand: put back, it is on "To" by hand.
+            for (const n of gone) pickAdded.current.delete(n);
             if (gone.length > 0 && linking !== undefined) {
               const left = unmention(text, linking.links, gone);
               if (left.links.length !== linking.links.length) {

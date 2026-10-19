@@ -135,7 +135,12 @@ async fn the_check_sees_by_reader_and_by_where_the_target_lives() {
         Subject::Entry(&said.id),
         Subject::Entry(&answered.id),
         Subject::Person,
-        Subject::ProjectFile,
+        Subject::ProjectFile {
+            in_attachments: false,
+        },
+        Subject::ProjectFile {
+            in_attachments: true,
+        },
     ] {
         assert!(sees(&person, subject), "the person sees {subject:?}");
     }
@@ -149,7 +154,19 @@ async fn the_check_sees_by_reader_and_by_where_the_target_lives() {
         "an answer, through its question"
     );
     assert!(sees(&agent, Subject::Person));
-    assert!(sees(&agent, Subject::ProjectFile));
+    assert!(sees(
+        &agent,
+        Subject::ProjectFile {
+            in_attachments: false
+        }
+    ));
+    // A file saved for a card, hidden or not, may be a private card's.
+    assert!(!sees(
+        &agent,
+        Subject::ProjectFile {
+            in_attachments: true
+        }
+    ));
     assert!(
         sees(&agent, Subject::Card(&gone)),
         "nothing private is held"
@@ -223,4 +240,89 @@ async fn text_on_a_card_is_read_by_the_least_seeing_reader_of_that_card() {
         Reader::Agent
     );
     assert_eq!(Sight::of_text_in(None, &columns).reader(), Reader::Agent);
+}
+
+/// The attachments folders declared for a project, hidden or not: the
+/// declared default and the project's own folder each hold what is inside
+/// them, by path as written or through a link to the project, and nothing
+/// beside them. A folder outside the project holds none of its files.
+#[tokio::test]
+async fn declared_attachment_folders_hold_what_is_inside_them() {
+    use std::path::Path;
+
+    use hylla_work::new_file::declared_attachment_folders;
+
+    let s = stores().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let real = std::fs::canonicalize(dir.path()).expect("real");
+    let root = real.join("project");
+    std::fs::create_dir_all(root.join("attachments/deep")).expect("default folder");
+    std::fs::create_dir_all(root.join("shared/own")).expect("own folder");
+    for file in [
+        "attachments/a.txt",
+        "attachments/deep/b.txt",
+        "shared/own/c.txt",
+    ] {
+        std::fs::write(root.join(file), b"x").expect("a file");
+    }
+    let linked = real.join("linked");
+    std::os::unix::fs::symlink(&root, &linked).expect("a link to the project");
+    let project = root.to_str().expect("utf8");
+
+    let none = declared_attachment_folders(&s.settings, project)
+        .await
+        .expect("none declared");
+    assert!(!none.hold(&root.join("attachments/a.txt")));
+
+    s.settings
+        .attachment_folder_default_set(&hylla_settings::AttachmentFolderDefault {
+            in_repo: "attachments".to_owned(),
+        })
+        .await
+        .expect("default");
+    s.settings
+        .attachment_folder_for_set(
+            project,
+            Some(linked.join("shared/own").to_str().expect("utf8")),
+        )
+        .await
+        .expect("own, named through the link");
+    let folders = declared_attachment_folders(&s.settings, project)
+        .await
+        .expect("declared");
+    for inside in [
+        "attachments/a.txt",
+        "attachments/deep/b.txt",
+        "shared/own/c.txt",
+    ] {
+        assert!(folders.hold_relative(Path::new(inside)), "{inside}");
+        assert!(folders.hold(&root.join(inside)), "{inside} by path");
+        assert!(
+            folders.hold(&linked.join(inside)),
+            "{inside} through the link"
+        );
+    }
+    for beside in [
+        "a.txt",
+        "attachments-old/a.txt",
+        "shared/other.txt",
+        "shared/ownx/c.txt",
+    ] {
+        assert!(!folders.hold_relative(Path::new(beside)), "{beside}");
+        assert!(!folders.hold(&root.join(beside)), "{beside} by path");
+    }
+    assert!(!folders.hold(&real.join("elsewhere/attachments/a.txt")));
+
+    s.settings
+        .attachment_folder_for_set(project, Some(real.join("outside").to_str().expect("utf8")))
+        .await
+        .expect("own, outside the project");
+    let outside = declared_attachment_folders(&s.settings, project)
+        .await
+        .expect("declared");
+    assert!(
+        !outside.hold(&real.join("outside/x.txt")),
+        "outside the project"
+    );
+    assert!(outside.hold(&root.join("attachments/a.txt")));
 }

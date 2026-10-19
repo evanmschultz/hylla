@@ -231,8 +231,7 @@ pub async fn link_candidates(
     let head = work.head().await?;
 
     let (all, project) = match request.mode {
-        LinkMode::File if !sight.sees(&head, None, Subject::ProjectFile)? => (Vec::new(), None),
-        LinkMode::File => file_candidates(work, settings, &query).await?,
+        LinkMode::File => file_candidates(work, settings, &head, &sight, &query).await?,
         LinkMode::Card => (card_candidates(&head, &sight, &query, here.as_ref())?, None),
         LinkMode::Comment => {
             let in_card = request.in_card.as_deref().ok_or(LinksError::NoCardChosen)?;
@@ -308,10 +307,14 @@ async fn free_card(work: &WorkGraph, card_id: &str) -> Result<KanbanFreeCard, Li
 }
 
 /// The open project's files that match `query`, best first, and the
-/// project; none when no project is open.
+/// project; none when no project is open. Only files `sight` sees are
+/// offered, each asked before it is listed: a file inside a declared
+/// attachments folder is offered to no agent, hidden or not.
 async fn file_candidates(
     work: &WorkGraph,
     settings: &SettingsDb,
+    head: &WorkHead,
+    sight: &Sight,
     query: &str,
 ) -> Result<(Vec<LinkCandidate>, Option<String>), LinksError> {
     let project = crate::attachment_save::open_project(work, settings)
@@ -334,21 +337,26 @@ async fn file_candidates(
                 project: project.clone(),
                 reason: e.to_string(),
             })?;
-        files = ranked(
-            listed
-                .into_iter()
-                .filter_map(|rel| {
-                    let at = rank(query, rel.file_name().unwrap_or_default(), rel.as_str())?;
-                    Some((
-                        at,
-                        LinkCandidate::File {
-                            path: camino::Utf8Path::new(project).join(&rel).into_string(),
-                            relative: rel.into_string(),
-                        },
-                    ))
-                })
-                .collect(),
-        );
+        let folders = hylla_work::new_file::declared_attachment_folders(settings, project).await?;
+        let mut group = Vec::new();
+        for rel in listed {
+            let Some(at) = rank(query, rel.file_name().unwrap_or_default(), rel.as_str()) else {
+                continue;
+            };
+            let path = camino::Utf8Path::new(project).join(&rel);
+            let in_attachments = folders.hold_relative(rel.as_std_path());
+            if !sight.sees(head, None, Subject::ProjectFile { in_attachments })? {
+                continue;
+            }
+            group.push((
+                at,
+                LinkCandidate::File {
+                    path: path.into_string(),
+                    relative: rel.into_string(),
+                },
+            ));
+        }
+        files = ranked(group);
     }
     Ok((files, project))
 }

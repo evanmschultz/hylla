@@ -567,6 +567,79 @@ async fn a_file_on_a_private_card_is_offered_to_no_agent() {
     }
 }
 
+/// A file inside a declared attachments folder is offered to no text an
+/// agent reads, hidden or not: the declared default folder and a project's
+/// own folder alike, each judged by the one access check. Text the person
+/// alone reads, on a private card, is offered them.
+#[tokio::test]
+async fn a_file_in_a_declared_attachments_folder_is_offered_to_no_agent_hidden_or_not() {
+    let w = world(&[
+        ("a.txt", b"a\n"),
+        ("attachments/sketch.txt", b"sketch\n"),
+        ("shared/own/notes.txt", b"notes\n"),
+        ("shared/other.txt", b"other\n"),
+    ])
+    .await;
+    let root = w.repo.root().to_path_buf();
+    w.settings
+        .attachment_folder_default_set(&hylla_settings::AttachmentFolderDefault {
+            in_repo: "attachments".to_owned(),
+        })
+        .await
+        .expect("a default folder that is not hidden");
+    w.settings
+        .attachment_folder_for_set(
+            root.to_str().expect("utf8"),
+            Some(root.join("shared/own").to_str().expect("utf8")),
+        )
+        .await
+        .expect("the project's own folder, not hidden");
+    w.settings
+        .board_column_add("ideas", Some("Ideas"))
+        .await
+        .expect("add");
+    w.settings
+        .board_column_set_private("ideas", true)
+        .await
+        .expect("private");
+    let open = w.card("open", "Open plan", "todo", &["planner"]).await;
+    let secret = w.card("secret", "Secret plan", "ideas", &[]).await;
+    let offered = |page: &LinkCandidates| -> Vec<String> {
+        page.items
+            .iter()
+            .filter_map(|c| match c {
+                LinkCandidate::File { relative, .. } => Some(relative.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    for (card, query) in [
+        (Some(open.as_str()), ""),
+        (Some(open.as_str()), "sketch"),
+        (Some(open.as_str()), "notes"),
+        (None, ""),
+    ] {
+        let page = w.page(card, query, None, 50).await.expect("page");
+        let names = offered(&page);
+        assert!(
+            !names
+                .iter()
+                .any(|n| n.starts_with("attachments/") || n.starts_with("shared/own/")),
+            "{card:?} {query:?}: a file in an attachments folder is offered: {names:?}"
+        );
+        if query.is_empty() {
+            assert!(names.contains(&"a.txt".to_owned()), "{names:?}");
+            assert!(names.contains(&"shared/other.txt".to_owned()), "{names:?}");
+        }
+    }
+    let theirs = offered(&w.page(Some(&secret), "", None, 50).await.expect("page"));
+    assert!(
+        theirs.contains(&"attachments/sketch.txt".to_owned())
+            && theirs.contains(&"shared/own/notes.txt".to_owned()),
+        "the person, alone reading a private card, is offered every file: {theirs:?}"
+    );
+}
+
 /// A realistic world: thousands of files, several cards, comments and
 /// people. Each mode offers its one kind and nothing else (DL-687 items 1-2):
 /// never a person, never two kinds in one list. A name match ranks before a

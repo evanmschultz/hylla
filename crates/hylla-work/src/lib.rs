@@ -28,7 +28,7 @@ pub use address::{AddressError, address};
 pub use attachment::{AttachPolicy, AttachmentFile, plain_size, probe_all};
 pub use board::{
     Board, BoardColumns, BoardControlError, ColumnChange, board_columns, board_order,
-    check_entry_label,
+    check_entry_label, taken_off,
 };
 pub use declared::{
     BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, IndexFailCause,
@@ -5831,6 +5831,22 @@ impl WorkGraph {
         names: &hylla_settings::BoardNames,
     ) -> Result<std::collections::BTreeSet<Uuid>, WorkError> {
         Ok(people_on(&self.card_thread(card).await?, names))
+    }
+
+    /// The declared defaults `card` took off and does not go to now, by
+    /// current name: see [`crate::taken_off`]. Read from the card and its
+    /// thread at HEAD.
+    ///
+    /// # Errors
+    /// Malformed row or storage failure.
+    pub async fn taken_off(
+        &self,
+        card: &WorkNode,
+        names: &hylla_settings::BoardNames,
+    ) -> Result<Vec<String>, WorkError> {
+        let thread = self.card_thread(&card.id).await?;
+        let to = thread.first().map_or(&card.to, |now| &now.to);
+        Ok(board::taken_off(to, &thread, names))
     }
 
     /// The id to link each name on `card` by now: see [`person_ids_on`].

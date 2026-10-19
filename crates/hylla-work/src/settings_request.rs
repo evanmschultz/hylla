@@ -123,10 +123,12 @@ impl WorkGraph {
     }
 }
 
-/// Whom an answer by `person` goes to when they pick no one: `asker` first,
-/// then the declared default recipients (`board.recipients`), each by its
-/// current name, once, and never `person`. The composer starts from the same
-/// list, so an answer no one picked for reaches whom the screen showed.
+/// Whom an item by `person` goes to when they pick no one: `asker` first
+/// when it is a reply, then the declared default recipients
+/// (`board.recipients`) less each in `off`, the defaults its card took off
+/// ([`crate::taken_off`], DL-694 item 1), each by its current name, once, and
+/// never `person`. The composer starts from the same list, so an item no one
+/// picked for reaches whom the screen showed.
 ///
 /// # Errors
 /// A malformed `board.recipients` or `board.aliases` row, or a settings read
@@ -135,13 +137,16 @@ pub async fn declared_recipients(
     settings: &SettingsDb,
     person: &str,
     asker: Option<&str>,
+    off: &[String],
 ) -> Result<Vec<String>, SettingsError> {
     let names = settings.board_names().await?;
     let defaults = settings
         .board_recipients()
         .await?
         .map(|r| r.default)
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|n| !off.iter().any(|o| names.current(o) == names.current(n)));
     let me = names.current(person);
     let mut to: Vec<String> = Vec::new();
     for name in asker.map(str::to_owned).into_iter().chain(defaults) {
@@ -153,19 +158,34 @@ pub async fn declared_recipients(
     Ok(to)
 }
 
-/// Whom the answer recording `decision` on a request `asker` made goes to:
-/// whom the decision named, else the declared recipients.
+/// Whom the answer recording `decision` on the request `asked` goes to: whom
+/// the decision named, else whoever asked and the declared recipients, less
+/// any the request's card took off.
 async fn answer_to(
+    work: &WorkGraph,
     settings: &SettingsDb,
     decision: &DecidedRequest,
-    asker: &str,
+    asked: &WorkNode,
 ) -> Result<Vec<String>, WorkError> {
-    match &decision.recipients {
-        Some(to) => Ok(to.clone()),
-        None => declared_recipients(settings, crate::DEVELOPER, Some(asker))
-            .await
-            .map_err(|e| WorkError::SettingsDecision(Box::new(e))),
+    let unread = |e: SettingsError| WorkError::SettingsDecision(Box::new(e));
+    if let Some(to) = &decision.recipients {
+        return Ok(to.clone());
     }
+    let names = settings.board_names().await.map_err(unread)?;
+    let mut off = Vec::new();
+    for edge in work.edges_from(&asked.id).await? {
+        if edge.kind == WorkEdgeKind::On {
+            off = work.taken_off(&work.node(&edge.to).await?, &names).await?;
+        }
+    }
+    declared_recipients(
+        settings,
+        crate::DEVELOPER,
+        Some(asked.author.as_str()),
+        &off,
+    )
+    .await
+    .map_err(unread)
 }
 
 /// At most this many settings are named in a denial; the rest are counted.
@@ -275,7 +295,7 @@ pub async fn decide(
         same,
         ..
     } = record(work, settings, question, developer, decision, Some(to)).await?;
-    let to = answer_to(settings, &recorded, asked.author.as_str()).await?;
+    let to = answer_to(work, settings, &recorded, &asked).await?;
     let Some(SettingsApproval::Request { shown, .. }) = &asked.settings_approval else {
         return Err(WorkError::NotASettingsRequest {
             question: question.clone(),
@@ -567,7 +587,7 @@ impl DecisionsAhead {
                     answer_id: work.id_for(WorkNodeKind::Answer, head.key(&id)?)?,
                     answer: decision_words(&decision, shown),
                     outcome: outcome_words(&decision, shown),
-                    to: answer_to(settings, &decision, question.author.as_str()).await?,
+                    to: answer_to(work, settings, &decision, &question).await?,
                     asker: question.author.as_str().to_owned(),
                     question: id,
                     card,

@@ -18,7 +18,7 @@ import { namesInWords } from "./Composer";
 import { unfold } from "./cardOpening.test-support";
 import { type AnswerDesk, replyDesktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
-import { commentToKey, keepRecipients } from "./keptRecipients";
+import { answerToKey, commentToKey, keepRecipients } from "./keptRecipients";
 import { openPinnedBox } from "./pinnedBox.test-support";
 
 // The card and Hylla's own client run for real; only the desktop answers,
@@ -233,6 +233,90 @@ describe("the comment box's recipients", () => {
       defaults: ["lead", "planner"],
     });
     expect(chips()).toEqual(["lead", "planner"]);
+  });
+
+  // The order a send kept on the device is a list of its own: read as it
+  // was, a default the card took off after it came back pre-ticked.
+  it("start without a default taken off this card after a send kept its order (DL-694)", async () => {
+    const defaults = { defaults: ["lead", "orchestrator"] };
+    const before = boardCard({ to: [ME, "lead", "orchestrator"] });
+    const c = panel(before, client(), defaults);
+    expect(chips()).toEqual(["lead", "orchestrator"]);
+    fireEvent.click(screen.getByRole("button", { name: "Remove lead" }));
+    fireEvent.keyDown(screen.getByRole("button", { name: "Add recipient" }), {
+      key: "Enter",
+    });
+    fireEvent.click(
+      within(await screen.findByRole("menu")).getByRole("menuitemcheckbox", {
+        name: "lead",
+      }),
+    );
+    fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await sendComment("Orchestrator first.");
+    expect(c.comment).toHaveBeenLastCalledWith(
+      CARD,
+      expect.any(String),
+      "Orchestrator first.",
+      ["orchestrator", "lead"],
+      [],
+    );
+    expect(chips()).toEqual(["orchestrator", "lead"]);
+    cleanup();
+    // "Change who gets this card" then took orchestrator off.
+    const after = boardCard({
+      to: [ME, "lead"],
+      comments: [
+        ...before.comments,
+        {
+          id: "c-off",
+          author: ME,
+          body: "Removed orchestrator.",
+          change: { action: "recipients", removed: ["orchestrator"] },
+        },
+      ],
+    });
+    const d = panel(after, client(), defaults);
+    expect(chips()).toEqual(["lead"]);
+    await sendComment("Lead only.");
+    expect(d.comment).toHaveBeenLastCalledWith(
+      CARD,
+      expect.any(String),
+      "Lead only.",
+      ["lead"],
+      [],
+    );
+  });
+
+  it("keep a default the person ticks back on the To row after the card took it off (DL-694 item 2)", async () => {
+    const off = boardCard({
+      to: [ME, "lead"],
+      comments: [
+        {
+          id: "c-off",
+          author: ME,
+          body: "Removed orchestrator.",
+          change: { action: "recipients", removed: ["orchestrator"] },
+        },
+      ],
+    });
+    const defaults = { defaults: ["lead", "orchestrator"] };
+    panel(off, client(), defaults);
+    expect(chips()).toEqual(["lead"]);
+    fireEvent.keyDown(screen.getByRole("button", { name: "Add recipient" }), {
+      key: "Enter",
+    });
+    fireEvent.click(
+      within(await screen.findByRole("menu")).getByRole("menuitemcheckbox", {
+        name: "orchestrator",
+      }),
+    );
+    fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(chips()).toEqual(["lead", "orchestrator"]);
+    cleanup();
+    panel(off, client(), defaults);
+    expect(chips()).toEqual(["lead", "orchestrator"]);
   });
 
   it("start with a default added back to the card it was taken off (DL-694 item 2)", () => {
@@ -2200,6 +2284,57 @@ describe("a reply's recipients", () => {
     expect(c.answer).toHaveBeenCalledWith(CARD, "q-open", "Yes.", [
       "builder",
       ...DEFAULT_TO,
+    ]);
+  });
+
+  // A reply's To row kept on the device before the card took a default off.
+  it("start without a default the card took off after the person's pick was kept (DL-694)", async () => {
+    const question = {
+      id: "q-open",
+      author: "builder",
+      title: "Ready?",
+      body: "",
+      caused_by: null,
+      answers: [],
+    };
+    keepRecipients(answerToKey(CARD, "q-open"), [
+      "orchestrator",
+      "builder",
+      "lead",
+    ]);
+    const c = panel(
+      boardCard({
+        to: [ME, "lead"],
+        comments: [
+          {
+            id: "c-off",
+            author: ME,
+            body: "Removed orchestrator.",
+            change: { action: "recipients", removed: ["orchestrator"] },
+          },
+        ],
+        questions: [question],
+      }),
+      client(),
+      { defaults: ["lead", "orchestrator"] },
+    );
+    const form = screen.getByTestId("kanban-answer-form");
+    expect(
+      [
+        ...within(form)
+          .getByRole("group", { name: "To" })
+          .querySelectorAll("[data-recipient]"),
+      ].map((x) => x.getAttribute("data-recipient")),
+    ).toEqual(["builder", "lead"]);
+    fireEvent.change(within(form).getByRole("textbox"), {
+      target: { value: "Yes." },
+    });
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Send reply" }));
+    });
+    expect(c.answer).toHaveBeenCalledWith(CARD, "q-open", "Yes.", [
+      "builder",
+      "lead",
     ]);
   });
 });

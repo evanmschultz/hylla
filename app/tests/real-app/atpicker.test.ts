@@ -331,22 +331,34 @@ describe.skipIf(!declared)(
 
     /**
      * How the first line of the entry holding `words` lies: whether its fold
-     * arrow shares a line with the writer's name, and how tall the line is
-     * against one line's height. Null until it shows.
+     * arrow shares a line with the writer's name, whether it sits on a line
+     * with nothing else (name or control), whether it leads every control,
+     * and how tall the line is against one line's height. Null until it shows.
      */
     const headOf = (words: string) =>
-      wd.run<{ withName: boolean; height: number; line: number } | null>(
+      wd.run<{
+        withName: boolean;
+        alone: boolean;
+        leads: boolean;
+        height: number;
+        line: number;
+      } | null>(
         `const e = [...document.querySelectorAll(arguments[0] + ' [data-entry-id]')]
            .find((x) => (x.textContent ?? "").includes(arguments[1]));
          const head = e?.querySelector("[data-entry-head]");
          const by = head?.querySelector("[data-entry-by]");
-         const controls = head?.querySelector("[data-fold-controls]");
-         const arrow = controls?.parentElement?.lastElementChild;
+         const arrow = head?.querySelector("[data-fold-arrow]")?.parentElement;
          if (!head || !by || !arrow) return null;
          const a = arrow.getBoundingClientRect();
          const b = by.getBoundingClientRect();
+         const across = (r) => r.width > 0 && a.top < r.bottom && r.top < a.bottom;
+         const controls = [...head.querySelectorAll("[data-fold-controls] > *")]
+           .map((c) => c.getBoundingClientRect())
+           .filter((r) => r.width > 0);
          return {
-           withName: a.top < b.bottom && b.top < a.bottom,
+           withName: across(b),
+           alone: !across(b) && !controls.some(across),
+           leads: controls.every((r) => r.top >= a.bottom - 0.5 || r.left >= a.right - 0.5),
            height: head.getBoundingClientRect().height,
            line: Number.parseFloat(getComputedStyle(head).minHeight),
          };`,
@@ -365,9 +377,12 @@ describe.skipIf(!declared)(
         await wd.until("the 800x600 window", async () =>
           (await wd.run<number>("return innerWidth;")) <= 800 ? true : null,
         );
+        // The entry's first line in the middle of the thread, so the shot
+        // shows the whole of it.
         await wd.run(
           `[...document.querySelectorAll(arguments[0] + ' [data-entry-id]')]
              .find((x) => (x.textContent ?? "").includes(arguments[1]))
+             ?.querySelector("[data-entry-head]")
              ?.scrollIntoView({ block: "center" });`,
           DETAIL,
           words,
@@ -491,6 +506,11 @@ describe.skipIf(!declared)(
       expect(sent.marked).toEqual([
         { name: PEER, key: "r1", text: `@${PEER}` },
       ]);
+      // A mention draws the Rendered and Raw switch on the line: the fold
+      // arrow leads the controls, so it never sits alone on a line of its own.
+      const head = await headAt800("please look.");
+      expect(head?.alone, JSON.stringify(head)).toBe(false);
+      expect(head?.leads, JSON.stringify(head)).toBe(true);
       await shot("at-4-sent-mention");
       expect(await axe(DETAIL)).toEqual([]);
 
@@ -824,6 +844,167 @@ describe.skipIf(!declared)(
       await openCard(other.id);
       expect(await wd.until("the To row", toRow)).toEqual([ORCH]);
       await shot("to-5-other-card-keeps-default");
+    }, 240_000);
+
+    /** The comment box's To row, by name, in order; null while it is not drawn. */
+    const toRowNow = () =>
+      wd.run<string[] | null>(
+        `const r = document.querySelector(arguments[0] + " [data-recipients]");
+         return r ? JSON.parse(r.getAttribute("data-recipients") ?? "[]") : null;`,
+        FORM,
+      );
+
+    /** Presses the button inside `scope` whose accessible name is `name`. */
+    async function pressNamed(scope: string, name: string): Promise<void> {
+      await wd.click(
+        await wd.until(`the button "${name}"`, () =>
+          wd
+            .run<boolean>(
+              `document.querySelectorAll("[data-realapp-press]").forEach((x) => x.removeAttribute("data-realapp-press"));
+               const b = [...document.querySelectorAll(arguments[0] + " button, " + arguments[0] + " [role=menuitemcheckbox]")]
+                 .find((x) => (x.getAttribute("aria-label") ?? x.textContent ?? "").trim() === arguments[1]);
+               b?.setAttribute("data-realapp-press", "");
+               return b !== undefined;`,
+              scope,
+              name,
+            )
+            .then((f) => (f ? wd.find("[data-realapp-press]") : null)),
+        ),
+      );
+    }
+
+    it("DL-694: a default taken off a card after a send kept the To row's order is not pre-ticked on its next comment", async () => {
+      settingsSet("board.recipients", { default: [PEER, ORCH] });
+      try {
+        const made = workWrite("hylla_card_create", {
+          card_id: `realapp-at-kept-${stamp}`,
+          author: PEER,
+          column: "backlog",
+          title: `At picker kept ${stamp}`,
+          body: "Made by the peer, sent to the orchestrator.",
+          to: ["developer", ORCH],
+        }) as { node_id: string };
+        const card = { id: made.node_id };
+        await openCard(card.id);
+        expect(
+          await wd.until("the To row from both defaults", async () => {
+            const r = await toRowNow();
+            return r?.length === 2 ? r : null;
+          }),
+        ).toEqual([PEER, ORCH]);
+        // The person puts orchestrator first: peer off, then back on, last,
+        // in the list of who gets it, whether the row is drawn or folded.
+        // Its button opens on a key, as a keyboard person opens it: Radix
+        // opens a menu on a pointer's press, never on a bare click event.
+        const tickInList = async (name: string) => {
+          await wd.until("the list's button focused", () =>
+            wd.run<boolean | null>(
+              `const b = document.querySelector(arguments[0] + ' [data-testid="composer-to-add"], ' + arguments[0] + ' [data-testid="composer-to-folded"]');
+               b?.focus();
+               return (b !== null && document.activeElement === b) || null;`,
+              FORM,
+            ),
+          );
+          await key("\r", KVK_RETURN);
+          await wd.until("the list open", () => wd.find('[role="menu"]'));
+          await pressNamed('[role="menu"]', name);
+        };
+        await tickInList(PEER);
+        await wd.until("peer off", async () => {
+          const r = await toRowNow();
+          return r?.length === 1 ? r : null;
+        });
+        await tickInList(PEER);
+        expect(
+          await wd.until("orchestrator first", async () => {
+            const r = await toRowNow();
+            return r?.[0] === ORCH && r.length === 2 ? r : null;
+          }),
+        ).toEqual([ORCH, PEER]);
+        await wd.click(await wd.until("the box", () => wd.find(BOX)));
+        await typeKeys("in my order.");
+        await send();
+        await wd.until("the comment sent", () => entry("in my order."));
+        expect((await cardRead(card.id)).comments.at(-1)?.to).toEqual([
+          ORCH,
+          PEER,
+        ]);
+        await shot("kept-1-sent-in-my-order");
+        // "Change who gets this card" takes orchestrator off.
+        await pressNamed(DETAIL, "Change who gets this card");
+        await wd.click(
+          await wd.until(`the ${ORCH} box`, () =>
+            wd
+              .run<boolean>(
+                `const l = [...document.querySelectorAll("fieldset label")].find((x) => x.textContent.trim() === arguments[0]);
+                 const i = l?.querySelector("input");
+                 i?.setAttribute("data-realapp-tick", arguments[0]);
+                 return i != null;`,
+                ORCH,
+              )
+              .then((f) =>
+                f ? wd.find(`[data-realapp-tick="${ORCH}"]`) : null,
+              ),
+          ),
+        );
+        await pressNamed("fieldset", "Save");
+        await wd.until(`the line "Removed ${ORCH}."`, () =>
+          entry(`Removed ${ORCH}.`),
+        );
+        expect((await cardRead(card.id)).to).toEqual(["developer"]);
+        await wd.click(await wd.until("the box", () => wd.find(BOX)));
+        const row = await wd.until("the To row after the removal", async () => {
+          const r = await toRowNow();
+          return r !== null && r.length > 0 ? r : null;
+        });
+        await shot("kept-2-next-comment-to-row");
+        expect(row).toEqual([PEER]);
+      } finally {
+        settingsSet("board.recipients", { default: [ORCH] });
+      }
+    }, 240_000);
+
+    it("a picked @name edited into plain words takes off the To row whom the pick added", async () => {
+      const card = mint("unpick", ["developer"]);
+      await openCard(card.id);
+      expect(await wd.until("the To row", toRowNow)).toEqual([ORCH]);
+      await typeKeys("ask @realapp-p");
+      await wd.until("the list narrowed", async () => {
+        const o = await offered();
+        return o !== null && o.length === 1 ? o : null;
+      });
+      await key("\r", KVK_RETURN);
+      expect(
+        await wd.until("the pick on the To row", async () => {
+          const r = await toRowNow();
+          return r?.includes(PEER) ? r : null;
+        }),
+      ).toEqual([ORCH, PEER]);
+      await shot("unpick-1-picked");
+      // The space after it, then the last letter of the name: plain words.
+      await key("\u007f", KVK_DELETE);
+      await key("\u007f", KVK_DELETE);
+      await wd.until("the mention gone to plain words", async () =>
+        (await wd.run<number>(
+          `return document.querySelectorAll(arguments[0] + " [data-mention-shown]").length;`,
+          FORM,
+        )) === 0
+          ? true
+          : null,
+      );
+      expect(await boxValue()).toBe(`ask @${PEER.slice(0, -1)}`);
+      expect(
+        await wd.until(
+          "the pick off the To row",
+          async () => {
+            const r = await toRowNow();
+            return r !== null && !r.includes(PEER) ? r : null;
+          },
+          10_000,
+        ),
+      ).toEqual([ORCH]);
+      await shot("unpick-2-edited-off-to-row");
+      expect(await axe(FORM)).toEqual([]);
     }, 240_000);
   },
 );

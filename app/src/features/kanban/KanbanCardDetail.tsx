@@ -179,8 +179,9 @@ import { useKeptLinks } from "./keptLinks";
 import {
   answerToKey,
   commentToKey,
+  type KeptRecipients,
   keepRecipients,
-  readKeptRecipients,
+  readKept,
 } from "./keptRecipients";
 import {
   type LinkedFileOpening,
@@ -210,8 +211,9 @@ import {
 import { canMarkUp } from "./markup/phoneMarkup";
 import {
   type Aliases,
-  currentName,
   defaultRecipients,
+  keptOnCard,
+  lastRecipientsChange,
   nextAfterSend,
   recipientChoices,
   replyRecipients,
@@ -284,10 +286,11 @@ export function answerDraftKey(cardId: string, questionId: string): string {
 
 /**
  * The first line of a thread item, a comment's or a question's: who wrote it,
- * then its controls at the right edge, the fold arrow last. The whole line
+ * then at the right edge the fold arrow leading its controls. The whole line
  * folds the item (DL-564). A long name wraps within its own room and never
  * runs under the controls; where the line is too narrow for both, the
- * controls go to the line under it, still at the right.
+ * controls go to the line under it, still at the right, the arrow leading
+ * them, so it is never alone on a line.
  */
 function EntryHead({
   children,
@@ -334,6 +337,7 @@ function EntryHead({
       what={what}
       bodyId={bodyId}
       controls={controls}
+      arrowLeads
     >
       {/* A name of one word, an agent's id among them, breaks anywhere
           rather than running out of its room. Room for a short name first,
@@ -727,6 +731,8 @@ function AnswerForm({
   boxRef,
   dock,
   defaultTo,
+  keptTo,
+  seen,
   choices,
 }: {
   cardId: string;
@@ -735,6 +741,10 @@ function AnswerForm({
   question: KanbanQuestion;
   /** Who the reply goes to unless the person picks otherwise. */
   defaultTo: readonly string[];
+  /** Who a pick kept on the device goes to on the card as it is now. */
+  keptTo: (kept: KeptRecipients) => string[];
+  /** The newest recipients change on the card, kept with a pick. */
+  seen: string | null;
   /** Everyone the person may pick. */
   choices: readonly string[];
   /**
@@ -773,12 +783,13 @@ function AnswerForm({
   // Whoever asked and the default recipients, until the person picks others;
   // what they pick is kept with the text.
   const toKey = answerToKey(cardId, question.id);
-  const [to, setToShown] = useState<string[]>(
-    () => readKeptRecipients(toKey) ?? [...defaultTo],
-  );
+  // Read against the card each time: a change on it since the pick takes the
+  // names it removed off the kept list too (DL-694 item 1).
+  const [kept, setKept] = useState(() => readKept(toKey));
+  const to = kept === null ? [...defaultTo] : keptTo(kept);
   const setTo = (names: string[]): void => {
-    keepRecipients(toKey, names);
-    setToShown(names);
+    keepRecipients(toKey, names, seen);
+    setKept({ names, seen });
   };
 
   // The board keeps polling through a slow send, so the counts that matter are
@@ -3289,8 +3300,12 @@ export function KanbanCardDetail({
   // from the default: kept on the device with its card's comment, so another
   // card starts afresh and this one keeps it however the board is redrawn.
   const [, redrawTo] = useState(0);
-  const setCommentTo = (cardId: string, names: string[] | null): void => {
-    keepRecipients(commentToKey(cardId), names);
+  // `on` is the card as the pick was made on it: what it had seen then.
+  const setCommentTo = (
+    on: NonNullable<typeof card>,
+    names: string[] | null,
+  ): void => {
+    keepRecipients(commentToKey(on.id), names, lastRecipientsChange(on));
     redrawTo((n) => n + 1);
   };
   /**
@@ -3303,7 +3318,7 @@ export function KanbanCardDetail({
     // Rendered before focus moves, inside the press: iOS raises the keyboard
     // only for focus given while the finger's press is still being handled.
     flushSync(() => {
-      if (to !== undefined) setCommentTo(card.id, to);
+      if (to !== undefined) setCommentTo(card, to);
       setRedraw((n) => n + 1);
       setFolded(false);
     });
@@ -3315,11 +3330,11 @@ export function KanbanCardDetail({
     [recipientsDefault, participants, aliases],
   );
   const choices = recipientChoices(names, writers, person);
-  const kept = card === null ? null : readKeptRecipients(commentToKey(card.id));
+  const kept = card === null ? null : readKept(commentToKey(card.id));
   const commentRecipients =
     kept === null
       ? defaultRecipients(names, person, card)
-      : [...new Set(kept.map((n) => currentName(n, names)))];
+      : keptOnCard(kept, names, card);
   // Only on what someone else wrote: the reader does not respond to themself.
   // A desktop that names no reader cannot say which entries are someone
   // else's, nor leave the reader out of Respond all, so it offers neither.
@@ -4239,6 +4254,8 @@ export function KanbanCardDetail({
                     person,
                     card,
                   )}
+                  keptTo={(k) => keptOnCard(k, names, card)}
+                  seen={lastRecipientsChange(card)}
                   choices={choices}
                 />
               ) : (
@@ -4250,14 +4267,14 @@ export function KanbanCardDetail({
                   boxRef={dockBox}
                   dock={dock()}
                   to={commentRecipients}
-                  setTo={(names) => setCommentTo(card.id, names)}
+                  setTo={(names) => setCommentTo(card, names)}
                   choices={choices}
                   onSending={() => setSaved(null)}
                   onSaved={(nodeId, sentTo) => {
                     // The next comment starts from the defaults again, in
                     // the order the person put them in.
                     setCommentTo(
-                      card.id,
+                      card,
                       nextAfterSend(
                         defaultRecipients(names, person, card),
                         sentTo,

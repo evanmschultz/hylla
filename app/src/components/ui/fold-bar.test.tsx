@@ -266,6 +266,98 @@ describe("a fold opens from its whole bar (DL-564)", () => {
     ).toBeNull();
   });
 
+  it.each([
+    [false, ["Menu", "arrow"]],
+    [true, ["arrow", "Menu"]],
+  ])("with arrowLeads %s, draws its arrow and controls in the order %j, the controls clear of the ring", (leads, order) => {
+    render(
+      <FoldBar
+        folded
+        onToggle={vi.fn()}
+        what="details"
+        data-testid="bar"
+        arrowLeads={leads}
+        controls={<button type="button">Menu</button>}
+      >
+        <span>Details</span>
+      </FoldBar>,
+    );
+    const bar = screen.getByTestId("bar");
+    const drawn = [
+      ...bar.querySelectorAll("[data-fold-controls] button, [data-fold-arrow]"),
+    ].map((el) =>
+      el.hasAttribute("data-fold-arrow") ? "arrow" : el.textContent,
+    );
+    expect(drawn).toEqual(order);
+    // Both orders keep the controls off the bar's edge and its focus ring.
+    const controls = bar.querySelector("[data-fold-controls]");
+    const own = (controls?.getAttribute("class") ?? "").split(/\s+/);
+    expect(own).toContain("mr-3");
+    // Leading, they narrow beside the arrow; ending, they take the room left.
+    expect(own).toEqual(
+      expect.arrayContaining(leads ? ["shrink"] : ["grow", "basis-0"]),
+    );
+    // Leading, the arrow never wraps away from the controls: they narrow
+    // beside it instead, so it is never alone on a line.
+    const row = (controls?.parentElement?.getAttribute("class") ?? "").split(
+      /\s+/,
+    );
+    expect(row).toEqual(
+      expect.arrayContaining([
+        "ml-auto",
+        "max-w-full",
+        leads ? "flex-nowrap" : "flex-wrap",
+        leads ? "items-start" : "items-center",
+      ]),
+    );
+  });
+
+  it.each([
+    ["none", undefined],
+    ["null", null],
+    ["false", false],
+  ])("with %s for controls, draws no row of controls, only the arrow", (_, controls) => {
+    render(
+      <FoldBar
+        folded
+        onToggle={vi.fn()}
+        what="details"
+        data-testid="bar"
+        controls={controls}
+      >
+        <span>Details</span>
+      </FoldBar>,
+    );
+    const bar = screen.getByTestId("bar");
+    expect(bar.querySelector("[data-fold-controls]")).toBeNull();
+    expect(bar.querySelector("[data-fold-arrow]")).not.toBeNull();
+  });
+
+  it("reaches into the room left of its column unless told not to", () => {
+    const { rerender } = render(
+      <FoldBar folded onToggle={vi.fn()} what="details" data-testid="bar">
+        <span>Details</span>
+      </FoldBar>,
+    );
+    expect(screen.getByTestId("bar").className.split(/\s+/)).toEqual(
+      expect.arrayContaining(["-ml-2", "pl-2"]),
+    );
+    rerender(
+      <FoldBar
+        folded
+        onToggle={vi.fn()}
+        what="details"
+        data-testid="bar"
+        bleed={false}
+      >
+        <span>Details</span>
+      </FoldBar>,
+    );
+    expect(screen.getByTestId("bar").className.split(/\s+/)).not.toContain(
+      "-ml-2",
+    );
+  });
+
   it("is a finger's size: the bar's height is the touch target", () => {
     render(<Section />);
     expect(screen.getByTestId("bar").className).toContain(

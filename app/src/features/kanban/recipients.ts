@@ -109,21 +109,39 @@ function onceEach(
   return out;
 }
 
+/** The id of the newest recipients change on `card`, or `null` for none. */
+export function lastRecipientsChange(
+  card: AnyCard | null | undefined,
+): string | null {
+  if (card === null || card === undefined) return null;
+  let last: string | null = null;
+  for (const entry of card.comments) {
+    if (entry.change?.action === "recipients") last = entry.id;
+  }
+  return last;
+}
+
 /**
  * The defaults taken off `card`, by current name: each a recipients change on
  * it removed and that it does not go to now. The card's own list wins for it
- * (DL-694 item 1), so its later items start without them.
+ * (DL-694 item 1), so its later items start without them. With `after`, only
+ * changes later than that entry count; one the card no longer holds counts
+ * them all.
  */
 function takenOff(
   card: AnyCard | null | undefined,
   aliases: Aliases,
+  after: string | null = null,
 ): Set<string> {
   const off = new Set<string>();
   if (card === null || card === undefined) return off;
   // A run's step card is sent to no one, so has no list of its own.
   const own = "to" in card ? (card.to ?? []) : [];
   const now = new Set(onceEach(own, null, aliases));
-  for (const entry of card.comments) {
+  // No `after`, or one the card no longer holds, finds no entry: from the
+  // first.
+  const from = card.comments.findIndex((e) => e.id === after) + 1;
+  for (const entry of card.comments.slice(from)) {
     if (entry.change?.action !== "recipients") continue;
     const removed: unknown = entry.change.removed;
     if (!Array.isArray(removed)) continue;
@@ -156,6 +174,20 @@ export function defaultRecipients(
   card?: AnyCard | null,
 ): string[] {
   return onceEach(defaultsFor(names, card), person, names.aliases);
+}
+
+/**
+ * A pick kept on `card`'s box, by current names, once each, less any name a
+ * recipients change the person had not seen took off the card (DL-694 item
+ * 1). A name they ticked back after the change stays: that tick is theirs.
+ */
+export function keptOnCard(
+  kept: { names: readonly string[]; seen: string | null },
+  names: { aliases: Aliases },
+  card: AnyCard | null | undefined,
+): string[] {
+  const off = takenOff(card, names.aliases, kept.seen);
+  return onceEach(kept.names, null, names.aliases).filter((n) => !off.has(n));
 }
 
 /**

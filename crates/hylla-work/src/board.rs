@@ -16,7 +16,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hylla_model::NodeId;
-use hylla_settings::{BoardColumnDecl, BoardTags, SettingsDb, SettingsError, shown_column};
+use hylla_settings::{
+    BoardColumnDecl, BoardNames, BoardTags, SettingsDb, SettingsError, shown_column,
+};
 
 use crate::head::BoardOrder;
 use crate::{
@@ -87,6 +89,28 @@ impl From<SettingsError> for BoardControlError {
     fn from(e: SettingsError) -> Self {
         Self::Settings(Box::new(e))
     }
+}
+
+/// Each name a recipients change in `thread` removed that the card, going to
+/// `to` now, no longer goes to, by current name, once each. The card's own
+/// list wins for it (DL-694 item 1): whatever falls back on the declared
+/// defaults leaves these out on this card, and on no other.
+#[must_use]
+pub fn taken_off(to: &[String], thread: &[WorkNode], names: &BoardNames) -> Vec<String> {
+    let mut off: Vec<String> = Vec::new();
+    for entry in thread {
+        let Some(BoardChange::Recipients { removed, .. }) = &entry.change else {
+            continue;
+        };
+        for name in removed {
+            let current = names.current(name);
+            if !to.iter().any(|t| names.current(t) == current) && !off.iter().any(|o| o == current)
+            {
+                off.push(current.to_owned());
+            }
+        }
+    }
+    off
 }
 
 /// The declared columns, read once for one change.
@@ -286,19 +310,31 @@ impl<'a> Board<'a> {
         Ok(self.work.history(id).await?)
     }
 
-    /// Who a change by `by` is sent to: the declared default recipients when
-    /// the person made it, no one when an agent did (DL-574 item 4), and no
-    /// one at all while the card is the person's alone.
-    async fn recipients(&self, by: &Author, sent: bool) -> Result<Vec<String>, SettingsError> {
+    /// Who a change by `by` on `card` is sent to: the declared default
+    /// recipients when the person made it, less any `card` took off (DL-694
+    /// item 1), no one when an agent did (DL-574 item 4), and no one at all
+    /// while the card is the person's alone.
+    async fn recipients(
+        &self,
+        by: &Author,
+        sent: bool,
+        card: &WorkNode,
+    ) -> Result<Vec<String>, BoardControlError> {
         if !by.is_developer() || !sent {
             return Ok(Vec::new());
         }
-        Ok(self
+        let defaults = self
             .settings
             .board_recipients()
             .await?
             .map(|r| r.default)
-            .unwrap_or_default())
+            .unwrap_or_default();
+        let names = self.settings.board_names().await?;
+        let off = self.work.taken_off(card, &names).await?;
+        Ok(defaults
+            .into_iter()
+            .filter(|n| !off.iter().any(|o| o == names.current(n)))
+            .collect())
     }
 
     async fn write(
@@ -391,7 +427,7 @@ impl<'a> Board<'a> {
                     column: column.to_owned(),
                     position: at,
                 },
-                to: self.recipients(by, !private).await?,
+                to: self.recipients(by, !private, card).await?,
             };
             return self
                 .write(card, CardChange::default(), orders, line, &columns)
@@ -443,7 +479,9 @@ impl<'a> Board<'a> {
             },
             // Leaving the person's own column sends the card; entering one
             // sends this line; moving among them sends nothing.
-            to: self.recipients(by, !(was_private && now_private)).await?,
+            to: self
+                .recipients(by, !(was_private && now_private), card)
+                .await?,
         };
         let change = CardChange {
             column: Some(column.to_owned()),
@@ -477,7 +515,9 @@ impl<'a> Board<'a> {
             author: by.clone(),
             body,
             change,
-            to: self.recipients(by, !columns.is_private(&column)).await?,
+            to: self
+                .recipients(by, !columns.is_private(&column), card)
+                .await?,
         };
         let card_change = CardChange {
             pinned: Some(pinned),
@@ -515,7 +555,9 @@ impl<'a> Board<'a> {
             author: by.clone(),
             body,
             change,
-            to: self.recipients(by, !columns.is_private(&column)).await?,
+            to: self
+                .recipients(by, !columns.is_private(&column), card)
+                .await?,
         };
         let card_change = CardChange {
             archived: Some(archived),
@@ -563,7 +605,9 @@ impl<'a> Board<'a> {
                 from: None,
                 to: parent.cloned(),
             },
-            to: self.recipients(by, !columns.is_private(&column)).await?,
+            to: self
+                .recipients(by, !columns.is_private(&column), card)
+                .await?,
         };
         Ok(self.work.reparent_card(card, parent, line).await?)
     }
@@ -637,7 +681,9 @@ impl<'a> Board<'a> {
                 title: title.is_some(),
                 body: body.is_some(),
             },
-            to: self.recipients(by, !columns.is_private(&column)).await?,
+            to: self
+                .recipients(by, !columns.is_private(&column), card)
+                .await?,
         };
         let change = CardChange {
             title,
@@ -691,7 +737,7 @@ impl<'a> Board<'a> {
         let columns = board_columns(self.settings).await?;
         let private = columns.is_private(&column);
         let mut line_to: Vec<String> = self
-            .recipients(by, !private)
+            .recipients(by, !private, card)
             .await?
             .into_iter()
             .filter(|n| {
@@ -789,7 +835,9 @@ impl<'a> Board<'a> {
                 kind: after_kind,
                 colour: after_colour,
             },
-            to: self.recipients(by, !columns.is_private(&column)).await?,
+            to: self
+                .recipients(by, !columns.is_private(&column), card)
+                .await?,
         };
         let change = CardChange {
             card_kind: kind,

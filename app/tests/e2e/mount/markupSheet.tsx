@@ -41,6 +41,7 @@ export function mountMarkupSheet(blank: boolean): void {
       <MarkupSheet
         client={createHyllaClient({ transport: { kind: "tauri" } })}
         cardId="hylla.work@main/card/e2e"
+        cardTitle="Markup e2e"
         originalName="twelve-pages.pdf"
         copies={[
           {

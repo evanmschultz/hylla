@@ -295,6 +295,87 @@ fn writable(dir: &Path) -> std::io::Result<()> {
     }
 }
 
+/// The attachments folders declared for one project, each held as a path
+/// inside the project's root: the declared default, and the folder the
+/// project chose for itself. Declared, not only usable: a folder a save
+/// refuses still names where the person meant attachments to go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentFolders {
+    root: PathBuf,
+    real_root: Option<PathBuf>,
+    inside: Vec<PathBuf>,
+}
+
+impl AttachmentFolders {
+    /// `folders` as declared for the project at `root`; one outside the
+    /// project holds none of its files, so it is left out. Each is judged by
+    /// its path as written and, where it exists, by its real path.
+    #[must_use]
+    pub fn new(root: &Path, folders: &[PathBuf]) -> Self {
+        let real_root = std::fs::canonicalize(root).ok();
+        let mut inside = Vec::new();
+        for folder in folders {
+            let real = std::fs::canonicalize(folder).ok();
+            for written in std::iter::once(folder).chain(real.as_ref()) {
+                for base in std::iter::once(root).chain(real_root.as_deref()) {
+                    if let Ok(rel) = written.strip_prefix(base)
+                        && !inside.iter().any(|i| i == rel)
+                    {
+                        inside.push(rel.to_path_buf());
+                    }
+                }
+            }
+        }
+        Self {
+            root: root.to_path_buf(),
+            real_root,
+            inside,
+        }
+    }
+
+    /// Whether `relative`, a path inside the project's root, lies inside a
+    /// declared folder.
+    #[must_use]
+    pub fn hold_relative(&self, relative: &Path) -> bool {
+        self.inside.iter().any(|f| relative.starts_with(f))
+    }
+
+    /// Whether the absolute `path` lies inside a declared folder: by its path
+    /// as written, else by its real path, against the root either way.
+    #[must_use]
+    pub fn hold(&self, path: &Path) -> bool {
+        let under = |p: &Path| {
+            std::iter::once(self.root.as_path())
+                .chain(self.real_root.as_deref())
+                .any(|base| {
+                    p.strip_prefix(base)
+                        .is_ok_and(|rel| self.hold_relative(rel))
+                })
+        };
+        under(path) || std::fs::canonicalize(path).is_ok_and(|real| under(&real))
+    }
+}
+
+/// The attachments folders declared for the project at `project`, its root.
+///
+/// # Errors
+/// A malformed attachments-folder row, a project that is not an absolute
+/// path, or a settings read failure.
+pub async fn declared_attachment_folders(
+    settings: &SettingsDb,
+    project: &str,
+) -> Result<AttachmentFolders, SettingsError> {
+    let root = Path::new(project);
+    let mut folders = Vec::new();
+    if let Some(default) = settings.attachment_folder_default().await? {
+        folders.push(root.join(default.in_repo));
+    }
+    if let Some(own) = settings.attachment_folder_for(project).await? {
+        folders.push(PathBuf::from(own));
+    }
+    Ok(AttachmentFolders::new(root, &folders))
+}
+
 /// Where a new attachment made while working in `dir` is saved.
 ///
 /// # Errors

@@ -377,6 +377,138 @@ describe("typing @ in the box", () => {
     expect(sent()[0].links ?? []).toEqual([]);
   });
 
+  it("a mention edited into plain words takes off the To row the name its pick added", async () => {
+    const { box, form, sent } = panel();
+    typeKeys(box, "Ask @plan");
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(chips(form)).toEqual(["lead", "planner"]);
+    typeKeys(box, "now");
+    fireEvent.change(box, { target: { value: "Ask @plannr now" } });
+    expect(form.querySelectorAll("[data-mention-shown]")).toHaveLength(0);
+    expect(chips(form)).toEqual(["lead"]);
+    await send(form);
+    expect(sent()[0]).toMatchObject({ text: "Ask @plannr now", to: ["lead"] });
+  });
+
+  it("a mention edited into plain words leaves a name the To row had by default or by hand", async () => {
+    const { box, form, sent } = panel();
+    // valv by hand, before any pick; lead by default.
+    fireEvent.keyDown(
+      within(form).getByRole("button", { name: "Add recipient" }),
+      {
+        key: "Enter",
+      },
+    );
+    fireEvent.click(
+      within(await screen.findByRole("menu")).getByRole("menuitemcheckbox", {
+        name: "valv",
+      }),
+    );
+    fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+    expect(chips(form)).toEqual(["lead", "valv"]);
+    box.focus();
+    typeKeys(box, "@lea");
+    fireEvent.keyDown(box, { key: "Enter" });
+    typeKeys(box, "and @va");
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(box.value).toBe("@lead and @valv ");
+    fireEvent.change(box, { target: { value: "@lad and @vlv " } });
+    expect(form.querySelectorAll("[data-mention-shown]")).toHaveLength(0);
+    expect(chips(form)).toEqual(["lead", "valv"]);
+    await send(form);
+    expect(sent()[0]).toMatchObject({ to: ["lead", "valv"] });
+  });
+
+  it("a name two picks mention stays while either mention does", () => {
+    const { box, form } = panel();
+    typeKeys(box, "@plan");
+    fireEvent.keyDown(box, { key: "Enter" });
+    typeKeys(box, "and @plan");
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(box.value).toBe("@planner and @planner ");
+    expect(chips(form)).toEqual(["lead", "planner"]);
+    // The first, whose pick added planner, edited: the second still names it.
+    fireEvent.change(box, { target: { value: "@plnner and @planner " } });
+    expect(chips(form)).toEqual(["lead", "planner"]);
+    // The second edited too: no pick names planner now.
+    fireEvent.change(box, { target: { value: "@plnner and @plnner " } });
+    expect(chips(form)).toEqual(["lead"]);
+  });
+
+  it("a name the person puts back by hand once its pick is undone stays on the To row", async () => {
+    const { box, form } = panel();
+    const addByHand = async (name: string) => {
+      fireEvent.keyDown(
+        within(form).getByRole("button", { name: "Add recipient" }),
+        { key: "Enter" },
+      );
+      fireEvent.click(
+        within(await screen.findByRole("menu")).getByRole("menuitemcheckbox", {
+          name,
+        }),
+      );
+      fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+    };
+    typeKeys(box, "@plan");
+    fireEvent.keyDown(box, { key: "Enter" });
+    fireEvent.change(box, { target: { value: "@plnner " } });
+    expect(chips(form)).toEqual(["lead"]);
+    await addByHand("planner");
+    expect(chips(form)).toEqual(["lead", "planner"]);
+    box.focus();
+    typeKeys(box, "ok");
+    expect(chips(form)).toEqual(["lead", "planner"]);
+  });
+
+  it("a name taken off by hand and put back is the person's: a later pick of it, edited, leaves it", async () => {
+    const { box, form } = panel();
+    typeKeys(box, "@plan");
+    fireEvent.keyDown(box, { key: "Enter" });
+    fireEvent.click(
+      within(form).getByRole("button", { name: "Remove planner" }),
+    );
+    fireEvent.keyDown(
+      within(form).getByRole("button", { name: "Add recipient" }),
+      { key: "Enter" },
+    );
+    fireEvent.click(
+      within(await screen.findByRole("menu")).getByRole("menuitemcheckbox", {
+        name: "planner",
+      }),
+    );
+    fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+    expect(chips(form)).toEqual(["lead", "planner"]);
+    box.focus();
+    typeKeys(box, " and @plan");
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(box.value).toBe("@planner  and @planner ");
+    fireEvent.change(box, { target: { value: "@planner  and @plnner " } });
+    expect(chips(form)).toEqual(["lead", "planner"]);
+  });
+
+  it("a pick sent is forgotten: the next comment's name added by hand stays as the text changes", async () => {
+    const { box, form, sent } = panel();
+    typeKeys(box, "@plan");
+    fireEvent.keyDown(box, { key: "Enter" });
+    typeKeys(box, "go");
+    await send(form);
+    expect(sent()).toHaveLength(1);
+    expect(box.value).toBe("");
+    fireEvent.keyDown(
+      within(form).getByRole("button", { name: "Add recipient" }),
+      { key: "Enter" },
+    );
+    fireEvent.click(
+      within(await screen.findByRole("menu")).getByRole("menuitemcheckbox", {
+        name: "planner",
+      }),
+    );
+    fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+    box.focus();
+    typeKeys(box, "next");
+    expect(chips(form)).toContain("planner");
+  });
+
   it("types fast past an @ that matches no one, losing no key", () => {
     const { box } = panel();
     const typed = "x @zzz@yyy @ @@ plain";

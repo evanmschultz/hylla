@@ -6047,17 +6047,32 @@ impl HyllaServer {
                     lines,
                     branch,
                 } => {
-                    unseen_as(Subject::ProjectFile, format!("{path:?} cannot be linked"))?;
-                    let lines = lines
-                        .map(|l| hylla_work::LineRange::new(l.start, l.end))
-                        .transpose()
-                        .map_err(|e| CardToolError::refused_or_work(tool, WorkError::Link(e)))?;
                     let open = match &project {
                         Some(open) => open.clone(),
                         None => project
                             .insert(self.attach_project(tool, work, settings).await?)
                             .clone(),
                     };
+                    // A file saved in an attachments folder may be a private card's; one this
+                    // card already holds is a file on this card, which the caller reaches.
+                    let in_attachments = match &open {
+                        Some(dir) => {
+                            hylla_work::new_file::declared_attachment_folders(settings, dir)
+                                .await
+                                .map_err(|source| CardToolError::settings(tool, source))?
+                                .hold(std::path::Path::new(&path))
+                                && !reusable.iter().any(|f| f.path() == path)
+                        }
+                        None => false,
+                    };
+                    unseen_as(
+                        Subject::ProjectFile { in_attachments },
+                        format!("{path:?} cannot be linked"),
+                    )?;
+                    let lines = lines
+                        .map(|l| hylla_work::LineRange::new(l.start, l.end))
+                        .transpose()
+                        .map_err(|e| CardToolError::refused_or_work(tool, WorkError::Link(e)))?;
                     // With no project, the file's own folder stands for one, so a file in a
                     // repository is still pinned to its commit.
                     let dir = match open {

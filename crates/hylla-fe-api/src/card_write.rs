@@ -182,23 +182,33 @@ pub(crate) async fn known_others(
     Ok(names)
 }
 
-/// Who an item goes to when its client names no one: what the composer
-/// holds before the person changes it (`defaultRecipients` and
-/// `replyRecipients` in `app/src/features/kanban/recipients.ts`). That is
-/// `asker` first when it is a reply, then the declared default recipients,
-/// each by its current name, once, and never `person`. The result is still
-/// checked as a pick is, so a board whose defaults leave no one refuses
-/// rather than reaching no one.
+/// Who an item on `card` (a new card when `None`) goes to when its client
+/// names no one: what the composer holds before the person changes it
+/// (`defaultRecipients` and `replyRecipients` in
+/// `app/src/features/kanban/recipients.ts`). That is `asker` first when it is
+/// a reply, then the declared default recipients less any `card` took off
+/// (DL-694 item 1), each by its current name, once, and never `person`. The
+/// result is still checked as a pick is, so a board whose defaults leave no
+/// one refuses rather than reaching no one.
 ///
 /// # Errors
-/// A malformed `board.recipients` or `board.aliases` row, or a settings read
-/// failure.
+/// A malformed `board.recipients` or `board.aliases` row, a settings read
+/// failure, or a work-graph read failure.
 pub(crate) async fn unpicked_recipients(
+    work: &WorkGraph,
     settings: &SettingsDb,
     person: &Author,
     asker: Option<&str>,
+    card: Option<&WorkNode>,
 ) -> Result<Vec<String>, KanbanBoardError> {
-    Ok(hylla_work::settings_request::declared_recipients(settings, person.as_str(), asker).await?)
+    let off = match card {
+        Some(card) => work.taken_off(card, &settings.board_names().await?).await?,
+        None => Vec::new(),
+    };
+    Ok(
+        hylla_work::settings_request::declared_recipients(settings, person.as_str(), asker, &off)
+            .await?,
+    )
 }
 
 /// The current names a write by `person` on `card_id` (a new card when
@@ -381,6 +391,12 @@ async fn resolve_item_links(
     // before it is resolved (DL-691 item 3).
     let sight = Sight::of(Reader::Person, &hylla_work::board_columns(settings).await?);
     let head = work.head().await?;
+    let folders = match &project {
+        Some(project) => {
+            Some(hylla_work::new_file::declared_attachment_folders(settings, project).await?)
+        }
+        None => None,
+    };
     let mut made = Vec::new();
     for LinkRequest { key, target } in links {
         let bad = |reason: String| CardWriteError::BadLink {
@@ -432,7 +448,10 @@ async fn resolve_item_links(
                 lines,
                 branch,
             } => {
-                seen(Subject::ProjectFile, &path)?;
+                let in_attachments = folders
+                    .as_ref()
+                    .is_some_and(|f| f.hold(std::path::Path::new(&path)));
+                seen(Subject::ProjectFile { in_attachments }, &path)?;
                 let lines = lines
                     .map(|l| LineRange::new(l.start, l.end))
                     .transpose()
@@ -597,7 +616,7 @@ pub async fn card_create(
     let picked = match request.to {
         Some(to) => to,
         None if private => Vec::new(),
-        None => unpicked_recipients(settings, author, None).await?,
+        None => unpicked_recipients(work, settings, author, None, None).await?,
     };
     let to = if private && picked.is_empty() {
         Vec::new()
@@ -695,7 +714,7 @@ pub(crate) async fn card_comment_at(
     let picked = match request.to {
         Some(to) => to,
         None if private => Vec::new(),
-        None => unpicked_recipients(settings, author, None).await?,
+        None => unpicked_recipients(work, settings, author, None, Some(&card)).await?,
     };
     let to = if private && picked.is_empty() {
         Vec::new()
@@ -1122,6 +1141,87 @@ mod tests {
             .find(|c| c.id == said.node_id)
             .expect("the comment");
         assert_eq!(mine.to, to(&[DEFAULT, "builder"]));
+    }
+
+    /// A default taken off a card hears nothing more from it (DL-694 item 1):
+    /// a comment on that card that names no one goes where the composer
+    /// starts, the defaults less that one. Another card still goes to it
+    /// (item 2), and so does a comment there.
+    #[tokio::test]
+    async fn a_write_that_names_no_one_leaves_out_a_default_taken_off_its_card() {
+        let (work, settings) = (work().await, settings().await);
+        settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: to(&[DEFAULT, "builder"]),
+            })
+            .await
+            .expect("recipients");
+        let column = a_column(&settings).await;
+        let unpicked = |key: &str| -> CardCreateRequest {
+            serde_json::from_value(serde_json::json!({
+                "key": key, "title": "Names no one", "column": column,
+            }))
+            .expect("a create with no `to` decodes")
+        };
+        let comment = |card_id: &str, key: &str| -> CardCommentRequest {
+            serde_json::from_value(serde_json::json!({
+                "card_id": card_id, "key": key, "text": "unpicked",
+            }))
+            .expect("a comment with no `to` decodes")
+        };
+        let made = card_create(&work, &settings, &person(), unpicked("k-off"))
+            .await
+            .expect("card");
+        let node = work
+            .node(&crate::parse_node_id(&made.card_id).expect("id"))
+            .await
+            .expect("the card");
+        hylla_work::Board::new(&work, &settings)
+            .set_recipients(&node, &person(), to(&[DEFAULT]))
+            .await
+            .expect("builder taken off the card");
+        let said = card_comment(&work, &settings, &person(), comment(&made.card_id, "c-off"))
+            .await
+            .expect("comment");
+        let card = kanban_card(&work, &made.card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card");
+        let mine = card
+            .comments
+            .iter()
+            .find(|c| c.id == said.node_id)
+            .expect("the comment");
+        assert_eq!(mine.to, to(&[DEFAULT]), "builder hears nothing more here");
+
+        let other = card_create(&work, &settings, &person(), unpicked("k-other"))
+            .await
+            .expect("another card");
+        let there = card_comment(
+            &work,
+            &settings,
+            &person(),
+            comment(&other.card_id, "c-other"),
+        )
+        .await
+        .expect("comment");
+        let card = kanban_card(&work, &other.card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card");
+        assert_eq!(card.to, to(&[DEFAULT, "builder"]));
+        let theirs = card
+            .comments
+            .iter()
+            .find(|c| c.id == there.node_id)
+            .expect("the comment");
+        assert_eq!(
+            theirs.to,
+            to(&[DEFAULT, "builder"]),
+            "every other card still"
+        );
     }
 
     /// A card the person makes in a column that is theirs alone, and a

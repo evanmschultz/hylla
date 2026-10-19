@@ -637,7 +637,7 @@ impl CardAnswerRunner {
         text: &str,
         to: Option<Vec<String>>,
     ) -> Result<CardAnswerOutcome, CardAnswerError> {
-        let (_card, question) = self.question_on(card_id, question_id).await?;
+        let (card, question) = self.question_on(card_id, question_id).await?;
         if question.settings_approval.is_none() {
             return Err(CardAnswerError::NotASettingsRequest);
         }
@@ -645,9 +645,11 @@ impl CardAnswerRunner {
             Some(to) => to,
             None => {
                 unpicked_recipients(
+                    &self.work,
                     &self.settings,
                     &self.developer,
                     Some(question.author.as_str()),
+                    Some(&card),
                 )
                 .await?
             }
@@ -829,9 +831,11 @@ impl CardAnswerRunner {
             Some(to) => to,
             None => {
                 unpicked_recipients(
+                    &self.work,
                     &self.settings,
                     &self.developer,
                     Some(question.author.as_str()),
+                    Some(&card),
                 )
                 .await?
             }
