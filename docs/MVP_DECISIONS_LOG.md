@@ -20729,3 +20729,19 @@ Broken if: tapping Terminal opens a sheet or modal; the list it opens leaves out
 
 Broken if: an MVP tool change claims to be live; a user must install a lagom command line; a Hylla-started
 interactive agent is left running after its scope closes; key injection ships before his ruling.
+
+## DL-710 · BOARD SEARCH: COMPACT FIELDS, COUNTS, AND STABLE PAGING FOR QUERYLESS LISTINGS (orch-ruled 2026-10-19 under DL-337 item 10, card 67d51015; carries out the developer's "use the mother fucking mcp! … if it can't do what you need, then fucking tell me and we fix it!")
+
+1. **Fields:** search returns only the fields named; an unknown field fails loud; match reasons only when
+   asked. No `owner` field is invented.
+2. **Counts:** a count-only request gives counts after filters, per column and per state; state buckets
+   overlap and the docs say so.
+3. **Stable paging for queryless listings only:** a listing with filters and no query is pinned to a board
+   snapshot and ordered by card id; agents take disjoint `offset`/`limit` ranges of it while the board
+   changes. Ranked queries keep a cursor that refuses on any change. No durable result views.
+4. **Privacy:** access is checked on every page; a card that turned private is left out and counted as
+   withheld.
+5. **CLI parity:** a direct CLI action over the same service.
+
+Broken if: a 500-card listing with fields overflows one reply; a pinned listing shifts under a write; a
+private card appears or vanishes silently.
