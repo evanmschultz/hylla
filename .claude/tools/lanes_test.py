@@ -2358,6 +2358,49 @@ def workspace_steps_seed_xtask():
             fail(f"the gate selects xtask as {key}, which no workspace seed step does")
 
 
+def gate_step_argv(tier):
+    """The cargo argv of the recipe's `runs <tier> && step <tier> ...` line, or None."""
+    import shlex
+    head = f"runs {tier} && step {tier} "
+    lines = [ln.strip() for ln in gate_recipe().splitlines() if ln.strip().startswith(head)]
+    if len(lines) != 1:
+        return None
+    words = shlex.split(lines[0], comments=True)
+    return words[words.index("cargo"):] if "cargo" in words else None
+
+
+def workspace_steps_match_the_gate_compile():
+    """The workspace seed's `clippy` and `tests` steps are the gate's clippy and discovery argv
+    word for word, `--locked` aside (it refuses a lock change and puts nothing in a unit's hash).
+    Clippy's lint flags and the package selection both land in every local unit's fingerprint, so
+    any other difference leaves the seed's local units unused by every lane. The partitions build
+    with discovery's features over the plan's scope."""
+    seeded = dict(DECLARED_STEPS["workspace"])
+    for tier, step in (("clippy", "clippy"), ("discovery", "tests")):
+        gate = gate_step_argv(tier)
+        if not gate:
+            fail(f"control: the gate recipe has no single `runs {tier}` cargo line")
+            continue
+        seed = [w for w in seeded.get(step, []) if w != "--locked"]
+        if seed != gate:
+            fail(f"seed step {step} builds {seed}, the gate's {tier} {gate}")
+        if "--workspace" not in gate or "-p" in gate or "--package" in gate:
+            fail(f"the gate's {tier} is not workspace-scoped: {gate}")
+    import shlex
+    parts = [ln for ln in gate_recipe().splitlines() if 'step "partition' in ln]
+    if len(parts) != 1:
+        fail(f"control: the gate recipe holds {len(parts)} partition lines, not one")
+        return
+    words = shlex.split(parts[0].strip(), comments=True)
+    words = words[words.index("cargo"):]
+    run_only = {"--no-fail-fast"}
+    kept = [w for i, w in enumerate(words)
+            if w not in run_only and not w.startswith("--test-threads")
+            and w != "--partition" and (i == 0 or words[i - 1] != "--partition")]
+    if kept != ["cargo", "nextest", "run", "${GATE_TEST_SCOPE[@]}", "--all-features"]:
+        fail(f"the partitions build {kept}, not discovery's features over GATE_TEST_SCOPE")
+
+
 def app_wdio_builds_the_seeded_argv():
     """`lanes.py app --wdio` runs the app-wdio step's own argv, bundling added, so the seed's
     WebDriver build is Fresh in the lane."""
@@ -3650,6 +3693,7 @@ def main():
                  foreign_lane_builds_cold_on_its_own_base,
                  new_inside_another_repository_names_it,
                  steps_cover_what_lanes_build, workspace_steps_seed_xtask,
+                 workspace_steps_match_the_gate_compile,
                  app_wdio_builds_the_seeded_argv, gate_env_is_the_lane_env,
                  pdfium_env_points_every_lane_at_the_integration_checkout,
                  file_modes_flag_rides_every_lane_and_the_gate,

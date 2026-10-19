@@ -332,10 +332,12 @@ STEPS = {
     "workspace": [
         ("cli", ["cargo", "build", "--locked", "-p", "hylla-cli", "--bins"]),
         ("bins", ["cargo", "build", "--locked", "--workspace", "--all-features", "--bins"]),
+        # `tests` and `clippy` are the gate's discovery and clippy steps word for word, `--locked`
+        # aside: clippy's lint flags (`-D warnings`) are part of every clippy unit's fingerprint.
         ("tests", ["cargo", "nextest", "run", "--locked", "--workspace", "--all-features",
                    "--no-run"]),
         ("clippy", ["cargo", "clippy", "--locked", "--workspace", "--all-targets",
-                    "--all-features"]),
+                    "--all-features", "--", "-D", "warnings"]),
         # Every `cargo xtask` is `cargo run -p xtask` and gate-tests is `nextest run -p xtask`:
         # selected alone, xtask unifies a smaller feature set than `--workspace` gives it, so its
         # dependency units are their own and need their own seed steps.
