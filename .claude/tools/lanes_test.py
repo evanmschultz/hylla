@@ -2530,9 +2530,10 @@ def sentinel(target):
 
 def reseed_swaps_a_moved_lane_for_the_new_seed():
     """After main's lock moves and the seed is refreshed, merging main into a lane and running
-    `reseed` swaps its build dir for the new seed: the new dependency is Fresh, the lane's own
-    packages compile, its code runs. Run again it does nothing. A stale seed, a held cargo lock
-    and a running lane app each refuse with the dir untouched."""
+    `reseed` swaps its build dir for the new seed: the new dependency and the local package
+    identical to the seed's are Fresh, the package the lane changed compiles, its code runs. Run
+    again it does nothing. A stale seed, a held cargo lock and a running lane app each refuse with
+    the dir untouched."""
     repo, root = make_case("reseed")
     lanes.refresh(repo, ["workspace"], root)
     lane, targets = new(repo, "reseed", ["workspace"], root, pnpm=False)
@@ -2541,6 +2542,14 @@ def reseed_swaps_a_moved_lane_for_the_new_seed():
     got = lanes.reseed(repo, "reseed", root=root)
     if got.get("workspace", ("",))[0] != "current" or not os.path.isfile(mark):
         fail(f"reseed of a lane that matches its seed did more than nothing: {got}")
+
+    # The lane's own change, which no seed holds: stdout stays util's answer, stderr marks the
+    # lane's app.
+    git("config", "user.email", "t@t", cwd=lane)
+    git("config", "user.name", "t", cwd=lane)
+    write(f"{lane}/app/src/main.rs",
+          'fn main() { println!("{}", util::v()); eprintln!("lane app"); }\n')
+    git("commit", "-q", "-am", "feat(x): lane app", cwd=lane)
 
     write(f"{repo}/util/Cargo.toml", '[package]\nname = "util"\nversion = "0.0.0"\n'
           'edition = "2021"\n[dependencies]\nitoa = "=1.0.18"\n')
@@ -2592,13 +2601,17 @@ def reseed_swaps_a_moved_lane_for_the_new_seed():
         return fail(f"the reseeded lane does not build: {p.stderr[-800:]}")
     if "Fresh itoa" not in p.stderr:
         fail("the new dependency was not Fresh from the new seed")
-    for local in ("util", "app"):
-        if f"Compiling {local} " not in p.stderr:
-            fail(f"local package {local} was not compiled in the reseeded lane")
-    out = subprocess.run([os.path.join(target, "debug", "app")], capture_output=True,
-                         text=True).stdout.strip()
+    # util's bytes are main's, which the new seed compiled: reused. app's are the lane's own.
+    if "Fresh util " not in p.stderr or "Compiling util " in p.stderr:
+        fail("local package util, identical to the new seed's, was not reused Fresh")
+    if "Compiling app " not in p.stderr:
+        fail("local package app, changed by the lane, was not compiled in the reseeded lane")
+    ran = subprocess.run([os.path.join(target, "debug", "app")], capture_output=True, text=True)
+    out = ran.stdout.strip()
     if out != "3":
         fail(f"the reseeded lane ran {out!r}, not its merged code's 3")
+    if ran.stderr.strip() != "lane app":
+        fail(f"the reseeded lane ran the seed's app, not the lane's own: {ran.stderr!r}")
 
     mark = sentinel(target)
     got = lanes.reseed(repo, "reseed", root=root)
