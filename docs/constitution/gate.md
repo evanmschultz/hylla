@@ -139,13 +139,18 @@ CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job> CARGO_BUILD_JOBS=4 \
 Heavy runs go through `python3 -B .claude/tools/lanes.py run <job> -- <command>`: Cargo builds
 and tests, real-app tiers, simulator builds and tests, and full e2e runs. The shared queue prevents
 separate lanes from each taking the whole machine. Export the lane's build environment first;
-the queue preserves the working directory, environment and command exit status.
+the queue preserves the environment and command exit status. The job must have a registered
+lane. A command starts in that lane, or keeps its current subfolder when already inside it.
 
 `python3 -B .claude/tools/lanes.py queue` shows holders, waiters and settings. The declared
-scratch root holds the machine-wide state. While idle, `queue --load-limit 36 --slots 2
---wait-s 7200 --poll-s 5` sets the admission threshold, slot count, wait bound and poll interval.
-A run waits in FIFO order for load1 below the threshold and a free slot. Past the wait bound it
-fails loudly, naming the holders. A child inherits its slot lock, so killing its wrapper does not
+scratch root holds the machine-wide state. `queue --load-limit 36 --slots 2` changes admission
+settings even while jobs run or wait. Each admission reads these settings again. A lower slot
+count keeps current holders and blocks new admissions until the holder count falls below it.
+Only an idle queue accepts `--wait-s 7200`, `--no-deadline` or `--poll-s 5`.
+New queues have no wait deadline. A declared finite wait fails loudly and names the holders.
+`priority <job> <integer>` changes waiting order without preemption; higher values go first,
+and equal values keep FIFO order. Any legacy waiter forces FIFO for all waiters.
+A run waits for load1 below the threshold and a free slot. A child inherits its slot lock, so killing its wrapper does not
 release a slot while that child still runs. A leftover background process that inherits the lock
 keeps the slot; queue output and timeout errors name the PIDs with that slot file open.
 
