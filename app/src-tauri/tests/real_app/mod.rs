@@ -15,8 +15,8 @@ pub mod clipboard;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use background::free_port;
 pub use background::Reaped;
+use background::free_port;
 
 /// This package's dir as the test runner names it (`background::manifest_dir`).
 pub fn manifest_dir() -> std::path::PathBuf {
@@ -418,13 +418,28 @@ pub enum Writer {
 /// `HYLLA_REALAPP_DATA_DIR` (the app's data dir) and `HYLLA_REALAPP_CLI`.
 pub async fn run_specs_as(test: &str, specs: &[&str], writer: Writer) {
     let data = tempfile::tempdir().expect("data dir");
-    run_specs_in(test, specs, data.path(), &[], writer, Ending::Runs).await;
+    run_specs_in(test, specs, data.path(), &[], writer, Ending::Runs, None).await;
+}
+
+/// A diagnostic selects one exact case without weakening the full-suite check.
+pub async fn run_case_as(test: &str, spec: &str, case: &str, writer: Writer) {
+    let data = tempfile::tempdir().expect("data dir");
+    run_specs_in(
+        test,
+        &[spec],
+        data.path(),
+        &[],
+        writer,
+        Ending::Runs,
+        Some(case),
+    )
+    .await;
 }
 
 /// [`run_specs`] on `data`, a data dir the caller has already seeded, with
 /// `env` set for the specs as well.
 pub async fn run_specs_on(test: &str, specs: &[&str], data: &Path, env: &[(&str, &Path)]) {
-    run_specs_in(test, specs, data, env, Writer::None, Ending::Runs).await;
+    run_specs_in(test, specs, data, env, Writer::None, Ending::Runs, None).await;
 }
 
 /// [`run_specs`] for specs that end the app themselves, as an install's
@@ -433,7 +448,16 @@ pub async fn run_specs_on(test: &str, specs: &[&str], data: &Path, env: &[(&str,
 pub async fn run_specs_quitting(test: &str, specs: &[&str]) {
     let data = tempfile::tempdir().expect("data dir");
     let env = [("HYLLA_REALAPP_DATA_DIR", data.path())];
-    run_specs_in(test, specs, data.path(), &env, Writer::None, Ending::Quits).await;
+    run_specs_in(
+        test,
+        specs,
+        data.path(),
+        &env,
+        Writer::None,
+        Ending::Quits,
+        None,
+    )
+    .await;
 }
 
 /// How the app stands once the specs finish.
@@ -452,6 +476,7 @@ async fn run_specs_in(
     env: &[(&str, &Path)],
     writer: Writer,
     ending: Ending,
+    case: Option<&str>,
 ) {
     let bin = wdio_bin(test);
     let app = RealApp::launch(&bin, data).await;
@@ -466,7 +491,7 @@ async fn run_specs_in(
         env,
         writer,
     }
-    .run(&base, running.home())
+    .run_selected(&base, running.home(), case)
     .await;
     // A spec that timed out on an app that had died would otherwise read as
     // the page's fault.
@@ -480,7 +505,11 @@ async fn run_specs_in(
         !(still && ending == Ending::Quits),
         "{test}: the specs were to end the app, and it still ran"
     );
-    ran.check();
+    if let Some(case) = case {
+        ran.check_case(specs[0], case);
+    } else {
+        ran.check();
+    }
 }
 
 /// One vitest run of real-app specs, against an app the caller launched.
@@ -509,6 +538,10 @@ impl Specs<'_> {
     /// Runs the specs against the app serving WebDriver at `base`, whose HOME
     /// is `home`, and returns once vitest exits.
     pub async fn run(&self, base: &str, home: &Path) -> Ran {
+        self.run_selected(base, home, None).await
+    }
+
+    async fn run_selected(&self, base: &str, home: &Path, case: Option<&str>) -> Ran {
         let Self {
             test,
             specs,
@@ -529,7 +562,8 @@ impl Specs<'_> {
             #[cfg(not(unix))]
             panic!("NOT RUN {test}: the CLI-as-hylla link is unix-only");
         }
-        let status = spawn_vitest(specs, base, &workspace, data, env, writer, &cli).await;
+        let cli = (writer == Writer::Orchestrator).then_some(cli.as_path());
+        let status = spawn_vitest(specs, base, &workspace, data, env, cli, case).await;
         Ran {
             test: test.to_owned(),
             specs: specs.iter().map(|s| (*s).to_owned()).collect(),
@@ -545,8 +579,8 @@ async fn spawn_vitest(
     workspace: &Path,
     data: &Path,
     env: &[(&str, &Path)],
-    writer: Writer,
-    cli: &Path,
+    cli: Option<&Path>,
+    case: Option<&str>,
 ) -> std::process::ExitStatus {
     let app_dir = manifest_dir()
         .parent()
@@ -574,7 +608,8 @@ async fn spawn_vitest(
         .env_remove("HYLLA_REALAPP_CLI")
         .env_remove("HYLLA_REALAPP_SHOTS")
         .env_remove("HYLLA_REALAPP_PICTURES");
-    if writer == Writer::Orchestrator {
+    command.args(diagnostic::case_args(case));
+    if let Some(cli) = cli {
         command
             .env("HYLLA_REALAPP_DATA_DIR", data)
             .env("HYLLA_REALAPP_CLI", cli);
@@ -603,7 +638,18 @@ async fn spawn_vitest(
     }
 }
 
+#[path = "diagnostic.rs"]
+mod diagnostic;
+
 impl Ran {
+    fn check_case(self, spec: &str, case: &str) {
+        let text = std::fs::read_to_string(&self.report)
+            .unwrap_or_else(|e| panic!("no vitest report at {}: {e}", self.report.display()));
+        diagnostic::validate(self.status.success(), &text, spec, case)
+            .unwrap_or_else(|e| panic!("{}: {e}", self.test));
+        println!("{}: exactly one selected case passed: {case}", self.test);
+    }
+
     /// Panics unless every spec ran and every test in them passed: a spec's
     /// own SKIP is a spec that saw no app, and proved nothing.
     pub fn check(self) {
@@ -630,9 +676,9 @@ impl Ran {
         );
         for spec in &specs {
             assert!(
-                summary["testResults"].as_array().is_some_and(|files| files
-                    .iter()
-                    .any(|f| f["name"]
+                summary["testResults"]
+                    .as_array()
+                    .is_some_and(|files| files.iter().any(|f| f["name"]
                         .as_str()
                         .is_some_and(|n| n.ends_with(spec.as_str())))),
                 "{spec} did not run"
