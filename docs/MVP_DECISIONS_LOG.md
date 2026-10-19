@@ -20703,3 +20703,11 @@ absent from every embedded node; another language's function loses its content v
 
 Broken if: researcher-oai edits a file or runs a build; a report claims a model it did not run on; two
 sessions present the same answer to him.
+
+## DL-708 · ON THE PHONE, TAPPING TERMINAL OPENS THE TERMINAL LIST IN THE SIDEBAR, NEVER A "WHICH TERMINAL?" SHEET (dev-ruled 2026-10-19, card aa2ffbda, "Clicking terminal opens a modal with random terminals available, where before it used to open the terminal view in the sidebar so you could actually select them."; supersedes DL-578 item 3)
+
+1. **Tapping Terminal opens the sidebar's terminal list**, with every terminal in it, so he can pick any
+   one, including terminals with no news.
+2. **The "Which terminal?" bottom sheet of DL-578 item 3 is retired**, on every size.
+
+Broken if: tapping Terminal opens a sheet or modal; the list it opens leaves out a terminal.
