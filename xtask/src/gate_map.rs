@@ -835,9 +835,9 @@ pub const HOSTED: &[(&str, &[Tier])] = &[
     ),
     ("frontend-static", &[Tier::FrontendStatic]),
     ("frontend-unit", &[Tier::VitestApp, Tier::VitestMobile]),
-    // The full browser matrix on Linux runners against the real devserver (DL-676 item 3). One
-    // job id for all its shards (`ci_job::E2E_SHARDS`): the map selects or skips them together,
-    // since each shard runs part of the same tier.
+    // The browser tier on a Linux runner against the real devserver (DL-676 item 3): on a pull
+    // request one WebKit project (`ci_job::E2E_PR_PROJECT`, DL-716 item 3). One job id for all its
+    // shards (`ci_job::E2E_SHARDS`): the map selects or skips them together.
     ("e2e", &[Tier::E2e]),
 ];
 
@@ -892,7 +892,7 @@ pub fn mapped_jobs() -> Vec<&'static str> {
 
 /// The hosted jobs the map does not select, each with when it runs instead.
 pub const NOT_MAPPED: &[(&str, &str)] = &[
-    ("coverage", "nightly and on dispatch (DL-591 item 2)"),
+    ("coverage", "weekly and on dispatch (DL-591 item 2, DL-716)"),
     (
         "dependency-guard",
         "every pull request: it judges the dependency change itself",
@@ -900,7 +900,13 @@ pub const NOT_MAPPED: &[(&str, &str)] = &[
     ("upstream-advisories", "weekly and on dispatch"),
     (
         "cache-warm",
-        "a merge into main: it builds the test artifacts and runs no test (DL-676 item 7)",
+        "every merge into main, weekly, and on dispatch, building the test artifacts only when \
+         its cache key misses; it runs no test (DL-676 item 7, DL-716 item 1)",
+    ),
+    (
+        "e2e-full",
+        "weekly, on dispatch, and before a release publishes: the whole browser matrix \
+         (DL-716 item 3)",
     ),
 ];
 
@@ -1012,7 +1018,17 @@ pub fn local_decisions(
             } else {
                 match (r, hosted_job(*t)) {
                     (Ok(w), Some(job)) => Err(format!(
-                        "on the pull request's CI ({job}): {w}; GATE_HEAVY={} runs it here",
+                        "on the pull request's CI ({job}): {w}{}; GATE_HEAVY={} runs it here",
+                        if job == ci_job::E2E {
+                            format!(
+                                "; the pull request runs {} only, and the whole matrix runs \
+                                 locally once per batch (DL-683) and weekly in {}",
+                                ci_job::E2E_PR_PROJECT,
+                                ci_job::E2E_FULL
+                            )
+                        } else {
+                            String::new()
+                        },
                         t.name()
                     )),
                     (Ok(w), None) => Ok(format!(
@@ -2973,6 +2989,14 @@ mod tests {
         assert!(
             e2e.as_ref()
                 .is_err_and(|w| w.starts_with("on the pull request's CI (e2e)")),
+            "{e2e:?}"
+        );
+        // The pull request runs one project (DL-716 item 3), so the skip says where the rest runs.
+        assert!(
+            e2e.as_ref()
+                .is_err_and(|w| w.contains(ci_job::E2E_PR_PROJECT)
+                    && w.contains(ci_job::E2E_FULL)
+                    && w.contains("DL-683")),
             "{e2e:?}"
         );
         let real = of_tier(&fe, Tier::RealApp);

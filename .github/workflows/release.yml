@@ -41,6 +41,17 @@ concurrency:
     cancel-in-progress: false
 
 jobs:
+    # The whole browser matrix passes before anything is built or published
+    # (DL-716 item 3): every other job needs this one, directly or through a
+    # job that does (`cargo xtask ci-job lint`, workflow_drift). The called
+    # workflow may only keep or narrow this job's token, so it is granted
+    # exactly what e2e-full.yml asks for.
+    e2e-full:
+        name: full browser matrix before publishing
+        permissions:
+            contents: read
+        uses: ./.github/workflows/e2e-full.yml
+
     # ------------------------------------------------------------------ CLI ---
     # ASSUMPTION (verify): cargo-dist is chosen and configured under
     # [workspace.metadata.dist] in the root Cargo.toml (run `dist init` once).
@@ -49,6 +60,7 @@ jobs:
     # upload the raw binary — the matrix and upload wiring stay identical.
     cli:
         name: cli (${{ matrix.target }})
+        needs: e2e-full
         strategy:
             fail-fast: false
             matrix:
@@ -138,6 +150,7 @@ jobs:
     # Layout: frontend at app/ (pnpm), Tauri shell at app/src-tauri.
     tauri:
         name: tauri (${{ matrix.os }})
+        needs: e2e-full
         strategy:
             fail-fast: false
             matrix:
