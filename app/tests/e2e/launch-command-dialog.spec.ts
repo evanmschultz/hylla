@@ -1,6 +1,6 @@
-import { expect, test } from "@playwright/test";
 import { BACKEND } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
+import { expect, test } from "./strict-page";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 
 /**

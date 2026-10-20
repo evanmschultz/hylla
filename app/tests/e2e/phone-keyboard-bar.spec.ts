@@ -10,8 +10,8 @@ import {
   mountPhoneHandling,
   showKeyboard,
 } from "./fake-keyboard";
-import { expect, NO_DESKTOP, test } from "./strict-page";
-import { installTauriShellBridge } from "./tauri-shell-bridge";
+import { expect, test } from "./strict-page";
+import { installTauriShellBridge, KANBAN_ROUTES } from "./tauri-shell-bridge";
 import { workWrite, workWrites } from "./work-writes";
 
 /**
@@ -1124,11 +1124,9 @@ for (const size of [
 
 test("the terminal's Compose keeps the terminal's own keys, with no second bar", async ({
   page,
-  browserErrors,
 }, info) => {
   phoneAndTabletOnly(info);
-  // Mounted with no desktop: the terminal modules' listens are refused.
-  browserErrors.expect(NO_DESKTOP);
+  await installTauriShellBridge(page, BACKEND, KANBAN_ROUTES);
   await page.goto("/kanban.html", { waitUntil: "load" });
   await page.addScriptTag({
     type: "module",

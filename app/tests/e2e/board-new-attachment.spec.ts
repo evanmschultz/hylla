@@ -9,11 +9,12 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Page, TestInfo } from "@playwright/test";
-import { transitionsDone } from "./a11y-ipc";
+import { BACKEND, transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
-import { expect, NO_DESKTOP, test } from "./strict-page";
+import { expect, test } from "./strict-page";
+import { installTauriShellBridge, KANBAN_ROUTES } from "./tauri-shell-bridge";
 import { workWrite } from "./work-writes";
 
 /**
@@ -525,14 +526,9 @@ test.describe("a new file (live devserver)", () => {
 });
 
 test.describe("the phone terminal bar's + (live devserver)", () => {
-  // The mounted bar has no desktop, and the terminal modules it loads listen
-  // for the desktop's events at import.
-  test.beforeEach(({ browserErrors }) => {
-    browserErrors.expect(NO_DESKTOP);
-  });
-
   /** The phone terminal's bar for a folder in `work`, with no shell behind it. */
   async function mountBar(page: Page, work: string) {
+    await installTauriShellBridge(page, BACKEND, KANBAN_ROUTES);
     await page.goto("/kanban.html", { waitUntil: "load" });
     await page.addScriptTag({
       type: "module",

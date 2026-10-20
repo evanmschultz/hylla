@@ -136,6 +136,33 @@ describe("a terminal at a glance, as a list row reads it", () => {
 });
 
 describe("the ownership cursor", () => {
+  it("ignores malformed owner events without throwing or replacing the owner", async () => {
+    const owner = await import("./terminalOwner");
+    const seen: unknown[] = [];
+    const stop = owner.watchOwnership(PTY, (next) => seen.push(next));
+    try {
+      await vi.waitFor(() => expect(seen).toEqual([null]));
+      emit({ payload: word(3) });
+      const valid = { ...word(3), size: null };
+      expect(seen).toEqual([null, valid]);
+
+      for (const payload of [
+        null,
+        {},
+        { ...word(3), holder: { device: "iPhone" } },
+        { ...word(3), size: { cols: "80", rows: 24 } },
+      ]) {
+        expect(() => emit({ payload })).not.toThrow();
+        expect(seen).toEqual([null, valid]);
+      }
+
+      emit({ payload: word(7) });
+      expect(seen).toEqual([null, valid, { ...word(7), size: null }]);
+    } finally {
+      stop();
+    }
+  });
+
   it("reads the owner on mount, so a view need not wait for a keystroke", async () => {
     invoke.mockImplementation(async (cmd: string) =>
       cmd === "terminal_owner" ? word(3) : null,

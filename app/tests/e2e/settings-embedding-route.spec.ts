@@ -4,15 +4,10 @@ import type {
   ProviderSetting,
   ProviderSettingWire,
 } from "@/lib/hylla";
-import {
-  expect,
-  type Page,
-  type Route,
-  type TestInfo,
-  test,
-} from "@playwright/test";
+import type { Page, Route, TestInfo } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
 import { pressOn } from "./press-on";
+import { expect, test } from "./strict-page";
 
 /**
  * The embedding route panel, against the LIVE devserver at 127.0.0.1:4952
@@ -352,7 +347,13 @@ test.describe("the embedding route is declarable, and a pasted key is refused", 
     const allowed = REFUSAL_ERRORS[half];
     test(`a key VALUE refused by the ${half} writes nothing at all`, async ({
       page,
+      browserErrors,
     }, testInfo) => {
+      if (half === "backend") {
+        browserErrors.expect(
+          /^Failed to load resource: the server responded with a status of 400 \(Bad Request\)$/,
+        );
+      }
       // Prefixed: sorting an expected refusal from an unrelated failure needs
       // the REQUEST PATH, which the message text alone does not carry.
       const errors = collectBrowserErrors(page, { withSource: true });
@@ -400,6 +401,35 @@ test.describe("the embedding route is declarable, and a pasted key is refused", 
     });
   }
 
+  test("the fallback choice stays controlled at each viewport", async ({
+    page,
+  }, info) => {
+    const warnings: string[] = [];
+    page.on("console", (message) => {
+      if (
+        message.type() === "warning" &&
+        /changing from uncontrolled to controlled|changing from controlled to uncontrolled/.test(
+          message.text(),
+        )
+      )
+        warnings.push(message.text());
+    });
+    await openPanel(page);
+    await page.getByTestId("embed-route-edit").click();
+    await fillRoute(page, "openrouter/openai/text-embedding-3-small");
+    await expect(
+      page.getByLabel("Over the limit", { exact: true }),
+    ).toContainText("Skip it and say so");
+    await page.getByLabel("Model", { exact: true }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath("embedding-form-top.png") });
+    await page.getByTestId("embed-route-save").scrollIntoViewIfNeeded();
+    await page.screenshot({
+      path: info.outputPath("embedding-form-bottom.png"),
+    });
+    await page.getByTestId("embed-route-cancel").click();
+    expect(warnings, warnings.join("\n")).toEqual([]);
+  });
+
   test("the whole route round-trips, with the key held as a NAME", async ({
     page,
   }, testInfo) => {
@@ -408,6 +438,17 @@ test.describe("the embedding route is declarable, and a pasted key is refused", 
       `the canonical ${ALGO_ID} row is shared; one project writes it`,
     );
     const errors = collectBrowserErrors(page);
+    const selectWarnings: string[] = [];
+    page.on("console", (message) => {
+      if (
+        message.type() === "warning" &&
+        /changing from uncontrolled to controlled|changing from controlled to uncontrolled/.test(
+          message.text(),
+        )
+      ) {
+        selectWarnings.push(message.text());
+      }
+    });
     const providerId = freshProviderId(testInfo);
     const model = `${providerId}/openai/text-embedding-3-small`;
     const before = await embedModelRow(page);
@@ -415,6 +456,7 @@ test.describe("the embedding route is declarable, and a pasted key is refused", 
     await openPanel(page);
     await page.getByTestId("embed-route-edit").click();
     await fillRoute(page, model);
+    expect(selectWarnings, selectWarnings.join("\n")).toEqual([]);
     await page
       .getByLabel("Key variable name", { exact: true })
       .fill("OPENROUTER_API_KEY");
@@ -1266,7 +1308,11 @@ test.describe("the embedding route is declarable, and a pasted key is refused", 
 
   test("a FAILED read closes the form that would erase the row", async ({
     page,
+    browserErrors,
   }, testInfo) => {
+    browserErrors.expect(
+      /^Failed to load resource: the server responded with a status of 500 \(Internal Server Error\)$/,
+    );
     test.skip(
       testInfo.project.name !== WRITER_PROJECT,
       `the canonical ${ALGO_ID} row is shared; one project writes it`,
