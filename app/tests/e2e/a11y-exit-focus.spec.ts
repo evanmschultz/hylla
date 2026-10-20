@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { answerCommands, BACKEND, transitionsDone } from "./a11y-ipc";
 import {
   focusState,
@@ -6,6 +6,7 @@ import {
   judgePage,
   snapshotRest,
 } from "./a11y-scan";
+import { expect, test } from "./strict-page";
 import {
   GRAPH_ROUTES,
   installTauriShellBridge,
