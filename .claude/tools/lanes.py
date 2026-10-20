@@ -1034,6 +1034,85 @@ def rewrite_baked(target, set_name):
     return rewritten
 
 
+def _profile_dirs(target):
+    """Every profile dir in `target`: `debug`, `release`, and the same under each target triple."""
+    for top in sorted(os.listdir(target)):
+        for profile in ((top,) if top in ("debug", "release") else
+                        tuple(os.path.join(top, p) for p in ("debug", "release"))):
+            if os.path.isdir(os.path.join(target, profile, "deps")):
+                yield os.path.join(target, profile)
+
+
+def _env_deps(path):
+    """The `# env-dep:NAME=VALUE` values of one dep-info file, unescaped as rustc escapes them;
+    None when the file does not decode."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except UnicodeDecodeError:
+        return None
+    values = []
+    for line in lines:
+        if line.startswith("# env-dep:"):
+            _, sep, value = line[len("# env-dep:"):].partition("=")
+            if sep:
+                values.append(re.sub(r"\\(.)", lambda m: {"n": "\n", "r": "\r"}.get(m[1], m[1]),
+                                     value))
+    return values
+
+
+def drop_stale_env_units(target, checkout):
+    """In `target`, a clone, delete the fingerprint of every unit that baked an absolute path the
+    lane cannot reach: under the dir its dep-info says it was built in, or gone. Returns (dropped,
+    units).
+
+    rustc records each `env!` value in the unit's dep-info, and cargo keeps a unit fresh across
+    the clone, so a test kept from the seed would spawn `CARGO_BIN_EXE_*` in the dir the seed's
+    swap renamed away; OUT_DIR and CARGO_MANIFEST_DIR go the same way. A value in the clone or the
+    lane's checkout is current, and a live outside path (the registry) is shared. A dep-info that
+    does not decode drops its unit: a rebuild is the safe failure. A unit to drop with no single
+    fingerprint dir of its own is refused, since then nothing would rebuild it.
+    """
+    target, checkout = os.path.abspath(target), os.path.abspath(checkout)
+    dropped = units = 0
+    for profile in _profile_dirs(target):
+        deps, prints = os.path.join(profile, "deps"), os.path.join(profile, ".fingerprint")
+        owners, gone = {}, set()
+        for name in (os.listdir(prints) if os.path.isdir(prints) else ()):
+            owners.setdefault(name.rpartition("-")[2], []).append(name)
+        for name in sorted(os.listdir(deps)):
+            if not name.endswith(".d"):
+                continue
+            units += 1
+            path = os.path.join(deps, name)
+            values = _env_deps(path)
+            if values is not None:
+                with open(path, encoding="utf-8") as fh:
+                    built = fh.readline().partition(": ")[0]
+                # rustc names the dep-info itself first, at the path it was built at.
+                tail = os.sep + os.path.relpath(path, target)
+                old = built[:-len(tail)] + os.sep if built.endswith(tail) else None
+                stale = [v for v in values if os.path.isabs(v)
+                         and not any(v == r or v.startswith(r + os.sep) for r in (target, checkout))
+                         and ((old and v.startswith(old)) or not os.path.exists(v))]
+                if not stale:
+                    continue
+            unit = name[:-len(".d")].rpartition("-")[2]
+            if unit in gone:
+                continue
+            mine = owners.get(unit, [])
+            if len(mine) != 1:
+                raise LaneError(f"{path} names a path the lane cannot reach, but {prints} holds "
+                                f"{len(mine)} fingerprint dirs for it, not one; refusing to call "
+                                "the clone fresh")
+            fingerprint = os.path.join(prints, mine[0])
+            reap._confine(fingerprint)
+            shutil.rmtree(fingerprint)
+            gone.add(unit)
+            dropped += 1
+    return dropped, units
+
+
 def _exported_files(output, old_out):
     """Paths, relative to OUT_DIR, of the files a build script's `output` exports as metadata
     (`cargo:KEY=VALUE`, `cargo::metadata=KEY=VALUE`) inside `old_out`."""
@@ -1118,8 +1197,9 @@ def prepare_inputs(checkout, target, set_name, preparing=False):
                  follow_symlinks=False)
         kept += same
     rewrite_baked(target, set_name)
+    dropped, units = drop_stale_env_units(target, checkout)
     os.unlink(pending)
-    return kept, len(current) - kept
+    return kept, len(current) - kept, dropped, units
 
 
 def clean_local(checkout, target, set_name):
@@ -1245,8 +1325,9 @@ def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main", o
         # no target dir still lands in the lane's own dir.
         _say(f"ok tauri: pinned in {reap.write_cargo_pin(lane, targets['tauri'])}")
     for s, t in targets.items():
-        kept, changed = prepare_inputs(lane, t, s, preparing=True)
-        _say(f"ok {s}: {kept} seed-identical inputs; {changed} changed inputs current")
+        kept, changed, dropped, units = prepare_inputs(lane, t, s, preparing=True)
+        _say(f"ok {s}: {kept} seed-identical inputs; {changed} changed inputs current; "
+             f"dropped {dropped} stale-path units of {units}")
     if pnpm:
         for sub, needed in (("app", "tauri" in sets or "workspace" in sets),
                             ("mobile", "mobile" in sets)):
@@ -1336,9 +1417,10 @@ def reseed(repo, job, sets=None, root=None, base="main"):
             raise LaneError(f"cargo clean left {target} in place; refusing to clone over it")
         with _seed_lock(root, exclusive=False):
             clone(seed_path(root, s), target, preparing=True)
-        kept, changed = prepare_inputs(lane, target, s, preparing=True)
+        kept, changed, dropped, units = prepare_inputs(lane, target, s, preparing=True)
         plan[s] = ("reseeded", f"{plan[s][1]} moved; cloned the current seed; "
-                               f"{kept} identical inputs, {changed} changed inputs current")
+                               f"{kept} identical inputs, {changed} changed inputs current; "
+                               f"dropped {dropped} stale-path units of {units}")
     _clear_owed(root, job, plan)
     return plan
 
@@ -2001,6 +2083,8 @@ def _shared_build(repo, root, base, set_name, target, products, may_build=True):
                     clone(seed_path(root, set_name), target)
                 clean_local(src, target, set_name)
                 rewrite_baked(target, set_name)
+                dropped, units = drop_stale_env_units(target, src)
+                _say(f"ok shared {set_name}: dropped {dropped} stale-path units of {units}")
                 stamp = {"seed": seed.get("built_at")}
                 todo = [(key, build) for key, _, build in products]
             for key, build in todo:

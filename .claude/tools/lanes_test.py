@@ -706,6 +706,105 @@ def baked_rewrite_touches_only_exported_files():
             fail(f"{name}, which no dependant is told about, was rewritten")
 
 
+BIN_EXE_TEST = '''#[test]
+fn runs_the_bin() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_app")).output().expect("spawn the bin");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1");
+}
+'''
+
+
+def baked_bin_paths_rebuild_in_every_clone():
+    """A test that spawns its package's binary through `env!("CARGO_BIN_EXE_app")` runs in a lane
+    cloned from the seed: kept fresh, it holds the path of the dir the seed was built in, which the
+    swap renamed away, and fails to spawn."""
+    repo, root = make_case("bin-exe")
+    write(f"{repo}/app/tests/bin.rs", BIN_EXE_TEST)
+    git("add", "app", cwd=repo)
+    git("commit", "-qm", "test(x): spawn the bin", cwd=repo)
+    saved = lanes.STEPS
+    lanes.STEPS = {"workspace": [("tests", ["cargo", "test", "--locked", "--offline", "--no-run"])]}
+    try:
+        lanes.refresh(repo, ["workspace"], root)
+        seed = lanes.seed_path(root, "workspace")
+        baked = [line for d in stale_d_files(seed) for line in d[1]]
+        # The premise, on the seed itself: without it nothing below could tell a fix from no bug.
+        if not baked or any(os.path.exists(v) for v in baked):
+            return fail(f"control: the seed's test holds no dead CARGO_BIN_EXE path: {baked}")
+        lane, targets = new(repo, "bin-exe", ["workspace"], root, pnpm=False)
+        p = subprocess.run(["cargo", "test", "-v", "--locked", "--offline", "--test", "bin"],
+                           cwd=lane, env=lanes.cargo_env(targets["workspace"]),
+                           capture_output=True, text=True)
+        if p.returncode:
+            fail(f"a lane test spawning its bin failed in a clone: {(p.stdout + p.stderr)[-1200:]}")
+        if "Fresh cfg-if" not in p.stderr:
+            fail("a unit with no stale path was rebuilt, not kept Fresh")
+    finally:
+        lanes.STEPS = saved
+
+
+def stale_d_files(target):
+    """(path, CARGO_BIN_EXE values) of each `deps/*.d` in `target` naming an absolute bin path."""
+    found = []
+    deps = os.path.join(target, "debug", "deps")
+    for name in sorted(os.listdir(deps)):
+        if name.endswith(".d"):
+            with open(os.path.join(deps, name)) as fh:
+                values = [ln.split("=", 1)[1].strip() for ln in fh
+                          if ln.startswith("# env-dep:CARGO_BIN_EXE_") and "=/" in ln]
+            if values:
+                found.append((name, values))
+    return found
+
+
+def stale_env_units_drop_only_dead_paths():
+    """In a clone, a unit whose dep-info names an env value under the seed's old build dir, or
+    under any path that is gone, loses its fingerprint; a placeholder, a value in the clone, one in
+    the lane checkout and a live registry path keep theirs; a dep-info that does not decode is
+    dropped; a dep-info with no fingerprint of its own is refused."""
+    base = tempfile.mkdtemp(dir=BOX, prefix="stale-env-")
+    target, checkout = os.path.join(base, "lane"), os.path.join(base, "checkout")
+    old = os.path.join(base, "gone", "build-workspace-1")
+    live = os.path.join(base, "registry", "cfg-if")
+    os.makedirs(live)
+    os.makedirs(checkout)
+    # The old build dir's bin still exists here, so only the learned build dir can condemn it.
+    write(f"{old}/debug/app", "")
+    deps = os.path.join(target, "debug", "deps")
+    units = {
+        "bin-1111111111111111": f"CARGO_BIN_EXE_app={old}/debug/app",
+        "out-2222222222222222": f"OUT_DIR={old}/debug/build/x-0000000000000000/out",
+        "man-3333333333333333": f"CARGO_MANIFEST_DIR={base}/gone/src-1/app",
+        "holder-4444444444444444": "CARGO_BIN_EXE_app=placeholder:app",
+        "own-5555555555555555": f"CARGO_BIN_EXE_app={target}/debug/app",
+        "lane-6666666666666666": f"CARGO_MANIFEST_DIR={checkout}/app",
+        "reg-7777777777777777": f"CARGO_MANIFEST_DIR={live}",
+        "unset-8888888888888888": "HOME_NOT_SET",
+    }
+    for stem, env in units.items():
+        write(os.path.join(deps, stem + ".d"), f"{old}/debug/deps/{stem}.d: src/lib.rs\n\n"
+              f"src/lib.rs:\n\n# env-dep:{env}\n")
+        os.makedirs(os.path.join(target, "debug", ".fingerprint", "pkg-" + stem.split("-")[1]))
+    with open(os.path.join(deps, "bad-9999999999999999.d"), "wb") as fh:
+        fh.write(b"\xff\xfe not utf-8\n# env-dep:X=\xff\n")
+    os.makedirs(os.path.join(target, "debug", ".fingerprint", "pkg-9999999999999999"))
+    got, err = attempt(lambda: lanes.drop_stale_env_units(target, checkout))
+    if err:
+        return fail(f"drop_stale_env_units raised {err!r}")
+    left = sorted(n.split("-")[1] for n in os.listdir(os.path.join(target, "debug", ".fingerprint")))
+    want = sorted(s.split("-")[1] for s in ("holder-4444444444444444", "own-5555555555555555",
+                                            "lane-6666666666666666", "reg-7777777777777777",
+                                            "unset-8888888888888888"))
+    if left != want:
+        fail(f"fingerprints kept {left}, want {want}")
+    if got != (4, 9):
+        fail(f"drop_stale_env_units returned {got!r}, want (4 dropped, 9 units)")
+    write(os.path.join(deps, "lost-aaaaaaaaaaaaaaaa.d"), f"x: y\n# env-dep:OUT_DIR={old}/out\n")
+    _, err = attempt(lambda: lanes.drop_stale_env_units(target, checkout))
+    if not isinstance(err, lanes.LaneError):
+        fail("a dep-info with no fingerprint of its own passed quietly")
+
+
 def graph_sources(checkout):
     with open(lanegraph.graph_json(checkout)) as fh:
         return {n.get("source_file") or "" for n in json.load(fh)["nodes"]}
@@ -4611,6 +4710,7 @@ def main():
                      reused_manifest_dir_reads_lane_bytes,
                      retained_nextest_archive_reads_relocated_fixture, warm_lane_runs_its_own_code,
                      baked_paths_are_rebuilt_in_every_clone,
+                     baked_bin_paths_rebuild_in_every_clone,
                      retained_generated_consumer_executes_lane_paths):
             try:
                 case()
@@ -4677,6 +4777,7 @@ def main():
                  lane_dirs_carry_cargos_tag, lane_has_its_own_graph,
                  baked_paths_are_rebuilt_in_every_clone,
                  baked_rewrite_touches_only_exported_files,
+                 baked_bin_paths_rebuild_in_every_clone, stale_env_units_drop_only_dead_paths,
                  foreign_lane_builds_cold_on_its_own_base,
                  new_inside_another_repository_names_it,
                  steps_cover_what_lanes_build, workspace_steps_seed_xtask,
