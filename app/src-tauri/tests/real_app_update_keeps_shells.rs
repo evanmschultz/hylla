@@ -243,14 +243,86 @@ async fn open_terminal(app: &RealApp) {
     .await;
 }
 
+async fn saved_layout(app: &RealApp) -> serde_json::Value {
+    let answer = app
+        .run_async(
+            "const done = arguments[arguments.length - 1];
+             window.__TAURI_INTERNALS__.invoke('hylla_ui_layout_get')
+               .then((row) => done({ ok: true, row }),
+                 (e) => done({ ok: false, error: String(e) }));",
+        )
+        .await;
+    assert_eq!(answer["ok"], true, "{answer}");
+    answer["row"].clone()
+}
+
+/// Holding only the layout debounce keeps the exit edge independent of driver speed.
+async fn pending_sidebar_choice(app: &RealApp) {
+    app.until_ok(
+        "the quit guard to be armed",
+        Duration::from_secs(30),
+        "const done = arguments[arguments.length - 1];
+         done({ ok: document.documentElement.dataset.quitGuard === 'armed' });",
+    )
+    .await;
+    let baseline = app
+        .run_async(
+            "const done = arguments[arguments.length - 1];
+             const button = document.querySelector('[aria-label=\"Workspace panels\"] button[data-panel-id=\"explorer\"]');
+             if (!button) { done({ ok: false }); return; }
+             if (button.getAttribute('aria-pressed') === 'true') {
+               button.click();
+               setTimeout(() => { button.click(); done({ ok: true }); }, 0);
+             } else {
+               button.click(); done({ ok: true });
+             }",
+        )
+        .await;
+    assert_eq!(baseline["ok"], true, "{baseline}");
+    app.until_ok(
+        "Files saved before the update choice",
+        Duration::from_secs(30),
+        "const done = arguments[arguments.length - 1];
+         window.__TAURI_INTERNALS__.invoke('hylla_ui_layout_get')
+           .then((row) => done({ ok: row?.active.primary === 'explorer', row }),
+             (e) => done({ ok: false, error: String(e) }));",
+    )
+    .await;
+    let chose = app
+        .run_async(
+            "const done = arguments[arguments.length - 1];
+             const button = document.querySelector('[aria-label=\"Workspace panels\"] button[data-panel-id=\"terminals\"]');
+             if (!button) { done({ ok: false, error: 'no Terminals button' }); return; }
+             const timeout = window.setTimeout.bind(window);
+             window.__heldLayoutTimers = 0;
+             window.setTimeout = (callback, delay, ...args) => {
+               if (delay === 300) {
+                 window.__heldLayoutTimers++;
+                 return timeout(callback, 2147483647, ...args);
+               }
+               return timeout(callback, delay, ...args);
+             };
+             button.click();
+             timeout(() => done({ ok: button.getAttribute('aria-pressed') === 'true'
+               && window.__heldLayoutTimers > 0, held: window.__heldLayoutTimers }), 0);",
+        )
+        .await;
+    assert_eq!(chose["ok"], true, "{chose}");
+    assert_eq!(saved_layout(app).await["active"]["primary"], "explorer");
+}
+
 /// One update, start to finish; `kill_daemon` ends the daemon between the quit
 /// and the relaunch. Returns the check's verdict.
 async fn update(bin: &Path, kill_daemon: bool) -> Result<String, String> {
     let data = short_dir("uk");
+    let home = short_dir("ukh");
     let socket = data.path().join(hylla_config::TERMINAL_SESSIONS_SOCKET);
 
-    let app = RealApp::launch(&bin.display().to_string(), data.path()).await;
+    let app = RealApp::launch_in_home(&bin.display().to_string(), data.path(), home.path()).await;
     open_terminal(&app).await;
+    if !kill_daemon {
+        pending_sidebar_choice(&app).await;
+    }
     let mut first = app.end().await;
     let env = env(data.path(), first.home());
     let id = first.bundle_id().expect("a background launch").to_owned();
@@ -299,6 +371,34 @@ async fn update(bin: &Path, kill_daemon: bool) -> Result<String, String> {
     // The update: the wrapper is made again, so both executables are new
     // files at the old paths, as an install leaves them. The quit app's hold
     // on its id goes first, or the relaunch would wait on this test itself.
+    if !kill_daemon {
+        let second = RealApp::relaunch(&bin.display().to_string(), data.path(), first).await;
+        let verdict = shell_moved(&socket, &program, &before);
+        second
+            .until_ok(
+                "the relaunched quit guard to be armed",
+                Duration::from_secs(30),
+                "const done = arguments[arguments.length - 1];
+                 done({ ok: document.documentElement.dataset.quitGuard === 'armed' });",
+            )
+            .await;
+        assert_eq!(
+            saved_layout(&second).await["active"]["primary"],
+            "terminals",
+            "The installer update discarded the pending sidebar choice"
+        );
+        second
+            .until_ok(
+                "the relaunched sidebar shows Terminals",
+                Duration::from_secs(30),
+                "const done = arguments[arguments.length - 1];
+                 done({ ok: document.querySelector('[aria-label=\"Workspace panels\"] button[data-panel-id=\"terminals\"]')
+                   ?.getAttribute('aria-pressed') === 'true' });",
+            )
+            .await;
+        drop(second.end().await);
+        return verdict;
+    }
     first.release_id();
     let second = background::launch_as(bin, &env, None, &id);
     let verdict = shell_moved(&socket, &program, &before);

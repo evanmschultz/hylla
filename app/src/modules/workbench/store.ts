@@ -21,7 +21,7 @@ import { DEFAULT_MAIN, type MainViews } from "./mainViews";
  * failed write says the layout was not saved.
  */
 
-/** Long enough to fold a drag into one write; short enough to lose nothing on quit. */
+/** Coalesces drag changes; orderly exits await a separate flush. */
 export const SAVE_QUIET_MS = 300;
 
 type Boot = {
@@ -67,6 +67,13 @@ const slices: {
 let timer: ReturnType<typeof setTimeout> | null = null;
 let chain: Promise<void> = Promise.resolve();
 
+function onPageHide(): void {
+  // A leaving WebView cannot await IPC. Orderly exits await flushWorkbench.
+  void flushWorkbench().catch(() => {
+    // The write reports its failure.
+  });
+}
+
 function hasLegacy(): boolean {
   try {
     return LEGACY_LAYOUT_KEYS.some(
@@ -95,6 +102,7 @@ export async function initWorkbench(opts: {
     clearTimeout(timer);
     timer = null;
   }
+  window.removeEventListener("pagehide", onPageHide);
   slices.sidebar = null;
   slices.chosen = { ...NONE_CHOSEN };
   slices.sizes = {};
@@ -117,6 +125,7 @@ export async function initWorkbench(opts: {
       persist: true,
       hadLegacy: row === null && hasLegacy(),
     };
+    window.addEventListener("pagehide", onPageHide);
   } catch (e) {
     boot = {
       row: null,
@@ -170,13 +179,20 @@ export function workbenchDocument(): WorkbenchLayout | null {
   };
 }
 
-function write(): Promise<void> {
+type FlushOptions = {
+  /** The awaiting exit surface reports this write's rejection inline. */
+  reportError?: "caller" | "toast";
+};
+
+function write({ reportError = "toast" }: FlushOptions = {}): Promise<void> {
   const doc = workbenchDocument();
   const to = client;
   if (!boot.persist || doc === null || to === null) return chain;
   chain = chain.then(() =>
     to.uiLayoutSet(doc).catch((e: unknown) => {
-      toast.error("Layout not saved", { description: message(e) });
+      if (reportError === "toast") {
+        toast.error("Layout not saved", { description: message(e) });
+      }
       throw e;
     }),
   );
@@ -197,13 +213,13 @@ function schedule(): void {
   }, SAVE_QUIET_MS);
 }
 
-/** Writes now, skipping the quiet period. Rejects when the write fails. */
-export function flushWorkbench(): Promise<void> {
+/** Writes now; caller-owned errors still reject, without a duplicate toast. */
+export function flushWorkbench(options: FlushOptions = {}): Promise<void> {
   if (timer !== null) {
     clearTimeout(timer);
     timer = null;
   }
-  return write();
+  return write(options);
 }
 
 /** Records a slice's starting value without writing it. */

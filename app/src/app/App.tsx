@@ -86,8 +86,8 @@ import {
   SIDEBAR_MIN_WIDTH,
   SIDEBAR_PANELS,
   SidebarDock,
-  sidebarFoldedByPerson,
   type SidebarPanelContext,
+  sidebarFoldedByPerson,
   useSidebarLayout,
 } from "@/modules/sidebar";
 import {
@@ -926,7 +926,7 @@ export default function App() {
     handlePathDeleted,
   } = useTabCloseGuards({ tabs, disposeTab });
 
-  const { pendingAppClose, confirmAppClose, cancelAppClose } =
+  const { pendingAppClose, appCloseError, confirmAppClose, cancelAppClose } =
     // The phone has no quit to ask about: iOS ends the app without asking.
     useAppCloseGuard(tabsRef, { enabled: !isPhoneBuild() });
 
@@ -2296,6 +2296,7 @@ export default function App() {
             onCancelDeleteClose={cancelDeleteClose}
             onConfirmDeleteClose={confirmDeleteClose}
             pendingAppClose={pendingAppClose}
+            appCloseError={appCloseError}
             onCancelAppClose={cancelAppClose}
             onConfirmAppClose={confirmAppClose}
           />

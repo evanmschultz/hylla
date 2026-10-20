@@ -2776,6 +2776,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_real_app_filter_runs_the_exit_failure_visual_binary() {
+        let recipe = recipe();
+        let filter = recipe
+            .lines()
+            .find_map(|line| line.strip_prefix("GATE_REALAPP_FILTER='"))
+            .and_then(|line| line.strip_suffix('\''))
+            .expect("one declared real-app filter");
+        let inventory: BTreeSet<&str> = filter.split(" | ").collect();
+        assert!(
+            inventory.contains("binary(real_app_exit_failure_visual)"),
+            "the exit-failure visual tests must run: {filter}"
+        );
+        assert!(recipe.contains("--filter \"$GATE_REALAPP_FILTER\""));
+        assert!(recipe.contains("-E \"$GATE_REALAPP_FILTER\" --no-fail-fast"));
+        let tier = recipe
+            .split_once("if runs real-app; then\n")
+            .unwrap()
+            .1
+            .split("\nfi\n")
+            .next()
+            .unwrap();
+        let evidence = tier.find("export HYLLA_REALAPP_SHOT_DIR=").unwrap();
+        let create = tier
+            .find("step real-app-evidence mkdir -p \"$HYLLA_REALAPP_SHOT_DIR\"")
+            .unwrap();
+        let run = tier
+            .find("if [ \"$GATE_BACKEND\" = shared ]; then")
+            .unwrap();
+        assert!(evidence < create && create < run, "{tier}");
+    }
+
     /// A file a crate compiles in is a Rust change, whatever its suffix or directory; the app's
     /// own source is front end. The prebuilt backend is the map's answer, never a path pattern.
     #[test]
