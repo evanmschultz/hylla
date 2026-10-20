@@ -28,12 +28,24 @@ GUIDANCE = ('Use Bash run_in_background:true; subagents: run this in the foregro
             'session that outlives the wait, or return it to your parent. '
             'Do not return while owning a pending background run.')
 RUNNER = os.path.realpath(os.path.join(os.path.dirname(__file__), '../tools/lanes.py'))
-# Main is the queue entrypoint while a lane is under repair.
 _CHECKOUT = os.path.dirname(os.path.dirname(os.path.dirname(RUNNER)))
-_MAIN = os.path.join(os.path.dirname(os.path.dirname(_CHECKOUT)), 'main/.claude/tools/lanes.py')
-TRUSTED_RUNNERS = {RUNNER, os.path.realpath(_MAIN)}
+
+
+def trusted_runners():
+    """This checkout's runner and the main checkout's, main as git records it
+    (`worktrees.primary_checkout`): main is the queue entrypoint while a lane is under repair.
+    Asked only for a `run`, so no other command pays for the git read; unreadable, only this
+    checkout's runner is trusted."""
+    try:
+        main = worktrees.primary_checkout(_CHECKOUT)
+    except (OSError, worktrees.WorktreeError):
+        return {RUNNER}
+    return {RUNNER, os.path.realpath(os.path.join(main, '.claude', 'tools', 'lanes.py'))}
+
+
+# `shared-e2e` compiles main's e2e binaries when main moved or one is missing.
 HEAVY['lane_actions'] = {'cli', 'app', 'gate-backend', 'gate-tier', 'sim', 'pair',
-                         'reseed', 'after-merge', 'graph'}
+                         'reseed', 'after-merge', 'graph', 'shared-e2e'}
 # `new` is left out: `lanes.py run <job>` refuses a job whose lane does not exist yet, so a
 # queued mint could never start. `new` keeps its own disk and seed checks.
 
@@ -91,7 +103,7 @@ def reason(command, background, subagent=False, cwd=None):
             if rest[:1] == ['run']:
                 # `--main` changes only where the command starts; the queue admits it the same.
                 words = rest[2:] if rest[1:2] == ['--main'] else rest[1:]
-                if os.path.realpath(path) not in TRUSTED_RUNNERS:
+                if os.path.realpath(path) not in trusted_runners():
                     heavy.append(argv)
                 elif len(words) >= 2 and re.fullmatch('[a-z0-9][a-z0-9-]*', words[0]):
                     queued.append(argv)

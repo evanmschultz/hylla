@@ -83,15 +83,6 @@ def common_dir(repo):
     return os.path.realpath(d if os.path.isabs(d) else os.path.join(repo, d))
 
 
-def main_checkout(checkout):
-    """The integration checkout for `checkout`, a `pathlib.Path`: a lane's copy of a tool acts for
-    `main/` beside its lanes dir, so a tool run from any checkout in the layout acts on the same
-    one, and no tool names this machine's path to it."""
-    if checkout.parent.name == "lanes":
-        return checkout.parent.parent / "main"
-    return checkout
-
-
 def lanes_root(repo):
     """Where job worktrees live: BESIDE every working tree, never inside one.
 
@@ -277,7 +268,12 @@ def list_worktrees(repo):
 def primary_checkout(repo):
     """The main checkout's real path, as git records it: the primary worktree of an ordinary
     repository; in a bare one, which has no primary, the ONE worktree holding the default branch.
-    Refuses rather than guess, since a queued run started there acts on integration state."""
+    Refuses rather than guess, since a queued run started there acts on integration state.
+
+    The ONE rule every tool names main by, from any checkout of the repository, so a lane's copy
+    of a tool acts on the same checkout main's copy does. Never a rule on folder names: a lane
+    outside a `lanes` dir (an ordinary repository's `<name>-lanes`, a workflow's worktree) or a
+    main worktree under another name would read as its own main, or as a path that is not one."""
     entries = list_worktrees(repo)
     if entries and "bare" not in entries[0]:
         return os.path.realpath(entries[0]["worktree"])

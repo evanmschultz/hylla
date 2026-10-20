@@ -61,6 +61,33 @@ class Guard(unittest.TestCase):
                 self.assertIsNotNone(queue_guard.reason(
                     f'python3 -B .claude/tools/lanes.py {broken}', True))
 
+    def test_main_runner_is_the_main_checkout_git_records(self):
+        """A lane trusts main's runner as the queue entrypoint: main as git records it, never the
+        `main` folder beside the lanes dir. Here the default branch's worktree is `trunk`."""
+        import shutil
+        import tempfile
+        base = os.path.realpath(tempfile.mkdtemp(prefix='queue-guard-trunk-'))
+        self.addCleanup(shutil.rmtree, base, True)
+        seed, bare = os.path.join(base, 'seed'), os.path.join(base, 'bare')
+        for args in (['init', '-q', '-b', 'main', seed],
+                     ['-C', seed, '-c', 'user.name=Q', '-c', 'user.email=q@example.invalid',
+                      'commit', '-q', '--allow-empty', '-m', 'test: guard fixture'],
+                     ['clone', '-q', '--bare', seed, bare],
+                     ['-C', bare, 'worktree', 'add', '-q', os.path.join(bare, 'trunk'), 'main'],
+                     ['-C', bare, 'worktree', 'add', '-q', '--detach',
+                      os.path.join(bare, 'lanes', 'wt-x'), 'main']):
+            subprocess.run(['git', *args], check=True, capture_output=True)
+        saved = queue_guard._CHECKOUT
+        queue_guard._CHECKOUT = os.path.join(bare, 'lanes', 'wt-x')
+        try:
+            for main, trusted in (('trunk', True), ('main', False)):
+                runner = os.path.join(bare, main, '.claude', 'tools', 'lanes.py')
+                with self.subTest(main=main):
+                    got = queue_guard.reason(f'python3 -B {runner} run job -- cargo test', True)
+                    self.assertEqual(got is None, trusted, got)
+        finally:
+            queue_guard._CHECKOUT = saved
+
     def test_message_from_main_names_run_main(self):
         import tempfile
         base = tempfile.mkdtemp(prefix='queue-guard-main-')

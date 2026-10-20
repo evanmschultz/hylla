@@ -394,12 +394,28 @@ def an_old_count_says_how_old():
         shutil.rmtree(side, True)
 
 
-def a_lane_copy_counts_for_main():
-    bare = Path("/x/bare")
-    if sl.main_checkout(bare / "lanes" / "wt-a") != bare / "main":
-        fail("a lane's copy must count for main/ beside its lanes dir")
-    if sl.main_checkout(bare / "main") != bare / "main":
-        fail("main's own copy must count for itself")
+def an_unnamed_main_checkout_says_so_and_keeps_his_line():
+    """A main checkout git cannot name blanks neither part: his own line stays, and the count says
+    why it is unknown. Which checkout a lane's copy names is `worktrees_test`'s ONE MAIN CHECKOUT."""
+    side = Path(tempfile.mkdtemp(prefix="statusline-side-"))
+    try:
+        personal = side / "line.sh"
+        personal.write_text("echo his-line\n")
+        saved = sl.REPO_ERROR
+        sl.REPO_ERROR = "no single worktree holds refs/heads/main"
+        try:
+            with pointed_at(side, personal, side / "cache.json") as spawns:
+                code, out = run_main()
+                details = run_main("--details")
+        finally:
+            sl.REPO_ERROR = saved
+        want = "his-line  hygiene unknown: main checkout: no single worktree holds refs/heads/main"
+        if code or out.strip() != want or spawns.calls:
+            fail(f"an unnamed main checkout rendered {code} {out!r}, refreshes {spawns.calls}")
+        if details[0] != 1 or "main checkout" not in details[1]:
+            fail(f"--details with an unnamed main checkout: {details}")
+    finally:
+        shutil.rmtree(side, True)
 
 
 def a_cache_for_another_repo_is_not_read():
@@ -503,7 +519,8 @@ def main():
                  bare_root_junk, lanes_are_judged_by_idleness, unlanded_lanes_are_counted,
                  summary_is_short_and_silent_when_clean, main_end_to_end,
                  the_render_never_runs_git, the_detached_refresh_writes_the_cache_once,
-                 evidence_is_not_junk, an_old_count_says_how_old, a_lane_copy_counts_for_main,
+                 evidence_is_not_junk, an_old_count_says_how_old,
+                 an_unnamed_main_checkout_says_so_and_keeps_his_line,
                  a_cache_for_another_repo_is_not_read, a_git_failure_is_never_a_clean_line,
                  a_multi_line_git_error_renders_one_row, a_failing_personal_line_is_named):
         try:

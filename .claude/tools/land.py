@@ -101,8 +101,9 @@ import lanegraph  # noqa: E402
 import lanetest  # noqa: E402
 import worktrees  # noqa: E402
 
-REPO = worktrees.main_checkout(Path(__file__).resolve().parents[2])
-LANES = REPO.parent / "lanes"
+# The main checkout as git records it, so a lane's copy of this tool lands through main.
+REPO = Path(worktrees.primary_checkout(Path(__file__).resolve().parents[2]))
+LANES = Path(worktrees.lanes_root(str(REPO)))
 SUBJECT_MAX = 72
 TYPES = ("feat", "fix", "refactor", "chore", "docs", "test", "ci", "style", "perf")
 
