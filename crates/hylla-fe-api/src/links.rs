@@ -1,12 +1,12 @@
-//! What the `[[` picker offers, page by page with its total said, and what
-//! each linked file on a card reads as today.
+//! What the `[[` picker offers, one mode at a time (DL-687), page by page with
+//! its total said, and what each linked file on a card reads as today.
 //!
 //! The picker's answer is drained by cursor: every page says where it starts,
 //! how many candidates match in all, and where the next page starts, so a
 //! page that holds fewer than match is never mistaken for all of them.
 
-use hylla_settings::{BoardNames, FileTrust, SettingsDb, SettingsError};
-use hylla_work::{Changed, WorkError, WorkGraph};
+use hylla_settings::{FileTrust, SettingsDb, SettingsError};
+use hylla_work::{Changed, Sight, Subject, WorkError, WorkGraph, WorkHead};
 use serde::{Deserialize, Serialize};
 
 use crate::dto::{KanbanEntry, KanbanFreeCard};
@@ -24,6 +24,9 @@ pub enum LinksError {
     /// A page that may hold nothing answers nothing.
     #[error("a page must hold at least one candidate")]
     EmptyPage,
+    /// Comment mode lists the entries of one card, and none was named.
+    #[error("comment mode needs in_card: the card whose comments to offer")]
+    NoCardChosen,
     /// A cursor past the last candidate, which no earlier page gave.
     #[error("{cursor} is past the last of the {total} candidates")]
     BadCursor {
@@ -68,10 +71,29 @@ pub enum LinksError {
     Settings(#[from] SettingsError),
 }
 
+/// Which one kind of thing the picker shows (DL-687 item 2): its modes are
+/// never mixed in one list. People are picked with "@", never here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkMode {
+    /// Files in the open project.
+    File,
+    /// Cards on the board.
+    Card,
+    /// Comments, questions, answers and outcomes on one card, `in_card`.
+    Comment,
+}
+
 /// The picker asks for one page of what it may offer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinkCandidatesRequest {
+    /// The one kind of thing this page offers.
+    pub mode: LinkMode,
+    /// In comment mode, the card whose entries are offered, as a file's
+    /// lines are chosen inside the file (DL-687 item 3); ignored otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_card: Option<String>,
     /// The card being written on; absent while a new card is written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_id: Option<String>,
@@ -113,10 +135,12 @@ pub enum LinkCandidate {
         /// Its column.
         column: String,
     },
-    /// A comment, question, answer or outcome on the card being written on.
+    /// A comment, question, answer or outcome on the card `in_card` names.
     Comment {
         /// Its work-graph id.
         id: String,
+        /// The work-graph id of the card it is on.
+        card_id: String,
         /// `comment`, `question`, `answer` or `outcome`.
         entry: String,
         /// Who wrote it.
@@ -124,50 +148,20 @@ pub enum LinkCandidate {
         /// Its first line, as the picker shows it.
         first_line: String,
     },
-    /// A person or an agent on the card before the item being written.
-    Person {
-        /// The name they go by now, which a pick writes; an older name of
-        /// theirs finds this row as a search word, never a row of its own.
-        name: String,
-        /// Their board identity; absent when no id is known for the name,
-        /// which the picker says rather than offering it silently.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-        /// Why they are on the card: `made the card`, `wrote here` or
-        /// `sent to`, each at most once, in that order.
-        why: Vec<String>,
-    },
 }
 
-/// How many candidates match in each group, so a page that shows some of a
-/// group never reads as all of it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LinkCounts {
-    /// People and agents on the card.
-    pub people: u64,
-    /// Entries on the card.
-    pub comments: u64,
-    /// Cards on the board.
-    pub cards: u64,
-    /// Files in the open project.
-    pub files: u64,
-}
-
-/// One page of what the picker may offer: "showing `items.len()` of
-/// `total`".
+/// One page of what the picker may offer in one mode: "showing
+/// `items.len()` of `total`".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkCandidates {
-    /// This page. The groups take turns, people first, then the card's
-    /// entries, cards and files, so every group that matches is on the first
-    /// page however many files a project holds; within a group the best
-    /// match comes first.
+    /// The mode asked for; every item is of its kind.
+    pub mode: LinkMode,
+    /// This page, the best match first.
     pub items: Vec<LinkCandidate>,
     /// Where this page starts among all that match.
     pub start: u64,
     /// How many match in all.
     pub total: u64,
-    /// How many match in each group; they add up to `total`.
-    pub counts: LinkCounts,
     /// Where the next page starts; absent on the last page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<u64>,
@@ -179,8 +173,8 @@ pub struct LinkCandidates {
 
 /// How well `query` names a candidate, best first: its name starts with the
 /// query, its name holds it, or only `other` (a file's folder, an entry's
-/// writer, a person's old names) does. `None` when nothing matches. An empty query matches all
-/// alike, so the group keeps its own order.
+/// writer) does. `None` when nothing matches. An empty query matches all
+/// alike, so the list keeps its own order.
 fn rank(query: &str, name: &str, other: &str) -> Option<u8> {
     if query.is_empty() {
         return Some(0);
@@ -204,28 +198,11 @@ fn ranked(mut group: Vec<(u8, LinkCandidate)>) -> Vec<LinkCandidate> {
     group.into_iter().map(|(_, c)| c).collect()
 }
 
-/// `groups` taking turns, one candidate each per turn, a group that runs
-/// out dropping from the turns. Any prefix holds every group that has
-/// candidates left, so however small a page the limit or the phone's frame
-/// makes, the first one shows each group; the order does not depend on the
-/// page size, so the cursor stays one place in one list.
-fn in_turns(groups: Vec<Vec<LinkCandidate>>) -> Vec<LinkCandidate> {
-    let total = groups.iter().map(Vec::len).sum();
-    let mut groups: Vec<_> = groups.into_iter().map(Vec::into_iter).collect();
-    let mut out = Vec::with_capacity(total);
-    while out.len() < total {
-        for group in &mut groups {
-            out.extend(group.next());
-        }
-    }
-    out
-}
-
-/// One page of what the picker may offer for `request`: the open project's
-/// files, the board's cards, the entries on the card being written on, and
-/// the people on it before this item, since only they may be tagged. A card
-/// in a private column is offered only while writing on a private card, so
-/// a private title never lands in text others read.
+/// One page of what the picker may offer for `request`, in its one mode: the
+/// open project's files, the board's cards, or the entries on the card
+/// `in_card` names. A card in a private column, and the entries on one, are
+/// offered only while writing on a private card, so a private title or text
+/// never lands in text others read.
 ///
 /// # Errors
 /// [`LinksError`] naming the refusal.
@@ -240,155 +217,40 @@ pub async fn link_candidates(
     let query = request.query.trim().to_lowercase();
     let columns = hylla_work::board_columns(settings).await?;
     let here: Option<KanbanFreeCard> = match &request.card_id {
-        Some(card_id) => Some(kanban_card(work, card_id).await?.free_card.ok_or_else(|| {
-            LinksError::NotACard {
-                card_id: card_id.clone(),
-            }
-        })?),
+        Some(card_id) => Some(free_card(work, card_id).await?),
         None => None,
     };
-    let private_here = match (&here, &request.column) {
-        (Some(card), _) => columns.is_private(&card.column),
-        (None, Some(column)) => columns.is_private(column),
-        (None, None) => false,
-    };
+    // Offered is only what every reader of the text being written sees: the
+    // one access check decides, before any target is read (DL-691 item 3).
+    let sight = Sight::of_text_in(
+        here.as_ref()
+            .map(|card| card.column.as_str())
+            .or(request.column.as_deref()),
+        &columns,
+    );
+    let head = work.head().await?;
 
-    let project = crate::attachment_save::open_project(work, settings)
-        .await
-        .map_err(|e| LinksError::Files {
-            project: String::new(),
-            reason: e.to_string(),
-        })?
-        .project;
-    let mut files = Vec::new();
-    if let Some(project) = &project {
-        let root = camino::Utf8PathBuf::from(project.as_str());
-        let listed = tokio::task::spawn_blocking(move || hylla_ingest::project_files(&root))
-            .await
-            .map_err(|e| LinksError::Files {
-                project: project.clone(),
-                reason: e.to_string(),
-            })?
-            .map_err(|e| LinksError::Files {
-                project: project.clone(),
-                reason: e.to_string(),
-            })?;
-        files = ranked(
-            listed
-                .into_iter()
-                .filter_map(|rel| {
-                    let at = rank(&query, rel.file_name().unwrap_or_default(), rel.as_str())?;
-                    Some((
-                        at,
-                        LinkCandidate::File {
-                            path: camino::Utf8Path::new(project).join(&rel).into_string(),
-                            relative: rel.into_string(),
-                        },
-                    ))
-                })
-                .collect(),
-        );
-    }
-
-    let mut cards: Vec<(u8, String, String, String)> = work
-        .nodes_of(hylla_work::WorkNodeKind::Card)
-        .await?
-        .into_iter()
-        .filter(|c| !c.archived)
-        // A link from a card to itself goes nowhere it is not already.
-        .filter(|c| here.as_ref().is_none_or(|h| h.id != c.id.as_str()))
-        .filter_map(|c| {
-            let column = c.column?;
-            let title = c.title.unwrap_or_default();
-            Some((
-                rank(&query, &title, "")?,
-                title,
-                c.id.as_str().to_owned(),
-                column,
-            ))
-        })
-        .filter(|(_, _, _, column)| private_here || !columns.is_private(column))
-        .collect();
-    cards.sort();
-    let cards: Vec<LinkCandidate> = cards
-        .into_iter()
-        .map(|(_, title, id, column)| LinkCandidate::Card { id, title, column })
-        .collect();
-
-    let mut comments = Vec::new();
-    let mut people = Vec::new();
-    if let Some(card) = &here {
-        let entry = |e: &KanbanEntry, kind: &str| LinkCandidate::Comment {
-            id: e.id.clone(),
-            entry: kind.to_owned(),
-            author: e.author.clone(),
-            first_line: e.body.lines().next().unwrap_or_default().to_owned(),
-        };
-        let mut entries: Vec<LinkCandidate> = Vec::new();
-        for c in &card.comments {
-            entries.push(entry(c, "comment"));
-        }
-        for q in &card.questions {
-            entries.push(LinkCandidate::Comment {
-                id: q.id.clone(),
-                entry: "question".to_owned(),
-                author: q.author.clone(),
-                first_line: q
-                    .title
-                    .clone()
-                    .unwrap_or_else(|| q.body.lines().next().unwrap_or_default().to_owned()),
-            });
-            for a in &q.answers {
-                entries.push(entry(a, "answer"));
+    let (all, project) = match request.mode {
+        LinkMode::File => file_candidates(work, settings, &head, &sight, &query).await?,
+        LinkMode::Card => (card_candidates(&head, &sight, &query, here.as_ref())?, None),
+        LinkMode::Comment => {
+            let in_card = request.in_card.as_deref().ok_or(LinksError::NoCardChosen)?;
+            // Said as a card that is not there, so the refusal shows nothing
+            // a card the reader may not see holds.
+            let not_there = || LinksError::NotACard {
+                card_id: in_card.to_owned(),
+            };
+            let id = crate::parse_node_id(in_card).map_err(|_| not_there())?;
+            if !sight.sees(&head, None, Subject::Card(&id))? {
+                return Err(not_there());
             }
+            let card = match &here {
+                Some(card) if card.id == in_card => card.clone(),
+                _ => free_card(work, in_card).await?,
+            };
+            (comment_candidates(&card, &query), None)
         }
-        for o in &card.outcomes {
-            entries.push(entry(o, "outcome"));
-        }
-        comments = ranked(
-            entries
-                .into_iter()
-                .filter_map(|c| match &c {
-                    LinkCandidate::Comment {
-                        first_line, author, ..
-                    } => Some((rank(&query, first_line, author)?, c)),
-                    _ => None,
-                })
-                .collect(),
-        );
-        let names = settings.board_names().await?;
-        let card_id = crate::parse_node_id(&card.id).map_err(|_| LinksError::NotACard {
-            card_id: card.id.clone(),
-        })?;
-        // The ids the write checks a person link against, from the same rule,
-        // keyed by the name each person goes by now.
-        let ids = work.person_ids_on_card(&card_id, &names).await?;
-        people = ranked(
-            people_on(card, &names)
-                .into_iter()
-                .filter_map(|(name, why)| {
-                    // An old name finds its person, never a row of its own.
-                    let old_names = names.all_names_of(&name)[1..].join(" ");
-                    Some((
-                        rank(&query, &name, &old_names)?,
-                        LinkCandidate::Person {
-                            id: ids.get(&name).map(ToString::to_string),
-                            name,
-                            why,
-                        },
-                    ))
-                })
-                .collect(),
-        );
-    }
-
-    let counts = LinkCounts {
-        people: people.len() as u64,
-        comments: comments.len() as u64,
-        cards: cards.len() as u64,
-        files: files.len() as u64,
     };
-    let all = in_turns(vec![people, comments, cards, files]);
     let total = all.len() as u64;
     let start = request.cursor.unwrap_or(0);
     if start > total || (start == total && total > 0) {
@@ -401,10 +263,10 @@ pub async fn link_candidates(
     // Sized with `next` at its widest, so the page only shrinks once the
     // real `next` is known.
     let mut page = LinkCandidates {
+        mode: request.mode,
         items: Vec::new(),
         start,
         total,
-        counts,
         next: Some(total),
         project,
     };
@@ -434,6 +296,169 @@ pub async fn link_candidates(
     Ok(page)
 }
 
+/// The board card `card_id`, refused unless it is one.
+async fn free_card(work: &WorkGraph, card_id: &str) -> Result<KanbanFreeCard, LinksError> {
+    kanban_card(work, card_id)
+        .await?
+        .free_card
+        .ok_or_else(|| LinksError::NotACard {
+            card_id: card_id.to_owned(),
+        })
+}
+
+/// The open project's files that match `query`, best first, and the
+/// project; none when no project is open. A file in an attachments folder is
+/// offered like any other, though git or a dot name leaves its folder out of
+/// the project walk. Only files `sight` sees are offered, each asked before
+/// it is listed.
+async fn file_candidates(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    head: &WorkHead,
+    sight: &Sight,
+    query: &str,
+) -> Result<(Vec<LinkCandidate>, Option<String>), LinksError> {
+    let project = crate::attachment_save::open_project(work, settings)
+        .await
+        .map_err(|e| LinksError::Files {
+            project: String::new(),
+            reason: e.to_string(),
+        })?
+        .project;
+    let mut files = Vec::new();
+    if let Some(project) = &project {
+        let folders = hylla_work::new_file::declared_attachment_folders(settings, project).await?;
+        let folders = folders
+            .inside()
+            .iter()
+            .map(|f| camino::Utf8PathBuf::from_path_buf(f.clone()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|f| LinksError::Files {
+                project: project.clone(),
+                reason: format!("an attachments folder is not UTF-8: {}", f.display()),
+            })?;
+        let root = camino::Utf8PathBuf::from(project.as_str());
+        let listed = tokio::task::spawn_blocking(move || {
+            let mut listed = std::collections::BTreeSet::new();
+            listed.extend(hylla_ingest::project_files(&root)?);
+            for folder in &folders {
+                listed.extend(hylla_ingest::folder_files(&root, folder)?);
+            }
+            Ok::<_, hylla_ingest::WalkError>(listed)
+        })
+        .await
+        .map_err(|e| LinksError::Files {
+            project: project.clone(),
+            reason: e.to_string(),
+        })?
+        .map_err(|e| LinksError::Files {
+            project: project.clone(),
+            reason: e.to_string(),
+        })?;
+        let mut group = Vec::new();
+        for rel in listed {
+            let Some(at) = rank(query, rel.file_name().unwrap_or_default(), rel.as_str()) else {
+                continue;
+            };
+            let path = camino::Utf8Path::new(project).join(&rel);
+            if !sight.sees(head, None, Subject::ProjectFile)? {
+                continue;
+            }
+            group.push((
+                at,
+                LinkCandidate::File {
+                    path: path.into_string(),
+                    relative: rel.into_string(),
+                },
+            ));
+        }
+        files = ranked(group);
+    }
+    Ok((files, project))
+}
+
+/// The board's open cards that match `query`, best first, never `here`, the
+/// card being written on, and only those `sight` sees, each asked before its
+/// title is read.
+fn card_candidates(
+    head: &WorkHead,
+    sight: &Sight,
+    query: &str,
+    here: Option<&KanbanFreeCard>,
+) -> Result<Vec<LinkCandidate>, LinksError> {
+    let mut cards: Vec<(u8, String, String, String)> = Vec::new();
+    for id in head.ids_of(hylla_work::WorkNodeKind::Card) {
+        // A link from a card to itself goes nowhere it is not already.
+        if here.is_some_and(|h| h.id == id.as_str())
+            || !sight.sees(head, None, Subject::Card(&id))?
+        {
+            continue;
+        }
+        let c = head.node(&id)?;
+        if c.archived {
+            continue;
+        }
+        let Some(column) = c.column else { continue };
+        let title = c.title.unwrap_or_default();
+        if let Some(at) = rank(query, &title, "") {
+            cards.push((at, title, id.as_str().to_owned(), column));
+        }
+    }
+    cards.sort();
+    Ok(cards
+        .into_iter()
+        .map(|(_, title, id, column)| LinkCandidate::Card { id, title, column })
+        .collect())
+}
+
+/// The entries on `card` that match `query`, best first: its comments, each
+/// question with its answers, and its outcomes, each naming the card.
+fn comment_candidates(card: &KanbanFreeCard, query: &str) -> Vec<LinkCandidate> {
+    // As the reader sees it render: a link or a mention is its words, never
+    // its `./ref/<key>`.
+    let first_line = |text: &str| hylla_work::plain_words(text.lines().next().unwrap_or_default());
+    let entry = |e: &KanbanEntry, kind: &str| LinkCandidate::Comment {
+        id: e.id.clone(),
+        card_id: card.id.clone(),
+        entry: kind.to_owned(),
+        author: e.author.clone(),
+        first_line: first_line(&e.body),
+    };
+    let mut entries: Vec<LinkCandidate> = Vec::new();
+    for c in &card.comments {
+        entries.push(entry(c, "comment"));
+    }
+    for q in &card.questions {
+        entries.push(LinkCandidate::Comment {
+            id: q.id.clone(),
+            card_id: card.id.clone(),
+            entry: "question".to_owned(),
+            author: q.author.clone(),
+            first_line: q
+                .title
+                .as_deref()
+                .map_or_else(|| first_line(&q.body), hylla_work::plain_words),
+        });
+        for a in &q.answers {
+            entries.push(entry(a, "answer"));
+        }
+    }
+    for o in &card.outcomes {
+        entries.push(entry(o, "outcome"));
+    }
+    ranked(
+        entries
+            .into_iter()
+            .filter_map(|c| match &c {
+                LinkCandidate::Comment {
+                    first_line, author, ..
+                } => Some((rank(query, first_line, author)?, c)),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
 /// The most bytes one page may encode to: what one answer frame of the
 /// declared phone link carries, so any page the phone asks for crosses
 /// whole. `None` when no phone link is declared, where no frame bounds an
@@ -456,56 +481,6 @@ fn encoded_len(value: &impl Serialize) -> Result<usize, LinksError> {
         .map_err(|e| LinksError::Encode {
             reason: e.to_string(),
         })
-}
-
-/// Everyone on `card`, each once under the name they go by now, so an old
-/// name and its current one are one person, in the order they first appear,
-/// with why.
-fn people_on(card: &KanbanFreeCard, names: &BoardNames) -> Vec<(String, Vec<String>)> {
-    let mut people: Vec<(String, Vec<String>)> = Vec::new();
-    let mut note = |name: &str, why: &str| {
-        let name = names.current(name);
-        let at = match people.iter().position(|(n, _)| n == name) {
-            Some(at) => at,
-            None => {
-                people.push((name.to_owned(), Vec::new()));
-                people.len() - 1
-            }
-        };
-        if !people[at].1.iter().any(|w| w == why) {
-            people[at].1.push(why.to_owned());
-        }
-    };
-    note(&card.author, "made the card");
-    for name in &card.to {
-        note(name, "sent to");
-    }
-    let mut entry = |author: &str, to: &[String]| {
-        note(author, "wrote here");
-        for name in to {
-            note(name, "sent to");
-        }
-    };
-    for c in &card.comments {
-        entry(&c.author, &c.to);
-    }
-    for q in &card.questions {
-        entry(&q.author, &q.to);
-        for a in &q.answers {
-            entry(&a.author, &a.to);
-        }
-    }
-    for o in &card.outcomes {
-        entry(&o.author, &o.to);
-    }
-    for (_, why) in &mut people {
-        why.sort_by_key(|w| match w.as_str() {
-            "made the card" => 0,
-            "wrote here" => 1,
-            _ => 2,
-        });
-    }
-    people
 }
 
 /// What one linked file on a card reads as today.

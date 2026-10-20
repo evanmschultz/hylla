@@ -144,10 +144,11 @@ const props = {
 };
 
 /**
- * The first line `press` folds, checked to be the whole line and to end with
- * the drawn arrow, after every control of its own.
+ * The first line `press` folds, checked to be the whole line and to have the
+ * drawn arrow lead every control of its own: where the line cannot hold them
+ * all, the controls wrap under it, never the arrow alone.
  */
-function headEndingIn(press: HTMLElement): HTMLElement {
+function headLedByArrow(press: HTMLElement): HTMLElement {
   const head = press.closest<HTMLElement>("[data-entry-head]");
   if (head === null) throw new Error("the button is on no first line");
   expect(head.hasAttribute("data-fold-bar")).toBe(true);
@@ -155,7 +156,7 @@ function headEndingIn(press: HTMLElement): HTMLElement {
   const parts = head.querySelectorAll(
     "[data-fold-controls] button, [data-fold-controls] [role=group], [data-fold-arrow]",
   );
-  expect(parts[parts.length - 1]?.hasAttribute("data-fold-arrow")).toBe(true);
+  expect(parts[0]?.hasAttribute("data-fold-arrow")).toBe(true);
   return head;
 }
 
@@ -183,7 +184,7 @@ describe("one fold control on a card (DL-546 item 1)", () => {
     expect(body.closest("[hidden]")).toBeNull();
   });
 
-  it("folds each comment with the same arrow, at the right edge of its first line", () => {
+  it("folds each comment with the same arrow, leading the controls of its first line", () => {
     // The last comment, which the card opens on (DL-613).
     const card = boardCard();
     card.comments = [...card.comments].reverse();
@@ -194,7 +195,7 @@ describe("one fold control on a card (DL-546 item 1)", () => {
     });
     expect(arrow.getAttribute("aria-expanded")).toBe("true");
     // Its line holds who wrote it, so a folded comment still says whose it is.
-    const head = headEndingIn(arrow);
+    const head = headLedByArrow(arrow);
     expect(head.textContent).toContain("builder");
     fireEvent.click(arrow);
     expect(arrow.getAttribute("aria-expanded")).toBe("false");
@@ -202,6 +203,33 @@ describe("one fold control on a card (DL-546 item 1)", () => {
       within(entry).getByText("Plain words only.").closest("[hidden]"),
     ).not.toBeNull();
     expect(within(entry).getByText("builder").closest("[hidden]")).toBeNull();
+  });
+
+  // Layout is the browser's (the real-app tier measures it at 800x600): this
+  // says what it is asked to draw. The arrow leads, so the switch wraps under
+  // it rather than leave it alone on a line; the last control keeps clear of
+  // the focus ring at the bar's right edge.
+  it("leads a comment's Rendered and Raw switch with its fold arrow, the switch clear of the ring", () => {
+    render(
+      <KanbanCardDetail card={boardCard()} client={client()} {...props} />,
+    );
+    const entry = entryWith("bold");
+    const arrow = within(entry).getByRole("button", {
+      name: /comment by reviewer$/,
+    });
+    const head = headLedByArrow(arrow);
+    const controls = head.querySelector("[data-fold-controls]");
+    expect(controls).not.toBeNull();
+    const drawn = head.querySelector("[data-fold-arrow]")?.parentElement;
+    expect(drawn?.nextElementSibling).toBe(controls);
+    expect((controls?.getAttribute("class") ?? "").split(/\s+/)).toContain(
+      "mr-3",
+    );
+    expect(
+      within(controls as HTMLElement).getByRole("group", {
+        name: "Show comment by reviewer as",
+      }),
+    ).toBeTruthy();
   });
 
   it("offers Rendered and Raw only on text whose Markdown changes how it shows", () => {
@@ -250,7 +278,7 @@ describe("one fold control on a card (DL-546 item 1)", () => {
     expect(reasons.closest("[hidden]")).toBeNull();
   });
 
-  it("folds each question in the thread with the same arrow as a comment, at the end of its asked-by line", () => {
+  it("folds each question in the thread with the same arrow as a comment, leading its asked-by line's controls", () => {
     const shown = boardCard({
       questions: [
         {
@@ -278,7 +306,7 @@ describe("one fold control on a card (DL-546 item 1)", () => {
     expect(arrow.getAttribute("aria-label")).toBe(
       "Hide question by orchestrator",
     );
-    const head = headEndingIn(arrow);
+    const head = headLedByArrow(arrow);
     expect(head.textContent).toContain("asked by orchestrator");
     expect(reply.closest("[hidden]")).toBeNull();
     fireEvent.click(arrow);

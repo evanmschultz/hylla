@@ -98,10 +98,7 @@ import {
   linkFile,
 } from "@/modules/editor/lib/linkedFiles";
 import type { LinkPreview as LinkPreviewOpen } from "@/modules/markdown/linkSpace";
-import {
-  AtNamesContext,
-  type HeadingLevel,
-} from "@/modules/markdown/MarkdownText";
+import type { HeadingLevel } from "@/modules/markdown/MarkdownText";
 import { plainWords } from "@/modules/markdown/plainWords";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { useTap } from "@/modules/terminal/lib/useTap";
@@ -154,6 +151,7 @@ import {
   questionText,
 } from "./board";
 import { BoardNamesContext } from "./boardNames";
+import { CardRecipients } from "./CardRecipients";
 import {
   CardText,
   LinkOpenerContext,
@@ -171,7 +169,6 @@ import {
   type SendFailure,
   SendRefused,
   sendFailure,
-  typesAName,
 } from "./Composer";
 import { CopyText } from "./CopyText";
 import { everyFile, filesAsListed } from "./cardFiles";
@@ -182,8 +179,9 @@ import { useKeptLinks } from "./keptLinks";
 import {
   answerToKey,
   commentToKey,
+  type KeptRecipients,
   keepRecipients,
-  readKeptRecipients,
+  readKept,
 } from "./keptRecipients";
 import {
   type LinkedFileOpening,
@@ -213,10 +211,10 @@ import {
 import { canMarkUp } from "./markup/phoneMarkup";
 import {
   type Aliases,
-  currentName,
   defaultRecipients,
+  keptOnCard,
+  lastRecipientsChange,
   nextAfterSend,
-  onCard,
   recipientChoices,
   replyRecipients,
   respondAllDiffers,
@@ -288,10 +286,11 @@ export function answerDraftKey(cardId: string, questionId: string): string {
 
 /**
  * The first line of a thread item, a comment's or a question's: who wrote it,
- * then its controls at the right edge, the fold arrow last. The whole line
+ * then at the right edge the fold arrow leading its controls. The whole line
  * folds the item (DL-564). A long name wraps within its own room and never
  * runs under the controls; where the line is too narrow for both, the
- * controls go to the line under it, still at the right.
+ * controls go to the line under it, still at the right, the arrow leading
+ * them, so it is never alone on a line.
  */
 function EntryHead({
   children,
@@ -319,7 +318,7 @@ function EntryHead({
       >
         <p
           data-entry-by=""
-          className="min-w-0 flex-[1_1_6rem] text-small wrap-anywhere text-muted-foreground"
+          className="min-w-0 flex-[1_1_3rem] text-small wrap-anywhere text-muted-foreground"
         >
           {children}
         </p>
@@ -338,13 +337,14 @@ function EntryHead({
       what={what}
       bodyId={bodyId}
       controls={controls}
+      arrowLeads
     >
       {/* A name of one word, an agent's id among them, breaks anywhere
           rather than running out of its room. Room for a short name first,
           or the controls take the next line. */}
       <p
         data-entry-by=""
-        className="min-w-0 flex-[1_1_6rem] text-small wrap-anywhere text-muted-foreground"
+        className="min-w-0 flex-[1_1_3rem] text-small wrap-anywhere text-muted-foreground"
       >
         {children}
       </p>
@@ -719,6 +719,7 @@ const DOCK_WHAT = "comment box";
  */
 function AnswerForm({
   cardId,
+  cardTitle,
   question,
   headingId,
   client,
@@ -730,12 +731,20 @@ function AnswerForm({
   boxRef,
   dock,
   defaultTo,
+  keptTo,
+  seen,
   choices,
 }: {
   cardId: string;
+  /** The card's title, as a link to one of its own comments names it. */
+  cardTitle: string;
   question: KanbanQuestion;
   /** Who the reply goes to unless the person picks otherwise. */
   defaultTo: readonly string[];
+  /** Who a pick kept on the device goes to on the card as it is now. */
+  keptTo: (kept: KeptRecipients) => string[];
+  /** The newest recipients change on the card, kept with a pick. */
+  seen: string | null;
   /** Everyone the person may pick. */
   choices: readonly string[];
   /**
@@ -774,12 +783,13 @@ function AnswerForm({
   // Whoever asked and the default recipients, until the person picks others;
   // what they pick is kept with the text.
   const toKey = answerToKey(cardId, question.id);
-  const [to, setToShown] = useState<string[]>(
-    () => readKeptRecipients(toKey) ?? [...defaultTo],
-  );
+  // Read against the card each time: a change on it since the pick takes the
+  // names it removed off the kept list too (DL-694 item 1).
+  const [kept, setKept] = useState(() => readKept(toKey));
+  const to = kept === null ? [...defaultTo] : keptTo(kept);
   const setTo = (names: string[]): void => {
-    keepRecipients(toKey, names);
-    setToShown(names);
+    keepRecipients(toKey, names, seen);
+    setKept({ names, seen });
   };
 
   // The board keeps polling through a slow send, so the counts that matter are
@@ -815,7 +825,7 @@ function AnswerForm({
   const inFlight = useRef(false);
   const submit = async (decision?: CardDecision): Promise<void> => {
     if (inFlight.current || !sendable || closed) return;
-    if (to.length === 0 && !typesAName(text)) return;
+    if (to.length === 0) return;
     // A settings request is answered by a decision, never by words alone.
     if (asks !== (decision !== undefined)) return;
     inFlight.current = true;
@@ -1065,7 +1075,7 @@ function AnswerForm({
       previewUnder={QUESTION_LEVEL}
       maxLines={COMPOSER_MAX_LINES}
       // A settings decision carries words only.
-      linking={asks ? undefined : { links, setLinks, cardId }}
+      linking={asks ? undefined : { links, setLinks, cardId, cardTitle }}
       boxRef={boxRef}
       notices={notices}
       refused={refused}
@@ -1198,7 +1208,9 @@ function linkOpener(
                 how: "press",
               });
       }
+      // A person is not a link; what the reader may not see opens nothing.
       case "person":
+      case "unseen":
         return null;
     }
   };
@@ -1220,21 +1232,19 @@ function linkPreviewer(
 
 /**
  * What the open card gives everything in it: its files, how its links open,
- * what its link rows name them by, and who is on it.
+ * and what its link rows name them by.
  */
 function CardHost({
   files,
   openLink,
   previewLink,
   linkRows,
-  namesOnCard,
   children,
 }: {
   files: AttachmentHost;
   openLink: ((link: KanbanLink) => ((from: HTMLElement) => void) | null) | null;
   previewLink: ((link: KanbanLink) => LinkPreviewOpen | null) | null;
   linkRows: LinkRowHost | null;
-  namesOnCard: ((name: string) => boolean) | null;
   children: ReactNode;
 }): ReactElement {
   return (
@@ -1242,9 +1252,7 @@ function CardHost({
       <LinkOpenerContext.Provider value={openLink}>
         <LinkPreviewerContext.Provider value={previewLink}>
           <LinkRowContext.Provider value={linkRows}>
-            <AtNamesContext.Provider value={namesOnCard}>
-              {children}
-            </AtNamesContext.Provider>
+            {children}
           </LinkRowContext.Provider>
         </LinkPreviewerContext.Provider>
       </LinkOpenerContext.Provider>
@@ -1723,6 +1731,7 @@ export function commentDraftKey(cardId: string): string {
  */
 function CommentForm({
   cardId,
+  cardTitle,
   client,
   onSaved,
   onSending,
@@ -1733,6 +1742,8 @@ function CommentForm({
   choices,
 }: {
   cardId: string;
+  /** The card's title, as a link to one of its own comments names it. */
+  cardTitle: string;
   client: HyllaClient;
   /** The comment landed, as this node, to `sentTo`, so the board is stale. */
   onSaved: (nodeId: string, sentTo: readonly string[]) => void;
@@ -1763,7 +1774,7 @@ function CommentForm({
   const sendable = text.trim() !== "" && !sending;
   const send = async (): Promise<void> => {
     if (inFlight.current || !sendable) return;
-    if (to.length === 0 && !typesAName(text)) return;
+    if (to.length === 0) return;
     inFlight.current = true;
     setSending(true);
     setFailure(null);
@@ -1816,7 +1827,7 @@ function CommentForm({
       previewOf="your comment"
       previewUnder={SECTION_LEVEL}
       maxLines={COMPOSER_MAX_LINES}
-      linking={{ links, setLinks, cardId }}
+      linking={{ links, setLinks, cardId, cardTitle }}
       refused={
         failure !== null && (
           <SendRefused
@@ -3289,8 +3300,12 @@ export function KanbanCardDetail({
   // from the default: kept on the device with its card's comment, so another
   // card starts afresh and this one keeps it however the board is redrawn.
   const [, redrawTo] = useState(0);
-  const setCommentTo = (cardId: string, names: string[] | null): void => {
-    keepRecipients(commentToKey(cardId), names);
+  // `on` is the card as the pick was made on it: what it had seen then.
+  const setCommentTo = (
+    on: NonNullable<typeof card>,
+    names: string[] | null,
+  ): void => {
+    keepRecipients(commentToKey(on.id), names, lastRecipientsChange(on));
     redrawTo((n) => n + 1);
   };
   /**
@@ -3303,7 +3318,7 @@ export function KanbanCardDetail({
     // Rendered before focus moves, inside the press: iOS raises the keyboard
     // only for focus given while the finger's press is still being handled.
     flushSync(() => {
-      if (to !== undefined) setCommentTo(card.id, to);
+      if (to !== undefined) setCommentTo(card, to);
       setRedraw((n) => n + 1);
       setFolded(false);
     });
@@ -3315,11 +3330,11 @@ export function KanbanCardDetail({
     [recipientsDefault, participants, aliases],
   );
   const choices = recipientChoices(names, writers, person);
-  const kept = card === null ? null : readKeptRecipients(commentToKey(card.id));
+  const kept = card === null ? null : readKept(commentToKey(card.id));
   const commentRecipients =
     kept === null
-      ? defaultRecipients(names, person)
-      : [...new Set(kept.map((n) => currentName(n, names)))];
+      ? defaultRecipients(names, person, card)
+      : keptOnCard(kept, names, card);
   // Only on what someone else wrote: the reader does not respond to themself.
   // A desktop that names no reader cannot say which entries are someone
   // else's, nor leave the reader out of Respond all, so it offers neither.
@@ -3414,12 +3429,6 @@ export function KanbanCardDetail({
     () =>
       card === null ? null : { card, board: boardCards, status: linkStatus },
     [card, boardCards, linkStatus],
-  );
-  // Worked out from the card as it is now, so a name that joins later marks
-  // the words already written (C5.5).
-  const namesOnCard = useMemo(
-    () => (card === null ? null : onCard(card, aliases)),
-    [card, aliases],
   );
   const workingFolder = useWorkingFolder((s) => s.folder);
   // The project files are said from: where new ones are saved, else the
@@ -3751,7 +3760,6 @@ export function KanbanCardDetail({
       openLink={openLink}
       previewLink={previewLink}
       linkRows={linkRows}
-      namesOnCard={namesOnCard}
       files={{
         store,
         open: (attachment, opener) => setOpening({ attachment, opener }),
@@ -4034,6 +4042,19 @@ export function KanbanCardDetail({
                 />
               </div>
               {isBoardCard(card) && <DeliveryLine item={card} />}
+              {/* Who the card goes to can change after it is made (DL-681
+                  item 6); the thread records each change. */}
+              {isBoardCard(card) && !removed && (
+                <CardRecipients
+                  key={`${card.id}\n${card.version}`}
+                  card={card}
+                  choices={choices}
+                  aliases={aliases}
+                  client={client}
+                  phone={isPhoneBuild()}
+                  onChanged={afterMove}
+                />
+              )}
             </div>
             {/* The files the card was made with, or that an agent put on the
               card itself. A file the person adds goes with a comment, below,
@@ -4214,6 +4235,7 @@ export function KanbanCardDetail({
                 <AnswerForm
                   key={replyTo.id}
                   cardId={card.id}
+                  cardTitle={title}
                   question={replyTo}
                   headingId={replyName?.id ?? titleId}
                   client={client}
@@ -4226,26 +4248,37 @@ export function KanbanCardDetail({
                   boardError={boardError}
                   boxRef={dockBox}
                   dock={dock(() => pick(null))}
-                  defaultTo={replyRecipients(replyTo.author, names, person)}
+                  defaultTo={replyRecipients(
+                    replyTo.author,
+                    names,
+                    person,
+                    card,
+                  )}
+                  keptTo={(k) => keptOnCard(k, names, card)}
+                  seen={lastRecipientsChange(card)}
                   choices={choices}
                 />
               ) : (
                 <CommentForm
                   key={card.id}
                   cardId={card.id}
+                  cardTitle={title}
                   client={client}
                   boxRef={dockBox}
                   dock={dock()}
                   to={commentRecipients}
-                  setTo={(names) => setCommentTo(card.id, names)}
+                  setTo={(names) => setCommentTo(card, names)}
                   choices={choices}
                   onSending={() => setSaved(null)}
                   onSaved={(nodeId, sentTo) => {
                     // The next comment starts from the defaults again, in
                     // the order the person put them in.
                     setCommentTo(
-                      card.id,
-                      nextAfterSend(defaultRecipients(names, person), sentTo),
+                      card,
+                      nextAfterSend(
+                        defaultRecipients(names, person, card),
+                        sentTo,
+                      ),
                     );
                     setSaved({ cardId: card.id, text: "Comment saved." });
                     // Said in the header, which a short window folded for the
@@ -4293,6 +4326,7 @@ export function KanbanCardDetail({
           <PhoneMarkupSheet
             client={client}
             cardId={card.id}
+            cardTitle={title}
             choices={choices}
             defaultTo={commentRecipients}
             onSent={markupSent}
@@ -4300,6 +4334,7 @@ export function KanbanCardDetail({
           <DesktopMarkupSheet
             client={client}
             cardId={card.id}
+            cardTitle={title}
             choices={choices}
             defaultTo={commentRecipients}
             onSent={markupSent}

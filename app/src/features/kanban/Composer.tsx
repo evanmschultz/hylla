@@ -34,6 +34,8 @@ import { AddFiles } from "@/features/attachments/AddFiles";
 import {
   type HyllaClient,
   HyllaClientError,
+  type KanbanLink,
+  type LinkRequest,
   type LinkRequestTarget,
   type SavedAttachment,
 } from "@/lib/hylla";
@@ -75,22 +77,39 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
 import { flushSync } from "react-dom";
 import { formatSize, LinkMark } from "./Attachments";
-import { useBoardSessions } from "./boardNames";
+import { useBoardNames, useBoardSessions } from "./boardNames";
 import { CardText, ShownAsSwitch } from "./CardText";
 import { HELD_SEND } from "./heldSend";
 import {
   type ComposerLinking,
   LinkPicker,
   linkMarkdown,
+  linksInText,
   nextKey,
   opensPicker,
   putInBox,
 } from "./LinkPicker";
+import { MentionMirror } from "./MentionMirror";
+import {
+  MentionList,
+  mentionMatches,
+  mentionOptionId,
+  mentionQuery,
+  opensMention,
+} from "./MentionPicker";
+import {
+  fromShown,
+  mentionWords,
+  putMention,
+  relinkRestored,
+  viewMentions,
+} from "./mentionView";
 
 /** Marks every composer, so the card treats typing in any of them alike. */
 export const COMPOSER = "[data-composer]";
@@ -591,8 +610,8 @@ export function SendRefused({
 }
 
 /**
- * Who a composer's text goes to (DL-554, DL-619 item 1): picked in the
- * interface, and anyone the text names as `@name`, which the desktop adds.
+ * Who a composer's text goes to (DL-554, DL-681): picked in the "To" row, or
+ * with "@" in the box. Nothing is read out of the text.
  */
 export interface ComposerRecipients {
   /** Who it goes to now, in the order picked. */
@@ -609,20 +628,61 @@ const NO_RECIPIENTS: ComposerRecipients = {
   onChange: () => {},
 };
 
-/**
- * Says, beside the "To" row, why Send waits when no one is picked, and the
- * other way to address it (DL-619 item 1).
- */
-export const PICK_RECIPIENT = "Pick who gets this, or type @name.";
+const NO_NAMES: readonly string[] = [];
+
+/** A draft's mentions, as its preview draws them. */
+function draftMentions(linking: ComposerLinking | undefined): KanbanLink[] {
+  return (linking?.links ?? []).flatMap((l): KanbanLink[] =>
+    l.target.kind === "person"
+      ? [
+          {
+            key: l.key,
+            target: {
+              kind: "person",
+              id: l.target.id ?? "",
+              name: l.target.name,
+            },
+          },
+        ]
+      : [],
+  );
+}
 
 /**
- * Whether `text` types an `@name` the desktop may address it to: an `@` at
- * the start of a word, before a letter or digit. Only lets Send wake; the
- * desktop alone decides who a name is, and refuses one nobody has.
+ * `text` with each mention `links` holds of a name in `names` back to plain
+ * words, and the links that are left: a name taken off "To" is no longer
+ * mentioned, so no highlight stands for someone it does not go to.
  */
-export function typesAName(text: string): boolean {
-  return /(^|[\s(["'])@[A-Za-z0-9]/.test(text);
+export function unmention(
+  text: string,
+  links: readonly LinkRequest[],
+  names: readonly string[],
+): { text: string; links: LinkRequest[] } {
+  let out = text;
+  const kept: LinkRequest[] = [];
+  for (const link of links) {
+    const t = link.target;
+    if (t.kind !== "person" || !names.includes(t.name)) {
+      kept.push(link);
+      continue;
+    }
+    const end = `](./ref/${link.key})`;
+    const at = out.indexOf(end);
+    const open = at < 0 ? -1 : out.lastIndexOf("[", at);
+    if (open >= 0)
+      out =
+        out.slice(0, open) +
+        out.slice(open + 1, at) +
+        out.slice(at + end.length);
+  }
+  return { text: out, links: kept };
 }
+
+/**
+ * Says, beside the "To" row, why Send waits when no one is picked, and the
+ * other way to pick (DL-681 item 1).
+ */
+export const PICK_RECIPIENT = "Pick who gets this, or type @ to pick a name.";
 
 /** Every name, in words: "a", "a and b", "a, b and c". */
 export function namesInWords(names: readonly string[]): string {
@@ -1534,17 +1594,14 @@ export function Composer({
   linking,
 }: ComposerProps): ReactElement {
   const boxId = useId();
-  // A typed @name addresses too (DL-619 item 1); the desktop resolves it and
-  // refuses one nobody has, keeping the text.
-  // Never while a send is on its way: Send stays pressable then
+  // Only who is picked is sent to: nothing is read out of the text (DL-681
+  // item 2). Never while a send is on its way: Send stays pressable then
   // (`aria-disabled`), and a second press must send nothing.
   const sendable =
     callerSendable &&
     heldWhy === undefined &&
     !sending &&
-    (recipients === undefined ||
-      recipients.picked.length > 0 ||
-      typesAName(text));
+    (recipients === undefined || recipients.picked.length > 0);
   const workingFolder = useWorkingFolder((s) => s.folder);
   const box = useRef<HTMLTextAreaElement | null>(null);
   const phone = isPhoneBuild();
@@ -1583,6 +1640,7 @@ export function Composer({
     tap.onClick(e);
   };
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (mentionKey(e)) return;
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       if (sendable && !closed) onSend();
@@ -1636,8 +1694,18 @@ export function Composer({
     }
     wasSending.current = sending;
   }, [sending, text, phone]);
+  // The box shows each picked mention as its name; `text` keeps its link
+  // (`mentionView.ts`). Every place in the box is a place in `view.shown`.
+  const linkList = linking?.links;
+  const view = useMemo(
+    () => viewMentions(text, linkList ?? []),
+    [text, linkList],
+  );
+  const fromBox = (value: string): string => fromShown(text, view, value);
+  // The names' highlight lies under the box, so the box goes clear.
+  const highlighted = view.spans.length > 0 && !previewing;
   const mark = (m: MarkdownMark) => (): void => {
-    if (box.current !== null) setText(applyMark(box.current, m));
+    if (box.current !== null) setText(fromBox(applyMark(box.current, m)));
   };
   // Where the `[[` that opened the picker starts, while it is open.
   const [linkAt, setLinkAt] = useState<number | null>(null);
@@ -1645,23 +1713,186 @@ export function Composer({
   // An input method's text is never a typed `[`: held until the input that
   // commits it has passed, which WebKit sends after `compositionend`.
   const composing = useRef(false);
+  // The "@" picker (DL-681): where its "@" is and where the caret was last,
+  // while it is open, and which of its names is chosen.
+  const [mention, setMention] = useState<{ at: number; caret: number } | null>(
+    null,
+  );
+  const [mentionActive, setMentionActive] = useState(0);
+  // The names a pick put on "To" that were not on it before: a mention of
+  // one edited into plain words takes it off again, while a name on "To" by
+  // default or by hand stays (DL-681).
+  const pickAdded = useRef(new Set<string>());
+  const mentionChoices = recipients?.choices ?? NO_NAMES;
+  // Older names find the one they lead to, as the "To" list's names do.
+  const mentionAliases = useBoardNames().aliases;
+  const mentionQueryNow =
+    mention === null
+      ? null
+      : mentionQuery(view.shown, mention.at, mention.caret);
+  const mentionNames =
+    mentionQueryNow === null
+      ? NO_NAMES
+      : mentionMatches(mentionChoices, mentionAliases, mentionQueryNow);
+  const mentionOpen =
+    mention !== null && mentionNames.length > 0 && !closed && !previewing;
+  const mentionListId = `${boxId}-mention`;
+  const mentionChosen = Math.min(mentionActive, mentionNames.length - 1);
+  // Follows the caret: the list is the "@" word's, and goes once the caret
+  // leaves it, or once what is typed there matches no one. It never takes
+  // the key that does that: the box already has it.
+  const followMention = (value: string, caret: number): void => {
+    if (mention === null) return;
+    const q = mentionQuery(value, mention.at, caret);
+    if (
+      q === null ||
+      mentionMatches(mentionChoices, mentionAliases, q).length === 0
+    ) {
+      setMention(null);
+      return;
+    }
+    if (q !== mentionQueryNow) setMentionActive(0);
+    setMention({ at: mention.at, caret });
+  };
   const onBoxChange = (e: {
     target: HTMLTextAreaElement;
     nativeEvent: Event;
   }) => {
     if (sending) return;
     const next = e.target.value;
+    const caret = e.target.selectionStart;
+    const typedKey =
+      !closed &&
+      !composing.current &&
+      (e.nativeEvent as Partial<InputEvent>).isComposing !== true;
     if (
       linking !== undefined &&
       linkAt === null &&
-      !closed &&
-      !composing.current &&
-      (e.nativeEvent as Partial<InputEvent>).isComposing !== true &&
-      opensPicker(text, next, e.target.selectionStart)
+      typedKey &&
+      opensPicker(view.shown, next, caret)
     ) {
-      setLinkAt(e.target.selectionStart - 2);
+      setMention(null);
+      setLinkAt(caret - 2);
+    } else if (
+      linking !== undefined &&
+      recipients !== undefined &&
+      linkAt === null &&
+      typedKey &&
+      opensMention(view.shown, next, caret) &&
+      mentionChoices.length > 0
+    ) {
+      setMention({ at: caret - 1, caret });
+      setMentionActive(0);
+    } else {
+      followMention(next, caret);
     }
-    setText(next);
+    // An Undo or Redo that writes a pick's name back brings its link back
+    // with it (DL-681 item 6); typing the same name is typed text.
+    const step = (e.nativeEvent as Partial<InputEvent>).inputType;
+    const { text: nextText, names: back } =
+      linking !== undefined &&
+      (step === "historyUndo" || step === "historyRedo")
+        ? relinkRestored(fromBox(next), linking.links, view.shown, next)
+        : { text: fromBox(next), names: NO_NAMES };
+    setText(nextText);
+    dropUnmentioned(nextText, back);
+  };
+  // Each name a pick added whose every mention `nextText` no longer holds
+  // comes off "To". One whose pick is gone from the links, sent or
+  // discarded, is forgotten: "To" may hold it again by hand. Each name in
+  // `back`, linked again by an Undo or Redo, is on "To" again: one not on
+  // it lost its place only to the edit the step took back.
+  const dropUnmentioned = (
+    nextText: string,
+    back: readonly string[] = NO_NAMES,
+  ): void => {
+    if (recipients === undefined || linking === undefined) return;
+    const named = (held: readonly LinkRequest[]) =>
+      new Set(
+        held.flatMap((l) =>
+          l.target.kind === "person" ? [l.target.name] : [],
+        ),
+      );
+    const picked = named(linking.links);
+    const still = named(linksInText(nextText, linking.links));
+    const gone: string[] = [];
+    for (const name of pickAdded.current) {
+      if (still.has(name)) continue;
+      pickAdded.current.delete(name);
+      if (picked.has(name)) gone.push(name);
+    }
+    const next = recipients.picked.filter((n) => !gone.includes(n));
+    let changed = next.length !== recipients.picked.length;
+    for (const name of back) {
+      if (next.includes(name)) continue;
+      pickAdded.current.add(name);
+      next.push(name);
+      changed = true;
+    }
+    if (changed) recipients.onChange(next);
+  };
+  const onBoxSelect = (e: { currentTarget: HTMLTextAreaElement }): void => {
+    const b = e.currentTarget;
+    if (mention !== null && b.selectionStart !== mention.caret)
+      followMention(b.value, b.selectionStart);
+  };
+  const pickMention = (name: string): void => {
+    const b = box.current;
+    if (b === null || mention === null || linking === undefined) return;
+    const from = mention.at;
+    const to = Math.max(from + 1, mention.caret);
+    setMention(null);
+    const key = nextKey(linking.links, text);
+    const spaced = /\s/.test(b.value[to] ?? "") ? "" : " ";
+    const words = mentionWords(name);
+    b.focus();
+    // The box takes the name as one typed edit, so one Undo takes it out;
+    // the text keeps the link the name stands for.
+    putInBox(b, from, to, `${words}${spaced}`);
+    setText(putMention(text, view, from, to, linkMarkdown(words, key), spaced));
+    linking.setLinks((was) => [
+      ...was,
+      { key, target: { kind: "person", name } },
+    ]);
+    if (recipients !== undefined && !recipients.picked.includes(name)) {
+      pickAdded.current.add(name);
+      recipients.onChange([...recipients.picked, name]);
+    }
+  };
+  // The keys the "@" list uses while it is open; any other goes to the box.
+  // Answers whether the key was the list's.
+  const mentionKey = (e: KeyboardEvent<HTMLTextAreaElement>): boolean => {
+    if (!mentionOpen || e.nativeEvent.isComposing) return false;
+    const step = (by: number) => {
+      e.preventDefault();
+      setMentionActive(
+        (mentionChosen + by + mentionNames.length) % mentionNames.length,
+      );
+    };
+    switch (e.key) {
+      case "ArrowDown":
+        step(1);
+        return true;
+      case "ArrowUp":
+        step(-1);
+        return true;
+      case "Enter":
+      case "Tab": {
+        if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return false;
+        e.preventDefault();
+        const name = mentionNames[mentionChosen];
+        if (name !== undefined) pickMention(name);
+        return true;
+      }
+      case "Escape":
+        // The card closes on Escape too; this one is the list's.
+        e.preventDefault();
+        e.stopPropagation();
+        setMention(null);
+        return true;
+      default:
+        return false;
+    }
   };
   // The `[[` still where it was, or the box's end when the text moved under
   // the picker.
@@ -1672,15 +1903,26 @@ export function Composer({
   const pickLink = (label: string, target: LinkRequestTarget): void => {
     const b = box.current;
     if (b === null || linking === undefined || linkAt === null) return;
-    const key = nextKey(linking.links, b.value);
+    const key = nextKey(linking.links, text);
     const [from, to] = linkSpan(b, linkAt);
     // Where the `[[` went, the link starts a word of its own: run on to the
     // text before it, its label read as part of that word.
     const apart = from > 0 && from === to && !/\s/.test(b.value[from - 1]);
+    const lead = apart ? " " : "";
     setLinkAt(null);
     b.focus();
+    // The box takes the link's words as one typed edit, so one Undo takes
+    // them out; the text keeps the link they stand for (`mentionView.ts`).
+    putInBox(b, from, to, `${lead}${label}`);
     setText(
-      putInBox(b, from, to, `${apart ? " " : ""}${linkMarkdown(label, key)}`),
+      putMention(
+        text,
+        view,
+        from,
+        to,
+        `${lead}${linkMarkdown(label, key)}`,
+        "",
+      ),
     );
     linking.setLinks((was) => [...was, { key, target }]);
   };
@@ -1692,7 +1934,7 @@ export function Composer({
     b.focus();
     const [, after] = linkSpan(b, at);
     if (query === "") b.setSelectionRange(after, after);
-    else setText(putInBox(b, after, after, query));
+    else setText(fromBox(putInBox(b, after, after, query)));
   };
   // Declared on the box and its preview only: a field beside them, such as a
   // new card's title, is plain text and gets no Markdown keys.
@@ -1755,10 +1997,31 @@ export function Composer({
   );
 
   const pinned = fold !== undefined;
-  const picker = useToPicker(recipients ?? NO_RECIPIENTS, box);
-  const toRow = recipients !== undefined && !closed && (
+  // A name taken off "To" is mentioned no more: its mentions go back to
+  // plain words, so a highlight never stands for someone it does not go to.
+  const toRecipients: ComposerRecipients | undefined =
+    recipients === undefined
+      ? undefined
+      : {
+          ...recipients,
+          onChange: (next) => {
+            const gone = recipients.picked.filter((n) => !next.includes(n));
+            // Taken off by hand: put back, it is on "To" by hand.
+            for (const n of gone) pickAdded.current.delete(n);
+            if (gone.length > 0 && linking !== undefined) {
+              const left = unmention(text, linking.links, gone);
+              if (left.links.length !== linking.links.length) {
+                setText(left.text);
+                linking.setLinks(left.links);
+              }
+            }
+            recipients.onChange(next);
+          },
+        };
+  const picker = useToPicker(toRecipients ?? NO_RECIPIENTS, box);
+  const toRow = toRecipients !== undefined && !closed && (
     <ToRow
-      recipients={recipients}
+      recipients={toRecipients}
       picker={picker}
       disabled={sending}
       oneLine={pinned}
@@ -2124,10 +2387,12 @@ export function Composer({
   useLayoutEffect(() => {
     const form = top?.parentElement;
     const area = form?.parentElement;
-    const shown = form?.querySelector<HTMLElement>("[data-link-picker]");
+    const shown = form?.querySelector<HTMLElement>(
+      "[data-link-picker], [data-mention-picker]",
+    );
     if (
       !pinned ||
-      !linkOpen ||
+      !(linkOpen || mentionOpen) ||
       form == null ||
       area == null ||
       shown == null ||
@@ -2137,7 +2402,9 @@ export function Composer({
       return;
     }
     const fitList = () => {
-      const list = shown.querySelector<HTMLElement>("[cmdk-list]");
+      const list = shown.querySelector<HTMLElement>(
+        "[cmdk-list], [role=listbox]",
+      );
       if (list === null || list.offsetHeight === 0) return;
       const ceiling = heldFoot(shown, area);
       const floor =
@@ -2162,7 +2429,7 @@ export function Composer({
     observer.observe(shown);
     observer.observe(area);
     return () => observer.disconnect();
-  }, [pinned, linkOpen, top, held, heldHeight]);
+  }, [pinned, linkOpen, mentionOpen, top, held, heldHeight]);
   // A refused send is said over the box: in the pinned area both show, or
   // the box with the kept text is pushed out of sight under the words. Again
   // as either changes size, as the refusal's own lines settle.
@@ -2258,7 +2525,11 @@ export function Composer({
         lineShown ? "flex min-w-0 shrink" : "hidden max-w-[55%] min-w-0 shrink"
       }
     >
-      <ToLine recipients={recipients} picker={picker} disabled={sending} />
+      <ToLine
+        recipients={toRecipients ?? recipients}
+        picker={picker}
+        disabled={sending}
+      />
     </span>
   );
   // Every name, the box's description, so a screen reader hears who it goes
@@ -2402,14 +2673,19 @@ export function Composer({
         hidden={fold?.folded === true}
         className="flex flex-col gap-1.5"
       >
-        <div ref={declareKeys} data-composer-box="" className="flex flex-col">
+        <div
+          ref={declareKeys}
+          data-composer-box=""
+          className="relative flex flex-col"
+        >
+          {highlighted && <MentionMirror box={box} view={view} />}
           <Textarea
             id={boxId}
             ref={attachBox}
             aria-labelledby={
               namedBy === undefined ? undefined : `${boxId}-to ${namedBy.id}`
             }
-            value={text}
+            value={view.shown}
             // Held while its text is sent, never disabled: WebKit moves focus
             // off a focused box that is disabled, to the page, and enabling
             // it again brings none back, so on the phone the keyboard and the
@@ -2425,9 +2701,18 @@ export function Composer({
                 composing.current = false;
               }, 0);
             }}
-            // The list is the picker's own combobox; a textbox may carry
-            // no `aria-expanded` (axe `aria-allowed-attr`).
+            // The `[[` list is the picker's own combobox; a textbox may carry
+            // no `aria-expanded` (axe `aria-allowed-attr`). The "@" list is
+            // the box's: it keeps focus, and names the chosen name.
             aria-haspopup={linking === undefined ? undefined : "listbox"}
+            aria-autocomplete={mentionOpen ? "list" : undefined}
+            aria-controls={mentionOpen ? mentionListId : undefined}
+            aria-activedescendant={
+              mentionOpen
+                ? mentionOptionId(mentionListId, mentionChosen)
+                : undefined
+            }
+            onSelect={onBoxSelect}
             onKeyDown={onKeyDown}
             aria-readonly={sending || undefined}
             aria-busy={sending || undefined}
@@ -2447,7 +2732,7 @@ export function Composer({
             // Brought into view clear of the pinned label line and "To" row.
             // Held, its words are not faded: they stay readable at AA while
             // they send, and Send's own label already says it is sending.
-            className="min-h-0 scroll-mt-[var(--composer-top,0px)] px-4 aria-busy:cursor-progress"
+            className={`min-h-0 scroll-mt-[var(--composer-top,0px)] px-4 aria-busy:cursor-progress ${highlighted ? "relative bg-transparent" : ""}`}
             hidden={previewing}
           />
           {previewing && (
@@ -2485,11 +2770,27 @@ export function Composer({
               {text.trim() === "" ? (
                 <p className="text-muted-foreground">Nothing to preview yet.</p>
               ) : (
-                <CardText text={text} shownAs="rendered" under={previewUnder} />
+                // Its mentions drawn as the card will draw them.
+                <CardText
+                  text={text}
+                  shownAs="rendered"
+                  under={previewUnder}
+                  links={draftMentions(linking)}
+                />
               )}
             </section>
           )}
         </div>
+        {mentionOpen && (
+          <MentionList
+            id={mentionListId}
+            names={mentionNames}
+            active={mentionChosen}
+            phone={phone}
+            listMax={linkListMax}
+            onPick={pickMention}
+          />
+        )}
         {/* Beside the box, not in it: the phone's bar of Markdown keys is
             declared on the box and has nothing to do in the picker. */}
         {linking !== undefined && linkAt !== null && !closed && (

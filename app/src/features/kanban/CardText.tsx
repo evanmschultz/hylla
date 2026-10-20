@@ -36,14 +36,16 @@ export const LinkPreviewerContext = createContext<NonNullable<
   LinkScope["previewer"]
 > | null>(null);
 
+/** Where no card opens links: each is only its words. */
+const opensNothing = (): null => null;
+
 /**
  * The card's title stays the top heading: a heading inside card text goes
  * below the heading the text sits under, so it never competes with it.
  *
  * @param inline one line inside a heading: no paragraph box, no heading
  * @param under the level of the heading the text sits under
- * @param links what this piece's text links to; absent for text that is no
- *   item yet (a draft), whose links open nothing
+ * @param links what this piece's text links to; a draft's opens nothing
  */
 export function CardText({
   text,
@@ -61,11 +63,17 @@ export function CardText({
   const opener = useContext(LinkOpenerContext);
   const previewer = useContext(LinkPreviewerContext);
   // Always set, so text never takes the links of an item drawn around it.
+  // Where nothing opens a link, the links are still the item's, so its
+  // mentions are still drawn as mentions.
   const scope = useMemo(
     () =>
-      links === undefined || links.length === 0 || opener === null
+      links === undefined || links.length === 0
         ? null
-        : { links, opener, ...(previewer === null ? {} : { previewer }) },
+        : {
+            links,
+            opener: opener ?? opensNothing,
+            ...(previewer === null ? {} : { previewer }),
+          },
     [links, opener, previewer],
   );
   const Box = inline ? "span" : "div";

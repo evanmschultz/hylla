@@ -351,8 +351,22 @@ fn due_events(
                 })
             };
             let said = item.words(|id| head.line_name(id, sees(id)))?;
+            // A card the reader was added to later is their one notice, so it
+            // names who added them (DL-688 item 1).
+            let adder = match item.kind {
+                WorkNodeKind::Card => added_by(head, &card_id, &me)?,
+                _ => None,
+            };
             events.push(event(
-                head, &item, &said, &card, &card_key, &title, again, files,
+                head,
+                &item,
+                &said,
+                &card,
+                &card_key,
+                &title,
+                again,
+                files,
+                adder.as_deref(),
             )?);
         }
     }
@@ -360,8 +374,35 @@ fn due_events(
     Ok(events)
 }
 
+/// Who last added a reader going by `me` to `card`'s own recipients, from
+/// the newest recipients line on it that adds them; `None` when no line does,
+/// as for a reader the card was made for.
+fn added_by(
+    head: &WorkHead,
+    card: &NodeId,
+    me: &impl Fn(&str) -> bool,
+) -> Result<Option<String>, WorkError> {
+    let mut newest: Option<(Option<String>, WorkNode)> = None;
+    for id in head.sources_into(card, WorkEdgeKind::On) {
+        let line = head.node(&id)?;
+        let adds = matches!(
+            &line.change,
+            Some(BoardChange::Recipients { added, .. }) if added.iter().any(|a| me(a))
+        );
+        if !adds {
+            continue;
+        }
+        let at = line.sent_at.clone();
+        if newest.as_ref().is_none_or(|(was, _)| at >= *was) {
+            newest = Some((at, line));
+        }
+    }
+    Ok(newest.map(|(_, line)| line.author.as_str().to_owned()))
+}
+
 /// The event for `item` on `card`, which it names as `title`; `said` is what
-/// a board change line says to this reader.
+/// a board change line says to this reader, and `adder` who added this
+/// reader to the card's own recipients after it was made.
 #[allow(clippy::too_many_arguments)]
 fn event(
     head: &WorkHead,
@@ -372,6 +413,7 @@ fn event(
     title: &str,
     again: bool,
     files: usize,
+    adder: Option<&str>,
 ) -> Result<ChannelEvent, WorkError> {
     let who = item.author.as_str();
     let mut meta = BTreeMap::from([
@@ -382,7 +424,10 @@ fn event(
     let (kind, first, rest) = match item.kind {
         WorkNodeKind::Card => (
             "card",
-            format!("{who} made card {card_key}: {title}"),
+            match adder {
+                Some(adder) => format!("{adder} added you to card {card_key}: {title}"),
+                None => format!("{who} made card {card_key}: {title}"),
+            },
             item.body.clone(),
         ),
         // A board change: the line says what changed. A card leaving the
@@ -1100,6 +1145,95 @@ mod tests {
             events[0].content,
             "developer changed c1 \"Title c1\":\nMoved from Drafts to Ready.\n\nTitle c1\nthe draft text"
         );
+    }
+
+    /// A recipient added to a card later is told exactly once, by the card
+    /// itself, naming who added them, and is not sent the change line too
+    /// (DL-688 item 1). Removed, they hear nothing more: not the line, not
+    /// the card again (DL-688 item 2). One added and removed before the next
+    /// look is told nothing.
+    #[tokio::test]
+    async fn an_added_recipient_is_told_once_and_a_removed_one_hears_nothing_more() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: names(&["planner"]),
+            })
+            .await
+            .expect("recipients");
+        let declared = hylla_work::board_columns(&settings)
+            .await
+            .expect("columns")
+            .declared()
+            .expect("declared");
+        let make = |key: &str| NewCard {
+            key: key.to_owned(),
+            author: author("developer"),
+            title: format!("Title {key}"),
+            column: "ready".to_owned(),
+            body: format!("body of {key}"),
+            to: names(&["planner"]),
+        };
+        let on = work.create_card(make("c1"), &declared).await.expect("card");
+        let brief = work.create_card(make("c2"), &declared).await.expect("card");
+        comment(&work, &on, "early", "planner", &["developer"]).await;
+        let board = hylla_work::Board::new(&work, &settings);
+        let developer = author(hylla_work::DEVELOPER);
+
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
+        assert!(take(&mut watcher).await.is_empty(), "not a recipient yet");
+
+        let on = board
+            .set_recipients(&on, &developer, names(&["planner", "orchestrator"]))
+            .await
+            .expect("added");
+        let brief = board
+            .set_recipients(&brief, &developer, names(&["planner", "orchestrator"]))
+            .await
+            .expect("added");
+        board
+            .set_recipients(&brief, &developer, names(&["planner"]))
+            .await
+            .expect("removed before it was told");
+        let events = take(&mut watcher).await;
+        assert_eq!(events.len(), 1, "one notice, the card itself: {events:?}");
+        assert_eq!(events[0].meta["kind"], "card");
+        assert_eq!(events[0].meta["item_id"], on.id.to_string());
+        assert_eq!(
+            events[0].content,
+            "developer added you to card c1: Title c1\nbody of c1"
+        );
+        assert!(take(&mut watcher).await.is_empty(), "told once");
+
+        let mut fresh = Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
+        let again = take(&mut fresh).await;
+        assert_eq!(
+            again
+                .iter()
+                .map(|e| e.meta["item_id"].clone())
+                .collect::<Vec<_>>(),
+            [on.id.to_string()],
+            "a new session is offered only the card, until it is received"
+        );
+        work.record_receipt(&on.id, &author("orchestrator"), ReceiptStage::Received)
+            .await
+            .expect("received");
+
+        board
+            .set_recipients(&on, &developer, names(&["planner"]))
+            .await
+            .expect("removed");
+        comment(&work, &on, "later", "developer", &["planner"]).await;
+        assert!(
+            take(&mut watcher).await.is_empty(),
+            "a removed recipient hears nothing more"
+        );
+        let mut fresh = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        assert!(take(&mut fresh).await.is_empty(), "nor in a new session");
     }
 
     /// Nothing on a card in a column that is the person's alone reaches the

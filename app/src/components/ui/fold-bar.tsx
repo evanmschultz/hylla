@@ -105,6 +105,12 @@ type FoldBarProps = Omit<
   ofId?: string;
   /** Controls of the bar's own, before the arrow; a press on one never folds. */
   controls?: ReactNode;
+  /**
+   * The arrow leads the controls in place of ending them, for a line whose
+   * controls may not fit beside its words: they wrap under the arrow, so it
+   * never stands alone on a line of its own.
+   */
+  arrowLeads?: boolean;
   pressTestId?: string;
   pressClassName?: string;
   /**
@@ -131,6 +137,7 @@ export function FoldBar({
   bodyId,
   ofId,
   controls,
+  arrowLeads = false,
   pressTestId,
   pressClassName,
   bleed = true,
@@ -143,6 +150,11 @@ export function FoldBar({
   const tap = barTap(useTap(onToggle));
   const hasControls =
     controls !== undefined && controls !== null && controls !== false;
+  const drawnArrow = (
+    <span className="flex size-(--touch-target) shrink-0 items-center justify-center">
+      <FoldArrow folded={folded} foldsTo={foldsTo} className="size-5" />
+    </span>
+  );
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the bar's one button is the size of all of it; its Enter, Space and press end in a click that reaches here, and a press on the words or the arrow drawn above it does too
     <div
@@ -201,26 +213,39 @@ export function FoldBar({
           control, they wrap among themselves, each line at the right, and the
           arrow stays last. Where even the widest control leaves the arrow no
           room beside it, the arrow takes the line under them, still at the
-          right, rather than be drawn over one. The controls' own row is
-          never narrower than its widest control (`min-w-min`), so no control
-          overflows it: a row lined up at its right end pushes what overflows
-          it out past its left edge, out of the bar and its card. */}
-      <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-y-1">
+          right, rather than be drawn over one. With `arrowLeads` the arrow
+          comes first instead and never leaves the controls' side: they
+          narrow and wrap among themselves beside it, so the row is as wide as
+          the arrow and every control, and goes under the words whole where
+          the line cannot hold it. The controls' own row is never narrower
+          than its widest control (`min-w-min`), so no control overflows it: a
+          row lined up at its right end pushes what overflows it out past its
+          left edge, out of the bar and its card. */}
+      <div
+        className={cn(
+          "ml-auto flex max-w-full shrink-0 justify-end gap-y-1",
+          // Leading, the arrow sits level with the controls' first line,
+          // not between their lines where they wrap.
+          arrowLeads ? "flex-nowrap items-start" : "flex-wrap items-center",
+        )}
+      >
+        {arrowLeads && drawnArrow}
         {/* Above the button, so each takes its own press. Their room on the
-            right is the gap before the arrow, and with the arrow under them
-            it keeps them clear of the ring at the bar's edge and ends them
-            where the arrow ends. */}
+            right keeps them clear of the ring at the bar's edge: the gap
+            before the arrow when it ends them, the bar's edge when it leads
+            them or sits under them. */}
         {hasControls && (
           <div
             data-fold-controls=""
-            className="pointer-events-auto mr-3 flex min-w-min grow basis-0 flex-wrap items-center justify-end gap-x-3 gap-y-1"
+            className={cn(
+              "pointer-events-auto mr-3 flex min-w-min flex-wrap items-center justify-end gap-x-3 gap-y-1",
+              arrowLeads ? "shrink" : "grow basis-0",
+            )}
           >
             {controls}
           </div>
         )}
-        <span className="flex size-(--touch-target) shrink-0 items-center justify-center">
-          <FoldArrow folded={folded} foldsTo={foldsTo} className="size-5" />
-        </span>
+        {!arrowLeads && drawnArrow}
       </div>
     </div>
   );

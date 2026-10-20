@@ -1622,3 +1622,257 @@ async fn cards_queued_in_one_column_under_a_brief_lock_all_land_within_the_polic
     }
     assert_eq!(order.len(), QUEUED_CARDS, "{order:?}");
 }
+
+/// A card's own recipients change after it is made (DL-681 item 6), each
+/// add and remove with a thread line naming who did it (DL-688 item 3). The
+/// line never goes to whom it adds or removes: the card itself is an added
+/// recipient's one notice, and a removed one hears nothing more. One who
+/// already received the card and is added back is told by the line, once.
+/// The list it already has writes nothing; a card changed since it was read
+/// is refused.
+#[tokio::test]
+async fn a_cards_recipients_change_with_a_line_naming_who() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let c = card(&s, "r", "backlog").await;
+    assert!(c.to.is_empty());
+
+    let added = board
+        .set_recipients(
+            &now(&s, &c).await,
+            &developer(),
+            vec!["planner".to_owned(), "builder".to_owned()],
+        )
+        .await
+        .expect("added");
+    assert_eq!(added.to, ["planner", "builder"]);
+    let said = lines(&s, &c).await;
+    assert_eq!(said.len(), 1, "one line");
+    assert_eq!(said[0].author.as_str(), "developer");
+    assert_eq!(said[0].body, "Added planner and builder.");
+    assert_eq!(
+        said[0].change,
+        Some(BoardChange::Recipients {
+            added: vec!["planner".to_owned(), "builder".to_owned()],
+            removed: Vec::new(),
+        })
+    );
+    assert_eq!(said[0].to, ["orchestrator"], "the defaults hear of it");
+
+    let swapped = board
+        .set_recipients(
+            &added,
+            &developer(),
+            vec!["planner".to_owned(), "orchestrator".to_owned()],
+        )
+        .await
+        .expect("swapped");
+    assert_eq!(swapped.to, ["planner", "orchestrator"]);
+    let said = lines(&s, &c).await;
+    assert_eq!(said[1].body, "Added orchestrator. Removed builder.");
+    assert!(
+        said[1].to.is_empty(),
+        "never to whom it adds or removes: {:?}",
+        said[1].to
+    );
+
+    let same = board
+        .set_recipients(
+            &swapped,
+            &developer(),
+            vec!["planner".to_owned(), "orchestrator".to_owned()],
+        )
+        .await
+        .expect("no change");
+    assert_eq!(same.to, swapped.to);
+    assert_eq!(lines(&s, &c).await.len(), 2, "the same list writes nothing");
+
+    let stale = board
+        .set_recipients(&added, &agent(), vec!["planner".to_owned()])
+        .await
+        .expect_err("a card changed since it was read");
+    assert!(
+        matches!(&stale, BoardControlError::Work(e) if matches!(**e, WorkError::Drift { .. })),
+        "{stale:?}"
+    );
+
+    // builder received the card before being removed: added back, the line
+    // is their one notice, since the card is theirs already.
+    s.work
+        .record_receipt(
+            &c.id,
+            &Author::new("builder").expect("author"),
+            hylla_work::ReceiptStage::Received,
+        )
+        .await
+        .expect("receipt");
+    let back = board
+        .set_recipients(
+            &swapped,
+            &agent(),
+            vec!["planner".to_owned(), "builder".to_owned()],
+        )
+        .await
+        .expect("added back");
+    let said = lines(&s, &c).await;
+    assert_eq!(said[2].author.as_str(), "orchestrator");
+    assert_eq!(said[2].body, "Added builder. Removed orchestrator.");
+    assert_eq!(said[2].to, ["builder"], "told once, by the line");
+    assert_eq!(back.to, ["planner", "builder"]);
+}
+
+/// A declared default recipient taken off a card hears nothing more, even
+/// though every line on the board goes to the defaults (DL-688 item 2). The
+/// one removing them is someone else, so only the removal keeps them off the
+/// line.
+#[tokio::test]
+async fn a_default_recipient_removed_from_a_card_is_not_sent_the_line() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let c = card(&s, "d", "backlog").await;
+    let both = board
+        .set_recipients(
+            &now(&s, &c).await,
+            &developer(),
+            vec!["orchestrator".to_owned(), "planner".to_owned()],
+        )
+        .await
+        .expect("added");
+    assert_eq!(both.to, ["orchestrator", "planner"]);
+
+    let without = board
+        .set_recipients(&both, &developer(), vec!["planner".to_owned()])
+        .await
+        .expect("removed");
+    assert_eq!(without.to, ["planner"]);
+    let said = lines(&s, &c).await;
+    assert_eq!(said[1].body, "Removed orchestrator.");
+    assert!(
+        !said[1].to.iter().any(|n| n == "orchestrator"),
+        "the removed default hears nothing more: {:?}",
+        said[1].to
+    );
+
+    // Nor any later line the person's change sends to the defaults: the
+    // card's own list wins for it (DL-694 item 1).
+    board
+        .pin(&without, &developer(), true)
+        .await
+        .expect("pinned");
+    let said = lines(&s, &c).await;
+    assert_eq!(said[2].body, "Pinned to the top.");
+    assert!(
+        !said[2].to.iter().any(|n| n == "orchestrator"),
+        "a later line skips the removed default: {:?}",
+        said[2].to
+    );
+    // Another card's line still goes to it (DL-694 item 2).
+    let other = card(&s, "d2", "backlog").await;
+    board
+        .pin(&now(&s, &other).await, &developer(), true)
+        .await
+        .expect("pinned");
+    assert_eq!(lines(&s, &other).await[0].to, ["orchestrator"]);
+}
+
+/// Every default a card took off is left out of its later lines, two taken
+/// off in two changes alike; one added back hears them again.
+#[tokio::test]
+async fn each_default_taken_off_stays_off_until_added_back() {
+    let s = stores().await;
+    s.settings
+        .board_recipients_set(&BoardRecipients {
+            default: vec![
+                "orchestrator".to_owned(),
+                "planner".to_owned(),
+                "reviewer".to_owned(),
+            ],
+        })
+        .await
+        .expect("recipients");
+    let board = Board::new(&s.work, &s.settings);
+    let c = card(&s, "two", "backlog").await;
+    let names = |n: &[&str]| n.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let mut at = board
+        .set_recipients(
+            &now(&s, &c).await,
+            &developer(),
+            names(&["orchestrator", "planner", "reviewer"]),
+        )
+        .await
+        .expect("all three");
+    at = board
+        .set_recipients(&at, &developer(), names(&["planner", "reviewer"]))
+        .await
+        .expect("orchestrator off");
+    at = board
+        .set_recipients(&at, &developer(), names(&["reviewer"]))
+        .await
+        .expect("planner off");
+    at = board.pin(&at, &developer(), true).await.expect("pinned");
+    assert_eq!(lines(&s, &c).await.last().expect("line").to, ["reviewer"]);
+    at = board
+        .set_recipients(&at, &developer(), names(&["reviewer", "orchestrator"]))
+        .await
+        .expect("orchestrator back");
+    board.pin(&at, &developer(), false).await.expect("unpinned");
+    assert_eq!(
+        lines(&s, &c).await.last().expect("line").to,
+        ["orchestrator", "reviewer"],
+        "added back, it hears the card again; planner still does not"
+    );
+}
+
+/// Inside a column whose cards are the person's alone, none of the person's
+/// changes sends a line: a reorder, an archive and a restore, an edit and a
+/// style. The same changes on a card in an open column go to the defaults.
+#[tokio::test]
+async fn the_persons_changes_inside_a_private_column_reach_no_one() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let limits = WorkLimits::resolve(&cascade()).expect("limits");
+    for (key, column, to) in [
+        ("p", "drafts", Vec::<&str>::new()),
+        ("o", "backlog", vec!["orchestrator"]),
+    ] {
+        let c = card(&s, key, column).await;
+        // Made after it, the other card is on top: moving it up reorders.
+        card(&s, &format!("{key}-beside"), column).await;
+        board
+            .place(&now(&s, &c).await, &developer(), column, Some(0))
+            .await
+            .expect("reorder");
+        board
+            .archive(&now(&s, &c).await, &developer(), true)
+            .await
+            .expect("archive");
+        board
+            .archive(&now(&s, &c).await, &developer(), false)
+            .await
+            .expect("restore");
+        board
+            .edit(
+                &now(&s, &c).await,
+                &developer(),
+                Some(format!("Card {key}, renamed")),
+                None,
+                &limits,
+            )
+            .await
+            .expect("edit");
+        board
+            .style(
+                &now(&s, &c).await,
+                &developer(),
+                Some(Some("question".to_owned())),
+                Some(Some("teal".to_owned())),
+            )
+            .await
+            .expect("style");
+        let said = lines(&s, &c).await;
+        assert_eq!(said.len(), 5, "{key}: {said:?}");
+        for line in said {
+            assert_eq!(line.to, to, "{key}: {}", line.body);
+        }
+    }
+}

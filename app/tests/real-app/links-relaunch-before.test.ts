@@ -12,6 +12,7 @@ import {
   pickCard,
   RELAUNCH_FILE,
   shot,
+  shownLinks,
 } from "./links-relaunch";
 import type { WebDriver } from "./webdriver";
 
@@ -56,7 +57,11 @@ describe.skipIf(!declaredFor("before"))(
           "return document.querySelector(arguments[0]).value;",
           BOX,
         ),
-      ).toBe(`Kept: [Kept through a relaunch ${stamp}](./ref/r1)`);
+        // The box shows the link as its words; the draft keeps the link.
+      ).toBe(`Kept: Kept through a relaunch ${stamp}`);
+      expect(await shownLinks(wd)).toEqual([
+        `Kept through a relaunch ${stamp}`,
+      ]);
       await wd.until("the link kept on the device", async () =>
         (await keptLinks(wd, host.node_id)).some(
           ([k, id]) => k === "r1" && id === first.node_id,
