@@ -20854,3 +20854,63 @@ e2e pass on its head.
 
 Broken if: a product lane or workflow starts before he lifts this; a builder sits idle while a flow card
 waits; the orchestrator dispatches a build workflow.
+
+## DL-718 · THE CACHE-WARM KEY HOLDS A HASH OF ITS OWN WORKFLOW FILE, AND "RUNS" IN DL-716 MEANS "BUILDS" (orch-ruled 2026-10-19 under DL-337 item 10, card 1b2ddf15; carries out DL-716 item 1)
+
+1. **rust-cache does not hash the workflow file.** It hashes the lockfile, every `Cargo.toml`, the
+   toolchain and the env, not `cache-warm.yml` or what `ci-job cache-warm` builds. So a hash of
+   `cache-warm.yml` goes in `prefix-key`, on the warm job and on every job that restores its cache.
+   Without it, a change to the build set alone hits the old key and the cache stays stale.
+2. **The warm job starts on every merge, and builds only on a miss.** A lookup with the saving key
+   runs first (`lookup-only`); every step after it is gated on a miss. On a merge that changes no
+   input it costs about one runner-minute and builds nothing. DL-716's "Broken if" reads "runs" as
+   "builds".
+
+Broken if: a change to `cache-warm.yml` alone restores the old cache; the warm job builds or saves
+on an exact key hit; a step after the lookup runs on a hit.
+
+## DL-719 · THE GATE COMPILES AT WORKSPACE SCOPE AND TESTS ONLY THE GATE-PLAN PACKAGES (orch-ruled 2026-10-19 under DL-337 item 10, card 236924d3; carries out DL-714)
+
+1. **clippy and test discovery run `--workspace --all-features`**, the seed's exact command and
+   features, so unchanged local crates are Fresh from the seed. Cargo unifies features over the `-p`
+   closure, so a per-change `-p` scope gave every local crate new hashes and reused 6 to 18 of 253
+   units.
+2. **Tests run only the gate-plan packages**, through a nextest filter with one `package()` per
+   crate. The gate still tests only what changed (DL-440).
+3. The seed's clippy step carries `-- -D warnings`, as the gate's does.
+4. A shared `workspace-hack` crate is not part of this; it needs his ruling (DL-382).
+
+Broken if: the gate's clippy or discovery argv differs from the seed's; the gate tests a package
+gate-plan did not pick; an unchanged local crate recompiles in a lane minted on a fresh seed.
+
+## DL-720 · A CARD SENT OUT OF DRAFTS GOES ONLY TO THE PEOPLE PICKED (dev-ruled 2026-10-19, card 04a4d167, answer "Yes."; carries out DL-568 and DL-681)
+
+1. **Sending a draft adds no board default recipient** (orch included). It goes to the people the
+   writer picked, and to no one else.
+2. **The move says plainly that it sends.** With no one picked, the card stays a draft.
+3. The build is card 98ade94c (builder-oai2, after atpicker lands).
+
+Broken if: a sent draft reaches a session the writer did not pick; a draft with no one picked leaves
+Drafts; the move sends without saying so.
+
+## DL-721 · A SECOND OPENAI BUILDER, BUILDER-OAI2; BOTH OPENAI BUILDERS ALWAYS WORKING (dev-ruled 2026-10-19, card 32aa324e, answer "Let's make a new oai builder … We will want both oai builders always working!"; amends DL-690 items 1 and 3)
+
+1. **Two OpenAI builder sessions**, `builder-oai` and `builder-oai2`, beside the Anthropic builders.
+   Each takes the OpenAI builder's kind of work (DL-690 item 1); each has its own board channel and
+   its own lanes.
+2. **Neither OpenAI builder sits idle.** The orchestrator keeps a Ready card tagged for each one.
+3. DL-431's limit on Rust lanes and the load rule (DL-600 item 1) still hold across all builders.
+
+Broken if: an OpenAI builder has no Running or Ready card while flow or product work waits; two
+builders share a lane.
+
+## DL-722 · A FILE INSIDE AN ATTACHMENTS FOLDER LINKS LIKE ANY OTHER FILE, FROM THE APP, AGENTS AND THE PICKER (dev-ruled 2026-10-19, card 6d97514e, answer "Yes! Of course it can from attachments. I never said it couldn't, if the doc states that, it was a misunderstanding! Correct it!"; withdraws the orchestrator's ruling on card a124b248, comment b73103c7, item 3)
+
+1. **No path refuses or hides an attachments-folder file** as a link target: the app's write path,
+   the agent tools, Sight and the File picker all treat it as any file.
+2. **Saving an outside file into the attachments folder stays** (DL-473); it is not a refusal.
+3. The orchestrator's "File mode never offers agents a file in a declared attachments folder" was a
+   misunderstanding, and is withdrawn. The build is card c583ce7d.
+
+Broken if: a link to an attachments-folder file is refused or hidden on any surface; the picker's
+File mode leaves those files out.

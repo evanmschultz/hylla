@@ -1,13 +1,11 @@
 import { copyFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import {
-  expect,
-  type Locator,
-  type Page,
-  type Request,
-  type Response,
-  type TestInfo,
-  test,
+import type {
+  Locator,
+  Page,
+  Request,
+  Response,
+  TestInfo,
 } from "@playwright/test";
 import { BACKEND, SETTINGS_ROUTES, transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
@@ -18,7 +16,8 @@ import {
   mountPhoneHandling,
   showKeyboard,
 } from "./fake-keyboard";
-import { installTauriShellBridge } from "./tauri-shell-bridge";
+import { expect, test } from "./strict-page";
+import { installTauriShellBridge, KANBAN_ROUTES } from "./tauri-shell-bridge";
 import { workWrite, workWrites } from "./work-writes";
 
 /**
@@ -1206,6 +1205,7 @@ test("the terminal's Compose keeps the terminal's own keys, with no second bar",
   page,
 }, info) => {
   phoneAndTabletOnly(info);
+  await installTauriShellBridge(page, BACKEND, KANBAN_ROUTES);
   await page.goto("/kanban.html", { waitUntil: "load" });
   await page.addScriptTag({
     type: "module",

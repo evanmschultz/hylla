@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import type { NodeResult } from "axe-core";
 import {
   AxeBuilder,
@@ -14,6 +14,7 @@ import {
   TARGET_SIZE_RULE,
   WCAG_TAGS,
 } from "./a11y-scan";
+import { expect, test } from "./strict-page";
 import {
   GRAPH_ROUTES,
   installTauriShellBridge,

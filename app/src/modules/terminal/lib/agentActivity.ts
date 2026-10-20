@@ -21,6 +21,10 @@ export function ensureAgentActivityListener(
       active.delete(e.payload.id);
       onExited?.(e.payload.id);
     }
+  }).catch((e: unknown) => {
+    // A refused listen is a real answer (a phone link that does not declare
+    // it); it is said, never left as an unhandled rejection.
+    console.error("[hylla] agent runs in terminals will not be heard:", e);
   });
 }
 

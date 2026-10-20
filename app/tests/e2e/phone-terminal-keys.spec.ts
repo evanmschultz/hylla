@@ -1,10 +1,4 @@
-import {
-  expect,
-  type Locator,
-  type Page,
-  type TestInfo,
-  test,
-} from "@playwright/test";
+import type { Locator, Page, TestInfo } from "@playwright/test";
 import { IOS_BODY_DEFAULT_PX } from "../../src/mobile/systemTextScale";
 import {
   FONT_SIZE_DEFAULT,
@@ -20,6 +14,7 @@ import { collectBrowserErrors } from "./console-collectors";
 import { picture } from "./picture";
 import { pressOn } from "./press-on";
 import { expectInsideScroller, expectNoOverlap, expectSteady } from "./steady";
+import { expect, test } from "./strict-page";
 import { installTauriStub } from "./tauri-stub";
 
 /**

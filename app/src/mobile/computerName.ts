@@ -19,9 +19,13 @@ type Names = Record<string, string>;
 async function names(): Promise<Names> {
   const kept = await phoneStore().get<unknown>(KEY);
   if (typeof kept !== "object" || kept === null) return {};
+  // Read as `desktopName` reads the computer's own answer: blanks name
+  // nothing, so a blank kept name is no name, never "on " and a gap.
   return Object.fromEntries(
-    Object.entries(kept).filter(
-      (e): e is [string, string] => typeof e[1] === "string" && e[1] !== "",
+    Object.entries(kept).flatMap(([fingerprint, name]) =>
+      typeof name === "string" && name.trim() !== ""
+        ? [[fingerprint, name.trim()]]
+        : [],
     ),
   );
 }

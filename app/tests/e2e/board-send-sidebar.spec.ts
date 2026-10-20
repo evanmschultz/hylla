@@ -1,13 +1,8 @@
-import {
-  expect,
-  type Locator,
-  type Page,
-  type TestInfo,
-  test,
-} from "@playwright/test";
+import type { Locator, Page, TestInfo } from "@playwright/test";
 import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, test } from "./strict-page";
 import {
   GRAPH_ROUTES,
   installTauriShellBridge,

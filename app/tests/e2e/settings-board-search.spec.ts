@@ -1,6 +1,7 @@
-import { expect, type Page, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, test } from "./strict-page";
 import { noticesUndeclared } from "./tauri-shell-bridge";
 
 /**
@@ -159,7 +160,11 @@ test.describe("Settings > Search by meaning (live devserver, 3 viewports)", () =
 
   test("says each refusal as an alert, and writes nothing", async ({
     page,
+    browserErrors,
   }, testInfo) => {
+    browserErrors.expect(
+      /^Failed to load resource: the server responded with a status of 400 \(Bad Request\)$/,
+    );
     test.skip(
       testInfo.project.name !== WRITER,
       "settings.db is shared; one project asks it to change",

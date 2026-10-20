@@ -352,13 +352,19 @@ async function raw(
   path: string,
   body?: unknown,
 ): Promise<{ status: number; value: unknown }> {
-  const res = await fetch(`${base}${path}`, {
-    method,
-    headers: { "content-type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(REQUEST_MS),
-  });
-  const text = await res.text();
+  let res: Response;
+  let text: string;
+  try {
+    res = await fetch(`${base}${path}`, {
+      method,
+      headers: { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(REQUEST_MS),
+    });
+    text = await res.text();
+  } catch (cause) {
+    throw new Error(`${method} ${path}: WebDriver request failed`, { cause });
+  }
   let parsed: { value?: unknown } = {};
   try {
     parsed = text ? JSON.parse(text) : {};

@@ -143,6 +143,12 @@ separate lanes from each taking the whole machine. Export the lane's build envir
 the queue preserves the environment and command exit status. The job must have a registered
 lane. A command starts in that lane, or keeps its current subfolder when already inside it.
 
+Work that belongs to the main checkout, such as `lanes.py seed refresh`, uses
+`lanes.py run --main <job> -- <command>`. The command starts in the main checkout, or keeps its
+current subfolder when already inside it. `<job>` is then only the queue label, so no job name
+can start a command in main. `--main` is refused inside a lane: there, use `run <job>`. From the
+main checkout, the queue guard's suggestion names `run --main <job>`.
+
 `python3 -B .claude/tools/lanes.py queue` shows holders, waiters and settings. The declared
 scratch root holds the machine-wide state. `queue --load-limit 36 --slots 2` changes admission
 settings even while jobs run or wait. Each admission reads these settings again. A lower slot
@@ -212,13 +218,18 @@ and runs only what it selects.
 - **A front-end-only change compiles no Rust, and still runs real-app and e2e (DL-591 item 3).**
   When the checkout differs from the base's tip only in paths the map calls prose or front end
   (`lanes.py gate-backend`, which asks `cargo xtask gate-plan --backend`),
-  both tiers run on the base's shared builds, made once per base commit: the wdio dev app plus a
-  nextest archive of the Tauri crate's tests (`hylla-shared-app`), and the three e2e binaries
+  both tiers run on the base's shared builds, made once per base commit: the wdio dev app, the
+  terminal daemon's program it runs beside it (`hylla-sessions`, kept per variant, since the app
+  opens no terminal without it), and a nextest archive of the Tauri crate's tests
+  (`hylla-shared-app`), and the three e2e binaries
   (`hylla-shared-e2e`). The archived tests run remapped onto the checkout, and the app loads the
   checkout's own `app/dist` through `HYLLA_LANE__DEV_URL`; Playwright pins the binaries from
-  `HYLLA_E2E_PREBUILT_DIR`. The dev app serves the front end over loopback http where a shipped
-  build embeds it, so this tier checks the checkout's front end against the base's backend, not
-  the custom-protocol packaging. Any other change compiles both tiers as before.
+  `HYLLA_E2E_PREBUILT_DIR`. `reap.py sweep` may delete `hylla-shared-e2e`; a run that sets
+  `HYLLA_E2E_PREBUILT_DIR` itself gets the dir from `lanes.py shared-e2e [--base main]`, through
+  the run queue, which builds only when the base moved or a binary is missing. The dev app serves
+  the front end over loopback http where a shipped build embeds it, so this tier checks the
+  checkout's front end against the base's backend, not the custom-protocol packaging. Any other
+  change compiles both tiers as before.
 - **Why the build is workspace-wide:** cargo unifies features over the selected packages only, so
   under `-p` a dependency can resolve to other features than under `--workspace` and build a
   second time. Measured with `cargo tree`: a `hylla-model` + `hylla-storage` closure resolves

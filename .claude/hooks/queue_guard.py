@@ -3,9 +3,13 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 
 import cargo_target_guard as shell
+
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools'))
+import worktrees  # noqa: E402
 
 # One registry owns the heavy command vocabulary. Unknown cargo work is heavy too.
 HEAVY = {
@@ -24,12 +28,24 @@ GUIDANCE = ('Use Bash run_in_background:true; subagents: run this in the foregro
             'session that outlives the wait, or return it to your parent. '
             'Do not return while owning a pending background run.')
 RUNNER = os.path.realpath(os.path.join(os.path.dirname(__file__), '../tools/lanes.py'))
-# Main is the queue entrypoint while a lane is under repair.
 _CHECKOUT = os.path.dirname(os.path.dirname(os.path.dirname(RUNNER)))
-_MAIN = os.path.join(os.path.dirname(os.path.dirname(_CHECKOUT)), 'main/.claude/tools/lanes.py')
-TRUSTED_RUNNERS = {RUNNER, os.path.realpath(_MAIN)}
+
+
+def trusted_runners():
+    """This checkout's runner and the main checkout's, main as git records it
+    (`worktrees.primary_checkout`): main is the queue entrypoint while a lane is under repair.
+    Asked only for a `run`, so no other command pays for the git read; unreadable, only this
+    checkout's runner is trusted."""
+    try:
+        main = worktrees.primary_checkout(_CHECKOUT)
+    except (OSError, worktrees.WorktreeError):
+        return {RUNNER}
+    return {RUNNER, os.path.realpath(os.path.join(main, '.claude', 'tools', 'lanes.py'))}
+
+
+# `shared-e2e` compiles main's e2e binaries when main moved or one is missing.
 HEAVY['lane_actions'] = {'cli', 'app', 'gate-backend', 'gate-tier', 'sim', 'pair',
-                         'reseed', 'after-merge', 'graph'}
+                         'reseed', 'after-merge', 'graph', 'shared-e2e'}
 # `new` is left out: `lanes.py run <job>` refuses a job whose lane does not exist yet, so a
 # queued mint could never start. `new` keeps its own disk and seed checks.
 
@@ -53,7 +69,21 @@ def lane_args(argv):
     return None
 
 
-def reason(command, background, subagent=False):
+def from_main(cwd):
+    """True when `cwd` is in the main checkout: there `run <job>` names no lane, so the queue
+    suggestion must be `run --main <job>`. Anything unreadable keeps the lane form."""
+    try:
+        top = subprocess.run(['git', '-C', cwd, 'rev-parse', '--show-toplevel'],
+                             capture_output=True, text=True, timeout=10)
+        if top.returncode:
+            return False
+        top = os.path.realpath(top.stdout.strip())
+        return top == worktrees.primary_checkout(top)
+    except (OSError, subprocess.TimeoutExpired, worktrees.WorktreeError):
+        return False
+
+
+def reason(command, background, subagent=False, cwd=None):
     out = shell.Analysis()
     heavy, queued = [], []
 
@@ -71,9 +101,11 @@ def reason(command, background, subagent=False):
                 if '--repo'.startswith(option) and len(option) > 2:
                     rest = rest[1:] if equals else rest[2:]
             if rest[:1] == ['run']:
-                if os.path.realpath(path) not in TRUSTED_RUNNERS:
+                # `--main` changes only where the command starts; the queue admits it the same.
+                words = rest[2:] if rest[1:2] == ['--main'] else rest[1:]
+                if os.path.realpath(path) not in trusted_runners():
                     heavy.append(argv)
-                elif len(rest) >= 3 and re.fullmatch('[a-z0-9-]+', rest[1]):
+                elif len(words) >= 2 and re.fullmatch('[a-z0-9][a-z0-9-]*', words[0]):
                     queued.append(argv)
                 else:
                     heavy.append(argv)
@@ -114,7 +146,8 @@ def reason(command, background, subagent=False):
         return 'Cannot inspect shell input for heavy work; put the entire shell inside the queue. ' + GUIDANCE
     if heavy:
         runner = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'tools', 'lanes.py'))
-        wrapped = 'python3 -B ' + shlex.quote(runner) + ' run <job> -- bash -c ' + shlex.quote(command)
+        verb = ' run --main <job> -- ' if from_main(cwd or os.getcwd()) else ' run <job> -- '
+        wrapped = 'python3 -B ' + shlex.quote(runner) + verb + 'bash -c ' + shlex.quote(command)
         return f'Heavy work must use the run queue. Use {wrapped}. ' + GUIDANCE
     if queued and background is not True and not subagent:
         return 'Queued runs must use Bash run_in_background:true. ' + GUIDANCE
@@ -127,7 +160,8 @@ def main():
         return
     data = payload.get('tool_input', {})
     denied = reason(data.get('command', ''), data.get('run_in_background'),
-                    subagent=bool(payload.get('agent_id') or payload.get('agent_type')))
+                    subagent=bool(payload.get('agent_id') or payload.get('agent_type')),
+                    cwd=payload.get('cwd'))
     if denied:
         print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse',
               'permissionDecision': 'deny', 'permissionDecisionReason': denied}}))

@@ -26,6 +26,7 @@ CASCADE_REAP_CONFINE_ROOT makes any path outside it raise. No simulator.
 """
 
 import contextlib
+import io
 import json
 import os
 import signal
@@ -433,8 +434,13 @@ SHARED_REAL = None
 def shared_desktop(real):
     """main's shared wdio build, as `lanes.py app --backend main` runs it (`lanes.shared_app`,
     then `lanes.bundle_shared`): bundled with no compile into this checkout's desktops dir, its
-    front end this checkout's build served on a port of its own. Built only when the real tier
-    runs (`real`); a failure is a failure, never a skip. Yields {"bundle", "env"} or None."""
+    front end this checkout's build served on a port of its own. Bundled only when the real tier
+    runs (`real`); a failure is a failure, never a skip.
+
+    MAIN'S SHARED BUILD IS NEVER BUILT HERE: it and the seed under it are real shared state, and a
+    run of this suite rebuilt both cold. When the shared build is not current for main, or the seed
+    a build would start from is stale, the tier SKIPs, naming why, under the gate's REQUIRE too:
+    `lanes.py app <job> --backend main` builds it. Yields {"bundle", "env"} or None."""
     if real is None:
         yield None
         return
@@ -442,12 +448,25 @@ def shared_desktop(real):
     app_dir = os.path.join(dt.CHECKOUT, lanes.TOOL_DIR["tauri"])
     dest = os.path.join(lanes.desktops_target(dt.desktops_tauri_target()), "shared")
     work = tempfile.mkdtemp(dir=dt.BOX, prefix="shared-")
-    server = None
+    server, built = None, None
+    try:
+        with dt._real_state():
+            try:
+                target, name = lanes.shared_app(reap.REPO, True, dt.REAL_ROOT, build=False)
+            except lanes.SharedNotBuilt as e:
+                print(f"SKIP the shared tier (every real shared-build case): {e}; "
+                      "`lanes.py app <job> --backend main` builds it")
+                target = None
+            if target is not None:
+                lanetest.record_identifier(dt.holder_job(), SHARED_BUNDLE[0], dt.REAL_ROOT)
+    except Exception as e:  # noqa: BLE001 - a read that fails is the tier failing
+        fail(f"the shared tier could not read main's shared build: {type(e).__name__}: {e}")
+        target = None
+    if target is None:
+        yield None
+        return
     try:
         with open(os.path.join(work, "server.log"), "w", encoding="utf-8") as log:
-            with dt._real_state():
-                target, name = lanes.shared_app(reap.REPO, True, dt.REAL_ROOT)
-                lanetest.record_identifier(dt.holder_job(), SHARED_BUNDLE[0], dt.REAL_ROOT)
             server, url = lanes._serve_front_end(app_dir, log)
             os.makedirs(dest, exist_ok=True)
             conf = {"identifier": SHARED_BUNDLE[0], "productName": SHARED_BUNDLE[1],
@@ -469,6 +488,85 @@ def shared_desktop(real):
             except subprocess.TimeoutExpired:
                 server.kill()
                 server.wait()
+
+
+@contextlib.contextmanager
+def _toy_real_root(stale_seed):
+    """A scratch root under BOX standing where the real one does (`dt.REAL_ROOT`, `reap.REPO`):
+    a repository committing the desktop lock, and a tauri seed whose stamp is stale (it names
+    another lock) or fresh by every field `seed_status` reads; no shared build is made from it.
+    `lanes.refresh` and `lanes.clone`, the two ways a shared build starts, record their call and
+    raise at entry, so no build runs whatever the code under test does."""
+    import lanes
+    box = tempfile.mkdtemp(dir=dt.BOX, prefix="toyroot-")
+    repo, root = os.path.join(box, "repo"), os.path.join(box, "scratch")
+    os.makedirs(os.path.join(repo, "app", "src-tauri"))
+    os.makedirs(root)
+    with open(os.path.join(repo, "app", "src-tauri", "Cargo.lock"), "w") as fh:
+        fh.write("# toy lock\n")
+    with open(os.path.join(repo, "app", "src-tauri", "Cargo.toml"), "w") as fh:
+        fh.write("[package]\nname = \"toy\"\n")
+    for argv in (["init", "-q", "-b", "main"], ["add", "-A"],
+                 ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "toy"]):
+        subprocess.run(["git", "-C", repo, *argv], check=True, capture_output=True)
+    reap.init_root(root, repo=repo)
+    seed = lanes.seed_path(root, "tauri")
+    os.makedirs(seed)
+    steps = lanes.STEPS["tauri"]
+    stamp = {"inputs": {"a": "0" * 64}, "commit": "1" * 40, "built_at": "then",
+             "lock_sha256": "0" * 64 if stale_seed else lanes.lock_sha_at(repo, "main", "tauri"),
+             "toolchain": lanes.toolchain(repo),
+             "profile_sha256": lanes.profile_sha_at(repo, "main", "tauri"),
+             "profile_env": dict(lanes.PROFILE_ENV), "steps": [n for n, _ in steps],
+             "step_inputs_sha256": {n: lanes.step_input_shas("tauri", a) for n, a in steps}}
+    with open(os.path.join(seed, lanes.STAMP), "w") as fh:
+        json.dump(stamp, fh)
+    if lanes.seed_status(root, "tauri", repo)[0] != ("stale" if stale_seed else "fresh"):
+        raise AssertionError(f"control: the toy seed reads {lanes.seed_status(root, 'tauri', repo)}")
+    calls = []
+
+    def started(name):
+        def at_entry(*a, **kw):
+            calls.append(name)
+            raise lanes.LaneError(f"stop: {name} would build")
+        return at_entry
+
+    saved = (dt.REAL_ROOT, reap.REPO, lanes.refresh, lanes.clone)
+    dt.REAL_ROOT, reap.REPO = root, repo
+    lanes.refresh, lanes.clone = started("refresh"), started("clone")
+    try:
+        yield {"root": root, "seed": seed, "calls": calls}
+    finally:
+        dt.REAL_ROOT, reap.REPO, lanes.refresh, lanes.clone = saved
+
+
+@case
+def the_shared_tier_skips_and_builds_nothing_when_its_build_is_not_current():
+    """The shared tier runs on the real root, so it never rebuilds main's shared app or the seed
+    under it: a stale tauri seed, or a fresh one with no shared build made from it, SKIPs the
+    tier with a line naming the shared build and the seed's state, and nothing starts a build."""
+    for stale, needles in ((True, ("hylla-app-wdio is not built", "tauri seed is stale",
+                                   "built from Cargo.lock")),
+                           (False, ("hylla-app-wdio is not built", "fresh tauri seed"))):
+        label = "a stale seed" if stale else "a fresh seed, no shared build"
+        with _toy_real_root(stale) as toy:
+            before = os.listdir(toy["root"]) + os.listdir(toy["seed"])
+            out = io.StringIO()
+            failed = len(failures)
+            with contextlib.redirect_stdout(out):
+                with shared_desktop({"slot": None}) as got:
+                    pass
+            said = out.getvalue()
+            if toy["calls"]:
+                fail(f"shared tier, {label}: a build started ({toy['calls']}): {said}")
+            if got is not None or len(failures) != failed:
+                fail(f"shared tier, {label}: did not skip ({got}); {failures[failed:]}")
+            if not said.startswith("SKIP the shared tier") or not all(n in said for n in needles):
+                fail(f"shared tier, {label}: the SKIP line does not name why: {said!r}")
+            after = [n for n in os.listdir(toy["root"]) + os.listdir(toy["seed"])
+                     if not n.endswith(".lock")]
+            if sorted(after) != sorted(n for n in before if not n.endswith(".lock")):
+                fail(f"shared tier, {label}: the root changed: {sorted(before)} -> {sorted(after)}")
 
 
 @case

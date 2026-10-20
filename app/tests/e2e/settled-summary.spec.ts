@@ -349,6 +349,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   // Its `ready` is `document.fonts.ready`, never the graph renderer.
   "status-bar-path.spec.ts": "not-readiness",
   "steady.ts": "not-readiness",
+  "strict-page.ts": "not-readiness",
   "tauri-shell-bridge.ts": "not-readiness",
   "tauri-stub.ts": "not-readiness",
   "text-roles.spec.ts": "not-readiness",

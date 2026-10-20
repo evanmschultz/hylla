@@ -1239,6 +1239,57 @@ with tempfile.TemporaryDirectory() as tmp, \
           {"livelane", "rmunmerged"} <= jobs(), str(jobs()))
     wt.remove(repo, "livelane")
 
+# ONE MAIN CHECKOUT: every tool names main by git's record (`primary_checkout`), never by folder
+# names. Each layout here is one where a folder rule names another path: a bare layout whose
+# default-branch worktree is not called `main`, and an ordinary repository whose lane sits where
+# `lanes_root` puts it. Each tool runs from a copy inside the lane, as a lane's agent runs it.
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+
+
+def tool_copy(lane):
+    dest = os.path.join(lane, ".claude", "tools")
+    os.makedirs(dest)
+    for name in os.listdir(TOOLS):
+        if name.endswith(".py") and not name.endswith("_test.py"):
+            shutil.copy2(os.path.join(TOOLS, name), dest)
+
+
+def mains_named_from(lane):
+    probe = ("import sys; sys.path.insert(0, '.claude/tools'); import land, lanes, statusline; "
+             "print(land.REPO); print(statusline.REPO); print(lanes.pdfium_dir()); "
+             "print(land.LANES); print(statusline.LANES)")
+    p = subprocess.run([sys.executable, "-B", "-c", probe], cwd=lane, capture_output=True,
+                       text=True)
+    return p.stdout.split() if p.returncode == 0 else [f"exit {p.returncode}: {p.stderr[-400:]}"]
+
+
+with tempfile.TemporaryDirectory(dir=BOX, prefix="wt-main-") as tmp:
+    seed = fresh_repo(tmp)
+    bare = os.path.join(tmp, "bare")
+    subprocess.run(["git", "clone", "-q", "--bare", seed, bare], check=True)
+    trunk = os.path.join(bare, "trunk")
+    git(bare, "worktree", "add", "-q", trunk, "main")
+    in_bare = os.path.join(bare, "lanes", "wt-x")
+    git(bare, "worktree", "add", "-q", "-b", "work/x", in_bare, "main")
+    plain = os.path.join(tmp, "plain")
+    subprocess.run(["git", "clone", "-q", seed, plain], check=True)
+    in_plain = os.path.join(wt.lanes_root(plain), "wt-y")
+    git(plain, "worktree", "add", "-q", "-b", "work/y", in_plain, "main")
+    for label, lane, main in (("a bare layout whose main worktree is `trunk`", in_bare, trunk),
+                              ("an ordinary repository's `<name>-lanes` lane", in_plain, plain)):
+        main = os.path.realpath(main)
+        check(f"one main checkout: git names {label}'s main",
+              wt.primary_checkout(lane) == main, wt.primary_checkout(lane))
+        tool_copy(lane)
+        lanes_dir = os.path.realpath(os.path.dirname(lane))
+        want = [main, main, os.path.join(main, "vendor", "pdfium", "lib"), lanes_dir, lanes_dir]
+        got = [os.path.realpath(p) for p in mains_named_from(lane)]
+        check(f"one main checkout: land, statusline and lanes.pdfium_dir from {label} name it, "
+              "and land and statusline name its lanes folder",
+              got == want, f"got {got}, want {want}")
+    check("one main checkout: no folder-name rule is left beside it",
+          not hasattr(wt, "main_checkout"), "worktrees.main_checkout still exists")
+
 for name, ok, detail in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}" + ("" if ok else f"\n        {detail}"))
 print("RESULT:", "PASS" if all(ok for _, ok, _ in checks) else "FAIL")
