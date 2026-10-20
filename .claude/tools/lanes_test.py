@@ -3952,7 +3952,11 @@ def budget_is_a_share_of_the_cores_by_holders():
             with open(dump) as fh:
                 env = json.load(fh)
             got = {k: env.get(k) for k in lanes.BUDGET_VARS}
-            assert got == {k: str(want) for k in lanes.BUDGET_VARS}, (before, got, notes)
+            # The budget only lowers a tool: Playwright's own default is half the cores
+            # (TestConfig.workers) and Stryker's is app/stryker.config.mjs's 4.
+            assert got == {**{k: str(want) for k in lanes.BUDGET_VARS},
+                           "PLAYWRIGHT_WORKERS": str(min(want, 6)),
+                           "STRYKER_CONCURRENCY": str(min(want, 4))}, (before, got, notes)
             assert any(f"holder {before + 1} of 6; budget {want}" in n for n in notes), notes
         finally:
             for lease in leases:
@@ -4281,6 +4285,28 @@ def budget_refuses_tool_flags_over_the_budget():
         assert code == 0, (spell, error)
 
 
+def budget_never_raises_a_tool_above_its_own_default():
+    """A run alone on 12 cores has budget 12, but Playwright alone runs half the cores and Stryker
+    the 4 its config falls back to: an unset tool gets the lower of the two, and says why. A
+    caller's own value within the budget still stands."""
+    env, notes = {}, []
+    lanes.apply_budget(env, 12, "solo", notes.append, cores=12)
+    assert env["PLAYWRIGHT_WORKERS"] == "6" and env["STRYKER_CONCURRENCY"] == "4", env
+    assert env["CARGO_BUILD_JOBS"] == "12" and env["NEXTEST_TEST_THREADS"] == "12", env
+    assert any("PLAYWRIGHT_WORKERS=6" in n and "own default" in n for n in notes), notes
+    for cores, budget, want in ((13, 13, "6"), (1, 1, "1"), (12, 2, "2")):
+        env = {}
+        lanes.apply_budget(env, budget, "odd", lambda _: None, cores=cores)
+        assert env["PLAYWRIGHT_WORKERS"] == want, (cores, budget, env)
+    env, notes = {"PLAYWRIGHT_WORKERS": "10"}, []
+    lanes.apply_budget(env, 12, "asked", notes.append, cores=12)
+    assert env["PLAYWRIGHT_WORKERS"] == "10", env
+    with open(os.path.join(TOOLS, "..", "..", "app", "stryker.config.mjs"), encoding="utf-8") as fh:
+        stryker = fh.read()
+    assert 'if (raw === undefined || raw === "") return 4;' in stryker, \
+        "stryker.config.mjs's own default moved: update lanes.TOOL_DEFAULTS with it"
+
+
 def budget_cap_fires_at_exactly_the_edge():
     for asked, capped in (("4", False), ("5", True)):
         env, notes = {"CARGO_BUILD_JOBS": asked}, []
@@ -4551,6 +4577,7 @@ def interrupted_wrapper_with_a_live_child_is_not_ended():
 BUDGET_CASES = (budget_is_a_share_of_the_cores_by_holders, budget_caps_a_higher_caller_value_loudly,
                 budget_refuses_a_value_the_command_raises_itself,
                 budget_refuses_tool_flags_over_the_budget, budget_cap_fires_at_exactly_the_edge,
+                budget_never_raises_a_tool_above_its_own_default,
                 budget_refuses_an_unset_or_a_cleared_env, budget_covers_libtest_test_threads,
                 budget_reads_tool_flags_on_any_word, budget_refuses_a_budget_name_it_cannot_read,
                 budget_refuses_an_unreadable_command_naming_a_tool,

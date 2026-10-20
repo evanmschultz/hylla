@@ -91,13 +91,13 @@ if argv[:1] == ["hinge"] and "hinge" in conf:
     print(json.dumps({{"angle": conf["hinge"]}}))
     sys.exit(0)
 if argv[:2] == ["ui", "describe-all"]:
-    print(json.dumps([{{"frame": {{"x": 0, "y": 0, **conf["screen"]}}}}]))
+    print(json.dumps([{{"frame": {{"x": 0, "y": 0, **conf["screen"]}}}}] + conf.get("elements", [])))
     sys.exit(0)
 if argv[:2] == ["ui", "describe-point"]:
     y = int(argv[-1])
     for label, at in conf["labels"].items():
         if at <= y < at + 12:
-            print(json.dumps({{"AXLabel": label,
+            print(json.dumps({{"AXLabel": label, "type": "Button",
                                "frame": {{"x": 50, "y": at, "width": 100, "height": 12}}}}))
             sys.exit(0)
     print(json.dumps({{"AXLabel": None}}))
@@ -179,11 +179,12 @@ class PairDesktop(dt.FakeDesktop):
 
 
 @contextlib.contextmanager
-def phone(job, root, devices=None, keeper=True, text_fails=False, labels=None, hinge=None):
+def phone(job, root, devices=None, keeper=True, text_fails=False, labels=None, hinge=None,
+          elements=None):
     """The stand-in `idb` and `xcrun` and a recorded keeper for `job` in `root`. A device may carry
     a fourth field, its device type; `hinge` is the angle `idb hinge` reads (unset, it is refused
-    as unexpected). Yields a dict with the keeper, env, the event log's path and reader, and a
-    work dir."""
+    as unexpected); `elements` are what describe-all lists after the screen. Yields a dict with the
+    keeper, env, the event log's path and reader, and a work dir."""
     work = tempfile.mkdtemp(dir=dt.BOX, prefix="pair-")
     log, conf = os.path.join(work, "events.jsonl"), os.path.join(work, "conf.json")
     open(log, "w").close()
@@ -203,7 +204,8 @@ def phone(job, root, devices=None, keeper=True, text_fails=False, labels=None, h
     with open(conf, "w", encoding="utf-8") as fh:
         json.dump({"devices": {RUNTIME: entries},
                    "labels": LABELS if labels is None else labels, "screen": SCREEN,
-                   "text_fails": text_fails, **({} if hinge is None else {"hinge": hinge})}, fh)
+                   "text_fails": text_fails, "elements": elements or [],
+                   **({} if hinge is None else {"hinge": hinge})}, fh)
     env = {**os.environ, "PATH": bindir + os.pathsep + os.environ["PATH"], LOG_VAR: log,
            CONF_VAR: conf}
 
@@ -1223,6 +1225,112 @@ def unlock_wait_does_not_say_each_missing_unlock():
         fail(f"unlock wait: {got} after {fake.reads()} screen read(s), not None after 1")
     if fake.said[0]:
         fail(f"unlock wait: said a missing Unlock it expects: {fake.said[0]!r}")
+
+
+def _element(label, x, y, w=80, h=40, kind="Button"):
+    """One describe-all entry, as idb lists it."""
+    return {"AXLabel": label, "type": kind, "role": "AX" + kind,
+            "frame": {"x": x, "y": y, "width": w, "height": h}}
+
+
+# iOS's notification prompt: two buttons side by side, neither on the centre column.
+PROMPT = [_element("Don't Allow", 10, 150), _element("Allow", 110, 150)]
+
+
+@contextlib.contextmanager
+def tap_rig(devices=None, keeper=True, labels=None, elements=None):
+    """A minted lane test dir for job x, a recorded keeper and the stand-in phone tools."""
+    with dt.lane("x") as root, \
+            phone("x", root, devices, keeper, labels={} if labels is None else labels,
+                  elements=elements) as p:
+        yield {"root": root, **p}
+
+
+def tap(r, *argv):
+    p = subprocess.run([sys.executable, "-B", LANES, "tap", "x", *argv], capture_output=True,
+                       text=True, timeout=120, env=r["env"])
+    # What it tapped is on stdout and a refusal on stderr; `expect` reads both as one.
+    return p.returncode, "", p.stdout + p.stderr
+
+
+def taps(r):
+    return [e["argv"] for e in r["events"]() if e["who"] == "idb" and e["argv"][:2] == ["ui", "tap"]]
+
+
+@case
+def tap_refuses_a_label_that_matches_nothing():
+    with tap_rig(elements=PROMPT) as r:
+        got = tap(r, "--label", "Not There")
+        expect("tap, no match", got, 3, "tap refused", "'Not There'", LANE_UDID, "Don't Allow")
+        if taps(r):
+            fail(f"tap, no match: tapped {taps(r)}")
+
+
+@case
+def tap_refuses_a_label_that_matches_two_elements_naming_both():
+    with tap_rig(elements=PROMPT + [_element("Allow", 110, 200)]) as r:
+        got = tap(r, "--label", "Allow")
+        expect("tap, two matches", got, 3, "tap refused", "2 elements", "110,150", "110,200")
+        if taps(r):
+            fail(f"tap, two matches: tapped {taps(r)}")
+
+
+@case
+def tap_refuses_every_simulator_the_job_did_not_mint():
+    for devices in ([("cas-sim-y-{keeper}", LANE_UDID, "Booted")],
+                    [(f"cas-sim-x-{os.getpid()}", LANE_UDID, "Booted")],
+                    [("cas-sim-x-{keeper}", LANE_UDID, "Shutdown")],
+                    [(OWN_PHONES[0], PRO_UDID, "Booted")]):
+        with tap_rig(devices=devices, elements=PROMPT) as r:
+            expect(f"tap on {devices}", tap(r, "--label", "Allow"), 3, "tap refused",
+                   "lanes.py sim x")
+            if any(e["who"] == "idb" for e in r["events"]()):
+                fail(f"tap on {devices}: idb was run")
+    with tap_rig(devices=[("cas-sim-x-{keeper}", LANE_UDID, "Booted"),
+                          (OWN_PHONES[0], PRO_UDID, "Booted")], elements=PROMPT) as r:
+        expect("tap --udid on his phone", tap(r, "--label", "Allow", "--udid", PRO_UDID), 3,
+               "tap refused", f"'{OWN_PHONES[0]}'")
+        if any(PRO_UDID in json.dumps(e) for e in r["events"]() if e["who"] == "idb"):
+            fail("tap --udid on his phone: idb was pointed at it")
+
+
+@case
+def tap_taps_the_one_match_at_its_centre_and_says_what():
+    with tap_rig(elements=PROMPT) as r:
+        got = tap(r, "--label", "Don't Allow")
+        expect("tap Don't Allow", got, 0, "tapped 'Don't Allow'", "Button", "(50, 170)", LANE_UDID)
+        if taps(r) != [["ui", "tap", "--udid", LANE_UDID, "50", "170"]]:
+            fail(f"tap Don't Allow: tapped {taps(r)}")
+
+
+@case
+def tap_finds_web_content_by_the_centre_walk_once():
+    """WKWebView labels are not in describe-all; the walk meets each on several points, and the
+    walk and describe-all can both list one element: it is still one match."""
+    with tap_rig(labels={"Pair": 120}) as r:
+        got = tap(r, "--label", "Pair")
+        expect("tap Pair (walk)", got, 0, "tapped 'Pair'", "(100, 126)")
+        if taps(r) != [["ui", "tap", "--udid", LANE_UDID, "100", "126"]]:
+            fail(f"tap Pair (walk): tapped {taps(r)}")
+    with tap_rig(labels={"Pair": 120}, elements=[_element("Pair", 50, 120, 100, 12)]) as r:
+        expect("tap Pair (both)", tap(r, "--label", "Pair"), 0, "tapped 'Pair'")
+        if len(taps(r)) != 1:
+            fail(f"tap Pair (both): tapped {taps(r)}")
+
+
+@case
+def tap_role_narrows_the_match():
+    els = [_element("Pair", 10, 20, kind="StaticText"), _element("Pair", 10, 200)]
+    with tap_rig(elements=els) as r:
+        expect("tap Pair, no role", tap(r, "--label", "Pair"), 3, "2 elements", "StaticText")
+    with tap_rig(elements=els) as r:
+        got = tap(r, "--label", "Pair", "--role", "button")
+        expect("tap Pair --role button", got, 0, "(50, 220)")
+        if taps(r) != [["ui", "tap", "--udid", LANE_UDID, "50", "220"]]:
+            fail(f"tap Pair --role button: tapped {taps(r)}")
+    with tap_rig(elements=els) as r:
+        expect("tap Pair --role link", tap(r, "--label", "Pair", "--role", "link"), 3,
+               "tap refused", "role link")
 
 
 def main():

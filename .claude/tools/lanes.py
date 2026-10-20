@@ -49,6 +49,9 @@
     python3 -B lanes.py pair <job> --port <webdriver port> [--declare full-app] [--udid U]
                                    [--shot <png>] [--lane <checkout>]
                                                        pair the lane simulator to the lane desktop
+    python3 -B lanes.py tap <job> --label <accessibility label> [--role R] [--udid U]
+                                                       tap the ONE element with that label on the
+                                                       lane simulator; zero or several tap nothing
     python3 -B lanes.py board-seed <job> <batch.json> [--attach <file>]... [--attach-card <key>]
                                                        put test cards on the lane test app's board;
                                                        a relative <batch.json> is read from
@@ -2938,6 +2941,33 @@ def _point_bounds(refusal):
     return (w, h) if w > 0 and h > 0 else None
 
 
+def _centre(el):
+    """The middle of an element's frame, as idb taps it."""
+    f = el.get("frame") or {}
+    return (int(f["x"] + f["width"] / 2), int(f["y"] + f["height"] / 2))
+
+
+def _frame_key(el):
+    f = el.get("frame") or {}
+    return tuple(round(float(f.get(k) or 0), 1) for k in ("x", "y", "width", "height"))
+
+
+def _is_role(el, role):
+    """`role` names the element's kind as idb gives it: its type ("Button"), its AX role
+    ("AXButton") or its role description ("button"), in any case."""
+    want = role.strip().lower()
+    return any(want == str(el.get(k) or "").strip().lower()
+               for k in ("type", "role", "role_description"))
+
+
+def _described(el):
+    f = el.get("frame") or {}
+    kind = el.get("type") or el.get("role") or "?"
+    return (f"'{el.get('AXLabel')}' {kind} at "
+            + ",".join(f"{float(f.get(k) or 0):g}" for k in ("x", "y"))
+            + f" {float(f.get('width') or 0):g}x{float(f.get('height') or 0):g}")
+
+
 def _redact(text, link):
     """`text` with the pairing link, and each value in its fragment, replaced."""
     secrets = [link] + [v for kv in link.partition("#")[2].split("&")
@@ -2955,6 +2985,7 @@ class Phone:
         self.say = say or (lambda msg: print(f"lanes: {msg}", file=sys.stderr))
         # What the last `find` walked, for a wait that ends without its label to name it.
         self.last_walk = None
+        self.last_seen = []
 
     def _run(self, argv, shown=None):
         """stdout of `argv`; a failure raises naming `shown` (default argv), never the argv."""
@@ -2974,9 +3005,9 @@ class Phone:
     def simctl(self, *args):
         return self._run(["xcrun", "simctl", args[0], self.udid, *args[1:]])
 
-    def frame(self):
-        """(width, height) of the screen describe-all reports, read again while idb says the
-        display is still settling or the frame is empty, within SETTLE_WAIT_S; then fails loud."""
+    def describe_all(self):
+        """describe-all's list, the screen first, read again while idb says the display is still
+        settling or the screen's frame is empty, within SETTLE_WAIT_S; then fails loud."""
         start = self.clock()
         reads, why = 0, None
         while True:
@@ -2989,7 +3020,8 @@ class Phone:
                 why = str(e)
             else:
                 try:
-                    frame = json.loads(out)[0]["frame"]
+                    listed = json.loads(out)
+                    frame = listed[0]["frame"]
                     w, h = int(frame["width"]), int(frame["height"])
                 except (ValueError, LookupError, TypeError) as e:
                     raise LaneError(f"idb describe-all on {self.udid} gave no screen frame "
@@ -2998,17 +3030,49 @@ class Phone:
                     if reads > 1:
                         self.say(f"{self.udid}'s display settled after {reads - 1} retried "
                                  f"read(s), {self.clock() - start:.1f}s; the last said: {why}")
-                    return w, h
+                    return listed
                 why = f"describe-all exited 0 with a {w}x{h} frame"
             if self.clock() - start >= SETTLE_WAIT_S:
                 raise LaneError(f"the display of {self.udid} did not settle within "
                                 f"{SETTLE_WAIT_S}s ({reads} reads); the last said: {why}")
             self.sleep(SETTLE_POLL_S)
 
+    def frame(self, listed=None):
+        """(width, height) of the screen describe-all reports (`describe_all`)."""
+        frame = (listed or self.describe_all())[0]["frame"]
+        return int(frame["width"]), int(frame["height"])
+
     def find(self, label, expected=False):
         """(x, y) of the element labelled exactly `label`, or None, which is said unless the
         caller `expected` it."""
-        w, h = self.frame()
+        for el in self._column():
+            if el.get("AXLabel") == label:
+                return _centre(el)
+        if not expected:
+            self.say(f"'{label}' is not on {self.udid}: walked {self.last_walk}")
+        return None
+
+    def matches(self, label, role=None):
+        """Every element labelled exactly `label`, and of `role` when it is named, that
+        describe-all lists or the centre column's walk meets: describe-all sees native views (a
+        system prompt), only the walk sees web content. One element both meet is one match."""
+        listed = self.describe_all()
+        found, seen = {}, set()
+        for el in [*listed[1:], *self._column(listed)]:
+            if not isinstance(el, dict) or not el.get("AXLabel"):
+                continue
+            seen.add(str(el["AXLabel"]))
+            if el["AXLabel"] == label and (role is None or _is_role(el, role)):
+                found.setdefault(_frame_key(el), el)
+        # For a refusal to name what is there instead.
+        self.last_seen = sorted(seen)
+        return list(found.values())
+
+    def _column(self, listed=None):
+        """Each element describe-point names down the screen's centre column, every
+        LABEL_STEP_PX, the frame corrected once when idb proves it wrong; once walked whole,
+        `last_walk` says what was walked."""
+        w, h = self.frame(listed)
         wrong = None
         while True:
             x, refused = w // 2, None
@@ -3022,9 +3086,8 @@ class Phone:
                     continue
                 except ValueError:
                     continue
-                if isinstance(el, dict) and el.get("AXLabel") == label:
-                    f = el.get("frame") or {}
-                    return (int(f["x"] + f["width"] / 2), int(f["y"] + f["height"] / 2))
+                if isinstance(el, dict):
+                    yield el
             if refused is None:
                 break
             bounds = _point_bounds(refused)
@@ -3040,9 +3103,6 @@ class Phone:
         self.last_walk = (f"frame {w}x{h}" + (f" (corrected from {wrong})" if wrong else "")
                           + f", {len(range(0, h, LABEL_STEP_PX))} points down x={w // 2} every "
                           f"{LABEL_STEP_PX}px")
-        if not expected:
-            self.say(f"'{label}' is not on {self.udid}: walked {self.last_walk}")
-        return None
 
     def hinge(self):
         """An iPhone Duo's fold angle, 0 closed to 180 flat."""
@@ -3125,6 +3185,38 @@ def _unlock_at(wd, phone, new_ids, sleep=time.sleep, clock=time.monotonic):
             raise LaneError(f"the paired phone neither showed '{UNLOCK_BUTTON}' nor connected "
                             f"within {PAIR_WAIT_S}s (last walked {phone.last_walk})")
         sleep(1)
+
+
+class TapRefused(LaneError):
+    """Nothing was tapped: the simulator is not provably the job's, or the label names no one
+    element."""
+
+
+def tap(job, label, role=None, udid=None, root=None, out=_say):
+    """Tap the one element labelled exactly `label` (of `role`, when named) on `job`'s lane
+    simulator, at its centre, and say what was tapped. Zero or several matches tap nothing: a tap
+    is verifiable only when its target is one named element."""
+    try:
+        lanetest.check_job(job)
+    except (lanetest.LaneTestError, reap.ReapError) as e:
+        raise TapRefused(str(e)) from None
+    root = reap._root(root)
+    sim = lane_sim(job, root, udid, refused=TapRefused)
+    phone = Phone(sim["udid"])
+    got = phone.matches(label, role)
+    which = f"'{label}'" + (f" of role {role}" if role else "")
+    if not got:
+        raise TapRefused(f"no element {which} on {sim['udid']}: describe-all and the walk "
+                         f"({phone.last_walk}) saw " + (", ".join(repr(s) for s in phone.last_seen)
+                                                        or "no labelled element"))
+    if len(got) > 1:
+        raise TapRefused(f"{len(got)} elements match {which} on {sim['udid']}: "
+                         + "; ".join(_described(el) for el in got)
+                         + ("" if role else "; name one with --role"))
+    at = _centre(got[0])
+    phone.tap(at)
+    out(f"tapped {_described(got[0])} at ({at[0]}, {at[1]}) on {sim['udid']} ({sim['name']})")
+    return {"udid": sim["udid"], "at": at, "element": got[0]}
 
 
 def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None, out=_say,
@@ -3556,6 +3648,11 @@ INTERRUPT_GRACE_S = 2.0
 # read no env var, so app/playwright.config.ts and app/stryker.config.mjs read these two.
 BUDGET_VARS = ("CARGO_BUILD_JOBS", "NEXTEST_TEST_THREADS", "PLAYWRIGHT_WORKERS",
                "STRYKER_CONCURRENCY", "RUST_TEST_THREADS")
+# A tool whose own default is under the cores: the budget may only lower it, never raise it, so a
+# run alone keeps the load the tool had before it was queued. Playwright's default is half the
+# logical cores (TestConfig.workers); Stryker's is the 4 app/stryker.config.mjs falls back to.
+TOOL_DEFAULTS = {"PLAYWRIGHT_WORKERS": lambda cores: max(1, cores // 2),
+                 "STRYKER_CONCURRENCY": lambda cores: 4}
 
 
 def run_budget(holders, cores=None):
@@ -3572,13 +3669,17 @@ def run_budget(holders, cores=None):
 
 
 def apply_budget(env, budget, job, out, cores=None):
-    """Set every BUDGET_VARS name in `env` to `budget`. A caller's lower value stands and is said;
-    a higher one is capped and said; one that is no count is refused."""
+    """Set every BUDGET_VARS name in `env` to `budget`, or to the tool's own lower default
+    (TOOL_DEFAULTS), which is said. A caller's value within the budget stands and is said; a
+    higher one is capped and said; one that is no count is refused."""
     cores = cores or os.cpu_count() or 1
     for name in BUDGET_VARS:
         raw = (env.get(name) or "").strip()
         if not raw:
-            env[name] = str(budget)
+            own = TOOL_DEFAULTS[name](cores) if name in TOOL_DEFAULTS else budget
+            if own < budget:
+                out(f"run {job}: {name}={own}, the tool's own default, under the budget {budget}")
+            env[name] = str(min(own, budget))
             continue
         # nextest reads `num-cpus` as every core.
         asked = cores if name == "NEXTEST_TEST_THREADS" and raw == "num-cpus" else (
@@ -4504,6 +4605,12 @@ def main(argv):
     pp.add_argument("--lane", metavar="CHECKOUT",
                     help="with --declare: the checkout the app was built from; default the job's "
                          "worktree")
+    t = sub.add_parser("tap", help="tap the one element of the job's lane simulator that has "
+                                   "this accessibility label")
+    t.add_argument("job")
+    t.add_argument("--label", required=True, help="the element's accessibility label, exactly")
+    t.add_argument("--role", help="its kind, e.g. button: idb's type, AX role or role description")
+    t.add_argument("--udid", help="the lane simulator, when the job has more than one")
     b = sub.add_parser("board-seed", help="put test cards on the job's lane test app's board")
     b.add_argument("job")
     b.add_argument("batch", help="JSON list of hylla_board_batch items, or {\"items\": [...]}; "
@@ -4725,6 +4832,9 @@ def main(argv):
         pair(lane_checkout(repo, args.job, args.lane), args.job, args.port,
              declare_list=args.declare_list, udid=args.udid, shot=args.shot)
         return 0
+    if args.cmd == "tap":
+        tap(args.job, args.label, role=args.role, udid=args.udid)
+        return 0
     if args.cmd == "board-seed":
         got = board_seed(args.job, args.batch, args.attach, args.attach_card)
         for card in got["cards"]:
@@ -4750,6 +4860,9 @@ if __name__ == "__main__":
         sys.exit(3)
     except PairRefused as e:
         print(f"lanes: pair refused: {e}", file=sys.stderr)
+        sys.exit(3)
+    except TapRefused as e:
+        print(f"lanes: tap refused: {e}", file=sys.stderr)
         sys.exit(3)
     except (LaneError, reap.ReapError, lanetest.LaneTestError, worktrees.WorktreeError,
             focus.FocusError, lanegraph.GraphError) as e:
