@@ -20999,3 +20999,23 @@ check is deleted before its replacement is proven.
 
 Broken if: a new board item has no embedding after its write succeeds with embeddings on; a
 question with a response is edited; a permission by agent type is compiled in with no declaration.
+
+## DL-728 · A DRAFT'S ATTACHMENT STAYS OUT OF THE PICKER; ORCH INSTALLS STABLE; DEFERRED.md IS OVERHAULED, PLANNING.md STAYS; BUILDERS: TWO OPENAI, ONE ANTHROPIC (dev-ruled 2026-10-20: card ea1647ab "A"; card 51a02ee0 Q4 "Isn't it only your job?", Q2 "Planning md is for the prototype … Deffered probably needs a COMPLETE overhaul"; card 54799b25 "Go to using both oai builders and only one a builder for awhile"; amends DL-697 for item 2 only)
+
+1. **The file picker leaves out an attachments-folder file whose every card is in Drafts**, until
+   one of those cards is sent. This hides it only in Hylla's picker; an agent with file tools can
+   still read the folder.
+2. **After each green batch merge, orch backs up stable's data, builds and installs stable** on the
+   Mac and the iPhone (checking the iPad), and uploads to TestFlight. This one job is an exception
+   to DL-697.
+3. **PLANNING.md stays**: the developer and the planner work through it as a prototype. Nothing is
+   moved out of it or deleted until he says so.
+4. **DEFERRED.md gets a complete overhaul**: every item is checked again against the code, git, the
+   decisions log and the board, with the old map as input only. Truly post-MVP items become
+   Deferred cards, owed work keeps a build card, stale items go; then the file is deleted.
+5. **Once the current lanes drain, builder-oai, builder-oai2 and one Anthropic builder build**; the
+   other Anthropic builder researches and debates with the OpenAI researcher and helps with pull
+   request merge problems. Orch manages throughout. It holds until the developer changes it.
+
+Broken if: the picker offers a draft-only attachment; a builder installs stable; a PLANNING.md item
+is moved or deleted unasked; a DEFERRED.md item is dropped on the old map's verdict alone.
