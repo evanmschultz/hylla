@@ -401,6 +401,35 @@ test.describe("the embedding route is declarable, and a pasted key is refused", 
     });
   }
 
+  test("the fallback choice stays controlled at each viewport", async ({
+    page,
+  }, info) => {
+    const warnings: string[] = [];
+    page.on("console", (message) => {
+      if (
+        message.type() === "warning" &&
+        /changing from uncontrolled to controlled|changing from controlled to uncontrolled/.test(
+          message.text(),
+        )
+      )
+        warnings.push(message.text());
+    });
+    await openPanel(page);
+    await page.getByTestId("embed-route-edit").click();
+    await fillRoute(page, "openrouter/openai/text-embedding-3-small");
+    await expect(
+      page.getByLabel("Over the limit", { exact: true }),
+    ).toContainText("Skip it and say so");
+    await page.getByLabel("Model", { exact: true }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath("embedding-form-top.png") });
+    await page.getByTestId("embed-route-save").scrollIntoViewIfNeeded();
+    await page.screenshot({
+      path: info.outputPath("embedding-form-bottom.png"),
+    });
+    await page.getByTestId("embed-route-cancel").click();
+    expect(warnings, warnings.join("\n")).toEqual([]);
+  });
+
   test("the whole route round-trips, with the key held as a NAME", async ({
     page,
   }, testInfo) => {
@@ -409,6 +438,17 @@ test.describe("the embedding route is declarable, and a pasted key is refused", 
       `the canonical ${ALGO_ID} row is shared; one project writes it`,
     );
     const errors = collectBrowserErrors(page);
+    const selectWarnings: string[] = [];
+    page.on("console", (message) => {
+      if (
+        message.type() === "warning" &&
+        /changing from uncontrolled to controlled|changing from controlled to uncontrolled/.test(
+          message.text(),
+        )
+      ) {
+        selectWarnings.push(message.text());
+      }
+    });
     const providerId = freshProviderId(testInfo);
     const model = `${providerId}/openai/text-embedding-3-small`;
     const before = await embedModelRow(page);
@@ -416,6 +456,7 @@ test.describe("the embedding route is declarable, and a pasted key is refused", 
     await openPanel(page);
     await page.getByTestId("embed-route-edit").click();
     await fillRoute(page, model);
+    expect(selectWarnings, selectWarnings.join("\n")).toEqual([]);
     await page
       .getByLabel("Key variable name", { exact: true })
       .fill("OPENROUTER_API_KEY");
