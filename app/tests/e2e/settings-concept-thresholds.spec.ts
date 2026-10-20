@@ -1,6 +1,7 @@
-import { expect, type Page, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, test } from "./strict-page";
 import { noticesUndeclared } from "./tauri-shell-bridge";
 
 /**
@@ -231,7 +232,11 @@ test.describe("Settings > Concept link thresholds (live devserver, 3 viewports)"
 
   test("adds, edits, refuses and deletes by keyboard, focus never lost, and the linker's row changes", async ({
     page,
+    browserErrors,
   }, testInfo) => {
+    browserErrors.expect(
+      /^Failed to load resource: the server responded with a status of 409 \(Conflict\)$/,
+    );
     test.skip(
       testInfo.project.name !== WRITER,
       "settings.db is shared; one project writes",

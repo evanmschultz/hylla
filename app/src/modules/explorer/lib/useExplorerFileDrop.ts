@@ -78,31 +78,37 @@ export function useExplorerFileDrop({
     let disposed = false;
     let unlisten: (() => void) | null = null;
 
-    void getCurrentWebview()
-      .onDragDropEvent((e) => {
-        const p = e.payload;
-        const { rootPath, isDir, onCopied } = optsRef.current;
-        if (p.type === "enter" || p.type === "over") {
-          setTargetDir(dirAt(p.position, rootPath, isDir));
-          return;
-        }
-        if (p.type === "leave") {
-          setTargetDir(null);
-          return;
-        }
-        if (p.type === "drop") {
-          const dir = dirAt(p.position, rootPath, isDir);
-          setTargetDir(null);
-          if (dir) void copyDrop(dir, p.paths, onCopied);
-        }
-      })
+    void Promise.resolve()
+      .then(() =>
+        getCurrentWebview().onDragDropEvent((e) => {
+          const p = e.payload;
+          const { rootPath, isDir, onCopied } = optsRef.current;
+          if (p.type === "enter" || p.type === "over") {
+            setTargetDir(dirAt(p.position, rootPath, isDir));
+            return;
+          }
+          if (p.type === "leave") {
+            setTargetDir(null);
+            return;
+          }
+          if (p.type === "drop") {
+            const dir = dirAt(p.position, rootPath, isDir);
+            setTargetDir(null);
+            if (dir) void copyDrop(dir, p.paths, onCopied);
+          }
+        }),
+      )
       .then((fn) => {
         if (disposed) fn();
         else unlisten = fn;
       })
-      .catch((err) =>
-        toast.error(`Hylla cannot receive dropped files: ${String(err)}`),
-      );
+      .catch((err) => {
+        if (disposed) return;
+        console.error("filesystem drop listener failed:", err);
+        toast.error(
+          "Dropped files cannot be received. Try opening the folder again.",
+        );
+      });
 
     return () => {
       disposed = true;
