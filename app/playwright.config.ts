@@ -457,6 +457,7 @@ export default defineConfig({
     },
     {
       command: `pnpm dev --port ${VITE_PORT} --strictPort`,
+      stdout: "pipe",
       url: `http://localhost:${VITE_PORT}`,
       // The browser's backend URL is baked at dev-server start, so it is
       // declared HERE rather than left to the compiled default — otherwise an
