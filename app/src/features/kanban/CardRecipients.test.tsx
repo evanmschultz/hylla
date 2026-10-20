@@ -72,9 +72,9 @@ function panel(
 ) {
   const d = desktop({ hylla_card_edit: edit });
   const onMoved = vi.fn();
-  render(
+  const view = (shown: KanbanFreeCard) => (
     <KanbanCardDetail
-      card={card}
+      card={shown}
       person="developer"
       recipientsDefault={["lead"]}
       participants={["lead", "planner", "valv"]}
@@ -85,9 +85,15 @@ function panel(
       onDeleted={vi.fn()}
       onArchived={vi.fn()}
       onMoved={onMoved}
-    />,
+    />
   );
-  return { d, onMoved };
+  const rendered = render(view(card));
+  fireEvent.click(screen.getByTestId("kanban-card-head-toggle"));
+  return {
+    d,
+    onMoved,
+    rerender: (next: KanbanFreeCard) => rendered.rerender(view(next)),
+  };
 }
 
 describe("who a card goes to", () => {
@@ -112,6 +118,29 @@ describe("who a card goes to", () => {
     expect(
       screen.queryByRole("group", { name: "Who gets this card" }),
     ).toBeNull();
+  });
+
+  it("returns focus to the new trigger only after a saved recipient version", async () => {
+    const { rerender } = panel();
+    const oldTrigger = screen.getByRole("button", {
+      name: "Change who gets this card",
+    });
+    fireEvent.click(oldTrigger);
+    const dialog = screen.getByRole("dialog", { name: "Who gets this card" });
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "planner" }));
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    });
+    rerender({ ...boardCard(), version: "v8", to: ["lead", "planner"] });
+    const newTrigger = screen.getByRole("button", {
+      name: "Change who gets this card",
+    });
+    expect(newTrigger).not.toBe(oldTrigger);
+    expect(document.activeElement).toBe(newTrigger);
+    const toggle = screen.getByTestId("kanban-card-head-toggle");
+    toggle.focus();
+    rerender({ ...boardCard(), version: "v9", to: ["lead", "planner"] });
+    expect(document.activeElement).toBe(toggle);
   });
 
   it("never offers the card's maker, by any of its names: a card never reaches who made it, and the desktop refuses it", () => {
@@ -198,6 +227,18 @@ describe("who a card goes to", () => {
         }) as HTMLInputElement
       ).checked,
     ).toBe(true);
+  });
+
+  it("names the dialog and group with one visible title", () => {
+    panel();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Change who gets this card" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Who gets this card" });
+    expect(within(dialog).getAllByText("Who gets this card")).toHaveLength(1);
+    expect(
+      within(dialog).getByRole("group", { name: "Who gets this card" }),
+    ).toBeTruthy();
   });
 
   it("passes axe, every rule, with the names open", async () => {
