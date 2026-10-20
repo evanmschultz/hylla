@@ -20914,3 +20914,18 @@ builders share a lane.
 
 Broken if: a link to an attachments-folder file is refused or hidden on any surface; the picker's
 File mode leaves those files out.
+
+## DL-723 · A QUEUED RUN'S PARALLELISM BUDGET BOUNDS HONEST WORK; IT IS NOT A SECURITY BOUNDARY (orchestrator-ruled 2026-10-20, card b576ea12, comment a29ff36e; DL-337 item 10)
+
+1. **`lanes.py run` gives each run a budget**, `max(1, cores ÷ holders)`, set in the child for
+   cargo, nextest, libtest, Playwright and Stryker. It refuses the forms an honest agent meets: a
+   value or flag over the budget, an unset or `env -i` of a budget variable, and a budget name in
+   a form the runner cannot read.
+2. **The runner does not chase every shell form.** A deny list cannot close an open-ended grammar,
+   so the budget is not a boundary. Working around it is a DL-455 breach, not a budget defect.
+3. **The run history is the backstop**: each run's budget, peak load and peak process count,
+   attributed to its job.
+4. Tools with no budget yet (vitest, act) are named in `gate.md`, each with its own card.
+
+Broken if: an honest command over the budget runs silently; a round of work is spent enumerating
+further shell forms instead of closing what an honest agent hits.

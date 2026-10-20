@@ -87,10 +87,11 @@ enum Input {
         window: String,
     },
     /// The main-menu item whose key equivalent is Cmd+`chars`, chosen as
-    /// AppKit chooses it for an active app: its action sent to the window's
-    /// first responder. The menu's own dispatch sends a nil-targeted action to
-    /// the key window, and an inactive app has none, so that step is taken
-    /// here, to the responder the key window would have had.
+    /// AppKit chooses it for an active app: its action sent up the responder
+    /// chain from the window's first responder. The menu's own dispatch sends
+    /// a nil-targeted action to the key window, and an inactive app has none,
+    /// so the walk starts here, at the responder the key window would have
+    /// had.
     MenuItem { chars: String },
     /// The main menu's Quit, chosen as a click on it chooses it: the menu
     /// holding it performs it, sending `terminate:` up the responder chain.
@@ -701,6 +702,33 @@ unsafe fn command_key(
     key_event(kind, chars, key_code, COMMAND, uptime, number)
 }
 
+/// Puts one event of the app's own through its event loop, as a person's next
+/// event goes. An event sent here never passes through that loop, and passing
+/// through it is what ends the undo group each event's edits are kept in:
+/// without it every edit since the app started stays in one group, and one
+/// Undo takes all of them.
+///
+/// # Safety
+/// Main thread only, with the shared `NSApplication`.
+unsafe fn end_event_undo_group(ns_app: *mut AnyObject) {
+    const APPLICATION_DEFINED: usize = 15;
+    let event: *mut AnyObject = msg_send![
+        class(c"NSEvent"),
+        otherEventWithType: APPLICATION_DEFINED,
+        location: Point { x: 0.0, y: 0.0 },
+        modifierFlags: 0usize,
+        timestamp: 0.0f64,
+        windowNumber: 0isize,
+        context: std::ptr::null_mut::<AnyObject>(),
+        subtype: 0i16,
+        data1: 0isize,
+        data2: 0isize
+    ];
+    if !event.is_null() {
+        let _: () = msg_send![ns_app, postEvent: event, atStart: Bool::NO];
+    }
+}
+
 /// A key event with `modifiers` addressed to window `number`.
 ///
 /// # Safety
@@ -1064,6 +1092,15 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
         };
         let active: Bool = msg_send![ns_app, isActive];
         let mut taken_by = Vec::new();
+        if matches!(
+            input,
+            Input::Key { .. }
+                | Input::CommandKey { .. }
+                | Input::LeftMouse { .. }
+                | Input::RightClick { .. }
+        ) {
+            end_event_undo_group(ns_app);
+        }
         match input {
             Input::MenuItem { chars } => {
                 let menu: *mut AnyObject = msg_send![ns_app, mainMenu];
@@ -1071,7 +1108,15 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                     return serde_json::json!({ "error": format!("no menu item for Cmd+{chars}") });
                 };
                 let responder: *mut AnyObject = msg_send![window, firstResponder];
-                let sent: Bool = msg_send![ns_app, sendAction: action, to: responder, from: item];
+                // Up the responder chain from the first responder, as a
+                // nil-targeted menu action goes: `undo:` is the window's, not
+                // the webview's, and an action sent to a responder that lacks
+                // it raises an Objective-C exception that aborts the app.
+                let sent: Bool = if responder.is_null() {
+                    Bool::NO
+                } else {
+                    msg_send![responder, tryToPerform: action, with: item]
+                };
                 let class_name = if responder.is_null() {
                     "none".to_owned()
                 } else {

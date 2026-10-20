@@ -18,16 +18,17 @@ mod notice;
 mod search;
 /// Settings changes an agent asks for, decided by the person.
 pub mod settings_request;
+mod sight;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-pub use address::{AddressError, address, typed_mentions};
+pub use address::{AddressError, address};
 pub use attachment::{AttachPolicy, AttachmentFile, plain_size, probe_all};
 pub use board::{
     Board, BoardColumns, BoardControlError, ColumnChange, board_columns, board_order,
-    check_entry_label,
+    check_entry_label, taken_off,
 };
 pub use declared::{
     BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, IndexFailCause,
@@ -40,8 +41,8 @@ pub use head::{BoardOrder, WorkHead, added_order};
 pub use link::{
     Changed, FilePlace, ItemLinks, LINK_KEY_MAX_CHARS, LineRange, Link, LinkError, LinkPin,
     LinkTarget, NewLink, NewLinkTarget, PinnedFile, PinnedRead, RevisionReason, UnknownReason,
-    carries_links, changes_since, check_link_keys, line_count, people_on, person_ids_on, pin_file,
-    pin_file_reusing, plain_words, probe_link,
+    carries_links, changes_since, check_link_keys, line_count, mention_id, people_on,
+    person_ids_on, pin_file, pin_file_reusing, plain_words, probe_link,
 };
 pub use notice::{NewNotice, Notice, NoticeKind, NoticeRecord, NoticeSource};
 pub use search::{
@@ -49,6 +50,7 @@ pub use search::{
     MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
 };
 pub use settings_request::{AskedChange, SettingsApproval, SettingsCall};
+pub use sight::{Place, Reader, Sight, Subject};
 
 use camino::Utf8Path;
 use futures::TryStreamExt;
@@ -420,6 +422,9 @@ fn what_changed(read: &WorkNode, now: Option<&WorkNode>) -> String {
     if read.order != now.order {
         said.push("reordered it".to_owned());
     }
+    if read.kind == WorkNodeKind::Card && read.to != now.to {
+        said.push("changed who it goes to".to_owned());
+    }
     if said.is_empty() {
         "another writer changed it first".to_owned()
     } else {
@@ -688,6 +693,15 @@ pub enum BoardChange {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         to: Option<NodeId>,
     },
+    /// The card's own recipients were changed after it was made.
+    Recipients {
+        /// Each name it now goes to that it did not, by current name.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        added: Vec<String>,
+        /// Each name it no longer goes to, by current name.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        removed: Vec<String>,
+    },
 }
 
 impl BoardChange {
@@ -704,6 +718,7 @@ impl BoardChange {
             Self::Edited { .. } => "edited",
             Self::Styled { .. } => "styled",
             Self::Reparented { .. } => "reparented",
+            Self::Recipients { .. } => "recipients",
         }
     }
 
@@ -799,6 +814,8 @@ pub struct CardChange {
     pub card_kind: Option<Option<String>>,
     /// A new colour, or `Some(None)` for none.
     pub colour: Option<Option<String>>,
+    /// Who the card itself goes to now, by current name.
+    pub to: Option<Vec<String>>,
 }
 
 impl CardChange {
@@ -829,6 +846,9 @@ impl CardChange {
         }
         if let Some(colour) = self.colour {
             card.colour = colour;
+        }
+        if let Some(to) = self.to {
+            card.to = to;
         }
     }
 }
@@ -2035,7 +2055,7 @@ impl EdgeMoves {
 /// Whether `links` link the card or comment `id`.
 fn links_item(links: &[Link], id: &NodeId) -> bool {
     links.iter().any(|l| match &l.target {
-        LinkTarget::Card { id: to } | LinkTarget::Comment { id: to } => to == id,
+        LinkTarget::Card { id: to } | LinkTarget::Comment { id: to, .. } => to == id,
         LinkTarget::File { .. } | LinkTarget::Person { .. } => false,
     })
 }
@@ -2912,7 +2932,7 @@ impl WorkGraph {
             .map(|(file, key)| self.attachment_rider(new.author.clone(), file, &id, key))
             .collect::<Result<Vec<_>, _>>()?;
         let resolved = self
-            .resolve_links(&id, &new.author, None, item_links)
+            .resolve_links(&id, &new.author, None, &new.to, item_links)
             .await?;
         riders.extend(resolved.riders);
         for edge in resolved.edges {
@@ -3382,7 +3402,7 @@ impl WorkGraph {
         }
         let id = self.id_for(WorkNodeKind::Question, &new.key)?;
         let resolved = self
-            .resolve_links(&id, &new.author, Some(&card), item_links)
+            .resolve_links(&id, &new.author, Some(&card), &new.to, item_links)
             .await?;
         let mut links = vec![(WorkEdgeKind::On, card)];
         links.extend(caused_by);
@@ -3580,7 +3600,7 @@ impl WorkGraph {
         let key = row.core.name.to_string();
         let id = self.id_for(WorkNodeKind::Answer, &key)?;
         let resolved = self
-            .resolve_links(&id, &author, on_card.as_ref().map(|c| &c.id), links)
+            .resolve_links(&id, &author, on_card.as_ref().map(|c| &c.id), &to, links)
             .await?;
         let mut fresh = WorkNode::fresh(id, WorkNodeKind::Answer, author, body);
         fresh.to = to;
@@ -4915,13 +4935,22 @@ impl WorkGraph {
             checked_tag(field, tag.as_ref().and_then(Option::as_deref))?;
         }
         check_recipients(&line.to)?;
+        if let Some(to) = &change.to {
+            check_recipients(to)?;
+        }
         for write in &orders {
             columns.admit(&write.column)?;
         }
         let resolved = match links {
             Some(links) => Some(
-                self.resolve_links(&expected.id, &line.author, Some(&expected.id), links)
-                    .await?,
+                self.resolve_links(
+                    &expected.id,
+                    &line.author,
+                    Some(&expected.id),
+                    change.to.as_deref().unwrap_or(&[]),
+                    links,
+                )
+                .await?,
             ),
             None => None,
         };
@@ -5404,6 +5433,23 @@ impl WorkGraph {
         Ok(history)
     }
 
+    /// Who made `id`: the writer of its first version, whoever changed it
+    /// since. A card is never sent to its maker.
+    ///
+    /// # Errors
+    /// Missing node, malformed row, or storage failure.
+    pub async fn maker(&self, id: &NodeId) -> Result<Author, WorkError> {
+        self.history(id)
+            .await?
+            .into_iter()
+            .next()
+            .map(|v| v.node.author)
+            .ok_or_else(|| WorkError::Corrupt {
+                id: id.clone(),
+                reason: "a node with no stored version".to_owned(),
+            })
+    }
+
     /// The first stored version of every node of `kind`, closed or open, by id:
     /// what each was when it was created. One read for the whole kind, where
     /// [`history`](Self::history) per node would read every version once per node.
@@ -5726,7 +5772,7 @@ impl WorkGraph {
             riders.push(rider);
         }
         let resolved = self
-            .resolve_links(&id, &new.author, Some(card), links)
+            .resolve_links(&id, &new.author, Some(card), &new.to, links)
             .await?;
         let mut fresh = WorkNode::fresh(id, kind, new.author, new.body);
         fresh.to = new.to;
@@ -5787,6 +5833,22 @@ impl WorkGraph {
         Ok(people_on(&self.card_thread(card).await?, names))
     }
 
+    /// The declared defaults `card` took off and does not go to now, by
+    /// current name: see [`crate::taken_off`]. Read from the card and its
+    /// thread at HEAD.
+    ///
+    /// # Errors
+    /// Malformed row or storage failure.
+    pub async fn taken_off(
+        &self,
+        card: &WorkNode,
+        names: &hylla_settings::BoardNames,
+    ) -> Result<Vec<String>, WorkError> {
+        let thread = self.card_thread(&card.id).await?;
+        let to = thread.first().map_or(&card.to, |now| &now.to);
+        Ok(board::taken_off(to, &thread, names))
+    }
+
     /// The id to link each name on `card` by now: see [`person_ids_on`].
     ///
     /// # Errors
@@ -5828,6 +5890,7 @@ impl WorkGraph {
         item: &NodeId,
         author: &Author,
         card: Option<&NodeId>,
+        own_to: &[String],
         given: ItemLinks,
     ) -> Result<ResolvedLinks, WorkError> {
         let mut out = ResolvedLinks::default();
@@ -5839,7 +5902,15 @@ impl WorkGraph {
             Some(card) => self.card_thread(card).await?,
             None => Vec::new(),
         };
-        let people = people_on(&thread, &given.names);
+        // Whom the item itself is sent to are on the card with it (DL-681
+        // item 5), so a mention picked with "@" can name them.
+        let mut people = people_on(&thread, &given.names);
+        people.extend(
+            own_to
+                .iter()
+                .filter_map(|name| given.names.id_of(name))
+                .filter_map(|id| Uuid::parse_str(id).ok()),
+        );
         let on_card = self.files_on(&thread).await?;
         let mut keys = Self::ordered_keys(given.links.len());
         let mut related: Vec<NodeId> = Vec::new();
@@ -5853,7 +5924,8 @@ impl WorkGraph {
                 NewLinkTarget::Comment(id) => {
                     self.link_target(&id, "comment", WorkNodeKind::is_entry, &mut related)
                         .await?;
-                    LinkTarget::Comment { id }
+                    let card = self.entry_card(&id).await?;
+                    LinkTarget::Comment { id, card }
                 }
                 NewLinkTarget::Person(id) => {
                     if !people.contains(&id) {
@@ -5944,6 +6016,30 @@ impl WorkGraph {
             related.push(id.clone());
         }
         Ok(())
+    }
+
+    /// The card the thread entry `id` is on: through its `on` edge, or for an
+    /// answer through the question it answers. `None` for an entry on no card.
+    ///
+    /// # Errors
+    /// Malformed row or storage failure.
+    pub async fn entry_card(&self, id: &NodeId) -> Result<Option<NodeId>, WorkError> {
+        let edge_to = |id: NodeId, kind: WorkEdgeKind| async move {
+            Ok::<_, WorkError>(
+                self.edges_from(&id)
+                    .await?
+                    .into_iter()
+                    .find(|e| e.kind == kind)
+                    .map(|e| e.to),
+            )
+        };
+        match WorkNodeKind::of_id(id) {
+            Some(WorkNodeKind::Answer) => match edge_to(id.clone(), WorkEdgeKind::Answers).await? {
+                Some(question) => edge_to(question, WorkEdgeKind::On).await,
+                None => Ok(None),
+            },
+            _ => edge_to(id.clone(), WorkEdgeKind::On).await,
+        }
     }
 
     /// The attachment `original`, refused unless it is on `card` or on an

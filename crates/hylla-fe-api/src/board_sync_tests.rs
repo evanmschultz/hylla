@@ -376,6 +376,7 @@ async fn only_what_changed_since_arrives_and_rebuilds_the_board() {
             title: Some("a, retitled".into()),
             body: None,
             links: None,
+            to: None,
         },
         evan(),
     )

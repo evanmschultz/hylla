@@ -87,7 +87,7 @@ function linkingComment(): KanbanEntry {
     kind: "comment",
     author: "builder",
     to: ["developer"],
-    body: "The read refuses a file that changed: see [attachment.rs L540–585](./ref/r1). @orchestrator please check the size limit. I asked @planner too.",
+    body: "The read refuses a file that changed: see [attachment.rs L540–585](./ref/r1). [@orchestrator](./ref/p1) please check the size limit. I asked @planner too.",
     attachments: [
       {
         attachment_id: FILE_ID,
@@ -265,8 +265,8 @@ describe("the link row under an item", () => {
   });
 });
 
-describe("an at-sign name on the card", () => {
-  it("is marked while on the card, and the same old words are marked once a later item adds the name", async () => {
+describe("a mention in a comment", () => {
+  it("is marked only where the comment holds a person link, never read out of typed text, even once the typed name joins the card (DL-681 item 2)", async () => {
     let now = board();
     const { here } = await openHere({ hylla_kanban_board: () => now });
     const comment = here.querySelector<HTMLElement>(
@@ -293,9 +293,16 @@ describe("an at-sign name on the card", () => {
       2,
     );
     await waitFor(
-      () => expect(marked()).toEqual(["@orchestrator", "@planner"]),
+      () =>
+        expect(
+          here.querySelector(
+            '[data-entry-id="hylla.work@main/comment/here-2"]',
+          ),
+        ).not.toBeNull(),
       { timeout: 4000 },
     );
+    expect(marked()).toEqual(["@orchestrator"]);
+    expect(comment?.textContent).toContain("I asked @planner too.");
   });
 });
 
