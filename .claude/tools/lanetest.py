@@ -310,7 +310,7 @@ def identity(pid):
     stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
     if start.returncode or comm.returncode or not start.stdout.strip():
         return None
-    if stat.stdout.strip().startswith("Z") or comm.stdout.strip() == "<defunct>":
+    if stat.stdout.strip().startswith(("Z", "E")) or comm.stdout.strip() == "<defunct>":
         return None
     return (start.stdout.strip(), comm.stdout.strip())
 
@@ -566,6 +566,16 @@ def _alive(pid):
         return True
 
 
+def _leaving(now, rec):
+    """True when `ps` shows the recorded process on its way out: its arguments freed, so `ps`
+    prints only its name in parentheses, with the recorded start time and the recorded executable's
+    name. A pid reused since would carry another start time."""
+    start, comm = now
+    recorded = rec.get("comm")
+    return (start == rec.get("start") and isinstance(recorded, str) and comm != recorded
+            and comm == f"({os.path.basename(recorded)})")
+
+
 def _stop(rec, report, dry_run):
     pid = rec.get("pid")
     label = f"pid {pid} ({rec.get('role', '?')})"
@@ -574,6 +584,9 @@ def _stop(rec, report, dry_run):
         return
     now = identity(pid)
     if now is None:
+        report["gone"].append(label)
+        return
+    if _leaving(now, rec):
         report["gone"].append(label)
         return
     if now != (rec.get("start"), rec.get("comm")):

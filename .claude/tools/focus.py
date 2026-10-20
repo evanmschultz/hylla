@@ -753,13 +753,14 @@ def park(pid, bundle, sleep=time.sleep, clock=time.monotonic, wait_s=PARK_WAIT_S
         alive = same_process(pid) or (lambda: False)
     start = clock()
     deadline = start + wait_s
-    moved, found = [], False
+    moved, found, asked = [], False, 0
     while True:
         if not alive():
             when = "before its park was confirmed" if found else "before it showed a window"
             raise FocusError(f"pid {pid} ({bundle}) exited after {clock() - start:g}s, {when}: "
                              "nothing is left to park; see the app's log for why it ended")
         code, lines, why = call_hook(hook, pid, bundle)
+        asked += 1
         if why:
             raise FocusError(f"parking pid {pid} ({bundle}): {why}")
         if code == 0:
@@ -773,8 +774,10 @@ def park(pid, bundle, sleep=time.sleep, clock=time.monotonic, wait_s=PARK_WAIT_S
                 raise FocusError(f"{hook} kept moving windows of pid {pid} for {wait_s:g}s and "
                                  "never found them all parked: the park is not confirmed"
                                  + "".join(f"\n  {line}" for line in moved))
+            # What tells a window slow to appear under load from one that never came.
             raise FocusError(f"{hook} found no window of pid {pid} within {wait_s:g}s while it "
-                             "ran: it was not parked")
+                             f"ran: it was not parked (asked {asked} times; load1 "
+                             f"{os.getloadavg()[0]:.1f} at the deadline)")
         sleep(0.25)
 
 

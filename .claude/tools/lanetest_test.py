@@ -1165,8 +1165,52 @@ def exiting_process_is_gone():
         fail(f"an exiting process (<defunct>, state E) read as a live one: {got}")
 
 
+APP_COMM = "/x/Hylla Test slot3.app/Contents/MacOS/Hylla Test slot3"
+APP_START = "Tue Oct 20 05:37:14 2026"
+
+
+def exiting_state_alone_is_gone():
+    """State `E` with the arguments already freed: `ps` prints the name in parentheses, not
+    `<defunct>`. Seen in lanes_declare_test's release of its real desktop (card 495c8c64)."""
+    answers = {"lstart=": APP_START, "comm=": "(Hylla Test slot3)", "stat=": "E"}
+
+    class Done:
+        def __init__(self, out):
+            self.returncode, self.stdout = 0, out + "\n"
+    saved = lt.subprocess.run
+    lt.subprocess.run = lambda argv, **kw: Done(answers[argv[2]])
+    try:
+        got = lt.identity(4242)
+    finally:
+        lt.subprocess.run = saved
+    if got is not None:
+        fail(f"an exiting process (state E, name in parentheses) read as a live one: {got}")
+
+
+def freed_arguments_are_the_same_process():
+    """Once a process frees its arguments on the way out, `ps` names it `(<name>)`: the same start
+    time and the recorded executable's name is the recorded process, leaving, never a reused pid
+    that keeps the dir. A different name, or a different start, is still someone else."""
+    rec = {"pid": 4242, "role": "app", "start": APP_START, "comm": APP_COMM}
+    saved = lt.identity
+    try:
+        for now, want in (((APP_START, "(Hylla Test slot3)"), "gone"),
+                          ((APP_START, "(Other App)"), "kept"),
+                          (("Tue Oct 20 06:00:00 2026", "(Hylla Test slot3)"), "kept"),
+                          ((APP_START, APP_COMM), "killed")):
+            lt.identity = lambda pid, now=now: now
+            report = {"killed": [], "gone": [], "kept": [], "failed": []}
+            lt._stop(rec, report, dry_run=True)
+            got = [k for k, v in report.items() if v]
+            if got != [want]:
+                fail(f"ps naming the app {now}: release put it in {got}, want [{want!r}]")
+    finally:
+        lt.identity = saved
+
+
 def main():
-    for case in (exiting_process_is_gone, release_from_inside_the_job,
+    for case in (exiting_process_is_gone, exiting_state_alone_is_gone,
+                 freed_arguments_are_the_same_process, release_from_inside_the_job,
                  stop_role_stops_only_that_role, lane_apps_alive_follows_the_records,
                  one_watcher_per_lane,
                  release_stops_exactly_its_own, release_stops_companions_of_deleted_sims,
