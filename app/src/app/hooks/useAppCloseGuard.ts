@@ -1,4 +1,5 @@
 import type { Tab } from "@/modules/tabs";
+import { flushWorkbench } from "@/modules/workbench/store";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -6,6 +7,7 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useEffectEvent,
   useRef,
   useState,
 } from "react";
@@ -91,35 +93,37 @@ export function useAppCloseGuard(
 ) {
   const [pendingAppClose, setPendingAppClose] =
     useState<AppCloseBlocker | null>(null);
+  const [appCloseError, setAppCloseError] = useState<string | null>(null);
   const live = useRef(true);
   /** A question is open and unanswered. */
   const asking = useRef(false);
+  const confirming = useRef(false);
+  const attempt = useRef(0);
 
-  const ask = useCallback(
-    async (reason: QuitReason) => {
-      let endingTerminals: number | null = null;
-      let countError: string | undefined;
-      try {
-        endingTerminals = await client.endingTerminals();
-      } catch (e) {
-        countError = String(e);
-      }
-      // Counted after the await so edits made during it are seen.
-      const dirtyEditors = tabsRef.current.filter(
-        (t) => t.kind === "editor" && t.dirty,
-      ).length;
-      if (live.current) {
-        asking.current = true;
-        setPendingAppClose({
-          reason,
-          dirtyEditors,
-          endingTerminals,
-          countError,
-        });
-      }
-    },
-    [client, tabsRef],
-  );
+  // Tab inputs change what the question says, not the listener's lifetime.
+  const ask = useEffectEvent(async (reason: QuitReason) => {
+    let endingTerminals: number | null = null;
+    let countError: string | undefined;
+    try {
+      endingTerminals = await client.endingTerminals();
+    } catch (e) {
+      countError = String(e);
+    }
+    // Counted after the await so edits made during it are seen.
+    const dirtyEditors = tabsRef.current.filter(
+      (t) => t.kind === "editor" && t.dirty,
+    ).length;
+    if (live.current) {
+      asking.current = true;
+      setAppCloseError(null);
+      setPendingAppClose({
+        reason,
+        dirtyEditors,
+        endingTerminals,
+        countError,
+      });
+    }
+  });
 
   useEffect(() => {
     if (!enabled) return;
@@ -148,6 +152,8 @@ export function useAppCloseGuard(
     );
     return () => {
       live.current = false;
+      attempt.current += 1;
+      confirming.current = false;
       delete document.documentElement.dataset.quitGuard;
       for (const stop of stops) {
         stop.then(
@@ -156,22 +162,37 @@ export function useAppCloseGuard(
         );
       }
     };
-  }, [enabled, client, ask]);
+  }, [enabled, client]);
 
-  const confirmAppClose = useCallback(() => {
-    asking.current = false;
-    setPendingAppClose(null);
-    client.quit().catch((e) => {
+  const confirmAppClose = useCallback(async () => {
+    if (!live.current || !asking.current || confirming.current) return;
+    confirming.current = true;
+    setAppCloseError(null);
+    const id = ++attempt.current;
+    try {
+      await flushWorkbench({ reportError: "caller" });
+      if (!live.current || id !== attempt.current || !asking.current) return;
+      await client.quit();
+      if (!live.current || id !== attempt.current) return;
+      asking.current = false;
+      setPendingAppClose(null);
+    } catch (e) {
+      if (!live.current || id !== attempt.current) return;
       console.error("quit failed:", e);
-      toast.error("Hylla did not quit", { description: String(e) });
-    });
+      setAppCloseError(String(e));
+    } finally {
+      if (id === attempt.current) confirming.current = false;
+    }
   }, [client]);
 
   const cancelAppClose = useCallback(() => {
     setPendingAppClose(null);
+    setAppCloseError(null);
     // The dialog closing after Quit, or a second close of one Cancel, is no
     // Cancel: only a question still open is answered here.
     if (!asking.current) return;
+    attempt.current += 1;
+    confirming.current = false;
     asking.current = false;
     client.cancelled().catch((e) => {
       console.error("quit cancel not told:", e);
@@ -181,5 +202,5 @@ export function useAppCloseGuard(
     });
   }, [client]);
 
-  return { pendingAppClose, confirmAppClose, cancelAppClose };
+  return { pendingAppClose, appCloseError, confirmAppClose, cancelAppClose };
 }

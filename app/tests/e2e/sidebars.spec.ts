@@ -3,7 +3,7 @@ import type { Page } from "@playwright/test";
 import { LEGACY_SIDEBAR_LAYOUT_KEY } from "../../src/modules/sidebar/layout";
 import { collectConsoleWarnings } from "./console-collectors";
 import { expect, test } from "./strict-page";
-import { installTauriShellBridge } from "./tauri-shell-bridge";
+import { installTauriShellBridge, savedLayout } from "./tauri-shell-bridge";
 
 /**
  * TWO SIDEBARS, AND BOTH ARE DECLARED.
@@ -137,6 +137,77 @@ test.describe("two sidebars", () => {
         .poll(async () => Math.round((await aside.boundingBox())?.width ?? 0))
         .toBe(220);
     }
+  });
+
+  test("reload keeps the final width while its quiet-period timer is held", async ({
+    page,
+  }) => {
+    // The row must have room for the saved 300 px baseline.
+    await page.setViewportSize({ width: 998, height: 800 });
+    await openShell(page);
+    const aside = page.getByRole("complementary", { name: "Workspace" });
+    const handle = page.locator('[data-slot="resizable-handle"]').first();
+    const dragTo = async (width: number) => {
+      await handle.hover();
+      const start = await handle.boundingBox();
+      const panel = await aside.boundingBox();
+      if (!start || !panel) throw new Error("the sidebar has no resize handle");
+      await page.mouse.down();
+      await page.mouse.move(
+        start.x + start.width / 2 + width - panel.width,
+        start.y + start.height / 2,
+        { steps: 4 },
+      );
+      await page.mouse.up();
+      await expect
+        .poll(async () => Math.round((await aside.boundingBox())?.width ?? 0))
+        .toBe(width);
+    };
+    const savedWidth = async () =>
+      ((await savedLayout(page)) as { sizes?: { primary?: number } } | null)
+        ?.sizes?.primary;
+
+    await dragTo(300);
+    await expect.poll(savedWidth).toBe(300);
+    await page.evaluate(() => {
+      const realSetTimeout = window.setTimeout.bind(window);
+      const held: number[] = [];
+      Object.assign(window, { __heldLayoutTimers: held });
+      window.setTimeout = ((
+        handler: TimerHandler,
+        delay?: number,
+        ...args: unknown[]
+      ) => {
+        if (delay === 300) {
+          // Allocate a cancellable id without scheduling the save callback.
+          const id = realSetTimeout(() => {}, 0);
+          held.push(id);
+          return id;
+        }
+        return realSetTimeout(handler, delay, ...args);
+      }) as typeof window.setTimeout;
+    });
+    await dragTo(220);
+    await handle.focus();
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowLeft");
+    await expect
+      .poll(async () => Math.round((await aside.boundingBox())?.width ?? 0))
+      .toBe(220);
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { __heldLayoutTimers: number[] })
+            .__heldLayoutTimers.length,
+      ),
+    ).toBeGreaterThan(0);
+    expect(await savedWidth()).toBe(300);
+
+    await page.reload();
+    await expect
+      .poll(async () => Math.round((await aside.boundingBox())?.width ?? 0))
+      .toBe(220);
+    expect(await savedWidth()).toBe(220);
   });
 
   /** Capture FIRST, so the picture survives whatever the assertions say. */

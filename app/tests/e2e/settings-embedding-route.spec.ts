@@ -5,7 +5,10 @@ import type {
   ProviderSettingWire,
 } from "@/lib/hylla";
 import type { Page, Route, TestInfo } from "@playwright/test";
-import { collectBrowserErrors } from "./console-collectors";
+import {
+  collectBrowserErrors,
+  collectConsoleWarnings,
+} from "./console-collectors";
 import { pressOn } from "./press-on";
 import { expect, test } from "./strict-page";
 
@@ -404,17 +407,15 @@ test.describe("the embedding route is declarable, and a pasted key is refused", 
   test("the fallback choice stays controlled at each viewport", async ({
     page,
   }, info) => {
-    const warnings: string[] = [];
-    page.on("console", (message) => {
-      if (
-        message.type() === "warning" &&
-        /changing from uncontrolled to controlled|changing from controlled to uncontrolled/.test(
-          message.text(),
-        )
-      )
-        warnings.push(message.text());
-    });
+    const warnings = collectConsoleWarnings(page);
     await openPanel(page);
+    await page.evaluate(() =>
+      console.warn("embedding warning collector control"),
+    );
+    await expect
+      .poll(() => warnings.includes("embedding warning collector control"))
+      .toBe(true);
+    warnings.length = 0;
     await page.getByTestId("embed-route-edit").click();
     await fillRoute(page, "openrouter/openai/text-embedding-3-small");
     await expect(
@@ -438,17 +439,7 @@ test.describe("the embedding route is declarable, and a pasted key is refused", 
       `the canonical ${ALGO_ID} row is shared; one project writes it`,
     );
     const errors = collectBrowserErrors(page);
-    const selectWarnings: string[] = [];
-    page.on("console", (message) => {
-      if (
-        message.type() === "warning" &&
-        /changing from uncontrolled to controlled|changing from controlled to uncontrolled/.test(
-          message.text(),
-        )
-      ) {
-        selectWarnings.push(message.text());
-      }
-    });
+    const selectWarnings = collectConsoleWarnings(page);
     const providerId = freshProviderId(testInfo);
     const model = `${providerId}/openai/text-embedding-3-small`;
     const before = await embedModelRow(page);

@@ -1,6 +1,12 @@
 import { copyFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import type { Locator, Page, TestInfo } from "@playwright/test";
+import type {
+  Locator,
+  Page,
+  Request,
+  Response,
+  TestInfo,
+} from "@playwright/test";
 import { BACKEND, SETTINGS_ROUTES, transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
@@ -359,7 +365,80 @@ test("card: Markdown keys act on the selection, and Preview is the posted card's
   });
 
   await page.addInitScript(fakeKeyboard);
-  await page.goto("/kanban.html", { waitUntil: "load" });
+  // Keep the load barrier: a failure must name what was still in flight.
+  const navigationStarted = performance.now();
+  const lifecycle: { event: string; elapsedMs: number }[] = [];
+  const requests = new Map<
+    Request,
+    {
+      url: string;
+      method: string;
+      resourceType: string;
+      elapsedMs: number;
+      status?: number;
+      outcome?: string;
+    }
+  >();
+  const elapsedMs = () => Math.round(performance.now() - navigationStarted);
+  const requested = (request: Request) => {
+    requests.set(request, {
+      url: request.url(),
+      method: request.method(),
+      resourceType: request.resourceType(),
+      elapsedMs: elapsedMs(),
+    });
+  };
+  const finished = (request: Request) => {
+    const entry = requests.get(request);
+    if (entry) entry.outcome = "finished";
+  };
+  const failed = (request: Request) => {
+    const entry = requests.get(request);
+    if (entry) entry.outcome = request.failure()?.errorText ?? "failed";
+  };
+  const response = (reply: Response) => {
+    const entry = requests.get(reply.request());
+    if (entry) entry.status = reply.status();
+  };
+  const domReady = () =>
+    lifecycle.push({ event: "domcontentloaded", elapsedMs: elapsedMs() });
+  const loaded = () =>
+    lifecycle.push({ event: "load", elapsedMs: elapsedMs() });
+  page.on("request", requested);
+  page.on("response", response);
+  page.on("requestfinished", finished);
+  page.on("requestfailed", failed);
+  page.on("domcontentloaded", domReady);
+  page.on("load", loaded);
+  try {
+    await page.goto("/kanban.html", { waitUntil: "load" });
+  } catch (error) {
+    try {
+      await info.attach("kanban-navigation-failure", {
+        body: JSON.stringify(
+          {
+            elapsedMs: elapsedMs(),
+            url: page.url(),
+            lifecycle,
+            requests: [...requests.values()],
+          },
+          null,
+          2,
+        ),
+        contentType: "application/json",
+      });
+    } catch (attachmentError) {
+      console.warn("Could not attach navigation diagnostics:", attachmentError);
+    }
+    throw error;
+  } finally {
+    page.off("request", requested);
+    page.off("response", response);
+    page.off("requestfinished", finished);
+    page.off("requestfailed", failed);
+    page.off("domcontentloaded", domReady);
+    page.off("load", loaded);
+  }
   const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
   await expect(opener).toBeVisible({ timeout: 30_000 });
   await opener.click();

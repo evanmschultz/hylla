@@ -41,6 +41,7 @@ function ask(onSaveClose: () => Promise<void>) {
       onCancelDeleteClose={vi.fn()}
       onConfirmDeleteClose={vi.fn()}
       pendingAppClose={null}
+      appCloseError={null}
       onCancelAppClose={vi.fn()}
       onConfirmAppClose={vi.fn()}
     />,
@@ -48,7 +49,10 @@ function ask(onSaveClose: () => Promise<void>) {
   return { ...told, dialog: screen.getByRole("alertdialog") };
 }
 
-function askQuit(blocker: AppCloseBlocker) {
+function askQuit(
+  blocker: AppCloseBlocker,
+  appCloseError: string | null = null,
+) {
   const told = { onCancelAppClose: vi.fn(), onConfirmAppClose: vi.fn() };
   render(
     <CloseDialogs
@@ -64,6 +68,7 @@ function askQuit(blocker: AppCloseBlocker) {
       onCancelDeleteClose={vi.fn()}
       onConfirmDeleteClose={vi.fn()}
       pendingAppClose={blocker}
+      appCloseError={appCloseError}
       {...told}
     />,
   );
@@ -86,6 +91,31 @@ const KEEP = [
 ];
 
 describe("quitting Hylla", () => {
+  it("shows no failure alert before a quit fails", () => {
+    const { dialog } = askQuit({
+      reason: "quit",
+      dirtyEditors: 0,
+      endingTerminals: 0,
+    });
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(dialog.textContent).not.toContain("Hylla did not quit.");
+  });
+
+  it("keeps a quit failure inside the question as an accessible alert", async () => {
+    const { dialog, onCancelAppClose, onConfirmAppClose } = askQuit(
+      { reason: "quit", dirtyEditors: 0, endingTerminals: 0 },
+      "disk full",
+    );
+    const alert = within(dialog).getByRole("alert");
+    expect(alert.textContent).toBe("Hylla did not quit. disk full");
+    expect(alert.getAttribute("data-tone")).toBe("error");
+    await judge(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Quit" }));
+    expect(onConfirmAppClose).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(onCancelAppClose).toHaveBeenCalled();
+  });
+
   // DL-653 item 2: at a shutdown, restart or logout macOS ends everything,
   // the terminal service included, so "keep running" would be untrue there.
   it.each([
@@ -124,6 +154,8 @@ describe("quitting Hylla", () => {
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "Quit" }));
     expect(onConfirmAppClose).toHaveBeenCalledTimes(1);
+    // Saving can fail: Quit must not dismiss the controlled question itself.
+    expect(screen.getByTestId("quit-ask")).toBe(dialog);
   });
 
   // F9: Cmd+Q and the menu open this question with no keystroke in the page,

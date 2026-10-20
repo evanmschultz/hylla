@@ -2776,6 +2776,110 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_real_app_filter_runs_the_exit_failure_visual_binary() {
+        let recipe = recipe();
+        let filter = recipe
+            .lines()
+            .find_map(|line| line.strip_prefix("GATE_REALAPP_FILTER='"))
+            .and_then(|line| line.strip_suffix('\''))
+            .expect("one declared real-app filter");
+        let inventory: BTreeSet<&str> = filter.split(" | ").collect();
+        assert!(
+            inventory.contains("binary(real_app_exit_failure_visual)"),
+            "the exit-failure visual tests must run: {filter}"
+        );
+        assert!(recipe.contains("--filter \"$GATE_REALAPP_FILTER\""));
+        assert!(recipe.contains("-E \"$GATE_REALAPP_FILTER\" --no-fail-fast"));
+        let tier = recipe
+            .split_once("if runs real-app; then\n")
+            .unwrap()
+            .1
+            .split("\nfi\n")
+            .next()
+            .unwrap();
+        let evidence = tier.find("export HYLLA_REALAPP_SHOT_DIR=").unwrap();
+        let create = tier
+            .find("step real-app-evidence mkdir -p \"$HYLLA_REALAPP_SHOT_DIR\"")
+            .unwrap();
+        let run = tier
+            .find("if [ \"$GATE_BACKEND\" = shared ]; then")
+            .unwrap();
+        assert!(evidence < create && create < run, "{tier}");
+    }
+
+    /// Real-app suites no gate runs, each with why. A suite left out of the tier goes stale
+    /// unseen, so a new one fails the test below until it joins the filter or this list.
+    const REAL_APP_OUTSIDE_THE_GATE: &[(&str, &str)] = &[
+        (
+            "real_app_ipc",
+            "it wants a real corpus, which the gate does not provide",
+        ),
+        ("real_app_board", "not yet chosen for the tier"),
+        (
+            "real_app_card_text",
+            "not yet chosen for the tier; red on main when last run by hand",
+        ),
+    ];
+
+    /// The recipe's real-app filter names every `app/src-tauri/tests/real_app_*.rs` suite, or
+    /// the suite is in `REAL_APP_OUTSIDE_THE_GATE`; never both.
+    #[test]
+    fn the_real_app_filter_names_every_real_app_suite() {
+        let recipe = recipe();
+        let filter = recipe
+            .lines()
+            .find_map(|l| l.strip_prefix("GATE_REALAPP_FILTER='"))
+            .and_then(|l| l.strip_suffix('\''))
+            .expect("the recipe assigns GATE_REALAPP_FILTER on one line");
+        let named: Vec<&str> = filter
+            .split(" | ")
+            .map(|term| {
+                term.strip_prefix("binary(")
+                    .or_else(|| term.strip_prefix("test("))
+                    .and_then(|t| t.strip_suffix(')'))
+                    .unwrap_or_else(|| panic!("an unknown filter term {term:?} in {filter}"))
+            })
+            .collect();
+        let dir = root().join("app/src-tauri/tests");
+        let mut suites: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter_map(|n| {
+                n.strip_suffix(".rs")
+                    .filter(|s| s.starts_with("real_app_"))
+                    .map(str::to_owned)
+            })
+            .collect();
+        suites.sort();
+        assert!(
+            suites.iter().any(|s| s == "real_app_terminal_paste"),
+            "no real-app suites read from {}: {suites:?}",
+            dir.display()
+        );
+        for suite in &suites {
+            let in_filter = named.contains(&suite.as_str());
+            let outside = REAL_APP_OUTSIDE_THE_GATE
+                .iter()
+                .any(|(name, _)| name == suite);
+            assert!(
+                in_filter != outside,
+                "{suite}: in the filter {in_filter}, listed outside the gate {outside}; \
+                 add it to GATE_REALAPP_FILTER in gate.md or to REAL_APP_OUTSIDE_THE_GATE"
+            );
+        }
+        for name in named
+            .iter()
+            .chain(REAL_APP_OUTSIDE_THE_GATE.iter().map(|(n, _)| n))
+        {
+            assert!(
+                suites.iter().any(|s| s == name),
+                "{name} is named but no such suite exists in {}",
+                dir.display()
+            );
+        }
+    }
+
     /// A file a crate compiles in is a Rust change, whatever its suffix or directory; the app's
     /// own source is front end. The prebuilt backend is the map's answer, never a path pattern.
     #[test]

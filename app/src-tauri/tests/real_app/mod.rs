@@ -162,6 +162,16 @@ impl RealApp {
     }
 
     /// [`Self::run_async`] with `args` as the script's leading arguments.
+    pub async fn run(&self, script: &str) -> serde_json::Value {
+        let answer = post_json(
+            &self.client,
+            format!("{}/session/{}/execute/sync", self.base, self.session),
+            serde_json::json!({ "script": script, "args": [] }),
+        )
+        .await;
+        answer["value"].clone()
+    }
+
     pub async fn run_async_with(&self, script: &str, args: serde_json::Value) -> serde_json::Value {
         let answer = post_json(
             &self.client,

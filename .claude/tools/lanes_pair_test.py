@@ -541,12 +541,20 @@ def _toy_real_root(stale_seed):
         return at_entry
 
     saved = (dt.REAL_ROOT, reap.REPO, lanes.refresh, lanes.clone)
+    target, checkout = os.environ.get("CARGO_TARGET_DIR"), dt.CHECKOUT
+    os.environ["CARGO_TARGET_DIR"] = os.path.join(root, "toy-target")
+    dt.CHECKOUT = repo
     dt.REAL_ROOT, reap.REPO = root, repo
     lanes.refresh, lanes.clone = started("refresh"), started("clone")
     try:
         yield {"root": root, "seed": seed, "calls": calls}
     finally:
         dt.REAL_ROOT, reap.REPO, lanes.refresh, lanes.clone = saved
+        dt.CHECKOUT = checkout
+        if target is None:
+            os.environ.pop("CARGO_TARGET_DIR", None)
+        else:
+            os.environ["CARGO_TARGET_DIR"] = target
 
 
 @case

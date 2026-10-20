@@ -7,12 +7,18 @@
 
 import { Button } from "@/components/ui/button";
 import {
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import {
   type CardChangeOutcome,
   type HyllaClient,
   HyllaClientError,
   type KanbanFreeCard,
 } from "@/lib/hylla";
-import { type ReactElement, useId, useState } from "react";
+import { type ReactElement, type Ref, useId, useState } from "react";
 import { namesInWords } from "./Composer";
 import { type Aliases, currentName, sentTo } from "./recipients";
 
@@ -39,6 +45,7 @@ export function CardRecipients({
   client,
   phone,
   onChanged,
+  triggerRef,
 }: {
   card: KanbanFreeCard;
   /** Everyone who may be picked, as the composers offer them. */
@@ -46,6 +53,7 @@ export function CardRecipients({
   aliases: Aliases;
   client: HyllaClient;
   phone: boolean;
+  triggerRef?: Ref<HTMLButtonElement>;
   onChanged: (outcome: CardChangeOutcome, words: string) => void;
 }): ReactElement {
   const id = useId();
@@ -90,81 +98,88 @@ export function CardRecipients({
     }
   };
   const size = phone ? "touch" : "sm";
-  if (!open) {
-    return (
-      <div>
-        <Button type="button" variant="outline" size={size} onClick={begin}>
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (next) begin();
+        else setOpen(false);
+      }}
+    >
+      <DialogTrigger asChild>
+        <Button ref={triggerRef} type="button" variant="outline" size={size}>
           Change who gets this card
         </Button>
-      </div>
-    );
-  }
-  return (
-    <fieldset
-      aria-labelledby={`${id}-legend`}
-      className="m-0 flex min-w-0 flex-col gap-2 rounded-2xl border p-3"
-    >
-      <legend
-        id={`${id}-legend`}
-        className="float-left mb-1 w-full text-label font-bold"
+      </DialogTrigger>
+      <DialogContent
+        aria-labelledby={`${id}-title`}
+        aria-describedby={undefined}
+        className="max-h-[calc(var(--vvh,100dvh)-2rem)] overflow-y-auto"
       >
-        Who gets this card
-      </legend>
-      <p className="text-small text-muted-foreground">
-        A name added is told once, and can read the whole thread. A name taken
-        off hears nothing more.
-      </p>
-      <ul className="flex flex-col gap-1">
-        {offered.map((name) => (
-          <li key={name}>
-            <label
-              className={`flex cursor-pointer items-center gap-2 text-body ${phone ? "min-h-11" : "min-h-8"}`}
+        <DialogTitle id={`${id}-title`}>Who gets this card</DialogTitle>
+        <fieldset
+          aria-labelledby={`${id}-title`}
+          className="m-0 flex min-w-0 flex-col gap-2 rounded-2xl border p-3"
+        >
+          <p className="text-small text-muted-foreground">
+            A name added is told once, and can read the whole thread. A name
+            taken off hears nothing more.
+          </p>
+          <ul className="flex flex-col gap-1">
+            {offered.map((name) => (
+              <li key={name}>
+                <label
+                  className={`flex cursor-pointer items-center gap-2 text-body ${phone ? "min-h-11" : "min-h-8"}`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={draft.includes(name)}
+                    disabled={saving}
+                    onChange={(e) =>
+                      setDraft((was) =>
+                        e.target.checked
+                          ? [...was.filter((n) => n !== name), name]
+                          : was.filter((n) => n !== name),
+                      )
+                    }
+                    className="size-4 accent-primary"
+                  />
+                  <span className="min-w-0 [overflow-wrap:anywhere]">
+                    {name}
+                  </span>
+                </label>
+              </li>
+            ))}
+          </ul>
+          {refused !== null && (
+            <p
+              role="alert"
+              data-tone="error"
+              className="text-body text-destructive"
             >
-              <input
-                type="checkbox"
-                checked={draft.includes(name)}
-                disabled={saving}
-                onChange={(e) =>
-                  setDraft((was) =>
-                    e.target.checked
-                      ? [...was.filter((n) => n !== name), name]
-                      : was.filter((n) => n !== name),
-                  )
-                }
-                className="size-4 accent-primary"
-              />
-              <span className="min-w-0 [overflow-wrap:anywhere]">{name}</span>
-            </label>
-          </li>
-        ))}
-      </ul>
-      {refused !== null && (
-        <p
-          role="alert"
-          data-tone="error"
-          className="text-body text-destructive"
-        >
-          {refused}
-        </p>
-      )}
-      <div className="flex flex-wrap gap-2">
-        <Button
-          type="button"
-          size={size}
-          aria-disabled={saving || undefined}
-          onClick={() => void save()}
-        >
-          {saving ? "Saving…" : "Save"}
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          size={size}
-          onClick={() => setOpen(false)}
-        >
-          Cancel
-        </Button>
-      </div>
-    </fieldset>
+              {refused}
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              size={size}
+              aria-disabled={saving || undefined}
+              onClick={() => void save()}
+            >
+              {saving ? "Saving…" : "Save"}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size={size}
+              onClick={() => setOpen(false)}
+            >
+              Cancel
+            </Button>
+          </div>
+        </fieldset>
+      </DialogContent>
+    </Dialog>
   );
 }

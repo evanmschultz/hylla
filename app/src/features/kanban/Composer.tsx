@@ -2487,10 +2487,8 @@ export function Composer({
       of={previewOf}
     />
   );
-  // The "To" row folded into the label line (DL-641): who it goes to takes
-  // the room it needs first, and the label the rest. The switch goes beside
-  // Send, so the names are read whole: sharing the line, they would be cut to
-  // their first letter.
+  // The switch sits beside Send so the compact routing control and the
+  // heading can both stay visible in a narrow panel.
   const lineShown = held === "line" && fold?.folded !== true;
   // Where the switch shares Send's row: only Send's short words fit beside it.
   const sendShort =
@@ -2504,14 +2502,9 @@ export function Composer({
         {labelExtra}
       </>
     );
-  // Drawn the same whichever way who it goes to is shown, as it is beside
-  // the line over a phone's keyboard: no basis of its own, so it takes only
-  // the room the names leave, and gives way to them first.
+  // Keep the heading whole; the compact routing control can yield width.
   const labelLine = (
-    <Label
-      htmlFor={boxId}
-      className="block min-w-0 flex-1 truncate leading-normal [&_*]:whitespace-nowrap!"
-    >
+    <Label htmlFor={boxId} className="block min-w-max flex-1 leading-normal">
       {label}
     </Label>
   );

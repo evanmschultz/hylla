@@ -205,6 +205,10 @@ test.describe("answering a board question (live devserver)", () => {
       // The keyboard comes up under the focused box.
       await showKeyboard(page, phone.keyboard);
       await page.keyboard.type("B, with a note.");
+      await expect(detail.getByTestId("composer-to-line")).toBeVisible();
+      await expect(detail.getByTestId("composer-to-line")).toHaveAccessibleName(
+        "To e2e-orchestrator and orch. Change who gets this",
+      );
       await shot("2-typing");
       expect((await layout(page)).head).toBe("hidden");
       await expect
@@ -225,6 +229,17 @@ test.describe("answering a board question (live devserver)", () => {
       );
       await expect(title).toBeVisible();
       await expect(detail).toHaveAccessibleName(card.title);
+      const composerHeading = detail.locator("[data-composer-head] label");
+      await expect(composerHeading).toBeVisible();
+      expect(
+        await composerHeading.evaluate(
+          (el) => el.scrollWidth <= el.clientWidth,
+        ),
+        "the reply heading is whole beside its compact To label",
+      ).toBe(true);
+      await expect(
+        detail.locator('[data-testid="composer-to-line"]:visible'),
+      ).toBeInViewport({ ratio: 1 });
 
       // A long question is read by scrolling the thread; nothing is laid
       // over it, the header stays away, and the box stays pinned under it,
@@ -315,6 +330,9 @@ test.describe("answering a board question (live devserver)", () => {
       await shot("4b-header-open");
       expect((await layout(page)).backShown).toBe(true);
       await expect(title).toBeVisible();
+      await expect(
+        detail.getByRole("button", { name: "Change who gets this card" }),
+      ).toBeVisible();
 
       // The card's actions on a phone: one ⋯, a finger's size, at the right
       // of the bar (DL-610 item 1).
@@ -354,6 +372,118 @@ test.describe("answering a board question (live devserver)", () => {
         "B, with a note.\nSecond line.\nThird line. More. And more.",
       );
       await expect(page.locator('[role="alert"]')).toHaveCount(0);
+      expect(errors, errors.join("\n")).toHaveLength(0);
+    });
+  }
+
+  for (const extraPhone of [false, true]) {
+    test(`reply recipients stay visible with none or two picked while typing${extraPhone ? " at 390" : ""}`, async ({
+      page,
+    }, testInfo) => {
+      const errors = collectBrowserErrors(page);
+      const card = await longCard(page, testInfo);
+      const viewport = testInfo.project.use.viewport;
+      if (viewport == null) throw new Error("project has no viewport");
+      const phone = viewport.width < 768;
+      test.skip(
+        extraPhone && !phone,
+        "390 control runs only in phone projects",
+      );
+      if (extraPhone) await page.setViewportSize({ width: 390, height: 844 });
+      const { detail, box } = await open(page, card, phone);
+      if (phone) await showKeyboard(page, 304);
+      await box.fill("An unsent reply.");
+      const form = detail.getByTestId("kanban-answer-form");
+      const picker = form.locator(
+        '[data-testid="composer-to-line"]:visible, [data-testid="composer-to-folded"]:visible, [data-testid="composer-to-add"]:visible',
+      );
+      for (const picked of [[], ["e2e-orchestrator", "orch"]]) {
+        expect(
+          errors,
+          `before picker ${picked.length}: ${errors.join("\n")}`,
+        ).toEqual([]);
+        await picker.click();
+        const choices = page.getByRole("menuitemcheckbox");
+        for (let i = 0; i < (await choices.count()); i += 1) {
+          const choice = choices.nth(i);
+          const name = (await choice.textContent())?.trim() ?? "";
+          if (
+            ((await choice.getAttribute("aria-checked")) === "true") !==
+            picked.includes(name)
+          )
+            await choice.click();
+        }
+        await page.keyboard.press("Escape");
+        await expect(page.getByRole("menu")).toHaveCount(0);
+        await box.focus();
+        const routing = form.locator(
+          '[data-testid="composer-to-line"]:visible, [data-testid="composer-to"]:visible',
+        );
+        await expect(routing).toHaveCount(1);
+        await expect
+          .poll(async () =>
+            JSON.parse(
+              (await routing.getAttribute("data-recipients")) ?? "null",
+            ).sort(),
+          )
+          .toEqual([...picked].sort());
+        await expect(routing).toBeInViewport({ ratio: 1 });
+        expect(
+          errors,
+          `after picker ${picked.length}: ${errors.join("\n")}`,
+        ).toEqual([]);
+        await page.screenshot({
+          path: testInfo.outputPath(
+            `reply-to-${picked.length}-${testInfo.project.name}.png`,
+          ),
+        });
+        const axe = await new AxeBuilder({ page })
+          .include('[data-testid="kanban-card-detail"]')
+          .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+          .analyze();
+        expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual(
+          [],
+        );
+      }
+      await detail.getByTestId("kanban-card-head-toggle").click();
+      const cardRouting = detail.getByRole("button", {
+        name: "Change who gets this card",
+      });
+      await cardRouting.click();
+      const editor = page.getByRole("dialog", { name: "Who gets this card" });
+      await expect(editor).toBeVisible();
+      await expect(editor.locator(":focus")).toHaveCount(1);
+      const editorAxe = await new AxeBuilder({ page })
+        .include('[role="dialog"]')
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+        .analyze();
+      expect(
+        editorAxe.violations,
+        JSON.stringify(editorAxe.violations, null, 2),
+      ).toEqual([]);
+      const cancel = editor.getByRole("button", {
+        name: "Cancel",
+        exact: true,
+      });
+      await cancel.focus();
+      await expect(cancel).toBeInViewport({ ratio: 1 });
+      await page.screenshot({
+        path: testInfo.outputPath(
+          `card-routing-open-${testInfo.project.name}.png`,
+        ),
+      });
+      await page.keyboard.press("Escape");
+      await expect(editor).toBeHidden();
+      await expect(cardRouting).toBeFocused();
+      await cardRouting.click();
+      await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect(editor).toBeHidden();
+      await expect(cardRouting).toBeFocused();
+      await page.screenshot({
+        path: testInfo.outputPath(
+          `card-routing-closed-${testInfo.project.name}.png`,
+        ),
+      });
       expect(errors, errors.join("\n")).toHaveLength(0);
     });
   }

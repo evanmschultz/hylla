@@ -3161,6 +3161,27 @@ export function KanbanCardDetail({
   // The pinned box's text box, whichever question or comment it is on.
   const dockBox = useRef<HTMLTextAreaElement | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
+  const recipientsTrigger = useRef<HTMLButtonElement>(null);
+  const recipientsFocus = useRef<{ cardId: string; version: string } | null>(
+    null,
+  );
+  const recipientsVersion =
+    card !== null && isBoardCard(card) ? card.version : null;
+  useLayoutEffect(() => {
+    const pending = recipientsFocus.current;
+    if (pending === null) return;
+    if (pending.cardId !== card?.id) {
+      recipientsFocus.current = null;
+      return;
+    }
+    if (pending.version !== recipientsVersion) return;
+    recipientsFocus.current = null;
+    // The saved version replaces the dialog's old return target. A poll
+    // must not take focus from another control the reader has since chosen.
+    if (document.activeElement === document.body) {
+      recipientsTrigger.current?.focus({ preventScroll: true });
+    }
+  }, [card?.id, recipientsVersion]);
   const titleId = useId();
   const detailsId = useId();
   const writesOffId = useId();
@@ -3650,7 +3671,7 @@ export function KanbanCardDetail({
         data-testid="kanban-card-head-toggle"
         data-card-head-toggle=""
         aria-expanded={!head.hidden}
-        aria-controls={detailsId}
+        aria-controls={`${detailsId} ${detailsId}-routing`}
         // A press never takes focus: text being typed keeps the keyboard.
         onMouseDown={(e) => e.preventDefault()}
         onClick={head.hidden ? head.show : head.hide}
@@ -3916,6 +3937,32 @@ export function KanbanCardDetail({
                 )}
               </p>
             </div>
+            {/* Card routing stays reachable when short panels hide secondary metadata. */}
+            <div
+              id={`${detailsId}-routing`}
+              data-card-head-routing=""
+              hidden={head.hidden}
+              className="pb-2"
+            >
+              {isBoardCard(card) && !removed && (
+                <CardRecipients
+                  key={`${card.id}\n${card.version}`}
+                  card={card}
+                  choices={choices}
+                  aliases={aliases}
+                  client={client}
+                  phone={isPhoneBuild()}
+                  triggerRef={recipientsTrigger}
+                  onChanged={(outcome, words) => {
+                    recipientsFocus.current = {
+                      cardId: card.id,
+                      version: outcome.version,
+                    };
+                    afterMove(outcome, words);
+                  }}
+                />
+              )}
+            </div>
             {/* Seen whether or not the header is open: what the reader just
               did, or why it was refused. Always mounted: a live region
               inserted with its text is not announced. */}
@@ -4042,19 +4089,6 @@ export function KanbanCardDetail({
                 />
               </div>
               {isBoardCard(card) && <DeliveryLine item={card} />}
-              {/* Who the card goes to can change after it is made (DL-681
-                  item 6); the thread records each change. */}
-              {isBoardCard(card) && !removed && (
-                <CardRecipients
-                  key={`${card.id}\n${card.version}`}
-                  card={card}
-                  choices={choices}
-                  aliases={aliases}
-                  client={client}
-                  phone={isPhoneBuild()}
-                  onChanged={afterMove}
-                />
-              )}
             </div>
             {/* The files the card was made with, or that an agent put on the
               card itself. A file the person adds goes with a comment, below,

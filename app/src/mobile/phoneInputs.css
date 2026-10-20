@@ -344,6 +344,7 @@ html[data-keyboard="open"] [data-card-tight] [data-card-action-label] {
    * The box's label line stays: it says who the text goes to (DL-641).
    */
   html[data-keyboard="open"] [data-card-panel] [data-card-head-extra],
+  html[data-keyboard="open"] [data-card-panel] [data-card-head-routing],
   html[data-keyboard="open"] [data-card-panel] [data-card-head-bar],
   html[data-keyboard="open"] [data-card-panel] [data-composer-hint] {
     display: none;
