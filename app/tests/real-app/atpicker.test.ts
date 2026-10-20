@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cliEnv, serveFolder, workWrite, workWrites } from "../e2e/work-writes";
-import { WebDriver } from "./webdriver";
+import { type PagePoint, WebDriver } from "./webdriver";
 
 /**
  * "@" PICKS WHO A TEXT GOES TO, `[[` LINKS ONE KIND AT A TIME, AND A CARD'S
@@ -1066,20 +1066,7 @@ describe.skipIf(!declared)(
     }, 240_000);
 
     /** One click at a page point, by AppKit's own mouse. */
-    async function clickAt(at: {
-      x: number;
-      y: number;
-      dpr: number;
-    }): Promise<void> {
-      for (const phase of ["down", "up"])
-        await wd.nativeInput(NATIVE_REPORT, {
-          kind: "left_mouse",
-          phase,
-          x: at.x,
-          y: at.y,
-          device_pixel_ratio: at.dpr,
-        });
-    }
+    const clickAt = (at: PagePoint) => wd.nativeClickAt(NATIVE_REPORT, at);
 
     const caretAt = () =>
       wd.run<number>(
