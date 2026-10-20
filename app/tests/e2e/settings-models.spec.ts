@@ -1,5 +1,4 @@
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
-import { spawn, type ChildProcess } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { createServer as createHttpServer, type Server } from "node:http";
 import { createConnection, createServer } from "node:net";
@@ -9,9 +8,11 @@ import { fileURLToPath } from "node:url";
 // The shipped DTOs, not a local copy: a copy drifts silently from the types the
 // panel itself is written against.
 import type { AlgoModelSetting, ModelSettingWire } from "@/lib/hylla";
+import type { Page, TestInfo } from "@playwright/test";
 import { DEVSERVER, pinnedBinary } from "../e2e-bins";
 import { collectBrowserErrors } from "./console-collectors";
 import { pickOption } from "./select-option";
+import { expect, test } from "./strict-page";
 
 /**
  * Em4f: per-algo model settings acceptance against the real hylla-fe-api
@@ -856,7 +857,11 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
 
   test("new-key collision fails loud without clobbering", async ({
     page,
+    browserErrors,
   }, testInfo) => {
+    browserErrors.expect(
+      /^Failed to load resource: the server responded with a status of 409 \(Conflict\)$/,
+    );
     const errors = collectPrefixedBrowserErrors(page);
     const algoId = freshAlgoId(testInfo);
     liveRows.add(algoId);
@@ -911,7 +916,11 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
 
   test("backend validation failures are visible and persist zero rows", async ({
     page,
+    browserErrors,
   }, testInfo) => {
+    browserErrors.expect(
+      /^Failed to load resource: the server responded with a status of 400 \(Bad Request\)$/,
+    );
     const errors = collectPrefixedBrowserErrors(page);
     await openModels(page);
     let posts = 0;
@@ -1102,7 +1111,11 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
 
   test("backend unavailability renders an alert with no uncaught page error", async ({
     page,
+    browserErrors,
   }) => {
+    browserErrors.expect(
+      /^Failed to load resource: net::ERR_CONNECTION_REFUSED$/,
+    );
     const errors = collectPrefixedBrowserErrors(page);
     await backend.stop();
     try {

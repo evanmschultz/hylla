@@ -1,8 +1,8 @@
 import { writeFileSync } from "node:fs";
-import { expect, type Page, test } from "@playwright/test";
-
+import type { Page } from "@playwright/test";
 import { LEGACY_SIDEBAR_LAYOUT_KEY } from "../../src/modules/sidebar/layout";
 import { collectConsoleWarnings } from "./console-collectors";
+import { expect, test } from "./strict-page";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 
 /**

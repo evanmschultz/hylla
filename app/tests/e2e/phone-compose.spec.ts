@@ -2,7 +2,7 @@ import type { Locator, Page, TestInfo } from "@playwright/test";
 import { BACKEND, SETTINGS_ROUTES } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
 import { picture } from "./picture";
-import { expect, NO_DESKTOP, test } from "./strict-page";
+import { expect, test } from "./strict-page";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 
 /**
@@ -20,12 +20,6 @@ import { installTauriShellBridge } from "./tauri-shell-bridge";
  */
 
 const WCAG_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
-
-// The mounted bar has no desktop, and the terminal modules it loads listen for
-// the desktop's events at import.
-test.beforeEach(({ browserErrors }) => {
-  browserErrors.expect(NO_DESKTOP);
-});
 
 /**
  * How tall a band a press lands on `target` in, through its centre: the hit
@@ -81,6 +75,7 @@ async function bar(
   page: Page,
   options: { autocorrect?: boolean } = {},
 ): Promise<Locator> {
+  await installTauriShellBridge(page, BACKEND, SETTINGS_ROUTES);
   await page.goto("/kanban.html", { waitUntil: "load" });
   await page.addScriptTag({
     type: "module",
