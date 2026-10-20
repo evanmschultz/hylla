@@ -6,7 +6,11 @@ import {
   desktop,
   type TestDesktop,
 } from "@/features/kanban/desktop.test-support";
-import type { HyllaClient, IngestChoices } from "@/lib/hylla";
+import {
+  createHyllaClient,
+  type HyllaClient,
+  type IngestChoices,
+} from "@/lib/hylla";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
@@ -16,7 +20,8 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { StrictMode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IngestLauncher } from "./GraphPage";
 import {
   MAX_WAIT_MS,
@@ -504,6 +509,248 @@ describe("IngestLauncher", () => {
     expect(alert.textContent).toContain("rust code needs a language server");
     expect(alert.textContent).toContain(INSTALL_HINT);
     expect(within(alert).getByText(INSTALL_HINT).tagName).toBe("CODE");
+  });
+});
+
+// Hold HTTP headers, not Hylla methods: the real client decodes each Response.
+function choicesServer() {
+  const baseUrl = "http://ingest-choices.test";
+  const requests: {
+    resolve: (response: Response) => void;
+    reject: (error: Error) => void;
+  }[] = [];
+  const pending = new Set<(response: Response) => void>();
+  const saves: unknown[] = [];
+  const unexpected: string[] = [];
+  const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.origin === baseUrl && url.search === "") {
+      if (url.pathname === "/ingest_choices" && init?.method === "GET") {
+        return new Promise<Response>((resolve, reject) => {
+          const finish = (response: Response) => {
+            pending.delete(finish);
+            resolve(response);
+          };
+          pending.add(finish);
+          requests.push({
+            resolve: finish,
+            reject: (error) => {
+              pending.delete(finish);
+              reject(error);
+            },
+          });
+        });
+      }
+      if (url.pathname === "/ingest_type_default" && init?.method === "POST") {
+        saves.push(JSON.parse(String(init.body)));
+        return new Response(null, { status: 204 });
+      }
+    }
+    const message = `Unexpected request: ${init?.method} ${url}`;
+    unexpected.push(message);
+    throw new Error(message);
+  });
+  const response = (choices: IngestChoices) =>
+    new Response(JSON.stringify(choices), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  return {
+    client: createHyllaClient({ transport: { kind: "http", baseUrl } }),
+    fetch,
+    requests,
+    saves,
+    unexpected,
+    answer(index: number, choices = CHOICES) {
+      requests[index].resolve(response(choices));
+    },
+    drain() {
+      for (const resolve of pending) resolve(response(CHOICES));
+    },
+  };
+}
+
+async function flushChoices(action: () => void = () => {}) {
+  await act(async () => {
+    action();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+}
+
+function expectLiveChoice() {
+  expect(select("ingest-type").value).toBe("code");
+  expect(select("ingest-prompt-set").value).toBe("default");
+  expect(select("ingest-prompt-set").disabled).toBe(false);
+  expect(screen.getByTestId("ingest-save-default").textContent).toBe(
+    "Remember “default” for code",
+  );
+  expect(screen.queryByRole("alert")).toBeNull();
+}
+
+// This payload would replace both menus if even setChoices escaped the guard.
+const STALE_CHOICES: IngestChoices = {
+  artifact_types: [
+    {
+      name: "stale",
+      description: "A stale type.",
+      covers: ["text"],
+      default_prompt_set: "stale-prompt",
+    },
+  ],
+  prompt_sets: [{ name: "stale-prompt", description: null, serves: ["stale"] }],
+  wait_timeout_ms: 1_000,
+};
+
+describe("IngestLauncher choices lifecycle over HTTP", () => {
+  let server: ReturnType<typeof choicesServer>;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    server = choicesServer();
+    vi.stubGlobal("fetch", server.fetch);
+  });
+
+  afterEach(async () => {
+    try {
+      cleanup();
+      await flushChoices(() => server.drain());
+      expect(server.unexpected).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  async function mountStrictAndChoose() {
+    await flushChoices(() => {
+      render(
+        <StrictMode>
+          <IngestLauncher client={server.client} />
+        </StrictMode>,
+      );
+    });
+    expect(server.requests).toHaveLength(2);
+    await flushChoices(() => server.answer(1));
+    await choose("ingest-type", "code");
+    await choose("ingest-prompt-set", "default");
+    expectLiveChoice();
+  }
+
+  it("ignores an obsolete mount success after the live selection", async () => {
+    await mountStrictAndChoose();
+    await flushChoices(() => server.answer(0, STALE_CHOICES));
+    expectLiveChoice();
+    expect(
+      Array.from(select("ingest-type").options).map((option) => option.value),
+    ).toEqual(["", "code", "ebook"]);
+    expect(
+      Array.from(select("ingest-prompt-set").options).map(
+        (option) => option.value,
+      ),
+    ).toEqual(["", "default", "rust-project"]);
+    expect(server.saves).toEqual([]);
+  });
+
+  it("ignores an obsolete mount rejection after the live selection", async () => {
+    await mountStrictAndChoose();
+    await flushChoices(() => {
+      server.requests[0].reject(new TypeError("Stale connection failed"));
+    });
+    expectLiveChoice();
+  });
+
+  it("shows the active mount failure as an error alert", async () => {
+    await flushChoices(() => render(<IngestLauncher client={server.client} />));
+    expect(server.requests).toHaveLength(1);
+    await flushChoices(() => {
+      server.requests[0].reject(new TypeError("Active connection failed"));
+    });
+    const alert = screen.getByRole("alert");
+    expect(alert.getAttribute("data-tone")).toBe("error");
+    expect(alert.textContent).toContain("request to /ingest_choices failed");
+    expect(select("ingest-type").disabled).toBe(true);
+  });
+
+  it("cannot Remember while the sole non-Strict mount response is pending", async () => {
+    const view = render(<IngestLauncher client={server.client} />);
+    await flushChoices();
+    expect(server.requests).toHaveLength(1);
+    expect(select("ingest-type").disabled).toBe(true);
+    expect(select("ingest-prompt-set").disabled).toBe(true);
+    expect(screen.queryByTestId("ingest-save-default")).toBeNull();
+    expect(server.saves).toEqual([]);
+
+    // Ordinary renders must not restart the mount load.
+    fireEvent.change(screen.getByLabelText("Repository path to ingest"), {
+      target: { value: "/work/choices" },
+    });
+    view.rerender(<IngestLauncher client={server.client} />);
+    await flushChoices();
+    expect(server.requests).toHaveLength(1);
+    expect(select("ingest-type").disabled).toBe(true);
+    expect(select("ingest-prompt-set").disabled).toBe(true);
+    expect(screen.queryByTestId("ingest-save-default")).toBeNull();
+    expect(server.saves).toEqual([]);
+
+    await flushChoices(() => server.answer(0));
+    expect(select("ingest-type").disabled).toBe(false);
+    await choose("ingest-type", "code");
+    expect(select("ingest-prompt-set").value).toBe("rust-project");
+    expect(screen.queryByTestId("ingest-save-default")).toBeNull();
+    await choose("ingest-prompt-set", "default");
+    expectLiveChoice();
+    expect(server.requests).toHaveLength(1);
+    expect(server.saves).toEqual([]);
+  });
+
+  it("Remember refresh keeps the declared type and uses its new saved default", async () => {
+    await renderLauncher(server.client);
+    await flushChoices(() => server.answer(0));
+    await choose("ingest-type", "code");
+    await choose("ingest-prompt-set", "default");
+    expect(select("ingest-prompt-set").value).toBe("default");
+    await flushChoices(() =>
+      fireEvent.click(screen.getByTestId("ingest-save-default")),
+    );
+    expect(server.saves).toEqual([
+      { artifact_type: "code", prompt_set: "default" },
+    ]);
+    expect(server.requests).toHaveLength(2);
+    await flushChoices(() =>
+      server.answer(1, {
+        ...CHOICES,
+        artifact_types: CHOICES.artifact_types.map((type) =>
+          type.name === "code"
+            ? { ...type, default_prompt_set: "rust-project" }
+            : type,
+        ),
+      }),
+    );
+    expect(select("ingest-type").value).toBe("code");
+    expect(select("ingest-prompt-set").value).toBe("rust-project");
+    expect(screen.queryByTestId("ingest-save-default")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("Remember refresh clears a type removed from the declarations", async () => {
+    await renderLauncher(server.client);
+    await flushChoices(() => server.answer(0));
+    await choose("ingest-type", "code");
+    await choose("ingest-prompt-set", "default");
+    await flushChoices(() =>
+      fireEvent.click(screen.getByTestId("ingest-save-default")),
+    );
+    expect(server.saves).toEqual([
+      { artifact_type: "code", prompt_set: "default" },
+    ]);
+    expect(server.requests).toHaveLength(2);
+    await flushChoices(() => server.answer(1, STALE_CHOICES));
+    expect(select("ingest-type").value).toBe("");
+    expect(select("ingest-prompt-set").value).toBe("");
+    expect(select("ingest-prompt-set").disabled).toBe(true);
+    expect(screen.queryByTestId("ingest-save-default")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
 

@@ -368,6 +368,9 @@ hook = Hook({98446: [(14777, "S")]})
 got, err = do_park(hook, wait_s=5)
 check("park FIRES: an app the hook never finds a window of is a failure, not a pass",
       isinstance(err, focus.FocusError) and "no window" in str(err), f"{got} {err}")
+# The failure carries what tells "slow under load" from "never showed one" (card 495c8c64).
+check("park: no window says how often the hook was asked and the load at the deadline",
+      re.search(r"asked \d+ times; load1 [\d.]+ at the deadline", str(err)), f"{err}")
 
 hook = Hook({LANE_PID: [(15195, "S")]}, fail=[str(LANE_PID)])
 got, err = do_park(hook)

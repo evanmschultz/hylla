@@ -120,8 +120,9 @@ CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job> CARGO_BUILD_JOBS=4 \
   area's front-end unit tests, and the typecheck. Run it before anything goes remote.
 - The heavy tiers that a hosted job runs are skipped locally, each named "on the pull request's CI"
   with the job that runs it: `tauri-test` and `mobile-test` (`tauri-suites`), `foundation`
-  (`test`), and `e2e` (`e2e`: on a pull request only the Playwright project `webkit-1280x800`, on
-  Linux; the whole matrix runs weekly in `e2e-full`, DL-716 item 3). Coverage runs weekly.
+  (`test`), and `e2e` (`e2e`: on a pull request the Playwright project `webkit-1280x800` plus the
+  warm-entry setup controls, on Linux; the whole browser matrix runs weekly in `e2e-full`,
+  DL-716 item 3). Coverage runs weekly.
 - `real-app` is heavy too, but it drives the macOS desktop app, which no hosted Linux job can run.
   It stays in the local gate and says so, because a check no gate runs is not one.
 - To run a heavy tier locally on demand: `GATE_HEAVY=tauri-test,foundation` (or `all`) before the
@@ -255,6 +256,9 @@ keeps the slot; queue output and timeout errors name the PIDs with that slot fil
 - Whether the recipe narrows a lane's e2e to its mapped specs (DL-602 item 1) is state: read
   `xtask/src/gate_map.rs` and the recipe below. Until it does, whoever runs the gate narrows by hand
   and names it in the result. The real-app tier's nextest runs have no re-run yet.
+- Every mapped e2e gate runs the warm-entry controls and expiry configs, locally and in hosted
+  CI. They run whole, with no browser-project, spec-path or shard filter. The expiry check waits
+  for the real **30-second** setup deadline; this cost is required, not an optional slow check.
 
 **THE MAP IS `cargo xtask gate-plan` (`xtask/src/gate_map.rs`).** The recipe below asks it once
 and runs only what it selects.
@@ -497,6 +501,10 @@ runs foundation && step foundation env CARGO_TARGET_DIR="$GATE_TARGET" cargo xta
 # Each runs with XTASK_TOOL_SUITES_REQUIRE_REAL=1, so a real tier behind a stand-in RUNS or fails: the
 # declare and pair suites build this checkout's wdio desktop per identity in "$GATE_TAURI/desktops"
 # and launch it in the background. Every SKIP line a suite still prints is named again at the end.
+# First, on macOS, it runs `lanes.py shared-app --base main`: main's shared wdio desktop
+# (`hylla-shared-app`), built only when main moved, for the pair suite's shared tier, which fails
+# under REQUIRE where that build is not current. One shared build per main commit, in this run's
+# queue budget; a failed build fails the step.
 runs tool-suites && step tool-suites env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask tool-suites
 # `frontend-static` through the SAME entry point hosted CI calls: tsc over src and e2e, biome lint
 # and format, and `licence lists current`. The vitest steps run each project's binary as
@@ -555,6 +563,9 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # close through AppKit, needs "Quit Hylla?" for each with the app still running, and needs its
 # Quit to end the app with the terminal service and its shell still running; Cmd-Q with the main
 # window minimised behind Settings must bring it back in front to ask, the app never made active.
+# `real_app_exit_failure_visual` holds layout writes at a page-local IPC fault, then rejects them:
+# quit and update must show an inline alert and keep keyboard Cancel or Not now usable. It writes
+# screenshots and axe results under HYLLA_REALAPP_SHOT_DIR for review.
 # `real_app_settings_request` asks for a settings change through `hylla serve`, quits the app
 # through its own exit, relaunches it and approves in the UI: the change applies exactly once.
 # The binary embeds the front end, so the front end is built first. The WebDriver build shares
@@ -565,8 +576,10 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # `shared` here, else `lane`. The map's xtask builds in the gate's own dir.
 GATE_BACKEND="$(env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-backend --checkout . --base "$GATE_BACKEND_COMMIT")" \
   || { echo "GATE_RESULT: FAIL (no backend decision)"; exit 1; }
-GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_terminal_paste) | binary(real_app_card_drop) | binary(real_app_card_drop_entropy) | binary(real_app_board_control) | binary(real_app_board_specs) | binary(real_app_settings_request) | binary(real_app_update_keeps_shells) | binary(real_app_every_quit_asks)'
+GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_terminal_paste) | binary(real_app_card_drop) | binary(real_app_card_drop_entropy) | binary(real_app_board_control) | binary(real_app_board_specs) | binary(real_app_settings_request) | binary(real_app_update_keeps_shells) | binary(real_app_every_quit_asks) | binary(real_app_exit_failure_visual)'
 if runs real-app; then
+  export HYLLA_REALAPP_SHOT_DIR="${HYLLA_REALAPP_SHOT_DIR:-$GATE_ROOT/hylla-evidence-exit-failure/$GATE_NAME}"
+  step real-app-evidence mkdir -p "$HYLLA_REALAPP_SHOT_DIR"
   step real-app-frontend env -C app pnpm build
   if [ "$GATE_BACKEND" = shared ]; then
     step real-app-files env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-tier real-app --checkout . \

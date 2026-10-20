@@ -1,79 +1,161 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { stopOwnedProcess, withinBound } from "../owned-process";
+import { warmPhoneVite } from "../vite-warm-entry";
 
-/**
- * The phone build, served by its own Vite in `--mode mobile`: the mode the iOS
- * app is built in, so the phone's IPC redirect and phone-only wording are what
- * a spec sees. The desktop dev server would serve the same page with the
- * desktop's module graph.
- *
- * ONE server per worker, started on first use. Every Vite in mobile mode shares
- * the phone's dependency cache, and two starting at once re-optimize it out
- * from under each other, so a spec using this runs serially.
- */
+let owned: ReturnType<typeof launchPhoneVite> | null = null;
 
-let vite: ChildProcess | null = null;
-let started: Promise<string> | null = null;
-
-async function freePort(): Promise<number> {
+// Allocation releases the socket. strictPort makes a lost allocation-to-bind race
+// fail loudly; callers must not retry or silently move to another port.
+export async function freePort(): Promise<number> {
   return await new Promise((resolve, reject) => {
     const server = createServer();
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => {
       const address = server.address();
-      server.close(() =>
-        typeof address === "object" && address !== null
-          ? resolve(address.port)
-          : reject(new Error("no port")),
-      );
+      server.close((error) => {
+        if (error) reject(error);
+        else if (
+          typeof address === "object" &&
+          address !== null &&
+          address.port > 0
+        )
+          resolve(address.port);
+        else reject(new Error("no positive TCP port allocated"));
+      });
     });
   });
 }
 
-async function startVite(): Promise<string> {
-  const port = await freePort();
-  const origin = `http://localhost:${port}`;
-  const app = path.resolve(import.meta.dirname, "../..");
-  // Detached, so the whole group — Vite and its esbuild children — goes on kill.
-  vite = spawn(
-    path.join(app, "node_modules/.bin/vite"),
-    ["--mode", "mobile", "--port", String(port), "--strictPort"],
-    { cwd: app, detached: true, stdio: ["ignore", "pipe", "pipe"] },
-  );
-  const log: string[] = [];
-  vite.stdout?.on("data", (d) => log.push(String(d)));
-  vite.stderr?.on("data", (d) => log.push(String(d)));
-  const deadline = Date.now() + 60_000;
-  for (;;) {
-    if (vite.exitCode !== null) {
-      throw new Error(`phone Vite exited ${vite.exitCode}:\n${log.join("")}`);
-    }
+/** Ownership includes pending startup, so teardown cannot miss a late child. */
+export function launchPhoneVite(app: string): {
+  origin: Promise<string>;
+  stop: () => Promise<void>;
+} {
+  const controller = new AbortController();
+  const { signal } = controller;
+  let vite: ReturnType<typeof spawn> | undefined;
+  let exited: Promise<void> | undefined;
+  let cleanup: Promise<void> | undefined;
+  const close = () => {
+    cleanup ??=
+      vite && exited ? stopOwnedProcess(vite, exited) : Promise.resolve();
+    return cleanup;
+  };
+  const origin = (async () => {
+    const port = await withinBound(
+      freePort(),
+      5_000,
+      "phone Vite port allocation",
+    );
+    signal.throwIfAborted();
+    const at = `http://localhost:${port}`;
+    vite = spawn(
+      path.join(app, "node_modules/.bin/vite"),
+      ["--mode", "mobile", "--port", String(port), "--strictPort"],
+      { cwd: app, detached: true, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    const log: string[] = [];
+    let spawnError: Error | undefined;
+    vite.stdout?.on("data", (bytes) => log.push(String(bytes)));
+    vite.stderr?.on("data", (bytes) => log.push(String(bytes)));
+    vite.once("error", (error) => {
+      spawnError = error;
+    });
+    const child = vite;
+    exited = new Promise<void>((resolve) =>
+      child.once("close", () => resolve()),
+    );
     try {
-      if ((await fetch(`${origin}/mobile.html`)).ok) return origin;
-    } catch {
-      // Not bound yet.
-    }
-    if (Date.now() > deadline) {
+      const deadline = Date.now() + 60_000;
+      for (;;) {
+        signal.throwIfAborted();
+        if (spawnError) throw spawnError;
+        if (vite.exitCode !== null || vite.signalCode !== null)
+          throw new Error(`Vite exited ${vite.exitCode}/${vite.signalCode}`);
+        const remaining = deadline - Date.now();
+        if (remaining <= 0)
+          throw new Error(`Vite never answered on ${at} within 60000ms`);
+        try {
+          if (
+            (
+              await fetch(`${at}/mobile.html`, {
+                signal: AbortSignal.any([
+                  signal,
+                  AbortSignal.timeout(remaining),
+                ]),
+              })
+            ).ok
+          )
+            break;
+        } catch {
+          signal.throwIfAborted();
+          // Socket readiness only; entry compilation below gets one attempt.
+        }
+        await delay(250, undefined, { signal });
+      }
+      await warmPhoneVite(at, signal);
+      signal.throwIfAborted();
+      return at;
+    } catch (cause) {
+      let failure = cause;
+      try {
+        await close();
+      } catch (error) {
+        failure = new AggregateError(
+          [cause, error],
+          "phone Vite startup and cleanup failed",
+        );
+      }
+      if (signal.aborted && failure === signal.reason) throw failure;
+      const detail =
+        failure instanceof Error ? failure.message : String(failure);
       throw new Error(
-        `phone Vite never answered on ${origin}:\n${log.join("")}`,
+        `phone Vite (${app}) failed:\n${detail}\n${log.join("")}`,
+        { cause: failure },
       );
     }
-    await new Promise((r) => setTimeout(r, 250));
-  }
+  })();
+  // A test timeout can reach teardown before its caller observes startup rejection.
+  void origin.catch(() => {});
+  let stopping: Promise<void> | undefined;
+  return {
+    origin,
+    stop: () => {
+      stopping ??= (async () => {
+        controller.abort(new Error("phone Vite startup cancelled by owner"));
+        const results = await Promise.allSettled([origin, close()]);
+        const failures = results.flatMap((result) =>
+          result.status === "rejected" && result.reason !== signal.reason
+            ? [result.reason]
+            : [],
+        );
+        if (failures.length)
+          throw new AggregateError(
+            failures,
+            "phone Vite startup or teardown failed",
+          );
+      })();
+      return stopping;
+    },
+  };
 }
 
-/** The phone build's origin, starting its Vite on first use. */
+/** One mobile-mode server per serial worker; parallel optimizers share its cache. */
 export function phoneOrigin(): Promise<string> {
-  started ??= startVite();
-  return started;
+  owned ??= launchPhoneVite(path.resolve(import.meta.dirname, "../.."));
+  return owned.origin;
 }
 
-/** Ends the phone Vite this worker started; for a spec's `afterAll`. */
-export function stopPhoneVite(): void {
-  if (vite?.pid !== undefined && vite.exitCode === null) {
-    process.kill(-vite.pid, "SIGTERM");
+/** Ends only this worker's owned process group and joins its warmup. */
+export async function stopPhoneVite(): Promise<void> {
+  const server = owned;
+  if (!server) return;
+  try {
+    await server.stop();
+  } finally {
+    if (owned === server) owned = null;
   }
-  vite = null;
-  started = null;
 }

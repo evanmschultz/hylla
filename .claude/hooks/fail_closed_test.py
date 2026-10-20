@@ -89,6 +89,11 @@ REFUSED = [
      file_tool("Read", {"file_path": "/x/app-control.token"}), FILE_GUARDS),
 ]
 
+# Synthetic runs never write the machine's real timing log; the real-guard cases get the root back,
+# since the guards judge by it.
+SCRATCH_VAR = "CASCADE_SCRATCH_ROOT"
+REAL_SCRATCH = os.environ.pop(SCRATCH_VAR, None)
+
 failures = []
 count = 0
 
@@ -362,6 +367,137 @@ def timeouts(tmp):
             check("did not decide within" in err,
                   "a guard that %s is ended by the runner's own timeout, not the backstop" % label,
                   "stderr=%r" % err[-400:])
+            check(re.search(r"the timer landed at \S*stuck_guard\.py:\d+ in main", err),
+                  "a guard that %s: the deny names the line the timer landed on" % label,
+                  "stderr=%r" % err[-400:])
+    # Slow work in a module the guard imports: the deny names that module's line, and the guard's
+    # own line it was reached from, so a lockout points at the code that was slow.
+    (tmp / "slow_helper.py").write_text("def spin():\n    while True:\n        pass\n",
+                                        encoding="utf-8")
+    guard = tmp / "stuck_guard.py"
+    guard.write_text("import os, sys\nsys.path.insert(0, os.path.dirname(__file__))\n"
+                     "import slow_helper\ndef main():\n    slow_helper.spin()\n", encoding="utf-8")
+    try:
+        code, out, err = run_line(line([str(guard)]), BENIGN, env, timeout=TIMEOUT_S + SLACK_S)
+    except subprocess.TimeoutExpired:
+        code, out, err = None, "", "no verdict within %ss" % (TIMEOUT_S + SLACK_S)
+    check(code == 2 and re.search(r"landed at \S*slow_helper\.py:[23] in spin, reached from "
+                                  r"\S*stuck_guard\.py:5 in main", err),
+          "a guard slow inside a module it imports: the deny names both lines",
+          "exit=%s stderr=%r" % (code, err[-400:]))
+
+
+def times_lines(root):
+    path = root / "hylla-hook-times.jsonl"
+    if not path.is_file():
+        return []
+    found = []
+    for text in path.read_text(encoding="utf-8").splitlines():
+        try:
+            found.append(json.loads(text))
+        except ValueError:
+            found.append({"unreadable": text[:40]})
+    return found
+
+
+def timing_log(tmp):
+    """Every run appends one line to the declared scratch root's timing log: the whole run's time,
+    each guard's, the verdict, load1 and where a timeout landed, never the command. It rolls past
+    its size bound, writes nothing with no root declared, and a log it cannot write changes no
+    verdict."""
+    root = tmp / "scratch"
+    root.mkdir()
+    (root / ".hylla-scratch-root").write_text("", encoding="utf-8")
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(REPO), **{SCRATCH_VAR: str(root)})
+    allow = tmp / "allow_guard.py"
+    allow.write_text("def main():\n    return 0\n", encoding="utf-8")
+    deny = tmp / "deny_guard.py"
+    deny.write_text("def main():\n    return 2\n", encoding="utf-8")
+    stuck = tmp / "stuck_guard.py"
+    stuck.write_text("def main():\n    while True:\n        pass\n", encoding="utf-8")
+    secret = payload("echo hylla-secret-mark")
+    code, _, err = run_runner([allow, allow], secret, env=env)
+    lines = times_lines(root)
+    first = lines[-1] if lines else {}
+    check(code == 0 and len(lines) == 1 and first.get("verdict") == "allow"
+          and first.get("tool") == "Bash" and isinstance(first.get("s"), float)
+          and [g for g, _ in first.get("guards", [])] == [str(allow), str(allow)]
+          and first.get("timeout") is None and "load1" in first,
+          "timing log: an allowed run writes one line with each guard's time",
+          "exit=%s lines=%r err=%r" % (code, lines, err[-300:]))
+    check(lines and "hylla-secret-mark" not in json.dumps(lines),
+          "timing log: the command is never written", "log=%r" % lines)
+    run_runner([allow, deny], BENIGN, env=env)
+    lines = times_lines(root)
+    check(len(lines) == 2 and lines[-1].get("verdict") == "deny",
+          "timing log: a denied run is logged as deny", "lines=%r" % lines[-1:])
+    run_runner([stuck], BENIGN, env=env, timeout=TIMEOUT_S + SLACK_S)
+    lines = times_lines(root)
+    landed = (lines[-1].get("timeout") or "") if lines else ""
+    check(len(lines) == 3 and lines[-1].get("verdict") == "timeout"
+          and re.search(r"stuck_guard\.py:[23] in main", landed)
+          and lines[-1]["guards"][0][1] >= TIMEOUT_S - 1,
+          "timing log: a timeout is logged with where it landed and the guard's time",
+          "lines=%r" % lines[-1:])
+    log = root / "hylla-hook-times.jsonl"
+    log.write_text("x" * (1 << 20), encoding="utf-8")
+    run_runner([allow], BENIGN, env=env)
+    rolled = root / "hylla-hook-times.jsonl.1"
+    check(rolled.is_file() and rolled.stat().st_size == 1 << 20 and len(times_lines(root)) == 1,
+          "timing log: past its bound it rolls to .1 and starts again",
+          "rolled=%s lines=%d" % (rolled.is_file(), len(times_lines(root))))
+    unmarked = tmp / "unmarked"
+    unmarked.mkdir()
+    code, _, _ = run_runner([allow], BENIGN, env=dict(env, **{SCRATCH_VAR: str(unmarked)}))
+    check(code == 0 and not list(unmarked.iterdir()),
+          "timing log: a root without its marker gets no log", "found %r" % list(unmarked.iterdir()))
+    for p in (log, rolled):
+        if p.is_file():
+            p.unlink()
+    log.mkdir()
+    code, out, err = run_runner([allow], BENIGN, env=env)
+    check(code == 0 and not out.strip() and "timing log" in err and "was not written" in err,
+          "timing log: a log it cannot write changes no verdict and says so",
+          "exit=%s out=%r err=%r" % (code, out, err[-300:]))
+    code, _, err = run_runner([allow, deny], BENIGN, env=env)
+    check(code == 2, "timing log: a log it cannot write still lets a guard deny",
+          "exit=%s err=%r" % (code, err[-300:]))
+    log.rmdir()
+    load_fails(root)
+
+
+def load_fails(root):
+    """Building the record can fail too (`getloadavg` raises OSError when the kernel will not say):
+    that raises from the runner's `finally`, so it must be caught like a failed write. In process,
+    since no runner subprocess can be made to lose its load average."""
+    import importlib.util
+    import io
+    spec = importlib.util.spec_from_file_location("_fail_closed_under_test", str(RUNNER))
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+
+    def no_load():
+        raise OSError("getloadavg unavailable")
+    saved_load, saved_err = runner.os.getloadavg, sys.__stderr__
+    saved_env = os.environ.get(SCRATCH_VAR)
+    os.environ[SCRATCH_VAR] = str(root)
+    runner.os.getloadavg, sys.__stderr__ = no_load, io.StringIO()
+    try:
+        try:
+            runner.log_times(BENIGN.encode("utf-8"), "allow", [], None)
+            raised = None
+        except Exception as exc:  # noqa: BLE001 - the case asserts it never escapes
+            raised = exc
+        said = sys.__stderr__.getvalue()
+    finally:
+        runner.os.getloadavg, sys.__stderr__ = saved_load, saved_err
+        if saved_env is None:
+            os.environ.pop(SCRATCH_VAR, None)
+        else:
+            os.environ[SCRATCH_VAR] = saved_env
+    check(raised is None and "was not written" in said,
+          "timing log: a record it cannot build raises nothing and says so",
+          "raised=%r said=%r" % (raised, said))
 
 
 def path_bin(tmp, name, python, newer):
@@ -402,7 +538,9 @@ def real_guards(tmp, python, newer):
     bindir = path_bin(tmp, "bin", python, newer)
     env = dict(os.environ, CLAUDE_PROJECT_DIR=str(REPO), PATH="%s:/usr/bin:/bin" % bindir)
     env.pop("CARGO_TARGET_DIR", None)
-    tag = "%s (%s)" % (python, ".".join(map(str, version_of(python))))
+    if REAL_SCRATCH is not None:
+        env[SCRATCH_VAR] = REAL_SCRATCH
+    tag ="%s (%s)" % (python, ".".join(map(str, version_of(python))))
     for stdin in HONEST:
         code, out, err = run_line(line(BASH_GUARDS), stdin, env)
         check(code == 0 and '"deny"' not in out, "under %s, honest %s: ALLOWED" % (
@@ -470,6 +608,7 @@ def main():
         settings_wiring()
         synthetic(tmp)
         timeouts(tmp)
+        timing_log(tmp)
         found = interpreters()
         newer = next((p for p in found if version_of(p)[:2] >= GUARD_PYTHON), None)
         if newer is None:

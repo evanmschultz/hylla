@@ -706,6 +706,105 @@ def baked_rewrite_touches_only_exported_files():
             fail(f"{name}, which no dependant is told about, was rewritten")
 
 
+BIN_EXE_TEST = '''#[test]
+fn runs_the_bin() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_app")).output().expect("spawn the bin");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1");
+}
+'''
+
+
+def baked_bin_paths_rebuild_in_every_clone():
+    """A test that spawns its package's binary through `env!("CARGO_BIN_EXE_app")` runs in a lane
+    cloned from the seed: kept fresh, it holds the path of the dir the seed was built in, which the
+    swap renamed away, and fails to spawn."""
+    repo, root = make_case("bin-exe")
+    write(f"{repo}/app/tests/bin.rs", BIN_EXE_TEST)
+    git("add", "app", cwd=repo)
+    git("commit", "-qm", "test(x): spawn the bin", cwd=repo)
+    saved = lanes.STEPS
+    lanes.STEPS = {"workspace": [("tests", ["cargo", "test", "--locked", "--offline", "--no-run"])]}
+    try:
+        lanes.refresh(repo, ["workspace"], root)
+        seed = lanes.seed_path(root, "workspace")
+        baked = [line for d in stale_d_files(seed) for line in d[1]]
+        # The premise, on the seed itself: without it nothing below could tell a fix from no bug.
+        if not baked or any(os.path.exists(v) for v in baked):
+            return fail(f"control: the seed's test holds no dead CARGO_BIN_EXE path: {baked}")
+        lane, targets = new(repo, "bin-exe", ["workspace"], root, pnpm=False)
+        p = subprocess.run(["cargo", "test", "-v", "--locked", "--offline", "--test", "bin"],
+                           cwd=lane, env=lanes.cargo_env(targets["workspace"]),
+                           capture_output=True, text=True)
+        if p.returncode:
+            fail(f"a lane test spawning its bin failed in a clone: {(p.stdout + p.stderr)[-1200:]}")
+        if "Fresh cfg-if" not in p.stderr:
+            fail("a unit with no stale path was rebuilt, not kept Fresh")
+    finally:
+        lanes.STEPS = saved
+
+
+def stale_d_files(target):
+    """(path, CARGO_BIN_EXE values) of each `deps/*.d` in `target` naming an absolute bin path."""
+    found = []
+    deps = os.path.join(target, "debug", "deps")
+    for name in sorted(os.listdir(deps)):
+        if name.endswith(".d"):
+            with open(os.path.join(deps, name)) as fh:
+                values = [ln.split("=", 1)[1].strip() for ln in fh
+                          if ln.startswith("# env-dep:CARGO_BIN_EXE_") and "=/" in ln]
+            if values:
+                found.append((name, values))
+    return found
+
+
+def stale_env_units_drop_only_dead_paths():
+    """In a clone, a unit whose dep-info names an env value under the seed's old build dir, or
+    under any path that is gone, loses its fingerprint; a placeholder, a value in the clone, one in
+    the lane checkout and a live registry path keep theirs; a dep-info that does not decode is
+    dropped; a dep-info with no fingerprint of its own is refused."""
+    base = tempfile.mkdtemp(dir=BOX, prefix="stale-env-")
+    target, checkout = os.path.join(base, "lane"), os.path.join(base, "checkout")
+    old = os.path.join(base, "gone", "build-workspace-1")
+    live = os.path.join(base, "registry", "cfg-if")
+    os.makedirs(live)
+    os.makedirs(checkout)
+    # The old build dir's bin still exists here, so only the learned build dir can condemn it.
+    write(f"{old}/debug/app", "")
+    deps = os.path.join(target, "debug", "deps")
+    units = {
+        "bin-1111111111111111": f"CARGO_BIN_EXE_app={old}/debug/app",
+        "out-2222222222222222": f"OUT_DIR={old}/debug/build/x-0000000000000000/out",
+        "man-3333333333333333": f"CARGO_MANIFEST_DIR={base}/gone/src-1/app",
+        "holder-4444444444444444": "CARGO_BIN_EXE_app=placeholder:app",
+        "own-5555555555555555": f"CARGO_BIN_EXE_app={target}/debug/app",
+        "lane-6666666666666666": f"CARGO_MANIFEST_DIR={checkout}/app",
+        "reg-7777777777777777": f"CARGO_MANIFEST_DIR={live}",
+        "unset-8888888888888888": "HOME_NOT_SET",
+    }
+    for stem, env in units.items():
+        write(os.path.join(deps, stem + ".d"), f"{old}/debug/deps/{stem}.d: src/lib.rs\n\n"
+              f"src/lib.rs:\n\n# env-dep:{env}\n")
+        os.makedirs(os.path.join(target, "debug", ".fingerprint", "pkg-" + stem.split("-")[1]))
+    with open(os.path.join(deps, "bad-9999999999999999.d"), "wb") as fh:
+        fh.write(b"\xff\xfe not utf-8\n# env-dep:X=\xff\n")
+    os.makedirs(os.path.join(target, "debug", ".fingerprint", "pkg-9999999999999999"))
+    got, err = attempt(lambda: lanes.drop_stale_env_units(target, checkout))
+    if err:
+        return fail(f"drop_stale_env_units raised {err!r}")
+    left = sorted(n.split("-")[1] for n in os.listdir(os.path.join(target, "debug", ".fingerprint")))
+    want = sorted(s.split("-")[1] for s in ("holder-4444444444444444", "own-5555555555555555",
+                                            "lane-6666666666666666", "reg-7777777777777777",
+                                            "unset-8888888888888888"))
+    if left != want:
+        fail(f"fingerprints kept {left}, want {want}")
+    if got != (4, 9):
+        fail(f"drop_stale_env_units returned {got!r}, want (4 dropped, 9 units)")
+    write(os.path.join(deps, "lost-aaaaaaaaaaaaaaaa.d"), f"x: y\n# env-dep:OUT_DIR={old}/out\n")
+    _, err = attempt(lambda: lanes.drop_stale_env_units(target, checkout))
+    if not isinstance(err, lanes.LaneError):
+        fail("a dep-info with no fingerprint of its own passed quietly")
+
+
 def graph_sources(checkout):
     with open(lanegraph.graph_json(checkout)) as fh:
         return {n.get("source_file") or "" for n in json.load(fh)["nodes"]}
@@ -3484,6 +3583,32 @@ def shared_e2e_verb_builds_once_and_prints_the_bins():
         lanes.E2E_BINS, reap.REPO = saved
 
 
+def shared_app_verb_builds_once_and_prints_its_dir():
+    """`lanes.py shared-app [--base B]`: what the gate's tool-suites step runs before the suites,
+    so lanes_pair_test's shared tier has main's wdio desktop. It builds only when B moved or a
+    product is missing, and prints the shared dir; a second ask builds nothing."""
+    repo, root = make_case("sharedappverb")
+    make_desktop(repo)
+    saved = reap.REPO
+    reap.REPO = repo
+    try:
+        with cheap_desktop_seed(), fake_pnpm(os.path.join(BOX, f"pnpm-verb-{os.getpid()}.jsonl")):
+            lanes.refresh(repo, ["tauri"], root)
+            rc, out = cli(["shared-app"])
+            target = out.strip().splitlines()[-1] if out.strip() else ""
+            exe = os.path.join(target, "debug", lanes.SHARED_VARIANTS[True][0])
+            if rc != 0 or target != lanes.shared_app_dir(root) or not os.path.isfile(exe):
+                return fail(f"`shared-app` did not build and print the shared dir: {rc!r} {out!r}")
+            first = os.stat(exe).st_ino
+            rc, out = cli(["shared-app"])
+            if rc != 0 or os.stat(exe).st_ino != first:
+                fail(f"a second `shared-app` at the same main commit rebuilt: {rc!r} {out!r}")
+            if lanes.shared_app(repo, True, root, build=False)[0] != target:
+                fail("after `shared-app`, the shared tier's own read still finds it not built")
+    finally:
+        reap.REPO = saved
+
+
 def shared_bundle_carries_its_variants_daemon():
     """A bundle of the shared build carries the daemon program of its own variant, never cargo's
     one uplifted `debug/hylla-sessions`, which holds whichever variant built last."""
@@ -3972,7 +4097,11 @@ def budget_is_a_share_of_the_cores_by_holders():
             with open(dump) as fh:
                 env = json.load(fh)
             got = {k: env.get(k) for k in lanes.BUDGET_VARS}
-            assert got == {k: str(want) for k in lanes.BUDGET_VARS}, (before, got, notes)
+            # The budget only lowers a tool: Playwright's own default is half the cores
+            # (TestConfig.workers) and Stryker's is app/stryker.config.mjs's 4.
+            assert got == {**{k: str(want) for k in lanes.BUDGET_VARS},
+                           "PLAYWRIGHT_WORKERS": str(min(want, 6)),
+                           "STRYKER_CONCURRENCY": str(min(want, 4))}, (before, got, notes)
             assert any(f"holder {before + 1} of 6; budget {want}" in n for n in notes), notes
         finally:
             for lease in leases:
@@ -4301,6 +4430,28 @@ def budget_refuses_tool_flags_over_the_budget():
         assert code == 0, (spell, error)
 
 
+def budget_never_raises_a_tool_above_its_own_default():
+    """A run alone on 12 cores has budget 12, but Playwright alone runs half the cores and Stryker
+    the 4 its config falls back to: an unset tool gets the lower of the two, and says why. A
+    caller's own value within the budget still stands."""
+    env, notes = {}, []
+    lanes.apply_budget(env, 12, "solo", notes.append, cores=12)
+    assert env["PLAYWRIGHT_WORKERS"] == "6" and env["STRYKER_CONCURRENCY"] == "4", env
+    assert env["CARGO_BUILD_JOBS"] == "12" and env["NEXTEST_TEST_THREADS"] == "12", env
+    assert any("PLAYWRIGHT_WORKERS=6" in n and "own default" in n for n in notes), notes
+    for cores, budget, want in ((13, 13, "6"), (1, 1, "1"), (12, 2, "2")):
+        env = {}
+        lanes.apply_budget(env, budget, "odd", lambda _: None, cores=cores)
+        assert env["PLAYWRIGHT_WORKERS"] == want, (cores, budget, env)
+    env, notes = {"PLAYWRIGHT_WORKERS": "10"}, []
+    lanes.apply_budget(env, 12, "asked", notes.append, cores=12)
+    assert env["PLAYWRIGHT_WORKERS"] == "10", env
+    with open(os.path.join(TOOLS, "..", "..", "app", "stryker.config.mjs"), encoding="utf-8") as fh:
+        stryker = fh.read()
+    assert 'if (raw === undefined || raw === "") return 4;' in stryker, \
+        "stryker.config.mjs's own default moved: update lanes.TOOL_DEFAULTS with it"
+
+
 def budget_cap_fires_at_exactly_the_edge():
     for asked, capped in (("4", False), ("5", True)):
         env, notes = {"CARGO_BUILD_JOBS": asked}, []
@@ -4571,6 +4722,7 @@ def interrupted_wrapper_with_a_live_child_is_not_ended():
 BUDGET_CASES = (budget_is_a_share_of_the_cores_by_holders, budget_caps_a_higher_caller_value_loudly,
                 budget_refuses_a_value_the_command_raises_itself,
                 budget_refuses_tool_flags_over_the_budget, budget_cap_fires_at_exactly_the_edge,
+                budget_never_raises_a_tool_above_its_own_default,
                 budget_refuses_an_unset_or_a_cleared_env, budget_covers_libtest_test_threads,
                 budget_reads_tool_flags_on_any_word, budget_refuses_a_budget_name_it_cannot_read,
                 budget_refuses_an_unreadable_command_naming_a_tool,
@@ -4604,6 +4756,7 @@ def main():
                      reused_manifest_dir_reads_lane_bytes,
                      retained_nextest_archive_reads_relocated_fixture, warm_lane_runs_its_own_code,
                      baked_paths_are_rebuilt_in_every_clone,
+                     baked_bin_paths_rebuild_in_every_clone,
                      retained_generated_consumer_executes_lane_paths):
             try:
                 case()
@@ -4655,6 +4808,7 @@ def main():
                  shared_builds_asked_not_to_build_build_nothing,
                  shared_e2e_verb_builds_once_and_prints_the_bins,
                  shared_bundle_carries_its_variants_daemon, fe_lane_app_never_builds_rust,
+                 shared_app_verb_builds_once_and_prints_its_dir,
                  gate_tiers_run_on_mains_prebuilt_binaries,
                  e2e_bins_match_the_playwright_declaration,
                  refresh_builds_from_empty,
@@ -4670,6 +4824,7 @@ def main():
                  lane_dirs_carry_cargos_tag, lane_has_its_own_graph,
                  baked_paths_are_rebuilt_in_every_clone,
                  baked_rewrite_touches_only_exported_files,
+                 baked_bin_paths_rebuild_in_every_clone, stale_env_units_drop_only_dead_paths,
                  foreign_lane_builds_cold_on_its_own_base,
                  new_inside_another_repository_names_it,
                  steps_cover_what_lanes_build, workspace_steps_seed_xtask,

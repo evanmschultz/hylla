@@ -477,6 +477,21 @@ pub const RULES: &[Rule] = &[
         why: "the stale-list Playwright setup",
     },
     Rule {
+        pat: Pat::File("app/tests/vite-warm-entry.ts"),
+        effects: &[T(Tier::FrontendStatic), T(Tier::E2e)],
+        why: "the Playwright Vite entry warm-up",
+    },
+    Rule {
+        pat: Pat::File("app/tests/owned-process.ts"),
+        effects: &[T(Tier::FrontendStatic), T(Tier::E2e)],
+        why: "the Playwright setup process owner",
+    },
+    Rule {
+        pat: Pat::Under("app/tests/fixtures/vite-warm-entry/"),
+        effects: &[T(Tier::FrontendStatic), T(Tier::E2e)],
+        why: "the Playwright warm-entry controls and expiry probes",
+    },
+    Rule {
         pat: Pat::Under("app/tests/"),
         effects: &[T(Tier::FrontendStatic), VitestRelated(Project::App)],
         why: "app tests run by vitest",
@@ -2793,6 +2808,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_real_app_filter_runs_the_exit_failure_visual_binary() {
+        let recipe = recipe();
+        let filter = recipe
+            .lines()
+            .find_map(|line| line.strip_prefix("GATE_REALAPP_FILTER='"))
+            .and_then(|line| line.strip_suffix('\''))
+            .expect("one declared real-app filter");
+        let inventory: BTreeSet<&str> = filter.split(" | ").collect();
+        assert!(
+            inventory.contains("binary(real_app_exit_failure_visual)"),
+            "the exit-failure visual tests must run: {filter}"
+        );
+        assert!(recipe.contains("--filter \"$GATE_REALAPP_FILTER\""));
+        assert!(recipe.contains("-E \"$GATE_REALAPP_FILTER\" --no-fail-fast"));
+        let tier = recipe
+            .split_once("if runs real-app; then\n")
+            .unwrap()
+            .1
+            .split("\nfi\n")
+            .next()
+            .unwrap();
+        let evidence = tier.find("export HYLLA_REALAPP_SHOT_DIR=").unwrap();
+        let create = tier
+            .find("step real-app-evidence mkdir -p \"$HYLLA_REALAPP_SHOT_DIR\"")
+            .unwrap();
+        let run = tier
+            .find("if [ \"$GATE_BACKEND\" = shared ]; then")
+            .unwrap();
+        assert!(evidence < create && create < run, "{tier}");
+    }
+
     /// Real-app suites no gate runs, each with why. A suite left out of the tier goes stale
     /// unseen, so a new one fails the test below until it joins the filter or this list.
     const REAL_APP_OUTSIDE_THE_GATE: &[(&str, &str)] = &[
@@ -3350,6 +3397,35 @@ mod tests {
         for file in ["app/tests/global-setup.ts", "app/tests/stale-setup.ts"] {
             let plan = of(&pkgs, &[file]);
             assert!(run_set(&plan).contains("e2e"), "{file}");
+        }
+    }
+
+    #[test]
+    fn playwright_warm_entry_infrastructure_changes_run_e2e() {
+        let pkgs = real();
+        let ordinary = "app/tests/self-pair/self-pair.test.ts";
+        let control = of(&pkgs, &[ordinary]);
+        assert!(!run_set(&control).contains("e2e"));
+        assert_eq!(outputs(&pkgs, &control)["e2e"], "false");
+
+        for file in [
+            "app/tests/vite-warm-entry.ts",
+            "app/tests/owned-process.ts",
+            "app/tests/fixtures/vite-warm-entry/controls.config.ts",
+            "app/tests/fixtures/vite-warm-entry/expiry.config.ts",
+            "app/tests/fixtures/vite-warm-entry/controls.probe.ts",
+            "app/tests/fixtures/vite-warm-entry/expiry.probe.ts",
+            "app/tests/fixtures/vite-warm-entry/expiry.setup.ts",
+            "app/tests/e2e/vite-warm-entry.spec.ts",
+        ] {
+            for files in [&[file][..], &[file, ordinary], &[ordinary, file]] {
+                let p = of(&pkgs, files);
+                assert!(p.everything.is_none(), "{files:?}: {:?}", p.everything);
+                let runs = run_set(&p);
+                assert!(runs.contains("e2e"), "{files:?}: no E2e tier: {runs:?}");
+                assert!(runs.contains("frontend-static"), "{files:?}: {runs:?}");
+                assert_eq!(outputs(&pkgs, &p)["e2e"], "true", "{files:?}");
+            }
         }
     }
 

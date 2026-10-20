@@ -451,14 +451,21 @@ pub const E2E_FULL_WORKFLOW: &str = ".github/workflows/e2e-full.yml";
 /// request runs with no error. [`e2e_project_problems`] holds it to `app/playwright.config.ts`.
 pub const E2E_PR_PROJECT: &str = "webkit-1280x800";
 
-/// The Playwright configs `pnpm test:e2e` runs, in its order: the main matrix, the quiet board,
-/// and the stale list. No `--project` and no `--grep`: the full job runs every project of each
-/// config, the whole matrix (DL-676 item 3). A pull request runs only the first, narrowed to
-/// [`E2E_PR_PROJECT`].
-pub const E2E_CONFIGS: [&str; 3] = [
+/// The Playwright configs `pnpm test:e2e` runs, in order. The full job runs every project of
+/// each config. A pull request narrows only the main config to [`E2E_PR_PROJECT`] and runs the
+/// warm-entry controls whole, because they guard setup rather than a browser viewport.
+pub const E2E_CONFIGS: [&str; 5] = [
     "playwright.config.ts",
     "playwright.quiet.config.ts",
     "playwright.stale.config.ts",
+    E2E_SETUP_CONFIGS[0],
+    E2E_SETUP_CONFIGS[1],
+];
+
+/// Setup probes run whole on every e2e gate, without browser-project or file filters.
+const E2E_SETUP_CONFIGS: [&str; 2] = [
+    "tests/fixtures/vite-warm-entry/controls.config.ts",
+    "tests/fixtures/vite-warm-entry/expiry.config.ts",
 ];
 
 /// The configs retry a failed test once when `CI` is set, and Playwright exits 0 when the retry
@@ -1186,10 +1193,10 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
 /// type-check, then the runs `scope` names, each whole or `shard`'s part of it (`None`: all of
 /// it). [`E2eScope::Full`] runs each config's whole matrix, every run always, as the script's do,
 /// so one red run cannot hide another run's verdict; [`E2eScope::PullRequest`] runs the main
-/// config's [`E2E_PR_PROJECT`] alone.
+/// config's [`E2E_PR_PROJECT`] and the viewport-independent warm-entry controls.
 ///
-/// Each config is sharded by itself, so every shard runs its part of each and the shards together
-/// run every test of each. A shard a small config's tests do not reach runs none of them and
+/// Browser configs are sharded by themselves. Setup probes stay unsharded so each gate checks
+/// their discovery and expiry. A shard a small browser config's tests do not reach runs none and
 /// passes: Playwright raises "No tests found" only for an unsharded run (1.64.1's runner skips
 /// it whenever `config.shard` is set). So a total of one passes no `--shard` at all, keeping that
 /// refusal armed for the one-shard pull request run.
@@ -1200,10 +1207,6 @@ fn e2e_steps(root: &Path, shard: Option<(u32, u32)>, scope: E2eScope) -> Vec<Ste
         .filter(|(_, n)| *n > 1)
         .map(|(i, n)| format!("--shard={i}/{n}"));
     let project = format!("--project={E2E_PR_PROJECT}");
-    let (configs, narrow): (&[&str], Option<&str>) = match scope {
-        E2eScope::Full => (&E2E_CONFIGS, None),
-        E2eScope::PullRequest => (&E2E_CONFIGS[..1], Some(project.as_str())),
-    };
     let mut out = vec![in_dir(
         cmd(
             root,
@@ -1212,10 +1215,18 @@ fn e2e_steps(root: &Path, shard: Option<(u32, u32)>, scope: E2eScope) -> Vec<Ste
         ),
         app.clone(),
     )];
-    for &config in configs {
+    for config in E2E_CONFIGS {
+        let setup = E2E_SETUP_CONFIGS.contains(&config);
+        if scope == E2eScope::PullRequest && config != E2E_CONFIGS[0] && !setup {
+            continue;
+        }
         let mut args = vec!["test", "-c", config, E2E_FAIL_ON_FLAKY];
-        args.extend(narrow);
-        args.extend(shard.as_deref());
+        if !setup {
+            if scope == E2eScope::PullRequest {
+                args.push(project.as_str());
+            }
+            args.extend(shard.as_deref());
+        }
         out.push(independent(in_dir(
             cmd(root, bin.join("playwright"), &args),
             app.clone(),
@@ -1975,6 +1986,7 @@ pub(crate) mod tests {
     fn the_e2e_job_runs_the_whole_matrix_of_every_config() {
         let s = e2e_steps(&root(), None, E2eScope::Full);
         let labels: Vec<&str> = s.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels.len(), E2E_CONFIGS.len() + 2, "{labels:?}");
         assert!(
             labels[0].ends_with("node_modules/.bin/tsc --noEmit -p tsconfig.e2e.json"),
             "{labels:?}"
@@ -2001,8 +2013,42 @@ pub(crate) mod tests {
         }
     }
 
-    /// A hosted shard of the full matrix runs its part of every config, each still failing on a
-    /// flake and still independent, and nothing else narrows the run; the shards' parts are
+    #[test]
+    fn warm_entry_configs_discover_their_own_probes_without_browser_filters() {
+        for config in E2E_SETUP_CONFIGS {
+            let path = root().join("app").join(config);
+            let source = std::fs::read_to_string(&path).unwrap();
+            let name = path.file_name().unwrap().to_str().unwrap();
+            let stem = name.strip_suffix(".config.ts").unwrap();
+            let dir = path.parent().unwrap();
+            assert!(source.contains("testDir: \".\""), "{config}");
+            assert!(
+                source.contains(&format!("testMatch: \"{stem}.probe.ts\"")),
+                "{config}"
+            );
+            assert!(
+                source.contains(&format!("globalSetup: \"./{stem}.setup.ts\"")),
+                "{config}"
+            );
+            assert!(dir.join(format!("{stem}.probe.ts")).is_file());
+            assert!(dir.join(format!("{stem}.setup.ts")).is_file());
+            for scope in [E2eScope::PullRequest, E2eScope::Full] {
+                let steps = e2e_steps(&root(), None, scope);
+                let runs: Vec<_> = steps
+                    .iter()
+                    .filter(|step| step.label.contains(config))
+                    .collect();
+                assert_eq!(runs.len(), 1, "{scope:?}: {config}");
+                let Action::Cmd { args, .. } = &runs[0].action else {
+                    panic!("{config} is not a command");
+                };
+                assert_eq!(args, &["test", "-c", config, E2E_FAIL_ON_FLAKY]);
+            }
+        }
+    }
+
+    /// A hosted shard of the full matrix runs its part of each browser config and whole setup
+    /// probes, each still independent and failing on a flake; the shards' browser parts are
     /// 1..=total of one total. A malformed shard value is refused, never read as "run everything".
     #[test]
     fn an_e2e_shard_runs_its_part_of_every_config_and_nothing_narrower() {
@@ -2011,10 +2057,14 @@ pub(crate) mod tests {
             let labels: Vec<&str> = s.iter().map(|s| s.label.as_str()).collect();
             assert!(labels[0].ends_with("tsc --noEmit -p tsconfig.e2e.json"));
             for config in E2E_CONFIGS {
-                let want = format!(
-                    "playwright test -c {config} --fail-on-flaky-tests \
-                     --shard={i}/{E2E_FULL_SHARDS}"
-                );
+                let want = if E2E_SETUP_CONFIGS.contains(&config) {
+                    format!("playwright test -c {config} --fail-on-flaky-tests")
+                } else {
+                    format!(
+                        "playwright test -c {config} --fail-on-flaky-tests \
+                         --shard={i}/{E2E_FULL_SHARDS}"
+                    )
+                };
                 let step = s
                     .iter()
                     .find(|s| s.label.ends_with(&want))
@@ -2044,13 +2094,45 @@ pub(crate) mod tests {
         let script = pkg["scripts"]["test:e2e"].as_str().unwrap();
         for failed in 0..=E2E_CONFIGS.len() {
             let probe = format!(
-                "calls=0; tsc() {{ return 0; }}; playwright() {{ calls=$((calls + 1)); test \"$calls\" -ne {failed}; }}; {script}"
+                "calls=0; tsc() {{ return 0; }}; playwright() {{ calls=$((calls + 1)); test \"$calls\" -ne {failed}; }}; {script}; result=$?; test \"$calls\" -eq {} || exit 99; exit \"$result\"",
+                E2E_CONFIGS.len()
             );
             let status = std::process::Command::new("sh")
                 .args(["-c", &probe])
                 .status()
                 .expect("run the package script's exit logic");
+            assert_ne!(status.code(), Some(99), "not every config ran: {failed}");
             assert_eq!(status.success(), failed == 0, "failed config {failed}");
+        }
+    }
+
+    #[test]
+    fn every_e2e_config_failure_is_reported_after_the_remaining_configs_run() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static RAN: AtomicUsize = AtomicUsize::new(0);
+        fn counted(_: &Path) -> Result<()> {
+            RAN.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn red(_: &Path) -> Result<()> {
+            RAN.fetch_add(1, Ordering::SeqCst);
+            bail!("config failed")
+        }
+
+        for scope in [E2eScope::PullRequest, E2eScope::Full] {
+            let count = e2e_steps(&root(), None, scope).len() - 2;
+            for failed in 0..count {
+                let mut steps = e2e_steps(&root(), None, scope);
+                steps.remove(0);
+                steps.pop();
+                for (index, step) in steps.iter_mut().enumerate() {
+                    step.action = Action::Task(if index == failed { red } else { counted });
+                }
+                RAN.store(0, Ordering::SeqCst);
+                let error = run_steps(&root(), &steps).unwrap_err();
+                assert_eq!(RAN.load(Ordering::SeqCst), count, "{scope:?}/{failed}");
+                assert!(format!("{error:#}").contains(&steps[failed].label));
+            }
         }
     }
 
@@ -2096,6 +2178,17 @@ pub(crate) mod tests {
             let p = e2e_script_problems(&mutated, &s);
             assert!(p.iter().any(|m| m.contains(want)), "{from}: {p:?}");
         }
+        for config in E2E_SETUP_CONFIGS {
+            let call = format!("playwright test -c {config};");
+            let missing = script.replacen(&call, "", 1);
+            assert_ne!(missing, script, "{config}: removal must apply");
+            assert!(
+                e2e_script_problems(&missing, &s)
+                    .iter()
+                    .any(|p| p.contains(config)),
+                "missing setup config {config} was accepted"
+            );
+        }
         // The reader itself: a third config, a reordering, a default config and a narrowed run
         // each read as what they are.
         let read = |s: &str| e2e_script_plan(s).unwrap().1;
@@ -2124,10 +2217,8 @@ pub(crate) mod tests {
         "webkit-768x1024",
     ];
 
-    /// DL-716 item 3 as ruled: a pull request runs `webkit-1280x800` and nothing else, named
-    /// exactly so a missing project is refused, in one unsharded run so Playwright's "No tests
-    /// found" stays armed (it is skipped whenever `--shard` is set). The quiet and stale configs
-    /// have no WebKit project, so they run only in the full matrix.
+    /// A pull request narrows the browser run, never the setup probes. Unsharded setup runs keep
+    /// Playwright's empty-discovery refusal armed. Quiet and stale stay in the full matrix.
     #[test]
     fn a_pull_request_runs_only_webkit_1280x800() {
         assert_eq!(E2E_SHARDS, 1, "a pull request's e2e run is one shard");
@@ -2136,15 +2227,21 @@ pub(crate) mod tests {
         for shard in [None, Some((1, E2E_SHARDS))] {
             let s = e2e_steps(&root(), shard, E2eScope::PullRequest);
             let labels: Vec<&str> = s.iter().map(|s| s.label.as_str()).collect();
-            assert_eq!(labels.len(), 3, "{shard:?}: {labels:?}");
+            assert_eq!(labels.len(), 5, "{shard:?}: {labels:?}");
             assert!(
                 labels[0].ends_with("tsc --noEmit -p tsconfig.e2e.json"),
                 "{labels:?}"
             );
             assert!(labels[1].ends_with(want), "{shard:?}: {labels:?}");
-            assert_eq!(labels[2], "tree leaks");
+            for (index, config) in E2E_SETUP_CONFIGS.iter().enumerate() {
+                assert!(labels[index + 2].ends_with(&format!(
+                    "playwright test -c {config} --fail-on-flaky-tests"
+                )));
+                assert!(s[index + 2].independent);
+            }
+            assert_eq!(labels[4], "tree leaks");
             for l in &labels {
-                for config in &E2E_CONFIGS[1..] {
+                for config in &E2E_CONFIGS[1..3] {
                     assert!(!l.contains(config), "{l} runs {config}");
                 }
                 assert!(
