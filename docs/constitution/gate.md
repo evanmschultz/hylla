@@ -468,6 +468,10 @@ runs foundation && step foundation env CARGO_TARGET_DIR="$GATE_TARGET" cargo xta
 # Each runs with XTASK_TOOL_SUITES_REQUIRE_REAL=1, so a real tier behind a stand-in RUNS or fails: the
 # declare and pair suites build this checkout's wdio desktop per identity in "$GATE_TAURI/desktops"
 # and launch it in the background. Every SKIP line a suite still prints is named again at the end.
+# First, on macOS, it runs `lanes.py shared-app --base main`: main's shared wdio desktop
+# (`hylla-shared-app`), built only when main moved, for the pair suite's shared tier, which fails
+# under REQUIRE where that build is not current. One shared build per main commit, in this run's
+# queue budget; a failed build fails the step.
 runs tool-suites && step tool-suites env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask tool-suites
 # `frontend-static` through the SAME entry point hosted CI calls: tsc over src and e2e, biome lint
 # and format, and `licence lists current`. The vitest steps run each project's binary as

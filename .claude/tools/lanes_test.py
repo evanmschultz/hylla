@@ -3583,6 +3583,32 @@ def shared_e2e_verb_builds_once_and_prints_the_bins():
         lanes.E2E_BINS, reap.REPO = saved
 
 
+def shared_app_verb_builds_once_and_prints_its_dir():
+    """`lanes.py shared-app [--base B]`: what the gate's tool-suites step runs before the suites,
+    so lanes_pair_test's shared tier has main's wdio desktop. It builds only when B moved or a
+    product is missing, and prints the shared dir; a second ask builds nothing."""
+    repo, root = make_case("sharedappverb")
+    make_desktop(repo)
+    saved = reap.REPO
+    reap.REPO = repo
+    try:
+        with cheap_desktop_seed(), fake_pnpm(os.path.join(BOX, f"pnpm-verb-{os.getpid()}.jsonl")):
+            lanes.refresh(repo, ["tauri"], root)
+            rc, out = cli(["shared-app"])
+            target = out.strip().splitlines()[-1] if out.strip() else ""
+            exe = os.path.join(target, "debug", lanes.SHARED_VARIANTS[True][0])
+            if rc != 0 or target != lanes.shared_app_dir(root) or not os.path.isfile(exe):
+                return fail(f"`shared-app` did not build and print the shared dir: {rc!r} {out!r}")
+            first = os.stat(exe).st_ino
+            rc, out = cli(["shared-app"])
+            if rc != 0 or os.stat(exe).st_ino != first:
+                fail(f"a second `shared-app` at the same main commit rebuilt: {rc!r} {out!r}")
+            if lanes.shared_app(repo, True, root, build=False)[0] != target:
+                fail("after `shared-app`, the shared tier's own read still finds it not built")
+    finally:
+        reap.REPO = saved
+
+
 def shared_bundle_carries_its_variants_daemon():
     """A bundle of the shared build carries the daemon program of its own variant, never cargo's
     one uplifted `debug/hylla-sessions`, which holds whichever variant built last."""
@@ -4762,6 +4788,7 @@ def main():
                  shared_builds_asked_not_to_build_build_nothing,
                  shared_e2e_verb_builds_once_and_prints_the_bins,
                  shared_bundle_carries_its_variants_daemon, fe_lane_app_never_builds_rust,
+                 shared_app_verb_builds_once_and_prints_its_dir,
                  gate_tiers_run_on_mains_prebuilt_binaries,
                  e2e_bins_match_the_playwright_declaration,
                  refresh_builds_from_empty,

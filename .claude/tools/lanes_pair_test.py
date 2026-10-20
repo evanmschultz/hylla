@@ -448,8 +448,9 @@ def shared_desktop(real):
 
     MAIN'S SHARED BUILD IS NEVER BUILT HERE: it and the seed under it are real shared state, and a
     run of this suite rebuilt both cold. When the shared build is not current for main, or the seed
-    a build would start from is stale, the tier SKIPs, naming why, under the gate's REQUIRE too:
-    `lanes.py app <job> --backend main` builds it. Yields {"bundle", "env"} or None."""
+    a build would start from is stale, the tier SKIPs, naming why; under the gate's REQUIRE it
+    FAILS instead, since a tier no gate runs is not a check. `lanes.py shared-app` builds it, and
+    the gate's tool-suites step runs that first. Yields {"bundle", "env"} or None."""
     if real is None:
         yield None
         return
@@ -463,8 +464,12 @@ def shared_desktop(real):
             try:
                 target, name = lanes.shared_app(reap.REPO, True, dt.REAL_ROOT, build=False)
             except lanes.SharedNotBuilt as e:
-                print(f"SKIP the shared tier (every real shared-build case): {e}; "
-                      "`lanes.py app <job> --backend main` builds it")
+                if os.environ.get(dt.REQUIRE_VAR):
+                    fail(f"the shared tier must run here ({dt.REQUIRE_VAR} is set), but {e}; "
+                         "`lanes.py shared-app` builds it, as the tool-suites step does first")
+                else:
+                    print(f"SKIP the shared tier (every real shared-build case): {e}; "
+                          "`lanes.py shared-app` builds it")
                 target = None
             if target is not None:
                 lanetest.record_identifier(dt.holder_job(), SHARED_BUNDLE[0], dt.REAL_ROOT)
@@ -558,32 +563,61 @@ def _toy_real_root(stale_seed):
 
 
 @case
-def the_shared_tier_skips_and_builds_nothing_when_its_build_is_not_current():
+def the_shared_tier_skips_or_fails_under_require_and_builds_nothing_when_not_current():
     """The shared tier runs on the real root, so it never rebuilds main's shared app or the seed
     under it: a stale tauri seed, or a fresh one with no shared build made from it, SKIPs the
-    tier with a line naming the shared build and the seed's state, and nothing starts a build."""
-    for stale, needles in ((True, ("hylla-app-wdio is not built", "tauri seed is stale",
-                                   "built from Cargo.lock")),
-                           (False, ("hylla-app-wdio is not built", "fresh tauri seed"))):
-        label = "a stale seed" if stale else "a fresh seed, no shared build"
-        with _toy_real_root(stale) as toy:
-            before = os.listdir(toy["root"]) + os.listdir(toy["seed"])
-            out = io.StringIO()
-            failed = len(failures)
-            with contextlib.redirect_stdout(out):
-                with shared_desktop({"slot": None}) as got:
-                    pass
-            said = out.getvalue()
-            if toy["calls"]:
-                fail(f"shared tier, {label}: a build started ({toy['calls']}): {said}")
-            if got is not None or len(failures) != failed:
-                fail(f"shared tier, {label}: did not skip ({got}); {failures[failed:]}")
+    tier with a line naming the shared build and the seed's state, and nothing starts a build.
+    Under the gate's REQUIRE the same state FAILS, naming why, and still builds nothing."""
+    saved = os.environ.pop(dt.REQUIRE_VAR, None)
+    try:
+        for require in (False, True):
+            for stale, needles in ((True, ("hylla-app-wdio is not built", "tauri seed is stale",
+                                           "built from Cargo.lock")),
+                                   (False, ("hylla-app-wdio is not built", "fresh tauri seed"))):
+                label = ("a stale seed" if stale else "a fresh seed, no shared build") + (
+                    ", REQUIRE set" if require else "")
+                if require:
+                    os.environ[dt.REQUIRE_VAR] = "1"
+                else:
+                    os.environ.pop(dt.REQUIRE_VAR, None)
+                _shared_tier_on_a_toy_root(stale, require, label, needles)
+    finally:
+        if saved is None:
+            os.environ.pop(dt.REQUIRE_VAR, None)
+        else:
+            os.environ[dt.REQUIRE_VAR] = saved
+
+
+def _shared_tier_on_a_toy_root(stale, require, label, needles):
+    with _toy_real_root(stale) as toy:
+        before = os.listdir(toy["root"]) + os.listdir(toy["seed"])
+        out = io.StringIO()
+        failed = len(failures)
+        with contextlib.redirect_stdout(out):
+            with shared_desktop({"slot": None}) as got:
+                pass
+        said = out.getvalue()
+        # What the tier itself failed with, under REQUIRE: taken back off, since it is the verdict
+        # under test here, not this suite's.
+        raised = failures[failed:]
+        del failures[failed:]
+        if toy["calls"]:
+            fail(f"shared tier, {label}: a build started ({toy['calls']}): {said}")
+        if got is not None:
+            fail(f"shared tier, {label}: it ran ({got})")
+        if require:
+            if said or len(raised) != 1 or not all(n in raised[0] for n in needles) \
+                    or "must run here" not in raised[0]:
+                fail(f"shared tier, {label}: did not FAIL naming why: {raised} {said!r}")
+        else:
+            if raised:
+                fail(f"shared tier, {label}: did not skip: {raised}")
             if not said.startswith("SKIP the shared tier") or not all(n in said for n in needles):
                 fail(f"shared tier, {label}: the SKIP line does not name why: {said!r}")
-            after = [n for n in os.listdir(toy["root"]) + os.listdir(toy["seed"])
-                     if not n.endswith(".lock")]
-            if sorted(after) != sorted(n for n in before if not n.endswith(".lock")):
-                fail(f"shared tier, {label}: the root changed: {sorted(before)} -> {sorted(after)}")
+        after = [n for n in os.listdir(toy["root"]) + os.listdir(toy["seed"])
+                 if not n.endswith(".lock")]
+        if sorted(after) != sorted(n for n in before if not n.endswith(".lock")):
+            fail(f"shared tier, {label}: the root changed: {sorted(before)} -> {sorted(after)}")
 
 
 @case

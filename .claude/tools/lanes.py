@@ -27,6 +27,10 @@
                                                        or one is missing; print their dir, for a
                                                        direct HYLLA_E2E_PREBUILT_DIR run (heavy:
                                                        run it through `run`)
+    python3 -B lanes.py shared-app [--base main]     build <base>'s shared wdio desktop if <base>
+                                                       moved or a product is missing; print its
+                                                       dir. `cargo xtask tool-suites` runs it first,
+                                                       for lanes_pair_test's shared tier (heavy)
     python3 -B lanes.py graph <job>                    rebuild the lane's own graphify graph
     python3 -B lanes.py cli <job>                      build the lane's `hylla`; print how to run it
     python3 -B lanes.py app <job> [--no-launch] [--wdio] [--backend auto|main|lane] [--env K=V]...
@@ -4629,6 +4633,10 @@ def main(argv):
                                            "or one is missing, then print the dir holding them "
                                            f"(what {E2E_PREBUILT_VAR} names)")
     se.add_argument("--base", default="main")
+    sa = sub.add_parser("shared-app", help="build <base>'s shared wdio desktop when <base> moved "
+                                           "or a product is missing, then print its dir (what "
+                                           "lanes_pair_test's shared tier runs on)")
+    sa.add_argument("--base", default="main")
     pd = sub.add_parser("pdfium-dir", help="print the pdfium dir the gate hands its tests: the "
                                            "integration checkout's vendor/pdfium/lib")
     pd.add_argument("--checkout", help="default the checkout this tool lives in")
@@ -4831,6 +4839,9 @@ def main(argv):
         return gate_tier(repo, args.checkout, args.tier, base=args.base, filter_expr=args.filter)
     if args.cmd == "shared-e2e":
         print(shared_e2e(repo, base=args.base))
+        return 0
+    if args.cmd == "shared-app":
+        print(shared_app(repo, True, base=args.base)[0])
         return 0
     if args.cmd == "hooks" and args.action == "check":
         problems = hooks_problems(repo)
