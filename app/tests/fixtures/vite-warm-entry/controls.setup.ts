@@ -86,6 +86,7 @@ export default async function controlsSetup(): Promise<void> {
           if (index === 1) {
             await page.evaluate(() => {
               localStorage.setItem("warm-owner-storage", "first-context");
+              // biome-ignore lint/suspicious/noDocumentCookie: The isolation oracle tests native cookie state across browser contexts.
               document.cookie = "warm_owner_cookie=first-context; path=/";
             });
             assert.equal(

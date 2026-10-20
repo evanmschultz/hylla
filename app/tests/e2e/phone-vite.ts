@@ -39,9 +39,11 @@ export function launchPhoneVite(app: string): {
   let vite: ReturnType<typeof spawn> | undefined;
   let exited: Promise<void> | undefined;
   let cleanup: Promise<void> | undefined;
-  const close = () =>
-    (cleanup ??=
-      vite && exited ? stopOwnedProcess(vite, exited) : Promise.resolve());
+  const close = () => {
+    cleanup ??=
+      vite && exited ? stopOwnedProcess(vite, exited) : Promise.resolve();
+    return cleanup;
+  };
   const origin = (async () => {
     const port = await withinBound(
       freePort(),
@@ -62,8 +64,9 @@ export function launchPhoneVite(app: string): {
     vite.once("error", (error) => {
       spawnError = error;
     });
+    const child = vite;
     exited = new Promise<void>((resolve) =>
-      vite!.once("close", () => resolve()),
+      child.once("close", () => resolve()),
     );
     try {
       const deadline = Date.now() + 60_000;
@@ -120,8 +123,8 @@ export function launchPhoneVite(app: string): {
   let stopping: Promise<void> | undefined;
   return {
     origin,
-    stop: () =>
-      (stopping ??= (async () => {
+    stop: () => {
+      stopping ??= (async () => {
         controller.abort(new Error("phone Vite startup cancelled by owner"));
         const results = await Promise.allSettled([origin, close()]);
         const failures = results.flatMap((result) =>
@@ -134,7 +137,9 @@ export function launchPhoneVite(app: string): {
             failures,
             "phone Vite startup or teardown failed",
           );
-      })()),
+      })();
+      return stopping;
+    },
   };
 }
 

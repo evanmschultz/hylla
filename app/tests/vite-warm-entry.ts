@@ -83,7 +83,7 @@ export class ViteWarmupOwner {
   }
 
   private acquire(remaining: () => number): Promise<Browser> {
-    return (this.acquisition ??= (async () => {
+    this.acquisition ??= (async () => {
       this.server = await chromium.launchServer({
         headless: true,
         timeout: remaining(),
@@ -94,10 +94,12 @@ export class ViteWarmupOwner {
         .process()
         .once("close", () => this.mark("process stdio closed"));
       this.server.once("close", () => this.mark("browser server close"));
-      return (this.browser = await chromium.connect(this.server.wsEndpoint(), {
+      this.browser = await chromium.connect(this.server.wsEndpoint(), {
         timeout: remaining(),
-      }));
-    })());
+      });
+      return this.browser;
+    })();
+    return this.acquisition;
   }
 
   warm(
@@ -119,7 +121,8 @@ export class ViteWarmupOwner {
   }
 
   close(): Promise<void> {
-    return (this.closing ??= this.closeBrowser());
+    this.closing ??= this.closeBrowser();
+    return this.closing;
   }
 
   private async closeBrowser(): Promise<void> {
@@ -142,14 +145,15 @@ export class ViteWarmupOwner {
           await this.acquisition?.catch(() => {
             /* The entry caller owns acquisition errors. */
           });
-          if (!this.server) return;
+          const server = this.server;
+          if (!server) return;
           try {
             await withinBound(
               (async () => {
                 this.mark("cleanup client disconnect");
                 await this.browser?.close();
                 this.mark("cleanup server close");
-                await this.server!.close();
+                await server.close();
                 this.mark("cleanup server closed");
               })(),
               5_000,
@@ -159,7 +163,7 @@ export class ViteWarmupOwner {
             this.mark("cleanup graceful FAILED");
             try {
               await withinBound(
-                this.server.kill(),
+                server.kill(),
                 5_000,
                 "warm-entry owned browser kill",
               );
@@ -204,7 +208,9 @@ export class ViteWarmupOwner {
     };
     let cancel!: () => void;
     const cancelled = new Promise<never>((_, reject) => {
-      cancel = () => reject(signal!.reason);
+      cancel = () => {
+        if (signal) reject(signal.reason);
+      };
       signal?.addEventListener("abort", cancel, { once: true });
       if (signal?.aborted) cancel();
     });
@@ -212,12 +218,13 @@ export class ViteWarmupOwner {
     const operation = (async () => {
       const browser = await this.acquire(remaining);
       remaining();
-      context = await (opening = browser.newContext({
+      opening = browser.newContext({
         viewport:
           entry === "desktop"
             ? { width: 1280, height: 800 }
             : { width: 375, height: 667 },
-      }));
+      });
+      context = await opening;
       remaining();
       const page = await context.newPage();
       await prepare(page, entry);
@@ -278,6 +285,7 @@ export class ViteWarmupOwner {
       await withinBound(
         Promise.race([operation, cancelled]),
         VITE_WARMUP_BOUND_MS,
+        // This label is not test-locked: a same-budget Playwright wait can win nondeterministically.
         "warm-entry operation",
       );
     } catch (error) {

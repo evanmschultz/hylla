@@ -172,9 +172,10 @@ test("setup holds workers behind the real Vite entry response", async ({}, info)
     );
     child.stdout?.on("data", (bytes) => output.push(String(bytes)));
     child.stderr?.on("data", (bytes) => output.push(String(bytes)));
+    const runner = child;
     exited = new Promise((resolve, reject) => {
-      child!.once("error", reject);
-      child!.once("close", (code, signal) => resolve({ code, signal }));
+      runner.once("error", reject);
+      runner.once("close", (code, signal) => resolve({ code, signal }));
     });
     // No timed sleep: either an actual main.tsx request arrives or the child
     // ends with its complete output. Release only after observing that request.
