@@ -224,9 +224,12 @@ and runs only what it selects.
   (`hylla-shared-app`), and the three e2e binaries
   (`hylla-shared-e2e`). The archived tests run remapped onto the checkout, and the app loads the
   checkout's own `app/dist` through `HYLLA_LANE__DEV_URL`; Playwright pins the binaries from
-  `HYLLA_E2E_PREBUILT_DIR`. The dev app serves the front end over loopback http where a shipped
-  build embeds it, so this tier checks the checkout's front end against the base's backend, not
-  the custom-protocol packaging. Any other change compiles both tiers as before.
+  `HYLLA_E2E_PREBUILT_DIR`. `reap.py sweep` may delete `hylla-shared-e2e`; a run that sets
+  `HYLLA_E2E_PREBUILT_DIR` itself gets the dir from `lanes.py shared-e2e [--base main]`, through
+  the run queue, which builds only when the base moved or a binary is missing. The dev app serves
+  the front end over loopback http where a shipped build embeds it, so this tier checks the
+  checkout's front end against the base's backend, not the custom-protocol packaging. Any other
+  change compiles both tiers as before.
 - **Why the build is workspace-wide:** cargo unifies features over the selected packages only, so
   under `-p` a dependency can resolve to other features than under `--workspace` and build a
   second time. Measured with `cargo tree`: a `hylla-model` + `hylla-storage` closure resolves
