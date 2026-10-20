@@ -449,6 +449,9 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # measures each text role's glyphs off screenshots and changes the window's base size as it goes.
 # `real_app_terminal_drop` drops files on a real terminal through AppKit, a staged screenshot
 # the drag removes among them, and reads what the shell was typed and the kept copy's bytes.
+# `real_app_terminal_paste` pastes into a real terminal by Cmd+V and by the terminal's right-click
+# Paste, then a copied file and a copied picture, and reads what the program in the shell got. It
+# pastes from the app's private pasteboard and fails if the system clipboard's change count moved.
 # `real_app_card_drop` drops files on an open board card, one of them while a comment is
 # still sending, and reads the files waiting in the box and the saved copies.
 # `real_app_card_drop_entropy` drops on a card the careless ways (forty at once, a folder, 100 MB,
@@ -483,7 +486,7 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # `shared` here, else `lane`. The map's xtask builds in the gate's own dir.
 GATE_BACKEND="$(env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-backend --checkout . --base "$GATE_BACKEND_COMMIT")" \
   || { echo "GATE_RESULT: FAIL (no backend decision)"; exit 1; }
-GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_card_drop) | binary(real_app_card_drop_entropy) | binary(real_app_board_control) | binary(real_app_board_specs) | binary(real_app_settings_request) | binary(real_app_update_keeps_shells) | binary(real_app_every_quit_asks)'
+GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_terminal_paste) | binary(real_app_card_drop) | binary(real_app_card_drop_entropy) | binary(real_app_board_control) | binary(real_app_board_specs) | binary(real_app_settings_request) | binary(real_app_update_keeps_shells) | binary(real_app_every_quit_asks)'
 if runs real-app; then
   step real-app-frontend env -C app pnpm build
   if [ "$GATE_BACKEND" = shared ]; then
