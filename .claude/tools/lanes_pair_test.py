@@ -81,11 +81,15 @@ if who == "xcrun":
         sys.exit(0)
     if argv[:2] == ["simctl", "io"] and argv[3] == "screenshot":
         log()
-        open(argv[4], "wb").write(b"\x89PNG\r\n\x1a\n")
+        open(argv[-1], "wb").write(b"\x89PNG\r\n\x1a\n")
         sys.exit(0)
     log(unexpected=True)
     print("stub xcrun: unexpected " + " ".join(argv), file=sys.stderr)
     sys.exit(2)
+if argv[:1] == ["hinge"] and "hinge" in conf:
+    log()
+    print(json.dumps({{"angle": conf["hinge"]}}))
+    sys.exit(0)
 if argv[:2] == ["ui", "describe-all"]:
     print(json.dumps([{{"frame": {{"x": 0, "y": 0, **conf["screen"]}}}}]))
     sys.exit(0)
@@ -175,9 +179,11 @@ class PairDesktop(dt.FakeDesktop):
 
 
 @contextlib.contextmanager
-def phone(job, root, devices=None, keeper=True, text_fails=False, labels=None):
-    """The stand-in `idb` and `xcrun` and a recorded keeper for `job` in `root`. Yields a dict
-    with the keeper, env, the event log's path and reader, and a work dir."""
+def phone(job, root, devices=None, keeper=True, text_fails=False, labels=None, hinge=None):
+    """The stand-in `idb` and `xcrun` and a recorded keeper for `job` in `root`. A device may carry
+    a fourth field, its device type; `hinge` is the angle `idb hinge` reads (unset, it is refused
+    as unexpected). Yields a dict with the keeper, env, the event log's path and reader, and a
+    work dir."""
     work = tempfile.mkdtemp(dir=dt.BOX, prefix="pair-")
     log, conf = os.path.join(work, "events.jsonl"), os.path.join(work, "conf.json")
     open(log, "w").close()
@@ -191,12 +197,13 @@ def phone(job, root, devices=None, keeper=True, text_fails=False, labels=None):
     kpid = lanetest.spawn_keeper(job, 300, root) if keeper else None
     if devices is None:
         devices = [("cas-sim-%s-{keeper}" % job, LANE_UDID, "Booted")]
-    entries = [{"name": n.replace("{keeper}", str(kpid)), "udid": u, "state": s,
-                "isAvailable": True} for n, u, s in devices]
+    entries = [{"name": d[0].replace("{keeper}", str(kpid)), "udid": d[1], "state": d[2],
+                "isAvailable": True, **({"deviceTypeIdentifier": d[3]} if len(d) > 3 else {})}
+               for d in devices]
     with open(conf, "w", encoding="utf-8") as fh:
         json.dump({"devices": {RUNTIME: entries},
                    "labels": LABELS if labels is None else labels, "screen": SCREEN,
-                   "text_fails": text_fails}, fh)
+                   "text_fails": text_fails, **({} if hinge is None else {"hinge": hinge})}, fh)
     env = {**os.environ, "PATH": bindir + os.pathsep + os.environ["PATH"], LOG_VAR: log,
            CONF_VAR: conf}
 
@@ -214,7 +221,7 @@ def phone(job, root, devices=None, keeper=True, text_fails=False, labels=None):
 
 @contextlib.contextmanager
 def rig(job="x", identifier=None, devices=None, keeper=True, text_fails=False, labels=None,
-        connected=False, **lane_kw):
+        connected=False, hinge=None, **lane_kw):
     """A lane test dir, a stand-in desktop holding its settings.db, a recorded keeper, the
     stand-in phone tools.
 
@@ -223,7 +230,7 @@ def rig(job="x", identifier=None, devices=None, keeper=True, text_fails=False, l
     link once enrolled. Yields a dict with the desktop, root, keeper, env and a reader of the
     log."""
     with dt.lane(job, **lane_kw) as root, \
-            phone(job, root, devices, keeper, text_fails, labels) as p:
+            phone(job, root, devices, keeper, text_fails, labels, hinge) as p:
         # The fresh root's first lane holds slot 1 (`dt.lane`).
         d = PairDesktop("app.hylla.test.slot1" if identifier is None else identifier, p["log"],
                         connected=connected)
@@ -853,6 +860,16 @@ def pairs_in_order_on_the_lane_simulator_and_never_prints_the_link():
             fail(f"pair did not keep the rest of the row: {row}")
         if not os.path.isfile(shot) or shot not in out:
             fail(f"pair took no screenshot at {shot}, or did not name it: {out}")
+        # Not a Duo: today's capture, no fold read.
+        shots = [e["argv"] for e in r["events"]()
+                 if e["who"] == "xcrun" and e["argv"][:2] == ["simctl", "io"]]
+        if shots != [["simctl", "io", LANE_UDID, "screenshot", shot]]:
+            fail(f"pair: a phone that is no Duo was not shot as before: {shots}")
+        if any(e["argv"][:1] == ["hinge"] for e in r["events"]() if e["who"] == "idb"):
+            fail("pair: read a hinge on a phone that is no Duo")
+        # The keyboard tutorial's "Continue" is looked for once and is usually absent: expected.
+        if f"'{PAIR_OPTIONAL}'" in err:
+            fail(f"pair: said the optional '{PAIR_OPTIONAL}' is missing: {err}")
         d = r["desktop"]
         if d.opened != d.closed or len(d.opened) != 1:
             fail(f"pair did not open and end one session: {d.opened} {d.closed}")
@@ -957,6 +974,255 @@ def pair_hands_the_declaration_to_the_one_declare_function():
             os.environ.update(saved_env)
         if calls != [(reap.REPO, "x", "full-app", r["desktop"].port)]:
             fail(f"pair called declare {calls}")
+
+
+PAIR_OPTIONAL = "Continue"
+DUO = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"
+# idb_companion 1.7.6's own words, read on a lane iPhone Duo (card 06e2b976).
+STILL_CHANGING = ("Simulator display is still changing: layout has moved to a display that is "
+                  "not lit yet")
+NO_FRONTMOST = "The simulator's accessibility service named no frontmost application"
+NO_DISPLAY = "Simulator currently reports no active integrated display"
+NO_ELEMENT = ("No accessibility element at ({x}.0, {y}.0): the point may be off-screen or covered "
+              "by a fullscreen dialog")
+OUT_OF_BOUNDS = "Touch point ({x}.0, {y}.0) is outside the display's point bounds ({w}.0 x {h}.0)"
+# A failing describe-all blocks inside idb for about this long before it returns (measured).
+FAILING_READ_S = 5.5
+
+
+class FakeIdb:
+    """`Phone`'s subprocess, its clock and its sleep, in this process.
+
+    `alls` answers `describe-all` in turn, its last answer repeated: a (width, height) frame, or a
+    string, which fails the read with that stderr after FAILING_READ_S of the fake clock.
+    `labels` maps a label to (y, x0, x1): describe-point finds it at y in [y, y+12) and x in
+    [x0, x1). `bounds` is the display idb really has: a point outside it is refused, as idb
+    refuses it. `hinge` is the angle `idb hinge` reads."""
+
+    def __init__(self, alls, labels=None, bounds=None, hinge=None):
+        self.alls, self.labels, self.bounds, self.hinge = list(alls), labels or {}, bounds, hinge
+        self.now, self.calls, self.said = 0.0, [], []
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, s):
+        self.now += s
+
+    def __call__(self, argv, **_kw):
+        self.calls.append(list(argv))
+        # A `find` that never stops polling must fail this case, never hang the suite.
+        if len(self.calls) > 1000:
+            raise RuntimeError(f"fake idb: {len(self.calls)} calls, a runaway poll")
+
+        def done(code, out="", err=""):
+            return subprocess.CompletedProcess(argv, code, out, err)
+        if argv[:3] == ["idb", "ui", "describe-all"]:
+            got = self.alls[0] if len(self.alls) == 1 else self.alls.pop(0)
+            if isinstance(got, str):
+                self.now += FAILING_READ_S
+                return done(1, err=got)
+            return done(0, json.dumps([{"frame": {"x": 0, "y": 0, "width": got[0],
+                                                  "height": got[1]}}]))
+        if argv[:3] == ["idb", "ui", "describe-point"]:
+            x, y = int(argv[-2]), int(argv[-1])
+            if self.bounds and not (0 <= x < self.bounds[0] and 0 <= y < self.bounds[1]):
+                return done(1, err=OUT_OF_BOUNDS.format(x=x, y=y, w=self.bounds[0],
+                                                        h=self.bounds[1]))
+            for label, (at, x0, x1) in self.labels.items():
+                if at <= y < at + 12 and x0 <= x < x1:
+                    return done(0, json.dumps({"AXLabel": label, "frame": {
+                        "x": x0, "y": at, "width": x1 - x0, "height": 12}}))
+            return done(1, err=NO_ELEMENT.format(x=x, y=y))
+        if argv[:2] == ["idb", "hinge"] and self.hinge is not None:
+            return done(0, json.dumps({"angle": self.hinge}))
+        if argv[:3] == ["xcrun", "simctl", "io"]:
+            return done(0)
+        return done(2, err="fake idb: unexpected " + " ".join(argv))
+
+    def reads(self):
+        return sum(1 for c in self.calls if c[:3] == ["idb", "ui", "describe-all"])
+
+
+@contextlib.contextmanager
+def fake_phone(fake):
+    """A `lanes.Phone` on LANE_UDID run by `fake` (FakeIdb), everything it says to stderr kept in
+    `fake.said`."""
+    import lanes
+    saved = lanes.subprocess
+    shim = type("shim", (), {"run": staticmethod(fake), "TimeoutExpired":
+                             subprocess.TimeoutExpired, "CompletedProcess":
+                             subprocess.CompletedProcess})
+    lanes.subprocess = shim
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err):
+            yield lanes.Phone(LANE_UDID, sleep=fake.sleep, clock=fake.clock)
+    finally:
+        lanes.subprocess = saved
+        fake.said.append(err.getvalue())
+
+
+# The label sits right of a portrait walk's centre, where only the true landscape centre meets it.
+WIDE = {"Show more": (204, 440, 520)}
+
+
+def _find(fake, label="Show more", **kw):
+    """(result, error text) of one `find` on `fake`."""
+    import lanes
+    with fake_phone(fake) as p:
+        try:
+            return p.find(label, **kw), None
+        except lanes.LaneError as e:
+            return None, str(e)
+    return None, "unreachable"
+
+
+@case
+def find_waits_out_a_display_that_is_still_changing():
+    """(a) Two reads that say the display is still changing, then a frame: `find` finds the label
+    and says it waited. Each settle error idb gives retries alike."""
+    for why in (STILL_CHANGING, NO_FRONTMOST, NO_DISPLAY):
+        fake = FakeIdb([why, why, (200, 240)], labels={"Show more": (24, 0, 200)})
+        at, err = _find(fake)
+        if at != (100, 30) or err:
+            fail(f"find after two {why!r}: {at} {err}")
+        if fake.reads() != 3:
+            fail(f"find after two {why!r}: {fake.reads()} reads, not 3")
+        if "settled" not in fake.said[0] or why not in fake.said[0]:
+            fail(f"find after two {why!r} did not say it waited: {fake.said[0]!r}")
+
+
+@case
+def find_fails_loud_when_the_display_never_settles_and_retries_nothing_else():
+    """(b) Always still changing: a LaneError within the bound naming idb's text and the bound,
+    and no read after it. Any other failure fails at once, unretried."""
+    import lanes
+    fake = FakeIdb([STILL_CHANGING])
+    at, err = _find(fake)
+    if err is None or STILL_CHANGING not in err or f"{lanes.SETTLE_WAIT_S}s" not in err:
+        fail(f"find, never settled: did not fail loud naming the text and bound: {at} {err}")
+    # The last read may start just inside the bound, and a failing read takes FAILING_READ_S.
+    if fake.now > lanes.SETTLE_WAIT_S + FAILING_READ_S + lanes.SETTLE_POLL_S:
+        fail(f"find, never settled: polled until {fake.now}s, past the {lanes.SETTLE_WAIT_S}s bound")
+    reads = fake.reads()
+    if reads < 2:
+        fail(f"find, never settled: gave up after {reads} read(s), not retried")
+    if lanes.SETTLE_WAIT_S != 20:
+        fail(f"the settle bound is {lanes.SETTLE_WAIT_S}s, not the ruled 20s")
+    other = "idb: the companion is not running"
+    fake = FakeIdb([other, (200, 240)], labels={"Show more": (24, 0, 200)})
+    at, err = _find(fake)
+    if err is None or other not in err or fake.reads() != 1:
+        fail(f"find on {other!r}: retried or swallowed ({fake.reads()} reads): {at} {err}")
+
+
+@case
+def find_waits_out_a_zero_frame_and_fails_loud_on_one_that_stays():
+    """(c) describe-all exits 0 with a 0-width frame for about a second after a launch: `find`
+    reads again. A frame that stays 0 fails loud instead of walking nothing."""
+    import lanes
+    for zero in ((0, 0), (0, 240), (200, 0)):
+        fake = FakeIdb([zero, (200, 240)], labels={"Show more": (24, 0, 200)})
+        at, err = _find(fake)
+        if at != (100, 30) or err:
+            fail(f"find after a {zero} frame: {at} {err}")
+        fake = FakeIdb([zero])
+        at, err = _find(fake)
+        if err is None or f"{zero[0]}x{zero[1]}" not in err \
+                or f"{lanes.SETTLE_WAIT_S}s" not in err:
+            fail(f"find on a {zero} frame that stays: did not fail loud: {at} {err}")
+
+
+@case
+def find_corrects_a_frame_idb_proves_wrong():
+    """(d) describe-all says 669x951; idb's display is 951x669 and refuses a point below 669 as
+    outside its bounds. `find` takes the bounds idb names and walks the true centre. With no
+    bounds in the refusal it swaps once; refused again, it fails loud."""
+    fake = FakeIdb([(669, 951)], labels=WIDE, bounds=(951, 669))
+    at, err = _find(fake)
+    if at != (480, 210) or err:
+        fail(f"find on a portrait frame for a landscape display: {at} {err}")
+    if "669x951" not in fake.said[0] or "951x669" not in fake.said[0]:
+        fail(f"find did not say the frame was corrected: {fake.said[0]!r}")
+    # The cover's size while the inner display is lit: only the named bounds are right.
+    fake = FakeIdb([(466, 678)], labels=WIDE, bounds=(951, 669))
+    at, err = _find(fake)
+    if at != (480, 210) or err:
+        fail(f"find on the cover's frame while the inner display is lit: {at} {err}")
+    import lanes
+    real = lanes.OUT_OF_BOUNDS
+    bare = "Touch point ({x}.0, {y}.0) is outside the display's point bounds"
+    global OUT_OF_BOUNDS
+    saved, OUT_OF_BOUNDS = OUT_OF_BOUNDS, bare
+    try:
+        fake = FakeIdb([(669, 951)], labels=WIDE, bounds=(951, 669))
+        at, err = _find(fake)
+        if at != (480, 210) or err:
+            fail(f"find, refusal naming no bounds: did not swap: {at} {err}")
+        fake = FakeIdb([(669, 951)], labels={}, bounds=(600, 600))
+        at, err = _find(fake)
+        if err is None or real not in err:
+            fail(f"find, refused again after the swap: did not fail loud: {at} {err}")
+    finally:
+        OUT_OF_BOUNDS = saved
+
+
+@case
+def find_says_every_none_it_was_not_told_to_expect():
+    """(e) A label that is not on screen: `find` says so, naming the label, the udid and what it
+    walked. A caller that expects None hears nothing."""
+    fake = FakeIdb([(200, 240)], labels={})
+    at, err = _find(fake)
+    said = fake.said[0]
+    if at is not None or err:
+        fail(f"find, label absent: {at} {err}")
+    for needle in ("'Show more'", LANE_UDID, "200x240", "x=100", "20 points"):
+        if needle not in said:
+            fail(f"find, label absent: the line lacks {needle!r}: {said!r}")
+    fake = FakeIdb([(200, 240)], labels={})
+    at, err = _find(fake, expected=True)
+    if at is not None or err or fake.said[0]:
+        fail(f"find, None expected: not quiet: {at} {err} {fake.said[0]!r}")
+
+
+@case
+def a_duo_is_shot_on_the_display_that_is_lit():
+    """(f) An iPhone Duo open draws on display 3, closed on display 1, and `simctl io screenshot`
+    takes display 1 unless told: `pair --shot` reads the fold and names the lit display."""
+    for angle, display in ((180.0, 3), (90.0, 3), (0.0, 1)):
+        with rig(devices=[("cas-sim-x-{keeper}", LANE_UDID, "Booted", DUO)], hinge=angle) as r:
+            shot = os.path.join(r["work"], "terminal.png")
+            got = pair(r, "--shot", shot)
+            expect(f"Duo at {angle}", got, 0)
+            shots = [e["argv"] for e in r["events"]()
+                     if e["who"] == "xcrun" and e["argv"][:2] == ["simctl", "io"]]
+            if shots != [["simctl", "io", LANE_UDID, "screenshot", f"--display={display}", shot]]:
+                fail(f"Duo at {angle}: not shot on display {display}: {shots}")
+            if f"display {display}" not in got[1]:
+                fail(f"Duo at {angle}: did not name the display: {got[1]}")
+
+
+@case
+def unlock_wait_does_not_say_each_missing_unlock():
+    """A phone that dials before it draws Unlock: the wait for Unlock reads the screen and finds
+    none, which is expected there, so nothing is said; the phone's connection ends the wait."""
+    import lanes
+
+    class Wd:
+        def __init__(self):
+            self.asked = 0
+
+        def invoke(self, cmd):
+            self.asked += 1
+            return [{"deviceId": "new"}] if self.asked > 1 else []
+    fake = FakeIdb([(200, 240)], labels={})
+    with fake_phone(fake) as p:
+        got = lanes._unlock_at(Wd(), p, {"new"}, fake.sleep, fake.clock)
+    if got is not None or fake.reads() != 1:
+        fail(f"unlock wait: {got} after {fake.reads()} screen read(s), not None after 1")
+    if fake.said[0]:
+        fail(f"unlock wait: said a missing Unlock it expects: {fake.said[0]!r}")
 
 
 def main():

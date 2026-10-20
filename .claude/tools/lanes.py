@@ -2846,6 +2846,28 @@ FACEID_MATCH = "com.apple.BiometricKit_Sim.pearl.match"
 # How long a label, a pair request or an enrolment may take to appear. Bounded: a step that never
 # happens is a failure, never a wait.
 PAIR_WAIT_S = 90
+# How long `describe-all` may keep saying the display is not settled before `find` fails loud.
+# idb_companion 1.7.6 itself waits about 5 s before a failing read returns (measured 5.4-5.6 s
+# on an iPhone Duo), so this holds two such reads plus margin; the reproduced window cleared on
+# the very next read every time. A display that is still not settled after it is broken, not slow.
+SETTLE_WAIT_S = 20
+# The gap between two reads: a failing read already waited about 5 s inside idb, and a good one
+# after a launch can show a 0-width frame for about 1 s, so a short gap finds the frame soon after
+# it is drawn without spinning on a read that fails at once.
+SETTLE_POLL_S = 0.5
+# What idb says while a simulator's display is still being set up: after a launch, or after an
+# iPhone Duo's hinge moves. Any other failure is real and is never retried.
+SETTLE_ERRORS = ("still changing", "no active integrated display",
+                 "named no frontmost application")
+# idb refuses a point outside the display it reads; met inside describe-all's frame, it means that
+# frame is wrong (a Duo reports its portrait size for a landscape display, or the cover's size
+# while its inner display is lit).
+OUT_OF_BOUNDS = "outside the display's point bounds"
+# An iPhone Duo draws on its cover display (1) while closed and its inner display (3) once open;
+# which display an unnamed `simctl io screenshot` captures has been seen both black and lit on an
+# open Duo, so the lit one is named.
+DUO_TYPE = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"
+DUO_COVER_DISPLAY, DUO_INNER_DISPLAY = 1, 3
 PHONE_CMD_TIMEOUT_S = 60
 # idb's describe-all cannot see WKWebView content; describe-point can, so the centre column is
 # walked at this step for an exact label, which survives a layout change fixed coordinates do not.
@@ -2903,6 +2925,19 @@ def lane_sim(job, root, udid=None, refused=PairRefused, runner=None):
     return mine[0]
 
 
+def _point_bounds(refusal):
+    """(width, height) an idb refusal names, as in "outside the display's point bounds (951.0 x
+    669.0)", or None when it names none."""
+    m = re.search(re.escape(OUT_OF_BOUNDS) + r" \(\s*([\d.]+)\s*x\s*([\d.]+)\s*\)", refusal)
+    if not m:
+        return None
+    try:
+        w, h = int(float(m.group(1))), int(float(m.group(2)))
+    except ValueError:
+        return None
+    return (w, h) if w > 0 and h > 0 else None
+
+
 def _redact(text, link):
     """`text` with the pairing link, and each value in its fragment, replaced."""
     secrets = [link] + [v for kv in link.partition("#")[2].split("&")
@@ -2915,8 +2950,11 @@ def _redact(text, link):
 class Phone:
     """idb and simctl on ONE simulator: every call names its udid."""
 
-    def __init__(self, udid, sleep=time.sleep, clock=time.monotonic):
+    def __init__(self, udid, sleep=time.sleep, clock=time.monotonic, say=None):
         self.udid, self.sleep, self.clock = udid, sleep, clock
+        self.say = say or (lambda msg: print(f"lanes: {msg}", file=sys.stderr))
+        # What the last `find` walked, for a wait that ends without its label to name it.
+        self.last_walk = None
 
     def _run(self, argv, shown=None):
         """stdout of `argv`; a failure raises naming `shown` (default argv), never the argv."""
@@ -2936,34 +2974,110 @@ class Phone:
     def simctl(self, *args):
         return self._run(["xcrun", "simctl", args[0], self.udid, *args[1:]])
 
-    def find(self, label):
-        """(x, y) of the element labelled exactly `label`, or None."""
-        try:
-            frame = json.loads(self.idb("describe-all"))[0]["frame"]
-            w, h = int(frame["width"]), int(frame["height"])
-        except (ValueError, LookupError, TypeError) as e:
-            raise LaneError(f"idb describe-all on {self.udid} gave no screen frame ({e})") from None
-        for y in range(0, h, LABEL_STEP_PX):
+    def frame(self):
+        """(width, height) of the screen describe-all reports, read again while idb says the
+        display is still settling or the frame is empty, within SETTLE_WAIT_S; then fails loud."""
+        start = self.clock()
+        reads, why = 0, None
+        while True:
+            reads += 1
             try:
-                el = json.loads(self.idb("describe-point", str(w // 2), str(y)))
-            except (LaneError, ValueError):
-                continue
-            if isinstance(el, dict) and el.get("AXLabel") == label:
-                f = el.get("frame") or {}
-                return (int(f["x"] + f["width"] / 2), int(f["y"] + f["height"] / 2))
+                out = self.idb("describe-all")
+            except LaneError as e:
+                if not any(s in str(e) for s in SETTLE_ERRORS):
+                    raise
+                why = str(e)
+            else:
+                try:
+                    frame = json.loads(out)[0]["frame"]
+                    w, h = int(frame["width"]), int(frame["height"])
+                except (ValueError, LookupError, TypeError) as e:
+                    raise LaneError(f"idb describe-all on {self.udid} gave no screen frame "
+                                    f"({e})") from None
+                if w > 0 and h > 0:
+                    if reads > 1:
+                        self.say(f"{self.udid}'s display settled after {reads - 1} retried "
+                                 f"read(s), {self.clock() - start:.1f}s; the last said: {why}")
+                    return w, h
+                why = f"describe-all exited 0 with a {w}x{h} frame"
+            if self.clock() - start >= SETTLE_WAIT_S:
+                raise LaneError(f"the display of {self.udid} did not settle within "
+                                f"{SETTLE_WAIT_S}s ({reads} reads); the last said: {why}")
+            self.sleep(SETTLE_POLL_S)
+
+    def find(self, label, expected=False):
+        """(x, y) of the element labelled exactly `label`, or None, which is said unless the
+        caller `expected` it."""
+        w, h = self.frame()
+        wrong = None
+        while True:
+            x, refused = w // 2, None
+            for y in range(0, h, LABEL_STEP_PX):
+                try:
+                    el = json.loads(self.idb("describe-point", str(x), str(y)))
+                except LaneError as e:
+                    if OUT_OF_BOUNDS in str(e):
+                        refused = str(e)
+                        break
+                    continue
+                except ValueError:
+                    continue
+                if isinstance(el, dict) and el.get("AXLabel") == label:
+                    f = el.get("frame") or {}
+                    return (int(f["x"] + f["width"] / 2), int(f["y"] + f["height"] / 2))
+            if refused is None:
+                break
+            bounds = _point_bounds(refused)
+            if wrong is not None or (bounds or (h, w)) == (w, h):
+                raise LaneError(f"idb refused a point inside the frame it gave for {self.udid} "
+                                f"({w}x{h}" + (f", corrected from {wrong}" if wrong else "")
+                                + f"), and no other frame fits: {refused}")
+            wrong = f"{w}x{h}"
+            w, h = bounds or (h, w)
+            self.say(f"describe-all's frame {wrong} for {self.udid} is wrong: idb's display is "
+                     f"{w}x{h} (" + ("the bounds its refusal names" if bounds
+                                     else "swapped, as its refusal names none") + ")")
+        self.last_walk = (f"frame {w}x{h}" + (f" (corrected from {wrong})" if wrong else "")
+                          + f", {len(range(0, h, LABEL_STEP_PX))} points down x={w // 2} every "
+                          f"{LABEL_STEP_PX}px")
+        if not expected:
+            self.say(f"'{label}' is not on {self.udid}: walked {self.last_walk}")
         return None
+
+    def hinge(self):
+        """An iPhone Duo's fold angle, 0 closed to 180 flat."""
+        out = self._run(["idb", "hinge", "--udid", self.udid, "--json"])
+        try:
+            return float(json.loads(out)["angle"])
+        except (ValueError, LookupError, TypeError) as e:
+            raise LaneError(f"idb hinge on {self.udid} gave no angle ({e}): {out.strip()!r}") \
+                from None
+
+    def screenshot(self, path, device_type):
+        """Capture the lit display to `path`; returns how it was chosen, or None for a phone with
+        one display."""
+        if device_type != DUO_TYPE:
+            self.simctl("io", "screenshot", path)
+            return None
+        angle = self.hinge()
+        display = DUO_COVER_DISPLAY if angle == 0 else DUO_INNER_DISPLAY
+        self.simctl("io", "screenshot", f"--display={display}", path)
+        return f"display {display}, hinge {angle:g}"
 
     def tap(self, at):
         self.idb("tap", str(at[0]), str(at[1]))
 
     def wait_tap(self, label):
+        # Each miss is said: a label that is late (a launch) reads differently from one that is
+        # hidden for good (the lock screen), and only the lines show which.
         deadline = self.clock() + PAIR_WAIT_S
         while True:
             at = self.find(label)
             if at is not None:
                 return self.tap(at)
             if self.clock() >= deadline:
-                raise LaneError(f"'{label}' never appeared on {self.udid} within {PAIR_WAIT_S}s")
+                raise LaneError(f"'{label}' never appeared on {self.udid} within {PAIR_WAIT_S}s "
+                                f"(last walked {self.last_walk})")
             self.sleep(1)
 
     def text(self, secret):
@@ -3003,12 +3117,13 @@ def _unlock_at(wd, phone, new_ids, sleep=time.sleep, clock=time.monotonic):
             raise LaneError(f"remote_connections answered {live!r}, not a list")
         if any(isinstance(c, dict) and c.get("deviceId") in new_ids for c in live):
             return None
-        at = phone.find(UNLOCK_BUTTON)
+        # No Unlock is expected while the phone may already be dialling; the timeout names it.
+        at = phone.find(UNLOCK_BUTTON, expected=True)
         if at is not None:
             return at
         if clock() >= deadline:
             raise LaneError(f"the paired phone neither showed '{UNLOCK_BUTTON}' nor connected "
-                            f"within {PAIR_WAIT_S}s")
+                            f"within {PAIR_WAIT_S}s (last walked {phone.last_walk})")
         sleep(1)
 
 
@@ -3086,8 +3201,9 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
         # The field masks the link and it is a one-time secret, so nothing else on the phone holds
         # it, and nothing here prints it.
         phone.text(link)
-        # The first tap can land in iOS's own keyboard tutorial; one tap dismisses it.
-        at = phone.find(PAIR_OPTIONAL)
+        # The first tap can land in iOS's own keyboard tutorial; one tap dismisses it. Usually it
+        # is not there, so its absence is expected and not said.
+        at = phone.find(PAIR_OPTIONAL, expected=True)
         if at is not None:
             phone.tap(at)
         phone.wait_tap(PAIR_BUTTON)
@@ -3123,8 +3239,8 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
         if shot:
             sleep(SHOT_SETTLE_S)
             shot = os.path.abspath(shot)
-            phone.simctl("io", "screenshot", shot)
-            out(f"READ THIS SCREENSHOT: {shot}")
+            how = phone.screenshot(shot, sim.get("type"))
+            out(f"READ THIS SCREENSHOT: {shot}" + (f" ({how})" if how else ""))
     except LaneError as e:
         raise LaneError(_redact(str(e), link) if link else str(e)) from None
     finally:

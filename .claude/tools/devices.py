@@ -125,7 +125,8 @@ def parse_sim(name):
 
 
 def list_devices(runner=None):
-    """[{name, udid, state, runtime, available}] from simctl; raises when the listing is unusable."""
+    """[{name, udid, state, runtime, available, type}] from simctl, `type` its device type
+    identifier ("" when simctl gives none); raises when the listing is unusable."""
     code, out, err = _run(["xcrun", "simctl", "list", "devices", "--json"], runner)
     if code != 0:
         raise DeviceError(f"simctl list devices: {(err or out).strip()}")
@@ -140,7 +141,8 @@ def list_devices(runner=None):
         for d in entries:
             devices.append({"name": d.get("name", ""), "udid": d.get("udid", ""),
                             "state": d.get("state", ""), "runtime": runtime,
-                            "available": bool(d.get("isAvailable", True))})
+                            "available": bool(d.get("isAvailable", True)),
+                            "type": d.get("deviceTypeIdentifier", "")})
     return devices
 
 

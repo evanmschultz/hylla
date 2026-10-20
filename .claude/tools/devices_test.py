@@ -148,11 +148,17 @@ _, err = attempt(lambda: dv.list_devices(absent))
 check("an absent simctl raises rather than reporting an empty fleet",
       isinstance(err, dv.DeviceError), repr(err))
 
+DUO = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"
 good = Fake({("xcrun", "simctl", "list"): (0, json.dumps(
-    {"devices": {"iOS 27.0": [{"name": "A", "udid": "U-A", "state": "Booted", "isAvailable": True}]}}), "")})
-check("a well-formed listing is parsed into one device",
+    {"devices": {"iOS 27.0": [{"name": "A", "udid": "U-A", "state": "Booted", "isAvailable": True},
+                              {"name": "B", "udid": "U-B", "state": "Booted", "isAvailable": True,
+                               "deviceTypeIdentifier": DUO}]}}), "")})
+check("a well-formed listing is parsed, each device with its type (empty when simctl gives none)",
       dv.list_devices(good) == [{"name": "A", "udid": "U-A", "state": "Booted",
-                                 "runtime": "iOS 27.0", "available": True}], str(dv.list_devices(good)))
+                                 "runtime": "iOS 27.0", "available": True, "type": ""},
+                                {"name": "B", "udid": "U-B", "state": "Booted",
+                                 "runtime": "iOS 27.0", "available": True, "type": DUO}],
+      str(dv.list_devices(good)))
 
 mk = Fake({("xcrun", "simctl", "create"): (0, "U-NEW\n", ""),
            ("xcrun", "simctl", "boot"): (1, "", "boot failed")})
