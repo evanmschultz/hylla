@@ -2559,17 +2559,23 @@ def seed_stamp_records_profile_tables():
         fail(f"a stamp with no [profile] hash reads {state}: {why}")
 
 
-def seed_stamp_records_step_argv():
+def seed_stamp_records_step_inputs():
     """A step whose argv changed builds other units than the seed holds, though its name did not:
-    the seed reads stale and names the step. A stamp with no argv hash is stale too."""
+    the seed reads stale and names the step. So does every other input the step runner builds
+    from: the set's manifest, the tool dir, each field of the seed's override, the frontend dir.
+    A stamp with no input hashes, or a step without them, is stale too."""
     repo, root = make_case("stepargv")
-    lanes.refresh(repo, ["workspace"], root)
+    make_desktop(repo)
+    with cheap_desktop_seed():
+        lanes.refresh(repo, ["workspace", "tauri"], root)
     seed = lanes.seed_path(root, "workspace")
     stamp = lanes.read_stamp(seed)
+    # Named here, never read from lanes.py: the argv's own hash is sha256 of its JSON.
     want = {n: hashlib.sha256(json.dumps(a).encode()).hexdigest()
             for n, a in lanes.STEPS["workspace"]}
-    if stamp.get("step_argv_sha256") != want:
-        fail(f"the stamp does not record each step's argv hash: {stamp.get('step_argv_sha256')}")
+    recorded = {n: h.get("argv") for n, h in (stamp.get("step_inputs_sha256") or {}).items()}
+    if recorded != want:
+        fail(f"the stamp does not record each step's argv hash: {stamp.get('step_inputs_sha256')}")
     if lanes.seed_status(root, "workspace", repo)[0] != "fresh":
         fail("control: a seed just refreshed is not fresh")
     saved = lanes.STEPS["workspace"]
@@ -2582,23 +2588,73 @@ def seed_stamp_records_step_argv():
         lanes.STEPS["workspace"] = saved
     if lanes.seed_status(root, "workspace", repo)[0] != "fresh":
         fail("control: the declared argv restored reads not fresh")
-    for broken in (None, {}, "x", {"cli": "0" * 64}):
+    manifest = lanes.SETS["workspace"]["manifest"]
+    try:
+        lanes.SETS["workspace"]["manifest"] = "Cargo.toml"
+        state, why = lanes.seed_status(root, "workspace", repo)
+        if state != "stale" or "command" not in why or "--manifest-path" not in why:
+            fail(f"a seed built under another manifest for its set reads {state}: {why}")
+    finally:
+        lanes.SETS["workspace"]["manifest"] = manifest
+    # The tauri CLI's step: its tool dir, override and frontend dir are inputs as well.
+    tool_argv = ["pnpm", "tauri", "build", "--config", lanes.OVERRIDE_WORD]
+    desktop = lanes.seed_path(root, "tauri")
+    tauri_stamp = lanes.read_stamp(desktop)
+    with open(os.path.join(desktop, lanes.STAMP), "w") as fh:
+        json.dump(dict(tauri_stamp, step_inputs_sha256={
+            "check": lanes.step_input_shas("tauri", tool_argv)}), fh)
+    with cheap_desktop_seed():
+        lanes.STEPS["tauri"] = [("check", tool_argv)]
+        if lanes.seed_status(root, "tauri", repo)[0] != "fresh":
+            fail(f"control: the tool step as recorded reads "
+                 f"{lanes.seed_status(root, 'tauri', repo)}")
+        for label, key, change in (
+                ("identifier", "overrides", lambda: lanes.SEED_OVERRIDES["tauri"].update(
+                    identifier="app.hylla.test.other")),
+                ("productName", "overrides", lambda: lanes.SEED_OVERRIDES["tauri"].update(
+                    productName="Other")),
+                ("beforeBuildCommand", "overrides",
+                 lambda: lanes.SEED_OVERRIDES["tauri"]["build"].update(
+                     beforeBuildCommand="pnpm build")),
+                ("TOOL_DIR", "command", lambda: lanes.TOOL_DIR.update(tauri="elsewhere")),
+                ("FRONTEND_DIST", "frontend", lambda: lanes.FRONTEND_DIST.update(
+                    tauri="app/other-dist")),
+                # The install that runs before a non-cargo step builds what that step reads.
+                ("PNPM_INSTALL", "install", lambda: lanes.PNPM_INSTALL.append("--prefer-offline"))):
+            kept = (json.loads(json.dumps(lanes.SEED_OVERRIDES)), dict(lanes.TOOL_DIR),
+                    dict(lanes.FRONTEND_DIST))
+            install = list(lanes.PNPM_INSTALL)
+            change()
+            try:
+                state, why = lanes.seed_status(root, "tauri", repo)
+                if state != "stale" or key not in why or "check" not in why:
+                    fail(f"a seed whose {label} changed reads {state}: {why}")
+            finally:
+                for live, was in zip((lanes.SEED_OVERRIDES, lanes.TOOL_DIR, lanes.FRONTEND_DIST),
+                                     kept):
+                    live.clear()
+                    live.update(was)
+                lanes.PNPM_INSTALL[:] = install
+        if lanes.seed_status(root, "tauri", repo)[0] != "fresh":
+            fail("control: every input restored reads not fresh")
+    for broken in (None, {}, "x", {"cli": "0" * 64}, {"cli": {"argv": "0" * 64}}):
         mutated = dict(stamp)
         if broken is None:
-            mutated.pop("step_argv_sha256", None)
+            mutated.pop("step_inputs_sha256", None)
         else:
-            mutated["step_argv_sha256"] = broken
+            mutated["step_inputs_sha256"] = broken
         with open(os.path.join(seed, lanes.STAMP), "w") as fh:
             json.dump(mutated, fh)
         state, why = lanes.seed_status(root, "workspace", repo)
-        if state != "stale" or "argv" not in why:
-            fail(f"a stamp whose argv hash is {broken!r} reads {state}: {why}")
+        if state != "stale" or ("cli" not in why and "input" not in why):
+            fail(f"a stamp whose input hashes are {broken!r} reads {state}: {why}")
     # Every recorded step is checked, not only the first: the real sets hold several, and a
     # change to the one that sorts last builds other units just the same.
     two = [saved[0], ("zz-later", saved[0][1] + ["-p", "later"])]
     with open(os.path.join(seed, lanes.STAMP), "w") as fh:
         json.dump(dict(stamp, steps=sorted(n for n, _ in two),
-                       step_argv_sha256={n: lanes.step_argv_sha(a) for n, a in two}), fh)
+                       step_inputs_sha256={n: lanes.step_input_shas("workspace", a)
+                                           for n, a in two}), fh)
     try:
         lanes.STEPS["workspace"] = two
         state, why = lanes.seed_status(root, "workspace", repo)
@@ -2751,7 +2807,8 @@ def stamp_as_declared(root, set_name):
     reads the seed stale by argv and rebuilds it with the real steps."""
     seed = lanes.seed_path(root, set_name)
     stamp = lanes.read_stamp(seed)
-    stamp["step_argv_sha256"] = {n: lanes.step_argv_sha(a) for n, a in DECLARED_STEPS[set_name]}
+    stamp["step_inputs_sha256"] = {n: lanes.step_input_shas(set_name, a)
+                                   for n, a in DECLARED_STEPS[set_name]}
     with open(os.path.join(seed, lanes.STAMP), "w", encoding="utf-8") as fh:
         json.dump(stamp, fh)
 
@@ -3328,6 +3385,104 @@ def shared_app_builds_once_per_main_commit():
             fail("building the shared app touched a lane's own tauri build dir")
 
 
+def shared_builds_asked_not_to_build_build_nothing():
+    """`build=False`, what a test on the real root asks: a shared build that is current is
+    returned as it is; one that is not raises SharedNotBuilt naming the product, why, and the
+    seed a build would start from, stale or fresh, and nothing is built, cloned or refreshed."""
+    repo, root = make_case("sharednobuild")
+    make_desktop(repo)
+    saved = lanes.E2E_BINS
+    lanes.E2E_BINS = (("app", ["build", "-p", "app"], "debug/app"),)
+    try:
+        with cheap_desktop_seed():
+            lanes.refresh(repo, ["workspace", "tauri"], root)
+            seeds = {s: lanes.read_stamp(lanes.seed_path(root, s))["built_at"]
+                     for s in ("workspace", "tauri")}
+            target = lanes.shared_app_dir(root)
+            _, err = attempt(lambda: lanes.shared_app(repo, True, root, build=False))
+            if not isinstance(err, lanes.SharedNotBuilt) or "hylla-app-wdio is not built" not in \
+                    str(err) or "fresh tauri seed" not in str(err) or os.path.isdir(target):
+                fail(f"an unbuilt shared app asked not to build: {err!r}, dir made "
+                     f"{os.path.isdir(target)}")
+            _, err = attempt(lambda: lanes.shared_e2e(repo, root, build=False))
+            if not isinstance(err, lanes.SharedNotBuilt) or "e2e-bins is not built" not in str(err) \
+                    or os.path.isdir(os.path.join(root, lanes.SHARED_E2E)):
+                fail(f"unbuilt shared e2e binaries asked not to build: {err!r}")
+            built, name = lanes.shared_app(repo, True, root)
+            exe = os.path.join(built, "debug", name)
+            first = os.stat(exe).st_ino
+            got, err = attempt(lambda: lanes.shared_app(repo, True, root, build=False))
+            if err is not None or got != (built, name) or os.stat(exe).st_ino != first:
+                fail(f"control: a current shared app asked not to build: {got} {err!r}")
+            old = git("rev-parse", "main", cwd=repo).strip()
+            write(f"{repo}/app/src-tauri/src/main.rs", 'fn main() { println!("moved"); }\n')
+            git("commit", "-q", "-am", "feat(x): desktop moved", cwd=repo)
+            _, err = attempt(lambda: lanes.shared_app(repo, True, root, build=False))
+            if not isinstance(err, lanes.SharedNotBuilt) or f"is built for {old[:12]}" not in \
+                    str(err) or os.stat(exe).st_ino != first:
+                fail(f"a shared app main moved past, asked not to build: {err!r}")
+            write(f"{repo}/app/src-tauri/Cargo.toml",
+                  '[package]\nname = "hylla-app"\nversion = "0.0.0"\nedition = "2021"\n'
+                  'default-run = "hylla-app"\n[workspace]\n'
+                  f'[dependencies]\ncfg-if = "{CFG_IF}"\nitoa = "=1.0.18"\n[features]\nwdio = []\n')
+            subprocess.run(["cargo", "generate-lockfile", "--offline", "--manifest-path",
+                            "app/src-tauri/Cargo.toml"], cwd=repo, check=True, capture_output=True)
+            git("commit", "-q", "-am", "build(x): desktop lock moved", cwd=repo)
+            _, err = attempt(lambda: lanes.shared_app(repo, True, root, build=False))
+            if not isinstance(err, lanes.SharedNotBuilt) or "tauri seed is stale" not in str(err) \
+                    or "Cargo.lock" not in str(err):
+                fail(f"a shared app over a stale seed, asked not to build: {err!r}")
+            now = {s: lanes.read_stamp(lanes.seed_path(root, s))["built_at"] for s in seeds}
+            if now != seeds or os.stat(exe).st_ino != first:
+                fail(f"asking not to build rebuilt a seed or the shared app: {seeds} -> {now}")
+    finally:
+        lanes.E2E_BINS = saved
+
+
+def shared_e2e_verb_builds_once_and_prints_the_bins():
+    """`lanes.py shared-e2e [--base B]`: what a direct HYLLA_E2E_PREBUILT_DIR run uses once the
+    sweep took the shared e2e dir. It builds B's binaries only when B moved or one is missing, and
+    prints the dir holding them by name; a second ask builds nothing."""
+    repo, root = make_case("sharede2everb")
+    saved = (lanes.E2E_BINS, reap.REPO)
+    # One binary of the toy workspace: the real list is three of Hylla's own, a full Rust build,
+    # and e2e_bins_match_the_playwright_declaration holds its value.
+    lanes.E2E_BINS = (("app", ["build", "-p", "app"], "debug/app"),)
+    reap.REPO = repo
+    try:
+        lanes.refresh(repo, ["workspace"], root)
+        rc, out = cli(["shared-e2e"])
+        bins = out.strip().splitlines()[-1] if out.strip() else ""
+        exe = os.path.join(bins, "app")
+        if rc != 0 or bins != os.path.join(root, lanes.SHARED_E2E, "bins") or \
+                not os.path.isfile(exe):
+            return fail(f"`shared-e2e` did not build and print the bins dir: {rc!r} {out!r}")
+        ran = subprocess.run([exe], capture_output=True, text=True).stdout.strip()
+        if ran != "1":
+            fail(f"the shared e2e binary printed {ran!r}, not main's 1")
+        first = os.stat(exe).st_ino
+        rc, out = cli(["shared-e2e"])
+        if rc != 0 or os.stat(exe).st_ino != first:
+            fail(f"a second `shared-e2e` at the same main commit rebuilt: {rc!r} {out!r}")
+        os.remove(exe)
+        rc, out = cli(["shared-e2e"])
+        if rc != 0 or not os.path.isfile(exe):
+            fail(f"`shared-e2e` did not rebuild a missing binary: {rc!r} {out!r}")
+        git("checkout", "-q", "-b", "side", cwd=repo)
+        write(f"{repo}/util/src/lib.rs", "pub fn v() -> u32 { 7 }\n")
+        git("commit", "-q", "-am", "feat(x): side", cwd=repo)
+        git("checkout", "-q", "main", cwd=repo)
+        rc, out = cli(["shared-e2e", "--base", "side"])
+        ran = subprocess.run([exe], capture_output=True, text=True).stdout.strip() \
+            if os.path.isfile(exe) else None
+        stamp = lanes.read_stamp_file(os.path.join(root, lanes.SHARED_E2E, lanes.SHARED_STAMP))
+        if rc != 0 or ran != "7" or stamp.get("e2e-bins") != git("rev-parse", "side",
+                                                                  cwd=repo).strip():
+            fail(f"`shared-e2e --base side` did not build side's binaries: {rc!r} {ran!r} {stamp}")
+    finally:
+        lanes.E2E_BINS, reap.REPO = saved
+
+
 def shared_bundle_carries_its_variants_daemon():
     """A bundle of the shared build carries the daemon program of its own variant, never cargo's
     one uplifted `debug/hylla-sessions`, which holds whichever variant built last."""
@@ -3809,6 +3964,8 @@ def main():
                  app_backend_asks_the_lanes_own_map,
                  front_end_only_reads_the_tree_against_mains_tip,
                  shared_app_builds_once_per_main_commit,
+                 shared_builds_asked_not_to_build_build_nothing,
+                 shared_e2e_verb_builds_once_and_prints_the_bins,
                  shared_bundle_carries_its_variants_daemon, fe_lane_app_never_builds_rust,
                  gate_tiers_run_on_mains_prebuilt_binaries,
                  e2e_bins_match_the_playwright_declaration,
@@ -3832,7 +3989,7 @@ def main():
                  app_wdio_builds_the_seeded_argv, gate_env_is_the_lane_env,
                  pdfium_env_points_every_lane_at_the_integration_checkout,
                  file_modes_flag_rides_every_lane_and_the_gate,
-                 seed_stamp_records_profile_tables, seed_stamp_records_step_argv,
+                 seed_stamp_records_profile_tables, seed_stamp_records_step_inputs,
                  reseed_swaps_a_moved_lane_for_the_new_seed):
         try:
             case()

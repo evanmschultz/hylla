@@ -21,6 +21,10 @@
                                                        `shared` for a front-end-only checkout
     python3 -B lanes.py gate-tier real-app|e2e --checkout <dir> [--base main] [--filter E]
                                                        the gate tier on <base>'s prebuilt binaries
+    python3 -B lanes.py shared-e2e [--base main]     build <base>'s e2e binaries if <base> moved
+                                                       or one is missing; print their dir, for a
+                                                       direct HYLLA_E2E_PREBUILT_DIR run (heavy:
+                                                       run it through `run`)
     python3 -B lanes.py graph <job>                    rebuild the lane's own graphify graph
     python3 -B lanes.py cli <job>                      build the lane's `hylla`; print how to run it
     python3 -B lanes.py app <job> [--no-launch] [--wdio] [--backend auto|main|lane] [--env K=V]...
@@ -114,8 +118,10 @@ rebuilt it and its eleven plugins in every clone.
 
 WHY A STAMP: a seed built from another Cargo.lock, toolchain, `[profile]` tables or profile env
 rebuilds silently in every lane. `<seed>/.hylla-seed.json` records the lock hash, `rustc -vV`, a
-hash of the set manifest's `[profile.*]` tables, the profile env, main's commit and the steps
-built. `new` REFRESHES a stale seed before cloning it; `--allow-stale-seed` clones it as it is,
+hash of the set manifest's `[profile.*]` tables, the profile env, main's commit, the steps built,
+and per step a hash of each input that decides what it builds (`step_inputs`: its argv, the command
+and dir it runs as, the override content, the install before it, the frontend dir), so a change to
+any reads stale and is named. `new` REFRESHES a stale seed before cloning it; `--allow-stale-seed` clones it as it is,
 with a warning. A clone carries the stamp, so a lane's build dir records which seed it came from.
 
 WHY ONE PROFILE ENV EVERYWHERE: a unit's fingerprint includes its profile, so a seed built under
@@ -152,7 +158,9 @@ paths the gate map calls prose or front end (`cargo xtask gate-plan --backend`, 
 $CARGO_TARGET_DIR) runs the gate's real-app and e2e tiers on <base>'s shared builds (`gate-tier`): the
 wdio dev app and a nextest archive of the Tauri crate's tests, and the e2e binaries, each built once
 per <base> commit. A run clones what it uses into its own `hylla-prebuilt-run-*` dir, so a rebuild
-for a newer commit never swaps a binary under it, and removes that dir when it ends.
+for a newer commit never swaps a binary under it, and removes that dir when it ends. The sweep may
+delete the shared e2e dir; `shared-e2e` rebuilds it and prints the dir for a run that sets
+HYLLA_E2E_PREBUILT_DIR itself.
 
 A STALE OR MISSING SEED REFRESHES ITSELF: `new` and `after-merge` rebuild it from <base> before
 cloning (`ensure_fresh`), so a moved Cargo.lock or toolchain never needs a person to notice.
@@ -419,17 +427,10 @@ def lane_env():
 
 
 def pdfium_dir(checkout=None):
-    """The pdfium dir a gate or lane hands its tests: `vendor/pdfium/lib` of the integration
-    checkout `checkout` belongs to (default this tool's own), so a lane finds main's copy. With an
-    ordinary repository that is the `.git` dir's own checkout; with this project's bare layout,
-    `main/` beside the lanes."""
-    checkout = checkout or reap.REPO
-    common = worktrees.common_dir(checkout)
-    if os.path.basename(common) == ".git":
-        main = os.path.dirname(common)
-    else:
-        main = str(worktrees.main_checkout(pathlib.Path(checkout)))
-    return os.path.join(main, *PDFIUM_VENDOR)
+    """The pdfium dir a gate or lane hands its tests: `vendor/pdfium/lib` of the main checkout
+    `checkout` belongs to (default this tool's own), as git records it
+    (`worktrees.primary_checkout`), so a lane finds main's copy."""
+    return os.path.join(worktrees.primary_checkout(checkout or reap.REPO), *PDFIUM_VENDOR)
 
 
 def pdfium_env(checkout=None):
@@ -667,10 +668,31 @@ def lock_sha_at(repo, base, set_name):
     return hashlib.sha256(p.stdout).hexdigest()
 
 
-def step_argv_sha(argv):
-    """sha256 of one STEPS argv as declared, `{override}` unexpanded: the per-run override path
-    differs every refresh, and the seed's override content is fixed in SEED_OVERRIDES."""
-    return hashlib.sha256(json.dumps(list(argv)).encode()).hexdigest()
+# What a non-cargo step's tool dir gets before its first step runs there.
+PNPM_INSTALL = ["pnpm", "install", "--frozen-lockfile"]
+# The word in a STEPS argv the seed's override file replaces. Hashed as the word: the file's path
+# differs every refresh, so its CONTENT is hashed on its own (`overrides`).
+OVERRIDE_WORD = "{override}"
+
+
+def step_inputs(set_name, argv):
+    """Every input besides the checkout's bytes that decides what one STEPS argv builds in the
+    seed, by name: the argv as declared; the command and dir it runs as (`_argv`, so the set's
+    manifest for cargo and its TOOL_DIR for the tauri CLI); the override content it is handed
+    (SEED_OVERRIDES); the install before it; the frontend dir the seed fills with a placeholder.
+    The lock, toolchain, `[profile]` tables and profile env are stamped on their own (STATE_KEYS).
+    """
+    run, rel = _argv(set_name, argv, OVERRIDE_WORD)
+    return {"argv": list(argv), "command": {"argv": run, "cwd": rel},
+            "overrides": SEED_OVERRIDES.get(set_name) if OVERRIDE_WORD in argv else None,
+            "install": PNPM_INSTALL if argv[0] != "cargo" else None,
+            "frontend": FRONTEND_DIST.get(set_name)}
+
+
+def step_input_shas(set_name, argv):
+    """sha256 of each of `step_inputs`, keys sorted: what a seed's stamp records per step."""
+    return {k: hashlib.sha256(json.dumps(v, sort_keys=True).encode()).hexdigest()
+            for k, v in step_inputs(set_name, argv).items()}
 
 
 def seed_status(root, set_name, repo, base="main"):
@@ -704,18 +726,25 @@ def seed_status(root, set_name, repo, base="main"):
     if recorded is not None and recorded != PROFILE_ENV:
         return "stale", (f"built under profile env {recorded}; lanes build under {PROFILE_ENV}, "
                          "so its units may not match")
-    # A changed argv (a flag, a feature) builds other units under the same step name. No field
-    # means a seed from before it, built from argv nothing records.
-    recorded_argv = stamp.get("step_argv_sha256")
-    if not isinstance(recorded_argv, dict):
-        return "stale", f"{STAMP} records no step argv hash: the argv it was built from is unknown"
+    # A changed input (a flag, a feature, a manifest, an identity) builds other units under the
+    # same step name. No field means a seed from before it, built from inputs nothing records.
+    recorded_inputs = stamp.get("step_inputs_sha256")
+    if not isinstance(recorded_inputs, dict):
+        return "stale", (f"{STAMP} records no step input hashes: the argv, command and overrides "
+                         "its steps were built from are unknown")
     declared = dict(STEPS[set_name])
     for name in stamp.get("steps", []):
-        if name not in recorded_argv:
-            return "stale", f"{STAMP} records no argv hash for step {name}"
-        if name in declared and recorded_argv[name] != step_argv_sha(declared[name]):
-            return "stale", (f"step {name}'s argv changed since the seed was built: it now runs "
-                             f"`{' '.join(declared[name])}`")
+        got = recorded_inputs.get(name)
+        if not isinstance(got, dict):
+            return "stale", f"{STAMP} records no input hashes for step {name}"
+        if name not in declared:
+            continue
+        want, now = step_input_shas(set_name, declared[name]), step_inputs(set_name, declared[name])
+        changed = sorted(k for k in set(want) | set(got) if want.get(k) != got.get(k))
+        if changed:
+            shown = "; ".join(f"{k} {json.dumps(now.get(k), sort_keys=True)}" for k in changed)
+            return "stale", (f"step {name}'s {', '.join(changed)} changed since the seed was "
+                             f"built: now {shown}")
     # Fresh, not stale: `seed refresh --steps` builds a subset on purpose, and what it lacks only
     # starts cold.
     lacking = [n for n, _ in STEPS[set_name] if n not in stamp.get("steps", [])]
@@ -871,7 +900,7 @@ def _refresh_one(root, src, set_name, commit, steps, pid, log):
         for name, argv in wanted:
             argv, rel = _argv(set_name, argv, override)
             if rel and rel not in installed:
-                _run(["pnpm", "install", "--frozen-lockfile"], os.path.join(src, rel), env, log)
+                _run(PNPM_INSTALL, os.path.join(src, rel), env, log)
                 installed.add(rel)
             _say(f"seed {set_name}: {name} ...")
             times[name] = _run(argv, os.path.join(src, rel), env, log)
@@ -879,7 +908,8 @@ def _refresh_one(root, src, set_name, commit, steps, pid, log):
         with open(os.path.join(build, STAMP), "w", encoding="utf-8") as fh:
             json.dump({**checkout_state(src, set_name), "commit": commit, "inputs": inputs,
                        "steps": sorted(times),
-                       "step_argv_sha256": {n: step_argv_sha(a) for n, a in wanted},
+                       "step_inputs_sha256": {n: step_input_shas(set_name, a)
+                                              for n, a in wanted},
                        "built_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}, fh, indent=1)
     except BaseException:
         shutil.rmtree(build, ignore_errors=True)
@@ -1916,19 +1946,29 @@ def _replace_with_clone(src, dest):
     os.replace(tmp, dest)
 
 
-def _shared_build(repo, root, base, set_name, target, products):
+class SharedNotBuilt(LaneError):
+    """A shared build asked for with `build=False` is not current, so using it would build: what
+    a test raises instead of rebuilding real shared state, the reason named."""
+
+
+def _shared_build(repo, root, base, set_name, target, products, may_build=True):
     """Bring each of `products`, `(stamp key, output paths, build(src))`, up to `base`'s commit in
     the shared build dir `target`. Built only when `base` moved past its stamp or an output is
     missing, from a throwaway worktree of `base`. A first build, or one whose seed moved, starts
     from a clone of the set's seed, so it compiles only local packages and keeps no old generation.
+    With `may_build=False` nothing is built or refreshed: a product that would be raises
+    SharedNotBuilt, naming it, why, and the state of the seed a build would start from.
     Returns `base`'s commit."""
     commit = _git(repo, "rev-parse", "--verify", f"{base}^{{commit}}").strip()
-    with _dir_lock(target, exclusive=True):
+    with _dir_lock(target, exclusive=may_build):
         stamp = read_stamp_file(os.path.join(target, SHARED_STAMP))
         todo = [(key, build) for key, outs, build in products
                 if stamp.get(key) != commit or not all(os.path.isfile(o) for o in outs)]
         if not todo:
             return commit
+        if not may_build:
+            raise SharedNotBuilt(_not_built(repo, root, base, set_name, target, products, stamp,
+                                            commit))
         ensure_fresh(repo, [set_name], root, base)
         seed = read_stamp(seed_path(root, set_name))
         reclone = not os.path.isdir(target) or stamp.get("seed") != seed.get("built_at")
@@ -1962,6 +2002,24 @@ def _shared_build(repo, root, base, set_name, target, products):
     return commit
 
 
+def _not_built(repo, root, base, set_name, target, products, stamp, commit):
+    """Why using `target` now would build: each product not current and why, then the seed a
+    build would start from and whether it would be refreshed first."""
+    lacking = []
+    for key, outs, _ in products:
+        missing = [o for o in outs if not os.path.isfile(o)]
+        if stamp.get(key) != commit:
+            built = stamp.get(key)
+            lacking.append(f"{key} is built for {built[:12]}, {base} is {commit[:12]}" if built
+                           else f"{key} is not built")
+        elif missing:
+            lacking.append(f"{key} lacks {', '.join(missing)}")
+    state, why = seed_status(root, set_name, repo, base)
+    seed = (f"the {set_name} seed is {state} ({why}), so a build would first refresh it"
+            if state != "fresh" else f"a build would start from the fresh {set_name} seed")
+    return f"shared build {target}: {'; '.join(lacking)}; {seed}; nothing was built"
+
+
 # The real-app tier's tests, compiled once per <base> commit beside the wdio build and run from the
 # archive on a front-end-only checkout (`gate-tier real-app`). Same features as the wdio variant,
 # so the two share every dependency unit.
@@ -1969,10 +2027,11 @@ REALAPP_KEY = "realapp-archive"
 REALAPP_ARCHIVE = "realapp.tar.zst"
 
 
-def shared_app(repo, wdio, root=None, base="main", realapp=False):
+def shared_app(repo, wdio, root=None, base="main", realapp=False, build=True):
     """`base`'s shared dev build for the variant, built only when `base` moved. Returns (target dir,
     binary name in its `debug/`); the variant's daemon program is `SHARED_DAEMONS[wdio]` beside
-    it. `realapp` also brings the real-app test archive up to `base`."""
+    it. `realapp` also brings the real-app test archive up to `base`. `build=False` builds
+    nothing, raising SharedNotBuilt where it would (a test on the real root)."""
     root = reap._root(root)
     target = shared_app_dir(root)
     name, features = SHARED_VARIANTS[wdio]
@@ -1996,7 +2055,7 @@ def shared_app(repo, wdio, root=None, base="main", realapp=False):
     products = [(name, [out, daemon], app)]
     if realapp:
         products.append((REALAPP_KEY, [archive], tests))
-    _shared_build(repo, root, base, "tauri", target, products)
+    _shared_build(repo, root, base, "tauri", target, products, may_build=build)
     return target, name
 
 
@@ -2013,20 +2072,22 @@ E2E_BINS = (
 E2E_PREBUILT_VAR = "HYLLA_E2E_PREBUILT_DIR"
 
 
-def shared_e2e(repo, root=None, base="main"):
-    """`base`'s e2e binaries, built only when `base` moved. Returns the dir holding them by name."""
+def shared_e2e(repo, root=None, base="main", build=True):
+    """`base`'s e2e binaries, built only when `base` moved or one is missing. Returns the dir
+    holding them by name. `build=False` builds nothing, raising SharedNotBuilt where it would."""
     root = reap._root(root)
     target = os.path.join(root, SHARED_E2E)
     bins = os.path.join(target, "bins")
 
-    def build(src):
+    def make(src):
         os.makedirs(bins, exist_ok=True)
         for name, args, rel in E2E_BINS:
             _run(["cargo", args[0], "--locked", *args[1:]], src, cargo_env(target))
             _replace_with_clone(os.path.join(target, rel), os.path.join(bins, name))
 
     _shared_build(repo, root, base, "workspace", target,
-                  [("e2e-bins", [os.path.join(bins, n) for n, _, _ in E2E_BINS], build)])
+                  [("e2e-bins", [os.path.join(bins, n) for n, _, _ in E2E_BINS], make)],
+                  may_build=build)
     return bins
 
 
@@ -3699,6 +3760,10 @@ def main(argv):
     gt.add_argument("--checkout", required=True)
     gt.add_argument("--base", default="main")
     gt.add_argument("--filter", help="real-app: the nextest filter the recipe runs")
+    se = sub.add_parser("shared-e2e", help="build <base>'s shared e2e binaries when <base> moved "
+                                           "or one is missing, then print the dir holding them "
+                                           f"(what {E2E_PREBUILT_VAR} names)")
+    se.add_argument("--base", default="main")
     pd = sub.add_parser("pdfium-dir", help="print the pdfium dir the gate hands its tests: the "
                                            "integration checkout's vendor/pdfium/lib")
     pd.add_argument("--checkout", help="default the checkout this tool lives in")
@@ -3889,6 +3954,9 @@ def main(argv):
         return 0
     if args.cmd == "gate-tier":
         return gate_tier(repo, args.checkout, args.tier, base=args.base, filter_expr=args.filter)
+    if args.cmd == "shared-e2e":
+        print(shared_e2e(repo, base=args.base))
+        return 0
     if args.cmd == "hooks" and args.action == "check":
         problems = hooks_problems(repo)
         print("\n".join(problems) or "lane hooks installed (after-merge, lease, graph rebuild)")
