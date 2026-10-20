@@ -1,0 +1,388 @@
+import { loadavg } from "node:os";
+import {
+  type Browser,
+  type BrowserContext,
+  type BrowserServer,
+  chromium,
+  type Page,
+} from "@playwright/test";
+import { answerCommands, BACKEND } from "./e2e/a11y-ipc";
+import { installTauriShellBridge } from "./e2e/tauri-shell-bridge";
+import { installTauriStub } from "./e2e/tauri-stub";
+import { withinBound } from "./owned-process";
+
+// Setup owns this budget; it does not borrow a case's or server's startup budget.
+export const VITE_WARMUP_BOUND_MS = 30_000;
+
+type Entry = "desktop" | "phone" | "phone-desktop";
+
+/** Aggregate messages alone omit the entry failure when cleanup fails too. */
+export function warmEntryErrorDetail(error: unknown): string {
+  const detail = error instanceof Error ? error.message : String(error);
+  if (error instanceof AggregateError) {
+    return [detail, ...error.errors.map(warmEntryErrorDetail)].join("\n");
+  }
+  return error instanceof Error && error.cause !== undefined
+    ? `${detail}\n${warmEntryErrorDetail(error.cause)}`
+    : detail;
+}
+
+async function prepare(page: Page, entry: Entry): Promise<void> {
+  if (entry === "phone") {
+    await installTauriStub(page);
+    await answerCommands(page, { link_status: null, question_link_take: null });
+  } else {
+    await installTauriShellBridge(page, BACKEND, {});
+    if (entry === "phone-desktop") {
+      // Phone-local store calls bypass the remote invoker. Use the fresh-store
+      // native replies from openPairedSettings, not the shell bridge's null.
+      await answerCommands(page, {
+        "plugin:store|load": 1,
+        "plugin:store|get": [null, false],
+        "plugin:store|entries": [],
+        "plugin:store|keys": [],
+        "plugin:store|values": [],
+        "plugin:store|length": 0,
+        "plugin:store|has": false,
+      });
+      // Mobile mode redirects desktop IPC too. Use its public seam, not a fake link.
+      await page.route(/\/src\/main\.tsx(\?|$)/, async (route) => {
+        if (new URL(route.request().url()).searchParams.has("warm-entry")) {
+          await route.continue();
+          return;
+        }
+        await route.fulfill({
+          contentType: "application/javascript",
+          body: `import { setRemoteInvoker } from '/src/mobile/ipc/routes.ts';
+setRemoteInvoker((cmd, args, options) => window.__TAURI_INTERNALS__.invoke(cmd, args, options));
+await import('/src/main.tsx?warm-entry');`,
+        });
+      });
+    }
+  }
+}
+
+// A cancelled launch can still consume its own launch timeout before returning its owner.
+export const VITE_WARMUP_CLEANUP_BOUND_MS = VITE_WARMUP_BOUND_MS + 10_000;
+
+/** One setup sequence owns one browser process, never any entry's storage.
+ * Playwright v1.64.1 docs/src/browser-contexts.md guarantees isolation within one browser.
+ */
+export class ViteWarmupOwner {
+  private server?: BrowserServer;
+  private browser?: Browser;
+  private acquisition?: Promise<Browser>;
+  private active?: Promise<void>;
+  private closing?: Promise<void>;
+  private readonly start = performance.now();
+
+  private mark(event: string): void {
+    console.info(
+      `[vite-warm-entry] owned browser event=${event}; pid=${this.server?.process().pid}; elapsed=${Math.round(performance.now() - this.start)}ms; load1=${loadavg()[0]}`,
+    );
+  }
+
+  private acquire(remaining: () => number): Promise<Browser> {
+    return (this.acquisition ??= (async () => {
+      this.server = await chromium.launchServer({
+        headless: true,
+        timeout: remaining(),
+      });
+      this.mark("process acquired");
+      this.server.process().once("exit", () => this.mark("process exit"));
+      this.server
+        .process()
+        .once("close", () => this.mark("process stdio closed"));
+      this.server.once("close", () => this.mark("browser server close"));
+      return (this.browser = await chromium.connect(this.server.wsEndpoint(), {
+        timeout: remaining(),
+      }));
+    })());
+  }
+
+  warm(
+    origin: string,
+    entry: Entry = "desktop",
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (this.closing)
+      return Promise.reject(new Error("warmup owner already closing"));
+    if (this.active)
+      return Promise.reject(
+        new Error("warmup owner requires sequential entries"),
+      );
+    const operation = this.warmEntry(origin, entry, signal);
+    this.active = operation;
+    return operation.finally(() => {
+      this.active = undefined;
+    });
+  }
+
+  close(): Promise<void> {
+    return (this.closing ??= this.closeBrowser());
+  }
+
+  private async closeBrowser(): Promise<void> {
+    const start = performance.now();
+    let lastTick = start;
+    let maxTickDelay = 0;
+    let tickCount = 0;
+    const tick = setInterval(() => {
+      const now = performance.now();
+      maxTickDelay = Math.max(maxTickDelay, now - lastTick - 50);
+      lastTick = now;
+      tickCount += 1;
+    }, 50);
+    try {
+      await withinBound(
+        (async () => {
+          await this.active?.catch(() => {
+            /* The entry caller owns its error. */
+          });
+          await this.acquisition?.catch(() => {
+            /* The entry caller owns acquisition errors. */
+          });
+          if (!this.server) return;
+          try {
+            await withinBound(
+              (async () => {
+                this.mark("cleanup client disconnect");
+                await this.browser?.close();
+                this.mark("cleanup server close");
+                await this.server!.close();
+                this.mark("cleanup server closed");
+              })(),
+              5_000,
+              "warm-entry graceful browser close",
+            );
+          } catch (error) {
+            this.mark("cleanup graceful FAILED");
+            try {
+              await withinBound(
+                this.server.kill(),
+                5_000,
+                "warm-entry owned browser kill",
+              );
+            } catch (killError) {
+              throw new AggregateError(
+                [error, killError],
+                "browser close and owned kill failed",
+              );
+            }
+            throw error;
+          }
+        })(),
+        VITE_WARMUP_CLEANUP_BOUND_MS,
+        "warm-entry owner cleanup",
+      );
+      this.mark("cleanup complete");
+    } catch (error) {
+      this.mark("cleanup FAILED");
+      throw error;
+    } finally {
+      clearInterval(tick);
+      this.mark(
+        `cleanup loop ticks=${tickCount}; maxTickDelay=${Math.round(Math.max(maxTickDelay, performance.now() - lastTick - 50, 0))}ms; duration=${Math.round(performance.now() - start)}ms; bound=${VITE_WARMUP_CLEANUP_BOUND_MS}ms`,
+      );
+    }
+  }
+
+  private async warmEntry(
+    origin: string,
+    entry: Entry,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const start = performance.now();
+    let stage = "browser";
+    let context: BrowserContext | undefined;
+    let failure: unknown;
+    const remaining = () => {
+      signal?.throwIfAborted();
+      const ms = VITE_WARMUP_BOUND_MS - (performance.now() - start);
+      if (ms <= 0) throw new Error("warm-entry bound expired");
+      return ms;
+    };
+    let cancel!: () => void;
+    const cancelled = new Promise<never>((_, reject) => {
+      cancel = () => reject(signal!.reason);
+      signal?.addEventListener("abort", cancel, { once: true });
+      if (signal?.aborted) cancel();
+    });
+    let opening: Promise<BrowserContext> | undefined;
+    const operation = (async () => {
+      const browser = await this.acquire(remaining);
+      remaining();
+      context = await (opening = browser.newContext({
+        viewport:
+          entry === "desktop"
+            ? { width: 1280, height: 800 }
+            : { width: 375, height: 667 },
+      }));
+      remaining();
+      const page = await context.newPage();
+      await prepare(page, entry);
+      const errors: string[] = [];
+      page.on("pageerror", (error) => errors.push(error.message));
+      const modulePath =
+        entry === "phone" ? "/src/mobile/main.tsx" : "/src/main.tsx";
+      const module = page
+        .waitForResponse(
+          (response) => {
+            const url = new URL(response.url());
+            return (
+              url.pathname === modulePath &&
+              (entry !== "phone-desktop" || url.searchParams.has("warm-entry"))
+            );
+          },
+          { timeout: remaining() },
+        )
+        .then(
+          (response) => ({ response, error: undefined }),
+          (error: unknown) => ({ response: undefined, error }),
+        );
+      stage = "document";
+      const document = await page.goto(
+        new URL(entry === "phone" ? "/mobile.html" : "/", origin).href,
+        {
+          waitUntil: "commit",
+          timeout: remaining(),
+        },
+      );
+      if (!document?.ok())
+        throw new Error(`document HTTP ${document?.status() ?? "no response"}`);
+      stage = "entry module response";
+      const loaded = await module;
+      if (!loaded.response) throw loaded.error;
+      if (!loaded.response.ok())
+        throw new Error(`entry HTTP ${loaded.response.status()}`);
+      const unfinished = await loaded.response.finished();
+      if (unfinished) throw unfinished;
+      stage = "shell readiness";
+      const shell =
+        entry === "phone"
+          ? page.getByRole("heading", {
+              name: "Pair with your computer",
+              exact: true,
+            })
+          : entry === "phone-desktop"
+            ? page.getByRole("navigation", { name: "Main", exact: true })
+            : page.getByRole("complementary", {
+                name: "Workspace",
+                exact: true,
+              });
+      await shell.waitFor({ state: "visible", timeout: remaining() });
+      if (errors.length) throw new Error(errors.join("\n"));
+      remaining();
+    })();
+    try {
+      await withinBound(
+        Promise.race([operation, cancelled]),
+        VITE_WARMUP_BOUND_MS,
+        "warm-entry operation",
+      );
+    } catch (error) {
+      failure = error;
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+    }
+    const report = `[vite-warm-entry] ${entry} ${origin}: ${failure === undefined ? "ready" : "FAILED"}; stage=${stage}; duration=${Math.round(performance.now() - start)}ms; bound=${VITE_WARMUP_BOUND_MS}ms`;
+    // Operation evidence must survive even if the browser cannot be reaped.
+    if (failure === undefined) console.info(report);
+    else console.error(report, failure);
+    try {
+      await withinBound(
+        (async () => {
+          // A cancelled acquisition must settle before its eventual context is closed.
+          await this.acquisition?.catch(() => {
+            /* The operation owns acquisition errors. */
+          });
+          await opening?.catch(() => {
+            /* The operation owns context acquisition errors. */
+          });
+          this.mark("cleanup context close");
+          await withinBound(
+            context?.close() ?? Promise.resolve(),
+            5_000,
+            "warm-entry context close",
+          );
+          this.mark("cleanup context closed");
+          await operation.catch(() => {
+            /* The operation failure is reported above. */
+          });
+        })(),
+        VITE_WARMUP_CLEANUP_BOUND_MS,
+        "warm-entry cleanup",
+      );
+    } catch (error) {
+      this.mark("cleanup context FAILED");
+      failure =
+        failure === undefined
+          ? error
+          : new AggregateError(
+              [failure, error],
+              "warm-entry and cleanup failed",
+            );
+    }
+    console.info(
+      `[vite-warm-entry] lifetime complete; entry=${entry}; duration=${Math.round(performance.now() - start)}ms; bound=${VITE_WARMUP_BOUND_MS + VITE_WARMUP_CLEANUP_BOUND_MS}ms`,
+    );
+    if (failure !== undefined) {
+      if (signal?.aborted && failure === signal.reason) throw failure;
+      const detail = warmEntryErrorDetail(failure);
+      throw new Error(`${report}\n${detail}`, { cause: failure });
+    }
+  }
+}
+
+/** Standalone callers own one server; setup sequences use an explicit owner. */
+export async function warmViteEntry(
+  origin: string,
+  entry: Entry = "desktop",
+  signal?: AbortSignal,
+): Promise<void> {
+  const owner = new ViteWarmupOwner();
+  let failure: unknown;
+  try {
+    await owner.warm(origin, entry, signal);
+  } catch (error) {
+    failure = error;
+  }
+  try {
+    await owner.close();
+  } catch (error) {
+    failure =
+      failure === undefined
+        ? error
+        : new AggregateError(
+            [failure, error],
+            "warm-entry and owner cleanup failed",
+          );
+  }
+  if (failure !== undefined) throw failure;
+}
+
+export async function warmPhoneVite(
+  origin: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  const owner = new ViteWarmupOwner();
+  let failure: unknown;
+  try {
+    await owner.warm(origin, "phone", signal);
+    await owner.warm(origin, "phone-desktop", signal);
+  } catch (error) {
+    failure = error;
+  }
+  try {
+    await owner.close();
+  } catch (error) {
+    failure =
+      failure === undefined
+        ? error
+        : new AggregateError(
+            [failure, error],
+            "phone warm-entry and owner cleanup failed",
+          );
+  }
+  if (failure !== undefined) throw failure;
+}

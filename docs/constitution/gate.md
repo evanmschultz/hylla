@@ -120,8 +120,9 @@ CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job> CARGO_BUILD_JOBS=4 \
   area's front-end unit tests, and the typecheck. Run it before anything goes remote.
 - The heavy tiers that a hosted job runs are skipped locally, each named "on the pull request's CI"
   with the job that runs it: `tauri-test` and `mobile-test` (`tauri-suites`), `foundation`
-  (`test`), and `e2e` (`e2e`: on a pull request only the Playwright project `webkit-1280x800`, on
-  Linux; the whole matrix runs weekly in `e2e-full`, DL-716 item 3). Coverage runs weekly.
+  (`test`), and `e2e` (`e2e`: on a pull request the Playwright project `webkit-1280x800` plus the
+  warm-entry setup controls, on Linux; the whole browser matrix runs weekly in `e2e-full`,
+  DL-716 item 3). Coverage runs weekly.
 - `real-app` is heavy too, but it drives the macOS desktop app, which no hosted Linux job can run.
   It stays in the local gate and says so, because a check no gate runs is not one.
 - To run a heavy tier locally on demand: `GATE_HEAVY=tauri-test,foundation` (or `all`) before the
@@ -228,6 +229,9 @@ keeps the slot; queue output and timeout errors name the PIDs with that slot fil
   There, a test that passes only on Playwright's CI retry fails the job and is named "flaky"
   (`--fail-on-flaky-tests`, `E2E_FAIL_ON_FLAKY` in `xtask/src/ci_job.rs`); it is never green.
   A change the map cannot place runs everything.
+- Every mapped e2e gate runs the warm-entry controls and expiry configs, locally and in hosted
+  CI. They run whole, with no browser-project, spec-path or shard filter. The expiry check waits
+  for the real **30-second** setup deadline; this cost is required, not an optional slow check.
 - Whether the recipe does the re-run and the narrowing itself is state: read `xtask/src/gate_map.rs`
   and the recipe below. Until it does, whoever runs the gate does both and names them in the result.
 
