@@ -148,11 +148,17 @@ _, err = attempt(lambda: dv.list_devices(absent))
 check("an absent simctl raises rather than reporting an empty fleet",
       isinstance(err, dv.DeviceError), repr(err))
 
+DUO = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"
 good = Fake({("xcrun", "simctl", "list"): (0, json.dumps(
-    {"devices": {"iOS 27.0": [{"name": "A", "udid": "U-A", "state": "Booted", "isAvailable": True}]}}), "")})
-check("a well-formed listing is parsed into one device",
+    {"devices": {"iOS 27.0": [{"name": "A", "udid": "U-A", "state": "Booted", "isAvailable": True},
+                              {"name": "B", "udid": "U-B", "state": "Booted", "isAvailable": True,
+                               "deviceTypeIdentifier": DUO}]}}), "")})
+check("a well-formed listing is parsed, each device with its type (empty when simctl gives none)",
       dv.list_devices(good) == [{"name": "A", "udid": "U-A", "state": "Booted",
-                                 "runtime": "iOS 27.0", "available": True}], str(dv.list_devices(good)))
+                                 "runtime": "iOS 27.0", "available": True, "type": ""},
+                                {"name": "B", "udid": "U-B", "state": "Booted",
+                                 "runtime": "iOS 27.0", "available": True, "type": DUO}],
+      str(dv.list_devices(good)))
 
 mk = Fake({("xcrun", "simctl", "create"): (0, "U-NEW\n", ""),
            ("xcrun", "simctl", "boot"): (1, "", "boot failed")})
@@ -264,6 +270,24 @@ killed = []
 rep = dv.companion_sweep(dry_run=True, companions=found, devices=COMP_DEVICES, kill=killed.append)
 check("--dry-run stops no companion and still reports it",
       killed == [] and len(rep["deleted"]) == 1, f"{killed} {rep['deleted']}")
+
+OTHER_GONE = "0C1C2D3E-0000-4000-8000-00000000DEAD"
+two_gone = found + [{"pid": 507, "udid": OTHER_GONE}]
+killed = []
+rep = dv.companion_sweep(companions=two_gone, devices=COMP_DEVICES, kill=killed.append,
+                         only_udids=[GONE])
+check("only_udids stops only those simulators' companions, not another orphan",
+      killed == [501], str(killed))
+killed = []
+rep = dv.companion_sweep(dry_run=True, companions=found, kill=killed.append,
+                         devices=COMP_DEVICES + [dev("cas-sim-x-1", GONE, "Shutdown")],
+                         only_udids=[GONE])
+check("a dry run counts only_udids gone, so it says the companion a real release stops",
+      killed == [] and [label for label, _ in rep["deleted"]] == [
+          f"idb_companion pid 501 ({GONE})"], str(rep))
+check("only_udids naming no live companion reads no device list",
+      dv.companion_sweep(companions=found, only_udids=[OTHER_GONE],
+                         runner=Fake({}))["deleted"] == [], "")
 
 _, err = attempt(lambda: dv.companion_sweep(
     runner=Fake({("ps", "-Ao"): (0, PS, ""), ("xcrun", "simctl"): (1, "", "simctl broke")})))

@@ -7,7 +7,8 @@
 //!
 //! A suite that has a real tier behind a stand-in (DL-435) must RUN it here: this step sets
 //! [`REQUIRE_VAR`], and such a suite fails where it would otherwise print SKIP. Every SKIP line any
-//! suite still prints is named again at the end, so none reads as a pass.
+//! suite still prints is named again at the end, so none reads as a pass. Before the suites, on
+//! macOS, [`SHARED_APP`] brings main's shared desktop up to date for the pair suite's shared tier.
 
 use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
@@ -21,6 +22,35 @@ pub const DIR: &str = ".claude/tools";
 
 /// Tells a suite the gate selected it, so its real tier must run (`lanes_declare_test.py`).
 pub const REQUIRE_VAR: &str = "XTASK_TOOL_SUITES_REQUIRE_REAL";
+
+/// Brings `main`'s shared wdio desktop up to date before the suites run: `lanes_pair_test.py`'s
+/// shared tier runs on it, and under [`REQUIRE_VAR`] fails where it is stale, so without this step
+/// the tier would run only when someone happened to have built it. The verb builds only when main
+/// moved or a product is missing, inside the gate's own run-queue budget.
+pub const SHARED_APP: [&str; 5] = [
+    "-B",
+    ".claude/tools/lanes.py",
+    "shared-app",
+    "--base",
+    "main",
+];
+
+/// Runs [`SHARED_APP`] in `root`; its failure names what it leaves without a desktop.
+pub fn shared_app(root: &Path) -> Result<()> {
+    println!("\n▶ python3 {}", SHARED_APP.join(" "));
+    let status = Command::new("python3")
+        .args(SHARED_APP)
+        .current_dir(root)
+        .status()
+        .context("failed to spawn python3 for lanes.py shared-app")?;
+    if !status.success() {
+        bail!(
+            "lanes.py shared-app ({status}): main's shared desktop is not current, so \
+             lanes_pair_test's shared tier cannot run"
+        );
+    }
+    Ok(())
+}
 
 /// Every `*_test.py` in [`DIR`], sorted. None found is an error: an empty or unreadable
 /// directory must not pass as "every suite green".
@@ -93,7 +123,21 @@ pub fn check(root: &Path) -> Result<()> {
         bail!("python3 is not the pinned interpreter: {}", PYTHON.hint);
     }
     let all = suites(root)?;
-    let report = run(root, &all)?;
+    // The lanes suites need macOS and skip elsewhere, and so does the desktop they would run on.
+    let shared = if cfg!(target_os = "macos") {
+        shared_app(root).err()
+    } else {
+        None
+    };
+    let mut report = run(root, &all)?;
+    if !cfg!(target_os = "macos") {
+        report
+            .skips
+            .push("SKIP the shared-app step: main's shared desktop needs macOS".to_owned());
+    }
+    if let Some(e) = shared {
+        report.failed.push(format!("{e:#}"));
+    }
     if !report.skips.is_empty() {
         println!(
             "\n{} SKIP line(s) in the tool suites — named; not a pass for these:\n  {}",
@@ -187,6 +231,38 @@ mod tests {
             report.failed[0].starts_with(".claude/tools/real_test.py"),
             "{report:?}"
         );
+    }
+
+    /// A root whose `lanes.py` records its argv in `argv.txt` and exits `code`.
+    fn fake_lanes(code: i32) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(DIR)).unwrap();
+        std::fs::write(
+            dir.path().join(DIR).join("lanes.py"),
+            format!(
+                "import sys\nopen('argv.txt', 'w').write(' '.join(sys.argv[1:]))\nsys.exit({code})\n"
+            ),
+        )
+        .unwrap();
+        dir
+    }
+
+    /// The shared-app step asks `lanes.py` for main's shared desktop, from the root.
+    #[test]
+    fn the_shared_app_step_asks_lanes_for_mains_desktop() {
+        let dir = fake_lanes(0);
+        shared_app(dir.path()).unwrap();
+        let argv = std::fs::read_to_string(dir.path().join("argv.txt")).unwrap();
+        assert_eq!(argv, "shared-app --base main");
+    }
+
+    /// A shared-app build that fails is a failure, naming the tier it leaves without a desktop.
+    #[test]
+    fn a_failed_shared_app_step_fails() {
+        let dir = fake_lanes(4);
+        let err = format!("{:#}", shared_app(dir.path()).unwrap_err());
+        assert!(err.contains("lanes.py shared-app"), "{err}");
+        assert!(err.contains("shared tier cannot run"), "{err}");
     }
 
     /// Every SKIP line is kept with the suite that printed it, and a skip alone fails nothing.

@@ -27,6 +27,10 @@
                                                        or one is missing; print their dir, for a
                                                        direct HYLLA_E2E_PREBUILT_DIR run (heavy:
                                                        run it through `run`)
+    python3 -B lanes.py shared-app [--base main]     build <base>'s shared wdio desktop if <base>
+                                                       moved or a product is missing; print its
+                                                       dir. `cargo xtask tool-suites` runs it first,
+                                                       for lanes_pair_test's shared tier (heavy)
     python3 -B lanes.py graph <job>                    rebuild the lane's own graphify graph
     python3 -B lanes.py cli <job>                      build the lane's `hylla`; print how to run it
     python3 -B lanes.py app <job> [--no-launch] [--wdio] [--backend auto|main|lane] [--env K=V]...
@@ -49,6 +53,9 @@
     python3 -B lanes.py pair <job> --port <webdriver port> [--declare full-app] [--udid U]
                                    [--shot <png>] [--lane <checkout>]
                                                        pair the lane simulator to the lane desktop
+    python3 -B lanes.py tap <job> --label <accessibility label> [--role R] [--udid U]
+                                                       tap the ONE element with that label on the
+                                                       lane simulator; zero or several tap nothing
     python3 -B lanes.py board-seed <job> <batch.json> [--attach <file>]... [--attach-card <key>]
                                                        put test cards on the lane test app's board;
                                                        a relative <batch.json> is read from
@@ -1031,6 +1038,85 @@ def rewrite_baked(target, set_name):
     return rewritten
 
 
+def _profile_dirs(target):
+    """Every profile dir in `target`: `debug`, `release`, and the same under each target triple."""
+    for top in sorted(os.listdir(target)):
+        for profile in ((top,) if top in ("debug", "release") else
+                        tuple(os.path.join(top, p) for p in ("debug", "release"))):
+            if os.path.isdir(os.path.join(target, profile, "deps")):
+                yield os.path.join(target, profile)
+
+
+def _env_deps(path):
+    """The `# env-dep:NAME=VALUE` values of one dep-info file, unescaped as rustc escapes them;
+    None when the file does not decode."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except UnicodeDecodeError:
+        return None
+    values = []
+    for line in lines:
+        if line.startswith("# env-dep:"):
+            _, sep, value = line[len("# env-dep:"):].partition("=")
+            if sep:
+                values.append(re.sub(r"\\(.)", lambda m: {"n": "\n", "r": "\r"}.get(m[1], m[1]),
+                                     value))
+    return values
+
+
+def drop_stale_env_units(target, checkout):
+    """In `target`, a clone, delete the fingerprint of every unit that baked an absolute path the
+    lane cannot reach: under the dir its dep-info says it was built in, or gone. Returns (dropped,
+    units).
+
+    rustc records each `env!` value in the unit's dep-info, and cargo keeps a unit fresh across
+    the clone, so a test kept from the seed would spawn `CARGO_BIN_EXE_*` in the dir the seed's
+    swap renamed away; OUT_DIR and CARGO_MANIFEST_DIR go the same way. A value in the clone or the
+    lane's checkout is current, and a live outside path (the registry) is shared. A dep-info that
+    does not decode drops its unit: a rebuild is the safe failure. A unit to drop with no single
+    fingerprint dir of its own is refused, since then nothing would rebuild it.
+    """
+    target, checkout = os.path.abspath(target), os.path.abspath(checkout)
+    dropped = units = 0
+    for profile in _profile_dirs(target):
+        deps, prints = os.path.join(profile, "deps"), os.path.join(profile, ".fingerprint")
+        owners, gone = {}, set()
+        for name in (os.listdir(prints) if os.path.isdir(prints) else ()):
+            owners.setdefault(name.rpartition("-")[2], []).append(name)
+        for name in sorted(os.listdir(deps)):
+            if not name.endswith(".d"):
+                continue
+            units += 1
+            path = os.path.join(deps, name)
+            values = _env_deps(path)
+            if values is not None:
+                with open(path, encoding="utf-8") as fh:
+                    built = fh.readline().partition(": ")[0]
+                # rustc names the dep-info itself first, at the path it was built at.
+                tail = os.sep + os.path.relpath(path, target)
+                old = built[:-len(tail)] + os.sep if built.endswith(tail) else None
+                stale = [v for v in values if os.path.isabs(v)
+                         and not any(v == r or v.startswith(r + os.sep) for r in (target, checkout))
+                         and ((old and v.startswith(old)) or not os.path.exists(v))]
+                if not stale:
+                    continue
+            unit = name[:-len(".d")].rpartition("-")[2]
+            if unit in gone:
+                continue
+            mine = owners.get(unit, [])
+            if len(mine) != 1:
+                raise LaneError(f"{path} names a path the lane cannot reach, but {prints} holds "
+                                f"{len(mine)} fingerprint dirs for it, not one; refusing to call "
+                                "the clone fresh")
+            fingerprint = os.path.join(prints, mine[0])
+            reap._confine(fingerprint)
+            shutil.rmtree(fingerprint)
+            gone.add(unit)
+            dropped += 1
+    return dropped, units
+
+
 def _exported_files(output, old_out):
     """Paths, relative to OUT_DIR, of the files a build script's `output` exports as metadata
     (`cargo:KEY=VALUE`, `cargo::metadata=KEY=VALUE`) inside `old_out`."""
@@ -1115,8 +1201,9 @@ def prepare_inputs(checkout, target, set_name, preparing=False):
                  follow_symlinks=False)
         kept += same
     rewrite_baked(target, set_name)
+    dropped, units = drop_stale_env_units(target, checkout)
     os.unlink(pending)
-    return kept, len(current) - kept
+    return kept, len(current) - kept, dropped, units
 
 
 def clean_local(checkout, target, set_name):
@@ -1242,8 +1329,9 @@ def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main", o
         # no target dir still lands in the lane's own dir.
         _say(f"ok tauri: pinned in {reap.write_cargo_pin(lane, targets['tauri'])}")
     for s, t in targets.items():
-        kept, changed = prepare_inputs(lane, t, s, preparing=True)
-        _say(f"ok {s}: {kept} seed-identical inputs; {changed} changed inputs current")
+        kept, changed, dropped, units = prepare_inputs(lane, t, s, preparing=True)
+        _say(f"ok {s}: {kept} seed-identical inputs; {changed} changed inputs current; "
+             f"dropped {dropped} stale-path units of {units}")
     if pnpm:
         for sub, needed in (("app", "tauri" in sets or "workspace" in sets),
                             ("mobile", "mobile" in sets)):
@@ -1333,9 +1421,10 @@ def reseed(repo, job, sets=None, root=None, base="main"):
             raise LaneError(f"cargo clean left {target} in place; refusing to clone over it")
         with _seed_lock(root, exclusive=False):
             clone(seed_path(root, s), target, preparing=True)
-        kept, changed = prepare_inputs(lane, target, s, preparing=True)
+        kept, changed, dropped, units = prepare_inputs(lane, target, s, preparing=True)
         plan[s] = ("reseeded", f"{plan[s][1]} moved; cloned the current seed; "
-                               f"{kept} identical inputs, {changed} changed inputs current")
+                               f"{kept} identical inputs, {changed} changed inputs current; "
+                               f"dropped {dropped} stale-path units of {units}")
     _clear_owed(root, job, plan)
     return plan
 
@@ -1998,6 +2087,8 @@ def _shared_build(repo, root, base, set_name, target, products, may_build=True):
                     clone(seed_path(root, set_name), target)
                 clean_local(src, target, set_name)
                 rewrite_baked(target, set_name)
+                dropped, units = drop_stale_env_units(target, src)
+                _say(f"ok shared {set_name}: dropped {dropped} stale-path units of {units}")
                 stamp = {"seed": seed.get("built_at")}
                 todo = [(key, build) for key, _, build in products]
             for key, build in todo:
@@ -2846,6 +2937,28 @@ FACEID_MATCH = "com.apple.BiometricKit_Sim.pearl.match"
 # How long a label, a pair request or an enrolment may take to appear. Bounded: a step that never
 # happens is a failure, never a wait.
 PAIR_WAIT_S = 90
+# How long `describe-all` may keep saying the display is not settled before `find` fails loud.
+# idb_companion 1.7.6 itself waits about 5 s before a failing read returns (measured 5.4-5.6 s
+# on an iPhone Duo), so this holds two such reads plus margin; the reproduced window cleared on
+# the very next read every time. A display that is still not settled after it is broken, not slow.
+SETTLE_WAIT_S = 20
+# The gap between two reads: a failing read already waited about 5 s inside idb, and a good one
+# after a launch can show a 0-width frame for about 1 s, so a short gap finds the frame soon after
+# it is drawn without spinning on a read that fails at once.
+SETTLE_POLL_S = 0.5
+# What idb says while a simulator's display is still being set up: after a launch, or after an
+# iPhone Duo's hinge moves. Any other failure is real and is never retried.
+SETTLE_ERRORS = ("still changing", "no active integrated display",
+                 "named no frontmost application")
+# idb refuses a point outside the display it reads; met inside describe-all's frame, it means that
+# frame is wrong (a Duo reports its portrait size for a landscape display, or the cover's size
+# while its inner display is lit).
+OUT_OF_BOUNDS = "outside the display's point bounds"
+# An iPhone Duo draws on its cover display (1) while closed and its inner display (3) once open;
+# which display an unnamed `simctl io screenshot` captures has been seen both black and lit on an
+# open Duo, so the lit one is named.
+DUO_TYPE = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"
+DUO_COVER_DISPLAY, DUO_INNER_DISPLAY = 1, 3
 PHONE_CMD_TIMEOUT_S = 60
 # idb's describe-all cannot see WKWebView content; describe-point can, so the centre column is
 # walked at this step for an exact label, which survives a layout change fixed coordinates do not.
@@ -2903,6 +3016,46 @@ def lane_sim(job, root, udid=None, refused=PairRefused, runner=None):
     return mine[0]
 
 
+def _point_bounds(refusal):
+    """(width, height) an idb refusal names, as in "outside the display's point bounds (951.0 x
+    669.0)", or None when it names none."""
+    m = re.search(re.escape(OUT_OF_BOUNDS) + r" \(\s*([\d.]+)\s*x\s*([\d.]+)\s*\)", refusal)
+    if not m:
+        return None
+    try:
+        w, h = int(float(m.group(1))), int(float(m.group(2)))
+    except ValueError:
+        return None
+    return (w, h) if w > 0 and h > 0 else None
+
+
+def _centre(el):
+    """The middle of an element's frame, as idb taps it."""
+    f = el.get("frame") or {}
+    return (int(f["x"] + f["width"] / 2), int(f["y"] + f["height"] / 2))
+
+
+def _frame_key(el):
+    f = el.get("frame") or {}
+    return tuple(round(float(f.get(k) or 0), 1) for k in ("x", "y", "width", "height"))
+
+
+def _is_role(el, role):
+    """`role` names the element's kind as idb gives it: its type ("Button"), its AX role
+    ("AXButton") or its role description ("button"), in any case."""
+    want = role.strip().lower()
+    return any(want == str(el.get(k) or "").strip().lower()
+               for k in ("type", "role", "role_description"))
+
+
+def _described(el):
+    f = el.get("frame") or {}
+    kind = el.get("type") or el.get("role") or "?"
+    return (f"'{el.get('AXLabel')}' {kind} at "
+            + ",".join(f"{float(f.get(k) or 0):g}" for k in ("x", "y"))
+            + f" {float(f.get('width') or 0):g}x{float(f.get('height') or 0):g}")
+
+
 def _redact(text, link):
     """`text` with the pairing link, and each value in its fragment, replaced."""
     secrets = [link] + [v for kv in link.partition("#")[2].split("&")
@@ -2915,8 +3068,12 @@ def _redact(text, link):
 class Phone:
     """idb and simctl on ONE simulator: every call names its udid."""
 
-    def __init__(self, udid, sleep=time.sleep, clock=time.monotonic):
+    def __init__(self, udid, sleep=time.sleep, clock=time.monotonic, say=None):
         self.udid, self.sleep, self.clock = udid, sleep, clock
+        self.say = say or (lambda msg: print(f"lanes: {msg}", file=sys.stderr))
+        # What the last `find` walked, for a wait that ends without its label to name it.
+        self.last_walk = None
+        self.last_seen = []
 
     def _run(self, argv, shown=None):
         """stdout of `argv`; a failure raises naming `shown` (default argv), never the argv."""
@@ -2936,34 +3093,139 @@ class Phone:
     def simctl(self, *args):
         return self._run(["xcrun", "simctl", args[0], self.udid, *args[1:]])
 
-    def find(self, label):
-        """(x, y) of the element labelled exactly `label`, or None."""
-        try:
-            frame = json.loads(self.idb("describe-all"))[0]["frame"]
-            w, h = int(frame["width"]), int(frame["height"])
-        except (ValueError, LookupError, TypeError) as e:
-            raise LaneError(f"idb describe-all on {self.udid} gave no screen frame ({e})") from None
-        for y in range(0, h, LABEL_STEP_PX):
+    def describe_all(self):
+        """describe-all's list, the screen first, read again while idb says the display is still
+        settling or the screen's frame is empty, within SETTLE_WAIT_S; then fails loud."""
+        start = self.clock()
+        reads, why = 0, None
+        while True:
+            reads += 1
             try:
-                el = json.loads(self.idb("describe-point", str(w // 2), str(y)))
-            except (LaneError, ValueError):
-                continue
-            if isinstance(el, dict) and el.get("AXLabel") == label:
-                f = el.get("frame") or {}
-                return (int(f["x"] + f["width"] / 2), int(f["y"] + f["height"] / 2))
+                out = self.idb("describe-all")
+            except LaneError as e:
+                if not any(s in str(e) for s in SETTLE_ERRORS):
+                    raise
+                why = str(e)
+            else:
+                try:
+                    listed = json.loads(out)
+                    frame = listed[0]["frame"]
+                    w, h = int(frame["width"]), int(frame["height"])
+                except (ValueError, LookupError, TypeError) as e:
+                    raise LaneError(f"idb describe-all on {self.udid} gave no screen frame "
+                                    f"({e})") from None
+                if w > 0 and h > 0:
+                    if reads > 1:
+                        self.say(f"{self.udid}'s display settled after {reads - 1} retried "
+                                 f"read(s), {self.clock() - start:.1f}s; the last said: {why}")
+                    return listed
+                why = f"describe-all exited 0 with a {w}x{h} frame"
+            if self.clock() - start >= SETTLE_WAIT_S:
+                raise LaneError(f"the display of {self.udid} did not settle within "
+                                f"{SETTLE_WAIT_S}s ({reads} reads); the last said: {why}")
+            self.sleep(SETTLE_POLL_S)
+
+    def frame(self, listed=None):
+        """(width, height) of the screen describe-all reports (`describe_all`)."""
+        frame = (listed or self.describe_all())[0]["frame"]
+        return int(frame["width"]), int(frame["height"])
+
+    def find(self, label, expected=False):
+        """(x, y) of the element labelled exactly `label`, or None, which is said unless the
+        caller `expected` it."""
+        for el in self._column():
+            if el.get("AXLabel") == label:
+                return _centre(el)
+        if not expected:
+            self.say(f"'{label}' is not on {self.udid}: walked {self.last_walk}")
         return None
+
+    def matches(self, label, role=None):
+        """Every element labelled exactly `label`, and of `role` when it is named, that
+        describe-all lists or the centre column's walk meets: describe-all sees native views (a
+        system prompt), only the walk sees web content. One element both meet is one match."""
+        listed = self.describe_all()
+        found, seen = {}, set()
+        for el in [*listed[1:], *self._column(listed)]:
+            if not isinstance(el, dict) or not el.get("AXLabel"):
+                continue
+            seen.add(str(el["AXLabel"]))
+            if el["AXLabel"] == label and (role is None or _is_role(el, role)):
+                found.setdefault(_frame_key(el), el)
+        # For a refusal to name what is there instead.
+        self.last_seen = sorted(seen)
+        return list(found.values())
+
+    def _column(self, listed=None):
+        """Each element describe-point names down the screen's centre column, every
+        LABEL_STEP_PX, the frame corrected once when idb proves it wrong; once walked whole,
+        `last_walk` says what was walked."""
+        w, h = self.frame(listed)
+        wrong = None
+        while True:
+            x, refused = w // 2, None
+            for y in range(0, h, LABEL_STEP_PX):
+                try:
+                    el = json.loads(self.idb("describe-point", str(x), str(y)))
+                except LaneError as e:
+                    if OUT_OF_BOUNDS in str(e):
+                        refused = str(e)
+                        break
+                    continue
+                except ValueError:
+                    continue
+                if isinstance(el, dict):
+                    yield el
+            if refused is None:
+                break
+            bounds = _point_bounds(refused)
+            if wrong is not None or (bounds or (h, w)) == (w, h):
+                raise LaneError(f"idb refused a point inside the frame it gave for {self.udid} "
+                                f"({w}x{h}" + (f", corrected from {wrong}" if wrong else "")
+                                + f"), and no other frame fits: {refused}")
+            wrong = f"{w}x{h}"
+            w, h = bounds or (h, w)
+            self.say(f"describe-all's frame {wrong} for {self.udid} is wrong: idb's display is "
+                     f"{w}x{h} (" + ("the bounds its refusal names" if bounds
+                                     else "swapped, as its refusal names none") + ")")
+        self.last_walk = (f"frame {w}x{h}" + (f" (corrected from {wrong})" if wrong else "")
+                          + f", {len(range(0, h, LABEL_STEP_PX))} points down x={w // 2} every "
+                          f"{LABEL_STEP_PX}px")
+
+    def hinge(self):
+        """An iPhone Duo's fold angle, 0 closed to 180 flat."""
+        out = self._run(["idb", "hinge", "--udid", self.udid, "--json"])
+        try:
+            return float(json.loads(out)["angle"])
+        except (ValueError, LookupError, TypeError) as e:
+            raise LaneError(f"idb hinge on {self.udid} gave no angle ({e}): {out.strip()!r}") \
+                from None
+
+    def screenshot(self, path, device_type):
+        """Capture the lit display to `path`; returns how it was chosen, or None for a phone with
+        one display."""
+        if device_type != DUO_TYPE:
+            self.simctl("io", "screenshot", path)
+            return None
+        angle = self.hinge()
+        display = DUO_COVER_DISPLAY if angle == 0 else DUO_INNER_DISPLAY
+        self.simctl("io", "screenshot", f"--display={display}", path)
+        return f"display {display}, hinge {angle:g}"
 
     def tap(self, at):
         self.idb("tap", str(at[0]), str(at[1]))
 
     def wait_tap(self, label):
+        # Each miss is said: a label that is late (a launch) reads differently from one that is
+        # hidden for good (the lock screen), and only the lines show which.
         deadline = self.clock() + PAIR_WAIT_S
         while True:
             at = self.find(label)
             if at is not None:
                 return self.tap(at)
             if self.clock() >= deadline:
-                raise LaneError(f"'{label}' never appeared on {self.udid} within {PAIR_WAIT_S}s")
+                raise LaneError(f"'{label}' never appeared on {self.udid} within {PAIR_WAIT_S}s "
+                                f"(last walked {self.last_walk})")
             self.sleep(1)
 
     def text(self, secret):
@@ -3003,13 +3265,46 @@ def _unlock_at(wd, phone, new_ids, sleep=time.sleep, clock=time.monotonic):
             raise LaneError(f"remote_connections answered {live!r}, not a list")
         if any(isinstance(c, dict) and c.get("deviceId") in new_ids for c in live):
             return None
-        at = phone.find(UNLOCK_BUTTON)
+        # No Unlock is expected while the phone may already be dialling; the timeout names it.
+        at = phone.find(UNLOCK_BUTTON, expected=True)
         if at is not None:
             return at
         if clock() >= deadline:
             raise LaneError(f"the paired phone neither showed '{UNLOCK_BUTTON}' nor connected "
-                            f"within {PAIR_WAIT_S}s")
+                            f"within {PAIR_WAIT_S}s (last walked {phone.last_walk})")
         sleep(1)
+
+
+class TapRefused(LaneError):
+    """Nothing was tapped: the simulator is not provably the job's, or the label names no one
+    element."""
+
+
+def tap(job, label, role=None, udid=None, root=None, out=_say):
+    """Tap the one element labelled exactly `label` (of `role`, when named) on `job`'s lane
+    simulator, at its centre, and say what was tapped. Zero or several matches tap nothing: a tap
+    is verifiable only when its target is one named element."""
+    try:
+        lanetest.check_job(job)
+    except (lanetest.LaneTestError, reap.ReapError) as e:
+        raise TapRefused(str(e)) from None
+    root = reap._root(root)
+    sim = lane_sim(job, root, udid, refused=TapRefused)
+    phone = Phone(sim["udid"])
+    got = phone.matches(label, role)
+    which = f"'{label}'" + (f" of role {role}" if role else "")
+    if not got:
+        raise TapRefused(f"no element {which} on {sim['udid']}: describe-all and the walk "
+                         f"({phone.last_walk}) saw " + (", ".join(repr(s) for s in phone.last_seen)
+                                                        or "no labelled element"))
+    if len(got) > 1:
+        raise TapRefused(f"{len(got)} elements match {which} on {sim['udid']}: "
+                         + "; ".join(_described(el) for el in got)
+                         + ("" if role else "; name one with --role"))
+    at = _centre(got[0])
+    phone.tap(at)
+    out(f"tapped {_described(got[0])} at ({at[0]}, {at[1]}) on {sim['udid']} ({sim['name']})")
+    return {"udid": sim["udid"], "at": at, "element": got[0]}
 
 
 def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None, out=_say,
@@ -3086,8 +3381,9 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
         # The field masks the link and it is a one-time secret, so nothing else on the phone holds
         # it, and nothing here prints it.
         phone.text(link)
-        # The first tap can land in iOS's own keyboard tutorial; one tap dismisses it.
-        at = phone.find(PAIR_OPTIONAL)
+        # The first tap can land in iOS's own keyboard tutorial; one tap dismisses it. Usually it
+        # is not there, so its absence is expected and not said.
+        at = phone.find(PAIR_OPTIONAL, expected=True)
         if at is not None:
             phone.tap(at)
         phone.wait_tap(PAIR_BUTTON)
@@ -3123,8 +3419,8 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
         if shot:
             sleep(SHOT_SETTLE_S)
             shot = os.path.abspath(shot)
-            phone.simctl("io", "screenshot", shot)
-            out(f"READ THIS SCREENSHOT: {shot}")
+            how = phone.screenshot(shot, sim.get("type"))
+            out(f"READ THIS SCREENSHOT: {shot}" + (f" ({how})" if how else ""))
     except LaneError as e:
         raise LaneError(_redact(str(e), link) if link else str(e)) from None
     finally:
@@ -3440,6 +3736,11 @@ INTERRUPT_GRACE_S = 2.0
 # read no env var, so app/playwright.config.ts and app/stryker.config.mjs read these two.
 BUDGET_VARS = ("CARGO_BUILD_JOBS", "NEXTEST_TEST_THREADS", "PLAYWRIGHT_WORKERS",
                "STRYKER_CONCURRENCY", "RUST_TEST_THREADS")
+# A tool whose own default is under the cores: the budget may only lower it, never raise it, so a
+# run alone keeps the load the tool had before it was queued. Playwright's default is half the
+# logical cores (TestConfig.workers); Stryker's is the 4 app/stryker.config.mjs falls back to.
+TOOL_DEFAULTS = {"PLAYWRIGHT_WORKERS": lambda cores: max(1, cores // 2),
+                 "STRYKER_CONCURRENCY": lambda cores: 4}
 
 
 def run_budget(holders, cores=None):
@@ -3456,13 +3757,17 @@ def run_budget(holders, cores=None):
 
 
 def apply_budget(env, budget, job, out, cores=None):
-    """Set every BUDGET_VARS name in `env` to `budget`. A caller's lower value stands and is said;
-    a higher one is capped and said; one that is no count is refused."""
+    """Set every BUDGET_VARS name in `env` to `budget`, or to the tool's own lower default
+    (TOOL_DEFAULTS), which is said. A caller's value within the budget stands and is said; a
+    higher one is capped and said; one that is no count is refused."""
     cores = cores or os.cpu_count() or 1
     for name in BUDGET_VARS:
         raw = (env.get(name) or "").strip()
         if not raw:
-            env[name] = str(budget)
+            own = TOOL_DEFAULTS[name](cores) if name in TOOL_DEFAULTS else budget
+            if own < budget:
+                out(f"run {job}: {name}={own}, the tool's own default, under the budget {budget}")
+            env[name] = str(min(own, budget))
             continue
         # nextest reads `num-cpus` as every core.
         asked = cores if name == "NEXTEST_TEST_THREADS" and raw == "num-cpus" else (
@@ -4328,6 +4633,10 @@ def main(argv):
                                            "or one is missing, then print the dir holding them "
                                            f"(what {E2E_PREBUILT_VAR} names)")
     se.add_argument("--base", default="main")
+    sa = sub.add_parser("shared-app", help="build <base>'s shared wdio desktop when <base> moved "
+                                           "or a product is missing, then print its dir (what "
+                                           "lanes_pair_test's shared tier runs on)")
+    sa.add_argument("--base", default="main")
     pd = sub.add_parser("pdfium-dir", help="print the pdfium dir the gate hands its tests: the "
                                            "integration checkout's vendor/pdfium/lib")
     pd.add_argument("--checkout", help="default the checkout this tool lives in")
@@ -4388,6 +4697,12 @@ def main(argv):
     pp.add_argument("--lane", metavar="CHECKOUT",
                     help="with --declare: the checkout the app was built from; default the job's "
                          "worktree")
+    t = sub.add_parser("tap", help="tap the one element of the job's lane simulator that has "
+                                   "this accessibility label")
+    t.add_argument("job")
+    t.add_argument("--label", required=True, help="the element's accessibility label, exactly")
+    t.add_argument("--role", help="its kind, e.g. button: idb's type, AX role or role description")
+    t.add_argument("--udid", help="the lane simulator, when the job has more than one")
     b = sub.add_parser("board-seed", help="put test cards on the job's lane test app's board")
     b.add_argument("job")
     b.add_argument("batch", help="JSON list of hylla_board_batch items, or {\"items\": [...]}; "
@@ -4525,6 +4840,9 @@ def main(argv):
     if args.cmd == "shared-e2e":
         print(shared_e2e(repo, base=args.base))
         return 0
+    if args.cmd == "shared-app":
+        print(shared_app(repo, True, base=args.base)[0])
+        return 0
     if args.cmd == "hooks" and args.action == "check":
         problems = hooks_problems(repo)
         print("\n".join(problems) or "lane hooks installed (after-merge, lease, graph rebuild)")
@@ -4609,6 +4927,9 @@ def main(argv):
         pair(lane_checkout(repo, args.job, args.lane), args.job, args.port,
              declare_list=args.declare_list, udid=args.udid, shot=args.shot)
         return 0
+    if args.cmd == "tap":
+        tap(args.job, args.label, role=args.role, udid=args.udid)
+        return 0
     if args.cmd == "board-seed":
         got = board_seed(args.job, args.batch, args.attach, args.attach_card)
         for card in got["cards"]:
@@ -4634,6 +4955,9 @@ if __name__ == "__main__":
         sys.exit(3)
     except PairRefused as e:
         print(f"lanes: pair refused: {e}", file=sys.stderr)
+        sys.exit(3)
+    except TapRefused as e:
+        print(f"lanes: tap refused: {e}", file=sys.stderr)
         sys.exit(3)
     except (LaneError, reap.ReapError, lanetest.LaneTestError, worktrees.WorktreeError,
             focus.FocusError, lanegraph.GraphError) as e:

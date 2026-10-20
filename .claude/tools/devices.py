@@ -125,7 +125,8 @@ def parse_sim(name):
 
 
 def list_devices(runner=None):
-    """[{name, udid, state, runtime, available}] from simctl; raises when the listing is unusable."""
+    """[{name, udid, state, runtime, available, type}] from simctl, `type` its device type
+    identifier ("" when simctl gives none); raises when the listing is unusable."""
     code, out, err = _run(["xcrun", "simctl", "list", "devices", "--json"], runner)
     if code != 0:
         raise DeviceError(f"simctl list devices: {(err or out).strip()}")
@@ -140,7 +141,8 @@ def list_devices(runner=None):
         for d in entries:
             devices.append({"name": d.get("name", ""), "udid": d.get("udid", ""),
                             "state": d.get("state", ""), "runtime": runtime,
-                            "available": bool(d.get("isAvailable", True))})
+                            "available": bool(d.get("isAvailable", True)),
+                            "type": d.get("deviceTypeIdentifier", "")})
     return devices
 
 
@@ -185,8 +187,10 @@ def _delete_device(udid, runner=None):
 
 
 def sim_sweep(dry_run=False, runner=None, live=alive, devices=None, only_job=None):
-    """Delete every `cas-sim-*` device whose owning job is gone. Returns a report."""
-    report = {"deleted": [], "kept": [], "failed": [], "notes": [], "dry_run": dry_run}
+    """Delete every `cas-sim-*` device whose owning job is gone. Returns a report; its `udids`
+    are the devices deleted."""
+    report = {"deleted": [], "kept": [], "failed": [], "notes": [], "dry_run": dry_run,
+              "udids": []}
     for d in list_devices(runner) if devices is None else devices:
         label = f"{d['name']} ({d['udid']}) [{d['state']}]"
         if only_job is None:
@@ -209,6 +213,7 @@ def sim_sweep(dry_run=False, runner=None, live=alive, devices=None, only_job=Non
             continue
         if dry_run:
             report["deleted"].append((label, why))
+            report["udids"].append(d["udid"])
             continue
         try:
             _delete_device(d["udid"], runner)
@@ -216,6 +221,7 @@ def sim_sweep(dry_run=False, runner=None, live=alive, devices=None, only_job=Non
             report["failed"].append((label, str(e)))
             continue
         report["deleted"].append((label, why))
+        report["udids"].append(d["udid"])
     return report
 
 
@@ -271,15 +277,25 @@ def _terminate(pid):
         raise DeviceError(f"kill {pid}: {e}") from None
 
 
-def companion_sweep(dry_run=False, runner=None, companions=None, devices=None, kill=_terminate):
+def companion_sweep(dry_run=False, runner=None, companions=None, devices=None, kill=_terminate,
+                    only_udids=None):
     """Stop every idb_companion bound to a simulator that no longer exists. Returns a report.
+
+    `only_udids` limits it to those simulators' companions: a release answers for the devices it
+    deleted, and a dry run counts them gone though they still exist.
 
     The device list is read AFTER the process list: a simulator created in between then reads as
     existing, so the race keeps a companion and never reaps a live one.
     """
     report = {"deleted": [], "kept": [], "failed": [], "notes": [], "dry_run": dry_run}
     found = list_companions(runner) if companions is None else companions
+    if only_udids is not None:
+        found = [c for c in found if c["udid"] in only_udids]
+        if not found:
+            return report
     udids = {d["udid"] for d in (list_devices(runner) if devices is None else devices)}
+    if only_udids is not None and dry_run:
+        udids -= set(only_udids)
     for c in found:
         label = f"{_COMPANION} pid {c['pid']} ({c['udid'] or 'no udid'})"
         action, why = companion_verdict(c, udids)
