@@ -1,5 +1,4 @@
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
-import { spawn, type ChildProcess } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { createServer as createHttpServer, type Server } from "node:http";
 import { createConnection, createServer } from "node:net";
@@ -9,6 +8,7 @@ import { fileURLToPath } from "node:url";
 // The shipped DTOs, not a local copy: a copy drifts silently from the types the
 // panel itself is written against.
 import type { AlgoModelSetting, ModelSettingWire } from "@/lib/hylla";
+import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { DEVSERVER, pinnedBinary } from "../e2e-bins";
 import { collectBrowserErrors } from "./console-collectors";
 import { pickOption } from "./select-option";
@@ -517,6 +517,8 @@ async function installTauriBridge(page: Page): Promise<void> {
       switch (cmd) {
         case "hylla_model_settings_list":
           return (await checked(`${backend}/model_settings`)).json();
+        case "hylla_provider_settings_list":
+          return (await checked(`${backend}/provider_settings`)).json();
         case "hylla_model_settings_upsert": {
           const createOnly =
             payload?.createOnly === true ? "?create_only=true" : "";
@@ -585,10 +587,14 @@ function collectPrefixedBrowserErrors(page: Page): string[] {
 }
 
 /** Only the named model-settings request/status is expected; all else is loud. */
-function unexpectedErrors(errors: string[], expected: RegExp): string[] {
+function unexpectedErrors(
+  errors: string[],
+  expected: RegExp,
+  paths = ["/model_settings"],
+): string[] {
   return errors.filter(
     (message) =>
-      !(message.includes("/model_settings") && expected.test(message)),
+      !(paths.some((path) => message.includes(path)) && expected.test(message)),
   );
 }
 
@@ -773,6 +779,120 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
   test.afterAll(async () => {
     test.setTimeout(30_000);
     if (backend) await backend.dispose();
+  });
+
+  test("provider settings load without a null-list alert", async ({
+    page,
+  }, info) => {
+    await openModels(page);
+    await expect(page.getByTestId("embed-route-empty")).toBeVisible();
+    await expect(page.getByTestId("embed-route-load-error")).toHaveCount(0);
+    await page.screenshot({
+      path: info.outputPath("models-provider-list.png"),
+      fullPage: true,
+    });
+  });
+
+  test("a stored provider loads its fields into the embedding route", async ({
+    page,
+  }, info) => {
+    const providerId = freshAlgoId(info, "provider");
+    const model = `${providerId}/embedding-model`;
+    try {
+      await test.step("seed provider and embedding model through the real backend", async () => {
+        const provider = await page.request.post(
+          `${backend.origin}/provider_settings`,
+          {
+            data: {
+              provider_id: providerId,
+              setting: {
+                base_url: "https://models.example.test/v1",
+                auth_mode: "api_key",
+                key_env_var: "MODELSTUB_API_KEY",
+                timeout_ms: 37000,
+                connect_timeout_ms: 6000,
+              },
+              updated_at: 0,
+            },
+          },
+        );
+        expect(provider.status(), await provider.text()).toBe(204);
+        const seeded = await page.request.post(
+          `${backend.origin}/model_settings`,
+          {
+            data: {
+              algo_id: "embed_content",
+              setting: {
+                model,
+                embedding_dim: 1536,
+                fallback_policy: "reject",
+              },
+              updated_at: 0,
+            },
+          },
+        );
+        expect(seeded.status(), await seeded.text()).toBe(204);
+      });
+      await test.step("show the stored provider in the route summary", async () => {
+        await openModels(page);
+        const summary = page.getByTestId("embed-route-summary");
+        await expect(summary).toContainText(model);
+        await expect(summary).toContainText("https://models.example.test/v1");
+        await expect(summary).toContainText("MODELSTUB_API_KEY");
+        await expect(summary).toContainText("1536");
+      });
+      await test.step("open the stored route form", async () => {
+        await page.getByTestId("embed-route-edit").click();
+        await expect(page.getByTestId("embed-route-form")).toBeVisible();
+      });
+      const form = page.getByTestId("embed-route-form");
+      await expect(form.getByLabel("Endpoint", { exact: true })).toHaveValue(
+        "https://models.example.test/v1",
+      );
+      await expect(
+        form.getByLabel("Key variable name", { exact: true }),
+      ).toHaveValue("MODELSTUB_API_KEY");
+      await test.step("open limits with its named fold button", async () => {
+        await form
+          .getByRole("button", {
+            name: "Show limits and timeouts",
+            exact: true,
+          })
+          .click();
+        await expect(
+          form.getByRole("button", {
+            name: "Hide limits and timeouts",
+            exact: true,
+          }),
+        ).toHaveAttribute("aria-expanded", "true");
+      });
+      await expect(
+        form.getByLabel("Request timeout", { exact: true }),
+      ).toHaveValue("37000");
+      await expect(
+        form.getByLabel("Connect timeout", { exact: true }),
+      ).toHaveValue("6000");
+    } finally {
+      const removedModel = await page.request.delete(
+        `${backend.origin}/model_settings?algo_id=embed_content`,
+      );
+      expect([204, 404]).toContain(removedModel.status());
+      const removedProvider = await page.request.delete(
+        `${backend.origin}/provider_settings?provider_id=${providerId}`,
+      );
+      expect([204, 404]).toContain(removedProvider.status());
+    }
+  });
+
+  test("a wrong provider-list shape shows a named alert", async ({ page }) => {
+    await page.route(`${backend.origin}/provider_settings`, (route) =>
+      route.fulfill({ json: {} }),
+    );
+    await openModels(page);
+    await expect(page.getByTestId("embed-route-load-error")).toContainText(
+      "provider settings came back as {}, not a list",
+    );
+    await expect(page.getByTestId("embed-route-empty")).toHaveCount(0);
   });
 
   test("create exact fields, reload, edit, delete, and post-delete reload", async ({
@@ -1114,9 +1234,11 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
       await expect(alert).toHaveAttribute("data-tone", "error");
       await expect(alert).toContainText(/could not load model settings/i);
 
+      await expect(page.getByTestId("embed-route-load-error")).toBeVisible();
       const unexpected = unexpectedErrors(
         errors,
         /failed to load resource|err_connection_refused|connectionrefused/i,
+        ["/model_settings", "/provider_settings"],
       );
       expect(unexpected, unexpected.join("\n")).toHaveLength(0);
     } finally {
