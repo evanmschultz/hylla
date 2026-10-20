@@ -4,15 +4,10 @@ import type {
   ProviderSetting,
   ProviderSettingWire,
 } from "@/lib/hylla";
-import {
-  expect,
-  type Page,
-  type Route,
-  type TestInfo,
-  test,
-} from "@playwright/test";
+import type { Page, Route, TestInfo } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
 import { pressOn } from "./press-on";
+import { expect, test } from "./strict-page";
 
 /**
  * The embedding route panel, against the LIVE devserver at 127.0.0.1:4952
@@ -352,7 +347,13 @@ test.describe("the embedding route is declarable, and a pasted key is refused", 
     const allowed = REFUSAL_ERRORS[half];
     test(`a key VALUE refused by the ${half} writes nothing at all`, async ({
       page,
+      browserErrors,
     }, testInfo) => {
+      if (half === "backend") {
+        browserErrors.expect(
+          /^Failed to load resource: the server responded with a status of 400 \(Bad Request\)$/,
+        );
+      }
       // Prefixed: sorting an expected refusal from an unrelated failure needs
       // the REQUEST PATH, which the message text alone does not carry.
       const errors = collectBrowserErrors(page, { withSource: true });
@@ -1266,7 +1267,11 @@ test.describe("the embedding route is declarable, and a pasted key is refused", 
 
   test("a FAILED read closes the form that would erase the row", async ({
     page,
+    browserErrors,
   }, testInfo) => {
+    browserErrors.expect(
+      /^Failed to load resource: the server responded with a status of 500 \(Internal Server Error\)$/,
+    );
     test.skip(
       testInfo.project.name !== WRITER_PROJECT,
       `the canonical ${ALGO_ID} row is shared; one project writes it`,

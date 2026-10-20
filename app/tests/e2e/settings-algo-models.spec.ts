@@ -1,7 +1,8 @@
 import type { AlgoModelSetting, ModelSettingWire } from "@/lib/hylla";
-import { expect, type Page, type TestInfo, test } from "@playwright/test";
+import type { Page, TestInfo } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
 import { pickOption } from "./select-option";
+import { expect, test } from "./strict-page";
 
 /**
  * EB-B1c2 — the algo-models panel must CARRY a declared setting through an

@@ -23,16 +23,6 @@ export interface BrowserErrors {
   expect(pattern: RegExp): void;
 }
 
-/**
- * The product's words for a desktop it cannot reach, on a mount page served
- * with no Tauri bridge: a listen or a call finds no `transformCallback` or
- * `invoke`, and the product says so in its own words instead of leaving the
- * failure unhandled. A page with a bridge defines both, so this cannot match
- * an error there.
- */
-export const NO_DESKTOP =
-  /^\[hylla\] [^:]+: TypeError: .*(transformCallback|invoke)/;
-
 export const test = base.extend<{ browserErrors: BrowserErrors }>({
   browserErrors: [
     async ({ page }, use, testInfo) => {

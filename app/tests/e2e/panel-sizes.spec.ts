@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
-import { expect, type Page, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { collectPageErrors } from "./console-collectors";
+import { expect, test } from "./strict-page";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 import { moveViewToSidebar } from "./view-dock";
 
