@@ -5,7 +5,9 @@
 //! `compose.test.ts` (a new card and a comment, each with a file),
 //! `links.test.ts` (links in card text, in the production bundle) and
 //! `atpicker.test.ts` ("@" picks who a text goes to, `[[` one kind at a time,
-//! a card's own recipients changed after it is made). An
+//! a card's own recipients changed after it is made) and `board-control.test.ts`
+//! (moves by key and by AppKit's mouse, pins, archives, the card's menu opened
+//! on the press). An
 //! orchestrator changes the board beside the person through `hylla serve` on
 //! the app's own data dir, with the app binary as the CLI.
 //!
@@ -26,12 +28,13 @@ use std::path::Path;
 use real_app::Writer;
 
 /// Each spec, and who besides the person writes on the board it reads.
-const SPECS: [(&str, Writer); 5] = [
+const SPECS: [(&str, Writer); 6] = [
     ("tests/real-app/board.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-send.test.ts", Writer::Orchestrator),
     ("tests/real-app/compose.test.ts", Writer::None),
     ("tests/real-app/links.test.ts", Writer::Orchestrator),
     ("tests/real-app/atpicker.test.ts", Writer::Orchestrator),
+    ("tests/real-app/board-control.test.ts", Writer::Orchestrator),
 ];
 
 #[tokio::test(flavor = "multi_thread")]
