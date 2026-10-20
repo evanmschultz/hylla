@@ -307,9 +307,10 @@ async fn free_card(work: &WorkGraph, card_id: &str) -> Result<KanbanFreeCard, Li
 }
 
 /// The open project's files that match `query`, best first, and the
-/// project; none when no project is open. Only files `sight` sees are
-/// offered, each asked before it is listed: a file inside a declared
-/// attachments folder is offered to no agent, hidden or not.
+/// project; none when no project is open. A file in an attachments folder is
+/// offered like any other, though git or a dot name leaves its folder out of
+/// the project walk. Only files `sight` sees are offered, each asked before
+/// it is listed.
 async fn file_candidates(
     work: &WorkGraph,
     settings: &SettingsDb,
@@ -326,26 +327,41 @@ async fn file_candidates(
         .project;
     let mut files = Vec::new();
     if let Some(project) = &project {
-        let root = camino::Utf8PathBuf::from(project.as_str());
-        let listed = tokio::task::spawn_blocking(move || hylla_ingest::project_files(&root))
-            .await
-            .map_err(|e| LinksError::Files {
-                project: project.clone(),
-                reason: e.to_string(),
-            })?
-            .map_err(|e| LinksError::Files {
-                project: project.clone(),
-                reason: e.to_string(),
-            })?;
         let folders = hylla_work::new_file::declared_attachment_folders(settings, project).await?;
+        let folders = folders
+            .inside()
+            .iter()
+            .map(|f| camino::Utf8PathBuf::from_path_buf(f.clone()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|f| LinksError::Files {
+                project: project.clone(),
+                reason: format!("an attachments folder is not UTF-8: {}", f.display()),
+            })?;
+        let root = camino::Utf8PathBuf::from(project.as_str());
+        let listed = tokio::task::spawn_blocking(move || {
+            let mut listed = std::collections::BTreeSet::new();
+            listed.extend(hylla_ingest::project_files(&root)?);
+            for folder in &folders {
+                listed.extend(hylla_ingest::folder_files(&root, folder)?);
+            }
+            Ok::<_, hylla_ingest::WalkError>(listed)
+        })
+        .await
+        .map_err(|e| LinksError::Files {
+            project: project.clone(),
+            reason: e.to_string(),
+        })?
+        .map_err(|e| LinksError::Files {
+            project: project.clone(),
+            reason: e.to_string(),
+        })?;
         let mut group = Vec::new();
         for rel in listed {
             let Some(at) = rank(query, rel.file_name().unwrap_or_default(), rel.as_str()) else {
                 continue;
             };
             let path = camino::Utf8Path::new(project).join(&rel);
-            let in_attachments = folders.hold_relative(rel.as_std_path());
-            if !sight.sees(head, None, Subject::ProjectFile { in_attachments })? {
+            if !sight.sees(head, None, Subject::ProjectFile)? {
                 continue;
             }
             group.push((

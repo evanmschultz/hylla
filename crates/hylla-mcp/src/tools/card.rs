@@ -6053,15 +6053,8 @@ impl HyllaServer {
                             .insert(self.attach_project(tool, work, settings).await?)
                             .clone(),
                     };
-                    // An agent that names a file by path has chosen it, wherever it lies: only
-                    // a picker, which offers what no one named, holds back an attachments
-                    // folder's files.
-                    unseen_as(
-                        Subject::ProjectFile {
-                            in_attachments: false,
-                        },
-                        format!("{path:?} cannot be linked"),
-                    )?;
+                    // A file in an attachments folder is a project file like any other.
+                    unseen_as(Subject::ProjectFile, format!("{path:?} cannot be linked"))?;
                     let lines = lines
                         .map(|l| hylla_work::LineRange::new(l.start, l.end))
                         .transpose()

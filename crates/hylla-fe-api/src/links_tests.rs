@@ -505,11 +505,12 @@ async fn the_picker_offers_cards_and_comments_by_the_rules() {
     ));
 }
 
-/// A file attached to a card in a private column, its copy saved in the open
-/// project, is offered to no text an agent reads: file mode lists the
-/// project's own files, and the copy is not among them (DL-691 item 2).
+/// A file from outside attached to a card in a private column is saved as a
+/// copy in the project's attachments folder. The copy is a project file, so
+/// file mode offers it like any other, to text an agent reads too; the
+/// attachment on the private card stays seen only by who sees that card.
 #[tokio::test]
-async fn a_file_on_a_private_card_is_offered_to_no_agent() {
+async fn a_copy_saved_for_a_private_card_is_offered_like_any_project_file() {
     let w = world(&[("a.txt", b"a\n")]).await;
     w.settings
         .board_column_add("ideas", Some("Ideas"))
@@ -559,20 +560,19 @@ async fn a_file_on_a_private_card_is_offered_to_no_agent() {
     for query in ["", "secret-sketch", &saved.file_name] {
         let page = w.page(Some(&open), query, None, 50).await.expect("page");
         assert!(
-            !page.items.iter().any(|c| matches!(c,
+            page.items.iter().any(|c| matches!(c,
                 LinkCandidate::File { path, .. }
                     if std::fs::canonicalize(path).is_ok_and(|p| p == saved_at))),
-            "{query:?}: the private card's file is offered: {page:?}"
+            "{query:?}: the copy is offered: {page:?}"
         );
     }
 }
 
-/// A file inside a declared attachments folder is offered to no text an
-/// agent reads, hidden or not: the declared default folder and a project's
-/// own folder alike, each judged by the one access check. Text the person
-/// alone reads, on a private card, is offered them.
+/// A file inside a visible attachments folder, committed: the declared
+/// default folder and a project's own folder alike are offered to text an
+/// agent reads and to text the person alone reads, each file once.
 #[tokio::test]
-async fn a_file_in_a_declared_attachments_folder_is_offered_to_no_agent_hidden_or_not() {
+async fn a_file_in_a_visible_attachments_folder_is_offered_to_every_writer() {
     let w = world(&[
         ("a.txt", b"a\n"),
         ("attachments/sketch.txt", b"sketch\n"),
@@ -613,30 +613,114 @@ async fn a_file_in_a_declared_attachments_folder_is_offered_to_no_agent_hidden_o
             })
             .collect()
     };
-    for (card, query) in [
-        (Some(open.as_str()), ""),
-        (Some(open.as_str()), "sketch"),
-        (Some(open.as_str()), "notes"),
-        (None, ""),
-    ] {
-        let page = w.page(card, query, None, 50).await.expect("page");
-        let names = offered(&page);
-        assert!(
-            !names
-                .iter()
-                .any(|n| n.starts_with("attachments/") || n.starts_with("shared/own/")),
-            "{card:?} {query:?}: a file in an attachments folder is offered: {names:?}"
+    for card in [Some(open.as_str()), Some(secret.as_str()), None] {
+        let names = offered(&w.page(card, "", None, 50).await.expect("page"));
+        assert_eq!(
+            names,
+            [
+                "a.txt",
+                "attachments/sketch.txt",
+                "shared/other.txt",
+                "shared/own/notes.txt"
+            ],
+            "{card:?}"
         );
-        if query.is_empty() {
-            assert!(names.contains(&"a.txt".to_owned()), "{names:?}");
-            assert!(names.contains(&"shared/other.txt".to_owned()), "{names:?}");
+        for (query, name) in [
+            ("sketch", "attachments/sketch.txt"),
+            ("notes", "shared/own/notes.txt"),
+        ] {
+            let found = offered(&w.page(card, query, None, 50).await.expect("page"));
+            assert_eq!(found, [name], "{card:?} {query:?}");
         }
     }
-    let theirs = offered(&w.page(Some(&secret), "", None, 50).await.expect("page"));
-    assert!(
-        theirs.contains(&"attachments/sketch.txt".to_owned())
-            && theirs.contains(&"shared/own/notes.txt".to_owned()),
-        "the person, alone reading a private card, is offered every file: {theirs:?}"
+}
+
+/// A file in an attachments folder is offered like any other project file,
+/// to every writer: the shipped default `.hylla/attachments`, hidden and
+/// left out of git as a copy usually is, and a project's own visible folder.
+/// A dot-named file inside one, and a hidden file outside every attachments
+/// folder, stay out, as they do anywhere else in the project.
+#[tokio::test]
+async fn a_file_in_an_attachments_folder_is_offered_like_any_other_hidden_or_not() {
+    let w = world(&[
+        ("a.txt", b"a\n"),
+        (".gitignore", b".hylla/\n"),
+        ("shared/own/notes.txt", b"notes\n"),
+        ("shared/other.txt", b"other\n"),
+    ])
+    .await;
+    let root = w.repo.root().to_path_buf();
+    let saved = root.join(".hylla/attachments");
+    std::fs::create_dir_all(saved.join("deep")).expect("the default folder");
+    std::fs::write(saved.join("sketch.png"), b"png").expect("a saved copy");
+    std::fs::write(saved.join("deep/plan.md"), b"# plan\n").expect("a nested copy");
+    std::fs::write(saved.join(".DS_Store"), b"x").expect("a dot file");
+    std::fs::write(root.join(".hylla/drop.txt"), b"x").expect("hidden, not a folder");
+    w.settings
+        .attachment_folder_for_set(
+            root.to_str().expect("utf8"),
+            Some(root.join("shared/own").to_str().expect("utf8")),
+        )
+        .await
+        .expect("the project's own folder, not hidden");
+    w.settings
+        .board_column_add("ideas", Some("Ideas"))
+        .await
+        .expect("add");
+    w.settings
+        .board_column_set_private("ideas", true)
+        .await
+        .expect("private");
+    let open = w.card("open", "Open plan", "todo", &["planner"]).await;
+    let secret = w.card("secret", "Secret plan", "ideas", &[]).await;
+    let offered = |page: &LinkCandidates| -> Vec<String> {
+        page.items
+            .iter()
+            .filter_map(|c| match c {
+                LinkCandidate::File { relative, .. } => Some(relative.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    for card in [Some(open.as_str()), Some(secret.as_str()), None] {
+        let names = offered(&w.page(card, "", None, 50).await.expect("page"));
+        for name in [
+            ".hylla/attachments/sketch.png",
+            ".hylla/attachments/deep/plan.md",
+            "shared/own/notes.txt",
+            "a.txt",
+            "shared/other.txt",
+        ] {
+            assert!(
+                names.contains(&name.to_owned()),
+                "{card:?}: {name} in {names:?}"
+            );
+        }
+        for name in [".hylla/attachments/.DS_Store", ".hylla/drop.txt"] {
+            assert!(
+                !names.contains(&name.to_owned()),
+                "{card:?}: {name} in {names:?}"
+            );
+        }
+        assert_eq!(
+            names.len(),
+            names
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            "{card:?}: each file once: {names:?}"
+        );
+        let found = offered(&w.page(card, "sketch", None, 50).await.expect("page"));
+        assert_eq!(found, [".hylla/attachments/sketch.png"], "{card:?}");
+    }
+    let page = w.page(Some(&open), "sketch", None, 50).await.expect("page");
+    let LinkCandidate::File { path, .. } = &page.items[0] else {
+        panic!("a file: {page:?}");
+    };
+    assert_eq!(
+        std::path::Path::new(path),
+        saved.join("sketch.png"),
+        "offered by its path in the project"
     );
 }
 

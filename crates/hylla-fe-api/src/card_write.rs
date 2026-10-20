@@ -300,6 +300,12 @@ pub fn card_write_refusal(e: &CardWriteError) -> AttachmentSaveRefusal {
             Some(e.to_string()),
         ),
         CardWriteError::Work(WorkError::Link(link)) => link_refusal(link, e),
+        // A file picked or named may have gone, or be refused, since it was
+        // offered: the words name the file's fault, not a failed save.
+        CardWriteError::Work(WorkError::AttachmentPath { reason, .. }) => words(
+            &format!("Hylla cannot use this file: {reason}."),
+            Some(e.to_string()),
+        ),
         CardWriteError::Board(_) | CardWriteError::Settings(_) | CardWriteError::Work(_) => {
             words("Hylla could not save this.", Some(e.to_string()))
         }
@@ -391,12 +397,6 @@ async fn resolve_item_links(
     // before it is resolved (DL-691 item 3).
     let sight = Sight::of(Reader::Person, &hylla_work::board_columns(settings).await?);
     let head = work.head().await?;
-    let folders = match &project {
-        Some(project) => {
-            Some(hylla_work::new_file::declared_attachment_folders(settings, project).await?)
-        }
-        None => None,
-    };
     let mut made = Vec::new();
     for LinkRequest { key, target } in links {
         let bad = |reason: String| CardWriteError::BadLink {
@@ -448,10 +448,7 @@ async fn resolve_item_links(
                 lines,
                 branch,
             } => {
-                let in_attachments = folders
-                    .as_ref()
-                    .is_some_and(|f| f.hold(std::path::Path::new(&path)));
-                seen(Subject::ProjectFile { in_attachments }, &path)?;
+                seen(Subject::ProjectFile, &path)?;
                 let lines = lines
                     .map(|l| LineRange::new(l.start, l.end))
                     .transpose()

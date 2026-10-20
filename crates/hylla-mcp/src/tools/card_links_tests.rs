@@ -1513,9 +1513,8 @@ async fn a_linked_untracked_file_reads_back_pinned_by_its_bytes() {
     );
 }
 
-/// An agent that names a file by path has chosen it: a file inside a declared attachments folder,
-/// hidden or not, links and attaches as any other. Only the picker holds such files back, since
-/// it offers what the agent did not name.
+/// A file inside a declared attachments folder, hidden or not, is a project file like any
+/// other: an agent that names it by path links and attaches it.
 #[tokio::test]
 async fn an_agents_link_by_path_to_a_file_in_an_attachments_folder_attaches_it() {
     let w = World::new().await;

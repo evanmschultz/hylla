@@ -297,12 +297,12 @@ fn writable(dir: &Path) -> std::io::Result<()> {
 
 /// The attachments folders declared for one project, each held as a path
 /// inside the project's root: the declared default, and the folder the
-/// project chose for itself. Declared, not only usable: a folder a save
-/// refuses still names where the person meant attachments to go.
+/// project chose for itself. The link picker lists their files, because git
+/// or a dot name often leaves such a folder out of the project walk.
+/// Declared, not only usable: a folder a save refuses still names where the
+/// person meant attachments to go.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachmentFolders {
-    root: PathBuf,
-    real_root: Option<PathBuf>,
     inside: Vec<PathBuf>,
 }
 
@@ -326,33 +326,14 @@ impl AttachmentFolders {
                 }
             }
         }
-        Self {
-            root: root.to_path_buf(),
-            real_root,
-            inside,
-        }
+        Self { inside }
     }
 
-    /// Whether `relative`, a path inside the project's root, lies inside a
-    /// declared folder.
+    /// Each declared folder inside the project, relative to its root, once
+    /// for each spelling it was found under.
     #[must_use]
-    pub fn hold_relative(&self, relative: &Path) -> bool {
-        self.inside.iter().any(|f| relative.starts_with(f))
-    }
-
-    /// Whether the absolute `path` lies inside a declared folder: by its path
-    /// as written, else by its real path, against the root either way.
-    #[must_use]
-    pub fn hold(&self, path: &Path) -> bool {
-        let under = |p: &Path| {
-            std::iter::once(self.root.as_path())
-                .chain(self.real_root.as_deref())
-                .any(|base| {
-                    p.strip_prefix(base)
-                        .is_ok_and(|rel| self.hold_relative(rel))
-                })
-        };
-        under(path) || std::fs::canonicalize(path).is_ok_and(|real| under(&real))
+    pub fn inside(&self) -> &[PathBuf] {
+        &self.inside
     }
 }
 

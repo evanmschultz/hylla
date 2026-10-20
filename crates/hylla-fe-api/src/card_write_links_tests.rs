@@ -326,6 +326,30 @@ async fn the_line_chooser_reads_what_a_link_would_pin_with_nothing_written() {
     assert_eq!(w.attachment_count().await, 0, "nothing was attached");
 }
 
+/// A file offered, then deleted before it is picked: the line chooser says
+/// the file cannot be used and why, never that something could not be saved,
+/// since nothing was being saved.
+#[tokio::test]
+async fn a_file_gone_before_the_pick_is_said_to_be_unreadable() {
+    let w = world().await;
+    w.open_project().await;
+    let gone = w.repo.root().join(".hylla/attachments/gone.md");
+    let refused = link_probe(&w.work, &w.settings, probe_request(&gone, None))
+        .await
+        .expect_err("no file there");
+    let said = card_write_refusal(&refused);
+    assert_eq!(
+        said.error, "Hylla cannot use this file: no file exists there.",
+        "{said:?}"
+    );
+    assert!(
+        said.detail
+            .as_deref()
+            .is_some_and(|d| d.contains("gone.md")),
+        "{said:?}"
+    );
+}
+
 /// An edit of a card's text carries its links like any write: a linked file
 /// joins the card's files, trusted as the person's pick; an edit naming no
 /// links leaves them as they were; a refused link leaves the card as it was
@@ -468,6 +492,62 @@ async fn a_card_edit_carries_its_links() {
         }],
         "the links are replaced, the file link with them"
     );
+}
+
+/// The person links a file in an attachments folder from the app as any
+/// other project file: the shipped default `.hylla/attachments`, hidden, and a
+/// project's own visible folder. Each is pointed at where it lies; nothing is
+/// copied.
+#[tokio::test]
+async fn a_person_links_a_file_in_an_attachments_folder_hidden_or_not() {
+    let w = world().await;
+    w.open_project().await;
+    let root = w.repo.root().to_path_buf();
+    let saved = root.join(".hylla/attachments/sketch.md");
+    std::fs::create_dir_all(saved.parent().expect("folder")).expect("the default folder");
+    std::fs::write(&saved, numbered(12)).expect("a saved copy");
+    let own = root.join("shared/own");
+    std::fs::create_dir_all(&own).expect("own folder");
+    let notes = own.join("notes.md");
+    std::fs::write(&notes, numbered(8)).expect("a file in the own folder");
+    w.settings
+        .attachment_folder_for_set(
+            root.to_str().expect("utf8"),
+            Some(own.to_str().expect("utf8")),
+        )
+        .await
+        .expect("the project's own folder");
+
+    w.comment(
+        "c-folder",
+        &["planner"],
+        vec![
+            w.file_link("r1", &saved, (2, 4)),
+            w.file_link("r2", &notes, (1, 8)),
+        ],
+    )
+    .await
+    .expect("a file in an attachments folder links like any other");
+
+    let comment = w.comments().await.pop().expect("the comment");
+    assert_eq!(linked_ids(&comment).len(), 2, "{comment:?}");
+    let card = crate::parse_node_id(&w.card_id).expect("card id");
+    let mut paths: Vec<String> = w
+        .work
+        .card_files(&card)
+        .await
+        .expect("files")
+        .into_iter()
+        .filter_map(|n| n.attachment.map(|a| a.path().to_owned()))
+        .collect();
+    paths.sort();
+    let mut want = vec![
+        saved.to_str().expect("utf8").to_owned(),
+        notes.to_str().expect("utf8").to_owned(),
+    ];
+    want.sort();
+    assert_eq!(paths, want, "each pointed at where it lies");
+    assert_eq!(w.copies(), ["sketch.md"], "nothing is copied");
 }
 
 /// Through the desktop's edit: a card the edit links cannot be deleted until

@@ -20,12 +20,15 @@ import { WebDriver } from "./webdriver";
  *   HYLLA_REALAPP_DATA_DIR   the app's HYLLA_DATA_DIR
  *   HYLLA_REALAPP_CLI        the `hylla` binary built from the same tree
  *   HYLLA_REALAPP_SHOTS      where screenshots go (optional; read them)
+ *   HYLLA_REALAPP_HOME       the app's workspace, for the File mode case
  */
 
 const WEBDRIVER = process.env.HYLLA_REALAPP_WEBDRIVER;
 const DATA = process.env.HYLLA_REALAPP_DATA_DIR;
 const CLI = process.env.HYLLA_REALAPP_CLI;
 const SHOTS = process.env.HYLLA_REALAPP_SHOTS;
+/** The app's workspace, where a project it may open lies. */
+const HOME = process.env.HYLLA_REALAPP_HOME;
 const declared =
   WEBDRIVER !== undefined && DATA !== undefined && CLI !== undefined;
 
@@ -1448,6 +1451,148 @@ describe.skipIf(!declared)(
       );
       await shot("long-list-last-chosen");
       expect(chosen).toEqual({ text: many.at(-1), inView: true });
+    }, 240_000);
+
+    it("[[ File mode offers a file in .hylla/attachments, and a comment linking it is sent and shows on the card", async () => {
+      // A project as a person has one: git ignores `.hylla/`, and a file
+      // saved for a card earlier lies in the default attachments folder.
+      // The app opens only a project inside its workspace.
+      if (HOME === undefined)
+        throw new Error("HYLLA_REALAPP_HOME is not set: no workspace to open");
+      const project = path.join(HOME, `atpicker-project-${stamp}`);
+      const name = `realapp-sketch-${stamp}.md`;
+      const saved = path.join(project, ".hylla", "attachments");
+      mkdirSync(saved, { recursive: true });
+      writeFileSync(path.join(project, "README.md"), "# A project\n");
+      writeFileSync(path.join(project, ".gitignore"), ".hylla/\n");
+      writeFileSync(
+        path.join(saved, name),
+        Array.from({ length: 6 }, (_, i) => `line ${i + 1}`).join("\n"),
+      );
+      for (const args of [
+        ["init", "-q", "-b", "main"],
+        ["add", "-A"],
+        [
+          "-c",
+          "user.name=realapp",
+          "-c",
+          "user.email=realapp@example.com",
+          "commit",
+          "-q",
+          "-m",
+          "first",
+        ],
+      ]) {
+        const git = spawnSync("git", args, { cwd: project, encoding: "utf8" });
+        if (git.status !== 0)
+          throw new Error(`git ${args.join(" ")}: ${git.stderr}`);
+      }
+      const was = await wd.invoke("hylla_open_project");
+      const before =
+        "ok" in was
+          ? ((was.ok as { project?: string } | null)?.project ?? null)
+          : null;
+      const opened = await wd.invoke("hylla_open_project_set", {
+        dir: project,
+        chosen: true,
+      });
+      if (!("ok" in opened))
+        throw new Error(`open project: ${JSON.stringify(opened.err)}`);
+      try {
+        const card = mint("attachments-folder", ["developer"]);
+        await openCard(card.id);
+        await typeKeys("see [[");
+        await wd.click(
+          await wd.until("the File tab", () =>
+            wd.find('[data-link-picker] [data-link-mode-tab="file"]'),
+          ),
+        );
+        await wd.until("the File tab chosen", () =>
+          wd.run<boolean | null>(
+            `return document.querySelector('[data-link-picker]')?.getAttribute("data-link-mode") === "file" || null;`,
+          ),
+        );
+        const query = '[data-link-picker] [role="combobox"]';
+        await wd.type(
+          await wd.until("the query", () => wd.find(query)),
+          "realapp-sketch",
+        );
+        const row = await wd.until(
+          "the saved file, offered and chosen",
+          () =>
+            wd.run<string | null>(
+              `const q = document.querySelector(arguments[0]);
+               const o = q && document.getElementById(q.getAttribute("aria-activedescendant") ?? "");
+               return o && o.textContent.includes(arguments[1]) ? o.textContent : null;`,
+              query,
+              name,
+            ),
+          30_000,
+        );
+        expect(row).toContain(".hylla/attachments");
+        await shot("attachments-folder-1-offered");
+        expect(await axe(FORM, null)).toEqual([]);
+
+        await key("\r", KVK_RETURN);
+        const chooser = await wd.until(
+          "the line chooser",
+          () =>
+            wd.run<string | null>(
+              `const p = document.querySelector('[data-link-picker]');
+               const f = [...(p?.querySelectorAll("fieldset") ?? [])].find((x) => (x.textContent ?? "").includes("Lines of"));
+               const refused = p?.querySelector('[role="alert"]');
+               return f ? f.textContent : refused ? refused.textContent : null;`,
+            ),
+          30_000,
+        );
+        expect(chooser).toContain(`Lines of ${name}`);
+        expect(chooser).not.toContain("Copied in");
+        await shot("attachments-folder-2-chooser");
+        await wd.click(
+          await wd.until("Link these lines", () =>
+            wd
+              .run<string | null>(
+                `const b = [...document.querySelectorAll('[data-link-picker] button')].find((x) => x.textContent.trim() === "Link these lines");
+               if (!b) return null;
+               b.setAttribute("data-realapp-link", "");
+               return true;`,
+              )
+              .then((found) => (found ? wd.find("[data-realapp-link]") : null)),
+          ),
+        );
+        await wd.until("the link in the box", async () =>
+          (await boxValue())?.startsWith(`see ${name}`) ? true : null,
+        );
+        await send();
+        const shown = await wd.until(
+          "the comment, its file link drawn",
+          () =>
+            wd.run<string | null>(
+              `const e = [...document.querySelectorAll(arguments[0] + ' [data-entry-id]')]
+                 .find((x) => (x.textContent ?? "").includes(arguments[1]));
+               return e?.querySelector('a[data-hylla-ref="file"]')?.textContent ?? null;`,
+              DETAIL,
+              name,
+            ),
+          30_000,
+        );
+        expect(shown).toContain(name);
+        await shot("attachments-folder-3-sent");
+        expect(await axe(DETAIL)).toEqual([]);
+
+        const read = await cardRead(card.id);
+        const comment = read.comments.find((c) => c.body.startsWith("see "));
+        expect(comment?.body).toBe(`see [${name}](./ref/r1)`);
+        expect(comment?.links).toEqual([
+          { key: "r1", target: expect.objectContaining({ kind: "file" }) },
+        ]);
+      } finally {
+        if (before !== null)
+          await wd.invoke("hylla_open_project_set", {
+            dir: before,
+            chosen: true,
+          });
+      }
     }, 240_000);
   },
 );
