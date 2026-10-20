@@ -174,11 +174,13 @@ def log_times(raw, verdict, timings, landed):
         tool = json.loads(raw.decode("utf-8")).get("tool_name")
     except (ValueError, AttributeError):
         tool = None
-    record = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(STARTED)),
-              "s": round(time.time() - STARTED, 3), "verdict": verdict, "tool": tool,
-              "load1": round(os.getloadavg()[0], 2), "pid": os.getpid(),
-              "guards": [[g, round(s, 3)] for g, s in timings], "timeout": landed}
     try:
+        # Inside the try: `getloadavg` raises OSError when the kernel will not say, and this runs
+        # in the runner's `finally`, where an escape would deny the call.
+        record = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(STARTED)),
+                  "s": round(time.time() - STARTED, 3), "verdict": verdict, "tool": tool,
+                  "load1": round(os.getloadavg()[0], 2), "pid": os.getpid(),
+                  "guards": [[g, round(s, 3)] for g, s in timings], "timeout": landed}
         try:
             if os.path.getsize(path) >= TIMES_LOG_MAX_BYTES:
                 os.replace(path, path + ".1")

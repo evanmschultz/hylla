@@ -462,6 +462,42 @@ def timing_log(tmp):
     code, _, err = run_runner([allow, deny], BENIGN, env=env)
     check(code == 2, "timing log: a log it cannot write still lets a guard deny",
           "exit=%s err=%r" % (code, err[-300:]))
+    log.rmdir()
+    load_fails(root)
+
+
+def load_fails(root):
+    """Building the record can fail too (`getloadavg` raises OSError when the kernel will not say):
+    that raises from the runner's `finally`, so it must be caught like a failed write. In process,
+    since no runner subprocess can be made to lose its load average."""
+    import importlib.util
+    import io
+    spec = importlib.util.spec_from_file_location("_fail_closed_under_test", str(RUNNER))
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+
+    def no_load():
+        raise OSError("getloadavg unavailable")
+    saved_load, saved_err = runner.os.getloadavg, sys.__stderr__
+    saved_env = os.environ.get(SCRATCH_VAR)
+    os.environ[SCRATCH_VAR] = str(root)
+    runner.os.getloadavg, sys.__stderr__ = no_load, io.StringIO()
+    try:
+        try:
+            runner.log_times(BENIGN.encode("utf-8"), "allow", [], None)
+            raised = None
+        except Exception as exc:  # noqa: BLE001 - the case asserts it never escapes
+            raised = exc
+        said = sys.__stderr__.getvalue()
+    finally:
+        runner.os.getloadavg, sys.__stderr__ = saved_load, saved_err
+        if saved_env is None:
+            os.environ.pop(SCRATCH_VAR, None)
+        else:
+            os.environ[SCRATCH_VAR] = saved_env
+    check(raised is None and "was not written" in said,
+          "timing log: a record it cannot build raises nothing and says so",
+          "raised=%r said=%r" % (raised, said))
 
 
 def path_bin(tmp, name, python, newer):
