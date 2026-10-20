@@ -704,6 +704,19 @@ def _release_sims(job, report, dry_run, sim_runner):
         return
     report["sims"] += [label for label, _ in sims["deleted"]]
     report["failed"] += sims["failed"]
+    # idb leaves a companion per simulator it drove, reparented to launchd, so it outlives the
+    # device just deleted, and serves nothing. Only those devices' companions: others' are the
+    # sweep's to judge.
+    if not sims["udids"]:
+        return
+    try:
+        comps = devices.companion_sweep(dry_run=dry_run, runner=sim_runner or SIM_RUNNER,
+                                        only_udids=sims["udids"])
+    except devices.DeviceError as e:
+        report["failed"].append(("idb companions", str(e)))
+        return
+    report["killed"] += [label for label, _ in comps["deleted"]]
+    report["failed"] += comps["failed"]
 
 
 def _without_pid(text, pid):

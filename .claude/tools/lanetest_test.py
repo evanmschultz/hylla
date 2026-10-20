@@ -52,20 +52,32 @@ atexit.register(cleanup)
 
 
 class FakeSim:
-    """simctl with a fixed device list; records every argv."""
+    """simctl with a device list a delete shrinks, and `ps` listing only `companions`, as
+    (pid, udid) idb_companion processes; records every argv. A device's udid is `U-<name>`
+    unless `udids` names a real-looking one, which an idb_companion argv needs."""
 
-    def __init__(self, names):
+    def __init__(self, names, companions=(), udids=None):
+        udids = udids or {}
         self.devices = {"com.apple.CoreSimulator.SimRuntime.iOS-26-4": [
-            {"name": n, "udid": f"U-{n}", "state": "Booted" if n.startswith("Dev Phone") else "Shutdown",
+            {"name": n, "udid": udids.get(n, f"U-{n}"),
+             "state": "Booted" if n.startswith("Dev Phone") else "Shutdown",
              "isAvailable": True} for n in names]}
+        self.companions = list(companions)
         self.calls = []
 
     def __call__(self, argv):
         self.calls.append(list(argv))
         if argv[:4] == ["xcrun", "simctl", "list", "devices"]:
             return (0, json.dumps({"devices": self.devices}), "")
-        if argv[:3] in (["xcrun", "simctl", "shutdown"], ["xcrun", "simctl", "delete"]):
+        if argv[:3] == ["xcrun", "simctl", "delete"]:
+            for runtime, devs in self.devices.items():
+                self.devices[runtime] = [d for d in devs if d["udid"] != argv[3]]
             return (0, "", "")
+        if argv[:3] == ["xcrun", "simctl", "shutdown"]:
+            return (0, "", "")
+        if argv[:2] == ["ps", "-Ao"]:
+            return (0, "".join(f"{pid} /usr/local/bin/idb_companion --udid {udid} --grpc-port 0\n"
+                               for pid, udid in self.companions), "")
         return (1, "", f"unexpected {argv}")
 
     def deleted(self):
@@ -117,6 +129,41 @@ def release_stops_exactly_its_own():
         fail("release deleted a prefix-sibling lane's test dir")
     if sim.deleted() != [f"U-cas-sim-probe-{DEAD}"]:
         fail(f"release deleted simulators {sim.deleted()}, not exactly the dead-owner cas-sim-probe")
+
+
+def release_stops_companions_of_deleted_sims():
+    """idb leaves one idb_companion per simulator it drove, reparented to launchd; once the
+    simulator is deleted it serves nothing. Real processes stand in for the companions, so the
+    kill is real; `ps` is faked so no real companion is ever listed."""
+    mine_udid, theirs_udid, live_udid = (f"{n:08X}-0000-4000-8000-000000000000" for n in (1, 2, 3))
+    names = [f"cas-sim-comp-{DEAD}", "Dev Phone"]
+    udids = {names[0]: mine_udid, "Dev Phone": live_udid}
+
+    def world():
+        comps = {u: sleeper("comp-x", root, role="companion")
+                 for u in (mine_udid, theirs_udid, live_udid)}
+        return comps, FakeSim(names, companions=[(p, u) for u, p in comps.items()], udids=udids)
+
+    root = new_root("comp")
+    sleeper("comp", root)
+    comps, sim = world()
+    dry = lt.release("comp", root, dry_run=True, sim_runner=sim, lsof=lsof_now)
+    time.sleep(0.2)
+    if not all(alive(p) for p in comps.values()):
+        fail(f"a dry-run release stopped an idb_companion: {dry}")
+    if not any(str(comps[mine_udid]) in k for k in dry["killed"]):
+        fail(f"a dry-run release did not say which companion it would stop: {dry['killed']}")
+    rep = lt.release("comp", root, sim_runner=sim, lsof=lsof_now)
+    time.sleep(0.2)
+    if alive(comps[mine_udid]):
+        fail(f"release left the idb_companion of the simulator it deleted running: {rep}")
+    # An older orphan is not this release's to judge; `devices.py sweep` stops it.
+    if not alive(comps[theirs_udid]):
+        fail("release stopped a companion of a simulator it did not delete")
+    if not alive(comps[live_udid]):
+        fail("release stopped the idb_companion of a simulator that still exists")
+    if not any(str(comps[mine_udid]) in k for k in rep["killed"]):
+        fail(f"release did not report the companion it stopped: {rep['killed']}")
 
 
 def reused_pid_survives():
@@ -1122,7 +1169,8 @@ def main():
     for case in (exiting_process_is_gone, release_from_inside_the_job,
                  stop_role_stops_only_that_role, lane_apps_alive_follows_the_records,
                  one_watcher_per_lane,
-                 release_stops_exactly_its_own, reused_pid_survives, refuses_unminted,
+                 release_stops_exactly_its_own, release_stops_companions_of_deleted_sims,
+                 reused_pid_survives, refuses_unminted,
                  held_dir_kept, library_state_cleared, user_dir_state_cleared,
                  user_dirs_follow_only_the_real_library, keeper_needs_ttl,
                  sweep_releases_only_dead_lanes, job_names_map_one_to_one, identifiers_are_exact,
