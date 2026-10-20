@@ -1,8 +1,9 @@
 /**
  * What is wrong with the first line of one thread item (a comment, a reply,
  * a question), as drawn: author words running under a control, past the
- * item's edge, a control right of the fold arrow, or a fold button that is
- * not the size of the whole line (DL-564). Empty when nothing is.
+ * item's edge, a control left of the fold arrow that leads them, the arrow
+ * alone on a line, or a fold button that is not the size of the whole line
+ * (DL-564). Empty when nothing is.
  *
  * It measures the words themselves, each line box of them, never the box
  * that holds them: a word too long for its room overflows that box and is
@@ -62,10 +63,16 @@ export function entryHeadClashes(entry: Element): string[] {
         `words ${Math.round(w.left)}-${Math.round(w.right)} out of the item ${Math.round(item.left)}-${Math.round(item.right)}`,
       );
   }
-  const end = arrow.getBoundingClientRect().right;
+  // The arrow leads the line's controls: one on its line sits right of it,
+  // and where they wrap, they wrap under it, so it never stands alone.
+  const a = arrow.getBoundingClientRect();
+  const across = (r: DOMRect) => a.top < r.bottom && r.top < a.bottom;
   for (const c of controls)
-    if (c.box.right > end + near)
-      clashes.push(`"${c.name}" right of the fold arrow`);
-  if (end > item.right + near) clashes.push("the fold arrow out of the item");
+    if (across(c.box) && c.box.left < a.right - near)
+      clashes.push(`"${c.name}" left of the fold arrow`);
+  if (!words.some(across) && !controls.some((c) => across(c.box)))
+    clashes.push("the fold arrow alone on its line");
+  if (a.right > item.right + near)
+    clashes.push("the fold arrow out of the item");
   return clashes;
 }

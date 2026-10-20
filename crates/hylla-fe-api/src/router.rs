@@ -719,7 +719,9 @@ fn links_refused(e: crate::links::LinksError) -> SettingsHttpError {
     use crate::links::LinksError as E;
     match e {
         E::NotACard { .. } => SettingsHttpError::NotFound(e.to_string()),
-        E::EmptyPage | E::BadCursor { .. } => SettingsHttpError::Bad(e.to_string()),
+        E::EmptyPage | E::BadCursor { .. } | E::NoCardChosen => {
+            SettingsHttpError::Bad(e.to_string())
+        }
         // A declared frame the reader can widen, never a server fault.
         E::PageTooSmall { .. } => SettingsHttpError::Conflict(e.to_string()),
         E::Settings(inner) => SettingsHttpError::Settings(inner),
@@ -1816,6 +1818,10 @@ impl From<CardChangeError> for SettingsHttpError {
             CardChangeError::Link(inner) => {
                 SettingsHttpError::Bad(crate::card_write::card_write_refusal(&inner).error)
             }
+            CardChangeError::Recipients(inner) => {
+                SettingsHttpError::Bad(crate::card_write::recipient_refusal(&inner).error)
+            }
+            CardChangeError::RecipientsWithText => SettingsHttpError::Bad(e.to_string()),
             CardChangeError::Refused(_) | CardChangeError::NotApproved(_) => {
                 SettingsHttpError::Bad(e.to_string())
             }

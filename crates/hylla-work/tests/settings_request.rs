@@ -1431,6 +1431,104 @@ async fn a_recorded_pick_survives_a_restart_and_no_pick_reaches_the_asker_and_th
     );
 }
 
+/// A decision that named no one leaves out a default its card took off
+/// (DL-694 item 1), on every read before the answer lands and in the answer
+/// written; a default the card never lost still hears it.
+#[tokio::test]
+async fn an_unpicked_decision_leaves_out_a_default_its_card_took_off() {
+    let w = world().await;
+    w.settings
+        .board_recipients_set(&hylla_settings::BoardRecipients {
+            default: vec!["planner".to_owned(), "builder".to_owned()],
+        })
+        .await
+        .expect("declare the defaults");
+    let (card, question) = ask_on_the_board(&w, "off").await;
+    let developer = who("developer");
+    let board = hylla_work::Board::new(&w.work, &w.settings);
+    let both = board
+        .set_recipients(
+            &w.work.node(&card.id).await.expect("card"),
+            &developer,
+            vec!["planner".to_owned(), "builder".to_owned()],
+        )
+        .await
+        .expect("both");
+    board
+        .set_recipients(&both, &developer, vec!["planner".to_owned()])
+        .await
+        .expect("builder taken off");
+    let recorded = hylla_work::settings_request::record(
+        &w.work,
+        &w.settings,
+        &question.id,
+        &developer,
+        SettingsDecision::Deny { comment: None },
+        None,
+    )
+    .await
+    .expect("recorded with no pick");
+    let head = w.work.head().await.expect("head");
+    let ahead = hylla_work::settings_request::DecisionsAhead::read(&w.work, &head, &w.settings)
+        .await
+        .expect("ahead");
+    assert_eq!(
+        ahead.on_question(&question.id).expect("ahead").to,
+        vec!["orch".to_owned(), "planner".to_owned()],
+        "builder hears nothing more from this card"
+    );
+    hylla_work::settings_request::finish_decided(&w.work, &w.settings, &developer)
+        .await
+        .expect("finish");
+    assert_eq!(
+        w.work
+            .node(&recorded.answer_id)
+            .await
+            .expect("the answer")
+            .to,
+        vec!["orch".to_owned(), "planner".to_owned()]
+    );
+}
+
+/// `declared_recipients` leaves out exactly the names in `off`, by current
+/// name, and keeps whoever asked even when they are among them.
+#[tokio::test]
+async fn declared_recipients_leave_out_exactly_the_names_taken_off() {
+    let w = world().await;
+    w.settings
+        .board_recipients_set(&hylla_settings::BoardRecipients {
+            default: vec![
+                "planner".to_owned(),
+                "builder".to_owned(),
+                "reviewer".to_owned(),
+            ],
+        })
+        .await
+        .expect("declare the defaults");
+    let declared = |asker: Option<&'static str>, off: Vec<&'static str>| {
+        let settings = w.settings.clone();
+        async move {
+            let off: Vec<String> = off.into_iter().map(str::to_owned).collect();
+            hylla_work::settings_request::declared_recipients(&settings, "developer", asker, &off)
+                .await
+                .expect("declared")
+        }
+    };
+    assert_eq!(
+        declared(None, vec![]).await,
+        ["planner", "builder", "reviewer"]
+    );
+    assert_eq!(
+        declared(None, vec!["builder"]).await,
+        ["planner", "reviewer"]
+    );
+    assert_eq!(
+        declared(Some("builder"), vec!["builder"]).await,
+        ["builder", "planner", "reviewer"],
+        "whoever asked is answered, though the card took them off as a default"
+    );
+}
+
 /// A board read answers at once even while another process holds `work.db`'s
 /// write lock and a write on the same handle waits it out.
 const READ_AT_ONCE: std::time::Duration = std::time::Duration::from_millis(200);

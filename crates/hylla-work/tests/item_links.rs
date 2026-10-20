@@ -600,9 +600,10 @@ async fn an_edit_that_changes_nothing_writes_nothing() {
     assert_eq!(w.change_lines().await, lines, "no thread line");
 }
 
-/// A person is tagged only once on the card, and the item being written does
-/// not put them there: a comment naming `planner` in its own
-/// `to` cannot tag `planner`, but the next one can.
+/// A person is tagged only once on the card, or when the item tagging them
+/// is sent to them: a comment naming `planner` in its own `to` tags
+/// `planner`; a later one sent to no one still can, since `planner` is on
+/// the card now.
 #[tokio::test]
 async fn a_tag_is_only_for_someone_already_on_the_card() {
     let w = World::new().await;
@@ -627,20 +628,86 @@ async fn a_tag_is_only_for_someone_already_on_the_card() {
         }
     );
 
-    let own = w
-        .comment("c3", &["planner"], vec![link("p", person(PLANNER))])
-        .await;
+    let own = w.comment("c3", &[], vec![link("p", person(PLANNER))]).await;
     assert!(
         matches!(own, Err(WorkError::Link(LinkError::NotOnCard { .. }))),
-        "the item being written does not count: {own:?}"
+        "planner is not on the card and this is not sent to them: {own:?}"
     );
     assert!(!w.written("c3").await);
-    w.comment("c4", &["planner"], Vec::new())
+    w.comment("c4", &["planner"], vec![link("p", person(PLANNER))])
         .await
-        .expect("a comment that names planner");
+        .expect("a comment sent to planner tags planner");
     w.comment("c5", &[], vec![link("p", person(PLANNER))])
         .await
         .expect("planner is on the card now");
+}
+
+/// An item's own recipients count as on the card for its links (DL-681 item
+/// 5): a new card, and a comment, may tag whom they are sent to. Someone it
+/// is not sent to and who is not on the card still may not be tagged.
+#[tokio::test]
+async fn an_items_own_recipients_can_be_tagged() {
+    let w = World::new().await;
+    let columns = DeclaredColumns::new(["todo"]).expect("columns");
+    let (card, _) = w
+        .work
+        .create_card_with_links(
+            NewCard {
+                key: "draft".into(),
+                author: by("developer"),
+                title: "Draft".into(),
+                column: "todo".into(),
+                body: "ask [@builder](./ref/p)".into(),
+                to: vec!["builder".to_owned()],
+            },
+            &columns,
+            Vec::new(),
+            w.links(vec![link("p", person(BUILDER))]).await,
+        )
+        .await
+        .expect("a new card tags whom it is sent to");
+    assert_eq!(
+        card.links[0].target,
+        LinkTarget::Person {
+            id: Uuid::parse_str(BUILDER).expect("uuid")
+        }
+    );
+    w.comment("c1", &["planner"], vec![link("p", person(PLANNER))])
+        .await
+        .expect("a comment tags whom it is sent to");
+    let stranger = Uuid::new_v4().to_string();
+    let refused = w
+        .comment("c2", &["planner"], vec![link("p", person(&stranger))])
+        .await;
+    assert!(
+        matches!(refused, Err(WorkError::Link(LinkError::NotOnCard { .. }))),
+        "{refused:?}"
+    );
+}
+
+/// A link to a comment names the card the comment is on (DL-687 item 3), and
+/// an answer's link names the card its question is on.
+#[tokio::test]
+async fn a_comment_link_names_its_card() {
+    let w = World::new().await;
+    let (first, _) = w.comment("c1", &[], Vec::new()).await.expect("comment");
+    let (second, _) = w
+        .comment(
+            "c2",
+            &[],
+            vec![link("r", NewLinkTarget::Comment(first.id.clone()))],
+        )
+        .await
+        .expect("a link to the comment");
+    assert_eq!(
+        second.links[0].target,
+        LinkTarget::Comment {
+            id: first.id.clone(),
+            card: Some(w.card.id.clone()),
+        }
+    );
+    let read = w.work.node(&second.id).await.expect("read back");
+    assert_eq!(read.links, second.links, "stored as made");
 }
 
 /// A person target is an id: a name alone does not decode, so no stored
@@ -748,7 +815,7 @@ async fn a_new_card_and_an_answer_carry_links() {
         w.work.attachments_of(&card.id).await.expect("files").len(),
         1
     );
-    // No one is on a card before it is made.
+    // No one is on a card before it is made but whom it is sent to.
     let tag = w
         .work
         .create_card_with_links(
@@ -758,7 +825,7 @@ async fn a_new_card_and_an_answer_carry_links() {
                 title: "Third".into(),
                 column: "todo".into(),
                 body: String::new(),
-                to: vec!["builder".to_owned()],
+                to: vec!["planner".to_owned()],
             },
             &columns,
             Vec::new(),

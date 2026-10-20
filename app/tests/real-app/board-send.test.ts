@@ -451,60 +451,39 @@ describe.skipIf(!declared)(
       expect(channel.about(card.key)).toHaveLength(1);
     }, 180_000);
 
-    it("refuses a typed @name that runs past the board's letters, whole and loudly: never cut back to a session's name, the text kept, no 'Comment saved.' above it, and in sight", async () => {
+    it("sends a typed @name as plain text, refusing nothing and reaching no one it names, never even a session whose name it starts with (DL-681 item 2)", async () => {
       // A second session whose name is the first part of what is typed.
       const short = `realapp-valv${stamp}`;
       const other = await Channel.start(short);
       try {
         const card = mint("accent");
         await openCard(card.id);
-        await send("kanban-comment-form", `First ${stamp}.`);
-        const status = () =>
-          wd.run<string | null>(
-            `return document.querySelector('[data-testid="kanban-answer-status"]')?.textContent ?? null;`,
+        const inThread = (text: string) =>
+          wd.until(`"${text}" in the thread`, () =>
+            wd.run<boolean | null>(
+              `return [...document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]')]
+                 .some((x) => (x.textContent ?? "").includes(arguments[0])) || null;`,
+              text,
+            ),
           );
-        // Saved: it is in the thread. The status line may say a newer thing
-        // (the builder's comment arriving), which outranks "Comment saved.".
-        await wd.until("the first comment in the thread", () =>
-          wd.run<boolean | null>(
-            `return [...document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]')]
-               .some((x) => (x.textContent ?? "").includes(arguments[0])) || null;`,
-            `First ${stamp}.`,
-          ),
-        );
-        const TEXT = `@${short}é ping`;
+        const TEXT = `@${short}é ping, mail me@example.com`;
         await send("kanban-comment-form", TEXT);
-        const said = await wd.until("the refusal", () =>
-          wd.run<string | null>(
-            `return document.querySelector('[data-testid="kanban-comment-form"] [role="alert"]')?.textContent ?? null;`,
-          ),
-        );
-        expect(said).toContain(`@${short}é`);
-        expect(said).toContain("Nothing was sent.");
+        await inThread(TEXT);
         expect(
           await wd.run<string | null>(
-            `return document.querySelector('[data-testid="kanban-comment-form"] textarea')?.value ?? null;`,
+            `return document.querySelector('[data-testid="kanban-comment-form"] [role="alert"]')?.textContent ?? null;`,
           ),
-        ).toBe(TEXT);
-        expect(await status()).not.toBe("Comment saved.");
-        // The "To" row, the refusal's words, the box it is about and Send all
-        // show in the pinned area: none of them below its foot, and the words
-        // clear of the held row. Words too long for the area scroll inside
-        // their own box, so that box is what shows.
+        ).toBeNull();
+        // Shown as typed: no name in it is marked as a mention.
         expect(
-          await wd.run<Record<string, boolean>>(
-            `const d = document.querySelector("[data-card-dock]").getBoundingClientRect();
-             const f = document.querySelector('[data-testid="kanban-comment-form"]');
-             const inside = (el) => { const r = el.getBoundingClientRect(); return r.bottom <= d.bottom + 1 && r.bottom > d.top; };
-             return {
-               to: inside(f.querySelector("[data-composer-to]")) && f.querySelector("[data-composer-to]").getBoundingClientRect().top >= d.top - 1,
-               words: inside(f.querySelector("[data-composer-alerts]")) && f.querySelector("[data-composer-alerts]").getBoundingClientRect().top >= f.querySelector("[data-composer-to]").getBoundingClientRect().bottom - 1,
-               box: inside(f.querySelector("textarea")),
-               send: inside(f.querySelector('button[type="submit"]')),
-             };`,
+          await wd.run<number>(
+            `const e = [...document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]')]
+               .find((x) => (x.textContent ?? "").includes(arguments[0]));
+             return e?.querySelectorAll("[data-at-name]").length ?? -1;`,
+            TEXT,
           ),
-        ).toEqual({ to: true, words: true, box: true, send: true });
-        await shot("send-accent-refused");
+        ).toBe(0);
+        await shot("send-accent-plain-text");
         expect(await axe('[data-testid="kanban-card-detail"]')).toEqual([]);
         // Nothing reached the session whose name it starts with.
         await new Promise((r) => setTimeout(r, 4 * POLL_MS));

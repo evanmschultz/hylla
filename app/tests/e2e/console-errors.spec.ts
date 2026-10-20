@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -494,6 +495,73 @@ strict.describe("strict page control", () => {
       await strictExpect
         .poll(() => browserErrors.seen.join("\n"))
         .toContain("module diagnostic control failed");
+    },
+  );
+
+  strict(
+    "the real Vite socket is observed without retaining its token",
+    async ({ page, browserErrors }) => {
+      await page.goto("/tests/e2e/fixtures/reload-control.html");
+      await strictExpect
+        .poll(() => browserErrors.viteEvents)
+        .toContainEqual(
+          strictExpect.objectContaining({ event: { type: "connected" } }),
+        );
+      for (const event of browserErrors.viteEvents) {
+        strictExpect((event as { url: string }).url).not.toContain("?");
+      }
+    },
+  );
+
+  strict(
+    "a reload frame records its replacement document",
+    async ({ page, browserErrors }) => {
+      const server = http.createServer();
+      server.on("upgrade", (request, socket) => {
+        const accept = createHash("sha1")
+          .update(
+            `${request.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`,
+          )
+          .digest("base64");
+        socket.write(
+          `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+        );
+        const payload = Buffer.from(
+          JSON.stringify({ type: "full-reload", path: "*" }),
+        );
+        socket.write(
+          Buffer.concat([Buffer.from([0x81, payload.length]), payload]),
+        );
+        socket.end();
+      });
+      await new Promise<void>((resolve) =>
+        server.listen(0, "127.0.0.1", resolve),
+      );
+      const port = (server.address() as AddressInfo).port;
+      try {
+        await page.goto("/tests/e2e/fixtures/reload-control.html");
+        const before = browserErrors.documents.length;
+        await page.evaluate((port) => {
+          const socket = new WebSocket(`ws://127.0.0.1:${port}`);
+          socket.addEventListener("message", () => location.reload(), {
+            once: true,
+          });
+        }, port);
+        await strictExpect
+          .poll(() => browserErrors.documents.length)
+          .toBe(before + 1);
+        await strictExpect
+          .poll(() => browserErrors.viteEvents)
+          .toContainEqual(
+            strictExpect.objectContaining({
+              event: { type: "full-reload", path: "*" },
+            }),
+          );
+      } finally {
+        await new Promise<void>((resolve, reject) =>
+          server.close((error) => (error ? reject(error) : resolve())),
+        );
+      }
     },
   );
 
