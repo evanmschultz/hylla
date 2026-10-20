@@ -21019,3 +21019,23 @@ question with a response is edited; a permission by agent type is compiled in wi
 
 Broken if: the picker offers a draft-only attachment; a builder installs stable; a PLANNING.md item
 is moved or deleted unasked; a DEFERRED.md item is dropped on the old map's verdict alone.
+
+## DL-729 · HYLLA SHIPS NO FONTS; HYLLA SHIPS ITS OWN CLAUDE CODE MODS WITH CONSENT; CONSTITUTIONS REPLACE MOST LOADED DOCS AFTER HE APPROVES THE RULE MAP; AGENTS TALK ONLY THROUGH THE BOARD (dev-ruled 2026-10-20: card 0bc3d49a "We are not AND DEFINITELY should NOT be shipping any fonts with Hylla"; card a2a80961 "Yes"; card 9fe93292 "Make sure we don't move over anything we don't want … don't move trash!" then "But, yes. Do it with your plan!"; card 0bcc1782 "all agent communication goes through Hylla so we can track and log it … remove it again")
+
+1. **Hylla ships no font files.** UI and code text use the platform's system fonts. A user's own
+   font may be sent from their desktop to their own devices at runtime; Apple's fonts are never
+   sent.
+2. **Hylla ships its own Claude Code mods, installed only after the user's explicit consent** at
+   first run or later. Claude Code's own terminal status is tested first; a mod adds only what it
+   lacks. Hylla's settings decide what notifies the user. A setting whose mod is missing is greyed,
+   says why, and offers Install. Product mods and this repo's contributor mod are separate sets.
+3. **Constitutions** (a shared base, role and task constitutions) replace most of CLAUDE.md,
+   HYLLA.md and MACHINE.md, from one portable format a contributor imports with an accept click.
+   **The rule map comes first, checked against his discussions; nothing stale, done or one-off
+   moves, and he approves the map before any constitution is written.** Nothing loaded today is
+   removed until its rules are proven to load.
+4. **All agent communication goes through the Hylla board**, logged and auditable. Claude Code's
+   `SendMessage` and `ListAgents` stay denied for every session.
+
+Broken if: a font file ships in a Hylla build; a mod is installed without consent; a constitution is
+written before he approves its map; an agent messages another outside the board.
