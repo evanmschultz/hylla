@@ -54,6 +54,7 @@
                                    [--shot <png>] [--lane <checkout>]
                                                        pair the lane simulator to the lane desktop
     python3 -B lanes.py tap <job> --label <accessibility label> [--role R] [--udid U]
+                                  [--source native|web]
                                                        tap the ONE element with that label on the
                                                        lane simulator; zero or several tap nothing
     python3 -B lanes.py click <job> <css selector> [--words W] [--port P]
@@ -3050,6 +3051,16 @@ def _centre(el):
     return (int(f["x"] + f["width"] / 2), int(f["y"] + f["height"] / 2))
 
 
+def _holds(listed, met):
+    """Whether `met`, an element the walk met, is `listed`, one describe-all lists: the same
+    label, and `met`'s centre inside `listed`'s frame (the two frames need not agree)."""
+    box = _box(listed)
+    if box is None or listed.get("AXLabel") != met.get("AXLabel") or not met.get("frame"):
+        return False
+    x, y = _centre(met)
+    return box[0] <= x < box[2] and box[1] <= y < box[3]
+
+
 def _box(el):
     """(x0, y0, x1, y1) of an element's frame, or None when it has no area."""
     f = el.get("frame") or {}
@@ -3078,7 +3089,8 @@ def _described(el):
     kind = el.get("type") or el.get("role") or "?"
     return (f"'{el.get('AXLabel')}' {kind} at "
             + ",".join(f"{float(f.get(k) or 0):g}" for k in ("x", "y"))
-            + f" {float(f.get('width') or 0):g}x{float(f.get('height') or 0):g}")
+            + f" {float(f.get('width') or 0):g}x{float(f.get('height') or 0):g}"
+            + (f" ({el['source']})" if el.get("source") else ""))
 
 
 def _redact(text, link):
@@ -3171,13 +3183,21 @@ class Phone:
         views (a system prompt), only the walk sees web content, which may sit anywhere (the
         iPad's Sidebar is at the left of its bottom rail). One element both meet is one match."""
         listed = self.describe_all()
+        native = [el for el in listed[1:] if isinstance(el, dict) and el.get("AXLabel")]
         found, seen = {}, set()
-        for el in [*listed[1:], *self._grid(listed)]:
+        for el in [*native, *self._grid(listed)]:
             if not isinstance(el, dict) or not el.get("AXLabel"):
                 continue
             seen.add(str(el["AXLabel"]))
+            if el in native:
+                source = "native"
+            elif any(_holds(n, el) for n in native):
+                # describe-point meets iOS views too: this is a listed element, met again.
+                continue
+            else:
+                source = "web"
             if el["AXLabel"] == label and (role is None or _is_role(el, role)):
-                found.setdefault(_frame_key(el), el)
+                found.setdefault(_frame_key(el), {**el, "source": source})
         # For a refusal to name what is there instead.
         self.last_seen = sorted(seen)
         return list(found.values())
@@ -3363,10 +3383,11 @@ class TapRefused(LaneError):
     element."""
 
 
-def tap(job, label, role=None, udid=None, root=None, out=_say):
-    """Tap the one element labelled exactly `label` (of `role`, when named) on `job`'s lane
-    simulator, at its centre, and say what was tapped. Zero or several matches tap nothing: a tap
-    is verifiable only when its target is one named element."""
+def tap(job, label, role=None, udid=None, root=None, out=_say, source=None):
+    """Tap the one element labelled exactly `label` (of `role`, and from `source`, when named)
+    on `job`'s lane simulator, at its centre, and say what was tapped. `source` is "native", an
+    iOS view describe-all lists, or "web", what only the walk meets inside the web view. Zero or
+    several matches tap nothing: a tap is verifiable only when its target is one named element."""
     try:
         lanetest.check_job(job)
     except (lanetest.LaneTestError, reap.ReapError) as e:
@@ -3374,16 +3395,24 @@ def tap(job, label, role=None, udid=None, root=None, out=_say):
     root = reap._root(root)
     sim = lane_sim(job, root, udid, refused=TapRefused)
     phone = Phone(sim["udid"])
-    got = phone.matches(label, role)
-    which = f"'{label}'" + (f" of role {role}" if role else "")
+    every = phone.matches(label, role)
+    got = [el for el in every if source is None or el["source"] == source]
+    which = (f"'{label}'" + (f" of role {role}" if role else "")
+             + (f" from source {source}" if source else ""))
+    if not got and every:
+        raise TapRefused(f"no element {which} on {sim['udid']}; the other source has "
+                         + "; ".join(_described(el) for el in every))
     if not got:
         raise TapRefused(f"no element {which} on {sim['udid']}: describe-all and the walk "
                          f"({phone.last_walk}) saw " + (", ".join(repr(s) for s in phone.last_seen)
                                                         or "no labelled element"))
     if len(got) > 1:
+        hints = ([] if role else ["--role"]) + (
+            ["--source native|web"] if source is None and len({el["source"] for el in got}) > 1
+            else [])
         raise TapRefused(f"{len(got)} elements match {which} on {sim['udid']}: "
                          + "; ".join(_described(el) for el in got)
-                         + ("" if role else "; name one with --role"))
+                         + (f"; name one with {' or '.join(hints)}" if hints else ""))
     at = _centre(got[0])
     phone.tap(at)
     out(f"tapped {_described(got[0])} at ({at[0]}, {at[1]}) on {sim['udid']} ({sim['name']}); "
@@ -4924,6 +4953,9 @@ def main(argv):
     t.add_argument("--label", required=True, help="the element's accessibility label, exactly")
     t.add_argument("--role", help="its kind, e.g. button: idb's type, AX role or role description")
     t.add_argument("--udid", help="the lane simulator, when the job has more than one")
+    t.add_argument("--source", choices=("native", "web"),
+                   help="native: an iOS view describe-all lists (a keyboard key, a system "
+                        "prompt); web: what the walk meets inside the app's web view")
     c = sub.add_parser("click", help="click the one element a CSS selector matches in the job's "
                                      "own lane test app, by AppKit's own mouse")
     c.add_argument("job")
@@ -5157,7 +5189,7 @@ def main(argv):
              declare_list=args.declare_list, udid=args.udid, shot=args.shot)
         return 0
     if args.cmd == "tap":
-        tap(args.job, args.label, role=args.role, udid=args.udid)
+        tap(args.job, args.label, role=args.role, udid=args.udid, source=args.source)
         return 0
     if args.cmd == "click":
         click(args.job, args.selector, words=args.words, port=args.port)

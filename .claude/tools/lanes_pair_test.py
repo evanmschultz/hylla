@@ -1384,6 +1384,37 @@ def tap_finds_an_off_centre_web_control_and_says_how_many_points_it_read():
 
 
 @case
+def tap_source_picks_the_native_or_the_web_control_when_both_share_a_label():
+    """iOS's own Hide keyboard key, which describe-all lists, and Hylla's Hide keyboard control
+    in the web view, which only the walk meets: both Buttons, so --role cannot tell them apart.
+    Without --source it refuses naming each match's source; --source picks exactly one."""
+    native = [_element("Hide keyboard", 120, 200, 60, 30)]
+    web = {"Hide keyboard": [24, 0, 40]}
+    with tap_rig(labels=web, elements=native) as r:
+        expect("tap Hide keyboard, both", tap(r, "--label", "Hide keyboard"), 3, "tap refused",
+               "2 elements", "native", "web", "--source")
+        if taps(r):
+            fail(f"tap Hide keyboard, both: tapped {taps(r)}")
+    with tap_rig(labels=web, elements=native) as r:
+        got = tap(r, "--label", "Hide keyboard", "--source", "web")
+        expect("tap Hide keyboard --source web", got, 0, "tapped 'Hide keyboard'", "(20, 30)",
+               "web")
+        if taps(r) != [["ui", "tap", "--udid", LANE_UDID, "20", "30"]]:
+            fail(f"tap Hide keyboard --source web: tapped {taps(r)}")
+    with tap_rig(labels=web, elements=native) as r:
+        got = tap(r, "--label", "Hide keyboard", "--source", "native")
+        expect("tap Hide keyboard --source native", got, 0, "(150, 215)", "native")
+        if taps(r) != [["ui", "tap", "--udid", LANE_UDID, "150", "215"]]:
+            fail(f"tap Hide keyboard --source native: tapped {taps(r)}")
+    # A native control the walk also meets (describe-point sees iOS views too) is native only.
+    with tap_rig(labels={"Allow": [150, 110, 190]}, elements=PROMPT) as r:
+        expect("tap Allow --source web (only native)", tap(r, "--label", "Allow", "--source",
+                                                          "web"), 3, "tap refused", "native")
+        if taps(r):
+            fail(f"tap Allow --source web: tapped {taps(r)}")
+
+
+@case
 def tap_role_narrows_the_match():
     els = [_element("Pair", 10, 20, kind="StaticText"), _element("Pair", 10, 200)]
     with tap_rig(elements=els) as r:
