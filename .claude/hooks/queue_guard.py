@@ -50,6 +50,18 @@ HEAVY['lane_actions'] = {'cli', 'app', 'gate-backend', 'gate-tier', 'sim', 'pair
 # queued mint could never start. `new` keeps its own disk and seed checks.
 
 
+def boots_simulator(argv):
+    """Whether one simple command boots a simulator: `xcrun [opts] simctl boot …`, or
+    `simctl bootstatus … -b`, which boots a device that is not booted."""
+    words = argv[1:]
+    if os.path.basename(argv[0]) == 'xcrun':
+        if 'simctl' not in words:
+            return False
+        words = words[words.index('simctl') + 1:]
+    sub = next((w for w in words if not w.startswith('-')), None)
+    return sub == 'boot' or (sub == 'bootstatus' and '-b' in words)
+
+
 def lane_args(argv):
     base = os.path.basename(argv[0])
     if base == 'lanes.py':
@@ -124,6 +136,10 @@ def reason(command, background, subagent=False, cwd=None):
         elif base in HEAVY['package_managers'] and any(
                 a in HEAVY['executables'] | HEAVY['package_actions'] or a.startswith('test:')
                 for a in args):
+            heavy.append(argv)
+        elif base in ('xcrun', 'simctl') and boots_simulator(argv):
+            # A boot is heavy: one took load1 into the hundreds. Queued, the run also takes the
+            # machine's one boot slot (`lanes.boots_simulator`).
             heavy.append(argv)
         elif base == 'xcodebuild' and not any(a in {'-version', '-help', '-showsdks',
                 '-list', '-showBuildSettings', '-showdestinations'} for a in args):

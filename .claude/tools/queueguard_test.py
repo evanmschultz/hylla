@@ -16,6 +16,11 @@ import queue_guard
 from queue_guard_test import Guard
 from queue_guard_regression_test import Bypasses
 
+# A run refuses a target dir outside its root, and the suite's own (the lane's) is outside every
+# case's root; the budget vars are the run's to set.
+for _name in lanes._hook('cargo_target_guard').TARGET_VARS + lanes.BUDGET_VARS:
+    os.environ.pop(_name, None)
+
 
 class Admission(unittest.TestCase):
     def setUp(self):
@@ -67,7 +72,7 @@ class Admission(unittest.TestCase):
         self.assertTrue(lanes.queue_policy(root)['no_deadline'])
         ticks = [0]
         result = lanes.queued_run('longwait', [sys.executable, '-c', 'exit(7)'], root=root,
-            load=lambda: (40 if ticks[0] < 8000 else 0, 0, 0),
+            load=lambda: (0, 40 if ticks[0] < 8000 else 0, 0),
             sleep=lambda _: ticks.__setitem__(0, ticks[0] + 4000),
             clock=lambda: ticks[0], out=lambda _: None)
         self.assertEqual((result, ticks[0]), (7, 8000))
@@ -102,7 +107,7 @@ class Admission(unittest.TestCase):
             if ticks[0] == 1:
                 lanes.queue_priority('promoted', 99, root=root, out=lambda _: None)
         result = lanes.queued_run('promoted', [sys.executable, '-c', 'exit(0)'],
-            root=root, load=lambda: (40 if ticks[0] < 2 else 0, 0, 0),
+            root=root, load=lambda: (0, 40 if ticks[0] < 2 else 0, 0),
             sleep=sleep, clock=lambda: ticks[0], out=lambda _: None)
         self.assertEqual((result, ticks[0]), (0, 2))
 
@@ -127,7 +132,7 @@ class Admission(unittest.TestCase):
         try:
             with patch.object(lanes, 'queue_cwd', return_value=os.getcwd()):
                 result = lanes.queued_run('live-settings', [sys.executable, '-c', 'exit(0)'],
-                    root=root, load=lambda: (40, 0, 0), sleep=sleep,
+                    root=root, load=lambda: (0, 40, 0), sleep=sleep,
                     clock=lambda: ticks[0], out=lambda _: None)
             self.assertEqual((result, ticks[0]), (0, 1))
             self.assertIsNone(lanes.queue_slot(root, 0))
@@ -141,7 +146,7 @@ class Admission(unittest.TestCase):
             ticks[0] += 1
             lanes.show_queue(root, {'load_limit': 50}, out=lambda _: None)
         result = lanes.queued_run('load-live', [sys.executable, '-c', 'exit(0)'],
-            root=root, load=lambda: (40, 0, 0), sleep=sleep,
+            root=root, load=lambda: (0, 40, 0), sleep=sleep,
             clock=lambda: ticks[0], out=lambda _: None)
         self.assertEqual((result, ticks[0]), (0, 1))
 
@@ -209,11 +214,15 @@ def tool_repo(prefix):
     os.makedirs(repo)
     tools = os.path.join(repo, '.claude', 'tools')
     shutil.copytree(existing.TOOLS, tools, ignore=shutil.ignore_patterns('__pycache__'))
+    # A queued run judges its cargo by the hooks' own rule.
+    shutil.copytree(os.path.join(os.path.dirname(existing.TOOLS), 'hooks'),
+                    os.path.join(repo, '.claude', 'hooks'),
+                    ignore=shutil.ignore_patterns('__pycache__'))
     existing.write(os.path.join(repo, 'app', 'fixture'), 'cwd fixture\n')
     existing.git('init', '-q', '-b', 'main', cwd=repo)
     existing.git('config', 'user.name', 'Queue Test', cwd=repo)
     existing.git('config', 'user.email', 'test@example.invalid', cwd=repo)
-    existing.git('add', '.claude/tools', 'app/fixture', cwd=repo)
+    existing.git('add', '.claude/tools', '.claude/hooks', 'app/fixture', cwd=repo)
     existing.git('commit', '-q', '-m', 'test: queue cwd fixture', cwd=repo)
     return base, repo, tools
 
