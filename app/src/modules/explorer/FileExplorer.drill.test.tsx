@@ -752,6 +752,61 @@ describe("the phone's file search", () => {
   });
 });
 
+describe("filesystem changes after an empty listing has finished", () => {
+  it("shows a child from a late fs:changed event without refresh or a root change", async () => {
+    const disk = new FakeDisk({ [ROOT]: [] });
+    const reads: string[] = [];
+    mockIPC(
+      (cmd, args) => {
+        if (cmd === "fs_read_dir") {
+          reads.push((args as { path: string }).path);
+        }
+        const answer = disk.handle(cmd, args);
+        if (answer === undefined) throw new Error(`unexpected command ${cmd}`);
+        return answer;
+      },
+      { shouldMockEvents: true },
+    );
+    render(<FileExplorer rootPath={ROOT} drill onOpenFile={() => {}} />);
+
+    // This status is rendered only after the real tree publishes a loaded list.
+    expect((await screen.findByTestId("explorer-empty")).textContent).toBe(
+      "Empty folder",
+    );
+    expect(screen.queryByText("Loading…")).toBeNull();
+    expect(reads).toEqual([ROOT]);
+
+    vi.useFakeTimers();
+    try {
+      disk.folders[ROOT] = [file("late-child.txt")];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2100);
+      });
+      expect(screen.getByTestId("explorer-empty")).toBeTruthy();
+      expect(reads).toEqual([ROOT]);
+
+      // Native broadcasts this event with { paths }; an unrelated path must
+      // not refresh this folder, even when its external disk listing changed.
+      await act(async () => {
+        await emit("fs:changed", { paths: ["/unrelated/late-child.txt"] });
+      });
+      expect(screen.getByTestId("explorer-empty")).toBeTruthy();
+      expect(reads).toEqual([ROOT]);
+
+      await act(async () => {
+        await emit("fs:changed", { paths: [`${ROOT}/late-child.txt`] });
+      });
+      expect(reads).toEqual([ROOT, ROOT]);
+      expect(listed()).toEqual(["late-child.txt"]);
+      expect(screen.queryByTestId("explorer-empty")).toBeNull();
+      expect(folderName()).toBe("proj");
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("filesystem-watch failures stay visible outside active search", () => {
   const failure = "The filesystem watch stopped while leaving app";
 
