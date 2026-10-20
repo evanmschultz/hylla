@@ -20941,3 +20941,22 @@ further shell forms instead of closing what an honest agent hits.
    credit and a name cannot be told apart, the builder lists it and the orchestrator asks him.
 
 Broken if: a terax name is left in code or data outside the credits; a credit is removed.
+
+## DL-725 · A WORKFLOW COMMAND STEP IS A DECLARED ARGV, NOT AN AGENT; AGENTS RUN DECLARED COMMANDS OVER MCP (dev-ruled 2026-10-20, card e85305a7, answer to Q1, "Yes the command Argv thing is exactly what I have been planning from the start … having workflows the agents can run for things like tests and git and so on is very much needed now"; resolves DL-331 item 5's open fork)
+
+1. **A non-agent step is a declared command**: an exact argv, no shell, typed inputs and result,
+   a declared working scope, env key names only, a deadline and cancel, bounded output, audited
+   like an agent step. It is never sent through a model.
+2. **Agents run saved command definitions over MCP**, by id with typed inputs. One runner backs
+   both the MCP call and a workflow's command step. The first definitions run the typed xtask
+   gate and the dependency checks; tests, git and lane jobs follow.
+3. **Authority is kept**: a command never widens its caller's authority. Git writes keep the
+   contributor orchestrator-only rule, and a lost reply never re-runs a git write silently.
+4. **Agent orchestration stays on Claude Code's own workflows for now.** Agent creation may use
+   the same declared-argv form (SPEC INV-204).
+5. **What Hylla workflows become ("Claude Code workflows meets hooks and mods") is a separate
+   design talk with the developer.** It does not block items 1-3, and DL-311 and DL-312 stand
+   until a ruling changes them. SPEC INV-209's five-variant count changes with the new step.
+
+Broken if: a build, test or git command runs through an agent step; a command definition lets a
+read-only caller write git; Python removal waits on the full workflow redesign.
