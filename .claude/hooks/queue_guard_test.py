@@ -38,6 +38,19 @@ class Guard(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIsNotNone(queue_guard.reason(command, True))
 
+    def test_simulator_boot_is_heavy(self):
+        for command in ('xcrun simctl boot ABC', '/usr/bin/xcrun simctl boot ABC',
+                        'xcrun --sdk iphonesimulator simctl boot ABC',
+                        "bash -c 'xcrun simctl boot ABC'", 'xcrun simctl bootstatus ABC -b',
+                        'simctl boot ABC'):
+            with self.subTest(command=command):
+                self.assertIsNotNone(queue_guard.reason(command, True))
+        for command in ('xcrun simctl list devices', 'xcrun simctl bootstatus ABC',
+                        'xcrun simctl shutdown ABC', 'xcrun simctl io ABC screenshot x.png',
+                        'rg "simctl boot" .'):
+            with self.subTest(command=command):
+                self.assertIsNone(queue_guard.reason(command, False))
+
     def test_light_controls(self):
         for command in ('git status', 'rg "cargo test" .', 'cargo fmt --check',
                         'python3 -B lanes_test.py', 'cargo --version'):

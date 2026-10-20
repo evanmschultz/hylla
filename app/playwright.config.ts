@@ -363,6 +363,25 @@ export const QUIET_BOARD_SPECS = /board-poll\.spec\.ts$/;
 export const STALE_BOARD_CASE = /the session list survives careless use:/;
 
 /**
+ * The worker count: PLAYWRIGHT_WORKERS when set, else Playwright's own default
+ * (half the cores). Playwright reads no env var for it, so this config does:
+ * `lanes.py run` sets it to the run's share of the cores, so six queued runs do
+ * not each start half the machine's workers. Anything but a whole number of 1
+ * or more fails here, before a worker starts. `--workers` outranks it.
+ */
+function declaredWorkers(
+  raw = process.env.PLAYWRIGHT_WORKERS,
+): number | undefined {
+  if (raw === undefined || raw === "") return undefined;
+  if (!/^[1-9][0-9]*$/.test(raw)) {
+    throw new Error(
+      `PLAYWRIGHT_WORKERS=${JSON.stringify(raw)} is not a whole number of 1 or more`,
+    );
+  }
+  return Number(raw);
+}
+
+/**
  * Playwright e2e harness (FE0e). Starts its own embeddings fixture, Rust
  * devserver (:4952) and Vite dev server (:1420, strictPort per
  * vite.config.ts), so the tier gates with no operator setup — never a
@@ -383,6 +402,7 @@ export default defineConfig({
   // up, so it seeds and projects into the dbs that server already serves.
   globalSetup: "./tests/global-setup.ts",
   fullyParallel: true,
+  workers: declaredWorkers(),
   grepInvert: STALE_BOARD_CASE,
   forbidOnly: true,
   retries: process.env.CI ? 1 : 0,
