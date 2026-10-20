@@ -3594,6 +3594,26 @@ def gate_tiers_run_on_mains_prebuilt_binaries():
             if rc != 0 or open(probe).read().strip() != "1":
                 fail(f"the prebuilt e2e tier did not run main's binary ({rc}): "
                      f"{open(log_path).read()[-800:]}")
+            # The recipe's load-flake runner takes pnpm's place: it must get the same prebuilt dir
+            # and start in the lane's app/, so a re-run alone sees the binaries the first run saw.
+            told = ("import os; open(os.environ['PROBE_OUT'], 'w').write("
+                    "os.environ['HYLLA_E2E_PREBUILT_DIR'] + '|' + os.getcwd() + '|' + "
+                    "str(os.path.isfile(os.path.join(os.environ['HYLLA_E2E_PREBUILT_DIR'], "
+                    "'app'))))")
+            with open(log_path, "w") as log:
+                rc = lanes.gate_tier(repo, lane, "e2e", root, out=log,
+                                     command=[sys.executable, "-I", "-c", told])
+            said = open(probe).read().split("|") if os.path.isfile(probe) else []
+            if rc != 0 or len(said) != 3 or not said[0].startswith(
+                    os.path.join(root, "hylla-prebuilt-run-")) or \
+                    os.path.realpath(said[1]) != os.path.realpath(os.path.join(lane, "app")) or \
+                    said[2] != "True":
+                fail(f"the e2e tier's command did not run in the lane's app/ on main's prebuilt "
+                     f"dir ({rc}): {said}")
+            _, err = attempt(lambda: lanes.gate_tier(repo, lane, "real-app", root,
+                                                     filter_expr="test(x)", command=["true"]))
+            if not isinstance(err, lanes.LaneError) or "takes no command" not in str(err):
+                fail(f"real-app ran a command in its tier's place ({err!r})")
             if {s: sorted(os.walk(t)) for s, t in targets.items()} != before:
                 fail("a prebuilt tier wrote into the lane's own build dirs")
             if [p for p in os.listdir(root) if p.startswith("hylla-prebuilt-run-")]:

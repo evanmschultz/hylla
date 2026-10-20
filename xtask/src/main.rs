@@ -62,6 +62,10 @@
 //!              `lanes.py gate-backend` asks for (gate_map.rs); `--shell` skips a tier a passing
 //!              gate ran on the same clean tree (`--no-stamps` runs it), and `--record` is how
 //!              the recipe records such a pass (gate_stamp.rs, DL-676 item 4)
+//!   gate-flakes <vitest-app|vitest-mobile|e2e> --run <dir> --keep-in <dir> [-- <vitest args>]
+//!              | note --run <dir>: one recipe step under DL-600's load-flake rule — failed
+//!              tests from the tool's JSON report, each timeout re-run alone twice, any other
+//!              failure real; `note` prints the verdict's `(N flakes re-run: ...)` (gate_flakes.rs)
 
 mod act;
 mod action_pins;
@@ -80,6 +84,7 @@ mod env_guard;
 mod exact_pins;
 mod fmt_gate;
 mod foundation;
+mod gate_flakes;
 mod gate_map;
 mod gate_stamp;
 mod licences;
@@ -157,6 +162,10 @@ fn main() -> Result<()> {
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
+        Some("gate-flakes") => gate_flakes::run(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
         other => {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
@@ -165,7 +174,8 @@ fn main() -> Result<()> {
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
                  |bench --declaration <file> --run-dir <dir>|ci-job <job|all|changed|pre-push|release-check|list>\
                  |doctor|gate-plan [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] \
-                 | --github-output [--event <e>]] | --backend [--path <p>...]>",
+                 | --github-output [--event <e>]] | --backend [--path <p>...]\
+                 |gate-flakes <vitest-app|vitest-mobile|e2e|note> --run <dir> [--keep-in <dir>] [-- <args>]>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);

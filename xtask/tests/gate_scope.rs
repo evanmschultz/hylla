@@ -144,7 +144,15 @@ fn executable_shell_plan_reuses_only_the_same_scope_and_base() {
         "{}",
         narrow.packages
     );
-    f.plan(&[
+    // The run's flake ledger, as `gate-flakes` writes it: the record names its flake (DL-600).
+    let flakes = tempfile::tempdir().unwrap();
+    let flake = "playwright.config.ts [desktop-1280x800] › a.spec.ts › t";
+    std::fs::write(
+        flakes.path().join("ledger.tsv"),
+        format!("e2e\t{flake}\t/kept\n"),
+    )
+    .unwrap();
+    let record = [
         "--record",
         "--tree",
         &narrow.tree,
@@ -156,7 +164,36 @@ fn executable_shell_plan_reuses_only_the_same_scope_and_base() {
         "tests",
         "--scope",
         &narrow.scope,
-    ]);
+    ];
+    let unnamed = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .arg("gate-plan")
+        .args(record)
+        .current_dir(&f.root)
+        .output()
+        .unwrap();
+    assert!(
+        !unnamed.status.success()
+            && String::from_utf8_lossy(&unnamed.stderr).contains("--record needs --flakes"),
+        "a record that names no flake ledger was written"
+    );
+    let mut with_flakes = record.to_vec();
+    with_flakes.extend(["--flakes", flakes.path().to_str().unwrap()]);
+    let said = f.plan(&with_flakes);
+    assert!(
+        said.contains(&format!("1 flakes re-run: e2e: {flake}")),
+        "{said}"
+    );
+    let stamp = f
+        .root
+        .join(".git/hylla-gate-stamps")
+        .join(format!("{}.json", narrow.tree));
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&stamp).unwrap()).unwrap();
+    assert_eq!(
+        doc["passes"][0]["flakes"],
+        serde_json::json!([format!("e2e: {flake}")]),
+        "{doc}"
+    );
 
     let same = f.shell(&f.base, &a);
     assert_eq!(same.tree, narrow.tree);

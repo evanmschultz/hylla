@@ -1288,7 +1288,7 @@ def stamp_path(repo: Path, sha: str) -> Path:
     return Path(common) / land.GATE_STAMP_DIR / f"{tree}.json"
 
 
-def record_gate_pass(repo: Path, sha: str) -> None:
+def record_gate_pass(repo: Path, sha: str, flakes: list[str] | None = None) -> None:
     """The record the §2.1 gate writes on a PASS at `sha` (xtask/src/gate_stamp.rs), in its
     format: what `land.py pr` must find before it sends anything."""
     path = stamp_path(repo, sha)
@@ -1296,7 +1296,7 @@ def record_gate_pass(repo: Path, sha: str) -> None:
     tree = path.stem
     path.write_text(json.dumps({"schema": 2, "tree": tree, "passes": [
         {"head": sha, "gate": "hylla-gate", "tiers": ["lint", "tests", "e2e-full"],
-         "scope": {"merge_base": sha}}]}))
+         "scope": {"merge_base": sha}, "flakes": flakes or []}]}))
 
 
 @contextlib.contextmanager
@@ -1330,6 +1330,9 @@ def pr_failures() -> list[str]:
         sha = git("rev-parse", "main", cwd=repo).stdout.strip()
         batch = f"{land.PR_BRANCH_PREFIX}{sha[:12]}"
         before = git("--git-dir", str(remote), "rev-parse", "main", cwd=root).stdout.strip()
+        # The gate re-ran a load flake on this head (DL-600); the pull request must name it.
+        flake = "playwright.config.ts [desktop-1280x800] › board.spec.ts › a card opens"
+        record_gate_pass(repo, sha, [flake])
         with patched_env(env):
             rc, out, err = land_capture("pr", "--timeout", "30", "--interval", "1")
         calls = gh_calls(root)
@@ -1337,6 +1340,12 @@ def pr_failures() -> list[str]:
             return ["control: the fake gh was never called (is it first on PATH?)"]
         if rc != 0:
             bad.append(f"pr: a green landing failed: {err!r}")
+        made = next((c for c in calls if c[:2] == ["pr", "create"]), [])
+        body = made[made.index("--body") + 1] if "--body" in made else ""
+        if f"- `{flake}`" not in body or "1 load flake(s)" not in body:
+            bad.append(f"pr: the pull request's body does not name the gate's flake: {body!r}")
+        if f"1 flakes re-run: {flake}" not in out:
+            bad.append(f"pr: the run does not say which flakes the gate re-ran: {out!r}")
         remote_main = git("--git-dir", str(remote), "rev-parse", "main", cwd=root).stdout.strip()
         if git("merge-base", "--is-ancestor", sha, remote_main, cwd=repo).returncode:
             bad.append("pr: the remote's main does not hold the landed tip")
