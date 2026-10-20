@@ -22,6 +22,9 @@ const REQUEST_MS = 30_000;
 export const OPEN_PALETTE =
   '[role="dialog"][data-state="open"] input[placeholder^="Type a command"]';
 
+/** A point in the page's CSS pixels, with the pixel ratio AppKit scales by. */
+export type PagePoint = { x: number; y: number; dpr: number };
+
 export class WebDriverProtocolError extends Error {
   constructor(
     readonly code: string,
@@ -140,6 +143,40 @@ export class WebDriver {
       },
       20_000,
     );
+  }
+
+  /**
+   * A click by AppKit's own mouse at the centre of `element`, scrolled into
+   * view first as a WebDriver click scrolls it. The driver's own click calls
+   * the element's `click()` and sends no press, so a control that acts on the
+   * press, as a Radix menu trigger does, never sees it. `report` is as for
+   * `nativeInput`.
+   */
+  async nativeClick(report: string, element: string): Promise<void> {
+    const at = await this.run<PagePoint | null>(
+      `const e = arguments[0];
+       e.scrollIntoView({ block: "center", inline: "center" });
+       const r = e.getBoundingClientRect();
+       return r.width === 0 || r.height === 0 ? null
+         : { x: r.left + r.width / 2, y: r.top + r.height / 2, dpr: window.devicePixelRatio };`,
+      { [ELEMENT]: element },
+    );
+    if (at === null)
+      throw new Error(`native click: element ${element} has no box`);
+    await this.nativeClickAt(report, at);
+  }
+
+  /** A click by AppKit's own mouse at `at`: the press, then the release. */
+  async nativeClickAt(report: string, at: PagePoint): Promise<void> {
+    for (const phase of ["down", "up"] as const) {
+      await this.nativeInput(report, {
+        kind: "left_mouse",
+        phase,
+        x: at.x,
+        y: at.y,
+        device_pixel_ratio: at.dpr,
+      });
+    }
   }
 
   /** How long a script may run before the driver gives up on its answer. */

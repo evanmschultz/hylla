@@ -56,6 +56,10 @@
     python3 -B lanes.py tap <job> --label <accessibility label> [--role R] [--udid U]
                                                        tap the ONE element with that label on the
                                                        lane simulator; zero or several tap nothing
+    python3 -B lanes.py click <job> <css selector> [--words W] [--port P]
+                                                       click the ONE shown element it matches in
+                                                       the job's own `app --wdio` app, by AppKit's
+                                                       mouse; any other app or port clicks nothing
     python3 -B lanes.py board-seed <job> <batch.json> [--attach <file>]... [--attach-card <key>]
                                                        put test cards on the lane test app's board;
                                                        a relative <batch.json> is read from
@@ -264,6 +268,7 @@ working directory never picks the repository silently.
 """
 
 import argparse
+import concurrent.futures
 import contextlib
 import fcntl
 import hashlib
@@ -2433,7 +2438,8 @@ def launch_app(job, bundle, conf, data, root=None, env=None, watch_s=focus.WATCH
     w = watch([conf["identifier"]]).start()
     try:
         pid = launch(bundle, app_env, os.path.join(path, "app.log"), args=args, **extra)
-        lanetest.record(job, pid, "app", root)
+        port = (env or {}).get("TAURI_WEBDRIVER_PORT")
+        lanetest.record(job, pid, "app", root, port=int(port) if port else None)
         w.pids.add(pid)
         focus.tie_or_quit(job, pid, owner, root, tie=tie)
         parker = keep(job, root)
@@ -2963,6 +2969,15 @@ PHONE_CMD_TIMEOUT_S = 60
 # idb's describe-all cannot see WKWebView content; describe-point can, so the centre column is
 # walked at this step for an exact label, which survives a layout change fixed coordinates do not.
 LABEL_STEP_PX = 12
+# `tap` reads web content off a walk of the whole frame instead, since a control may sit anywhere:
+# a point every GRID_STEP_X_PX across, half Apple's 44-point minimum hit target, so a control that
+# wide is met at least twice; and every LABEL_STEP_PX down, as the centre column steps, since a
+# line of text is shorter than that target. GRID_WORKERS describe-points run at once. A point
+# inside an element already met that is smaller than SKIP_AREA of the frame is not read: that
+# element is known, and a big one (the web view itself) may hide smaller ones inside it.
+GRID_STEP_X_PX = 22
+GRID_WORKERS = 8
+SKIP_AREA = 0.25
 # The prompt needs a moment after Unlock before a match answers it; the terminal one to attach.
 UNLOCK_SETTLE_S = 2
 SHOT_SETTLE_S = 6
@@ -3033,6 +3048,16 @@ def _centre(el):
     """The middle of an element's frame, as idb taps it."""
     f = el.get("frame") or {}
     return (int(f["x"] + f["width"] / 2), int(f["y"] + f["height"] / 2))
+
+
+def _box(el):
+    """(x0, y0, x1, y1) of an element's frame, or None when it has no area."""
+    f = el.get("frame") or {}
+    try:
+        x, y, w, h = (float(f[k]) for k in ("x", "y", "width", "height"))
+    except (KeyError, TypeError, ValueError):
+        return None
+    return (x, y, x + w, y + h) if w > 0 and h > 0 else None
 
 
 def _frame_key(el):
@@ -3142,11 +3167,12 @@ class Phone:
 
     def matches(self, label, role=None):
         """Every element labelled exactly `label`, and of `role` when it is named, that
-        describe-all lists or the centre column's walk meets: describe-all sees native views (a
-        system prompt), only the walk sees web content. One element both meet is one match."""
+        describe-all lists or the whole frame's walk (`_grid`) meets: describe-all sees native
+        views (a system prompt), only the walk sees web content, which may sit anywhere (the
+        iPad's Sidebar is at the left of its bottom rail). One element both meet is one match."""
         listed = self.describe_all()
         found, seen = {}, set()
-        for el in [*listed[1:], *self._column(listed)]:
+        for el in [*listed[1:], *self._grid(listed)]:
             if not isinstance(el, dict) or not el.get("AXLabel"):
                 continue
             seen.add(str(el["AXLabel"]))
@@ -3191,6 +3217,63 @@ class Phone:
         self.last_walk = (f"frame {w}x{h}" + (f" (corrected from {wrong})" if wrong else "")
                           + f", {len(range(0, h, LABEL_STEP_PX))} points down x={w // 2} every "
                           f"{LABEL_STEP_PX}px")
+
+    def _point(self, x, y):
+        """What describe-point names at (x, y): the element, None for nothing there, or the
+        refusal's text when idb says the point is outside its display."""
+        try:
+            el = json.loads(self.idb("describe-point", str(x), str(y)))
+        except LaneError as e:
+            return str(e) if OUT_OF_BOUNDS in str(e) else None
+        except ValueError:
+            return None
+        return el if isinstance(el, dict) else None
+
+    def _grid(self, listed=None):
+        """Each element describe-point names at a point every GRID_STEP_X_PX across and
+        LABEL_STEP_PX down the whole frame, read GRID_WORKERS at a time, row by row. A point inside an element already
+        met that is smaller than SKIP_AREA of the frame is not read again: that element is
+        already known. The frame is corrected once when idb proves it wrong, as `_column` does.
+        Once walked, `last_walk` says the frame, the step and how many points were read."""
+        w, h = self.frame(listed)
+        wrong = None
+        while True:
+            met, refused, read, skipped = [], None, 0, 0
+            covered = []
+            with concurrent.futures.ThreadPoolExecutor(GRID_WORKERS) as pool:
+                for y in range(0, h, LABEL_STEP_PX):
+                    row = [x for x in range(0, w, GRID_STEP_X_PX)
+                           if not any(f[0] <= x < f[2] and f[1] <= y < f[3] for f in covered)]
+                    skipped += len(range(0, w, GRID_STEP_X_PX)) - len(row)
+                    got = list(pool.map(lambda x, y=y: self._point(x, y), row))
+                    read += len(row)
+                    refused = next((g for g in got if isinstance(g, str)), None)
+                    if refused is not None:
+                        break
+                    for el in got:
+                        if el is None:
+                            continue
+                        met.append(el)
+                        box = _box(el)
+                        if box and (box[2] - box[0]) * (box[3] - box[1]) < SKIP_AREA * w * h:
+                            covered.append(box)
+            if refused is None:
+                break
+            bounds = _point_bounds(refused)
+            if wrong is not None or (bounds or (h, w)) == (w, h):
+                raise LaneError(f"idb refused a point inside the frame it gave for {self.udid} "
+                                f"({w}x{h}" + (f", corrected from {wrong}" if wrong else "")
+                                + f"), and no other frame fits: {refused}")
+            wrong = f"{w}x{h}"
+            w, h = bounds or (h, w)
+            self.say(f"describe-all's frame {wrong} for {self.udid} is wrong: idb's display is "
+                     f"{w}x{h} (" + ("the bounds its refusal names" if bounds
+                                     else "swapped, as its refusal names none") + ")")
+        self.last_walk = (f"frame {w}x{h}" + (f" (corrected from {wrong})" if wrong else "")
+                          + f", every {GRID_STEP_X_PX}px across and {LABEL_STEP_PX}px down: "
+                          f"{read} points read, "
+                          f"{skipped} inside elements already met")
+        return met
 
     def hinge(self):
         """An iPhone Duo's fold angle, 0 closed to 180 flat."""
@@ -3303,8 +3386,146 @@ def tap(job, label, role=None, udid=None, root=None, out=_say):
                          + ("" if role else "; name one with --role"))
     at = _centre(got[0])
     phone.tap(at)
-    out(f"tapped {_described(got[0])} at ({at[0]}, {at[1]}) on {sim['udid']} ({sim['name']})")
+    out(f"tapped {_described(got[0])} at ({at[0]}, {at[1]}) on {sim['udid']} ({sim['name']}); "
+        f"walked {phone.last_walk}")
     return {"udid": sim["udid"], "at": at, "element": got[0]}
+
+
+class ClickRefused(LaneError):
+    """Nothing was clicked: the desktop is not provably the job's own lane test app on the port
+    its launch minted, or the selector names no one element a click there would reach."""
+
+
+# The elements `selector` matches that have a box, kept to those whose words are `words` when
+# given; for exactly one, scrolled into view as a WebDriver click scrolls it, its centre, the
+# pixel ratio, and whether the element there is it or inside it.
+CLICK_FIND = """
+const sel = arguments[0], words = arguments[1];
+let all;
+try { all = [...document.querySelectorAll(sel)]; } catch (e) { return { error: String(e) }; }
+const box = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+const shown = all.filter(box);
+const named = shown.filter((e) => words === null || (e.textContent || "").trim() === words);
+const say = (e) => {
+  const r = e.getBoundingClientRect();
+  return { tag: e.tagName.toLowerCase(), label: e.getAttribute("aria-label"),
+           text: (e.textContent || "").trim().slice(0, 60),
+           x: r.left + r.width / 2, y: r.top + r.height / 2 };
+};
+const out = { matched: all.length, shown: shown.length };
+if (named.length !== 1) return { ...out, found: named.map(say) };
+named[0].scrollIntoView({ block: "center", inline: "center" });
+const at = say(named[0]);
+const hit = document.elementFromPoint(at.x, at.y);
+return { ...out, found: [at], dpr: window.devicePixelRatio,
+         on: hit !== null && named[0].contains(hit), hit: hit ? say(hit) : null };
+"""
+# The event `src-tauri/src/wdio_native.rs` listens for: AppKit's own mouse, which a page event is
+# not. A press-driven control (a Radix menu trigger) never sees a WebDriver click.
+NATIVE_INPUT_EVENT = "wdio-native-input"
+# How long AppKit's report of one mouse step may take: the app writes it on its main thread.
+NATIVE_WAIT_S = 20
+CLICK_REPORT = "click-report.json"
+
+
+def _said(el):
+    words = el.get("label") or el.get("text") or ""
+    return f"<{el.get('tag')}>" + (f" '{words}'" if words else "")
+
+
+def lane_app_port(job, root, refused=ClickRefused):
+    """(pid, port) of the one app `lanes.py app <job> --wdio` launched and recorded with the port
+    it minted, still running as recorded. None, or several, is refused."""
+    path = lanetest.testdir(job, root)
+    live = [r for r in lanetest.records(path)
+            if r.get("role") == "app" and isinstance(r.get("port"), int)
+            and lanetest.identity(r.get("pid")) == (r.get("start"), r.get("comm"))]
+    if not live:
+        raise refused(f"no app of {job} recorded with a WebDriver port runs: start it with "
+                      f"`lanes.py app {job} --wdio`")
+    if len(live) > 1:
+        raise refused(f"{len(live)} apps of {job} run with a WebDriver port: "
+                      + ", ".join(f"pid {r['pid']} port {r['port']}" for r in live))
+    return live[0]["pid"], live[0]["port"]
+
+
+def _native_mouse(wd, report, phase, at, dpr, sleep=time.sleep, clock=time.monotonic):
+    """One primary-button step through AppKit (`wdio_native.rs`), waited on until its report."""
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(report)
+    wd.invoke("plugin:event|emit", {"event": NATIVE_INPUT_EVENT, "payload": {
+        "input": {"kind": "left_mouse", "phase": phase, "x": at[0], "y": at[1],
+                  "device_pixel_ratio": dpr},
+        "report": report}})
+    deadline = clock() + NATIVE_WAIT_S
+    while not os.path.exists(report):
+        if clock() >= deadline:
+            raise LaneError(f"AppKit wrote no report for the mouse {phase} within "
+                            f"{NATIVE_WAIT_S}s: is this a `--wdio` build?")
+        sleep(0.1)
+    with open(report, encoding="utf-8") as fh:
+        try:
+            answer = json.load(fh)
+        except ValueError as e:
+            raise LaneError(f"AppKit's report for the mouse {phase} is not JSON ({e})") from None
+    os.remove(report)
+    if isinstance(answer, dict) and answer.get("error"):
+        raise LaneError(f"AppKit refused the mouse {phase}: {answer['error']}")
+
+
+def click(job, selector, words=None, port=None, root=None, out=_say):
+    """Click the one element `selector` matches (whose words are `words`, when given) in `job`'s
+    own lane test app, by AppKit's own mouse at its centre, and say what was clicked on which
+    app. The app is the one `lanes.py app <job> --wdio` launched and recorded with the WebDriver
+    port it minted; `port`, when given, must be that port. Nothing is clicked until the process
+    on the port is that recorded app, holding only this lane's settings.db and answering with
+    the lane's identity; zero or several matches, or a match something else covers, click
+    nothing."""
+    try:
+        lanetest.check_job(job)
+    except (lanetest.LaneTestError, reap.ReapError) as e:
+        raise ClickRefused(str(e)) from None
+    root = reap._root(root)
+    data = _lane_data(job, root, ClickRefused)
+    pid, minted = lane_app_port(job, root)
+    if port is not None and port != minted:
+        raise ClickRefused(f"port {port} is not the WebDriver port `lanes.py app {job}` minted "
+                           f"for its app (pid {pid} serves {minted})")
+    listener = lane_listener(minted, data, ClickRefused)
+    if listener != pid:
+        raise ClickRefused(f"pid {listener} listens on port {minted}, not the recorded app, pid "
+                           f"{pid}")
+    accepted = lane_identities(job, root, pid, ClickRefused)
+    wd = lane_session(minted, accepted, ClickRefused)
+    try:
+        got = wd.call("POST", f"/session/{wd.sid}/execute/sync",
+                      {"script": CLICK_FIND, "args": [selector, words]})
+        if not isinstance(got, dict) or got.get("error"):
+            raise ClickRefused(f"selector {selector!r}: "
+                               f"{got.get('error') if isinstance(got, dict) else got!r}")
+        which = f"{selector!r}" + (f" with words {words!r}" if words is not None else "")
+        found = got.get("found") or []
+        if not found:
+            raise ClickRefused(f"no shown element matches {which}: {got.get('matched')} "
+                               f"matched, {got.get('shown')} with a box")
+        if len(found) > 1:
+            raise ClickRefused(f"{len(found)} shown elements match {which}: "
+                               + "; ".join(_said(el) for el in found)
+                               + ("" if words is not None else "; name one with --words"))
+        el = found[0]
+        if not got.get("on"):
+            hit = got.get("hit")
+            raise ClickRefused(f"{_said(el)} is covered at its centre by "
+                               + (_said(hit) if hit else "nothing the page draws"))
+        at = (el["x"], el["y"])
+        report = os.path.join(lanetest.testdir(job, root), CLICK_REPORT)
+        for phase in ("down", "up"):
+            _native_mouse(wd, report, phase, at, got["dpr"])
+    finally:
+        _end_session(wd, minted)
+    out(f"clicked {_said(el)} ({which}) at ({at[0]:.0f}, {at[1]:.0f}) on {accepted[0]} "
+        f"(pid {pid}, port {minted}, {data})")
+    return {"pid": pid, "port": minted, "identifier": accepted[0], "element": el, "at": at}
 
 
 def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None, out=_say,
@@ -4703,6 +4924,14 @@ def main(argv):
     t.add_argument("--label", required=True, help="the element's accessibility label, exactly")
     t.add_argument("--role", help="its kind, e.g. button: idb's type, AX role or role description")
     t.add_argument("--udid", help="the lane simulator, when the job has more than one")
+    c = sub.add_parser("click", help="click the one element a CSS selector matches in the job's "
+                                     "own lane test app, by AppKit's own mouse")
+    c.add_argument("job")
+    c.add_argument("selector", help="a CSS selector; it must match one shown element")
+    c.add_argument("--words", help="keep only matches whose trimmed text is exactly this")
+    c.add_argument("--port", type=int,
+                   help="the app's WebDriver port; refused unless it is the one `app --wdio` "
+                        "minted for this job (default: that one)")
     b = sub.add_parser("board-seed", help="put test cards on the job's lane test app's board")
     b.add_argument("job")
     b.add_argument("batch", help="JSON list of hylla_board_batch items, or {\"items\": [...]}; "
@@ -4930,6 +5159,9 @@ def main(argv):
     if args.cmd == "tap":
         tap(args.job, args.label, role=args.role, udid=args.udid)
         return 0
+    if args.cmd == "click":
+        click(args.job, args.selector, words=args.words, port=args.port)
+        return 0
     if args.cmd == "board-seed":
         got = board_seed(args.job, args.batch, args.attach, args.attach_card)
         for card in got["cards"]:
@@ -4958,6 +5190,9 @@ if __name__ == "__main__":
         sys.exit(3)
     except TapRefused as e:
         print(f"lanes: tap refused: {e}", file=sys.stderr)
+        sys.exit(3)
+    except ClickRefused as e:
+        print(f"lanes: click refused: {e}", file=sys.stderr)
         sys.exit(3)
     except (LaneError, reap.ReapError, lanetest.LaneTestError, worktrees.WorktreeError,
             focus.FocusError, lanegraph.GraphError) as e:

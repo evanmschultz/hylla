@@ -93,18 +93,23 @@ if argv[:1] == ["hinge"] and "hinge" in conf:
 if argv[:2] == ["ui", "describe-all"]:
     print(json.dumps([{{"frame": {{"x": 0, "y": 0, **conf["screen"]}}}}] + conf.get("elements", [])))
     sys.exit(0)
+def placed(at):
+    # A label's place: its row alone (x 50..150, on the centre column), or [row, x0, x1].
+    return (at, 50, 150) if isinstance(at, int) else tuple(at)
 if argv[:2] == ["ui", "describe-point"]:
-    y = int(argv[-1])
+    x, y = int(argv[-2]), int(argv[-1])
     for label, at in conf["labels"].items():
-        if at <= y < at + 12:
+        row, x0, x1 = placed(at)
+        if row <= y < row + 12 and x0 <= x < x1:
             print(json.dumps({{"AXLabel": label, "type": "Button",
-                               "frame": {{"x": 50, "y": at, "width": 100, "height": 12}}}}))
+                               "frame": {{"x": x0, "y": row, "width": x1 - x0, "height": 12}}}}))
             sys.exit(0)
     print(json.dumps({{"AXLabel": None}}))
     sys.exit(0)
 if argv[:2] == ["ui", "tap"]:
-    y = int(argv[-1])
-    hit = [l for l, at in conf["labels"].items() if at <= y < at + 12]
+    x, y = int(argv[-2]), int(argv[-1])
+    hit = [l for l, at in conf["labels"].items()
+           if placed(at)[0] <= y < placed(at)[0] + 12 and placed(at)[1] <= x < placed(at)[2]]
     log(label=hit[0] if hit else None)
     sys.exit(0)
 if argv[:2] == ["ui", "text"]:
@@ -1358,6 +1363,24 @@ def tap_finds_web_content_by_the_centre_walk_once():
         expect("tap Pair (both)", tap(r, "--label", "Pair"), 0, "tapped 'Pair'")
         if len(taps(r)) != 1:
             fail(f"tap Pair (both): tapped {taps(r)}")
+
+
+@case
+def tap_finds_an_off_centre_web_control_and_says_how_many_points_it_read():
+    """A web control in the left fifth of the screen, off the centre column, as the iPad's
+    Sidebar sits in its bottom rail: describe-all cannot see it, so only a walk of the whole
+    frame meets it. The tap names how many points the walk read; a label nowhere still names
+    everything seen and taps nothing."""
+    with tap_rig(labels={"Sidebar": [204, 0, 40], "Graph": 24}) as r:
+        got = tap(r, "--label", "Sidebar")
+        expect("tap Sidebar (off centre)", got, 0, "tapped 'Sidebar'", "(20, 210)", "points")
+        if taps(r) != [["ui", "tap", "--udid", LANE_UDID, "20", "210"]]:
+            fail(f"tap Sidebar (off centre): tapped {taps(r)}")
+    with tap_rig(labels={"Sidebar": [204, 0, 40], "Graph": 24}) as r:
+        got = tap(r, "--label", "Close")
+        expect("tap Close (nowhere)", got, 3, "tap refused", "'Graph'", "'Sidebar'", "points")
+        if taps(r):
+            fail(f"tap Close (nowhere): tapped {taps(r)}")
 
 
 @case

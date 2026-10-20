@@ -328,17 +328,25 @@ def records(path):
     return data
 
 
-def record(job, pid, role, root=None):
-    """Record `pid` as launched for `job`. Its identity is read NOW, while it is certainly ours."""
+def record(job, pid, role, root=None, port=None):
+    """Record `pid` as launched for `job`. Its identity is read NOW, while it is certainly ours.
+    `port` is the WebDriver port the launch gave it, so a verb that drives the app reaches it by
+    the record alone, never by a port it is handed."""
     # 0 signals the caller's own process group, 1 is launchd, a negative pid a whole group.
     if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1:
         raise LaneTestError(f"pid {pid!r} ({role}) is not a single process; refusing to record it")
+    if port is not None and (isinstance(port, bool) or not isinstance(port, int)
+                             or not 0 < port < 65536):
+        raise LaneTestError(f"port {port!r} ({role}) is not a TCP port; refusing to record it")
     root = reap._root(root)
     path, _ = ensure(job, root)
     ident = identity(pid)
     if ident is None:
         raise LaneTestError(f"pid {pid} ({role}) exited before it could be recorded")
-    recs = records(path) + [{"pid": pid, "start": ident[0], "comm": ident[1], "role": role}]
+    rec = {"pid": pid, "start": ident[0], "comm": ident[1], "role": role}
+    if port is not None:
+        rec["port"] = port
+    recs = records(path) + [rec]
     tmp = os.path.join(path, PIDS + ".tmp")
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(recs, fh, indent=1)

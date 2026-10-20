@@ -128,8 +128,7 @@ describe.skipIf(!declared)("board control on the real desktop app", () => {
         words ?? null,
       ),
     );
-    await mouse("down", at);
-    await mouse("up", at);
+    await wd.nativeClickAt(path.join(reports, `mouse-${n++}.json`), at);
   }
 
   async function notice(): Promise<string> {
@@ -365,6 +364,46 @@ describe.skipIf(!declared)("board control on the real desktop app", () => {
     });
     await untilOrder("bca", "activity tops B");
     await shot("board-control-5-activity");
+  }, 60_000);
+
+  /**
+   * The menu opens on the press. WebDriver's click is the element's own
+   * `click()`, with no press, so it leaves the menu shut: the control that
+   * shows `nativeClick` is what opens it.
+   */
+  it("the card's menu stays shut on WebDriver's click and opens on AppKit's", async () => {
+    await wd.click(
+      await wd.until("card A", () =>
+        wd.find(`[data-board-card-id="${ids.a}"]`),
+      ),
+    );
+    const trigger = await wd.until("Card actions", () =>
+      wd.find(
+        '[data-testid="kanban-card-detail"] button[aria-label="Card actions"]',
+      ),
+    );
+    // Open and done fading in, so the screenshot shows the menu as it rests.
+    const menuOpen = () =>
+      wd.run<boolean>(
+        `const m = document.querySelector('[role="menu"][data-state="open"]');
+         return m !== null && m.getAnimations({ subtree: true }).every((a) => a.playState === "finished");`,
+      );
+    await wd.click(trigger);
+    // Shut for as long as a press-opened menu takes to show, and longer.
+    await new Promise((r) => setTimeout(r, 1_500));
+    expect(await menuOpen()).toBe(false);
+    await wd.nativeClick(path.join(reports, `mouse-${n++}.json`), trigger);
+    await wd.until("the menu open", async () =>
+      (await menuOpen()) ? true : null,
+    );
+    await shot("board-control-5b-menu-open-native");
+    await wd.press("");
+    await wd.until("the menu shut", async () =>
+      (await menuOpen()) ? null : true,
+    );
+    await wd.click(
+      await wd.until("Back", () => wd.find('[data-testid="kanban-card-back"]')),
+    );
   }, 60_000);
 
   it("Pin from the card's menu keeps it on top, marked", async () => {

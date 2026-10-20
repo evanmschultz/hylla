@@ -20929,3 +20929,113 @@ File mode leaves those files out.
 
 Broken if: an honest command over the budget runs silently; a round of work is spent enumerating
 further shell forms instead of closing what an honest agent hits.
+
+## DL-724 · NO TERAX NAMES REMAIN, EXCEPT THE CREDITS; THE LEGACY_* AND FORKED_* MIGRATION NAMES GO NOW (dev-ruled 2026-10-20, card 2d2a5466, comment 9680a62a, "We are supposed to have NO TERAX stuff. Just the credit for using it to start, and for the TERAX theme. Get this done! All things are hylla now!"; supersedes DL-403 item 1's "deleted in a later release")
+
+1. **Every terax-derived name in code, data keys, files, storage and hooks becomes a Hylla name.**
+   The `LEGACY_*` and `FORKED_*` constants that migrate old terax-named keychain entries, files,
+   localStorage, IndexedDB and hooks are deleted now, with their migration code and tests.
+2. **What stays:** the credit that Hylla began as a fork of terax (NOTICE, the About credits, the
+   licence texts, `app/VENDORED_FROM.md`), and the credit for the terax theme.
+3. **Decided item by item:** whether the theme's id and file names keep "terax". When the
+   credit and a name cannot be told apart, the builder lists it and the orchestrator asks him.
+
+Broken if: a terax name is left in code or data outside the credits; a credit is removed.
+
+## DL-725 · A WORKFLOW COMMAND STEP IS A DECLARED ARGV, NOT AN AGENT; AGENTS RUN DECLARED COMMANDS OVER MCP (dev-ruled 2026-10-20, card e85305a7, answer to Q1, "Yes the command Argv thing is exactly what I have been planning from the start … having workflows the agents can run for things like tests and git and so on is very much needed now"; resolves DL-331 item 5's open fork)
+
+1. **A non-agent step is a declared command**: an exact argv, no shell, typed inputs and result,
+   a declared working scope, env key names only, a deadline and cancel, bounded output, audited
+   like an agent step. It is never sent through a model.
+2. **Agents run saved command definitions over MCP**, by id with typed inputs. One runner backs
+   both the MCP call and a workflow's command step. The first definitions run the typed xtask
+   gate and the dependency checks; tests, git and lane jobs follow.
+3. **Authority is kept**: a command never widens its caller's authority. Git writes keep the
+   contributor orchestrator-only rule, and a lost reply never re-runs a git write silently.
+4. **Agent orchestration stays on Claude Code's own workflows for now.** Agent creation may use
+   the same declared-argv form (SPEC INV-204).
+5. **What Hylla workflows become ("Claude Code workflows meets hooks and mods") is a separate
+   design talk with the developer.** It does not block items 1-3, and DL-311 and DL-312 stand
+   until a ruling changes them. SPEC INV-209's five-variant count changes with the new step.
+
+Broken if: a build, test or git command runs through an agent step; a command definition lets a
+read-only caller write git; Python removal waits on the full workflow redesign.
+
+## DL-726 · WORKFLOWS ARE BUILT FROM REUSABLE COMPONENTS, STORED IN SETTINGS.DB OR A REPO FILE; THE CLAUDE CODE HOOKS BECOME ONE REPO MOD; ALL TEST FIXTURES LIVE IN THE FIXTURE REPOS (dev-ruled 2026-10-20, card e85305a7: Q2 answer "Hylla NEEDS good basic defaults, that can be customized by the project or global … they are meant to be built out of 'components' so those can be reused"; Q3 "hooks to mod. Yes! But that can be for the repo right?"; fixtures "If it is obvious they all should be in fixtures repos and tests run those. Then do it"; "Heard" on orch's reading, comment cc7ba0b8)
+
+1. **Workflows are built from reusable components.** Hylla ships editable defaults for components
+   and whole workflows. One definition format has two homes: settings.db (global to the user) and a
+   file in a repo or folder (shared with the project). A component, with what it depends on, or a
+   whole workflow can be copied from one home to the other; a copy is not a live sync.
+2. **This repo carries its own workflows** (lanes, gate, commits, pull requests) as components, so
+   contributors get them and their commits and pull requests are held to our standards. The same
+   definitions go into the developer's settings.db for valv, lagom and bage, and those repos are
+   fixed and extended so they work there.
+3. **Lane resources (worktrees, build caches, apps, simulators, landing) are repo-declared
+   components** on Hylla's generic layer (owner, start, crash cleanup), never compiled into Hylla.
+   xtask implements repo-specific mechanics behind them.
+4. **The Claude Code hooks become one prebuilt mod whose source lives in this repo**, as
+   contributor tooling. Each Python check stays until its replacement is proven to fire.
+5. **Every test fixture moves to the hylla-io fixture repos**, `fixtures/e2e-seed` included. A
+   checked-in lock names each at an exact commit; `cargo xtask fixtures` fetches them into a cache;
+   CI runs the same step; a missing fixture fails loud and names the command. No local folder
+   pointer. The e2e `make-*.py` generators are tooling and leave with the Python.
+6. Hosted CI keeps calling xtask directly and needs no Hylla install.
+
+Broken if: a lane recipe is compiled into Hylla; a component cannot be copied between a repo file
+and settings.db; a test reads a fixture from a monorepo folder or an unpinned fixture repo; a hook
+check is deleted before its replacement is proven.
+
+## DL-727 · BOARD ITEMS EMBED ON WRITE; THREAD ITEMS BECOME EDITABLE BY THEIR WRITER UNTIL A RESPONSE (dev-ruled 2026-10-20, card 45b6bf7d: "Write"; card e85305a7: "questions should be editable by the agent that created the card, but not after a response")
+
+1. **Every board write embeds its item** when board embeddings are on: create, comment, question,
+   answer, outcome and edit. A failed embed is loud and typed; the item stays written, and the next
+   search embeds what is left and reports it.
+2. **Comments, questions and outcomes become editable, and withdrawable**, with history kept. The
+   writer may edit its own question until someone responds; then it locks. An answer is edited only
+   by its writer.
+3. **Who may do what is declared per agent type**, user-editable, with defaults that match how the
+   developer works (for example, orch may edit any card).
+
+Broken if: a new board item has no embedding after its write succeeds with embeddings on; a
+question with a response is edited; a permission by agent type is compiled in with no declaration.
+
+## DL-728 · A DRAFT'S ATTACHMENT STAYS OUT OF THE PICKER; ORCH INSTALLS STABLE; DEFERRED.md IS OVERHAULED, PLANNING.md STAYS; BUILDERS: TWO OPENAI, ONE ANTHROPIC (dev-ruled 2026-10-20: card ea1647ab "A"; card 51a02ee0 Q4 "Isn't it only your job?", Q2 "Planning md is for the prototype … Deffered probably needs a COMPLETE overhaul"; card 54799b25 "Go to using both oai builders and only one a builder for awhile"; amends DL-697 for item 2 only)
+
+1. **The file picker leaves out an attachments-folder file whose every card is in Drafts**, until
+   one of those cards is sent. This hides it only in Hylla's picker; an agent with file tools can
+   still read the folder.
+2. **After each green batch merge, orch backs up stable's data, builds and installs stable** on the
+   Mac and the iPhone (checking the iPad), and uploads to TestFlight. This one job is an exception
+   to DL-697.
+3. **PLANNING.md stays**: the developer and the planner work through it as a prototype. Nothing is
+   moved out of it or deleted until he says so.
+4. **DEFERRED.md gets a complete overhaul**: every item is checked again against the code, git, the
+   decisions log and the board, with the old map as input only. Truly post-MVP items become
+   Deferred cards, owed work keeps a build card, stale items go; then the file is deleted.
+5. **Once the current lanes drain, builder-oai, builder-oai2 and one Anthropic builder build**; the
+   other Anthropic builder researches and debates with the OpenAI researcher and helps with pull
+   request merge problems. Orch manages throughout. It holds until the developer changes it.
+
+Broken if: the picker offers a draft-only attachment; a builder installs stable; a PLANNING.md item
+is moved or deleted unasked; a DEFERRED.md item is dropped on the old map's verdict alone.
+
+## DL-729 · HYLLA SHIPS NO FONTS; HYLLA SHIPS ITS OWN CLAUDE CODE MODS WITH CONSENT; CONSTITUTIONS REPLACE MOST LOADED DOCS AFTER HE APPROVES THE RULE MAP; AGENTS TALK ONLY THROUGH THE BOARD (dev-ruled 2026-10-20: card 0bc3d49a "We are not AND DEFINITELY should NOT be shipping any fonts with Hylla"; card a2a80961 "Yes"; card 9fe93292 "Make sure we don't move over anything we don't want … don't move trash!" then "But, yes. Do it with your plan!"; card 0bcc1782 "all agent communication goes through Hylla so we can track and log it … remove it again")
+
+1. **Hylla ships no font files.** UI and code text use the platform's system fonts. A user's own
+   font may be sent from their desktop to their own devices at runtime; Apple's fonts are never
+   sent.
+2. **Hylla ships its own Claude Code mods, installed only after the user's explicit consent** at
+   first run or later. Claude Code's own terminal status is tested first; a mod adds only what it
+   lacks. Hylla's settings decide what notifies the user. A setting whose mod is missing is greyed,
+   says why, and offers Install. Product mods and this repo's contributor mod are separate sets.
+3. **Constitutions** (a shared base, role and task constitutions) replace most of CLAUDE.md,
+   HYLLA.md and MACHINE.md, from one portable format a contributor imports with an accept click.
+   **The rule map comes first, checked against his discussions; nothing stale, done or one-off
+   moves, and he approves the map before any constitution is written.** Nothing loaded today is
+   removed until its rules are proven to load.
+4. **All agent communication goes through the Hylla board**, logged and auditable. Claude Code's
+   `SendMessage` and `ListAgents` stay denied for every session.
+
+Broken if: a font file ships in a Hylla build; a mod is installed without consent; a constitution is
+written before he approves its map; an agent messages another outside the board.
