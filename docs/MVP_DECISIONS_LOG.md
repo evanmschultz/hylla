@@ -20960,3 +20960,42 @@ Broken if: a terax name is left in code or data outside the credits; a credit is
 
 Broken if: a build, test or git command runs through an agent step; a command definition lets a
 read-only caller write git; Python removal waits on the full workflow redesign.
+
+## DL-726 · WORKFLOWS ARE BUILT FROM REUSABLE COMPONENTS, STORED IN SETTINGS.DB OR A REPO FILE; THE CLAUDE CODE HOOKS BECOME ONE REPO MOD; ALL TEST FIXTURES LIVE IN THE FIXTURE REPOS (dev-ruled 2026-10-20, card e85305a7: Q2 answer "Hylla NEEDS good basic defaults, that can be customized by the project or global … they are meant to be built out of 'components' so those can be reused"; Q3 "hooks to mod. Yes! But that can be for the repo right?"; fixtures "If it is obvious they all should be in fixtures repos and tests run those. Then do it"; "Heard" on orch's reading, comment cc7ba0b8)
+
+1. **Workflows are built from reusable components.** Hylla ships editable defaults for components
+   and whole workflows. One definition format has two homes: settings.db (global to the user) and a
+   file in a repo or folder (shared with the project). A component, with what it depends on, or a
+   whole workflow can be copied from one home to the other; a copy is not a live sync.
+2. **This repo carries its own workflows** (lanes, gate, commits, pull requests) as components, so
+   contributors get them and their commits and pull requests are held to our standards. The same
+   definitions go into the developer's settings.db for valv, lagom and bage, and those repos are
+   fixed and extended so they work there.
+3. **Lane resources (worktrees, build caches, apps, simulators, landing) are repo-declared
+   components** on Hylla's generic layer (owner, start, crash cleanup), never compiled into Hylla.
+   xtask implements repo-specific mechanics behind them.
+4. **The Claude Code hooks become one prebuilt mod whose source lives in this repo**, as
+   contributor tooling. Each Python check stays until its replacement is proven to fire.
+5. **Every test fixture moves to the hylla-io fixture repos**, `fixtures/e2e-seed` included. A
+   checked-in lock names each at an exact commit; `cargo xtask fixtures` fetches them into a cache;
+   CI runs the same step; a missing fixture fails loud and names the command. No local folder
+   pointer. The e2e `make-*.py` generators are tooling and leave with the Python.
+6. Hosted CI keeps calling xtask directly and needs no Hylla install.
+
+Broken if: a lane recipe is compiled into Hylla; a component cannot be copied between a repo file
+and settings.db; a test reads a fixture from a monorepo folder or an unpinned fixture repo; a hook
+check is deleted before its replacement is proven.
+
+## DL-727 · BOARD ITEMS EMBED ON WRITE; THREAD ITEMS BECOME EDITABLE BY THEIR WRITER UNTIL A RESPONSE (dev-ruled 2026-10-20, card 45b6bf7d: "Write"; card e85305a7: "questions should be editable by the agent that created the card, but not after a response")
+
+1. **Every board write embeds its item** when board embeddings are on: create, comment, question,
+   answer, outcome and edit. A failed embed is loud and typed; the item stays written, and the next
+   search embeds what is left and reports it.
+2. **Comments, questions and outcomes become editable, and withdrawable**, with history kept. The
+   writer may edit its own question until someone responds; then it locks. An answer is edited only
+   by its writer.
+3. **Who may do what is declared per agent type**, user-editable, with defaults that match how the
+   developer works (for example, orch may edit any card).
+
+Broken if: a new board item has no embedding after its write succeeds with embeddings on; a
+question with a response is edited; a permission by agent type is compiled in with no declaration.
