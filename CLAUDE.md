@@ -27,6 +27,14 @@
 > duplicate, superseded or obsolete, replacement named; never owed work left undone. Deferred =
 > ruled post-MVP. Whoever changes a card's state moves it in the same turn.
 >
+> **EVERY AGREED STEP, FINDING OR PROMISE BECOMES A CARD WITH AN OWNER IN THE SAME TURN**, never
+> only a line in a thread.
+>
+> **NEVER RENAME A USER-FACING NAME WITHOUT HIS YES.**
+>
+> **⏳ DO NOT BUMP HYLLA'S VERSION (v0.0.1) UNTIL RELEASE.** Remove this line at release; the
+> release card (7a432ca1) says so.
+>
 > **NOTIFY HIM ONLY WHEN IT NEEDS HIM (DL-695).** A comment, card or move notifies the developer
 > only when it asks him something or answers his question. Every other write is addressed to the
 > session it is for (`to: ["orch"]` and so on) or sent with `notify: false`. Status goes on the card,
