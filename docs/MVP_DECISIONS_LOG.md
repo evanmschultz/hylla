@@ -21039,3 +21039,17 @@ is moved or deleted unasked; a DEFERRED.md item is dropped on the old map's verd
 
 Broken if: a font file ships in a Hylla build; a mod is installed without consent; a constitution is
 written before he approves its map; an agent messages another outside the board.
+
+## DL-730 · HYLLA'S OWN DAEMON IS THE ONLY SESSION PERSISTENCE; NO TERMINAL MULTIPLEXER IS SUPPORTED OR NAMED; "HYLLA DEV" IS REMOVED (dev-ruled 2026-10-20: card 6b4eeabe "NO one using Hylla is likely to use tmux … The only mention of anything should be the fact that we use a herdr style daemon that can allow sessions to survive updates!" then "yes" to the cleanup list; card 73ed9e73 "we don't even use hylla dev … we should remove that!")
+
+1. **Hylla's `hylla-sessions` daemon is the only session persistence.** It owns every terminal's
+   PTY, and on an update it hands them to the new daemon (herdr-style). Hylla carries no tmux,
+   screen, zellij or other multiplexer code, hook branch, doc or hint. The one exception is that a
+   new shell still drops an inherited `TMUX` and `TMUX_PANE`. **Supersedes DL-391 item 2** ("The
+   orchestrator runs in tmux inside a Hylla (stable) terminal tab … Hylla re-attaches to tmux"):
+   the orchestrator runs in a plain Hylla terminal tab, and the daemon keeps it alive.
+2. **There is no "Hylla Dev" build.** The builds are stable and test. A lane's desktop and iOS apps
+   both run under that lane's test identity (`Hylla Test slot<k>`).
+
+Broken if: Hylla code, docs or hooks name a multiplexer other than in the env removal; a lane app
+installs as "Hylla Dev".
