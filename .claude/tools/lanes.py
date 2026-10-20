@@ -8,8 +8,10 @@
                                                        keep an unmerged lane past its lease
     python3 -B lanes.py renew <job> [--card <key>]     lease the lane another day
     python3 -B lanes.py env <job>
-    python3 -B lanes.py run <job> -- <command>       wait for load and a heavy-run slot
+    python3 -B lanes.py run <job> -- <command>       wait for load5 and a heavy-run slot; run
+                                                       with the lane's env and a core budget
     python3 -B lanes.py queue                        show holders, waiters and settings
+    python3 -B lanes.py queue --history [N]          also the last N runs: load, budget, peaks
     python3 -B lanes.py queue [--load-limit N] [--slots N] [--wait-s N] [--poll-s N]
                                                        wait/poll changes only while idle
     python3 -B lanes.py reseed <job> [--set S]... [--base main]
@@ -279,6 +281,19 @@ import lanegraph  # noqa: E402
 import lanetest  # noqa: E402
 import reap  # noqa: E402
 import worktrees  # noqa: E402
+
+HOOKS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks")
+
+
+def _hook(name):
+    """A hook module of this checkout. The cargo target rule and the boot reading live in the
+    hooks; a queued run applies the same rule to cargo the hook cannot see (inside `lanes.py run`,
+    `bash -c`), never a copy of it. Imported when a run needs it, so every other verb works in a
+    checkout that carries the tools alone."""
+    if HOOKS not in sys.path:
+        sys.path.insert(1, HOOKS)
+    import importlib
+    return importlib.import_module(name)
 
 SEEDS = reap.SEEDS_DIR
 STAMP = reap.SEED_STAMP
@@ -1662,12 +1677,11 @@ def env_lines(job, root=None, repo=None, foreign=False):
                 f"{shared}",
                 "# cold build: no seed for another repository; the job bound keeps it a share",
                 "# " + lanegraph.query_line(_lane_path(repo, job))]
-    required = {**pdfium_env(repo or reap.REPO), **file_modes_env()}
-    pdfium = " ".join(f"{k}={v}" for k, v in required.items())
-    lines = [f"export PATH={CARGO_BIN}:$PATH CARGO_TARGET_DIR={lane_target(root, job, 'workspace')} "
-             f"{shared} {pdfium}"]
+    def pairs(set_name):
+        return " ".join(f"{k}={v}" for k, v in lane_vars(job, set_name, root, repo).items())
+    lines = [f"export PATH={CARGO_BIN}:$PATH {pairs('workspace')}"]
     for s in ("tauri", "mobile"):
-        lines.append(f"# {s}: CARGO_TARGET_DIR={lane_target(root, job, s)} {shared}")
+        lines.append(f"# {s}: {pairs(s)}")
     lines.append(f"# test data: HYLLA_DATA_DIR={os.path.join(lanetest.testdir(job, root), lanetest.DATA)}")
     lines.append("# " + lanegraph.query_line(_lane_path(repo or reap.REPO, job)))
     lines.append("# merging main into this lane reseeds its build dirs by itself (the after-merge "
@@ -3409,6 +3423,455 @@ QUEUE_STATE = ".hylla-run-queue.json"
 QUEUE_LOCK = ".hylla-run-queue.lock"
 QUEUE_DEFAULTS = {"load_limit": 36.0, "slots": 2, "wait_s": 7200.0, "poll_s": 5.0}
 QUEUE_POLICY = ".hylla-run-policy.json"
+# Its own file and lock: the state file's schema is read by older runners that refuse any field
+# they do not know, and a holder entry carries no budget for the same reason.
+QUEUE_HISTORY = ".hylla-run-history.json"
+QUEUE_HISTORY_LOCK = ".hylla-run-history.lock"
+# Rows kept, newest last. Older rows are dropped oldest first, and the file counts every drop, so
+# `queue --history` says how many it no longer holds.
+HISTORY_BOUND = 500
+# How often a held run's load and process count are sampled.
+SAMPLE_S = 5.0
+# How long an interrupted wrapper waits for its child before it records the child as still running.
+INTERRUPT_GRACE_S = 2.0
+# Each variable is how one tool reads its parallelism; the run sets each to its budget.
+# CARGO_BUILD_JOBS, NEXTEST_TEST_THREADS and libtest's RUST_TEST_THREADS (plain `cargo test` and
+# doctests run one test thread per core without it) are the tools' own; Playwright and Stryker
+# read no env var, so app/playwright.config.ts and app/stryker.config.mjs read these two.
+BUDGET_VARS = ("CARGO_BUILD_JOBS", "NEXTEST_TEST_THREADS", "PLAYWRIGHT_WORKERS",
+               "STRYKER_CONCURRENCY", "RUST_TEST_THREADS")
+
+
+def run_budget(holders, cores=None):
+    """The parallelism a run admitted as one of `holders` gets: an equal share of the cores as
+    they stand at its admission, at least 1.
+
+    WHY AT ADMISSION AND NEVER AFTER: a running process cannot have its env changed, so an earlier
+    holder keeps the larger share it was given. The worst case is the harmonic sum: six holders on
+    twelve cores ask 12+6+4+3+2+2 = 29 threads, under the 36 (three per core) load limit, while a
+    run alone gets the whole machine, so nothing idles while a lone run works.
+    """
+    cores = cores or os.cpu_count() or 1
+    return max(1, cores // max(1, holders))
+
+
+def apply_budget(env, budget, job, out, cores=None):
+    """Set every BUDGET_VARS name in `env` to `budget`. A caller's lower value stands and is said;
+    a higher one is capped and said; one that is no count is refused."""
+    cores = cores or os.cpu_count() or 1
+    for name in BUDGET_VARS:
+        raw = (env.get(name) or "").strip()
+        if not raw:
+            env[name] = str(budget)
+            continue
+        # nextest reads `num-cpus` as every core.
+        asked = cores if name == "NEXTEST_TEST_THREADS" and raw == "num-cpus" else (
+            int(raw) if raw.isdigit() and int(raw) >= 1 else None)
+        if asked is None:
+            raise LaneError(f"run {job}: {name}={raw!r} is not a whole number of 1 or more; "
+                            "refusing before the command starts")
+        if asked > budget:
+            out(f"run {job}: {name}={raw} asked, capped to this run's budget {budget}")
+            env[name] = str(budget)
+        else:
+            out(f"run {job}: {name}={raw} kept, the caller's own (budget {budget})")
+            env[name] = str(asked)
+
+
+def run_set(job, cwd, repo=None):
+    """The build set whose target dir a command started in `cwd` uses: `tauri` under the lane's
+    app/src-tauri, `mobile` under mobile/src-tauri, else `workspace` (SETS' manifests)."""
+    lane = os.path.realpath(_lane_path(repo or reap.REPO, job))
+    real = os.path.realpath(cwd)
+    for name in ("tauri", "mobile"):
+        crate = os.path.join(lane, os.path.dirname(SETS[name]["manifest"]))
+        if os.path.commonpath([crate, real]) == crate:
+            return name
+    return "workspace"
+
+
+def lane_vars(job, set_name, root, repo=None, jobs=True):
+    """The variables `lanes.py env <job>` exports for `set_name`, as a dict: the first line for
+    the workspace, a `# tauri:` / `# mobile:` line for those sets (`env_lines` prints these).
+    `jobs=False` leaves the job bound out: a queued run's CARGO_BUILD_JOBS is its budget."""
+    # The scratch root goes with the lane env: a local run without it falls back to shared
+    # temp dirs (the Tauri suites' test-app wrappers land in $TMPDIR), which only hosted CI wants.
+    out = {"CARGO_TARGET_DIR": lane_target(root, job, set_name), reap.SCRATCH_VAR: root,
+           **(lane_env() if jobs else PROFILE_ENV)}
+    if set_name == "workspace":
+        out.update({**pdfium_env(repo or reap.REPO), **file_modes_env()})
+    return out
+
+
+def run_env(job, cwd, root, main=False, environ=None, out=_say, repo=None):
+    """The env a queued command starts with: the caller's, with the lane's env line applied.
+
+    A caller's target dir inside the scratch root stands, and the run says so; one outside it is
+    refused, since a build there is invisible to the sweep. Any other lane variable the caller set
+    differently is replaced, and said. `--main` has no lane, so nothing is applied there: the
+    standing gate dirs belong to the gate (one configuration each, DL-167), so a main run names its
+    own target dir and the cargo check refuses it when it names none.
+    """
+    guard = _hook("cargo_target_guard")
+    env = dict(os.environ if environ is None else environ)
+    real_root = os.path.realpath(root)
+    for name in guard.TARGET_VARS:
+        value = env.get(name)
+        if value and not (os.path.isabs(value) and guard._inside(value, real_root)):
+            raise LaneError(f"run {job}: {name}={value!r} is outside the scratch root {real_root}; "
+                            "a build there is invisible to `reap.py sweep`. Unset it or point it "
+                            "under the root; refusing before the command starts")
+    if main:
+        env[reap.SCRATCH_VAR] = root
+        out(f"run --main {job}: no lane env applied (main has none) beyond the scratch root; a "
+            "cargo command must name its target dir under the scratch root")
+        return env
+    set_name = run_set(job, cwd, repo)
+    wanted = lane_vars(job, set_name, root, repo, jobs=False)
+    for name, value in wanted.items():
+        have = env.get(name)
+        if name == "CARGO_TARGET_DIR" and have:
+            if have != value:
+                out(f"run {job}: CARGO_TARGET_DIR={have} kept, the caller's own, inside the "
+                    f"scratch root (the lane's {set_name} dir is {value})")
+            continue
+        if name in BUDGET_VARS:
+            continue
+        if have is not None and have != value:
+            out(f"run {job}: {name}={have} replaced by the lane's {value}")
+        env[name] = value
+    if env.get("PATH", "").split(os.pathsep)[0] != CARGO_BIN:
+        env["PATH"] = CARGO_BIN + os.pathsep + env.get("PATH", "")
+    out(f"run {job}: lane env applied ({set_name} set, `lanes.py env {job}`)")
+    return env
+
+
+@contextlib.contextmanager
+def _environ(env):
+    """`os.environ` as `env` for the block: the cargo rule reads the process environment, and the
+    child's is what it must judge."""
+    saved = dict(os.environ)
+    os.environ.clear()
+    os.environ.update(env)
+    try:
+        yield
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+
+
+def cargo_refusal(command, cwd, env, root):
+    """(why the command's cargo would build outside the scratch root or None, its cargo
+    invocations), judged by cargo_target_guard's whole rule (the target dir and the job bound)
+    against the child's env and the root this queue runs under.
+
+    The child's CARGO_BUILD_JOBS is always the run's own, at most its budget, so the job rule is
+    judged with a bound in place; what it then refuses is the command's own doing: an unset, a
+    value it cannot read, a job flag that is no bound.
+    """
+    guard = _hook("cargo_target_guard")
+    # Every budget variable is set in the child before it starts, so a read of one is a read of
+    # a known value; judged without them, `echo $PLAYWRIGHT_WORKERS` reads as a value it cannot
+    # evaluate.
+    bounds = {name: env.get(name) or "1" for name in BUDGET_VARS}
+    with _environ({**env, **bounds, reap.SCRATCH_VAR: root, guard.JOBS_VAR: "1"}):
+        why, invocations, found, assigned = guard._target_refusal(shlex.join(command), cwd)
+        if not why and invocations:
+            why = guard.jobs_refusal(invocations, found, assigned)
+    return why, invocations
+
+
+def _count(raw, cores, cpus=False, percent=False):
+    """The parallelism `raw` asks for, or None when it is no count of 1 or more. `cpus`: nextest's
+    `num-cpus` and a negative count (every core less that many); `percent`: Playwright's and
+    Stryker's share of the cores, floored, at least 1."""
+    raw = raw.strip()
+    if cpus and raw == "num-cpus":
+        return cores
+    if cpus and raw[:1] == "-" and raw[1:].isdigit() and int(raw[1:]) >= 1:
+        return max(1, cores - int(raw[1:]))
+    if percent and raw[-1:] == "%" and raw[:-1].isdigit() and int(raw[:-1]) >= 1:
+        return max(1, cores * int(raw[:-1]) // 100)
+    return int(raw) if raw.isdigit() and int(raw) >= 1 else None
+
+
+def _flag_values(words, longs, shorts, past_dashes=False):
+    """[(flag, value)] for each of the flags in `words`, spelled `--flag v`, `--flag=v`, `-f v`
+    or `-fv`, up to a `--` unless `past_dashes`."""
+    out = []
+    for i, a in enumerate(words):
+        if a == "--" and not past_dashes:
+            break
+        nxt = words[i + 1] if i + 1 < len(words) else ""
+        flag, eq, glued = a.partition("=")
+        if a in longs or a in shorts:
+            out.append((a, nxt))
+        elif eq and flag in longs:
+            out.append((flag, glued))
+        else:
+            out.extend((a[:2], a[2:]) for s in shorts if a.startswith(s) and len(a) > 2)
+    return out
+
+
+# Each tool's own parallelism flags, read after the word that names the tool. A flag outranks the
+# env var the run sets (Context7: nextest `-j`/`--jobs`/`--test-threads`; Playwright `--workers`/`-j`;
+# Stryker `--concurrency`/`-c`), so a value over the budget cannot be capped from outside.
+TOOL_FLAGS = {"playwright": (("--workers",), ("-j",)),
+              "stryker": (("--concurrency",), ("-c",))}
+NEXTEST_FLAGS = (("--jobs", "--test-threads"), ("-j",))
+# libtest's own flag, read in the words cargo hands the test binary after `--` (Context7
+# /websites/doc_rust-lang_stable_cargo cargo-test: `cargo test -- --test-threads=2`; it outranks
+# RUST_TEST_THREADS).
+LIBTEST_FLAGS = (("--test-threads",), ())
+TOOL_WORD = re.compile(r"(?:^|[^\w-])(?:playwright|stryker(?:-mutator)?|nextest)(?![\w-])"
+                       r"|--(?:workers|concurrency|test-threads)\b")
+# A word is a tool when its last path part, less a `.js`/`.mjs`/`.cjs`, is the tool's name
+# (`playwright`, `/abs/bin/playwright`, `…/bin/stryker.js`), or when the word is a path through
+# the tool's npm package (`@playwright/test`, `node_modules/playwright/cli.js`,
+# `@stryker-mutator/core`). A folder that is merely named `playwright` is not one.
+TOOL_SCOPES = {"playwright": ("@playwright",), "stryker": ("@stryker-mutator",)}
+TOOL_PACKAGES = {"playwright": ("playwright", "playwright-core"), "stryker": ()}
+# A package runner hands every word after a script's name to the script, which this does not
+# read; so it reads the tools' long parallelism flags in all of them, past a `--` too.
+PACKAGE_RUNNERS = frozenset({"pnpm", "npm", "yarn", "bun", "npx", "pnpx", "bunx"})
+SCRIPT_FLAGS = ("--workers", "--concurrency")
+
+
+def _tool_of(word):
+    """The TOOL_FLAGS tool `word` runs, or None."""
+    parts = [p for p in word.split("/") if p]
+    if not parts:
+        return None
+    stem = re.sub(r"\.[cm]?js$", "", parts[-1])
+    for tool in TOOL_FLAGS:
+        if stem == tool or any(p in TOOL_SCOPES[tool] for p in parts) \
+                or any(a == "node_modules" and b in TOOL_PACKAGES[tool]
+                       for a, b in zip(parts, parts[1:])):
+            return tool
+    return None
+
+
+def _name_unread(view, name):
+    """Whether `view` names `name` anywhere a plain assignment (`NAME=v`) or a plain read (`$NAME`,
+    `${NAME}`) does not account for: `+=`, `printf -v`, `read`, a `${NAME:=v}` default, an
+    indirect `export $n=`."""
+    named = len(re.findall(rf"(?<![A-Za-z0-9_]){name}(?![A-Za-z0-9_])", view))
+    if not named:
+        return False
+    guard = _hook("cargo_target_guard")
+    plain = sum(1 for m in guard.ASSIGN.finditer(view) if m.group(1) == name)
+    plain += len(re.findall(rf"\$(?:\{{{name}\}}|{name}(?![A-Za-z0-9_]))", view))
+    return named > plain
+
+
+def budget_asks(command, invocations, cores):
+    """([(where, raw value, count or None)] for every parallelism value `command` sets itself, why
+    the command cannot be read for them or None).
+
+    Read: an assignment of a BUDGET_VARS name (`env X=n`, `X=n cmd`, `export X=n`, with
+    cargo_target_guard's own assignment pattern) in the command's text and in every command the
+    guard's shell reader finds in it (`bash -c`, `eval`, an alias body, each with its quotes
+    read); cargo's job flags in `invocations` (its expanded cargo invocations); nextest's test
+    thread flags there, and libtest's after `--`; Playwright's and Stryker's flags after any word
+    that runs them, and their long flags after a package runner. Every one is the command's own
+    value, set after the run's env, so it is judged, never capped.
+
+    Refused: an unset or `env -i` of a budget variable (the guard's own `unset` and
+    `env_cleared` reading), and a budget variable's name in a form none of this reads.
+    """
+    guard = _hook("cargo_target_guard")
+    text = shlex.join(command)
+    seen = []
+
+    def visit(argv):
+        seen.append(argv)
+        return False
+
+    found = guard.Analysis()
+    found.visitor = visit
+    try:
+        guard._analyze(text, guard._assignments(text), found, 0)
+        unreadable = found.undecidable[0] if found.undecidable else None
+    except guard.Undecidable as e:
+        unreadable = str(e)
+    removed = [name for name in BUDGET_VARS if name in found.unset]
+    if removed:
+        return [], (f"this command unsets {', '.join(removed)}, so the run's budget does not "
+                    "reach what it runs")
+    if found.env_cleared:
+        return [], ("`env -i` clears every budget variable, so the run's budget does not reach "
+                    "what it runs")
+    asks = []
+    views = list(dict.fromkeys([text] + [shlex.join(argv) for argv in seen]))
+    for view in views:
+        assigned = guard._assignments(view)
+        for m in guard.ASSIGN.finditer(view):
+            name = m.group(1)
+            if name in BUDGET_VARS:
+                raw = guard._unquote(m.group(2))
+                try:
+                    value = guard._expand(raw, assigned)
+                except guard.Undecidable:
+                    value = None
+                asks.append((f"{name} set in the command to", raw if value is None else value,
+                             None if value is None else _count(
+                                 value, cores, cpus=name == "NEXTEST_TEST_THREADS")))
+        unread = [name for name in BUDGET_VARS if _name_unread(view, name)]
+        if unread:
+            return asks, (f"the command names {', '.join(unread)} in a form the run cannot read "
+                          "as an assignment (only `NAME=n` and a plain `$NAME` read are)")
+    for name, args in invocations:
+        values, unreadable_jobs = guard._job_flags(name, args)
+        if unreadable_jobs:
+            return asks, unreadable_jobs
+        asks.extend((f"`{name}` job flag", v, _count(v, cores)) for v in values)
+        start, _ = guard._nextest_at(name, args)
+        if start is not None:
+            asks.extend((f"nextest `{flag}`", v, _count(v, cores, cpus=True))
+                        for flag, v in _flag_values(args[start:], *NEXTEST_FLAGS))
+        if "--" in args:
+            asks.extend((f"libtest `{flag}`", v, _count(v, cores))
+                        for flag, v in _flag_values(args[args.index("--") + 1:], *LIBTEST_FLAGS))
+    if unreadable and TOOL_WORD.search(text):
+        return asks, (f"the command names a tool whose parallelism flags it cannot read "
+                      f"({unreadable})")
+    for argv in seen:
+        tools = [(k, _tool_of(word)) for k, word in enumerate(argv)]
+        for k, tool in tools:
+            if tool:
+                asks.extend((f"{tool} `{flag}`", v, _count(v, cores, percent=True))
+                            for flag, v in _flag_values(argv[k + 1:], *TOOL_FLAGS[tool]))
+        if os.path.basename(argv[0]) in PACKAGE_RUNNERS and not any(t for _, t in tools):
+            asks.extend((f"`{os.path.basename(argv[0])}` script `{flag}`", v,
+                         _count(v, cores, percent=True))
+                        for flag, v in _flag_values(argv[1:], SCRIPT_FLAGS, (), past_dashes=True))
+    # A wrapper and the command it wraps are both visited; one line per value.
+    return list(dict.fromkeys(asks)), None
+
+
+def asks_over(asks, unreadable, limit, phrase):
+    """Why the command's own parallelism values refuse the run at `limit`, or None."""
+    fix = (f"the command's own value cannot be capped from outside, so drop it (the run sets "
+           f"{' '.join(BUDGET_VARS)}) or ask at most the budget")
+    if unreadable:
+        return f"{unreadable}; {fix}"
+    for where, raw, count in asks:
+        if count is None:
+            return f"{where} {raw!r} cannot be read as a count of 1 or more; {fix}"
+        if count > limit:
+            return f"{where} {raw!r} ({count}) is over {phrase}; {fix}"
+    return None
+
+
+def boots_simulator(command):
+    """Whether the command boots a simulator: `xcrun simctl boot`, or `simctl bootstatus -b`,
+    found where cargo_target_guard's shell reader finds commands (`bash -c` included). A command it
+    cannot read counts when its text names simctl."""
+    guard, queue_guard = _hook("cargo_target_guard"), _hook("queue_guard")
+    found = []
+
+    def visit(argv):
+        if os.path.basename(argv[0]) in ("xcrun", "simctl") and queue_guard.boots_simulator(argv):
+            found.append(argv)
+        return False
+
+    out = guard.Analysis()
+    out.visitor = visit
+    text = shlex.join(command)
+    try:
+        guard._analyze(text, {}, out, 0)
+    except guard.Undecidable:
+        return "simctl" in text
+    return bool(found) or (bool(out.undecidable) and "simctl" in text)
+
+
+def run_procs(pid, runner=None):
+    """How many processes the run is: `pid` and every descendant, from one `ps` read."""
+    if runner is not None:
+        return runner(pid)
+    try:
+        listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True,
+                                timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    children = {}
+    for line in listed.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and all(p.isdecimal() for p in parts):
+            children.setdefault(int(parts[1]), []).append(int(parts[0]))
+    seen, todo = {pid}, [pid]
+    while todo:
+        for kid in children.get(todo.pop(), []):
+            if kid not in seen:
+                seen.add(kid)
+                todo.append(kid)
+    return len(seen)
+
+
+@contextlib.contextmanager
+def queue_history(root):
+    """The history file, read and written under its own lock; a crash leaves either version."""
+    with open(os.path.join(root, QUEUE_HISTORY_LOCK), "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        path = os.path.join(root, QUEUE_HISTORY)
+        try:
+            with open(path) as fh:
+                history = json.load(fh)
+        except FileNotFoundError:
+            history = {"bound": HISTORY_BOUND, "dropped": 0, "rows": []}
+        except (ValueError, OSError) as e:
+            raise LaneError(f"cannot read run history {path}: {e}") from None
+        if not isinstance(history, dict) or set(history) != {"bound", "dropped", "rows"} \
+                or not isinstance(history["rows"], list) or type(history["dropped"]) is not int:
+            raise LaneError(f"invalid run history in {path}")
+        yield history
+        history["bound"] = HISTORY_BOUND
+        extra = len(history["rows"]) - HISTORY_BOUND
+        if extra > 0:
+            del history["rows"][:extra]
+            history["dropped"] += extra
+        with tempfile.NamedTemporaryFile(mode="w", dir=root, prefix=".run-history-",
+                                         delete=False) as fh:
+            json.dump(history, fh)
+            temporary = fh.name
+        os.replace(temporary, path)
+
+
+HISTORY_FIELDS = ("token", "job", "program", "slot", "holders", "budget", "admitted_at",
+                  "load_at_admission", "peak_load1", "peak_load5", "peak_procs", "samples",
+                  "ended_at", "exit")
+
+
+def history_write(root, row):
+    """Add `row`, or replace the row with its token."""
+    with queue_history(root) as history:
+        for i, old in enumerate(history["rows"]):
+            if old.get("token") == row["token"]:
+                history["rows"][i] = dict(row)
+                return
+        history["rows"].append(dict(row))
+
+
+def _stamp(seconds):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+
+
+def show_history(root=None, count=20, out=_say):
+    root = reap._root(root)
+    with queue_history(root) as history:
+        rows = list(history["rows"])
+        dropped = history["dropped"]
+    shown = rows[-count:] if count else rows
+    out(f"history: {len(rows)} rows kept (bound {HISTORY_BOUND}, oldest dropped first); "
+        f"{dropped} older rows dropped; showing the last {len(shown)}")
+    for r in shown:
+        load = r.get("load_at_admission") or [None, None, None]
+        out(f"{r['admitted_at']} job {r['job']} ({r['program']}) slot {r['slot']} "
+            f"holders {r['holders']} budget {r['budget']}; at admission load1 {load[0]} "
+            f"load5 {load[1]}; peak load1 {r['peak_load1']} load5 {r['peak_load5']} "
+            f"procs {r['peak_procs']} over {r['samples']} samples; ended "
+            f"{r['ended_at'] or 'not recorded (running, or its wrapper was killed)'} "
+            f"exit {r['exit']}")
 
 
 def queue_policy(root):
@@ -3618,13 +4081,36 @@ def show_queue(root=None, changes=None, out=_say):
 
 
 def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
-               clock=time.monotonic, out=_say, main=False):
+               clock=time.monotonic, out=_say, main=False, cores=None, procs=None,
+               wall=time.time, sample_s=SAMPLE_S, environ=None):
+    """Wait for a slot and the 5-minute load, then run `command` with the lane's env and a
+    parallelism budget, recording the run in the history.
+
+    WHY LOAD5: a simulator boot pushes load1 into the hundreds for a minute with little CPU work
+    (measured: 652 / 288 / 146 from one iPad boot), so load1 refused admission on noise. load5 lags
+    a burst of admissions; the per-run budget is what bounds that burst.
+    """
     lanetest.check_job(job)
     if not command:
         raise LaneError("run needs a command after --")
     cwd = queue_cwd(job, main=main)
     out(f"run {'--main ' if main else ''}{job}: command folder {cwd}")
     root = reap._root(root)
+    env = run_env(job, cwd, root, main=main, environ=environ, out=out)
+    why, invocations = cargo_refusal(command, cwd, env, root)
+    if why:
+        raise LaneError(f"run {job}: refused before it starts, by cargo_target_guard's rule: {why}")
+    # A value that is no count refuses now, before the wait, not at admission.
+    apply_budget(dict(env), cores or os.cpu_count() or 1, job, lambda _: None, cores)
+    # The command's own values: the budget is known only at admission, but none is ever over the
+    # cores, so a value over them refuses now; the rest are judged against the budget given.
+    all_cores = cores or os.cpu_count() or 1
+    asks, unreadable = budget_asks(command, invocations, all_cores)
+    why = asks_over(asks, unreadable, all_cores,
+                    f"the most any run's budget can be, {all_cores} (the cores)")
+    if why:
+        raise LaneError(f"run {job}: refused before the wait: {why}")
+    boots = boots_simulator(command)
     pid = os.getpid()
     identity = lanetest.identity(pid)
     if identity is None:
@@ -3645,7 +4131,8 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
         out("Queue policy applies to new runners only; old runners retain FIFO and finite waits.")
         while slot is None:
             now = clock()
-            current_load = load()[0]
+            loads = tuple(load())
+            current_load = loads[1]
             with queue_state(root) as state:
                 queue_prune(state, root)
                 settings["slots"] = state["settings"]["slots"]
@@ -3665,32 +4152,106 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                 holder_rows = list(state["holders"])
             if slot is not None:
                 break
+            seen = (f"load1 {loads[0]:.2f}, load5 {loads[1]:.2f} (admission reads load5), "
+                    f"limit {settings['load_limit']:g}")
             if expired or now >= next_note:
                 holders = "; ".join(queue_holder(root, h) for h in holder_rows) or "none"
             if expired:
                 raise LaneError(f"run {job} waited {settings['wait_s']:g}s; holders: {holders}; "
-                                f"queue place {position}; load1 {current_load:.2f}, "
-                                f"limit {settings['load_limit']:g}")
+                                f"queue place {position}; {seen}")
             if now >= next_note:
-                out(f"run {job}: waiting, queue place {position}; load1 {current_load:.2f}, "
-                    f"limit {settings['load_limit']:g}; holders: {holders}")
+                out(f"run {job}: waiting, queue place {position}; {seen}; holders: {holders}")
                 next_note = now + 60
             sleep(settings["poll_s"] if settings["wait_s"] is None else
                   min(settings["poll_s"], max(0, settings["wait_s"] - (now - began))))
-        out(f"run {job}: admitted; load1 {current_load:.2f}")
-        # The child inherits the lease: killing this wrapper cannot free a running child's slot.
+        budget = run_budget(len(holder_rows), cores)
+        out(f"run {job}: admitted; load1 {loads[0]:.2f}, load5 {loads[1]:.2f}; holder "
+            f"{len(holder_rows)} of {settings['slots']}; budget {budget} "
+            f"({' '.join(BUDGET_VARS)})")
+        apply_budget(env, budget, job, out, cores)
+        why = asks_over(asks, unreadable, budget, f"this run's budget {budget}")
+        if why:
+            raise LaneError(f"run {job}: refused before it starts: {why}")
+        for where, raw, _ in asks:
+            out(f"run {job}: {where} {raw} stands, the command's own (budget {budget})")
+        row = {"token": ticket["token"], "job": job, "program": os.path.basename(command[0]),
+               "slot": next(h["slot"] for h in holder_rows if h["token"] == ticket["token"]),
+               "holders": len(holder_rows), "budget": budget, "admitted_at": _stamp(wall()),
+               "load_at_admission": [round(v, 2) for v in loads],
+               "peak_load1": round(loads[0], 2), "peak_load5": round(loads[1], 2), "peak_procs": 0, "samples": 0, "ended_at": None,
+               "exit": None}
+        history_write(root, row)
         try:
-            child = subprocess.Popen(command, pass_fds=(slot.fileno(),), cwd=cwd)
-        except OSError as e:
-            raise LaneError(f"run {job}: cannot start command ({e.strerror})") from None
-        result = child.wait()
-        return result if result >= 0 else 128 - result
+            result = _held_run(job, command, cwd, env, root, slot, row, boots, load, sleep,
+                               clock, out, procs, sample_s, wall)
+        except BaseException as e:
+            # A refused boot, a failed start or an interrupt: the row says so, never "running".
+            # An exit already written (not started; a child still running) is the truer one.
+            if row["exit"] is None:
+                row.update(ended_at=_stamp(wall()), exit=f"not completed: {type(e).__name__}")
+                history_write(root, row)
+            raise
+        result = result if result >= 0 else 128 - result
+        row.update(ended_at=_stamp(wall()), exit=result)
+        history_write(root, row)
+        return result
     finally:
         if slot is not None:
             slot.close()
         with queue_state(root) as state:
             state["waiters"] = [w for w in state["waiters"] if w["token"] != ticket["token"]]
             queue_prune(state, root)
+
+
+def _held_run(job, command, cwd, env, root, slot, row, boots, load, sleep, clock, out, procs,
+              sample_s, wall):
+    """Start the command holding `slot` (and the boot slot when it boots a simulator), sampling
+    load and process count into `row` until it ends; its raw wait status."""
+    with contextlib.ExitStack() as boot:
+        if boots:
+            # One simulator boots at a time on this host: the boot holds the machine's boot slot
+            # as well as its queue slot.
+            out(f"run {job}: the command boots a simulator; taking the one boot slot")
+            boot.enter_context(sim_boot_slot(job, root, load=load, wait_s=SIM_BOOT_WAIT_S,
+                                             poll_s=SIM_BOOT_POLL_S, sleep=sleep, clock=clock))
+        # The child inherits the lease: killing this wrapper cannot free a running child's slot.
+        try:
+            child = subprocess.Popen(command, pass_fds=(slot.fileno(),), cwd=cwd, env=env)
+        except OSError as e:
+            row.update(ended_at=_stamp(wall()), exit=f"not started: {e.strerror}")
+            history_write(root, row)
+            raise LaneError(f"run {job}: cannot start command ({e.strerror})") from None
+        try:
+            while True:
+                peaks = (row["peak_load1"], row["peak_load5"], row["peak_procs"])
+                now_load = tuple(round(v, 2) for v in load())
+                count = run_procs(child.pid, procs)
+                row["samples"] += 1
+                row["peak_load1"] = max(row["peak_load1"], now_load[0])
+                row["peak_load5"] = max(row["peak_load5"], now_load[1])
+                row["peak_procs"] = max(row["peak_procs"], count or 0)
+                # Written when a peak rises, so a killed wrapper's row still holds its worst moment.
+                if (row["peak_load1"], row["peak_load5"], row["peak_procs"]) != peaks:
+                    history_write(root, row)
+                try:
+                    return child.wait(timeout=sample_s)
+                except subprocess.TimeoutExpired:
+                    continue
+        except BaseException:
+            # WHY RECORD, NOT WAIT: the person who interrupted wants the wrapper gone, and a child
+            # that ignores the interrupt could hold it for hours. A short grace lets a child that
+            # honours it end first, so its row says it ended; one still alive keeps its slot (it
+            # holds the lease), so its row must not say it ended.
+            # Whether the grace runs out or a second interrupt comes, the poll below says what is
+            # true, and the first error is the one raised.
+            try:
+                child.wait(timeout=INTERRUPT_GRACE_S)
+            except BaseException:  # noqa: BLE001 - see above
+                pass
+            if child.poll() is None:
+                row["exit"] = f"wrapper interrupted; child {child.pid} still running"
+                history_write(root, row)
+            raise
 
 
 def main(argv):
@@ -3711,6 +4272,9 @@ def main(argv):
     queue.add_argument("--no-deadline", action="store_true",
                        help="explicitly remove an idle queue's finite deadline")
     queue.add_argument("--poll-s", type=float)
+    queue.add_argument("--history", type=int, nargs="?", const=20, metavar="N",
+                       help="show the last N runs (default 20, 0 for every kept row): job, "
+                            "admission load, budget, peak load and process count, end and exit")
     priority = sub.add_parser("priority", help="set a job's priority for the next admission")
     priority.add_argument("job")
     priority.add_argument("value", type=int, help="higher goes first; equal priorities stay FIFO")
@@ -3852,6 +4416,10 @@ def main(argv):
                 queue.error("--no-deadline and --wait-s conflict")
             changes["wait_s"] = None
         show_queue(changes=changes)
+        if args.history is not None:
+            if args.history < 0:
+                queue.error("--history takes 0 or more")
+            show_history(count=args.history)
         return 0
     if args.cmd == "board-seed" and args.attach_card and not args.attach:
         b.error("--attach-card names where --attach files go; give at least one --attach")

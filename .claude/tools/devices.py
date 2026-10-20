@@ -464,7 +464,18 @@ def main(argv):
                 return 2
         if "device_type" not in kw or "runtime" not in kw:
             raise DeviceError("sim create needs --device-type and --runtime; refusing")
-        print(sim_create(job, **kw))
+        if not kw.get("boot"):
+            print(sim_create(job, **kw))
+            return 0
+        # One simulator boots at a time on this host (`lanes.sim_boot_slot`); a second waits and
+        # says so.
+        import lanes
+        try:
+            with lanes.sim_boot_slot(check_job(job), wait_s=lanes.SIM_BOOT_WAIT_S,
+                                     poll_s=lanes.SIM_BOOT_POLL_S):
+                print(sim_create(job, **kw))
+        except lanes.LaneError as e:
+            raise DeviceError(str(e)) from None
         return 0
     if argv[:2] == ["sim", "release"] and len(argv) == 3:
         code = _print("sim", sim_sweep(only_job=check_job(argv[2])))

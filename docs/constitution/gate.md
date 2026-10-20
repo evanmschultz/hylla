@@ -66,7 +66,8 @@ target dir — they write no artefacts, and the guard lets them through. Machine
   breaks. Stryker keeps the originals in `app/.stryker/tmp/backup-*` and restores them when it
   ends. So: **no other agent edits the checkout while it runs**, and after a killed run, check
   `git status` and restore from that backup.
-- Concurrency is declared: 4 test runners, `--concurrency <n>` for one run. Incremental: results in
+- Concurrency is declared: `STRYKER_CONCURRENCY` (the run queue's budget) when set, else 4 test
+  runners; `--concurrency <n>` for one run outranks both. Incremental: results in
   `app/.stryker/incremental.json` make the next run retest only changed code and tests. The
   summary's "All files" row also counts reused results for files outside this run's `--mutate`
   list; judge each file by its own row.
@@ -139,9 +140,56 @@ CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job> CARGO_BUILD_JOBS=4 \
 
 Heavy runs go through `python3 -B .claude/tools/lanes.py run <job> -- <command>`: Cargo builds
 and tests, real-app tiers, simulator builds and tests, and full e2e runs. The shared queue prevents
-separate lanes from each taking the whole machine. Export the lane's build environment first;
-the queue preserves the environment and command exit status. The job must have a registered
-lane. A command starts in that lane, or keeps its current subfolder when already inside it.
+separate lanes from each taking the whole machine. The queue keeps the command's exit status.
+The job must have a registered lane. A command starts in that lane, or keeps its current
+subfolder when already inside it.
+
+**The run gets the lane's env.** The queue applies what `lanes.py env <job>` prints for the set
+the command builds: the `# tauri:` or `# mobile:` line under `app/src-tauri` or
+`mobile/src-tauri`, else the first line. A caller's `CARGO_TARGET_DIR` inside the scratch root
+stands, and the run says so. A target dir outside the root is refused before the command starts.
+So is a cargo command (also inside `bash -c`) that would build outside the root, by
+`cargo_target_guard.py`'s own rule. `run --main` applies no lane env: a cargo command there names
+its own target dir under the root.
+
+**Each run gets a parallelism budget**: the cores divided by the holders at its admission, at
+least 1. A run alone gets the whole machine. An earlier holder keeps its larger share, so six
+holders on 12 cores ask at most 12+6+4+3+2+2 = 29 threads, under the 36 load limit. The run sets
+`CARGO_BUILD_JOBS`, `NEXTEST_TEST_THREADS`, libtest's `RUST_TEST_THREADS`, `PLAYWRIGHT_WORKERS`
+(read by `app/playwright.config.ts`) and `STRYKER_CONCURRENCY` (read by `app/stryker.config.mjs`)
+to the budget. A caller's lower value stands; a higher one is capped with a printed line.
+
+**A value the command sets itself cannot be capped from outside, so it is judged.** That is an
+assignment of one of the five variables (`env X=n`, `X=n cmd`, `export X=n`, inside `bash -c`,
+`eval` or an alias body too), a cargo `-j`/`--jobs`/`--build-jobs`/`--config build.jobs`, a
+nextest `-j`/`--jobs`/`--test-threads`, a libtest `--test-threads` after `--`, a Playwright
+`--workers`/`-j` or a Stryker `--concurrency`/`-c` after any word that runs the tool (its name as
+the last path part, or a path through its npm package), and a `--workers`/`--concurrency` after a
+package runner (`pnpm`, `npm`, `yarn`, `bun`, `npx`, `pnpx`, `bunx`). A value at or under the budget stands, with
+a line. A value over the cores is refused before the wait; one over the budget given at admission
+is refused before the command starts.
+
+**Refused before the wait:** the cargo hook's whole rule (target dir and job bound); an `unset`,
+`env -u` or `export -n` of a budget variable, and `env -i`; a budget variable's name in any form
+other than `NAME=n` or a plain `$NAME` read (`+=`, `printf -v`, `read`, `export $n=`); a command
+naming a tool or a parallelism flag that cannot be read.
+
+**The budget bounds honest work; it is not a security boundary.** Working around it is a DL-455
+breach. The history's peak process count and load per job is the backstop. Not read: sourced
+files, script files, and the flags inside a `pnpm` script. No budget yet: vitest
+(`--maxWorkers`), and act's containers (`XTASK_ACT_BUILD_JOBS`).
+
+**An interrupted wrapper** waits 2 s for its child. A child still alive then keeps its slot, and
+its history row says `wrapper interrupted; child <pid> still running`, with no end time.
+
+**A simulator boot holds the machine's one boot slot** (`xcrun simctl boot`, `simctl
+bootstatus -b`, also inside `bash -c`; and `devices.py sim create --boot`). A second boot waits
+and says so. A command that cannot be read and names `simctl` takes the slot too, since it may
+boot. The queue guard treats a raw boot as heavy.
+
+**`lanes.py queue --history [N]` shows the last N runs**: job, slot, holders, budget, load1 and
+load5 at admission, peak load1, load5 and process count sampled every 5 s while held, end and exit.
+The history keeps the newest 500 rows; it drops the oldest first and counts every drop.
 
 Work that belongs to the main checkout, such as `lanes.py seed refresh`, uses
 `lanes.py run --main <job> -- <command>`. The command starts in the main checkout, or keeps its
@@ -157,7 +205,8 @@ Only an idle queue accepts `--wait-s 7200`, `--no-deadline` or `--poll-s 5`.
 New queues have no wait deadline. A declared finite wait fails loudly and names the holders.
 `priority <job> <integer>` changes waiting order without preemption; higher values go first,
 and equal values keep FIFO order. Any legacy waiter forces FIFO for all waiters.
-A run waits for load1 below the threshold and a free slot. A child inherits its slot lock, so killing its wrapper does not
+A run waits for load5 below the threshold and a free slot: a simulator boot pushes load1 into the
+hundreds with little CPU work, so load1 refused admission on noise. The waiting line shows both. A child inherits its slot lock, so killing its wrapper does not
 release a slot while that child still runs. A leftover background process that inherits the lock
 keeps the slot; queue output and timeout errors name the PIDs with that slot file open.
 

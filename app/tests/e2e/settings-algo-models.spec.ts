@@ -1,3 +1,4 @@
+import { writeFile } from "node:fs/promises";
 import type { AlgoModelSetting, ModelSettingWire } from "@/lib/hylla";
 import type { Page, TestInfo } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
@@ -679,11 +680,84 @@ test.describe("algo model settings carry every field the mirror declares (live d
       const algoId = freshAlgoId(testInfo);
       await seed(page, algoId, DECLARED);
 
-      await openModels(page);
-      await page.getByTestId(`algo-edit-${algoId}`).click();
-      await page.getByLabel(label, { exact: true }).fill("");
-      await page.getByTestId("algo-save").click();
-      await expect(page.getByTestId("algo-form")).toHaveCount(0);
+      const transport: object[] = [];
+      page.on("request", (request) => {
+        if (new URL(request.url()).pathname === "/model_settings")
+          transport.push({
+            event: "request",
+            method: request.method(),
+            at: Date.now(),
+          });
+      });
+      page.on("response", (response) => {
+        if (new URL(response.url()).pathname === "/model_settings")
+          transport.push({
+            event: "response",
+            method: response.request().method(),
+            status: response.status(),
+            at: Date.now(),
+          });
+      });
+      page.on("requestfailed", (request) => {
+        if (new URL(request.url()).pathname === "/model_settings")
+          transport.push({
+            event: "failed",
+            method: request.method(),
+            error: request.failure()?.errorText,
+            at: Date.now(),
+          });
+      });
+      let phase = "open";
+      try {
+        await openModels(page);
+        phase = "edit";
+        await page.getByTestId(`algo-edit-${algoId}`).click();
+        phase = "clear";
+        await page.getByLabel(label, { exact: true }).fill("");
+        phase = "save-click";
+        await page.getByTestId("algo-save").click();
+        phase = "form-closed";
+        await expect(page.getByTestId("algo-form")).toHaveCount(0);
+      } catch (error) {
+        // Keep the original failure even if navigation also destroys the evidence read.
+        const view = await page
+          .evaluate(() => {
+            const save = document.querySelector<HTMLButtonElement>(
+              '[data-testid="algo-save"]',
+            );
+            return {
+              timeOrigin: performance.timeOrigin,
+              formPresent: !!document.querySelector(
+                '[data-testid="algo-form"]',
+              ),
+              save: save
+                ? {
+                    connected: save.isConnected,
+                    disabled: save.disabled,
+                    text: save.textContent,
+                    rect: save.getBoundingClientRect().toJSON(),
+                  }
+                : null,
+              error: document.querySelector('[data-testid="algo-error"]')
+                ?.textContent,
+            };
+          })
+          .catch((cause: unknown) => ({ unavailable: String(cause) }));
+        try {
+          const path = testInfo.outputPath("algo-clear-save-diagnostic.json");
+          await writeFile(
+            path,
+            JSON.stringify({ label, algoId, phase, transport, view }),
+          );
+          await testInfo.attach("algo-clear-save-diagnostic", {
+            path,
+            contentType: "application/json",
+          });
+        } catch {
+          // Evidence failure must not replace the action's original exception.
+        }
+        throw error;
+      }
 
       const stored = await backendSetting(page, algoId);
       const { [key]: _cleared, ...kept } = DECLARED;
