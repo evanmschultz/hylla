@@ -20929,3 +20929,15 @@ File mode leaves those files out.
 
 Broken if: an honest command over the budget runs silently; a round of work is spent enumerating
 further shell forms instead of closing what an honest agent hits.
+
+## DL-724 · NO TERAX NAMES REMAIN, EXCEPT THE CREDITS; THE LEGACY_* AND FORKED_* MIGRATION NAMES GO NOW (dev-ruled 2026-10-20, card 2d2a5466, comment 9680a62a, "We are supposed to have NO TERAX stuff. Just the credit for using it to start, and for the TERAX theme. Get this done! All things are hylla now!"; supersedes DL-403 item 1's "deleted in a later release")
+
+1. **Every terax-derived name in code, data keys, files, storage and hooks becomes a Hylla name.**
+   The `LEGACY_*` and `FORKED_*` constants that migrate old terax-named keychain entries, files,
+   localStorage, IndexedDB and hooks are deleted now, with their migration code and tests.
+2. **What stays:** the credit that Hylla began as a fork of terax (NOTICE, the About credits, the
+   licence texts, `app/VENDORED_FROM.md`), and the credit for the terax theme.
+3. **Decided item by item:** whether the theme's id and file names keep "terax". When the
+   credit and a name cannot be told apart, the builder lists it and the orchestrator asks him.
+
+Broken if: a terax name is left in code or data outside the credits; a credit is removed.

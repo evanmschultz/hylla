@@ -25,6 +25,19 @@ export const OPEN_PALETTE =
 /** A point in the page's CSS pixels, with the pixel ratio AppKit scales by. */
 export type PagePoint = { x: number; y: number; dpr: number };
 
+export class WebDriverProtocolError extends Error {
+  constructor(
+    readonly code: string,
+    readonly status: number,
+    readonly method: string,
+    readonly route: string,
+    readonly protocolMessage: string,
+  ) {
+    super(`${method} ${route} → ${status}: ${code}: ${protocolMessage}`);
+    this.name = "WebDriverProtocolError";
+  }
+}
+
 export class WebDriver {
   private constructor(
     private readonly base: string,
@@ -175,13 +188,76 @@ export class WebDriver {
 
   /** The first element matching a CSS selector, or null. */
   async find(css: string): Promise<string | null> {
-    const res = await raw(this.base, "POST", `/session/${this.id}/element`, {
-      using: "css selector",
-      value: css,
-    });
-    if (res.status === 404) return null;
-    const value = res.value as Record<string, string>;
-    return value[ELEMENT] ?? null;
+    let value: unknown;
+    try {
+      value = await call(this.base, "POST", `/session/${this.id}/element`, {
+        using: "css selector",
+        value: css,
+      });
+    } catch (error) {
+      if (
+        error instanceof WebDriverProtocolError &&
+        error.code === "no such element"
+      )
+        return null;
+      throw error;
+    }
+    if (
+      typeof value !== "object" ||
+      value === null ||
+      !(ELEMENT in value) ||
+      typeof value[ELEMENT] !== "string" ||
+      value[ELEMENT] === ""
+    ) {
+      throw new Error(
+        `malformed WebDriver element reply: ${JSON.stringify(value)}`,
+      );
+    }
+    return value[ELEMENT];
+  }
+
+  /** Navigation only: a detached target is reacquired, never a write retried. */
+  async findAndClick(
+    what: string,
+    find: () => Promise<string | null>,
+    afterFind?: (element: string) => Promise<void>,
+  ): Promise<void> {
+    const deadline = Date.now() + 30_000;
+    let prepared = false;
+    for (;;) {
+      let element: string | null;
+      try {
+        element = await find();
+      } catch (error) {
+        if (
+          !(error instanceof WebDriverProtocolError) ||
+          error.code !== "stale element reference"
+        )
+          throw error;
+        element = null;
+      }
+      if (element !== null) {
+        // Preconditions must fail the caller, even if they throw a stale error.
+        if (!prepared) {
+          prepared = true;
+          await afterFind?.(element);
+        }
+        try {
+          await this.click(element);
+          return;
+        } catch (error) {
+          if (
+            !(error instanceof WebDriverProtocolError) ||
+            error.code !== "stale element reference"
+          )
+            throw error;
+        }
+      }
+      if (Date.now() > deadline) {
+        throw new Error(`${what}: not within 30000 ms`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
   }
 
   /** A click as WebDriver makes one: at the element's centre. */
@@ -405,8 +481,15 @@ async function raw(
   let parsed: { value?: unknown } = {};
   try {
     parsed = text ? JSON.parse(text) : {};
-  } catch {
-    throw new Error(`${method} ${path}: not JSON (${res.status}): ${text}`);
+  } catch (cause) {
+    throw new Error(`${method} ${path}: not JSON (${res.status}): ${text}`, {
+      cause,
+    });
+  }
+  if (typeof parsed !== "object" || parsed === null || !("value" in parsed)) {
+    throw new Error(
+      `${method} ${path}: malformed WebDriver reply (${res.status})`,
+    );
   }
   return { status: res.status, value: parsed.value };
 }
@@ -419,7 +502,25 @@ async function call(
 ): Promise<unknown> {
   const { status, value } = await raw(base, method, path, body);
   if (status >= 400) {
-    throw new Error(`${method} ${path} → ${status}: ${JSON.stringify(value)}`);
+    if (
+      typeof value !== "object" ||
+      value === null ||
+      !("error" in value) ||
+      typeof value.error !== "string" ||
+      !("message" in value) ||
+      typeof value.message !== "string"
+    ) {
+      throw new Error(
+        `${method} ${path}: malformed WebDriver error (${status})`,
+      );
+    }
+    throw new WebDriverProtocolError(
+      value.error,
+      status,
+      method,
+      path,
+      value.message,
+    );
   }
   return value;
 }
