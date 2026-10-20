@@ -366,6 +366,7 @@ test.describe("kanban board (live devserver)", () => {
     // Two out-of-process seeder runs sit inside this test.
     test.setTimeout(180_000);
 
+    await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
     await allowCors(page);
     await page.goto(KANBAN_URL);
     await expect(page.getByTestId("kanban-run-select")).toBeVisible({
@@ -419,7 +420,9 @@ test.describe("kanban board (live devserver)", () => {
         },
       );
       // An installed route alone does not rule out an earlier escaped poll.
+      await page.clock.pauseAt(new Date("2026-01-02T00:00:00Z"));
       await expect.poll(() => held).toBe(true);
+      await expect(page.getByTestId("kanban-feed-error")).toHaveCount(0);
 
       // cwd = workspace root (parent of app/), the same cwd as the base seed.
       runSeeder(
@@ -429,6 +432,8 @@ test.describe("kanban board (live devserver)", () => {
         path.resolve(process.cwd(), ".."),
       );
 
+      // Backend work does not spend the held feed's browser-side deadline.
+      await page.clock.fastForward(1000);
       // Board-level growth: new runs reach the page through the ~1s board poll.
       await expect
         .poll(() => runCount(page), { timeout: 10_000 })
@@ -453,6 +458,7 @@ test.describe("kanban board (live devserver)", () => {
         }),
       });
 
+      await expect(page.getByTestId("kanban-feed-error")).toHaveCount(0);
       // The board's exact new run must be selectable without event metadata.
       await pickExactRun(page, afterBoard, newRunId);
       const done = page.locator('[data-column="done"] [data-card-id]');
