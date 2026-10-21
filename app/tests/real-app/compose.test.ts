@@ -1239,10 +1239,20 @@ describe.skipIf(WEBDRIVER === undefined)(
         await shot("compose-9-typing-420x280");
         note("compose-9-typing-420x280", { without, withSwitch });
         // The switch moves nothing while the box is typed in: what shows of
-        // who it goes to and Send, and where the area is scrolled, are main's.
+        // who it goes to and Send, and where the box and Send sit in the
+        // area's content, are main's. Where the area rests is not compared:
+        // WebKit's own caret reveal may leave it a few px from where the
+        // composer would, with all of it still in sight.
         const sight = (s: unknown) => {
-          const p = s as Awaited<ReturnType<typeof pinnedSight>>;
-          return [p.toSeen, p.sendSeen, p.scrollTop];
+          const p = s as Awaited<ReturnType<typeof pinnedSight>> & {
+            rects: { box: { top: number }; send: { top: number } };
+          };
+          return [
+            p.toSeen,
+            p.sendSeen,
+            p.rects.box.top + p.scrollTop,
+            p.rects.send.top + p.scrollTop,
+          ];
         };
         expect(sight(withSwitch.two)).toEqual(sight(without.two));
         expect(sight(withSwitch.nine)).toEqual(sight(without.nine));
