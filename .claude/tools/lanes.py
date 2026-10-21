@@ -1363,7 +1363,9 @@ def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main", o
                             cargo_env(os.devnull))
                 _say(f"ok pnpm install {sub} ({secs:.1f}s)")
     # Before anyone launches in the lane: an uninstalled one starts every session NOT LOADED.
-    install_constitution(lane, targets.get("workspace") or next(iter(targets.values())))
+    # A lane with no build set has no dir to build the hook in; its sessions warn NOT LOADED.
+    if targets:
+        install_constitution(lane, targets.get("workspace") or next(iter(targets.values())))
     build_graph(lane, job)
     return lane, targets
 
