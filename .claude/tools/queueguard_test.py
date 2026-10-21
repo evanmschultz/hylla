@@ -183,6 +183,55 @@ class Admission(unittest.TestCase):
         with lanes.queue_state(root) as state:
             self.assertEqual(state['settings']['wait_s'], 15)
 
+    def test_a_free_slot_waits_until_the_newest_holder_has_run_one_admission_gap(self):
+        # The herd: load5 lags a burst, so with free slots and a low load5 every waiter used to
+        # start within a few polls. A holder admitted moments ago keeps the next waiter out until
+        # load5 has had one gap to see it.
+        root = existing.queue_root()
+        lanes.show_queue(root, {'slots': 6}, out=lambda _: None)
+        lease = lanes.queue_slot(root, 0)
+        base = 1_800_000_000
+        ticks = [0]
+        try:
+            with lanes.queue_state(root) as state:
+                state['holders'].append({'pid': os.getpid(),
+                    'identity': list(lanes.lanetest.identity(os.getpid())),
+                    'job': 'fresh', 'token': 'priority-v1:fresh', 'slot': 0})
+            lanes.history_write(root, {'token': 'priority-v1:fresh', 'job': 'fresh',
+                'admitted_at': lanes._stamp(base)})
+            result = lanes.queued_run('next', [sys.executable, '-c', 'exit(0)'], root=root,
+                load=lambda: (0, 0, 0), clock=lambda: ticks[0],
+                sleep=lambda _: ticks.__setitem__(0, ticks[0] + 1),
+                wall=lambda: base + 10 * ticks[0], out=lambda _: None)
+            self.assertEqual((result, 10 * ticks[0]), (0, 60))
+        finally:
+            lease.close()
+
+    def test_a_holder_admitted_one_gap_ago_or_with_no_record_or_an_ended_run_keeps_no_waiter_out(self):
+        base = 1_800_000_000
+        # Each scenario: the holders' jobs, and the history rows by job and age in seconds.
+        # A run that started a moment ago and has already ended holds no slot.
+        for holders, rows in ((('unrecorded',), {}),
+                              (('aged',), {'aged': 60, 'ended': 0})):
+            root = existing.queue_root()
+            lanes.show_queue(root, {'slots': 6}, out=lambda _: None)
+            leases = [lanes.queue_slot(root, n) for n in range(len(holders))]
+            try:
+                with lanes.queue_state(root) as state:
+                    for n, job in enumerate(holders):
+                        state['holders'].append({'pid': os.getpid(),
+                            'identity': list(lanes.lanetest.identity(os.getpid())),
+                            'job': job, 'token': f'priority-v1:{job}', 'slot': n})
+                for job, age in rows.items():
+                    lanes.history_write(root, {'token': f'priority-v1:{job}', 'job': job,
+                        'admitted_at': lanes._stamp(base - age)})
+                self.assertEqual(lanes.queued_run('next', [sys.executable, '-c', 'exit(0)'],
+                    root=root, load=lambda: (0, 0, 0), sleep=lambda _: self.fail(f'waited: {holders}'),
+                    wall=lambda: base, out=lambda _: None), 0)
+            finally:
+                for lease in leases:
+                    lease.close()
+
     def test_holder_inspection_only_on_notes(self):
         root = existing.queue_root()
         ticks = [0]

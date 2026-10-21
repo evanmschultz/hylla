@@ -7,6 +7,7 @@ CASCADE_REAP_CONFINE_ROOT makes any path outside it raise.
 """
 
 import atexit
+import calendar
 import contextlib
 import fcntl
 import hashlib
@@ -3912,6 +3913,15 @@ def queue_cli_settings_and_real_load():
         assert isinstance(error, lanes.LaneError), (changes, error)
 
 
+def age_admissions(root):
+    """Move every recorded admission one gap into the past, so the next waiter is not held back
+    by the one just admitted."""
+    with lanes.queue_history(root) as history:
+        for row in history["rows"]:
+            seconds = calendar.timegm(time.strptime(row["admitted_at"], "%Y-%m-%dT%H:%M:%SZ"))
+            row["admitted_at"] = lanes._stamp(seconds - lanes.ADMIT_GAP_S)
+
+
 def queue_uses_two_slots_and_recovers_killed_children_and_waiters():
     root = queue_root()
     lanes.show_queue(root, {"slots": 2, "load_limit": 1000000.0}, out=lambda _: None)
@@ -3926,6 +3936,7 @@ def queue_uses_two_slots_and_recovers_killed_children_and_waiters():
             queue_wait(lambda: os.path.exists(marker), job + " concurrent child")
             with open(marker) as fh:
                 children.append(int(fh.read()))
+            age_admissions(root)
         assert len(queue_snapshot(root)["holders"]) == 2
         for job in ("dead-waiter", "next"):
             processes.append(queue_process(root, job, "exit(0)"))

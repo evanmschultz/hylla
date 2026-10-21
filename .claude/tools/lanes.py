@@ -269,6 +269,7 @@ working directory never picks the repository silently.
 """
 
 import argparse
+import calendar
 import concurrent.futures
 import contextlib
 import fcntl
@@ -3978,6 +3979,11 @@ QUEUE_HISTORY_LOCK = ".hylla-run-history.lock"
 HISTORY_BOUND = 500
 # How often a held run's load and process count are sampled.
 SAMPLE_S = 5.0
+# A free slot waits this long after the newest holder's admission. load5 is a 5-minute average,
+# so waiters polling a few seconds apart all found it low and started together (7 runs in 40 s,
+# load1 444-918). After 60 s a started run has moved load5 by about a fifth of its load
+# (1 - e^(-60/300)), which is enough for the limit to see a heavy one.
+ADMIT_GAP_S = 60
 # How long an interrupted wrapper waits for its child before it records the child as still running.
 INTERRUPT_GRACE_S = 2.0
 # Each variable is how one tool reads its parallelism; the run sets each to its budget.
@@ -4411,6 +4417,20 @@ def _stamp(seconds):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
 
 
+def admit_gap_left(root, holders, now):
+    """Seconds until a waiter may take a free slot: ADMIT_GAP_S after the newest holder's
+    admission, as its history row says. A holder with no row (its wrapper predates the history)
+    keeps no one out."""
+    tokens = {h["token"] for h in holders}
+    with queue_history(root) as history:
+        stamps = [r["admitted_at"] for r in history["rows"]
+                  if r.get("token") in tokens and r.get("admitted_at")]
+    if not stamps:
+        return 0
+    newest = max(calendar.timegm(time.strptime(s, "%Y-%m-%dT%H:%M:%SZ")) for s in stamps)
+    return max(0, ADMIT_GAP_S - (now - newest))
+
+
 def show_history(root=None, count=20, out=_say):
     root = reap._root(root)
     with queue_history(root) as history:
@@ -4643,7 +4663,8 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
 
     WHY LOAD5: a simulator boot pushes load1 into the hundreds for a minute with little CPU work
     (measured: 652 / 288 / 146 from one iPad boot), so load1 refused admission on noise. load5 lags
-    a burst of admissions; the per-run budget is what bounds that burst.
+    a burst of admissions, and the per-run budget did not bound one, so admissions are spaced by
+    ADMIT_GAP_S.
     """
     lanetest.check_job(job)
     if not command:
@@ -4695,9 +4716,11 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                 position = next(i for i, w in enumerate(queue_order(state, queue_policy(root)), 1)
                                 if w["token"] == ticket["token"])
                 expired = settings["wait_s"] is not None and now - began >= settings["wait_s"]
+                at = wall()
+                gap = admit_gap_left(root, state["holders"], at)
                 if not expired and position == 1 \
                         and len(state["holders"]) < settings["slots"] \
-                        and current_load < settings["load_limit"]:
+                        and current_load < settings["load_limit"] and not gap:
                     for number in range(settings["slots"]):
                         slot = queue_slot(root, number)
                         if slot is not None:
@@ -4705,10 +4728,23 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                             state["holders"].append({**ticket, "slot": number})
                             break
                 holder_rows = list(state["holders"])
+                if slot is not None:
+                    # Written under the queue lock, so the next waiter's gap already counts it.
+                    budget = run_budget(len(holder_rows), cores)
+                    row = {"token": ticket["token"], "job": job,
+                           "program": os.path.basename(command[0]), "slot": number,
+                           "holders": len(holder_rows), "budget": budget,
+                           "admitted_at": _stamp(at),
+                           "load_at_admission": [round(v, 2) for v in loads],
+                           "peak_load1": round(loads[0], 2), "peak_load5": round(loads[1], 2),
+                           "peak_procs": 0, "samples": 0, "ended_at": None, "exit": None}
+                    history_write(root, row)
             if slot is not None:
                 break
             seen = (f"load1 {loads[0]:.2f}, load5 {loads[1]:.2f} (admission reads load5), "
-                    f"limit {settings['load_limit']:g}")
+                    f"limit {settings['load_limit']:g}"
+                    + (f"; the newest holder started under {ADMIT_GAP_S}s ago, next admission in "
+                       f"{gap:.0f}s" if gap else ""))
             if expired or now >= next_note:
                 holders = "; ".join(queue_holder(root, h) for h in holder_rows) or "none"
             if expired:
@@ -4719,23 +4755,17 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                 next_note = now + 60
             sleep(settings["poll_s"] if settings["wait_s"] is None else
                   min(settings["poll_s"], max(0, settings["wait_s"] - (now - began))))
-        budget = run_budget(len(holder_rows), cores)
         out(f"run {job}: admitted; load1 {loads[0]:.2f}, load5 {loads[1]:.2f}; holder "
             f"{len(holder_rows)} of {settings['slots']}; budget {budget} "
             f"({' '.join(BUDGET_VARS)})")
         apply_budget(env, budget, job, out, cores)
         why = asks_over(asks, unreadable, budget, f"this run's budget {budget}")
         if why:
+            row.update(ended_at=_stamp(wall()), exit="not started: over its budget")
+            history_write(root, row)
             raise LaneError(f"run {job}: refused before it starts: {why}")
         for where, raw, _ in asks:
             out(f"run {job}: {where} {raw} stands, the command's own (budget {budget})")
-        row = {"token": ticket["token"], "job": job, "program": os.path.basename(command[0]),
-               "slot": next(h["slot"] for h in holder_rows if h["token"] == ticket["token"]),
-               "holders": len(holder_rows), "budget": budget, "admitted_at": _stamp(wall()),
-               "load_at_admission": [round(v, 2) for v in loads],
-               "peak_load1": round(loads[0], 2), "peak_load5": round(loads[1], 2), "peak_procs": 0, "samples": 0, "ended_at": None,
-               "exit": None}
-        history_write(root, row)
         try:
             result = _held_run(job, command, cwd, env, root, slot, row, boots, load, sleep,
                                clock, out, procs, sample_s, wall)
