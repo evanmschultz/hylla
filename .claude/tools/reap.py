@@ -148,6 +148,8 @@ worktrees are git trash, and a sweep is where someone is already looking at tras
 or process owns, with the command that clears it. Then `devices.py`
 sweeps the two resources this module cannot see — orphaned iOS simulators and the containers and
 volumes act leaves behind — under its own ownership rule: a name this tooling minted and nothing else.
+Last, it reads fseventsd's memory (`pgrep`, `ps`; report only) and prints a WARN naming his fix when
+it is over FSEVENTSD_WARN_BYTES; the status line shows the same warning.
 
 --trim-standing also deletes the standing dirs' `*/incremental`, `llvm-cov-target` and `doc`
 subtrees when nothing holds the standing dir: cargo rebuilds them, and they are most of its growth.
@@ -1955,6 +1957,42 @@ def sweep_all(**kw):
     return report
 
 
+# fseventsd's memory over this is said, with its fix: it reached 15-26 GB after 16 days of uptime
+# and put the whole machine into swap; 40 minutes after a restart it held 13.6 MB.
+FSEVENTSD_WARN_BYTES = 2 * 2**30
+
+
+def fseventsd_rss_bytes(run=subprocess.run):
+    """fseventsd's resident memory in bytes, read with `pgrep` and `ps` (no privilege, nothing
+    signalled); None when it is not running. Output `ps` cannot give is a ReapError."""
+    found = run(["pgrep", "-x", "fseventsd"], capture_output=True, text=True, timeout=10)
+    pids = found.stdout.split()
+    if found.returncode or not pids:
+        return None
+    read = run(["ps", "-o", "rss=", "-p", pids[0]], capture_output=True, text=True, timeout=10)
+    raw = read.stdout.strip()
+    if read.returncode or not raw.isdigit():
+        raise ReapError(f"fseventsd memory unreadable: `ps -o rss= -p {pids[0]}` exited "
+                        f"{read.returncode} with {raw or read.stderr.strip()!r}")
+    return int(raw) * 1024
+
+
+def fseventsd_warning(rss):
+    """The line that tells him, or None under the limit. Only he can run the fix: it needs sudo,
+    and nothing here ever signals fseventsd."""
+    if rss is None or rss <= FSEVENTSD_WARN_BYTES:
+        return None
+    return (f"fseventsd uses {rss / 2**30:.1f} GiB (over {FSEVENTSD_WARN_BYTES // 2**30}): "
+            "`sudo killall fseventsd` frees it; his call")
+
+
+def print_fseventsd(run=subprocess.run):
+    """The hourly sweep's WARN line; prints nothing under the limit."""
+    warning = fseventsd_warning(fseventsd_rss_bytes(run))
+    if warning:
+        print(f"WARN {warning}")
+
+
 SCHEDULE_LABEL = "io.hylla.reap-sweep"
 # Hourly: a lane mint sweeps only when free space is already under the floor, so space came back
 # only when someone ran `land.py` by hand.
@@ -2066,7 +2104,13 @@ def main(argv):
         code = _print_sweep(sweep(**kw))
         code = max(code, print_git_trash())
         code = max(code, print_library_orphans())
-        return max(code, sweep_devices(kw.get("dry_run", False)))
+        code = max(code, sweep_devices(kw.get("dry_run", False)))
+        try:
+            print_fseventsd()
+        except (ReapError, OSError, subprocess.TimeoutExpired) as e:
+            print(f"WARN {e}")
+            code = max(code, 1)
+        return code
     if argv and argv[0] == "clean-targets":
         kw = {}
         for flag in argv[1:]:
