@@ -91,6 +91,17 @@ fn inspect_inherited_poison_without_opening_storage() {
     );
     let data = tempfile::tempdir().expect("explicit fixture root");
     let command = settings_rows::hylla(data.path());
+    for (key, _) in &inherited {
+        if key == "HYLLA_DATA_DIR" {
+            continue;
+        }
+        assert!(
+            command
+                .get_envs()
+                .any(|(name, value)| name == key && value.is_none()),
+            "settings child must remove inherited declaration: {key:?}"
+        );
+    }
     assert!(
         command
             .get_envs()
@@ -194,11 +205,15 @@ fn check_tree(path: &Path, failures: &mut Vec<String>) {
             check_tree(&entry.expect("fixture entry").path(), failures);
         }
     } else if path.extension().is_some_and(|ext| ext == "rs") {
-        // This file owns the one raw constructor; callers must use its helper.
-        if path.ends_with("common/command.rs") {
+        let source = std::fs::read_to_string(path).expect("fixture source");
+        if path.ends_with("settings_rows/mod.rs") {
+            assert_eq!(
+                direct_constructors(&source),
+                1,
+                "one owning constructor only"
+            );
             return;
         }
-        let source = std::fs::read_to_string(path).expect("fixture source");
         if direct_constructors(&source) != 0 {
             failures.push(path.display().to_string());
         }
