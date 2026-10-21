@@ -1272,7 +1272,7 @@ describe("the pinned box's To row on a narrow screen", () => {
       expect(line.getAttribute("aria-label")).toBe(
         "To lead. Change who gets this",
       );
-      expect(line.textContent).toBe("To: lead");
+      expect(line.textContent).toBe("To lead");
       // The Rendered / Raw switch, off the label line, sits beside Send in
       // the part of its row that never wraps; Send's words are short there,
       // its name whole.
@@ -1306,7 +1306,7 @@ describe("the pinned box's To row on a narrow screen", () => {
           "To lead and builder. Change who gets this",
         ),
       );
-      expect(line.textContent).toBe("To: lead +1");
+      expect(line.textContent).toBe("To lead and builder");
       fireEvent.click(
         within(menu).getByRole("menuitemcheckbox", { name: "lead" }),
       );
@@ -1394,13 +1394,10 @@ describe("the pinned box's To row on a narrow screen", () => {
   // DL-641 item 2: who it goes to stays in sight on the line, the first name
   // never cut to nothing, however many there are; every name is heard.
   it.each([
-    [
-      ["orchestrator-of-the-whole-board"],
-      "To: orchestrator-of-the-whole-board",
-    ],
+    [["orchestrator-of-the-whole-board"], "To orchestrator-of-the-whole-board"],
     [
       ["orchestrator-of-the-whole-board", "builder-with-a-long-name"],
-      "To: orchestrator-of-the-whole-board +1",
+      "To orchestrator-of-the-whole-board and builder-with-a-long-name",
     ],
     [
       [
@@ -1409,7 +1406,7 @@ describe("the pinned box's To row on a narrow screen", () => {
         "planner",
         "lead",
       ],
-      "To: orchestrator-of-the-whole-board +3",
+      "To orchestrator-of-the-whole-board, builder-with-a-long-name, planner and lead",
     ],
   ])("the label line's To keeps the first name of %j in sight", async (names, shown) => {
     const restore = pinnedAreaOf(80);
@@ -1435,11 +1432,9 @@ describe("the pinned box's To row on a narrow screen", () => {
         expect(line.dataset.recipients).toBe(JSON.stringify(names)),
       );
       expect(line.textContent).toBe(shown);
-      // The first name keeps its least width: six letters of a long one.
-      const first = line.querySelector<HTMLElement>("[data-composer-to-first]");
-      expect(first?.textContent).toBe(names[0]);
-      expect(first?.className).toContain("truncate");
-      expect(first?.style.minWidth).toBe("6.5ch");
+      const words = line.querySelector<HTMLElement>("[data-composer-to-words]");
+      expect(words?.textContent?.trim()).toBe(shown);
+      expect(words?.className).not.toContain("truncate");
       expect(line.getAttribute("aria-label")).toBe(
         `To ${namesInWords(names)}. Change who gets this`,
       );
@@ -1457,12 +1452,9 @@ describe("the pinned box's To row on a narrow screen", () => {
       const line = within(
         screen.getByTestId("kanban-comment-form"),
       ).getByTestId("composer-to-line");
-      const first = line.querySelector<HTMLElement>("[data-composer-to-first]");
-      // "lead" never gives way, so no least stands wider than it.
-      expect(first?.textContent).toBe("lead");
-      expect(first?.className).toContain("shrink-0");
-      expect(first?.className).not.toContain("truncate");
-      expect(first?.style.minWidth).toBe("");
+      const words = line.querySelector<HTMLElement>("[data-composer-to-words]");
+      expect(words?.textContent?.trim()).toBe("To lead");
+      expect(words?.className).not.toContain("truncate");
     } finally {
       restore();
     }
@@ -1788,7 +1780,7 @@ describe("the pinned box's To row on a narrow screen", () => {
         "[data-composer-to-summary]",
       ) as HTMLElement;
       // The line's one button, which opens the row's list (DL-641).
-      expect(summary.textContent).toBe("To: lead");
+      expect(summary.textContent).toBe("To lead");
       expect(
         within(summary)
           .getByRole("button", { name: "To lead. Change who gets this" })

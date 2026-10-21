@@ -1141,7 +1141,13 @@ function ToRow({
   useLayoutEffect(() => {
     const r = row.current;
     if (!oneLine || r === null || typeof ResizeObserver === "undefined") return;
+    // Only a new visible width can change whether these names fit. A row
+    // hidden for the picker must not render the composer inside its resize.
+    let width = r.clientWidth;
     const observer = new ResizeObserver(() => {
+      const nextWidth = r.clientWidth;
+      if (nextWidth === 0 || nextWidth === width) return;
+      width = nextWidth;
       if (r.dataset.composerToFolded === undefined) remeasure((n) => n + 1);
       else if (r.clientWidth >= needs.current) setFoldedFor(null);
     });
@@ -1374,6 +1380,7 @@ function ToLine({
   disabled: boolean;
 }): ReactElement {
   const { picked } = recipients;
+  const full = picked.length === 0 ? "To: no one yet" : toWords(picked);
   return picker.menu(
     <Button
       type="button"
@@ -1389,9 +1396,14 @@ function ToLine({
       data-recipients={JSON.stringify(picked)}
       // Every name for a pointer resting on it too.
       title={picked.length === 0 ? undefined : namesInWords(picked)}
-      className={TO_NAMES_BUTTON}
+      className="h-auto min-h-(--touch-target) min-w-0 max-w-full shrink justify-start gap-1 px-2 py-1 whitespace-normal"
     >
-      <ToNames picked={picked} said />
+      <span
+        data-composer-to-words=""
+        className="min-w-0 flex-1 text-left [overflow-wrap:anywhere]"
+      >
+        {full}
+      </span>
       <HugeiconsIcon
         icon={ArrowDown01Icon}
         aria-hidden="true"
@@ -2502,7 +2514,7 @@ export function Composer({
         {labelExtra}
       </>
     );
-  // Keep the heading whole; the compact routing control can yield width.
+  // Whole headings and recipient names take another line when needed.
   const labelLine = (
     <Label htmlFor={boxId} className="block min-w-max flex-1 leading-normal">
       {label}
@@ -2515,7 +2527,7 @@ export function Composer({
     <span
       data-composer-to-summary=""
       className={
-        lineShown ? "flex min-w-0 shrink" : "hidden max-w-[55%] min-w-0 shrink"
+        lineShown ? "flex min-w-0 shrink" : "hidden max-w-full min-w-0 shrink"
       }
     >
       <ToLine
@@ -2534,7 +2546,10 @@ export function Composer({
   );
   const head =
     fold === undefined ? (
-      <div data-composer-head="" className="flex min-w-0 items-center gap-2">
+      <div
+        data-composer-head=""
+        className="flex min-w-0 flex-wrap items-center gap-2"
+      >
         {labelLine}
         {toSummary}
         {headExtra}
@@ -2550,7 +2565,7 @@ export function Composer({
         bodyId={`${boxId}-body`}
         controls={headExtra}
         pressTestId="composer-fold"
-        className="flex-nowrap gap-x-2"
+        className="gap-x-2"
       >
         {labelLine}
         {toSummary}
