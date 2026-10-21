@@ -3,17 +3,24 @@
 import { FORKED_APP_NAME } from "@/lib/storageNames";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { Terminal } from "@xterm/xterm";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, vi } from "vitest";
 import {
+  asEndedTest,
+  asTestSignal,
   bufferText,
   DesktopIpc,
   DesktopMirror,
+  dropOrphanedStyleSheets,
   fitMeasures,
   type IpcAnswer,
   installTerminalHost,
+  it,
+  mountSession,
   parsed,
   recordTerminals,
+  renderPane,
   resized,
+  stillItsTest,
   terminalEvents,
   terminalSent,
 } from "../terminalBoundary.test-support";
@@ -85,6 +92,7 @@ afterEach(() => {
   for (const s of session.terminalDebugStats().sessions)
     session.disposeSession(s.leafId);
   vi.unstubAllEnvs();
+  dropOrphanedStyleSheets();
 });
 
 let nextLeaf = 1000;
@@ -100,6 +108,7 @@ function container(width = 800, height = 600) {
 
 /** A leaf's session mounted as a pane would; `visible` false is a tab out of sight. */
 async function mount(remote?: RemoteTarget, visible = true) {
+  stillItsTest();
   const mod = session;
   const leafId = nextLeaf++;
   const box = container();
@@ -130,6 +139,20 @@ async function mountRemote(visible = true) {
 
 /** Whether the leaf is drawn in a slot right now. */
 const shownLeaf = (leafId: number) => pool.getSlotForLeaf(leafId) !== null;
+
+/**
+ * Resolves once the pool has done what a pane's new size asks of the leaf's
+ * grid: its debounced fit, then the shell's resize behind it. A fixed wait
+ * races the two on a loaded machine.
+ */
+const fitSettled = (leafId: number) =>
+  waitFor(() => {
+    const slot = pool.getSlotForLeaf(leafId);
+    expect([slot?.fitTimer ?? null, slot?.ptyTimer ?? null]).toEqual([
+      null,
+      null,
+    ]);
+  });
 
 /** The real xterm a leaf draws in, with what was done to its screen. */
 function termOf(leafId: number) {
@@ -171,6 +194,57 @@ const microtasks = () => new Promise<void>((r) => queueMicrotask(r));
 /** What reached a shell, write by write. */
 const typed = () =>
   ipc.argsOf("pty_write").map((b) => new TextDecoder().decode(b as Uint8Array));
+
+// Every grid a test opens reads its colours through every style sheet in the
+// document. A closed terminal's sheets left behind made each test slower than
+// the one before, until tests ran out of time on a loaded machine.
+describe("the document a test starts with", () => {
+  it("a test opens a terminal and closes it", async () => {
+    const { leafId } = await mount();
+    session.disposeSession(leafId);
+    expect(shownLeaf(leafId)).toBe(false);
+  });
+
+  it("holds no style sheet of a terminal an earlier test closed", () => {
+    const orphaned = [...document.styleSheets].filter(
+      (s) => !s.ownerNode?.isConnected,
+    );
+    expect(orphaned.map((s) => s.cssRules.length)).toEqual([]);
+  });
+});
+
+// Vitest moves on from a test that ran out of time while its code still runs.
+// That code opening a terminal or speaking for the desktop lands in a later
+// test, which then fails on a start or a call that is not its own.
+describe("code of a test that ran out of time", () => {
+  it("opens no terminal and speaks for no desktop", async () => {
+    const before = { leaf: nextLeaf, answer: ipc.answer };
+    const refusal = async (act: () => unknown) => {
+      try {
+        await act();
+        return "done";
+      } catch (e) {
+        return (e as Error).message;
+      }
+    };
+    const tried = await asEndedTest(async () => [
+      await refusal(() => mount()),
+      await refusal(() => mountSession(before.leaf)),
+      await refusal(() => renderPane({ leafId: before.leaf })),
+      await refusal(() => {
+        ipc.answer = () => "theirs";
+      }),
+      await refusal(() => ipc.emit(OWNER_EVENT, null)),
+    ]);
+    const ENDED = "this test has ended; its code stops here";
+    expect([tried, nextLeaf, ipc.answer, shownLeaf(before.leaf)]).toEqual([
+      [ENDED, ENDED, ENDED, ENDED, ENDED],
+      before.leaf,
+      before.answer,
+      false,
+    ]);
+  });
+});
 
 // WebGL draws an installed font only once it is registered as a web font; a
 // terminal bound before that sizes and draws its first screen in another font.
@@ -894,7 +968,7 @@ describe("useTerminalSession remote leaf", () => {
     fitMeasures({ cols: 20, rows: 5 });
     box.box.height = 200;
     resized(box.current);
-    await new Promise((r) => setTimeout(r, 400));
+    await fitSettled(leafId);
     expect([termOf(leafId).cols, termOf(leafId).rows]).toEqual([120, 40]);
     expect(statsOf(mod, leafId)).toMatchObject({ cols: 120, rows: 40 });
     expect(typed()).toEqual([]);
@@ -1210,6 +1284,7 @@ describe("useTerminalSession desktop leaf", () => {
 
   /** The pane laid out at a new size, as the pool's observer hears it. */
   async function paneResizedTo(
+    leafId: number,
     box: ReturnType<typeof container>,
     cols: number,
     rows: number,
@@ -1217,8 +1292,7 @@ describe("useTerminalSession desktop leaf", () => {
     fitMeasures({ cols, rows });
     box.box.width += 1;
     resized(box.current);
-    // The pool debounces the fit, then the PTY's resize behind it.
-    await new Promise((r) => setTimeout(r, 400));
+    await fitSettled(leafId);
   }
 
   it("still calls the existing pty commands", async () => {
@@ -1231,7 +1305,7 @@ describe("useTerminalSession desktop leaf", () => {
     );
     expect(await mod.leafHasForegroundProcess(leafId)).toBe(true);
     calls.length = 0;
-    await paneResizedTo(box, 90, 20);
+    await paneResizedTo(leafId, box, 90, 20);
     mod.disposeSession(leafId);
     await waitFor(() =>
       expect(ipc.commands()).toEqual(["pty_resize", "pty_close"]),
@@ -1259,7 +1333,7 @@ describe("useTerminalSession desktop leaf", () => {
     const followed: [number, number] = [term.cols, term.rows];
     const before = sized();
     // The window keeps fitting to its pane, which would give 120x40.
-    await paneResizedTo(box, 120, 40);
+    await paneResizedTo(leafId, box, 120, 40);
     const theirs = sized() - before;
 
     sayOwner(ownerWord(0, "this Mac", { cols: 43, rows: 28 }));
@@ -2107,6 +2181,41 @@ describe("useTerminalSession starting a terminal from the phone", () => {
     await term.flush();
     return term.events.join("");
   };
+
+  it("does not start leaves from suspended tests after their timeout", async () => {
+    let resume!: () => void;
+    const paused = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const expired = new AbortController();
+    const oldStarts = asTestSignal(expired.signal, () =>
+      Promise.allSettled([
+        paused.then(() => mount()),
+        paused.then(() => mount()),
+      ]),
+    );
+    expired.abort();
+    const started: number[] = [];
+    const off = session.subscribeStartedOnDesktop((leaf) => started.push(leaf));
+    try {
+      const { leafId } = await mountStarting(() => ({ id: 41, shellPid: 941 }));
+      resume();
+      const ended = await oldStarts;
+      await waitFor(() => expect(started).toContain(leafId));
+      expect({
+        old: ended.map((result) => result.status),
+        started,
+        opens: ipc.argsOf("pty_open").length,
+      }).toEqual({
+        old: ["rejected", "rejected"],
+        started: [leafId],
+        opens: 1,
+      });
+    } finally {
+      resume();
+      off();
+    }
+  });
 
   it("starts it on the computer, and hands its tab the terminal to mirror", async () => {
     const started: [number, unknown][] = [];

@@ -3,12 +3,14 @@
 import { fireEvent } from "@testing-library/dom";
 import { cleanup, waitFor } from "@testing-library/react";
 import type { Terminal } from "@xterm/xterm";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, vi } from "vitest";
 import {
   DesktopIpc,
   DesktopMirror,
+  dropOrphanedStyleSheets,
   type IpcAnswer,
   installTerminalHost,
+  it,
   layOutCells,
   parsed,
   renderPane,
@@ -37,6 +39,9 @@ layOutCells({ width: 8, height: ROW });
 
 const pool = await import("./lib/rendererPool");
 const session = await import("./lib/useTerminalSession");
+// Loaded with the file, not inside the first test's time: the pane's module
+// tree is most of what a first `renderPane` waited on.
+await Promise.all([import("./TerminalPane"), import("@/modules/theme")]);
 
 const finger = (y: number) => ({ touches: [{ clientX: 200, clientY: y }] });
 
@@ -113,6 +118,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   ipc.reset(desktop);
   shellOutput = null;
+  dropOrphanedStyleSheets();
 });
 
 /**
