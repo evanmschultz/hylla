@@ -311,7 +311,7 @@ html[data-keyboard="open"]
  */
 html[data-keyboard="open"]
   [data-card-panel]:has([data-composer] :focus, [data-composer-to-summary] [aria-expanded="true"])
-  [data-composer-note]:not(:has([data-add-files-why], [data-testid="add-files-held"])) {
+  [data-composer-note]:not(:has([data-add-files-why], [data-add-files-error], [data-testid="add-files-held"])) {
   display: none;
 }
 
@@ -320,7 +320,7 @@ html[data-keyboard="open"]
 html[data-keyboard="open"]
   [data-card-tight]:has([data-composer] :focus, [data-composer-to-summary] [aria-expanded="true"])
   [data-add-files-why] {
-  display: none;
+  @apply sr-only;
 }
 
 @container card-panel (max-height: 24rem) {
@@ -335,7 +335,7 @@ html[data-keyboard="open"]
   html[data-keyboard="open"] [data-card-panel] [data-composer],
   html[data-keyboard="open"] [data-card-panel] [data-composer-top],
   html[data-keyboard="open"] [data-card-panel] [data-composer-body] {
-    row-gap: 2px;
+    row-gap: calc(var(--spacing) / 2);
   }
 }
 
@@ -348,8 +348,8 @@ html[data-keyboard="open"]
 
 /* Keep one readable line as the floor, with room to grow as text wraps. */
 html[data-keyboard="open"] [data-card-tight] [data-composer-box] textarea {
-  padding-block: 4px;
-  min-height: calc(1lh + 10px);
+  padding-block: var(--spacing);
+  min-height: calc(1lh + 2.5 * var(--spacing));
 }
 
 /*

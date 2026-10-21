@@ -39,6 +39,22 @@ const arrow = () =>
 const open = () => arrow().getAttribute("aria-expanded");
 
 describe("a fold opens from its whole bar (DL-564)", () => {
+  it("a compact arrow keeps the whole bar as its one press target", () => {
+    const toggle = vi.fn();
+    render(
+      <FoldBar folded={false} onToggle={toggle} what="comment" compactArrow>
+        <span>Comment</span>
+      </FoldBar>,
+    );
+    const press = screen.getByRole("button", { name: "Hide comment" });
+    const mark = press.parentElement?.querySelector("[data-fold-arrow]");
+    expect(mark?.parentElement?.className).toContain("w-5");
+    expect(press.className).toContain("absolute inset-0");
+    expect(press.parentElement?.className).toContain("min-h-(--touch-target)");
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+    fireEvent.click(mark as Element);
+    expect(toggle).toHaveBeenCalledOnce();
+  });
   it.each([
     ["its words", () => screen.getByText("Details")],
     ["the room between", () => screen.getByTestId("bar")],

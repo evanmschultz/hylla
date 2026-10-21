@@ -2249,6 +2249,12 @@ export function Composer({
           boxMax: null,
           squeeze: false,
         };
+        // The folded heading and Send keep their measured room. Only the
+        // editor gives way as its text grows, including a kept draft.
+        if (!onPhone && heldNow.current === "line" && shown !== null) {
+          const remaining = room - headRoom - gap - sendBelow(shown, form);
+          fit.boxMax = Math.max(boxRoom.current - gap, Math.floor(remaining));
+        }
       }
       // Holding "the row" holds the label line where that line says who.
       if (lineSaysWho && fit.held === "row") fit = { ...fit, held: "both" };
@@ -2564,6 +2570,7 @@ export function Composer({
         foldsTo="bottom"
         bodyId={`${boxId}-body`}
         controls={headExtra}
+        compactArrow={lineShown}
         pressTestId="composer-fold"
         className="gap-x-2"
       >
@@ -2597,7 +2604,7 @@ export function Composer({
         );
       }}
       // Positioned: the sign for files dragged over it covers it.
-      className={`relative flex flex-col gap-1.5 ${className}`}
+      className={`group/composer relative flex flex-col gap-1.5 ${className}`}
       style={
         stuck
           ? ({ "--composer-top": `${heldHeight}px` } as CSSProperties)
@@ -2880,14 +2887,14 @@ export function Composer({
               <div
                 ref={setNote}
                 data-composer-note=""
-                className="flex min-w-0 flex-[1_1_8rem] flex-wrap items-center gap-x-1 empty:hidden has-[[data-add-files-change]]:basis-full"
+                className="flex min-w-0 flex-[1_1_8rem] flex-wrap items-center gap-x-1 empty:hidden has-[[data-add-files-change]]:basis-full group-data-[composer-line]/composer:[&:not(:has([data-add-files-error],[data-testid=add-files-held]))]:sr-only group-data-[composer-line]/composer:[&_[data-add-files-change]]:hidden"
               />
             )}
             {shortcutHint && (
               <p
                 id={`${boxId}-hint`}
                 data-composer-hint=""
-                className="min-w-0 flex-[1_1_10rem] text-small text-muted-foreground"
+                className="min-w-0 flex-[1_1_10rem] text-small text-muted-foreground group-data-[composer-line]/composer:sr-only"
               >
                 {shortcutLine}
               </p>

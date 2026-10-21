@@ -454,6 +454,7 @@ describe.skipIf(WEBDRIVER === undefined)(
            const r = (el) => { if (!el) return null; const b = el.getBoundingClientRect(); return { top: Math.round(b.top - top), bottom: Math.round(b.bottom - top), height: Math.round(b.height) }; };
            done({
              area: { height: area.clientHeight, scrollHeight: area.scrollHeight },
+             children: [...form.querySelectorAll('[data-composer-head], [data-composer-send-row]')].map(e => ({ text: e.textContent, rect: r(e), children: [...e.children].map(c => ({ text: c.textContent, rect: r(c), children: [...c.children].map(d => ({ text: d.textContent, rect: r(d) })) })) })),
              held: [...form.querySelectorAll("[data-composer-held]")].map((e) => e.hasAttribute("data-composer-top") ? "top" : "row"),
              rects: { head: r(form.querySelector("[data-composer-head]")), to: r(form.querySelector("[data-composer-to]")), box: r(form.querySelector("textarea")), preview: r(form.querySelector('section[aria-label^="Preview of"]')), send: r(form.querySelector('[data-composer-send-row]')) },
              toSeen: to.seen, toHeight: to.height,
@@ -485,57 +486,47 @@ describe.skipIf(WEBDRIVER === undefined)(
       );
     }
 
-    /**
-     * What the label line's "To" shows: its words, how wide its first name is
-     * drawn against its whole width and its least, and whether the line sits
-     * wholly inside the pinned area.
-     */
+    /** Whole routing words must be painted inside the button and the dock. */
     async function lineShows(): Promise<{
       text: string;
-      first: string;
-      drawn: number;
-      whole: number;
-      least: number;
+      words: string;
+      fragments: { left: number; right: number; top: number; bottom: number }[];
+      clipped: number;
       inside: boolean;
     }> {
       return wd.run(
         `const b = document.querySelector('[data-testid="kanban-comment-form"] [data-testid="composer-to-line"]');
-         const f = b.querySelector("[data-composer-to-first]");
+         const words = b.querySelector("[data-composer-to-words]");
          const area = b.closest("[data-card-dock]");
          const a = area.getBoundingClientRect();
          const r = b.getBoundingClientRect();
+         const range = document.createRange();
+         range.selectNodeContents(words);
+         const fragments = [...range.getClientRects()].map(f => ({ left: f.left, right: f.right, top: f.top, bottom: f.bottom }));
+         const left = Math.max(r.left, a.left + area.clientLeft);
+         const right = Math.min(r.right, a.left + area.clientLeft + area.clientWidth);
+         const top = Math.max(r.top, a.top + area.clientTop);
+         const bottom = Math.min(r.bottom, a.top + area.clientTop + area.clientHeight);
          return {
            text: b.textContent,
-           first: f.textContent,
-           drawn: f.clientWidth,
-           whole: f.scrollWidth,
-           least: Number.parseFloat(getComputedStyle(f).minWidth) || 0,
+           words: words.textContent,
+           fragments,
+           clipped: fragments.filter(f => f.left < left - 0.5 || f.right > right + 0.5 || f.top < top - 0.5 || f.bottom > bottom + 0.5).length,
            inside: r.left >= a.left - 0.5 && r.right <= a.right + 0.5 && r.top >= a.top - 0.5 && r.bottom <= a.bottom + 0.5,
          };`,
       );
     }
 
-    /**
-     * The first name is read on the line: whole, or cut short no narrower
-     * than its least; the rest counted as "+n"; the line wholly in sight.
-     */
-    function expectFirstNameSeen(
+    function expectWholeNamesSeen(
       shows: Awaited<ReturnType<typeof lineShows>>,
       names: readonly string[],
     ): void {
       const said = JSON.stringify(shows);
-      expect(shows.first, said).toBe(names[0]);
-      expect(shows.text, said).toBe(
-        `To: ${names[0]}${names.length > 1 ? ` +${names.length - 1}` : ""}`,
-      );
-      // A short name, with no least, is drawn whole; a long one at least to
-      // its least.
-      expect(shows.drawn, said).toBeGreaterThan(0);
-      expect(shows.drawn, said).toBeGreaterThanOrEqual(
-        shows.least === 0
-          ? shows.whole
-          : Math.min(shows.whole, Math.floor(shows.least)),
-      );
+      const whole = `To ${names.join(", ").replace(/, ([^,]*)$/, " and $1")}`;
+      expect(shows.words, said).toBe(whole);
+      expect(shows.text, said).toBe(whole);
+      expect(shows.fragments.length, said).toBeGreaterThan(0);
+      expect(shows.clipped, said).toBe(0);
       expect(shows.inside, said).toBe(true);
     }
 
@@ -1505,7 +1496,7 @@ describe.skipIf(WEBDRIVER === undefined)(
         expect([all[0], ...all.slice(2)]).toEqual([keep[0], ...keep.slice(2)]);
         const four = await lineShows();
         note("compose-11-to-line-4-420x280", { all, four });
-        expectFirstNameSeen(four, all);
+        expectWholeNamesSeen(four, all);
         for (const mode of ["light", "dark"]) {
           await theme(mode);
           await settled(form);
@@ -1574,7 +1565,7 @@ describe.skipIf(WEBDRIVER === undefined)(
         await menuSettled();
         const one = await lineShows();
         note("compose-11-to-line-1-420x280", { before, one });
-        expectFirstNameSeen(one, before);
+        expectWholeNamesSeen(one, before);
         for (const mode of ["light", "dark"]) {
           await theme(mode);
           await menuSettled();
@@ -1607,7 +1598,7 @@ describe.skipIf(WEBDRIVER === undefined)(
         await menuSettled();
         const two = await lineShows();
         note("compose-12-to-line-2-420x280", { toggled, two });
-        expectFirstNameSeen(two, toggled);
+        expectWholeNamesSeen(two, toggled);
         for (const mode of ["light", "dark"]) {
           await theme(mode);
           await menuSettled();
