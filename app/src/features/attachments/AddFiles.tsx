@@ -812,6 +812,7 @@ export function AddFiles({
             // Marks why the "+" is held back, which a line hidden while the
             // keyboard is up keeps (`phoneInputs.css`).
             data-add-files-why={noProject ? "" : undefined}
+            data-add-files-error={place.kind === "failed" ? "" : undefined}
             // A bar of keys has no room for words: there it is heard with the
             // button, and the terminal it types into always has a folder.
             className={

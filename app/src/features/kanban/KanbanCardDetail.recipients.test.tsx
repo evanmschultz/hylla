@@ -1281,6 +1281,15 @@ describe("the pinned box's To row on a narrow screen", () => {
       const shownAs = form.querySelector("fieldset[data-markdown-view]");
       expect(shownAs?.parentElement).toBe(send.parentElement);
       expect(top.querySelector("fieldset[data-markdown-view]")).toBeNull();
+      const arrow = top.querySelector("[data-fold-arrow]");
+      expect(arrow?.parentElement?.className).toContain("w-5");
+      const note = form.querySelector("[data-composer-note]");
+      expect(note?.className).toContain("[data-add-files-error]");
+      expect(note?.className).toContain(":sr-only");
+      const add = within(form).getByTestId("add-files-button");
+      const placeId = add.getAttribute("aria-describedby")?.split(" ")[0];
+      expect(placeId).toBeTruthy();
+      expect(document.getElementById(placeId ?? "")?.textContent).toBeTruthy();
       // The box keeps its name, from a label no longer drawn on the line.
       expect(within(form).getByRole("textbox", { name: "Comment" })).toBe(
         form.querySelector("textarea"),
