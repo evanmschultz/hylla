@@ -336,7 +336,7 @@ pub const RULES: &[Rule] = &[
     Rule {
         pat: Pat::File("app/src-tauri/capabilities/default.json"),
         effects: &[Owner, VitestFull(Project::App), T(Tier::ToolSuites)],
-        why: "grants plugin:app|identifier, which declare and pair ask the real desktop",
+        why: "grants the plugin commands (app|identifier, event|emit) lanes.py sends the real desktop",
     },
     Rule {
         pat: Pat::File("crates/hylla-settings/src/phone_link.rs"),
@@ -2488,7 +2488,7 @@ mod tests {
     }
 
     /// The files that define what `lanes.py declare` and `pair` drive on the real desktop: each
-    /// command they invoke, the capability granting `plugin:app|identifier`, the row type the
+    /// command they invoke, the capability granting their plugin commands, the row type the
     /// save takes, and the shipped list they read. Found from the tool's own calls, so a command
     /// it starts to invoke is held here without anyone naming it.
     fn real_tier_files() -> BTreeSet<String> {
@@ -2509,15 +2509,17 @@ mod tests {
         let mut files = BTreeSet::new();
         for cmd in &commands {
             if let Some(plugin) = cmd.strip_prefix("plugin:") {
-                assert_eq!(
-                    plugin, "app|identifier",
-                    "a plugin command no rule here names"
-                );
+                // Tauri's `core:default` is every core plugin's own default set, and those of
+                // `core:app` and `core:event` grant `identifier` and `emit`.
+                let grant = match plugin {
+                    "app|identifier" | "event|emit" => "core:default",
+                    other => panic!("a plugin command no rule here names: {other}"),
+                };
                 let caps = "app/src-tauri/capabilities/default.json";
                 let text = std::fs::read_to_string(root().join(caps)).unwrap();
                 assert!(
-                    text.contains("\"core:default\""),
-                    "{caps} grants no core:default"
+                    text.contains(&format!("\"{grant}\"")),
+                    "{caps} grants no {grant}, which {cmd} needs"
                 );
                 files.insert(caps.to_owned());
                 continue;
