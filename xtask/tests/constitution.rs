@@ -173,6 +173,111 @@ fn check_passes_a_sealed_document_and_reports_each_role() {
     assert!(said.contains("orch") && said.contains("builder"), "{said}");
 }
 
+/// What check measures against the hook cap is exactly what the installed hook sends, header
+/// included, for a role with its own file and for one with only the shared constitution.
+#[test]
+fn check_measures_the_context_the_hook_sends() {
+    let (_d, root) = checkout();
+    installed(&root);
+    let out = xtask(&root, &["check"], "", &[]);
+    assert!(out.status.success(), "{}", text(&out));
+    let said = text(&out);
+    for role in ["orch", "builder"] {
+        let (_, ctx) = hook(&root, Some(role));
+        let want = format!("{role}: ~");
+        let line = said
+            .lines()
+            .find(|l| l.trim_start().starts_with(&want))
+            .unwrap_or_else(|| panic!("no line for {role}: {said}"));
+        assert!(
+            line.contains(&format!("hook context {} chars", ctx.chars().count())),
+            "{line}"
+        );
+    }
+}
+
+/// The SessionStart command exactly as this repository's tracked settings declare it.
+#[cfg(any())]
+fn tracked_hook_command() -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.claude/settings.json");
+    let settings: Value =
+        serde_json::from_str(&fs::read_to_string(&path).expect("tracked settings")).unwrap();
+    let found: Vec<String> = settings["hooks"]["SessionStart"]
+        .as_array()
+        .expect("a SessionStart list")
+        .iter()
+        .flat_map(|entry| entry["hooks"].as_array().cloned().unwrap_or_default())
+        .filter_map(|h| h["command"].as_str().map(str::to_owned))
+        .filter(|c| c.contains("constitution-hook"))
+        .collect();
+    assert_eq!(found.len(), 1, "one constitution hook command: {found:?}");
+    found[0].clone()
+}
+
+/// Runs the tracked command as Claude Code would, by `sh -c` with the project dir in env.
+#[cfg(any())]
+fn run_tracked_command(root: &Path, role: Option<&str>) -> Value {
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", &tracked_hook_command()]).current_dir(root);
+    let mut env = vec![("CLAUDE_PROJECT_DIR", root.to_str().unwrap())];
+    if let Some(r) = role {
+        env.push((ROLE_VAR, r));
+    }
+    let out = run(
+        cmd,
+        r#"{"hook_event_name":"SessionStart","source":"startup"}"#,
+        &env,
+    );
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "the tracked command printed no JSON ({e}); exit {:?}: {}",
+            out.status.code(),
+            text(&out)
+        )
+    })
+}
+
+/// A checkout with no install has no hook binary: the tracked command still warns loudly, on
+/// screen and in context, as every other failure does; once installed it gives the role's rules.
+#[cfg(any())]
+#[test]
+fn the_tracked_hook_command_warns_in_a_checkout_with_no_install() {
+    let (_d, root) = checkout();
+    let v = run_tracked_command(&root, Some("orch"));
+    for field in [
+        v["systemMessage"].as_str(),
+        v["hookSpecificOutput"]["additionalContext"].as_str(),
+    ] {
+        assert!(
+            field
+                .unwrap_or_default()
+                .starts_with("CONSTITUTION NOT LOADED"),
+            "{v}"
+        );
+    }
+    installed(&root);
+    let v = run_tracked_command(&root, Some("orch"));
+    let ctx = v["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(ctx.starts_with("Role orch:"), "{v}");
+}
+
+/// The skill listing shares one budget with every skill a session sees, so check reports our
+/// part of it, and refuses nothing for it: names "build" and "test" (9) plus their triggers (46).
+#[test]
+fn check_reports_the_skills_share_of_the_listing_budget() {
+    let (_d, root) = checkout();
+    sealed(&root, &document());
+    let out = xtask(&root, &["check"], "", &[]);
+    assert!(out.status.success(), "{}", text(&out));
+    let said = text(&out);
+    assert!(
+        said.contains("skill listing: 2 skills, 55 chars of names and descriptions, of about 8000"),
+        "{said}"
+    );
+}
+
 /// Only the hook reads the role: every other verb answers the same with it set as without.
 #[test]
 fn the_role_variable_changes_no_verb_but_the_hook() {

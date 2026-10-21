@@ -393,10 +393,12 @@ fn tokens_estimate(chars: usize) -> u64 {
 struct RoleCost {
     role: String,
     role_chars: usize,
+    /// Everything the hook sends for the role, header included: what the hook cap applies to.
+    context_chars: usize,
     tokens: u64,
 }
 
-/// What each role costs at cold start: the shared file, its role file, and the skill listing.
+/// What each role costs at cold start: the shared file, its hook context, and the skill listing.
 fn costs(doc: &Document) -> Vec<RoleCost> {
     let shared = shared_md(doc).chars().count();
     let listing: usize = doc
@@ -407,11 +409,14 @@ fn costs(doc: &Document) -> Vec<RoleCost> {
     doc.roles
         .iter()
         .map(|role| {
-            let role_chars = role_md(doc, role).map_or(0, |m| m.chars().count());
+            let file = role_md(doc, role);
+            let role_chars = file.as_ref().map_or(0, |m| m.chars().count());
+            let context_chars = role_context(role, file.as_deref()).chars().count();
             RoleCost {
                 role: role.clone(),
                 role_chars,
-                tokens: tokens_estimate(shared + role_chars + listing),
+                context_chars,
+                tokens: tokens_estimate(shared + context_chars + listing),
             }
         })
         .collect()
@@ -436,10 +441,10 @@ fn over_budget(doc: &Document) -> Vec<String> {
                 c.role, c.tokens, b.max_tokens, b.max_window_share, b.compact_window
             ));
         }
-        if c.role_chars > b.hook_char_cap {
+        if c.context_chars > b.hook_char_cap {
             over.push(format!(
-                "role {:?}'s file is {} characters, over the hook cap of {}",
-                c.role, c.role_chars, b.hook_char_cap
+                "role {:?}'s hook context is {} characters, over the hook cap of {}",
+                c.role, c.context_chars, b.hook_char_cap
             ));
         }
     }
@@ -464,14 +469,30 @@ pub(crate) fn check(root: &Path) -> Result<()> {
     );
     for c in costs(&doc) {
         println!(
-            "  {}: ~{} tokens (cap {}); role file {} chars (hook cap {})",
+            "  {}: ~{} tokens (cap {}); role file {} chars, hook context {} chars (hook cap {})",
             c.role,
             c.tokens,
             token_cap(b),
             c.role_chars,
+            c.context_chars,
             b.hook_char_cap
         );
     }
+    // Claude Code's own default for the listing (setting `skillListingBudgetFraction`), shared
+    // with every skill a session sees: reported only, since only the session knows the rest.
+    let listing: usize = doc
+        .skills
+        .iter()
+        .map(|s| s.name.chars().count() + s.trigger.chars().count())
+        .sum();
+    println!(
+        "  skill listing: {} skills, {listing} chars of names and descriptions, of about {} chars \
+         Claude Code reserves for every skill by default (skillListingBudgetFraction 0.01 of the \
+         {}-token window, chars/4)",
+        doc.skills.len(),
+        b.compact_window / 100 * 4,
+        b.compact_window
+    );
     within_budget(root).map(|_| ())
 }
 
@@ -738,16 +759,25 @@ fn hook_context() -> Result<String> {
     }
     let rel = format!("{ROLES_DIR}/{role}.md");
     if !stamp.files.contains_key(&rel) {
-        return Ok(format!(
-            "Role {role}: the shared constitution ({SHARED_FILE}) is this role's whole constitution."
-        ));
+        return Ok(role_context(&role, None));
     }
-    // Within the hook cap: the install refused any role file over it, and the stamp just proved
-    // this one is the file the install wrote.
+    // Within the hook cap: the install refused any role whose context is over it, and the stamp
+    // just proved this one is the file the install wrote.
     let text = fs::read_to_string(root.join(&rel)).with_context(|| format!("reading {rel}"))?;
-    Ok(format!(
-        "Role {role}: its constitution follows; the shared one is loaded from {SHARED_FILE}.\n\n{text}"
-    ))
+    Ok(role_context(&role, Some(&text)))
+}
+
+/// What the hook sends for `role`: a header, then its role file when it has one. The budget
+/// measures this same text, since Claude Code's cap applies to everything the hook sends.
+fn role_context(role: &str, role_file: Option<&str>) -> String {
+    match role_file {
+        None => format!(
+            "Role {role}: the shared constitution ({SHARED_FILE}) is this role's whole constitution."
+        ),
+        Some(text) => format!(
+            "Role {role}: its constitution follows; the shared one is loaded from {SHARED_FILE}.\n\n{text}"
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -931,12 +961,19 @@ mod tests {
         let d = doc();
         let listing = "build".len() + "Use it.".len() + 4;
         let shared = shared_md(&d).chars().count();
-        let orch = role_md(&d, "orch").unwrap().chars().count();
+        let file = role_md(&d, "orch").unwrap();
+        let orch = role_context("orch", Some(&file)).chars().count();
+        let builder = role_context("builder", None).chars().count();
         let c = costs(&d);
         let get = |r: &str| c.iter().find(|c| c.role == r).unwrap();
         assert_eq!(get("orch").tokens, tokens_estimate(shared + orch + listing));
-        assert_eq!(get("builder").tokens, tokens_estimate(shared + listing));
-        assert_eq!(get("orch").role_chars, orch);
+        assert_eq!(
+            get("builder").tokens,
+            tokens_estimate(shared + builder + listing)
+        );
+        assert_eq!(get("orch").role_chars, file.chars().count());
+        assert_eq!(get("orch").context_chars, orch);
+        assert_eq!(get("builder").context_chars, builder);
     }
 
     /// The budget's every edge: a role exactly at a cap fits, one token or character more does not.
@@ -944,7 +981,9 @@ mod tests {
     fn the_budget_admits_a_role_exactly_at_each_cap_and_refuses_one_over() {
         let base = doc();
         let tokens = costs(&base).iter().map(|c| c.tokens).max().unwrap();
-        let chars = role_md(&base, "orch").unwrap().chars().count();
+        let chars = role_context("orch", role_md(&base, "orch").as_deref())
+            .chars()
+            .count();
         let over = |change: &dyn Fn(&mut Document)| {
             let mut d = base.clone();
             change(&mut d);
@@ -967,6 +1006,20 @@ mod tests {
         assert!(
             hook.len() == 1 && hook[0].contains("over the hook cap"),
             "{hook:?}"
+        );
+    }
+
+    /// The hook sends a header line before the role file, and Claude Code caps what it sends: a
+    /// cap that fits the role file alone does not fit what arrives.
+    #[test]
+    fn the_hook_cap_counts_the_header_the_hook_sends_with_the_role_file() {
+        let mut d = doc();
+        d.budget.hook_char_cap = role_md(&d, "orch").unwrap().chars().count();
+        let over = over_budget(&d);
+        assert!(
+            over.iter()
+                .any(|o| o.contains("\"orch\"") && o.contains("over the hook cap")),
+            "{over:?}"
         );
     }
 
