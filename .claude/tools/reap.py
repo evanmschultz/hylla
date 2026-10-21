@@ -114,8 +114,8 @@ symlink, NEVER_CLEAN, and the standing gate dirs unless --standing.
 
     python3 -B reap.py sweep [--dry-run] [--trim-standing] [--keep-session <id>]
     python3 -B reap.py schedule install|remove|show
-                                          the launchd agent that runs `sweep --trim-standing`
-                                          hourly from this checkout, with the declared
+                                          the launchd agent that runs `sweep` (never
+                                          --trim-standing) hourly from this checkout, with the declared
                                           CASCADE_* names only; log: <root>/hylla-reap-sweep.log
     python3 -B reap.py clean-targets [--dry-run] [--standing]
     python3 -B reap.py live add|rm <unit>  mark a unit under review live / finished
@@ -1961,7 +1961,9 @@ SCHEDULE_PATH = ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/us
 
 
 def schedule_plist(env, python=None):
-    """The launchd agent that runs `reap.py sweep --trim-standing` from this checkout every hour."""
+    """The launchd agent that runs `reap.py sweep` from this checkout every hour. Never
+    `--trim-standing`: an hourly trim of the standing gate dirs' incremental caches would make every
+    gate rebuild the workspace crates; trimming stays a by-hand step when disk is tight."""
     python = python or sys.executable
     missing = [v for v in SCHEDULE_REQUIRED if not (env.get(v) or "").strip()]
     if missing:
@@ -1972,7 +1974,7 @@ def schedule_plist(env, python=None):
     log = os.path.join(env[SCRATCH_VAR], SCHEDULE_LOG)
     return {"Label": SCHEDULE_LABEL,
             "ProgramArguments": [python, "-B", os.path.join(REPO, ".claude", "tools", "reap.py"),
-                                 "sweep", "--trim-standing"],
+                                 "sweep"],
             "WorkingDirectory": REPO, "StartInterval": SCHEDULE_INTERVAL_S,
             "EnvironmentVariables": declared, "StandardOutPath": log, "StandardErrorPath": log}
 

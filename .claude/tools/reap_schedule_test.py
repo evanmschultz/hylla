@@ -1,5 +1,6 @@
-"""The hourly sweep: a launchd agent that runs `reap.py sweep --trim-standing` with the declared
-scratch env, written and loaded by `reap.py schedule`, never by hand."""
+"""The hourly sweep: a launchd agent that runs `reap.py sweep` with the declared scratch env,
+written and loaded by `reap.py schedule`, never by hand. It never trims the standing gate dirs:
+their incremental caches keep every gate warm."""
 import os
 import plistlib
 import sys
@@ -14,14 +15,14 @@ DECLARED = {reap.SCRATCH_VAR: "/Volumes/Scratch", reap.IDLE_VAR: "24",
 
 
 class Schedule(unittest.TestCase):
-    def test_the_agent_runs_the_trimming_sweep_hourly_from_this_checkout(self):
+    def test_the_agent_runs_the_plain_sweep_hourly_from_this_checkout(self):
         plist = reap.schedule_plist(DECLARED, python="/opt/py/bin/python3")
         self.assertEqual(plist["Label"], reap.SCHEDULE_LABEL)
         self.assertEqual(plist["StartInterval"], 3600)
         self.assertEqual(plist["ProgramArguments"],
                          ["/opt/py/bin/python3", "-B", os.path.join(reap.REPO, ".claude", "tools",
                                                                     "reap.py"),
-                          "sweep", "--trim-standing"])
+                          "sweep"])
         self.assertEqual(plist["WorkingDirectory"], reap.REPO)
         log = os.path.join("/Volumes/Scratch", reap.SCHEDULE_LOG)
         self.assertEqual((plist["StandardOutPath"], plist["StandardErrorPath"]), (log, log))
