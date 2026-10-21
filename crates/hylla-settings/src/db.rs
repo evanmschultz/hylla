@@ -14,6 +14,8 @@
 
 use std::collections::VecDeque;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use rusqlite::types::FromSql;
@@ -254,6 +256,7 @@ impl<E: From<SettingsError>> From<Error> for Turn<E> {
 #[derive(Clone)]
 pub(crate) struct Connection {
     seam: hylla_sqlite::Conn,
+    queries: Arc<AtomicU64>,
 }
 
 impl Connection {
@@ -264,7 +267,10 @@ impl Connection {
     pub(crate) async fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
         let path = path.as_ref().to_path_buf();
         let seam = hylla_sqlite::Conn::open(move || rusqlite::Connection::open(path)).await?;
-        Ok(Self { seam })
+        Ok(Self {
+            seam,
+            queries: Arc::new(AtomicU64::new(0)),
+        })
     }
 
     /// Opens a database that lives only as long as this handle and its clones.
@@ -273,7 +279,10 @@ impl Connection {
     /// The driver's refusal of the open.
     pub(crate) async fn open_in_memory() -> Result<Self, Error> {
         let seam = hylla_sqlite::Conn::open(rusqlite::Connection::open_in_memory).await?;
-        Ok(Self { seam })
+        Ok(Self {
+            seam,
+            queries: Arc::new(AtomicU64::new(0)),
+        })
     }
 
     /// Runs `operation` on the connection once every earlier caller is done.
@@ -319,9 +328,19 @@ impl Connection {
     pub(crate) async fn query(&self, sql: &str, params: impl IntoParams) -> Result<Rows, Error> {
         let sql = sql.to_owned();
         let params = params.into_values();
+        let counter = Arc::clone(&self.queries);
         self.seam
-            .with_conn(move |conn| Ok(Query::query(&*conn, &sql, params)?))
+            .with_conn(move |conn| {
+                let _previous = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                    Some(n.saturating_add(1))
+                });
+                Ok(Query::query(&*conn, &sql, params)?)
+            })
             .await
+    }
+
+    pub(crate) fn query_count(&self) -> u64 {
+        self.queries.load(Ordering::Relaxed)
     }
 
     /// Sets how long SQLite itself waits on a rival's lock before refusing.

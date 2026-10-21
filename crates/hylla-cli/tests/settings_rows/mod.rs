@@ -12,9 +12,13 @@ use std::process::{Command, Output};
 /// issue a request.
 pub const UNREACHABLE_EMBED_BASE_URL: &str = "http://127.0.0.1:1/v1";
 
+#[path = "../common/command.rs"]
+mod command;
+pub use command::fixture_command;
+
 /// `hylla <args>` with `data_dir` as the only declared location.
 pub fn hylla(data_dir: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+    let mut command = fixture_command(env!("CARGO_BIN_EXE_hylla"));
     command.env("HYLLA_DATA_DIR", data_dir);
     command
 }

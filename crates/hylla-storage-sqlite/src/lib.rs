@@ -51,6 +51,7 @@ pub mod vector;
 use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
@@ -72,6 +73,7 @@ use thiserror::Error;
 use crate::conn::Conn;
 pub use contention::WriteContention;
 pub use distance::vector_score;
+pub use hylla_sqlite::contention::RetrySnapshot;
 
 /// What kind of fault the database file itself has, read from SQLite's
 /// result code, so a person can be told in plain words what is wrong without
@@ -1287,6 +1289,8 @@ impl From<SqliteError> for hylla_storage::StorageError {
 #[derive(Clone)]
 pub struct SqliteStorage {
     pub(crate) conn: Conn,
+    /// Reader high-water aggregates only, not all SQL or write-side checks.
+    reader_high_water_queries: Arc<AtomicU64>,
     /// The CONFIGURED vector width (components per embedding), or
     /// unset. Dim is a PARAMETER supplied via
     /// [`configure_embedding_dim`](Self::configure_embedding_dim) BEFORE
@@ -1319,6 +1323,7 @@ impl SqliteStorage {
         Ok(Self {
             conn: Conn::open_in_memory().await?,
             embedding_dim: Arc::new(OnceLock::new()),
+            reader_high_water_queries: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -1337,6 +1342,7 @@ impl SqliteStorage {
         Ok(Self {
             conn: Conn::open_local(path).await?,
             embedding_dim: Arc::new(OnceLock::new()),
+            reader_high_water_queries: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -1376,6 +1382,23 @@ impl SqliteStorage {
         policy: WriteContention,
     ) -> Result<(), SqliteError> {
         self.conn.declare_contention(policy).await
+    }
+
+    /// Cumulative whole-operation retry observations for reads and writes.
+    ///
+    /// Clones share counts; independently opened stores do not. SQLite's internal
+    /// busy waits are excluded. Concurrent snapshots are not one atomic sample.
+    #[must_use]
+    pub fn lock_retry_snapshot(&self) -> RetrySnapshot {
+        self.conn.lock_retry_snapshot()
+    }
+
+    /// Cumulative reader high-water aggregate statement dispatches, including
+    /// nested head reads and retries. Excludes write-side checks and token probes.
+    /// Clones share counts; independent opens do not. Saturates at `u64::MAX`.
+    #[must_use]
+    pub fn reader_high_water_query_count(&self) -> u64 {
+        self.reader_high_water_queries.load(Ordering::Relaxed)
     }
 
     /// The declared contention policy, or `None` when undeclared — so a host

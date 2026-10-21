@@ -3,7 +3,7 @@
 
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use hylla_settings::SettingsDb;
 use hylla_workflow::{WorkflowDefinition, validate};
@@ -26,7 +26,7 @@ fn write_config(root: &Path) -> std::path::PathBuf {
 
 /// Serves once, issues one `hylla_admin_workflow_get`, and returns the id=2 response.
 fn serve_get(data_dir: &Path, id: &str) -> Value {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let mut child = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", data_dir)
         .arg("serve")
         .stdin(Stdio::piped())
