@@ -9,6 +9,12 @@ import {
 import { answerCommands, BACKEND } from "./e2e/a11y-ipc";
 import { installTauriShellBridge } from "./e2e/tauri-shell-bridge";
 import { installTauriStub } from "./e2e/tauri-stub";
+import {
+  FixtureBoundExpired,
+  fixtureErrorDetail,
+  fixtureFailure,
+  ownedPlaywrightFailure,
+} from "./fixture-bound";
 import { withinBound } from "./owned-process";
 
 // Setup owns this budget; it does not borrow a case's or server's startup budget.
@@ -18,13 +24,7 @@ type Entry = "desktop" | "phone" | "phone-desktop";
 
 /** Aggregate messages alone omit the entry failure when cleanup fails too. */
 export function warmEntryErrorDetail(error: unknown): string {
-  const detail = error instanceof Error ? error.message : String(error);
-  if (error instanceof AggregateError) {
-    return [detail, ...error.errors.map(warmEntryErrorDetail)].join("\n");
-  }
-  return error instanceof Error && error.cause !== undefined
-    ? `${detail}\n${warmEntryErrorDetail(error.cause)}`
-    : detail;
+  return fixtureErrorDetail(error);
 }
 
 async function prepare(page: Page, entry: Entry): Promise<void> {
@@ -202,10 +202,11 @@ export class ViteWarmupOwner {
     let stage = "browser";
     let context: BrowserContext | undefined;
     let failure: unknown;
+    const errors: Error[] = [];
     const remaining = () => {
       signal?.throwIfAborted();
       const ms = VITE_WARMUP_BOUND_MS - (performance.now() - start);
-      if (ms <= 0) throw new Error("warm-entry bound expired");
+      if (ms <= 0) throw new FixtureBoundExpired("warm-entry bound expired");
       return ms;
     };
     let cancel!: () => void;
@@ -230,8 +231,7 @@ export class ViteWarmupOwner {
       remaining();
       const page = await context.newPage();
       await prepare(page, entry);
-      const errors: string[] = [];
-      page.on("pageerror", (error) => errors.push(error.message));
+      page.on("pageerror", (error) => errors.push(error));
       const modulePath =
         entry === "phone" ? "/src/mobile/main.tsx" : "/src/main.tsx";
       const module = page
@@ -280,9 +280,11 @@ export class ViteWarmupOwner {
                 exact: true,
               });
       await shell.waitFor({ state: "visible", timeout: remaining() });
-      if (errors.length) throw new Error(errors.join("\n"));
       remaining();
-    })();
+    })().catch((error: unknown) => {
+      if (signal?.aborted && error === signal.reason) throw error;
+      throw ownedPlaywrightFailure(error, `warm-entry ${stage}`);
+    });
     try {
       await withinBound(
         Promise.race([operation, cancelled]),
@@ -294,6 +296,12 @@ export class ViteWarmupOwner {
       failure = error;
     } finally {
       signal?.removeEventListener("abort", cancel);
+    }
+    if (errors.length) {
+      failure = new AggregateError(
+        failure === undefined ? errors : [failure, ...errors],
+        "warm-entry observed browser errors",
+      );
     }
     const report = `[vite-warm-entry] ${entry} ${origin}: ${failure === undefined ? "ready" : "FAILED"}; stage=${stage}; duration=${Math.round(performance.now() - start)}ms; bound=${VITE_WARMUP_BOUND_MS}ms`;
     // Operation evidence must survive even if the browser cannot be reaped.
@@ -338,8 +346,7 @@ export class ViteWarmupOwner {
     );
     if (failure !== undefined) {
       if (signal?.aborted && failure === signal.reason) throw failure;
-      const detail = warmEntryErrorDetail(failure);
-      throw new Error(`${report}\n${detail}`, { cause: failure });
+      throw fixtureFailure(report, failure);
     }
   }
 }
@@ -368,7 +375,10 @@ export async function warmViteEntry(
             "warm-entry and owner cleanup failed",
           );
   }
-  if (failure !== undefined) throw failure;
+  if (failure !== undefined) {
+    if (signal?.aborted && failure === signal.reason) throw failure;
+    throw fixtureFailure("Vite warmup failed", failure);
+  }
 }
 
 export async function warmPhoneVite(
@@ -394,5 +404,8 @@ export async function warmPhoneVite(
             "phone warm-entry and owner cleanup failed",
           );
   }
-  if (failure !== undefined) throw failure;
+  if (failure !== undefined) {
+    if (signal?.aborted && failure === signal.reason) throw failure;
+    throw fixtureFailure("Vite warmup failed", failure);
+  }
 }
