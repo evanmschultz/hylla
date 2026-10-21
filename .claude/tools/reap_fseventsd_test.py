@@ -67,6 +67,7 @@ class SweepCli(unittest.TestCase):
                 patch.object(reap, "print_git_trash", return_value=0), \
                 patch.object(reap, "print_library_orphans", return_value=0), \
                 patch.object(reap, "sweep_devices", return_value=0), \
+                patch.object(reap, "print_derived_data", return_value=0), \
                 patch.object(reap, "print_fseventsd", side_effect=fseventsd), \
                 contextlib.redirect_stdout(out):
             code = reap.main(["sweep", "--trim-standing"])

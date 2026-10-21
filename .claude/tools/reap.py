@@ -69,6 +69,13 @@ every keep with its reason:
                                            marker in hylla-cards-done/; it flags a copied data
                                            dir (hylla.db, lsp-workspaces), report only
     hylla-cards-done                       NEVER: the done-card markers
+    hylla-test-apps/<id>.app               idle, its <id>.lock claim free and no process in it:
+                                           `lsregister -u`, then deleted; the folder and every
+                                           .lock NEVER
+    ~/Library/Developer/Xcode/DerivedData/<dir>
+                                           when its info.plist's WorkspacePath lies in a lane
+                                           that no longer exists (sweep and land.py's reap);
+                                           anything else there is never judged
     hylla-* / cas-* / bage-gate-* dirs under the scratch root, and
     <session root>/claude-<uid>/<project>/<session-uuid>/ other than the current session
                                            when idle
@@ -208,6 +215,15 @@ EVIDENCE_CARD_FILE = ".hylla-evidence-card"
 # sweep never reads the board: board data reaches agents through the MCP only, and this marker is
 # how the orchestrator, which has it, tells the sweep.
 CARDS_DONE_DIR = "hylla-cards-done"
+# `worktrees.recover`'s card drafts, one per stranded lane, for the orchestrator to post through the
+# MCP (`worktrees.py carded`). Kept by the sweep: a draft lives exactly as long as its lane is stranded.
+RECOVER_DRAFTS_DIR = "hylla-recover-drafts"
+# The Tauri suites' launch wrappers: one `<id>.app` and one `<id>.lock` claim per test
+# (`app/src-tauri/tests/background/mod.rs`). Written on every run, so the folder is never idle;
+# the sweep judges each wrapper instead, and never deletes a `.lock`.
+TEST_APPS_DIR = "hylla-test-apps"
+LSREGISTER = ("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework"
+              "/Support/lsregister")
 # Names that mean a whole data dir was copied into evidence, where row dumps and logs belong: one
 # test ingest's `lsp-workspaces` alone is 3.3 GiB.
 DATA_DIR_MARKS = ("hylla.db", "lsp-workspaces")
@@ -690,7 +706,8 @@ def _lease_name_refusal(name):
     prefix = next((p for p in SWEEP_PREFIXES if name.startswith(p)), None)
     if prefix is None or len(name) == len(prefix):
         return f"{name!r} does not start with one of {SWEEP_PREFIXES} followed by a name"
-    if (name in STANDING or name in (SEEDS_DIR, CARDS_DONE_DIR) or _matches(name)
+    if (name in STANDING or name in (SEEDS_DIR, CARDS_DONE_DIR, RECOVER_DRAFTS_DIR)
+            or _matches(name)
             or name.startswith(LANE_PREFIX)
             or name.startswith(MUT_PREFIX) or name.startswith(TESTDIR_PREFIX)):
         return f"{name!r} is a name another reap arm owns"
@@ -1446,6 +1463,13 @@ def _sweep_guard(path, container, allowed, marker_root=None, done_evidence=False
     return None
 
 
+def _lsregister(argv):
+    try:
+        return subprocess.run(argv, capture_output=True, timeout=60).returncode
+    except (OSError, subprocess.TimeoutExpired):
+        return 127
+
+
 def _is_evidence(path):
     return os.path.basename(os.path.normpath(path)).casefold().startswith(
         EVIDENCE_PREFIX.casefold())
@@ -1477,7 +1501,7 @@ def _session_base(sroot):
 
 def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registry=None,
           keep_session=None, dry_run=False, trim_standing=False, du=None, hold_worktrees_lock=True,
-          session_scratch=None):
+          session_scratch=None, lsregister=_lsregister):
     """Delete finished scratch; returns {"deleted": [(path, bytes, why)], "kept": [(path, why)],
     "failed": [(path, error)], "notes": [...], "dry_run": bool}. Refuses before touching anything if
     the idle window or the scratch root is undeclared. `hold_worktrees_lock=False` only for a caller
@@ -1544,6 +1568,52 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
         report["deleted"].append((path, size, why))
         return None
 
+    def test_apps(apps):
+        """Each idle `<id>.app` whose claim is free and that no process runs: unregistered, then
+        deleted while this holds its claim, so no launch of that id can start mid-delete."""
+        if os.path.islink(apps) or not os.path.isdir(apps):
+            return keep(apps, "not a plain directory")
+        keep(apps, "test-app wrappers: judged one by one; the folder and its .lock claims stay")
+        for entry in sorted(os.listdir(apps)):
+            app = os.path.join(apps, entry)
+            if not entry.endswith(".app") or os.path.islink(app) or not os.path.isdir(app):
+                continue
+            why = held_refusal(app, root_real, held)
+            if why:
+                keep(app, why)
+                continue
+            try:
+                age = now - _newest_mtime(app)
+            except OSError as e:
+                keep(app, f"mtime unreadable: {e}")
+                continue
+            if age < idle_s:
+                keep(app, f"touched {age / 3600:.1f}h ago, under {IDLE_VAR}={idle_s / 3600:g}")
+                continue
+            lock = os.path.join(apps, entry[:-len(".app")] + ".lock")
+            _confine(lock)
+            fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o644)
+            try:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    keep(app, "its claim is held: a run of this test is starting or running")
+                    continue
+                size = du(app)
+                if not dry_run:
+                    code = lsregister([LSREGISTER, "-u", app])
+                    if code:
+                        keep(app, f"lsregister -u exited {code}: kept registered and in place")
+                        continue
+                    try:
+                        _remove(app)
+                    except OSError as e:
+                        report["failed"].append((app, str(e)))
+                        continue
+                report["deleted"].append((app, size, "idle test-app wrapper, its claim free"))
+            finally:
+                os.close(fd)
+
     def unit_scratch(path, ident, container, base=root_real):
         if _owned_by(ident, units):
             keep(path, "unit is in the live registry")
@@ -1600,6 +1670,10 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
                          done_evidence=True)
         elif name == CARDS_DONE_DIR:
             keep(path, "done-card markers: read by the evidence arm, never swept")
+        elif name == RECOVER_DRAFTS_DIR:
+            keep(path, "stranded-lane card drafts: `worktrees.py recover` keeps them current")
+        elif name == TEST_APPS_DIR:
+            test_apps(path)
         elif name in STANDING:
             if trim_standing:
                 _trim_standing(path, held, report, dry_run, du, declared)
@@ -1672,7 +1746,9 @@ def _sweep_foreign_lane(name, root_real, keep, consider):
     job = _foreign_lane(name)[1]
     if why:
         keep(path, why)
-    elif owner["job"] != job:
+    # A lane's `<job>-<suffix>` dirs (`-base`, `-verify`) are clones of its build dir and carry its
+    # stamp, so the stamp names the lane, and the dir lives exactly as long as that lane.
+    elif not _owned_by(job, [owner["job"]]):
         keep(path, f"{LANE_OWNER_FILE} names job {owner['job']!r}, not {job!r}: owner undecidable")
     else:
         try:
@@ -2094,6 +2170,79 @@ def sweep_devices(dry_run=False):
     return devices.sweep(dry_run=dry_run)
 
 
+DERIVED_DATA = os.path.join(os.path.expanduser("~"), "Library", "Developer", "Xcode", "DerivedData")
+
+
+def _built_workspace(path):
+    """The `WorkspacePath` Xcode recorded in `<path>/info.plist`; ReapError when it cannot say."""
+    import plistlib
+    info = os.path.join(path, "info.plist")
+    try:
+        with open(info, "rb") as fh:
+            workspace = plistlib.load(fh).get("WorkspacePath")
+    except (OSError, ValueError, plistlib.InvalidFileException, AttributeError) as e:
+        raise ReapError(f"{info} unreadable ({e})") from None
+    if not isinstance(workspace, str) or not os.path.isabs(workspace):
+        raise ReapError(f"{info} names no absolute WorkspacePath")
+    return workspace
+
+
+def reap_derived_data(lanes, dd_root=None, lsof=None, dry_run=False):
+    """Delete each DerivedData dir whose workspace lies inside a lane of `lanes` that no longer
+    exists. Returns {"deleted": [(path, why)], "kept": [(path, why)]}.
+
+    Only a workspace inside `lanes` is ever judged: main's, another tool's and Xcode's own caches
+    are never touched. A dir whose plist cannot be read, or that a process holds, is kept."""
+    dd_root = dd_root or DERIVED_DATA
+    report = {"deleted": [], "kept": []}
+    if not os.path.isdir(dd_root):
+        return report
+    lanes_real = os.path.realpath(lanes)
+    held = _held_paths((lsof or lsof_snapshot)(), os.path.realpath(dd_root))
+    for name in sorted(os.listdir(dd_root)):
+        path = os.path.join(dd_root, name)
+        if os.path.islink(path) or not os.path.isdir(path) \
+                or not os.path.lexists(os.path.join(path, "info.plist")):
+            continue
+        try:
+            workspace = _built_workspace(path)
+        except ReapError as e:
+            report["kept"].append((path, str(e)))
+            continue
+        if not _inside(workspace, lanes_real) or os.path.realpath(workspace) == lanes_real:
+            continue
+        lane = os.path.join(lanes_real, os.path.relpath(os.path.realpath(workspace),
+                                                        lanes_real).split(os.sep)[0])
+        if os.path.lexists(lane):
+            report["kept"].append((path, f"its lane {lane} still exists"))
+            continue
+        why = held_refusal(path, os.path.realpath(dd_root), held)
+        if why:
+            report["kept"].append((path, why))
+            continue
+        if not dry_run:
+            _confine(path)
+            shutil.rmtree(path)
+        report["deleted"].append((path, f"built {workspace}, whose lane {lane} is gone"))
+    return report
+
+
+def print_derived_data(dry_run=False):
+    """The DerivedData arm as sweep report lines; a failure exits non-zero, never a clean sweep."""
+    import worktrees
+    try:
+        report = reap_derived_data(worktrees.lanes_root(REPO), dry_run=dry_run)
+    except (ReapError, worktrees.WorktreeError, OSError) as e:
+        print(f"FAILED DerivedData sweep: {e}")
+        return 1
+    verb = "would remove" if dry_run else "removed"
+    for path, why in report["deleted"]:
+        print(f"{verb} DerivedData {path}: {why}")
+    for path, why in report["kept"]:
+        print(f"kept DerivedData {path}: {why}")
+    return 0
+
+
 def sweep_all(**kw):
     """`sweep`, then the device arm with the same dry run: what an automatic sweep runs, so a lane
     mint short of disk also deletes orphaned simulators and act containers, as the CLI does."""
@@ -2252,6 +2401,7 @@ def main(argv):
         code = max(code, print_git_trash())
         code = max(code, print_library_orphans())
         code = max(code, sweep_devices(kw.get("dry_run", False)))
+        code = max(code, print_derived_data(kw.get("dry_run", False)))
         try:
             print_fseventsd()
         except (ReapError, OSError, subprocess.TimeoutExpired) as e:
