@@ -101,6 +101,14 @@
             "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/tools/worktrees.py\" unlanded --hook session-start"
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR/.claude/constitution/bin/constitution-hook\" constitution hook"
+          }
+        ]
       }
     ],
     "Stop": [
