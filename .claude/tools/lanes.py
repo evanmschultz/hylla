@@ -4370,8 +4370,10 @@ def run_procs(pid, runner=None):
 
 
 @contextlib.contextmanager
-def queue_history(root):
-    """The history file, read and written under its own lock; a crash leaves either version."""
+def queue_history(root, write=True):
+    """The history file, read and written under its own lock; a crash leaves either version.
+    `write=False` only reads: a waiter reads it on every poll, and a rewrite each time is a file
+    event each time."""
     with open(os.path.join(root, QUEUE_HISTORY_LOCK), "a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         path = os.path.join(root, QUEUE_HISTORY)
@@ -4386,6 +4388,8 @@ def queue_history(root):
                 or not isinstance(history["rows"], list) or type(history["dropped"]) is not int:
             raise LaneError(f"invalid run history in {path}")
         yield history
+        if not write:
+            return
         history["bound"] = HISTORY_BOUND
         extra = len(history["rows"]) - HISTORY_BOUND
         if extra > 0:
@@ -4422,7 +4426,7 @@ def admit_gap_left(root, holders, now):
     admission, as its history row says. A holder with no row (its wrapper predates the history)
     keeps no one out."""
     tokens = {h["token"] for h in holders}
-    with queue_history(root) as history:
+    with queue_history(root, write=False) as history:
         stamps = [r["admitted_at"] for r in history["rows"]
                   if r.get("token") in tokens and r.get("admitted_at")]
     if not stamps:
@@ -4433,7 +4437,7 @@ def admit_gap_left(root, holders, now):
 
 def show_history(root=None, count=20, out=_say):
     root = reap._root(root)
-    with queue_history(root) as history:
+    with queue_history(root, write=False) as history:
         rows = list(history["rows"])
         dropped = history["dropped"]
     shown = rows[-count:] if count else rows
