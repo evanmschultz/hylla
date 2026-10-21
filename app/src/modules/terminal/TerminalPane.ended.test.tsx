@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, vi } from "vitest";
 import {
   DesktopIpc,
+  dropOrphanedStyleSheets,
   type IpcAnswer,
   installTerminalHost,
+  it,
   renderPane,
 } from "./terminalBoundary.test-support";
 
@@ -26,6 +28,9 @@ installTerminalHost();
 const pool = await import("./lib/rendererPool");
 const session = await import("./lib/useTerminalSession");
 const { TERMINAL_OWNER_EVENT } = await import("./lib/terminalOwner");
+// Loaded with the file, not inside the first test's time: the pane's module
+// tree is most of what a first `renderPane` waited on.
+await Promise.all([import("./TerminalPane"), import("@/modules/theme")]);
 
 /** The desktop saying a phone has terminal `pty`. */
 function phoneHolds(pty: number) {
@@ -52,6 +57,7 @@ afterEach(() => {
   for (const s of session.terminalDebugStats().sessions)
     session.disposeSession(s.leafId);
   ipc.reset(desktop);
+  dropOrphanedStyleSheets();
 });
 
 /** Whether anything around the leaf's grid keeps it from being seen. */
