@@ -1,11 +1,11 @@
 {
   "format": 1,
-  "digest": "6d8ec2e471d93ba0342736144a2ddf9e54d26415ce7d33be0391848c8cb3ec92",
+  "digest": "3fceb4c48ce9f13348204d9db288bdfc6461e138c07e48c1a3f55cf6b8ad65eb",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
     "compact_window": 200000,
-    "hook_char_cap": 10000,
+    "hook_char_cap": 9000,
     "skill_description_cap": 1536
   },
   "roles": [
