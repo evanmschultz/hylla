@@ -1317,11 +1317,28 @@ fn idle(sessions: &Sessions) -> bool {
 // pgrep -P exits 0 when shell_pid has at least one child, 1 when none.
 #[cfg(unix)]
 fn shell_has_children(shell_pid: u32) -> bool {
-    std::process::Command::new("pgrep")
-        .args(["-P", &shell_pid.to_string()])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    children_probe(std::process::Command::new("pgrep").args(["-P", &shell_pid.to_string()]))
+}
+
+#[cfg(unix)]
+fn children_probe(command: &mut std::process::Command) -> bool {
+    match command.output() {
+        Ok(output) => match output.status.code() {
+            Some(0) => true,
+            Some(1) => false,
+            _ => {
+                log::warn!(
+                    "could not check terminal children: probe ended with {}",
+                    output.status
+                );
+                true
+            }
+        },
+        Err(error) => {
+            log::warn!("could not check terminal children: {error}");
+            true
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -2011,6 +2028,31 @@ mod tests {
 
     use super::test_support::{spawn_in, spawn_rings};
     use super::*;
+
+    #[test]
+    fn an_unavailable_children_probe_requires_close_confirmation() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut command = std::process::Command::new(directory.path().join("missing-pgrep"));
+        assert!(children_probe(&mut command));
+    }
+
+    #[test]
+    fn a_failed_or_interrupted_children_probe_requires_close_confirmation() {
+        for script in ["exit 2", "exit 3", "kill -TERM $$"] {
+            let mut command = std::process::Command::new("/bin/sh");
+            command.args(["-c", script]);
+            assert!(children_probe(&mut command), "probe: {script}");
+        }
+    }
+
+    #[test]
+    fn only_a_no_children_probe_result_allows_close_without_confirmation() {
+        for (code, children) in [(0, true), (1, false)] {
+            let mut command = std::process::Command::new("/bin/sh");
+            command.args(["-c", &format!("exit {code}")]);
+            assert_eq!(children_probe(&mut command), children);
+        }
+    }
 
     fn kept(id: u32, name: &str, why: KeptWhy) -> KeptTab {
         KeptTab {
@@ -2738,6 +2780,45 @@ mod tests {
     }
 
     #[test]
+    fn a_background_job_requires_close_confirmation_without_holding_the_foreground() {
+        let map = Sessions::default();
+        let (page, data) = recording();
+        let (_, exit) = quiet();
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.arg("-i");
+        let shell = spawn_in(map.clone(), 42, command, data, exit);
+        wait_for("an idle prompt", || idle(&map));
+        let pid = map.read().unwrap().get(&42).expect("open shell").shell_pid;
+        assert!(!shell_has_children(pid));
+        type_into(&map, 42, "sleep 30 & echo bg-$((1+1)) $!\n");
+        let mut job = None;
+        wait_for("the background job's identity", || {
+            let seen = String::from_utf8_lossy(&page.lock().unwrap()).into_owned();
+            job = seen
+                .rsplit("bg-2 ")
+                .next()
+                .filter(|_| seen.contains("bg-2 "))
+                .and_then(|rest| rest.split_whitespace().next())
+                .and_then(|n| n.parse::<u32>().ok());
+            job.is_some()
+        });
+        let job = job.expect("the shell named its child");
+        let discovered = std::process::Command::new("pgrep")
+            .args(["-P", &pid.to_string()])
+            .output()
+            .expect("pgrep runs");
+        assert!(discovered.status.success(), "pgrep discovered a child");
+        assert!(String::from_utf8_lossy(&discovered.stdout)
+            .lines()
+            .any(|line| line.parse::<u32>().ok() == Some(job)));
+        assert!(shell_has_children(pid));
+        assert!(idle(&map), "a background job does not own the tty");
+        let closed = map.write().unwrap().remove(&42).expect("open shell");
+        drop(shell);
+        close_session(42, closed);
+    }
+
+    #[test]
     fn idle_is_false_while_a_job_holds_the_foreground() {
         let map = Sessions::default();
         let (data, exit) = quiet();
@@ -2956,31 +3037,60 @@ mod tests {
                 .count()
         }
 
+        #[test]
+        fn an_ended_open_does_not_read_another_tests_typing_holder() {
+            a_relaunch_replays_each_part_at_the_size_it_was_drawn_at();
+            a_shell_gone_by_the_end_of_its_open_is_held_by_nobody();
+        }
+
         /// A window that opens a terminal holds it (DL-657 item 2), but a
         /// shell already gone when the open ends has nothing to hold: no end
         /// may be told the desktop holds, or types into, a terminal that ended.
         #[test]
         fn a_shell_gone_by_the_end_of_its_open_is_held_by_nobody() {
-            use crate::modules::remote::control_of;
+            use crate::modules::remote::{control_of, forget_control};
+            // Private daemon maps still share the process-wide typing registry.
+            static NEXT: AtomicU32 = AtomicU32::new(1_000_000);
+            let ended_id = NEXT.fetch_add(2, Ordering::Relaxed);
+            let live_id = ended_id + 1;
+            struct Keys([u32; 2]);
+            impl Drop for Keys {
+                fn drop(&mut self) {
+                    for id in self.0 {
+                        forget_control(id);
+                    }
+                }
+            }
+            let _keys = Keys([ended_id, live_id]);
             let (link, _dir) = private();
             let map = Sessions::default();
             let mut ends = CommandBuilder::new("/bin/sh");
             ends.args(["-c", "exit 3"]);
             let (_, exit) = exits();
             let (_, data) = recording();
-            let gone = try_open(link, &map, 36, &ends, Some((data, exit)), Lost::default())
-                .expect("the daemon starts the shell");
+            let gone = try_open(
+                link,
+                &map,
+                ended_id,
+                &ends,
+                Some((data, exit)),
+                Lost::default(),
+            )
+            .expect("the daemon starts the shell");
             wait_for("the shell to end", || gone.exited.load(Ordering::Acquire));
             let window = || -> HoldFirst { Box::new(crate::modules::remote::opened_locally) };
-            hold_opened(&map, 36, window());
+            hold_opened(&map, ended_id, window());
             let (_, data) = recording();
             let (_, exit) = quiet();
-            let live = open_in(link, &map, 37, data, exit);
-            hold_opened(&map, 37, window());
-            let held = (control_of(36), control_of(37).map(|h| h.connection));
+            let live = open_in(link, &map, live_id, data, exit);
+            hold_opened(&map, live_id, window());
+            let held = (
+                control_of(ended_id),
+                control_of(live_id).map(|h| h.connection),
+            );
             live.kill().expect("end the shell");
             assert_eq!(held, (None, Some(0)));
-            for id in [36, 37] {
+            for id in [ended_id, live_id] {
                 if let Some(s) = map.write().unwrap().remove(&id) {
                     close_session(id, s);
                 }
