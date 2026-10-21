@@ -217,8 +217,9 @@ it before touching its subsystem.**
   user-declared in characters (settings.db via Tauri AND MCP, global AND per ingest); a size the model
   cannot take fails loud, never clamps; an oversized unit splits into `_N` nodes that carry edges.
   - Code: a FUNCTION-LEVEL unit embeds its CONTENT, plus its summary once one exists; a CONTAINER
-    (module, crate, package and above) embeds ONLY its summary; statement-level nodes nothing. What a
-    container embeds in ENRICHMENT mode is UNRULED (DL-328 vs DL-348 item 6) — owed to the developer.
+    (module, crate, package and above) embeds ONLY its summary; statement-level nodes nothing. In
+    ENRICHMENT mode a container with no summary yet publishes its structure now, with no vector and a
+    loud "summary pending" status, and never embeds its children's raw text (DL-733 item 1).
     STRUCTURAL mode embeds nothing and says so; a container missing a promised summary HARD-FAILS
     (DL-328). Non-code embeds content + summary. No eligible byte may be absent from every node.
 - **Every row in every Hylla database carries a UUID**; code and content nodes also a path id
@@ -295,14 +296,15 @@ what hosted CI does and does not run.
   item 3).
 - **A LOAD FLAKE IS RE-RUN ALONE, BY ID, TWICE, AND NAMED IN THE RESULT (DL-600 items 2-3, DL-602
   item 2)**: timeouts only; every flake becomes a card and is fixed, never a raised timeout. A
-  lane's gate runs only its mapped e2e specs at desktop width; the full matrix runs once, in the
-  push gate (DL-602 item 1).
+  lane's gate runs only its mapped e2e specs at desktop width (DL-602 item 1).
 - **WORK LANDS ON MAIN THROUGH ONE PULL REQUEST PER BATCH, NEVER A DIRECT PUSH (DL-675)**, merged
   only when green, through `land.py pr`. No route falls back to pushing main; hosted CI on the pull
   request is watched at its exact SHA (`docs/constitution/gate.md`, "LAND THROUGH A PULL REQUEST").
-- **THE LOCAL GATE IS LIGHT; THE PULL REQUEST'S CI RUNS THE HEAVY TIERS (DL-676)**, except that
-  **the full e2e set runs locally once per batch, and passes, before its pull request opens
-  (DL-683)**.
+- **THE LOCAL GATE IS LIGHT; THE PULL REQUEST'S CI RUNS THE HEAVY TIERS (DL-676).** **Until
+  release, a batch runs only the browser specs the gate map links to its changed paths, in WebKit;
+  the full set runs every night in hosted CI, and a red night is a card at once. Before MVP an
+  automated accessibility finding is a card, never a block. At release every pull request runs the
+  full set and accessibility findings block again (DL-732, amending DL-683).**
 - Quiet tree only. `GATE_TARGET` is ONE standing path, reused, never `mktemp -d` (DL-167), exported
   to every Cargo step including `xtask`; `PATH` starts with `$HOME/.cargo/bin`.
 - **`GATE_RESULT: PASS` with exit 0 is the ONLY pass.** Never `|| echo`, never pipe to `tail`.
