@@ -1221,8 +1221,15 @@ async fn diagnostic_card_and_claim_latency_with_zero_and_eight_idle_serves() {
     // A small fixed sample bounds the explicit probe's writes and retained evidence, not product work.
     const SAMPLES: usize = 24;
     const ARTIFACT: &str = "diagnostic/synthetic";
-    let root = Path::new("/Volumes/HyllaBuild/hylla-evidence-servepoll");
-    std::fs::create_dir_all(root).expect("declared diagnostic evidence root");
+    let root = std::env::var_os("HYLLA_TEST_DIAGNOSTIC_DIR")
+        .map(std::path::PathBuf::from)
+        .expect("declare HYLLA_TEST_DIAGNOSTIC_DIR for retained diagnostic evidence");
+    assert!(
+        root.is_absolute(),
+        "diagnostic evidence root must be absolute"
+    );
+    std::fs::create_dir_all(&root).expect("declared diagnostic evidence root");
+    let root = root.as_path();
     let baseline = root.join("hylla-baseline-0d5fa01b3");
     let current = Path::new(env!("CARGO_BIN_EXE_hylla"));
     assert!(baseline.is_file(), "baseline binary missing: {baseline:?}");
