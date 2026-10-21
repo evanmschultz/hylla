@@ -507,10 +507,10 @@ SEED_OVERRIDES = {
 }
 
 
-def _run(argv, cwd, env=None, log=None):
+def _run(argv, cwd, env=None, log=None, stdin=None):
     """Run to completion; raise naming the command and its tail on failure. Returns seconds."""
     t0 = time.monotonic()
-    out = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True)
+    out = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, input=stdin)
     secs = time.monotonic() - t0
     if log:
         with open(log, "a", encoding="utf-8") as fh:
@@ -519,6 +519,21 @@ def _run(argv, cwd, env=None, log=None):
     if out.returncode:
         tail = "\n".join((out.stderr or out.stdout).strip().splitlines()[-25:])
         raise LaneError(f"`{' '.join(argv)}` in {cwd} failed (exit {out.returncode}):\n{tail}")
+    return secs
+
+
+CONSTITUTION = os.path.join("constitutions", "hylla.json")
+
+
+def install_constitution(checkout, target):
+    """`cargo xtask constitution install` in `checkout`, built in its own `target`, where the
+    checkout declares a constitution. Its yes is answered here: a lane is the agents' own, while
+    in the developer's checkouts the yes stays his."""
+    if not os.path.isfile(os.path.join(checkout, CONSTITUTION)):
+        return None
+    secs = _run(["cargo", "xtask", "constitution", "install", "--root", checkout], checkout,
+                cargo_env(target), stdin="yes\n")
+    _say(f"ok constitution installed ({secs:.1f}s)")
     return secs
 
 
@@ -1347,6 +1362,8 @@ def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main", o
                 secs = _run(["pnpm", "install", "--frozen-lockfile"], os.path.join(lane, sub),
                             cargo_env(os.devnull))
                 _say(f"ok pnpm install {sub} ({secs:.1f}s)")
+    # Before anyone launches in the lane: an uninstalled one starts every session NOT LOADED.
+    install_constitution(lane, targets.get("workspace") or next(iter(targets.values())))
     build_graph(lane, job)
     return lane, targets
 
@@ -1608,6 +1625,10 @@ def after_merge(repo, checkout, root=None, base="main"):
         return {}
     root = reap._root(root)
     sets = [s for s in sorted(SETS) if os.path.isdir(lane_target(root, job, s))]
+    if sets:
+        # A merge may bring a new document; an install older than it starts sessions NOT LOADED.
+        install_constitution(checkout, lane_target(root, job, "workspace" if "workspace" in sets
+                                                   else sets[0]))
     moved = [s for s in sets
              if any((read_stamp(lane_target(root, job, s)) or {}).get(k) != v
                     for k, v in checkout_state(checkout, s).items())]
