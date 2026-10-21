@@ -1620,10 +1620,16 @@ def after_merge(repo, checkout, root=None, base="main"):
 
     A lane whose lock, toolchain, `[profile]` tables or profile env moved gets its seed refreshed
     when stale, then `reseed`, which refuses loudly while cargo builds in the dir or the lane's
-    app runs. Any other checkout has no build dir of its own here, so nothing happens.
+    app runs. Any other checkout has no build dir of its own here, so nothing is built; one that
+    declares a constitution is told to install it again.
     """
     job = lane_job(repo, checkout)
     if job is None:
+        # No lane dir to build the hook in, and a hook never builds cargo: the merge may have
+        # brought a new document, so the developer is told what to run.
+        if os.path.isfile(os.path.join(checkout, CONSTITUTION)):
+            _say(f"the constitution install in {checkout} may be stale after this merge: run "
+                 f"cargo xtask constitution install --root {checkout}")
         return {}
     root = reap._root(root)
     sets = [s for s in sorted(SETS) if os.path.isdir(lane_target(root, job, s))]

@@ -3026,6 +3026,34 @@ def new_and_after_merge_install_the_constitution():
         fail(f"new then after-merge installed {seen}, not {want} (main, owning no lane dir, never)")
 
 
+def a_merge_on_main_names_the_constitution_install():
+    """A merge into a checkout with no lane dir (main) builds nothing from the hook, so it says
+    the install may be stale and names the command; with no document it says nothing."""
+    import contextlib
+    import io
+    from unittest.mock import patch
+    repo, root = make_case("consti-main")
+    calls = []
+    for declared in (False, True):
+        if declared:
+            write(f"{repo}/{lanes.CONSTITUTION}", "{}\n")
+        out = io.StringIO()
+        with patch.object(lanes, "install_constitution", lambda c, t: calls.append(c)), \
+                contextlib.redirect_stdout(out):
+            lanes.after_merge(repo, repo, root)
+        lines = [ln for ln in out.getvalue().splitlines() if "constitution" in ln]
+        want = 1 if declared else 0
+        if len(lines) != want:
+            fail(f"after a merge on main (document declared: {declared}) the constitution lines "
+                 f"were {lines}, not {want}")
+        if declared and lines and not (
+                "may be stale" in lines[0]
+                and f"cargo xtask constitution install --root {repo}" in lines[0]):
+            fail(f"the line on main does not say it may be stale and name the command: {lines[0]}")
+    if calls:
+        fail(f"a merge on main built an install from the hook: {calls}")
+
+
 def a_refused_after_merge_is_finished_by_the_next_lane_command():
     """A merge that lands while cargo builds in the lane leaves the after-merge refused. The next
     `lanes.py` command on that lane finishes the owed reseed before it does its own work, and while
@@ -4843,6 +4871,7 @@ def main():
                  after_merge_refreshes_a_stale_seed_then_reseeds,
                  constitution_install_answers_its_own_yes_where_a_document_is_declared,
                  new_and_after_merge_install_the_constitution,
+                 a_merge_on_main_names_the_constitution_install,
                  a_refused_after_merge_is_finished_by_the_next_lane_command,
                  hooks_keep_what_others_wrote, new_refuses_over_unaccounted_work,
                  hooks_lease_and_rebuild_on_commit, gate_backend_is_the_gate_maps_answer,
