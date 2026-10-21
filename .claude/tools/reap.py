@@ -113,6 +113,10 @@ lock, a dir without cargo's own CACHEDIR.TAG (or `lanes.py`'s seed stamp, which 
 symlink, NEVER_CLEAN, and the standing gate dirs unless --standing.
 
     python3 -B reap.py sweep [--dry-run] [--trim-standing] [--keep-session <id>]
+    python3 -B reap.py schedule install|remove|show
+                                          the launchd agent that runs `sweep --trim-standing`
+                                          hourly from this checkout, with the declared
+                                          CASCADE_* names only; log: <root>/hylla-reap-sweep.log
     python3 -B reap.py clean-targets [--dry-run] [--standing]
     python3 -B reap.py live add|rm <unit>  mark a unit under review live / finished
     python3 -B reap.py live ls
@@ -1941,7 +1945,91 @@ def sweep_devices(dry_run=False):
     return devices.sweep(dry_run=dry_run)
 
 
+SCHEDULE_LABEL = "io.hylla.reap-sweep"
+# Hourly: a lane mint sweeps only when free space is already under the floor, so space came back
+# only when someone ran `land.py` by hand.
+SCHEDULE_INTERVAL_S = 3600
+# Under the scratch root, so the log lands on the volume it reports on. Written every hour, so the
+# idle arm never takes it.
+SCHEDULE_LOG = "hylla-reap-sweep.log"
+# What the sweep needs declared: the root and the idle window are required; the rest pass through
+# when set. Nothing else from the installing shell's env is copied into the agent.
+SCHEDULE_REQUIRED = (SCRATCH_VAR, IDLE_VAR)
+SCHEDULE_OPTIONAL = (MIN_FREE_VAR, REQUIRE_MOUNT_VAR, SESSION_ROOT_VAR)
+# launchd's own PATH holds neither the device arm's tools (xcrun, docker) nor this python.
+SCHEDULE_PATH = ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin")
+
+
+def schedule_plist(env, python=None):
+    """The launchd agent that runs `reap.py sweep --trim-standing` from this checkout every hour."""
+    python = python or sys.executable
+    missing = [v for v in SCHEDULE_REQUIRED if not (env.get(v) or "").strip()]
+    if missing:
+        raise ReapError(f"{' and '.join(missing)} not declared: the hourly sweep would refuse "
+                        "every run; declare it in the installing shell, then install again")
+    declared = {v: env[v] for v in SCHEDULE_REQUIRED + SCHEDULE_OPTIONAL if env.get(v)}
+    declared["PATH"] = ":".join(dict.fromkeys((os.path.dirname(python),) + SCHEDULE_PATH))
+    log = os.path.join(env[SCRATCH_VAR], SCHEDULE_LOG)
+    return {"Label": SCHEDULE_LABEL,
+            "ProgramArguments": [python, "-B", os.path.join(REPO, ".claude", "tools", "reap.py"),
+                                 "sweep", "--trim-standing"],
+            "WorkingDirectory": REPO, "StartInterval": SCHEDULE_INTERVAL_S,
+            "EnvironmentVariables": declared, "StandardOutPath": log, "StandardErrorPath": log}
+
+
+def _launchctl(argv):
+    return subprocess.run(argv, capture_output=True, text=True, timeout=30).returncode
+
+
+def _agents_dir():
+    return os.path.join(os.path.expanduser("~"), "Library", "LaunchAgents")
+
+
+def schedule_install(env=None, agents_dir=None, uid=None, launchctl=_launchctl, python=None):
+    """Write the agent's plist and (re)load it; returns the plist path. Fails loud if launchd
+    refuses it."""
+    import plistlib
+    plist = schedule_plist(os.environ if env is None else env, python)
+    agents_dir = agents_dir or _agents_dir()
+    uid = os.getuid() if uid is None else uid
+    path = os.path.join(agents_dir, SCHEDULE_LABEL + ".plist")
+    os.makedirs(agents_dir, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=agents_dir, prefix=".reap-sweep-", delete=False) as fh:
+        plistlib.dump(plist, fh)
+        temporary = fh.name
+    os.replace(temporary, path)
+    # Not loaded yet is the usual case: bootout's refusal of an absent agent is not an error.
+    launchctl(["launchctl", "bootout", f"gui/{uid}/{SCHEDULE_LABEL}"])
+    code = launchctl(["launchctl", "bootstrap", f"gui/{uid}", path])
+    if code:
+        raise ReapError(f"launchctl bootstrap gui/{uid} {path} exited {code}: the hourly sweep is "
+                        "written but not loaded")
+    return path
+
+
+def schedule_remove(agents_dir=None, uid=None, launchctl=_launchctl):
+    """Unload the agent and delete its plist; an agent that was never installed is not an error."""
+    agents_dir = agents_dir or _agents_dir()
+    uid = os.getuid() if uid is None else uid
+    launchctl(["launchctl", "bootout", f"gui/{uid}/{SCHEDULE_LABEL}"])
+    path = os.path.join(agents_dir, SCHEDULE_LABEL + ".plist")
+    if os.path.exists(path):
+        os.remove(path)
+    return path
+
+
 def main(argv):
+    if argv == ["schedule", "install"]:
+        print(f"hourly sweep loaded from {schedule_install()}; log: "
+              f"{os.path.join(os.environ[SCRATCH_VAR], SCHEDULE_LOG)}")
+        return 0
+    if argv == ["schedule", "remove"]:
+        print(f"hourly sweep unloaded; removed {schedule_remove()}")
+        return 0
+    if argv == ["schedule", "show"]:
+        import plistlib
+        print(plistlib.dumps(schedule_plist(os.environ)).decode())
+        return 0
     if len(argv) == 2 and argv[0] == "unit":
         return _print_report(reap_unit(argv[1]))
     if len(argv) == 2 and argv[0] == "lane":

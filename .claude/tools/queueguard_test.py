@@ -232,6 +232,18 @@ class Admission(unittest.TestCase):
                 for lease in leases:
                     lease.close()
 
+    def test_reading_the_admission_gap_never_rewrites_the_history(self):
+        # Every waiter reads the gap on each poll; a rewrite per poll is a file event per poll.
+        root = existing.queue_root()
+        lanes.history_write(root, {'token': 'priority-v1:held', 'job': 'held',
+            'admitted_at': lanes._stamp(1_800_000_000)})
+        path = os.path.join(root, lanes.QUEUE_HISTORY)
+        before = os.stat(path)
+        held = [{'token': 'priority-v1:held'}]
+        self.assertEqual(lanes.admit_gap_left(root, held, 1_800_000_010), 50)
+        after = os.stat(path)
+        self.assertEqual((after.st_ino, after.st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+
     def test_holder_inspection_only_on_notes(self):
         root = existing.queue_root()
         ticks = [0]

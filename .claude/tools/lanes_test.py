@@ -7,7 +7,6 @@ CASCADE_REAP_CONFINE_ROOT makes any path outside it raise.
 """
 
 import atexit
-import calendar
 import contextlib
 import fcntl
 import hashlib
@@ -3810,11 +3809,13 @@ def queue_snapshot(root):
         return json.loads(json.dumps(state))
 
 
-def queue_process(root, job, code):
+def queue_process(root, job, code, gap=None):
+    """A `lanes.py run` of `code` as `job`; `gap` replaces ADMIT_GAP_S in that process only."""
     env = {**os.environ, reap.SCRATCH_VAR: root}
     # Synthetic jobs isolate admission; the registered-lane CLI proof is in queueguard_test.
     launcher = ("import sys; sys.path.insert(0, sys.argv[1]); import lanes; "
                 "lanes.queue_cwd=lambda job, **_: sys.argv[2]; "
+                + ("" if gap is None else f"lanes.ADMIT_GAP_S={gap!r}; ") +
                 "sys.exit(lanes.main(['run',sys.argv[3],'--',sys.executable,'-c',sys.argv[4]]))")
     return subprocess.Popen([sys.executable, "-B", "-c", launcher, TOOLS, root, job, code],
                             env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -3913,15 +3914,6 @@ def queue_cli_settings_and_real_load():
         assert isinstance(error, lanes.LaneError), (changes, error)
 
 
-def age_admissions(root):
-    """Move every recorded admission one gap into the past, so the next waiter is not held back
-    by the one just admitted."""
-    with lanes.queue_history(root) as history:
-        for row in history["rows"]:
-            seconds = calendar.timegm(time.strptime(row["admitted_at"], "%Y-%m-%dT%H:%M:%SZ"))
-            row["admitted_at"] = lanes._stamp(seconds - lanes.ADMIT_GAP_S)
-
-
 def queue_uses_two_slots_and_recovers_killed_children_and_waiters():
     root = queue_root()
     lanes.show_queue(root, {"slots": 2, "load_limit": 1000000.0}, out=lambda _: None)
@@ -3932,14 +3924,15 @@ def queue_uses_two_slots_and_recovers_killed_children_and_waiters():
             marker = os.path.join(root, job)
             code = (f"import os,time,pathlib; pathlib.Path({marker!r}).write_text(str(os.getpid())); "
                     "time.sleep(30)")
-            processes.append(queue_process(root, job, code))
+            # No admission gap: this case proves the slots and the recovery; the gap has its own
+            # cases in queueguard_test.
+            processes.append(queue_process(root, job, code, gap=0))
             queue_wait(lambda: os.path.exists(marker), job + " concurrent child")
             with open(marker) as fh:
                 children.append(int(fh.read()))
-            age_admissions(root)
         assert len(queue_snapshot(root)["holders"]) == 2
         for job in ("dead-waiter", "next"):
-            processes.append(queue_process(root, job, "exit(0)"))
+            processes.append(queue_process(root, job, "exit(0)", gap=0))
             queue_wait(lambda: len(queue_snapshot(root)["waiters"]) == len(processes) - 2,
                        job + " queued")
         processes[2].kill()
