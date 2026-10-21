@@ -197,7 +197,6 @@ fn check_measures_the_context_the_hook_sends() {
 }
 
 /// The SessionStart command exactly as this repository's tracked settings declare it.
-#[cfg(any())]
 fn tracked_hook_command() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.claude/settings.json");
     let settings: Value =
@@ -215,7 +214,6 @@ fn tracked_hook_command() -> String {
 }
 
 /// Runs the tracked command as Claude Code would, by `sh -c` with the project dir in env.
-#[cfg(any())]
 fn run_tracked_command(root: &Path, role: Option<&str>) -> Value {
     let mut cmd = Command::new("sh");
     cmd.args(["-c", &tracked_hook_command()]).current_dir(root);
@@ -239,7 +237,6 @@ fn run_tracked_command(root: &Path, role: Option<&str>) -> Value {
 
 /// A checkout with no install has no hook binary: the tracked command still warns loudly, on
 /// screen and in context, as every other failure does; once installed it gives the role's rules.
-#[cfg(any())]
 #[test]
 fn the_tracked_hook_command_warns_in_a_checkout_with_no_install() {
     let (_d, root) = checkout();
