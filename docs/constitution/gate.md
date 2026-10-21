@@ -231,11 +231,31 @@ keeps the slot; queue output and timeout errors name the PIDs with that slot fil
   A change the map cannot place runs everything.
 - **The recipe does the re-run itself** for `vitest-app`, `vitest-mobile` and `e2e`, through
   `cargo xtask gate-flakes` (`xtask/src/gate_flakes.rs`):
-  - The failed tests come from the tool's own JSON report (vitest `--reporter=json`, Playwright
-    `--reporter=json`), never from console text.
+  - The failed tests come from the tool's own reports, never from console text: Playwright's
+    `--reporter=json`, and for vitest its `--reporter=json` plus the gate's second report,
+    `xtask/src/gate_flakes_vitest_reporter.mjs`, through vitest's Reporter API. vitest's JSON report
+    has no field for an error outside a test (a `beforeAll` or `afterAll` hook, a file that did not
+    collect) or an unhandled error, so beside a timed-out test it reads as the timeout alone.
+  - **It fails closed.** Each of these is real, and fails the step:
+    - an error outside any test, an unhandled error, or an interrupted run;
+    - a failed suite the report counts that no failed test sits under (two sibling describes with
+      one title count as one, so that case fails too), or a run that did not succeed with no
+      failed test;
+    - two vitest reports that do not describe one run;
+    - a test that did not run and declares no skip (Playwright: skipped with no `skip` or `fixme`
+      annotation; vitest: still pending at the end).
+  - **A Playwright serial group is one unit.** After a test in a serial group fails, Playwright
+    skips the rest of the outermost serial suite, with no annotation. When every failure in such a
+    group is a timeout, the whole group is re-run alone, twice, and every test in it must run and
+    pass. When its failure is real, the group is no flake, and every test it stopped is real too.
   - Each test that only timed out is re-run alone, by its exact id (vitest: its file and its
-    anchored full name; Playwright: a `--test-list` line naming config, project, file and titles),
-    up to twice. The first failed re-run ends it, and the step fails.
+    anchored full name; Playwright: a `--test-list` line naming config, project, file and titles,
+    one line per test of its group), with its config's own arguments, up to twice. The first
+    failed re-run ends it, and the step fails.
+  - **Load is logged.** Every recipe step prints `gate-load: <step>: start|end: load1 … load5 …`,
+    read by `cargo xtask gate-flakes load`. Each flake records the load at its first failure
+    (sampled every 5 s through the first run) and at the start of each re-run, in the ledger, the
+    stamp's flake entry and the pull request's body.
   - What counts as a timeout is a closed list (`Signal` in that file): Playwright's result status
     `timedOut`; a Playwright error with a `Timeout: <n>ms` header line, `Timeout <n>ms exceeded`,
     or `timeout of <n>ms`; vitest's `Test timed out in <n>ms.` or `Hook timed out in <n>ms.`, or
@@ -247,12 +267,15 @@ keeps the slot; queue output and timeout errors name the PIDs with that slot fil
   - **Not a timeout, so never re-run:** a wrong value; a test's own helper that throws its own
     words (`settings-models.spec.ts` "backend readiness timed out after"); `vi.waitFor` ending with
     its callback's last error; a run-level error (a web server that did not start, global setup, a
-    file that did not load); `interrupted`; a report that disagrees with the exit status.
+    file that did not load); a vitest hook that timed out; `interrupted`; a report that disagrees
+    with the exit status.
   - The step prints `GATE_FLAKE_CARD:` for each flake, with its first failure kept in a
     `hylla-evidence-flake-*` dir under the scratch root; the orchestrator writes the card.
   - The verdict reads `GATE_RESULT: PASS (N flakes re-run: <ids>)`, and the stamp records the ids
-    (`flakes`), which `land.py pr` puts in the pull request's body. `e2e-full` is recorded only when
-    every e2e test passed, first time or alone twice.
+    with their load (`flakes`), which `land.py pr` puts in the pull request's body. `e2e-full` is
+    recorded only when every e2e test ran and passed, first time or alone twice.
+  - `gate-flakes e2e` runs every config `test:e2e` runs, the warm-entry controls and expiry
+    configs included, and reads and judges each config's report.
 - Whether the recipe narrows a lane's e2e to its mapped specs (DL-602 item 1) is state: read
   `xtask/src/gate_map.rs` and the recipe below. Until it does, whoever runs the gate narrows by hand
   and names it in the result. The real-app tier's nextest runs have no re-run yet.
@@ -431,7 +454,10 @@ GATE_SKIPS=""
 # timed out alone, twice, through `cargo xtask gate-flakes`; each one that passed both is written
 # here, and the verdict and the stamp name it.
 GATE_FLAKES="$GATE_TARGET/gate-flakes/$(date +%s)-$$"
-step() { echo "=== $1 ==="; shift; "$@" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: $*"; }
+# The xtask the plan below builds. Each step logs the machine's load at its start and its end, read
+# by it, so a timeout can be judged against the load it ran under.
+GATE_XTASK="$GATE_TARGET/debug/xtask"
+step() { echo "=== $1 ==="; local s=$1; shift; "$GATE_XTASK" gate-flakes load "$s: start" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: the load at $s's start"; "$@" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: $*"; "$GATE_XTASK" gate-flakes load "$s: end" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: the load at $s's end"; }
 
 # THE DL-440 MAP decides every tier below (`cargo xtask gate-plan`, §2.1 above). It prints each
 # changed path, what it selects, and every tier as RUN or SKIP with the reason. A plan that fails

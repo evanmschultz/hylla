@@ -63,9 +63,10 @@
 //!              gate ran on the same clean tree (`--no-stamps` runs it), and `--record` is how
 //!              the recipe records such a pass (gate_stamp.rs, DL-676 item 4)
 //!   gate-flakes <vitest-app|vitest-mobile|e2e> --run <dir> --keep-in <dir> [-- <vitest args>]
-//!              | note --run <dir>: one recipe step under DL-600's load-flake rule — failed
-//!              tests from the tool's JSON report, each timeout re-run alone twice, any other
-//!              failure real; `note` prints the verdict's `(N flakes re-run: ...)` (gate_flakes.rs)
+//!              | note --run <dir> | load <label>: one recipe step under DL-600's load-flake
+//!              rule — failed tests from the tool's reports, each timeout (or its whole serial
+//!              group) re-run alone twice, anything else real; `note` prints the verdict's
+//!              `(N flakes re-run: ...)`; `load` prints the machine's load (gate_flakes.rs)
 
 mod act;
 mod action_pins;
@@ -175,7 +176,8 @@ fn main() -> Result<()> {
                  |bench --declaration <file> --run-dir <dir>|ci-job <job|all|changed|pre-push|release-check|list>\
                  |doctor|gate-plan [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] \
                  | --github-output [--event <e>]] | --backend [--path <p>...]\
-                 |gate-flakes <vitest-app|vitest-mobile|e2e|note> --run <dir> [--keep-in <dir>] [-- <args>]>",
+                 |gate-flakes <vitest-app|vitest-mobile|e2e|note> --run <dir> [--keep-in <dir>] [-- <args>] \
+                 | gate-flakes load <label>>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);

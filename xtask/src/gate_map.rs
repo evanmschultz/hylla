@@ -1941,7 +1941,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         let run = flakes_run.context("gate-plan: --record needs --flakes")?;
         let flakes: Vec<String> = gate_flakes::read_ledger(&run)?
             .iter()
-            .map(gate_flakes::Flake::label)
+            .map(gate_flakes::Flake::record)
             .collect();
         gate_stamp::record_scoped(root, &tree, &gate, &[tiers], &scope, &flakes)?;
         return Ok(());
@@ -3729,6 +3729,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("cargo.log");
         let fake = dir.path().join("cargo");
+        // The xtask the recipe's `step()` reads the load through; `FAKE_XTASK_FAIL` makes it fail.
+        let xtask = dir.path().join("xtask");
+        std::fs::write(
+            &xtask,
+            "#!/bin/sh\nif [ -n \"$FAKE_XTASK_FAIL\" ]; then exit 1; fi\n\
+             echo \"gate-load: $3: load1 1.00 load5 2.00\"\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&xtask).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+        std::fs::set_permissions(&xtask, perms).unwrap();
         std::fs::write(
             &fake,
             format!(
@@ -3755,6 +3766,8 @@ mod tests {
             .env_remove("GATE_HEAVY")
             .env_remove("GATE_BASE")
             .env_remove("FAKE_CARGO_FAIL_ON")
+            .env_remove("FAKE_XTASK_FAIL")
+            .env("GATE_XTASK", &xtask)
             .envs(env.iter().copied())
             .output()
             .expect("bash runs");
@@ -3813,6 +3826,23 @@ mod tests {
             "a passing run reads its flakes, then records its pass once"
         );
         assert!(out.contains("GATE_RESULT: PASS\n"), "{out}");
+        // Each step logs the load at its start and its end, around its own output.
+        let start = out.find("gate-load: stamp: start: load1 1.00 load5 2.00\n");
+        let end = out.find("gate-load: stamp: end: load1 1.00 load5 2.00\n");
+        assert!(
+            start.is_some_and(|s| end.is_some_and(|e| s < e)),
+            "the stamp step does not log its load: {out}"
+        );
+        // A load that cannot be read fails the gate, and records nothing.
+        let mut load_fails = passing.clone();
+        load_fails.push(("FAKE_XTASK_FAIL", "1"));
+        let (out, _) = with_fake_cargo(&script, &load_fails, "", 0);
+        assert!(
+            out.contains("GATE_RESULT: FAIL")
+                && out.contains("FAILED: the load at stamp's start")
+                && out.contains("FAILED: the load at stamp's end"),
+            "a load that cannot be read passed the gate: {out}"
+        );
         // The flake ledger's note is the verdict's suffix, word for word.
         let flaked = " (1 flakes re-run: e2e: playwright.config.ts [p] › a.spec.ts › t)";
         let (out, _) = with_fake_cargo(&script, &passing, flaked, 0);
@@ -3853,6 +3883,13 @@ mod tests {
         assert!(
             defined < r.find("step() {").unwrap(),
             "GATE_FLAKES is set after step()"
+        );
+        // step() reads the load through the xtask the plan builds, the same path the shared
+        // e2e branch calls.
+        assert!(
+            r.find("GATE_XTASK=\"$GATE_TARGET/debug/xtask\"\n")
+                .is_some_and(|at| at < r.find("step() {").unwrap()),
+            "GATE_XTASK is not set before step()"
         );
         let keep = "--run \"$GATE_FLAKES\" --keep-in \"$GATE_ROOT\"";
         for (tier, var) in [
@@ -3967,6 +4004,23 @@ mod tests {
             let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
             let e = run(&root(), &args).expect_err("--no-stamps without --shell");
             assert!(e.to_string().contains("--no-stamps shapes"), "{e}");
+        }
+    }
+
+    /// Each of the record's own flags, alone, is refused outside `--record`.
+    #[test]
+    fn a_record_flag_without_record_is_refused() {
+        for args in [
+            &["--flakes", "/r"][..],
+            &["--head", "h"][..],
+            &["--scope", "{}"][..],
+            &["--tree", "t"][..],
+            &["--gate", "g"][..],
+            &["--tiers", "tests"][..],
+        ] {
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            let e = run(&root(), &args).expect_err("a record flag without --record");
+            assert!(e.to_string().contains("go with --record"), "{args:?}: {e}");
         }
     }
 

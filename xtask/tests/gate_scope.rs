@@ -144,12 +144,14 @@ fn executable_shell_plan_reuses_only_the_same_scope_and_base() {
         "{}",
         narrow.packages
     );
-    // The run's flake ledger, as `gate-flakes` writes it: the record names its flake (DL-600).
+    // The run's flake ledger, as `gate-flakes` writes it: the record names its flake and the load
+    // it ran under (DL-600).
     let flakes = tempfile::tempdir().unwrap();
     let flake = "playwright.config.ts [desktop-1280x800] › a.spec.ts › t";
+    let load = "first failure load1 40.00 load5 30.00; re-run 1 load1 9.00 load5 20.00";
     std::fs::write(
         flakes.path().join("ledger.tsv"),
-        format!("e2e\t{flake}\t/kept\n"),
+        format!("e2e\t{flake}\t/kept\t{load}\n"),
     )
     .unwrap();
     let record = [
@@ -180,7 +182,7 @@ fn executable_shell_plan_reuses_only_the_same_scope_and_base() {
     with_flakes.extend(["--flakes", flakes.path().to_str().unwrap()]);
     let said = f.plan(&with_flakes);
     assert!(
-        said.contains(&format!("1 flakes re-run: e2e: {flake}")),
+        said.contains(&format!("1 flakes re-run: e2e: {flake} ({load})")),
         "{said}"
     );
     let stamp = f
@@ -191,7 +193,7 @@ fn executable_shell_plan_reuses_only_the_same_scope_and_base() {
         serde_json::from_str(&std::fs::read_to_string(&stamp).unwrap()).unwrap();
     assert_eq!(
         doc["passes"][0]["flakes"],
-        serde_json::json!([format!("e2e: {flake}")]),
+        serde_json::json!([format!("e2e: {flake} ({load})")]),
         "{doc}"
     );
 
