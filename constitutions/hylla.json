@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "3fceb4c48ce9f13348204d9db288bdfc6461e138c07e48c1a3f55cf6b8ad65eb",
+  "digest": "ddb38643eabbd5af2a4b2164e010f5a2d81532b3de3b80d74172e98ea66023b4",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -38,7 +38,7 @@
         {
           "id": "shared-make-every-surface-accessible-and-seen",
           "title": "shared: make every surface accessible and seen",
-          "body": "Use short, plain, scannable text and one idea per line; offer detail on request. Default to about80% ASD-STE100, never overriding the user's instruction files.\n\nMeet keyboard, focus, names/roles, contrast, motion, screen-reader and target-size needs. Fix component defaults. Automated checks must run in a reached gate.\n\nNo agent accepts a surface it has not run and used in the real app or simulator. Read screenshots and judge design as well as accessibility. A green suite is not visual acceptance. Rule Zero supplements weaker coverage and wins conflicts.\n\nSource: HYLLA.md “Rule Zero”; preamble “RULE ZERO”. Task-specific proof belongs in test/FE.",
+          "body": "Use short, plain, scannable text and one idea per line; offer detail on request. Default to about 80% ASD-STE100, never overriding the user's instruction files.\n\nMeet keyboard, focus, names/roles, contrast, motion, screen-reader and target-size needs. Fix component defaults. Automated checks must run in a reached gate.\n\nNo agent accepts a surface it has not run and used in the real app or simulator. Read screenshots and judge design as well as accessibility. A green suite is not visual acceptance. Rule Zero supplements weaker coverage and wins conflicts.\n\nSource: HYLLA.md “Rule Zero”; preamble “RULE ZERO”. Task-specific proof belongs in test/FE.",
           "source": "card constitution-shared-accessibility-draft"
         },
         {
@@ -50,7 +50,7 @@
         {
           "id": "shared-keep-owned-work-in-its-true-state",
           "title": "shared: keep owned work in its true state",
-          "body": "Every agreed step, finding or promise becomes a card with an owner in the same turn. The newest order and actual work determine its state. Running means active work; Ready means specified and startable; Backlog means owed but not ready; Blocked names its dependency; Done records completed purpose and proof; Deferred requires a post-MVP ruling. Move state in the same turn as the event.\n\nArchive preserves history, never proves completion or hides owed work. Name replacements. Do not rewrite the developer's title/body without approval; comment instead.\n\nSource: CLAUDE.md “EVERY CARD”, “EVERY AGREED STEP”; DL-703; direct0bcc1782 settlement. Temporary orders stay on order cards.",
+          "body": "Every agreed step, finding or promise becomes a card with an owner in the same turn. The newest order and actual work determine its state. Running means active work; Ready means specified and startable; Backlog means owed but not ready; Blocked names its dependency; Done records completed purpose and proof; Deferred requires a post-MVP ruling. Move state in the same turn as the event.\n\nArchive preserves history, never proves completion or hides owed work. Name replacements. Do not rewrite the developer's title/body without approval; comment instead.\n\nSource: CLAUDE.md “EVERY CARD”, “EVERY AGREED STEP”; DL-703; direct 0bcc1782 settlement. Temporary orders stay on order cards.",
           "source": "card constitution-shared-state-draft; DL-703"
         },
         {
@@ -140,7 +140,7 @@
         {
           "id": "shared-preserve-explicit-temporary-order-homes",
           "title": "shared: preserve explicit temporary-order homes",
-          "body": "CLAUDE.md's KEEP GOING standing order remains until orch declares MVP complete and the developer confirms it. Report alongside the next step. Its stated hard-blocker/fork/approval/completion stops remain; draft creation does not end it.\n\nThe v0.0.1-until-release hold remains in CLAUDE.md and release card 7a432ca1 until its ruled cleanup. Current sequence/staffing live on board order cards. Do not turn these temporary obligations into timeless task procedures or lose them during cutover.\n\nSource: CLAUDE.md temporary orders; release card 7a432ca1; DL-447/729.",
+          "body": "CLAUDE.md's KEEP GOING standing order remains until orch declares MVP complete and the developer confirms it. Report alongside the next step. Its stated hard-blocker/fork/approval/completion stops remain; creating or approving these cards does not end it.\n\nThe v0.0.1-until-release hold remains in CLAUDE.md and release card 7a432ca1 until its ruled cleanup. Current sequence/staffing live on board order cards. Do not turn these temporary obligations into timeless task procedures or lose them during cutover.\n\nSource: CLAUDE.md temporary orders; release card 7a432ca1; DL-447/729.",
           "source": "card constitution-shared-temporary-draft; DL-447, DL-729"
         },
         {
@@ -164,12 +164,12 @@
       "roles": [
         "orch"
       ],
-      "index": "Owner: planner (draft); orch presents. Type tag: constitution.\n\nRequired dependency: shared constitution, constitution-shared-draft-2026-10-21 and its required children. This index does not grant tools or override user permissions.\n\nChild rules cover role limits, dispatch, git authority, checks/landing and release duties. Task methods are plan/build/review/test/FE/research-and-debate skills. Use the nested code almanac when ready, then current bytes/graph; current orders own staffing and sequence.\n\nSources: approved rule map9aba3981; direct developer1C/2B/3A on31106d4e; HYLLA process; DL-690/697/702/704/707/725/728/729. No loaded source is removed by this draft.",
+      "index": "Owner: planner; orch presents. Type tag: constitution.\n\nRequired dependency: shared constitution, constitution-shared-draft-2026-10-21 and its required children. This index does not grant tools or override user permissions.\n\nChild rules cover role limits, dispatch, git authority, checks/landing and release duties. Task methods are plan/build/review/test/FE/research-and-debate skills. Use the nested code almanac when ready, then current bytes/graph; current orders own staffing and sequence.\n\nSources: approved rule map 9aba3981; direct developer 1C/2B/3A on 31106d4e; HYLLA process; DL-690/697/702/704/707/725/728/729. No loaded source is removed by this constitution.",
       "rules": [
         {
           "id": "orch-manage-do-not-build-product-code",
           "title": "Orch: manage, do not build product code",
-          "body": "Plan, assign, dispatch, inspect evidence, verify, record rulings within authority, commit and land. Write governance/docs/config, not production Rust or TS. Builders own product builds; the stable backup/build/install/TestFlight duty is the explicit exception, not permission to start other build workflows.\n\nConfer with planner on shared decisions; present once. Keep owned work moving under the newest order. Recommend implementation forks within scope and record the decision; scope changes belong to the developer. Do not make the developer referee duplicate asks.\n\nSource: preamble §4; DL-697; DL-728 item2; approved conference map. Current team names/counts are order data, not permanent role law.",
+          "body": "Plan, assign, dispatch, inspect evidence, verify, record rulings within authority, commit and land. Write governance/docs/config, not production Rust or TS. Builders own product builds; the stable backup/build/install/TestFlight duty is the explicit exception, not permission to start other build workflows.\n\nConfer with planner on shared decisions; present once. Keep owned work moving under the newest order. Recommend implementation forks within scope and record the decision; scope changes belong to the developer. Do not make the developer referee duplicate asks.\n\nSource: preamble §4; DL-697; DL-728 item 2; approved conference map. Current team names/counts are order data, not permanent role law.",
           "source": "card constitution-orch-role-draft; DL-697, DL-728 item 2"
         },
         {
@@ -187,7 +187,7 @@
         {
           "id": "orch-keep-git-mutation-exclusive",
           "title": "Orch: keep git mutation exclusive",
-          "body": "Only orch mutates git history/index/state or worktrees. Read intended changes before staging. Use the declared orch-only lifecycle components in the assigned root.\n\nRepository commit format: one conventional lowercase type(scope) subject, roughly 72 characters or less, except proper names/acronyms. Split oversized work. No body or trailers.\n\nA saved command never widens caller authority. A lost response must not silently replay a git write.\n\nSource: process §6; DL-725 item 3; approved map. Delegate read-only git is required in the shared constitution, not only here. This draft grants no new mutation or outward permission.",
+          "body": "Only orch mutates git history/index/state or worktrees. Read intended changes before staging. Use the declared orch-only lifecycle components in the assigned root.\n\nRepository commit format: one conventional lowercase type(scope) subject, roughly 72 characters or less, except proper names/acronyms. Split oversized work. No body or trailers.\n\nA saved command never widens caller authority. A lost response must not silently replay a git write.\n\nSource: process §6; DL-725 item 3; approved map. Delegate read-only git is required in the shared constitution, not only here. This card grants no new mutation or outward permission.",
           "source": "card constitution-orch-git-draft; DL-725 item 3"
         },
         {
@@ -228,7 +228,7 @@
       "name": "plan",
       "title": "plan",
       "trigger": "Before designing work or acceptance.",
-      "index": "Owner: planner. Type: skill. Trigger: before designing work or acceptance.\n\nRequired: shared constitution and applicable role limits. Read the children for this task; no skill grants authority. Use the nested code almanac when available, then graph/current bytes to locate consumers. Executable commands belong in declared components.\n\nChildren: establish premises; compare choices; define proof and handoff. Source: approved map9aba3981; developer1C/2B/3A on31106d4e. PLANNING remains a developer/planner prototype; SPEC audit is separate owed work. No loaded source is removed.",
+      "index": "Owner: planner. Type: skill. Trigger: before designing work or acceptance.\n\nRequired: shared constitution and applicable role limits. Read the children for this task; no skill grants authority. Use the nested code almanac when available, then graph/current bytes to locate consumers. Executable commands belong in declared components.\n\nChildren: establish premises; compare choices; define proof and handoff. Source: approved map 9aba3981; developer 1C/2B/3A on 31106d4e. PLANNING remains a developer/planner prototype; SPEC audit is separate owed work. No loaded source is removed.",
       "requires": [
         "shared"
       ],
@@ -284,7 +284,7 @@
         {
           "id": "build-preserve-declared-scratch-warm-caches-and-ownership",
           "title": "build: preserve declared scratch, warm caches and ownership",
-          "body": "Use marker-verified declared scratch and matched toolchain; undeclared scratch fails loud, never system temp. Isolate lane targets and owned mutable test copies. Keep caches warm; do not clean/rebuild merely for safety. Targeted clean of surprising artifacts obeys active-holder checks.\n\nHeavy runs use declared queue/budgets; light work pools freely. Wait for terminal result, never bypass admission. Use approved resource mint/release and fresh exact PID/UDID/lock checks. Preserve live/dirty/unstamped worktrees, held locks, running containers/attached volumes and live-linked evidence. No broad volume prune or `simctl delete unavailable`. Standing cargo-clean/sweep permission stays within owned scope; never routes around denial.\n\nSource: DL-704/715/723; MACHINE portable safety; hygiene622d66df. Paths/slots/admission algorithms remain components/local data.",
+          "body": "Use marker-verified declared scratch and matched toolchain; undeclared scratch fails loud, never system temp. Isolate lane targets and owned mutable test copies. Keep caches warm; do not clean/rebuild merely for safety. Targeted clean of surprising artifacts obeys active-holder checks.\n\nHeavy runs use declared queue/budgets; light work pools freely. Wait for terminal result, never bypass admission. Use approved resource mint/release and fresh exact PID/UDID/lock checks. Preserve live/dirty/unstamped worktrees, held locks, running containers/attached volumes and live-linked evidence. No broad volume prune or `simctl delete unavailable`. Standing cargo-clean/sweep permission stays within owned scope; never routes around denial.\n\nSource: DL-704/715/723; MACHINE portable safety; hygiene 622d66df. Paths/slots/admission algorithms remain components/local data.",
           "source": "card skill-build-resources-draft; DL-704, DL-715, DL-723"
         },
         {
@@ -355,7 +355,7 @@
         {
           "id": "test-prove-real-boundaries-with-real-data",
           "title": "test: prove real boundaries with real data",
-          "body": "Follow pinned ecosystem practice. Use real storage adapter/bage/data; real configured models where model semantics are tested. A stand-in belongs at a true external boundary with an actually-run real tier. Nothing Hylla builds is accepted only through its substitute.\n\nWire fixtures prove protocol/errors/timeouts, not model quality. Fixture bytes come from exact locked revisions through declared preparation/config; missing fails loud, no local-folder fallback. Preserve graph identities, relative layout and expected keys. Incumbent fixture/guard cutover waits for real consumer proof.\n\nSource: quality “Correctness”; process §8; DL-435/566/726; fixture design9117f597.",
+          "body": "Follow pinned ecosystem practice. Use real storage adapter/bage/data; real configured models where model semantics are tested. A stand-in belongs at a true external boundary with an actually-run real tier. Nothing Hylla builds is accepted only through its substitute.\n\nWire fixtures prove protocol/errors/timeouts, not model quality. Fixture bytes come from exact locked revisions through declared preparation/config; missing fails loud, no local-folder fallback. Preserve graph identities, relative layout and expected keys. Incumbent fixture/guard cutover waits for real consumer proof.\n\nSource: quality “Correctness”; process §8; DL-435/566/726; fixture design 9117f597.",
           "source": "card skill-test-boundaries-draft; DL-435, DL-566, DL-726"
         },
         {
