@@ -21077,3 +21077,26 @@ installs as "Hylla Dev".
 Broken if: a skill overrides a constitution; SPEC is deleted before every requirement has a home; a
 message with a recipient is not delivered; the developer sees receipts for items sent to him; a card
 and its nested items need more than one write call.
+
+## DL-732 · BROWSER TESTS RUN IN WEBKIT, THE ENGINE HYLLA SHIPS; A BATCH RUNS ONLY ITS MAPPED SPECS AND THE FULL SET RUNS NIGHTLY; BEFORE MVP AN ACCESSIBILITY FINDING IS A CARD, NOT A BLOCK; AT RELEASE BOTH GO BACK (dev-ruled 2026-10-21: card q-e2e-engine-2026-10-21 "I agree. Take the same model. We NEED this to happen fast now, and any purely accessibility issues are carded and fixed as we go"; "Oh, so we actually need chromium less then?"; "it can't be each pr right now … But, with release, it should be every pr so we KNOW things are good"; "make sure that the prerelease card has the info to change this rule and go back to the hard accessibility issues are a failure")
+
+Amends DL-683 (the full local e2e set before every batch pull request) and, until release, Rule
+Zero item 2's blocking of automated accessibility checks. It does not repeal either at release.
+
+1. **WebKit runs every browser spec** at the phone, tablet and desktop sizes. Chromium runs only the
+   specs that need a Chromium-only tool, each listed with its reason, and the nightly full run.
+2. **Copy, paste and the other tools the developer uses every day are proved by the real-app tier**,
+   in the real app; a daily tool with no real-app check gets one.
+3. **A batch pull request runs only the browser specs the gate map links to its changed paths.** A
+   change to shared code still links to every spec.
+4. **The full browser set runs every night in hosted CI**; a red night becomes a card at once.
+5. **Before MVP, an automated accessibility finding never blocks a pull request or a stable
+   update.** The check still runs, in every place it runs today, and each finding becomes a card,
+   fixed with the next work. One declared setting turns blocking back on.
+6. **At release and after it, every pull request runs the full browser set and accessibility
+   findings block again**, unless a proven method shows that unchanged code cannot break. The
+   release card (7a432ca1) carries both.
+
+Broken if: a batch waits on specs its change does not reach; a red night is not carded; an
+accessibility finding blocks a batch before release, or goes uncarded; a release or later pull
+request ships without the full set and blocking accessibility checks.
