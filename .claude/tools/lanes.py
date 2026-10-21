@@ -1294,7 +1294,7 @@ def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main", o
         raise LaneError(f"{lane} already exists; a job name is never reused while its lane lives")
     with reap.worktrees_lock(repo):
         worktrees._ensure_free(repo, [root, worktrees.common_dir(repo)], None, root,
-                               free or reap.free_bytes, sweep or reap.sweep)
+                               free or reap.free_bytes, sweep)
     install_hooks(repo)
     verdicts = {s: seed_status(root, s, repo, base) for s in sets}
     for s, (state, why) in verdicts.items():
@@ -1314,7 +1314,7 @@ def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main", o
             # seed lock, so a slow sweep cannot stall a refresh's swap.
             try:
                 worktrees._ensure_free(repo, [root, worktrees.common_dir(repo)], None, root,
-                                       free or reap.free_bytes, sweep or reap.sweep)
+                                       free or reap.free_bytes, sweep)
             except OSError as e:
                 raise LaneError(f"free-space check: {e}") from e
             with _seed_lock(root, exclusive=False):
@@ -1721,7 +1721,7 @@ def new_foreign(repo, job, root=None, base=FOREIGN_BASE, owner=None, home=None, 
     sha = _git(repo, "rev-parse", "--verify", f"{base}^{{commit}}").strip()
 
     def home_sweep(**kw):
-        return (sweep or reap.sweep)(**{**kw, "repo": home, "hold_worktrees_lock": True})
+        return (sweep or reap.sweep_all)(**{**kw, "repo": home, "hold_worktrees_lock": True})
 
     with reap.worktrees_lock(repo):
         try:

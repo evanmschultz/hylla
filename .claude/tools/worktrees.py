@@ -129,7 +129,8 @@ def _ensure_free(repo, paths, env, tmp_root, free, sweep):
     need = reap.min_free_bytes(env)
     if all(free(p) >= need for p in paths):
         return
-    report = sweep(root=tmp_root, repo=repo, env=env, hold_worktrees_lock=False)
+    report = (sweep or reap.sweep_all)(root=tmp_root, repo=repo, env=env,
+                                       hold_worktrees_lock=False)
     failed = report.get("failed", [])
     for path, size, why in report["deleted"]:
         print(f"disk guard sweep: deleted {path} ({reap._gib(size)}): {why}", file=sys.stderr)
@@ -173,7 +174,7 @@ def create(repo, job, base="HEAD", pid=None, tmp_root=None, env=None, free=None,
     with _locked(repo):
         try:
             _ensure_free(repo, [scratch, common_dir(repo)], env, tmp_root,
-                         free or reap.free_bytes, sweep or reap.sweep)
+                         free or reap.free_bytes, sweep)
         except (reap.ReapError, OSError) as e:
             raise WorktreeError(str(e)) from e
         _git(repo, "worktree", "add", "--lock", "--reason", reason, "--no-track",

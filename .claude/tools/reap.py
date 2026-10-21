@@ -1945,6 +1945,16 @@ def sweep_devices(dry_run=False):
     return devices.sweep(dry_run=dry_run)
 
 
+def sweep_all(**kw):
+    """`sweep`, then the device arm with the same dry run: what an automatic sweep runs, so a lane
+    mint short of disk also deletes orphaned simulators and act containers, as the CLI does."""
+    report = sweep(**kw)
+    if sweep_devices(kw.get("dry_run", False)):
+        report["notes"].append("the devices sweep (simulators, act containers) failed; its "
+                               "lines above say which")
+    return report
+
+
 SCHEDULE_LABEL = "io.hylla.reap-sweep"
 # Hourly: a lane mint sweeps only when free space is already under the floor, so space came back
 # only when someone ran `land.py` by hand.
