@@ -143,6 +143,9 @@ impl CardPin {
         card_id: Option<&str>,
         agent_id: Option<&str>,
     ) -> Result<(), CardToolError> {
+        if let Some(card_id) = card_id {
+            check_card_key(tool, "card_id", card_id)?;
+        }
         if let Some(card_id) = card_id
             && card_id != self.card_id
         {
@@ -191,6 +194,20 @@ pub(crate) fn reach<'a>(
     caller: BoardCaller<'a>,
     named: Option<&'a str>,
 ) -> Result<&'a str, CardToolError> {
+    if let Some(key) = named {
+        check_card_key(
+            tool,
+            if matches!(
+                tool,
+                "hylla_card_get" | "hylla_card_ask" | "hylla_card_batch" | "hylla_question_ask"
+            ) {
+                "card_id"
+            } else {
+                "card_key"
+            },
+            key,
+        )?;
+    }
     let card = match (caller, named) {
         (BoardCaller::Agent(pin), named) => {
             pin.admit(tool, named, None)?;
@@ -282,6 +299,13 @@ pub(crate) enum CardToolError {
     /// The named id is not a card in work.db.
     #[error("`{tool}` refused: card `{card_id}` does not exist in work.db")]
     CardNotFound { tool: &'static str, card_id: String },
+    #[error("`{tool}` refused: `{field}`: this is a node id; pass the card key {card_key}")]
+    CardKeyIsNodeId {
+        tool: &'static str,
+        field: &'static str,
+        node_id: String,
+        card_key: String,
+    },
     /// No card has the named key and more than one key begins with it, so
     /// which card is meant is not decidable.
     #[error(
@@ -780,6 +804,7 @@ impl CardToolError {
             Self::AuthorNotNamed { .. } => "author-not-named",
             Self::PinArgWithoutPin { .. } => "pin-arg-without-pin",
             Self::CardNotFound { .. } => "card-not-found",
+            Self::CardKeyIsNodeId { .. } => "card-key-is-node-id",
             Self::CardKeyAmbiguous { .. } => "card-key-ambiguous",
             Self::OrchOnly { tool, .. } if is_board_state_write(tool) => BOARD_WRITE_FORBIDDEN,
             Self::OrchOnly { .. } => "settings-admin-forbidden",
@@ -854,6 +879,17 @@ impl CardToolError {
                 let mut data = serde_json::json!({ "hylla_error": self.code() });
                 if let Some((field, value)) = self.refused_value() {
                     data[field] = serde_json::Value::String(value);
+                }
+                if let Self::CardKeyIsNodeId {
+                    field,
+                    node_id,
+                    card_key,
+                    ..
+                } = self
+                {
+                    data["field"] = serde_json::json!(field);
+                    data["node_id"] = serde_json::json!(node_id);
+                    data["card_key"] = serde_json::json!(card_key);
                 }
                 if let Self::CardKeyAmbiguous { matches, .. } = self {
                     data["matches"] = serde_json::json!(matches);
@@ -2793,6 +2829,20 @@ fn write_number(at: Snapshot) -> i64 {
     at.value() / Snapshot::SCALE
 }
 
+fn check_card_key(tool: &'static str, field: &'static str, key: &str) -> Result<(), CardToolError> {
+    let id = super::search::parse_node_id(key);
+    if WorkNodeKind::of_id(&id) == Some(WorkNodeKind::Card) {
+        let (_, card_key) = id.as_str().rsplit_once('/').expect("typed work card id");
+        return Err(CardToolError::CardKeyIsNodeId {
+            tool,
+            field,
+            node_id: id.to_string(),
+            card_key: card_key.to_owned(),
+        });
+    }
+    Ok(())
+}
+
 /// Every card key at HEAD, archived ones included.
 async fn card_keys(work: &WorkGraph) -> Result<Vec<String>, WorkError> {
     let rows: Vec<hylla_model::Node> = work
@@ -2817,6 +2867,17 @@ fn resolve_key<'k>(
     keys: impl IntoIterator<Item = &'k str>,
     named: &str,
 ) -> Result<String, CardToolError> {
+    check_card_key(
+        tool,
+        if tool == "hylla_board_get" {
+            "card_ids[]"
+        } else if tool == "hylla_card_children" {
+            "card_key"
+        } else {
+            "card_id"
+        },
+        named,
+    )?;
     let not_found = || CardToolError::CardNotFound {
         tool,
         card_id: named.to_owned(),
@@ -3433,6 +3494,9 @@ impl HyllaServer {
             return Err(CardToolError::ZeroLimit { tool: TOOL });
         }
         let caller = self.board_caller(TOOL)?;
+        if let Some(cursor) = &params.cursor {
+            check_card_key(TOOL, "cursor", cursor)?;
+        }
         let key = self.reached_card_key(work, TOOL, &params.card_key).await?;
         let parent = self.existing_card(work, TOOL, &key).await?;
         let head = work.head().await.map_err(work_err)?;
@@ -3603,6 +3667,9 @@ impl HyllaServer {
         } = send;
         let work = self.work_for(tool)?;
         let caller = self.board_caller(tool)?;
+        if let Some(card_id) = &params.card_id {
+            check_card_key(tool, "card_id", card_id)?;
+        }
         if let BoardCaller::Agent(pin) = caller {
             if escalate {
                 return Err(CardToolError::EscalateOrchOnly {
@@ -3934,6 +4001,12 @@ impl HyllaServer {
     ) -> Result<CreateStep, CardToolError> {
         const TOOL: &str = "hylla_card_create";
         let refuse = |source| CardToolError::refused_or_work(TOOL, source);
+        if let Some(key) = &card_key {
+            check_card_key(TOOL, "card_id", key)?;
+        }
+        if let Some(key) = &parent_card_key {
+            check_card_key(TOOL, "parent_card_id", key)?;
+        }
         // The new card joins its parent's thread, so naming a parent is a write
         // on the parent and must reach it.
         let parent_card_key = match parent_card_key {
@@ -4260,6 +4333,29 @@ impl HyllaServer {
         author: &str,
         item: BoardBatchItem,
     ) -> Result<BoardStep, CardToolError> {
+        match &item {
+            BoardBatchItem::Create {
+                card_key,
+                parent_card_key,
+                ..
+            } => {
+                if let Some(key) = card_key {
+                    check_card_key(item.tool(), "card_key", key)?;
+                }
+                if let Some(key) = parent_card_key {
+                    check_card_key(item.tool(), "parent_card_key", key)?;
+                }
+            }
+            BoardBatchItem::Move { card_key, .. }
+            | BoardBatchItem::Archive { card_key }
+            | BoardBatchItem::Unarchive { card_key }
+            | BoardBatchItem::Ask { card_key, .. }
+            | BoardBatchItem::Comment { card_key, .. }
+            | BoardBatchItem::Outcome { card_key, .. }
+            | BoardBatchItem::Attach { card_key, .. } => {
+                check_card_key(item.tool(), "card_key", card_key)?
+            }
+        }
         match item {
             BoardBatchItem::Create {
                 card_key,
@@ -4884,6 +4980,7 @@ impl HyllaServer {
         params: CardReparentParams,
     ) -> Result<CardStateOutput, CardToolError> {
         const TOOL: &str = "hylla_card_reparent";
+        check_card_key(TOOL, "parent_card_key", &params.parent_card_key)?;
         let (key, mut card, author) = self
             .board_card(TOOL, &params.card_key, &params.author)
             .await?;
@@ -5396,6 +5493,7 @@ impl HyllaServer {
         params: CardAckParams,
     ) -> Result<CardAckOutput, CardToolError> {
         const TOOL: &str = "hylla_card_ack";
+        check_card_key(TOOL, "card_key", &params.card_key)?;
         let channel = self
             .board_channel
             .as_ref()
@@ -5909,6 +6007,11 @@ impl HyllaServer {
     ) -> Result<WireLinks, CardToolError> {
         if wire.is_empty() {
             return Ok(WireLinks::default());
+        }
+        for link in &wire {
+            if let LinkTargetWire::Card { card_id } = &link.target {
+                check_card_key(tool, "links[].target.card_id", card_id)?;
+            }
         }
         let settings = self
             .settings_db()
@@ -9568,6 +9671,362 @@ mod tests {
                 work.archive_card(&card, author()).await.expect("archive");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn card_key_node_id_runtime_control() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let orch = server(Some(work_graph(&dir).await), None).await;
+        let bare = orch
+            .run_card_get(get(CARD))
+            .await
+            .expect("bare key reads the real store");
+        let full = orch
+            .run_card_get(get(&bare.node_id))
+            .await
+            .expect_err("node id is not a card key");
+        assert!(
+            matches!(full, CardToolError::CardKeyIsNodeId { .. }),
+            "{full:?}"
+        );
+        assert_eq!(
+            orch.run_card_get(get(CARD))
+                .await
+                .expect("read remains unchanged")
+                .node_id,
+            bare.node_id
+        );
+    }
+
+    #[tokio::test]
+    async fn card_node_id_reports_wrong_shape_on_real_store() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let orch = server(Some(work_graph(&dir).await), None).await;
+        let bare = orch.run_card_get(get(CARD)).await.expect("bare key");
+        let err = orch
+            .run_card_get(get(&bare.node_id))
+            .await
+            .expect_err("wrong shape");
+        let wire = rmcp::ErrorData::from(err);
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert_eq!(
+            wire.data.as_ref().expect("data")["hylla_error"],
+            "card-key-is-node-id"
+        );
+        assert!(
+            wire.message
+                .contains(&format!("this is a node id; pass the card key {CARD}")),
+            "{wire:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn card_key_fields_refuse_node_ids_without_writing() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let orch = board_server(&dir).await;
+        let bare = orch.run_card_get(get(CARD)).await.expect("real card");
+        let node = &bare.node_id;
+        let work = orch.work_for("test").expect("work");
+        let before = work.head().await.expect("head").at();
+        let read = orch
+            .hylla_card_get_tool(Parameters(get(node)))
+            .await
+            .err()
+            .expect("wrong shape");
+        assert_eq!(
+            read.data.expect("data")["hylla_error"],
+            "card-key-is-node-id"
+        );
+        let filter = orch
+            .run_board_get(BoardGetParams {
+                card_ids: Some(vec![node.clone()]),
+                ..BoardGetParams::default()
+            })
+            .await
+            .expect_err("wrong filter");
+        assert_eq!(filter.data()["field"], "card_ids[]");
+        for (field, args) in [
+            ("card_key", json!({"card_key": node})),
+            ("cursor", json!({"card_key": CARD, "cursor": node})),
+        ] {
+            let err = orch
+                .run_card_children(serde_json::from_value(args).expect("params"))
+                .await
+                .expect_err("wrong shape");
+            assert_eq!(err.data()["field"], field);
+        }
+        for item in [
+            json!({"op": "create", "card_key": node, "column": "backlog", "title": "t", "body": "b"}),
+            json!({"op": "create", "card_key": "child", "parent_card_key": node, "column": "backlog", "title": "t", "body": "b"}),
+            json!({"op": "move", "card_key": node, "column": "backlog"}),
+            json!({"op": "archive", "card_key": node}),
+            json!({"op": "unarchive", "card_key": node}),
+            json!({"op": "ask", "card_key": node, "title": "t", "body": "b"}),
+            json!({"op": "comment", "card_key": node, "body": "b"}),
+            json!({"op": "outcome", "card_key": node, "body": "b"}),
+            json!({"op": "attach", "card_key": node, "paths": []}),
+        ] {
+            let field = if item.get("parent_card_key").is_some() {
+                "parent_card_key"
+            } else {
+                "card_key"
+            };
+            let err = orch
+                .hylla_board_batch_tool(Parameters(BoardBatchParams {
+                    author: "orch".into(),
+                    items: vec![serde_json::from_value(item).expect("item")],
+                }))
+                .await
+                .err()
+                .expect("wrong shape");
+            assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+            let data = err.data.expect("data");
+            assert_eq!(data["hylla_error"], "card-key-is-node-id");
+            assert_eq!(data["field"], field);
+            assert_eq!(data["card_key"], CARD);
+            assert_eq!(data["node_id"], *node);
+            assert_eq!(data["batch_index"], 0);
+            assert_eq!(work.head().await.expect("head").at(), before, "no write");
+        }
+        let links = vec![LinkWire {
+            key: "target".into(),
+            target: LinkTargetWire::Card {
+                card_id: node.clone(),
+            },
+        }];
+        let err = orch
+            .wire_links("test", work, None, links)
+            .await
+            .err()
+            .expect("nested wrong shape");
+        assert_eq!(err.data()["field"], "links[].target.card_id");
+        assert_eq!(work.head().await.expect("head").at(), before);
+        for (field, named) in [
+            ("card_id", "hylla_card_get"),
+            ("card_key", "hylla_card_move"),
+        ] {
+            for caller in [BoardCaller::Orchestrator, BoardCaller::Agent(&pin())] {
+                let err = reach(named, caller, Some(node)).expect_err("wrong shape");
+                assert_eq!(err.data()["field"], field);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn card_key_single_tool_fields_refuse_before_mutation() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let orch = board_server(&dir).await;
+        let agent = server(Some(work_graph_reopen(&dir).await), Some(pin())).await;
+        let bare = orch.run_card_get(get(CARD)).await.expect("real card");
+        let node = &bare.node_id;
+        let before = orch
+            .work_for("test")
+            .expect("work")
+            .head()
+            .await
+            .expect("head")
+            .at();
+        macro_rules! refuses {
+            ($server:expr, $method:ident, $field:expr, $args:expr) => {{
+                let err = $server
+                    .$method(Parameters(serde_json::from_value($args).expect("params")))
+                    .await
+                    .err()
+                    .expect("wrong shape");
+                assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS, "{err:?}");
+                let data = err.data.as_ref().expect("data");
+                assert_eq!(data["hylla_error"], "card-key-is-node-id", "{err:?}");
+                assert_eq!(data["field"], $field, "{err:?}");
+                assert_eq!(data["card_key"], CARD, "{err:?}");
+                assert_eq!(data["node_id"], *node, "{err:?}");
+                assert_eq!(
+                    orch.work_for("test")
+                        .expect("work")
+                        .head()
+                        .await
+                        .expect("head")
+                        .at(),
+                    before
+                );
+            }};
+        }
+        refuses!(
+            agent,
+            hylla_card_get_tool,
+            "card_id",
+            json!({"card_id": node})
+        );
+        refuses!(
+            agent,
+            hylla_card_ask_tool,
+            "card_id",
+            json!({"card_id": node, "agent_id": AGENT, "body": "b"})
+        );
+        refuses!(
+            agent,
+            hylla_card_batch_tool,
+            "card_id",
+            json!({"card_id": node, "agent_id": AGENT, "items": []})
+        );
+        for server in [&orch, &agent] {
+            refuses!(
+                server,
+                hylla_card_comment_tool,
+                "card_id",
+                json!({"card_id": node, "author": "orch", "body": "b"})
+            );
+            refuses!(
+                server,
+                hylla_card_outcome_tool,
+                "card_id",
+                json!({"card_id": node, "author": "orch", "body": "b"})
+            );
+            refuses!(
+                server,
+                hylla_card_comment_tool,
+                "card_key",
+                json!({"card_key": node, "body": "b"})
+            );
+            refuses!(
+                server,
+                hylla_card_outcome_tool,
+                "card_key",
+                json!({"card_key": node, "body": "b"})
+            );
+        }
+        refuses!(
+            orch,
+            hylla_card_create_tool,
+            "card_id",
+            json!({"card_id": node, "author": "orch", "column": "backlog", "title": "t", "body": "b"})
+        );
+        refuses!(
+            orch,
+            hylla_card_create_tool,
+            "parent_card_id",
+            json!({"card_id": "child", "parent_card_id": node, "author": "orch", "column": "backlog", "title": "t", "body": "b"})
+        );
+        refuses!(
+            orch,
+            hylla_card_move_tool,
+            "card_key",
+            json!({"card_key": node, "author": "orch", "column": "backlog"})
+        );
+        refuses!(
+            orch,
+            hylla_card_archive_tool,
+            "card_key",
+            json!({"card_key": node, "author": "orch"})
+        );
+        refuses!(
+            orch,
+            hylla_card_unarchive_tool,
+            "card_key",
+            json!({"card_key": node, "author": "orch"})
+        );
+        refuses!(
+            orch,
+            hylla_card_pin_tool,
+            "card_key",
+            json!({"card_key": node, "author": "orch", "pinned": true})
+        );
+        refuses!(
+            orch,
+            hylla_card_edit_tool,
+            "card_key",
+            json!({"card_key": node, "author": "orch", "body": "b"})
+        );
+        refuses!(
+            orch,
+            hylla_card_style_tool,
+            "card_key",
+            json!({"card_key": node, "author": "orch"})
+        );
+        refuses!(
+            orch,
+            hylla_card_reparent_tool,
+            "card_key",
+            json!({"card_key": node, "author": "orch", "parent_card_key": ""})
+        );
+        refuses!(
+            orch,
+            hylla_card_reparent_tool,
+            "parent_card_key",
+            json!({"card_key": CARD, "author": "orch", "parent_card_key": node})
+        );
+        refuses!(
+            orch,
+            hylla_card_history_tool,
+            "card_key",
+            json!({"card_key": node})
+        );
+        refuses!(
+            orch,
+            hylla_card_delete_tool,
+            "card_key",
+            json!({"card_key": node, "version": bare.version, "thread": []})
+        );
+        refuses!(
+            orch,
+            hylla_card_ack_tool,
+            "card_key",
+            json!({"card_key": node, "item_id": "unused"})
+        );
+        refuses!(
+            orch,
+            hylla_card_attach_tool,
+            "card_key",
+            json!({"card_key": node, "author": "orch", "paths": []})
+        );
+        refuses!(
+            orch,
+            hylla_question_ask_tool,
+            "card_id",
+            json!({"card_id": node, "author": "orch", "title": "t", "body": "b"})
+        );
+        let links = json!([{"key": "target", "target": {"kind": "card", "card_id": node}}]);
+        refuses!(
+            orch,
+            hylla_card_comment_tool,
+            "links[].target.card_id",
+            json!({"card_key": CARD, "author": "orch", "body": "b", "links": links})
+        );
+        refuses!(
+            orch,
+            hylla_card_outcome_tool,
+            "links[].target.card_id",
+            json!({"card_key": CARD, "author": "orch", "body": "b", "links": links})
+        );
+        assert_eq!(
+            orch.run_card_get(get(CARD))
+                .await
+                .expect("still readable")
+                .node_id,
+            *node
+        );
+    }
+
+    #[test]
+    fn card_key_shape_does_not_classify_arbitrary_slashes_or_other_node_fields() {
+        for key in [
+            "path/card/key",
+            "hylla.work@main/card/",
+            "hylla.work@main/card/key/extra",
+            "card/key",
+            "ordinary",
+            "",
+        ] {
+            check_card_key("test", "card_key", key).expect("not a full work card id");
+        }
+        for key in ["hylla.work@main/card/key", "hylla.work@main/card/ключ"] {
+            let err = check_card_key("test", "card_key", key).expect_err("typed work card id");
+            assert_eq!(err.code(), "card-key-is-node-id");
+        }
+        let raw = "hylla.work@main/card/card-a";
+        let refs = parse_work_refs(vec![raw.into()]);
+        assert_eq!(refs, vec![super::super::search::parse_node_id(raw)]);
     }
 
     fn get(card_id: &str) -> CardGetParams {
