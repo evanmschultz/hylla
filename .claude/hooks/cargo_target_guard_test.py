@@ -153,6 +153,10 @@ def decide(command, tool="Bash", env=None, cwd=None):
 
 
 DENIED = [
+    # An info flag with anything else, or past `--`, is the subcommand's own run: it may build.
+    "cargo mutants --version --in-place",
+    "cargo run -- --version",
+    "cargo run --release --help-me",
     f"CARGO_TARGET_DIR={OUTSIDE}/tgt cargo build",
     f"env CARGO_TARGET_DIR={OUTSIDE}/rt cargo nextest run -p hylla-model",
     f"cd /somewhere && CARGO_TARGET_DIR={OUTSIDE}/gate cargo test",
@@ -340,6 +344,12 @@ ALLOWED = [
     "cargo +stable fmt --all",
     "cargo-fmt --all",
     "cargo --version",
+    # A subcommand asked only for its version or help builds nothing.
+    "cargo mutants --version",
+    "cargo +stable nextest -V",
+    "cargo build --help",
+    "cargo-mutants --version",
+    "cargo clippy -h",
     f'bash -c "CARGO_TARGET_DIR={LANE} cargo build"',
     "bash /some/gate.sh",
 
@@ -445,6 +455,8 @@ CORES = os.cpu_count() or 1
 OK, OVER = 1, CORES + 1
 IN = f"CARGO_TARGET_DIR={LANE}"
 JOBS_DENIED = [
+    f"{IN} cargo mutants --version --in-place",
+    f"{IN} cargo run -- --version",
     f"{IN} cargo build",
     f"{IN} cargo test",
     f"{IN} cargo check --workspace --all-targets",
@@ -574,6 +586,9 @@ JOBS_ALLOWED = [
     "cargo fmt --all -- --check",
     "cargo --version",
     "cargo-fmt --all",
+    f"{IN} cargo mutants --version",
+    f"{IN} cargo-mutants --version",
+    f"{IN} cargo nextest --help",
     "rg -n CARGO_BUILD_JOBS .",
     'git commit -m "fix(guard): cargo build needs CARGO_BUILD_JOBS"',
 ]

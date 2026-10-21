@@ -56,6 +56,18 @@ class Guard(unittest.TestCase):
                         'python3 -B lanes_test.py', 'cargo --version'):
             self.assertIsNone(queue_guard.reason(command, False), command)
 
+    def test_a_version_or_help_flag_alone_is_not_heavy(self):
+        for command in ('cargo mutants --version', 'cargo nextest -V', 'cargo build --help',
+                        'cargo-mutants --version', 'cargo +stable clippy -h',
+                        'python3 -B .claude/tools/lanes.py sim --help',
+                        'python3 -B .claude/tools/lanes.py app -h'):
+            with self.subTest(command=command):
+                self.assertIsNone(queue_guard.reason(command, False))
+        for command in ('cargo mutants --version --in-place', 'cargo run -- --version',
+                        'python3 -B .claude/tools/lanes.py sim job --help'):
+            with self.subTest(command=command):
+                self.assertIsNotNone(queue_guard.reason(command, True))
+
     def test_wrapper_and_background(self):
         command = 'python3 -B .claude/tools/lanes.py run arbitrary-job -- cargo test'
         self.assertIsNone(queue_guard.reason(command, True))

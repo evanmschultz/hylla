@@ -122,10 +122,14 @@ def reason(command, background, subagent=False, cwd=None):
                 else:
                     heavy.append(argv)
                 return True
-            if rest and (rest[0] in HEAVY['lane_actions'] or rest[:2] == ['seed', 'refresh']):
+            # A verb asked only for its help prints and exits.
+            if rest and (rest[0] in HEAVY['lane_actions'] or rest[:2] == ['seed', 'refresh']) \
+                    and rest[1:] not in (['--help'], ['-h']):
                 heavy.append(argv)
                 return True
-        if base == 'cargo' or base.startswith('cargo-'):
+        if (base == 'cargo' or base.startswith('cargo-')) and shell.info_only(base, args):
+            pass
+        elif base == 'cargo' or base.startswith('cargo-'):
             # Options with values are deliberately conservative: queue rather than guess.
             words = [a for a in args if not a.startswith('-')]
             if base != 'cargo' or not (words and words[0] in HEAVY['cargo_light']) \

@@ -224,6 +224,29 @@ def summary_is_short_and_silent_when_clean():
         fail(f"details must show {sl.SHOWN} and count the rest: {text}")
 
 
+def a_large_fseventsd_is_on_the_line_with_its_fix():
+    """The scan reads fseventsd's memory; over the limit the line carries the warning verbatim."""
+    warn = "fseventsd uses 15.0 GiB (over 2): `sudo killall fseventsd` frees it; his call"
+    bare, main = layout()
+
+    def unreadable():
+        raise sl.ReapError("ps: unreadable")
+    try:
+        found = sl.collect(main, bare / "lanes", fseventsd=lambda: warn)
+        if found.get("warnings") != [warn]:
+            fail(f"the scan did not carry the fseventsd warning: {found}")
+        if warn not in sl.summary(found) or warn not in sl.details(found):
+            fail(f"the line or the details lack it: {sl.summary(found)!r}")
+        quiet = sl.collect(main, bare / "lanes", fseventsd=lambda: None)
+        if quiet.get("warnings") or sl.summary(quiet) != "":
+            fail(f"control: a small fseventsd still shows: {quiet}")
+        broken = sl.collect(main, bare / "lanes", fseventsd=unreadable)
+        if not any("fseventsd unreadable" in w for w in broken.get("warnings", [])):
+            fail(f"an unreadable fseventsd must say so, never read as small: {broken}")
+    finally:
+        shutil.rmtree(bare, True)
+
+
 def run_main(*argv: str, stdin: bytes = b"") -> tuple[int, str]:
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
@@ -515,9 +538,13 @@ def an_old_python3_still_renders_the_line():
 
 
 def main():
+    # This machine's fseventsd is not the suite's state: an exact line would change with it. Its
+    # own case hands `collect` a reader; the detached refresh's case checks only the junk count.
+    sl.fseventsd_now = lambda: None
     for case in (an_old_python3_still_renders_the_line,tree_junk, image_inside_a_kept_ignored_dir, test_runner_output_is_not_junk,
                  bare_root_junk, lanes_are_judged_by_idleness, unlanded_lanes_are_counted,
-                 summary_is_short_and_silent_when_clean, main_end_to_end,
+                 summary_is_short_and_silent_when_clean, a_large_fseventsd_is_on_the_line_with_its_fix,
+                 main_end_to_end,
                  the_render_never_runs_git, the_detached_refresh_writes_the_cache_once,
                  evidence_is_not_junk, an_old_count_says_how_old,
                  an_unnamed_main_checkout_says_so_and_keeps_his_line,
