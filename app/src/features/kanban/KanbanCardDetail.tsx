@@ -3582,6 +3582,66 @@ export function KanbanCardDetail({
     const tall = el !== null && el.offsetHeight > cardBody.clientHeight;
     el?.scrollIntoView?.({ block: tall ? "start" : "nearest" });
   });
+  useEffect(() => {
+    const dock = panel?.querySelector<HTMLElement>("[data-card-dock]");
+    if (
+      cardBody === null ||
+      dock == null ||
+      typeof ResizeObserver === "undefined"
+    )
+      return;
+    const heading =
+      replyTo === null
+        ? null
+        : ([...cardBody.querySelectorAll<HTMLElement>("[data-question-id]")]
+            .find((el) => el.dataset.questionId === replyTo.id)
+            ?.querySelector("h3") ?? null);
+    const measure = () => {
+      const body = cardBody.getBoundingClientRect();
+      const question = heading?.getBoundingClientRect();
+      return {
+        height: cardBody.clientHeight,
+        dockHeight: dock.getBoundingClientRect().height,
+        questionVisible:
+          question !== undefined &&
+          question.height > 0 &&
+          question.top >= body.top - 0.5 &&
+          question.bottom <= body.bottom + 0.5,
+        atEnd:
+          cardBody.scrollHeight - cardBody.scrollTop - cardBody.clientHeight <=
+          1,
+      };
+    };
+    let before = measure();
+    const onScroll = () => {
+      // A resize can dispatch a scroll before its observer reports it.
+      if (cardBody.clientHeight === before.height) before = measure();
+    };
+    const observer = new ResizeObserver(() => {
+      const now = measure();
+      if (now.height < before.height && now.dockHeight > before.dockHeight) {
+        if (heading !== null && before.questionVisible) {
+          const body = cardBody.getBoundingClientRect();
+          const question = heading.getBoundingClientRect();
+          // Keep the question, not the end of its long thread, under the eye.
+          if (question.bottom > body.bottom)
+            cardBody.scrollTop += question.bottom - body.bottom;
+          else if (question.top < body.top)
+            cardBody.scrollTop += question.top - body.top;
+        } else if (heading === null && before.atEnd) {
+          cardBody.scrollTop = cardBody.scrollHeight - cardBody.clientHeight;
+        }
+      }
+      before = measure();
+    });
+    cardBody.addEventListener("scroll", onScroll);
+    observer.observe(cardBody);
+    observer.observe(dock);
+    return () => {
+      observer.disconnect();
+      cardBody.removeEventListener("scroll", onScroll);
+    };
+  }, [panel, cardBody, replyTo?.id]);
   const head = useCardHeader(panel, cardId);
   useTouchOutsidePutsKeyboardAway(panel);
   useLayoutEffect(() => {
@@ -3937,7 +3997,6 @@ export function KanbanCardDetail({
                 )}
               </p>
             </div>
-            {/* Card routing stays reachable when short panels hide secondary metadata. */}
             <div
               id={`${detailsId}-routing`}
               data-card-head-routing=""
@@ -4076,7 +4135,10 @@ export function KanbanCardDetail({
               in its thread has them, then whom it was sent to as it was
               made. */}
             <div className="flex flex-col gap-1">
-              <div className="flex min-h-(--touch-target) min-w-0 flex-wrap items-center gap-x-1">
+              <div
+                data-card-made-by=""
+                className="flex min-h-(--touch-target) min-w-0 flex-wrap items-center gap-x-1"
+              >
                 <p
                   data-card-author=""
                   className="min-w-0 text-small text-muted-foreground wrap-anywhere"

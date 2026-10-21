@@ -495,6 +495,14 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
       detail.getByRole("button", { name: "Send reply" }),
     ).toBeEnabled();
     await typeLines(page, true);
+    await expect(detail).toHaveAttribute("data-card-tight", "");
+    const routing = detail.getByRole("button", {
+      name: "Change who gets this card",
+      includeHidden: true,
+    });
+    await expect(routing).toBeHidden();
+    await routing.evaluate((button: HTMLButtonElement) => button.focus());
+    await expect(box).toBeFocused();
     await page.screenshot({
       path: testInfo.outputPath(
         `phone-typing-150-title-typed-${testInfo.project.name}.png`,
@@ -509,6 +517,14 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     await expect(detail).toHaveAttribute("data-card-head", "shown");
     await expect(detail.getByText(/^In /)).toBeVisible();
     await expect.poll(titleLines).toBeGreaterThanOrEqual(1.9);
+    await expect(routing).toBeVisible();
+    await routing.focus();
+    await expect(routing).toBeFocused();
+    await page.screenshot({
+      path: testInfo.outputPath(
+        `phone-typing-150-title-restored-${testInfo.project.name}.png`,
+      ),
+    });
     const headerKeys = detail.locator('[data-slot="card-header"] button');
     expect(
       await headerKeys.evaluateAll((keys) => {
@@ -523,7 +539,12 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
           .filter((k) => k.getClientRects().length > 0)
           .map((k) => k.getAttribute("aria-label") ?? said(k).trim());
       }),
-    ).toEqual(["Back", (await title.textContent()) ?? "", "Card actions"]);
+    ).toEqual([
+      "Back",
+      (await title.textContent()) ?? "",
+      "Card actions",
+      "Change who gets this card",
+    ]);
     for (const key of await headerKeys.filter({ visible: true }).all())
       await expect(key).toBeInViewport();
     await expect(page.locator('[role="alert"]')).toHaveCount(0);
