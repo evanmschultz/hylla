@@ -1402,8 +1402,23 @@ def expand_aliases(args, cwd, assigned):
     raise Undecidable(f"aliases nested deeper than {MAX_DEPTH} levels")
 
 
+# Asked alone of a subcommand (`cargo mutants --version`, `cargo build --help`), each prints and
+# exits: nothing is built. With any other word, or past `--`, it is the subcommand's own run.
+INFO_FLAGS = frozenset({"--version", "-V", "--help", "-h"})
+
+
+def info_only(name, args):
+    """Whether this cargo invocation only asks a subcommand for its version or help."""
+    if name.startswith("cargo-"):
+        return len(args) == 1 and args[0] in INFO_FLAGS
+    if name != "cargo":
+        return False
+    sub, k = _subcommand(args)
+    return sub is not None and len(args) == k + 2 and args[k + 1] in INFO_FLAGS
+
+
 def _read_only(name, args):
-    if name in READ_ONLY_BINS:
+    if name in READ_ONLY_BINS or info_only(name, args):
         return True
     if name != "cargo":
         return False
@@ -1414,6 +1429,8 @@ def _read_only(name, args):
 def _compiles(name, args):
     """Whether this invocation can start rustc. An unknown subcommand counts: an external
     `cargo-<x>` may build, and refusing a command that does not costs one assignment."""
+    if info_only(name, args):
+        return False
     if name != "cargo":
         return name not in READ_ONLY_BINS and name[len("cargo-"):] not in OWN_FLAG_EXTERNALS
     sub, _ = _subcommand(args)
