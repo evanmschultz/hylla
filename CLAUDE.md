@@ -6,6 +6,13 @@
 > hard blocker · a destructive or outward-facing action outside the approved flow · a verdict needing
 > his ruling · the work being complete and proven.
 >
+> **THE HANDOFF IS A BOARD CARD, WRITTEN BEFORE EVERY COMPACTION — NEVER SKIPPED.** At the
+> handoff mod's FIRST reminder, stop other work: write the `HANDOFF (<session>): …` card (Running,
+> addressed so it pages no one), read it back, then go on. After a compaction, read the handoff
+> from the board, check it against git and the board, then archive it. Never let the window reach
+> its limit without a saved handoff; if the card is missing, say so on the board before rebuilding
+> state from anything else.
+>
 > **WORK RUNS AS CLAUDE CODE WORKFLOWS**, designed by Claude Code's own best practice. What this
 > repository adds is in `HYLLA.md` §4 — model and effort per agent, the verify stage, and who rules a
 > fork. Cascade is retired (DL-355): its personas and skill are gone.
