@@ -134,7 +134,7 @@ fn local_close_ends_descendants_in_own_job_group() {
 }
 
 #[test]
-fn local_close_ends_descendants_in_own_session() {
+fn local_close_keeps_descendants_that_left_the_terminal_session() {
     close_tree("own-session", false);
 }
 
@@ -149,7 +149,7 @@ fn daemon_close_ends_descendants_in_own_job_group() {
 }
 
 #[test]
-fn daemon_close_ends_descendants_in_own_session() {
+fn daemon_close_keeps_descendants_that_left_the_terminal_session() {
     close_tree("own-session", true);
 }
 
@@ -300,8 +300,17 @@ fn close_tree(mode: &str, daemon_backed: bool) {
         .iter_mut()
         .map(|p| (p.pid, p.exited_within(Duration::from_secs(2))))
         .collect();
+    let detached = mode == "own-session";
     assert!(
-        shell_exited && descendants.iter().all(|(_, gone)| *gone),
+        shell_exited && descendants.iter().all(|(_, gone)| *gone != detached),
         "close NOTE_EXIT daemon={daemon_backed} mode={mode}: shell {sid}={shell_exited}, descendants={descendants:?}"
     );
+    if detached {
+        for process in &owned {
+            assert_eq!(born(process.pid), Some(process.started));
+            // SAFETY: getsid reads this nonce-bound fixture process only.
+            assert_eq!(unsafe { libc::getsid(process.pid) }, process.sid);
+        }
+    }
+    drop(owned);
 }
