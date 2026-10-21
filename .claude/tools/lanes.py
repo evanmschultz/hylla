@@ -21,7 +21,7 @@
     python3 -B lanes.py hooks install|check           the after-merge hooks (`new` installs them)
     python3 -B lanes.py gate-backend --checkout <dir> [--base main]
                                                        `shared` for a front-end-only checkout
-    python3 -B lanes.py gate-tier real-app|e2e --checkout <dir> [--base main] [--filter E]
+    python3 -B lanes.py gate-tier real-app|e2e|browser-guard --checkout <dir> [--base main] [--filter E]
                                                        the gate tier on <base>'s prebuilt binaries
     python3 -B lanes.py shared-e2e [--base main]     build <base>'s e2e binaries if <base> moved
                                                        or one is missing; print their dir, for a
@@ -2138,8 +2138,26 @@ def _serve_front_end(app_dir, log):
 E2E_ARGV = ["pnpm", "test:e2e"]
 
 
+def map_browser_guard_argv(checkout):
+    target = os.environ.get("CARGO_TARGET_DIR")
+    checkout, target = MAP_AT or (checkout, target)
+    if not target:
+        raise LaneError("asking the gate map needs CARGO_TARGET_DIR")
+    result = subprocess.run(["cargo", "xtask", "gate-plan", "--browser-guard-argv"],
+                            cwd=checkout, env=cargo_env(target), capture_output=True, text=True)
+    if result.returncode:
+        raise LaneError(f"browser guard declaration failed ({result.returncode}): {result.stderr}")
+    try:
+        argv = json.loads(result.stdout)
+    except ValueError as error:
+        raise LaneError(f"invalid browser guard declaration: {error}") from error
+    if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and a for a in argv):
+        raise LaneError("browser guard declaration must be a nonempty argv")
+    return argv
+
+
 def gate_tier(repo, checkout, tier, root=None, base="main", filter_expr=None, out=None):
-    """Run the gate's `real-app` or `e2e` tier for `checkout` on `base`'s shared prebuilt binaries,
+    """Run a gate tier for `checkout` on `base`'s shared prebuilt binaries,
     compiling no Rust. Refuses a checkout whose Rust differs from `base`'s tip. Returns the tier's
     exit code; each run works on its own clones of the shared outputs, so a rebuild for a newer
     commit never changes a binary under it."""
@@ -2175,16 +2193,17 @@ def gate_tier(repo, checkout, tier, root=None, base="main", filter_expr=None, ou
             _say(f"real-app on {base}'s prebuilt wdio build and tests ({why}); front end at {url}")
             return subprocess.run(argv, cwd=crate, env=env, stdout=out,
                                   stderr=subprocess.STDOUT if out else None).returncode
-        if tier == "e2e":
+        if tier in ("e2e", "browser-guard"):
+            argv = map_browser_guard_argv(checkout) if tier == "browser-guard" else E2E_ARGV
             bins = shared_e2e(repo, root, base)
             with _dir_lock(os.path.join(root, SHARED_E2E), exclusive=False):
                 for name, _, _ in E2E_BINS:
                     _replace_with_clone(os.path.join(bins, name), os.path.join(run, name))
-            _say(f"e2e on {base}'s prebuilt binaries ({why}): {E2E_PREBUILT_VAR}={run}")
-            return subprocess.run(E2E_ARGV, cwd=os.path.join(checkout, "app"),
+            _say(f"{tier} on {base}'s prebuilt binaries ({why}): {E2E_PREBUILT_VAR}={run}")
+            return subprocess.run(argv, cwd=os.path.join(checkout, "app"),
                                   env=cargo_env(run, {E2E_PREBUILT_VAR: run}), stdout=out,
                                   stderr=subprocess.STDOUT if out else None).returncode
-        raise LaneError(f"no gate tier {tier!r}: real-app or e2e")
+        raise LaneError(f"no gate tier {tier!r}: real-app, e2e or browser-guard")
     finally:
         if server is not None:
             server.terminate()
@@ -4320,7 +4339,7 @@ def main(argv):
     gb.add_argument("--base", default="main")
     gt = sub.add_parser("gate-tier", help="run the gate's real-app or e2e tier for a front-end-only "
                                           "<checkout> on <base>'s prebuilt binaries, no Rust built")
-    gt.add_argument("tier", choices=("real-app", "e2e"))
+    gt.add_argument("tier", choices=("real-app", "e2e", "browser-guard"))
     gt.add_argument("--checkout", required=True)
     gt.add_argument("--base", default="main")
     gt.add_argument("--filter", help="real-app: the nextest filter the recipe runs")

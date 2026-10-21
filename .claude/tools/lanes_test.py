@@ -4567,7 +4567,58 @@ BUDGET_CASES = (budget_is_a_share_of_the_cores_by_holders, budget_caps_a_higher_
                 simulator_boots_take_the_one_boot_slot)
 
 
+def browser_guard_consumes_map_argv_and_preserves_failure():
+    from unittest.mock import patch
+    from types import SimpleNamespace
+    declared = ["pnpm", "exec", "playwright", "test", "declared-only.spec.ts"]
+    with tempfile.TemporaryDirectory(dir=BOX) as root:
+        with patch.object(lanes.reap, "_root", return_value=root), \
+             patch.object(lanes, "gate_backend", return_value=("shared", "front end")), \
+             patch.object(lanes, "shared_e2e", return_value=root), \
+             patch.object(lanes, "_dir_lock", return_value=contextlib.nullcontext()), \
+             patch.object(lanes, "_replace_with_clone"), \
+             patch.object(lanes, "map_browser_guard_argv", return_value=declared) as source, \
+             patch.object(lanes.subprocess, "run", return_value=SimpleNamespace(returncode=23)) as run:
+            rc = lanes.gate_tier(CHECKOUT, CHECKOUT, "browser-guard", root)
+            assert rc == 23
+            assert run.call_args.args[0] == declared
+            source.assert_called_once_with(os.path.realpath(CHECKOUT))
+            assert lanes.E2E_ARGV == ["pnpm", "test:e2e"]
+
+
+def browser_guard_reads_and_validates_the_map_declaration():
+    from unittest.mock import patch
+    from types import SimpleNamespace
+    declared = ["pnpm", "exec", "playwright", "test", "single-source.spec.ts"]
+    with patch.object(lanes, "MAP_AT", (CHECKOUT, BOX)), \
+         patch.object(lanes.subprocess, "run") as run:
+        run.return_value = SimpleNamespace(returncode=0, stdout=json.dumps(declared))
+        assert lanes.map_browser_guard_argv(CHECKOUT) == declared
+        assert run.call_args.args[0] == ["cargo", "xtask", "gate-plan", "--browser-guard-argv"]
+        for result in [SimpleNamespace(returncode=7, stderr="map failed"),
+                       SimpleNamespace(returncode=0, stdout="not json"),
+                       SimpleNamespace(returncode=0, stdout="[]"),
+                       SimpleNamespace(returncode=0, stdout='[23]')]:
+            run.return_value = result
+            try:
+                lanes.map_browser_guard_argv(CHECKOUT)
+            except lanes.LaneError:
+                pass
+            else:
+                raise AssertionError(f"invalid declaration accepted: {result}")
+
+
+BROWSER_GUARD_CASES = (browser_guard_consumes_map_argv_and_preserves_failure,
+                       browser_guard_reads_and_validates_the_map_declaration)
+
+
 def main():
+    for case in BROWSER_GUARD_CASES:
+        case()
+        print(f"PASS {case.__name__}")
+    if sys.argv[1:] == ["--browser-guard-only"]:
+        print("PASS browser guard: 2 cases")
+        return 0
     for case in LIGHT_REUSE_CASES:
         try:
             case()
