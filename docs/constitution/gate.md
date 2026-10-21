@@ -756,8 +756,9 @@ What the code cannot say for itself:
 `changed [--base <rev>]` (only the jobs the gate map selects) · `list`. The verdict is the
 `CI_JOB_RESULT` token; missing prerequisites refuse before anything runs, and a macOS job on another
 host is a NAMED SKIP.
-**THE CONTAINER RUN IN THE PRE-PUSH HOOK IS RETIRED (DL-440 item 3).** Until MVP a push goes out with
-`git push --no-verify` after `GATE_RESULT: PASS` (DL-436 item 2). Whether the hook is still
+**THE CONTAINER RUN IN THE PRE-PUSH HOOK IS RETIRED (DL-440 item 3).** So `land.py pr` pushes the
+batch branch with `--no-verify` after `GATE_RESULT: PASS` (DL-436 item 2); main is reached only by
+merging that pull request. Whether the hook is still
 in the tree is state: read `.githooks/` and `xtask/src/`.
 Process records live on the board, not in the tree, so CI has no records tier; do not add one.
 **HOSTED CI DOES NOT RUN doctests, `owned-pins`, `xtask size`, the real-app files tier
