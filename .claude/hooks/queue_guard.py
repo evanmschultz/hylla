@@ -97,9 +97,10 @@ def from_main(cwd):
 
 def reason(command, background, subagent=False, cwd=None):
     out = shell.Analysis()
-    heavy, queued = [], []
+    heavy, queued, lane_runs, visited = [], [], [], []
 
     def visit(argv):
+        visited.append(argv)
         base, args = os.path.basename(argv[0]), argv[1:]
         if base.startswith('python') and any(os.path.basename(arg) == 'lanes.py' for arg in args):
             if len(args) < 2 or args[0] != '-B' or os.path.basename(args[1]) != 'lanes.py':
@@ -113,6 +114,7 @@ def reason(command, background, subagent=False, cwd=None):
                 if '--repo'.startswith(option) and len(option) > 2:
                     rest = rest[1:] if equals else rest[2:]
             if rest[:1] == ['run']:
+                lane_runs.append(argv)
                 # `--main` changes only where the command starts; the queue admits it the same.
                 words = rest[2:] if rest[1:2] == ['--main'] else rest[1:]
                 if os.path.realpath(path) not in trusted_runners():
@@ -165,9 +167,27 @@ def reason(command, background, subagent=False, cwd=None):
     if out.stdin_shell:
         return 'Cannot inspect shell input for heavy work; put the entire shell inside the queue. ' + GUIDANCE
     if heavy:
-        runner = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'tools', 'lanes.py'))
+        try:
+            main = worktrees.primary_checkout(_CHECKOUT)
+            runner = os.path.realpath(os.path.join(main, '.claude', 'tools', 'lanes.py'))
+        except (OSError, worktrees.WorktreeError):
+            runner = RUNNER
         verb = ' run --main <job> -- ' if from_main(cwd or os.getcwd()) else ' run <job> -- '
         wrapped = 'python3 -B ' + shlex.quote(runner) + verb + 'bash -c ' + shlex.quote(command)
+        # Only rewrite one literal simple command. Shell operations and expansions must stay
+        # intact; normalized wrapper argv alone cannot reproduce their source semantics.
+        lane = lane_args(heavy[0]) if len(heavy) == 1 else None
+        tokens = shell.lex(command)
+        if lane and heavy[0] in lane_runs and all(
+                isinstance(token, shell.Word) and not token.dynamic and not token.subs
+                and not any(char in token.text for char in '*?[]{}~')
+                and shell._word_value(token, {}) == token.text for token in tokens):
+            source = [token.text for token in tokens]
+            argv = heavy[0]
+            if source == visited[0] and source[-len(argv):] == argv:
+                script = len(source) - len(lane[1]) - 1
+                source[script] = runner
+                wrapped = shlex.join(source)
         return f'Heavy work must use the run queue. Use {wrapped}. ' + GUIDANCE
     if queued and background is not True and not subagent:
         return 'Queued runs must use Bash run_in_background:true. ' + GUIDANCE
