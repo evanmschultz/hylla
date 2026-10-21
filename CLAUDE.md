@@ -37,12 +37,15 @@
 >
 > **NOTIFY HIM ONLY WHEN IT NEEDS HIM (DL-695).** A comment, card or move notifies the developer
 > only when it asks him something or answers his question. Every other write is addressed to the
-> session it is for (`to: ["orch"]` and so on) or sent with `notify: false`. Status goes on the card,
-> silently.
+> session it is for (`to: ["orch"]` and so on); a write for no session is sent with `notify: false`.
+> **Never pass both `to` and `notify: false`**: the session never receives it. Status goes on the
+> card, silently.
 >
 > **MORE THAN TWO QUESTIONS FOR HIM: ONE `Q:` CARD, EACH QUESTION ASKED SEPARATELY ON IT**
-> (`hylla_question_ask`, one per decision), so he answers each with one word. A session without that
-> tool sends its questions to the orchestrator, who asks them.
+> (one `ask` per decision), so he answers each with one word. **Send the card and all its questions in
+> one `hylla_board_batch` call** (the `create` item sets `card_key`, each `ask` names it); several
+> board writes in one turn go in one batch too. A session without that tool sends its questions to
+> the orchestrator, who asks them.
 >
 > **SEARCH THE BOARD BEFORE YOU ASK OR CREATE.** A top-level session (orchestrator, planner,
 > builders) searches with `hylla_board_search` mode `mixed`, so a card is found by meaning as well as
