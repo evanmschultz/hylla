@@ -21100,3 +21100,21 @@ Zero item 2's blocking of automated accessibility checks. It does not repeal eit
 Broken if: a batch waits on specs its change does not reach; a red night is not carded; an
 accessibility finding blocks a batch before release, or goes uncarded; a release or later pull
 request ships without the full set and blocking accessibility checks.
+
+## DL-733 · THREE INGEST CHOICES SPEC LEFT OPEN: A CONTAINER PUBLISHES BEFORE ITS SUMMARY; AN UNRESOLVED IMPORT IS REPORTED, NEVER A STAND-IN; A CONTAINER SITS ONE LEVEL ABOVE WHAT IT HOLDS (dev-ruled 2026-10-21: card q-spec-three-forks-2026-10-21 "Make this a fucking ruling" — the orchestrator rules them, recorded here)
+
+Settles DL-328 vs DL-348 item 6 (what a container does before its summary exists) and DL-348
+item 2's open container level. These are ingest mechanics: their home is the almanac's ingest
+area, never a requirement card.
+
+1. **A container (module, crate, package and above) with no summary yet publishes its structure
+   now**, with no vector and a loud "summary pending" status. It is summarised and embedded once
+   its children and dependencies are. It never embeds its children's raw text.
+2. **An import whose target is not ingested is reported** as an unresolved import with its place.
+   No placeholder node is made. When the target is ingested later, the real node and edge are made
+   then. Hylla never guesses a target (INV-064).
+3. **A container's level is one above the highest level of the units it holds or needs**, a cycle
+   counting as one unit; the artifact is always the highest. Levels still never schedule work.
+
+Broken if: a container waits on a separate summary pass before it publishes, or embeds child text;
+an unresolved import creates any node; a container's level sits below a unit it holds.
