@@ -294,7 +294,6 @@ export default function App() {
     focusPane,
     focusNextPaneInTab,
     splitActivePane,
-    closeActivePane,
     closePaneByLeaf,
     resetWorkspace,
   } = useTabs(getLaunchDir() ? { cwd: getLaunchDir() } : undefined);
@@ -913,6 +912,8 @@ export default function App() {
   );
 
   const {
+    terminalCloseError,
+    handleClosePane,
     pendingCloseTab,
     pendingTerminalCloseTab,
     pendingDeleteTabs,
@@ -924,7 +925,7 @@ export default function App() {
     confirmDeleteClose,
     cancelDeleteClose,
     handlePathDeleted,
-  } = useTabCloseGuards({ tabs, disposeTab });
+  } = useTabCloseGuards({ tabs, disposeTab, disposePane: closePaneByLeaf });
 
   const { pendingAppClose, appCloseError, confirmAppClose, cancelAppClose } =
     // The phone has no quit to ask about: iOS ends the app without asking.
@@ -1255,11 +1256,11 @@ export default function App() {
   const handleCloseTabOrPane = useCallback(() => {
     const t = tabsRef.current.find((x) => x.id === activeId);
     if (t?.kind === "terminal" && leafIds(t.paneTree).length > 1) {
-      closeActivePane(activeId);
+      void handleClosePane(t.activeLeafId);
       return;
     }
     void handleClose(activeId);
-  }, [activeId, closeActivePane, handleClose]);
+  }, [activeId, handleClosePane, handleClose]);
 
   const [zenMode, setZenMode] = useState(false);
 
@@ -2213,6 +2214,14 @@ export default function App() {
               onShowTab={showTab}
               loadBoard={loadNoticeBoard}
             />
+          )}
+          {terminalCloseError !== null && (
+            <div
+              role="alert"
+              className="border-destructive text-destructive border p-3"
+            >
+              {terminalCloseError}
+            </div>
           )}
           <Toaster position="bottom-right" />
           <SettingsSheet />
