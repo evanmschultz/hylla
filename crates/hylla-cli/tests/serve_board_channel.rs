@@ -299,7 +299,7 @@ impl Serve {
     /// launches it: `record` is a persisted mint record naming that serve as its upstream. The
     /// gate runs with an EMPTY `PATH`, so no separate `lagom` can stand in for it.
     fn spawn_behind_gate(record: &Path, data_dir: &Path, no_path: &Path) -> Self {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+        let mut command = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"));
         command.env("HYLLA_DATA_DIR", data_dir).env("PATH", no_path);
         command.args([
             hylla_harness::GATE_SUBCOMMAND,
@@ -976,6 +976,486 @@ async fn with_the_channel_off_nothing_is_declared_or_sent() {
     }
     seen.extend(serve.finish());
     assert!(channel_events(&seen).is_empty(), "sent while off: {seen:?}");
+}
+
+/// Keeps diagnostic children owned through assertion failures as well as normal shutdown.
+struct DiagnosticServe(Option<Serve>);
+
+impl DiagnosticServe {
+    fn command(binary: &Path, data_dir: &Path) -> Command {
+        let mut command = settings_rows::fixture_command(binary);
+        command.env("HYLLA_DATA_DIR", data_dir);
+        command
+    }
+
+    fn spawn(binary: &Path, data_dir: &Path, session: Option<&str>) -> Self {
+        let mut command = Self::command(binary, data_dir);
+        command.arg("serve");
+        if let Some(session) = session {
+            command.args(["--board-channel", session]);
+        }
+        Self(Some(Serve::spawn_command(command)))
+    }
+
+    fn serve(&mut self) -> &mut Serve {
+        self.0.as_mut().expect("diagnostic child owned")
+    }
+
+    fn finish(mut self) {
+        let serve = self.serve();
+        drop(serve.stdin.take());
+        let deadline = Instant::now() + response_ceiling();
+        while serve
+            .child
+            .try_wait()
+            .expect("poll diagnostic child")
+            .is_none()
+        {
+            assert!(Instant::now() < deadline, "diagnostic child did not stop");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let rest = self.0.take().expect("diagnostic child owned").finish();
+        assert!(rest.is_empty(), "unexpected diagnostic output: {rest:?}");
+    }
+}
+
+impl Drop for DiagnosticServe {
+    fn drop(&mut self) {
+        if let Some(mut serve) = self.0.take() {
+            drop(serve.stdin.take());
+            // Cleanup must also run while unwinding; an exited child may reject kill.
+            let _ = serve.child.kill();
+            let _ = serve.child.wait();
+            serve.io.join();
+        }
+    }
+}
+
+impl Fixture {
+    /// No process environment or external database supplies this synthetic template.
+    async fn diagnostic_template(root: &Path, binary: &Path) -> Self {
+        let mut dir = tempfile::Builder::new()
+            .prefix("template-")
+            .tempdir_in(root)
+            .expect("diagnostic template root");
+        dir.disable_cleanup(true);
+        let data_dir = dir.path().join("state");
+        std::fs::create_dir_all(&data_dir).expect("diagnostic template data");
+        let fixture = Self {
+            work_db: Utf8PathBuf::from_path_buf(data_dir.join("work.db")).expect("utf8"),
+            data_dir,
+            _dir: dir,
+        };
+        // Only the baseline executable may initialize the shared source schema.
+        for (key, value) in [
+            ("board.channel", json!({"poll_interval_ms": INTERVAL_MS})),
+            (
+                "board.recipients",
+                json!({"default": [ASKER, "diagnostic-sink"]}),
+            ),
+        ] {
+            let output = DiagnosticServe::command(binary, &fixture.data_dir)
+                .args(["settings", "set", key, &value.to_string()])
+                .output()
+                .expect("baseline settings command");
+            assert!(output.status.success(), "baseline settings: {output:?}");
+        }
+        let mut seed = DiagnosticServe::spawn(binary, &fixture.data_dir, None);
+        seed.serve().initialize();
+        for key in std::iter::once(CARD.to_owned()).chain((0..32).map(|n| format!("seed-{n:02}"))) {
+            let made = seed.serve().call(
+                "hylla_card_create",
+                json!({
+                    "card_id": key, "author": ASKER, "column": COLUMN,
+                    "title": TITLE, "body": "Synthetic fixture card", "to": ["diagnostic-sink"],
+                }),
+            );
+            assert!(made.get("error").is_none(), "{made}");
+            assert!(
+                made["result"]["structuredContent"]["card_id"].is_string(),
+                "{made}"
+            );
+        }
+        seed.finish();
+        fixture
+    }
+
+    fn diagnostic_copy(&self, root: &Path, label: &str) -> Self {
+        let mut dir = tempfile::Builder::new()
+            .prefix(label)
+            .tempdir_in(root)
+            .expect("diagnostic copy root");
+        dir.disable_cleanup(true);
+        let data_dir = dir.path().join("state");
+        std::fs::create_dir_all(&data_dir).expect("diagnostic copy data");
+        for name in ["settings.db", "work.db", "audit.db", "hylla.db"] {
+            let source = self.data_dir.join(name);
+            assert!(source.is_file(), "template database missing: {source:?}");
+            let conn = rusqlite::Connection::open_with_flags(
+                &source,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .expect("open fixture template only");
+            // VACUUM INTO includes committed WAL data without the optional backup feature.
+            conn.execute(
+                "VACUUM INTO ?1",
+                [data_dir.join(name).to_str().expect("utf8")],
+            )
+            .expect("copy synthetic database through SQLite");
+        }
+        Self {
+            work_db: Utf8PathBuf::from_path_buf(data_dir.join("work.db")).expect("utf8"),
+            data_dir,
+            _dir: dir,
+        }
+    }
+}
+
+/// A received and acknowledged sentinel proves each initialized watcher has actually polled.
+async fn diagnostic_barrier(
+    fixture: &Fixture,
+    writer: &mut DiagnosticServe,
+    serves: &mut [(String, DiagnosticServe)],
+    phase: &str,
+) {
+    for (name, child) in serves {
+        let made = writer.serve().call(
+            "hylla_card_comment",
+            json!({
+                "card_key": CARD, "author": "diagnostic-writer",
+                "body": format!("diagnostic barrier {phase}"), "to": [name.as_str()],
+            }),
+        );
+        assert!(made.get("error").is_none(), "{made}");
+        assert_ne!(made["result"]["isError"], json!(true), "{made}");
+        let written = &made["result"]["structuredContent"];
+        assert_eq!(written["card_id"], json!(CARD), "{made}");
+        assert_eq!(written["kind"], WorkNodeKind::Comment.as_str(), "{made}");
+        let item = written["node_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no barrier node id: {made}"));
+        let event = child.serve().next_event();
+        assert_eq!(event["meta"]["card_id"], json!(CARD), "{event}");
+        assert_eq!(event["meta"]["item_id"], json!(item), "{event}");
+        diagnostic_receipt(fixture, item, name, ReceiptStage::Delivered).await;
+        let ack = child.serve().ack(CARD, item);
+        assert_eq!(
+            ack["result"]["structuredContent"]["written"],
+            json!(true),
+            "{ack}"
+        );
+        diagnostic_receipt(fixture, item, name, ReceiptStage::Received).await;
+    }
+}
+
+/// Read-only SQL keeps verification from installing the current adapter's schema.
+async fn diagnostic_receipt(fixture: &Fixture, item: &str, who: &str, stage: ReceiptStage) {
+    let conn = rusqlite::Connection::open_with_flags(
+        fixture.work_db.as_std_path(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("read-only diagnostic receipts");
+    let started = Instant::now();
+    loop {
+        let found: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM edges e JOIN nodes n ON n.node_id = e.from_id
+             AND n.scope_kind = e.scope_kind AND n.artifact_id = e.artifact_id AND n.branch = e.branch
+             WHERE e.to_id = ?1 AND e.relation_kind = 'receipt_of'
+             AND e.version_end IS NULL AND n.version_end IS NULL
+             AND json_extract(n.content, '$.receipt.to') = ?2
+             AND json_extract(n.content, '$.receipt.stage') = ?3)",
+            rusqlite::params![item, who, stage.as_str()], |row| row.get(0),
+        ).expect("read receipt without schema initialization");
+        if found {
+            return;
+        }
+        assert!(
+            started.elapsed() < response_ceiling(),
+            "no {stage:?} receipt for {who} on {item}"
+        );
+        tokio::time::sleep(Duration::from_millis(INTERVAL_MS)).await;
+    }
+}
+
+/// Compares every stored value, including UUIDs, without depending on physical SQLite pages.
+fn diagnostic_rows(data_dir: &Path) -> Vec<(String, Vec<String>)> {
+    let mut snapshot = Vec::new();
+    for db in ["settings.db", "work.db", "audit.db", "hylla.db"] {
+        let conn = rusqlite::Connection::open_with_flags(
+            data_dir.join(db),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .expect("open synthetic database only");
+        let tables: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
+            .expect("tables")
+            .query_map([], |row| row.get(0))
+            .expect("table rows")
+            .collect::<Result<_, _>>()
+            .expect("table names");
+        for table in tables {
+            let sql = format!("SELECT * FROM \"{}\"", table.replace('"', "\"\""));
+            let mut statement = conn.prepare(&sql).expect("read stored table");
+            let columns = statement.column_count();
+            let mut rows: Vec<String> = statement
+                .query_map([], |row| {
+                    let values = (0..columns)
+                        .map(|n| row.get_ref(n).map(|v| format!("{v:?}")))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(format!("{values:?}"))
+                })
+                .expect("stored rows")
+                .collect::<Result<_, _>>()
+                .expect("stored values");
+            rows.sort();
+            snapshot.push((format!("{db}/{table}"), rows));
+        }
+    }
+    snapshot
+}
+
+/// Explicit stress diagnostic, not a production workload or a statistical benchmark.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "explicit diagnostic: baseline/current real writers, copied synthetic DBs, 0/8 watchers"]
+async fn diagnostic_card_and_claim_latency_with_zero_and_eight_idle_serves() {
+    // A small fixed sample bounds the explicit probe's writes and retained evidence, not product work.
+    const SAMPLES: usize = 24;
+    const ARTIFACT: &str = "diagnostic/synthetic";
+    let root = Path::new("/Volumes/HyllaBuild/hylla-evidence-servepoll");
+    std::fs::create_dir_all(root).expect("declared diagnostic evidence root");
+    let baseline = root.join("hylla-baseline-0d5fa01b3");
+    let current = Path::new(env!("CARGO_BIN_EXE_hylla"));
+    assert!(baseline.is_file(), "baseline binary missing: {baseline:?}");
+    let template = Fixture::diagnostic_template(root, &baseline).await;
+    let pristine = diagnostic_rows(&template.data_dir);
+    for (table, rows) in &pristine {
+        eprintln!(
+            "servepoll template={} table={table} rows={}",
+            template.data_dir.display(),
+            rows.len()
+        );
+    }
+    eprintln!(
+        "servepoll order=baseline:0,8;current:0,8 samples={SAMPLES} cadence_ms={INTERVAL_MS}; \
+        binary retries=unobserved; claim/release=current implementation; fixed order, no statistical claim"
+    );
+    for (label, binary) in [("baseline", baseline.as_path()), ("current", current)] {
+        for idle in [0, 8] {
+            let fixture = template.diagnostic_copy(root, &format!("{label}-{idle}-"));
+            assert_eq!(
+                diagnostic_rows(&fixture.data_dir),
+                pristine,
+                "pristine logical rows and IDs"
+            );
+            eprintln!(
+                "servepoll binary={label} path={} idle={idle} data={} pristine_rows_equal=true",
+                binary.display(),
+                fixture.data_dir.display()
+            );
+            let mut writer = DiagnosticServe::spawn(binary, &fixture.data_dir, None);
+            writer.serve().initialize();
+            let mut serves = Vec::new();
+            for n in 0..idle {
+                let name = format!("diagnostic-idle-{n}");
+                serves.push((
+                    name.clone(),
+                    DiagnosticServe::spawn(binary, &fixture.data_dir, Some(&name)),
+                ));
+                let init = serves.last_mut().expect("child").1.serve().initialize();
+                assert_eq!(
+                    init["capabilities"]["experimental"]["claude/channel"],
+                    json!({})
+                );
+            }
+            diagnostic_barrier(&fixture, &mut writer, &mut serves, "ready").await;
+            let mut pace = tokio::time::interval(Duration::from_millis(INTERVAL_MS));
+            pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            for sample in 0..SAMPLES {
+                pace.tick().await;
+                let key = format!("measured-{sample:02}");
+                let started = Instant::now();
+                let made = writer.serve().call("hylla_card_create", json!({
+                    "card_id": key, "author": "diagnostic-writer", "column": COLUMN,
+                    "title": "Synthetic measured card", "body": "Fixture-owned diagnostic write",
+                    "to": ["diagnostic-sink"],
+                }));
+                let card_us = started.elapsed().as_micros();
+                assert!(made.get("error").is_none(), "{made}");
+                assert_ne!(made["result"]["isError"], json!(true), "{made}");
+                let written = &made["result"]["structuredContent"];
+                assert_eq!(written["card_id"], json!(key), "{made}");
+                assert_eq!(written["key"], json!(key), "{made}");
+                assert_eq!(written["kind"], WorkNodeKind::Card.as_str(), "{made}");
+                // The card key names the user-facing card; SQL stores the canonical node id.
+                let id = written["node_id"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("no card node id: {made}"));
+                let conn = rusqlite::Connection::open_with_flags(
+                    fixture.work_db.as_std_path(),
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )
+                .expect("read-only measured card verification");
+                let (kind, content): (String, String) = conn.query_row(
+                    "SELECT kind, content FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
+                    [id], |row| Ok((row.get(0)?, row.get(1)?)),
+                ).expect("measured card persisted");
+                let row: Value = serde_json::from_str(&content).expect("stored payload");
+                assert_eq!(kind, WorkNodeKind::Card.as_str());
+                assert_eq!(row["body"], "Fixture-owned diagnostic write");
+                assert_eq!(row["title"], "Synthetic measured card");
+                assert_eq!(row["author"], "diagnostic-writer");
+                assert_eq!(row["to"], json!(["diagnostic-sink"]));
+                eprintln!(
+                    "servepoll binary={label} idle={idle} sample={sample:02} card_key={key} node_id={id} \
+                    binary_card_us={card_us} binary_retries=unobserved"
+                );
+            }
+            diagnostic_barrier(&fixture, &mut writer, &mut serves, "finished").await;
+            for (_, child) in serves {
+                child.finish();
+            }
+            writer.finish();
+            for (table, rows) in diagnostic_rows(&fixture.data_dir) {
+                eprintln!(
+                    "servepoll final binary={label} idle={idle} table={table} rows={}",
+                    rows.len()
+                );
+            }
+        }
+    }
+    // Every binary-write condition is closed before current adapters open independent copies.
+    for (label, binary) in [("baseline", baseline.as_path()), ("current", current)] {
+        for idle in [0, 8] {
+            let fixture =
+                template.diagnostic_copy(root, &format!("current-observer-{label}-{idle}-"));
+            assert_eq!(
+                diagnostic_rows(&fixture.data_dir),
+                pristine,
+                "observer source rows"
+            );
+            let settings = fixture.settings().await;
+            let work = fixture.work().await;
+            let mut writer = DiagnosticServe::spawn(binary, &fixture.data_dir, None);
+            writer.serve().initialize();
+            let mut serves = Vec::new();
+            for n in 0..idle {
+                let name = format!("diagnostic-idle-{n}");
+                let mut child = DiagnosticServe::spawn(binary, &fixture.data_dir, Some(&name));
+                let init = child.serve().initialize();
+                assert_eq!(
+                    init["capabilities"]["experimental"]["claude/channel"],
+                    json!({})
+                );
+                serves.push((name, child));
+            }
+            diagnostic_barrier(&fixture, &mut writer, &mut serves, "ready").await;
+            eprintln!(
+                "servepoll current_observer data={} watcher_binary={label} path={} idle={idle}; \
+                schema=current, not a baseline binary-write measurement",
+                fixture.data_dir.display(),
+                binary.display()
+            );
+            let caller = hylla_settings::ClaimCaller::new("diagnostic-writer").expect("caller");
+            let lease = std::num::NonZeroU64::new(60_000).expect("lease");
+            let mut pace = tokio::time::interval(Duration::from_millis(INTERVAL_MS));
+            pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            for sample in 0..SAMPLES {
+                pace.tick().await;
+                // These counters observe only these handles, never either binary process.
+                let work_before = work
+                    .lock_retry_snapshot()
+                    .expect("file-backed work observer");
+                let settings_before = settings.lock_retry_snapshot();
+                let started = Instant::now();
+                let inprocess = card_create(
+                    &work,
+                    &settings,
+                    &author("diagnostic-writer"),
+                    CardCreateRequest {
+                        key: format!("inprocess-{sample:02}"),
+                        title: "Separate current counter sample".to_owned(),
+                        body: "Not a binary write measurement".to_owned(),
+                        column: COLUMN.to_owned(),
+                        to: Some(names(&["diagnostic-sink"])),
+                        attachments: Vec::new(),
+                        links: Vec::new(),
+                    },
+                )
+                .await;
+                let inprocess_us = started.elapsed().as_micros();
+                let work_after = work
+                    .lock_retry_snapshot()
+                    .expect("file-backed work observer");
+                let settings_after = settings.lock_retry_snapshot();
+                let inprocess = inprocess.expect("current in-process card sample");
+                let stored = work
+                    .node(&hylla_fe_api::parse_node_id(&inprocess.card_id).expect("id"))
+                    .await
+                    .expect("counter sample persisted");
+                assert_eq!(stored.body, "Not a binary write measurement");
+                eprintln!(
+                    "servepoll current_inprocess idle={idle} watcher_binary={label} sample={sample:02} \
+                    card_us={inprocess_us} work_before={work_before:?} work_after={work_after:?} \
+                    settings_before={settings_before:?} settings_after={settings_after:?}"
+                );
+
+                let members = vec![format!("synthetic-node-{sample:02}")];
+                let now = i64::try_from(sample).expect("sample time");
+                let claim_counters_before = settings.lock_retry_snapshot();
+                let started = Instant::now();
+                let claimed = settings
+                    .enrichment_claim_unit(ARTIFACT, "main", &caller, &members, now, lease)
+                    .await;
+                let claim_us = started.elapsed().as_micros();
+                let claim_counters_after = settings.lock_retry_snapshot();
+                assert_eq!(claimed.expect("claim write"), Some(now + 60_000));
+                let held = settings
+                    .enrichment_claim_holder(ARTIFACT, "main", &members[0], now)
+                    .await
+                    .expect("read claimed row")
+                    .expect("claim persisted");
+                assert_eq!(held.node_id, members[0]);
+                assert_eq!(held.caller, caller.as_str());
+                assert_eq!(held.expires_at_ms, now + 60_000);
+                let release_counters_before = settings.lock_retry_snapshot();
+                let started = Instant::now();
+                let released = settings
+                    .enrichment_claim_release(ARTIFACT, "main", &members[0], Some(&caller))
+                    .await;
+                let release_us = started.elapsed().as_micros();
+                let release_counters_after = settings.lock_retry_snapshot();
+                assert!(released.expect("release deleted a row"));
+                eprintln!(
+                    "servepoll current_claim watcher_binary={label} idle={idle} sample={sample:02} \
+                    claim_us={claim_us} before={claim_counters_before:?} after={claim_counters_after:?}"
+                );
+                eprintln!(
+                    "servepoll current_release watcher_binary={label} idle={idle} sample={sample:02} \
+                    release_us={release_us} before={release_counters_before:?} after={release_counters_after:?}"
+                );
+                assert!(
+                    settings
+                        .enrichment_claim_holder(ARTIFACT, "main", &members[0], now)
+                        .await
+                        .expect("read released claim")
+                        .is_none()
+                );
+            }
+            diagnostic_barrier(&fixture, &mut writer, &mut serves, "finished").await;
+            for (_, child) in serves {
+                child.finish();
+            }
+            writer.finish();
+            drop(work);
+            drop(settings);
+            for (table, rows) in diagnostic_rows(&fixture.data_dir) {
+                eprintln!(
+                    "servepoll final current_observer watcher_binary={label} idle={idle} table={table} rows={}",
+                    rows.len()
+                );
+            }
+        }
+    }
 }
 
 const LIST_CHANGED: &str = "notifications/tools/list_changed";

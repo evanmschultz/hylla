@@ -19,7 +19,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
 use serde_json::{Value, json};
 
@@ -45,7 +45,7 @@ impl Serve {
     /// Spawn `hylla serve` over the data root `data_dir` with `extra` flags and
     /// complete the handshake.
     fn open(data_dir: &Path, extra: &[&str]) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        let mut child = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
             .env("HYLLA_DATA_DIR", data_dir)
             .arg("serve")
             .args(extra)
@@ -178,7 +178,7 @@ fn ingest_fixture(dir: &Path, config_path: &Path) {
         &repo_dir,
         "pub fn promptprofilepintarget() -> u32 {\n    11\n}\n",
     );
-    let ingest = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let ingest = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", config_path)
         .args([
             "ingest",

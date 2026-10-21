@@ -8,7 +8,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
@@ -123,7 +123,7 @@ impl Sandbox {
 
 /// Serves `initialize` then one `tools/call` from `cwd`, and returns its response.
 fn serve_one_call(data_dir: &Path, cwd: &Path, name: &str, args: Value) -> Value {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let mut child = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", data_dir)
         .arg("serve")
         .current_dir(cwd)

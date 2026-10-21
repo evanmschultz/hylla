@@ -540,6 +540,23 @@ pub(crate) struct Watcher {
     /// The person's columns as the session's tool list last named them;
     /// `None` before the first look.
     columns: Option<Vec<hylla_settings::BoardColumnDecl>>,
+    /// Samples taken before the last successful reads, kept separately so a
+    /// tool-list check cannot consume an eligibility change.
+    columns_completed: Option<hylla_settings::SettingsChangeToken>,
+    eligibility_completed: Option<hylla_settings::SettingsChangeToken>,
+    work_completed: Option<i64>,
+    #[cfg(test)]
+    read_calls: ReadCalls,
+}
+
+/// Counts calls at the real read boundary, not returned rows: an empty board
+/// must still expose a redundant high-water query.
+#[cfg(test)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct ReadCalls {
+    high_water: usize,
+    head: usize,
+    columns: usize,
 }
 
 impl Watcher {
@@ -558,6 +575,11 @@ impl Watcher {
             rows_read: 0,
             marked: None,
             columns: None,
+            columns_completed: None,
+            eligibility_completed: None,
+            work_completed: None,
+            #[cfg(test)]
+            read_calls: ReadCalls::default(),
         }
     }
 
@@ -568,9 +590,18 @@ impl Watcher {
         let Some(settings) = &self.settings else {
             return Ok(false);
         };
+        let token = settings.change_token().await?;
+        if self.columns_completed == Some(token) {
+            return Ok(false);
+        }
+        #[cfg(test)]
+        {
+            self.read_calls.columns += 1;
+        }
         let now = hylla_work::board_columns(settings).await?.list().to_vec();
         let changed = self.columns.as_ref().is_some_and(|was| *was != now);
         self.columns = Some(now);
+        self.columns_completed = Some(token);
         Ok(changed)
     }
 
@@ -602,11 +633,53 @@ impl Watcher {
     /// The items due now, oldest first; the board is read only when something
     /// was written since the last look.
     pub(crate) async fn poll(&mut self) -> Result<Vec<ChannelEvent>, BoardChannelError> {
-        let written = self.work.high_water().await?;
-        if self.last == Some(written) {
+        self.poll_after_sample(|| std::future::ready(())).await
+    }
+
+    // Keep the sample/read boundary explicit so a commit there can be exercised
+    // without scheduling assumptions or a second polling implementation.
+    async fn poll_after_sample<F, Fut>(
+        &mut self,
+        after_sample: F,
+    ) -> Result<Vec<ChannelEvent>, BoardChannelError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
+        // Sample before reading. A commit during any read then invalidates the
+        // next tick, rather than being mistaken for state already processed.
+        let settings_token = match &self.settings {
+            Some(settings) => Some(settings.change_token().await?),
+            None => None,
+        };
+        let work_token = self.work.data_version().await?;
+        after_sample().await;
+        let settings_same = settings_token == self.eligibility_completed;
+        if self.last.is_some()
+            && settings_same
+            && work_token.is_some()
+            && work_token == self.work_completed
+        {
             return Ok(Vec::new());
         }
+        #[cfg(test)]
+        {
+            self.read_calls.high_water += 1;
+        }
+        let written = self.work.high_water().await?;
+        if self.last == Some(written) && settings_same {
+            self.work_completed = work_token;
+            return Ok(Vec::new());
+        }
+        #[cfg(test)]
+        {
+            self.read_calls.head += 1;
+        }
         let head = self.work.head().await?;
+        #[cfg(test)]
+        if self.settings.is_some() {
+            self.read_calls.columns += 1;
+        }
         let (private, names) = match &self.settings {
             Some(db) => (
                 hylla_work::board_columns(db).await?.private(),
@@ -619,15 +692,12 @@ impl Watcher {
                 vec![self.channel.author.as_str().to_owned()],
             ),
         };
+        let events = due_events(&head, &self.channel, &names, &self.sent, &private)?;
         self.last = Some(head.at());
         self.rows_read = head.rows_read();
-        Ok(due_events(
-            &head,
-            &self.channel,
-            &names,
-            &self.sent,
-            &private,
-        )?)
+        self.work_completed = work_token;
+        self.eligibility_completed = settings_token;
+        Ok(events)
     }
 
     /// Records that `event` was handed over, so this serve never sends it
@@ -772,6 +842,551 @@ mod tests {
             watcher.delivered(e).await.expect("delivered");
         }
         events
+    }
+
+    async fn polling_settings(dir: &tempfile::TempDir) -> hylla_settings::SettingsDb {
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        let settings = hylla_settings::SettingsDb::open(&path)
+            .await
+            .expect("settings");
+        hylla_work::board_columns(&settings)
+            .await
+            .expect("seed columns");
+        settings
+            .vocab_column_declare("todo", 99)
+            .await
+            .expect("test column");
+        settings
+    }
+
+    #[tokio::test]
+    async fn polling_gate_first_tick_reads_and_idle_ticks_do_not() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        let on = card(&work, "first", "developer", &["orchestrator"]).await;
+        let work_queries = work.reader_high_water_query_count().expect("owned adapter");
+        let settings_queries = settings.connection_query_count();
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
+        assert!(!watcher.columns_changed().await.expect("first columns"));
+        assert_eq!(
+            watcher.read_calls.columns, 1,
+            "column-read positive control"
+        );
+        let events = watcher.poll().await.expect("first poll");
+        assert_eq!(
+            watcher.read_calls.columns, 2,
+            "eligibility-read positive control"
+        );
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].item, on.id);
+        assert!(
+            watcher.read_calls.high_water > 0,
+            "counter positive control"
+        );
+        assert!(watcher.read_calls.head > 0, "counter positive control");
+        assert!(watcher.read_calls.columns > 0, "counter positive control");
+        let first_work = work.reader_high_water_query_count().expect("owned adapter");
+        let first_settings = settings.connection_query_count();
+        assert!(
+            first_work > work_queries,
+            "first tick dispatches high-water SQL"
+        );
+        assert!(
+            first_settings > settings_queries,
+            "first tick dispatches settings queries"
+        );
+
+        watcher.delivered(&events[0]).await.expect("first delivery");
+        assert!(watcher.poll().await.expect("receipt feedback").is_empty());
+        work.head()
+            .await
+            .expect("nested high-water positive control");
+        let before_work = work.reader_high_water_query_count().expect("owned adapter");
+        assert!(
+            before_work > first_work,
+            "head's nested aggregates reach observer"
+        );
+        settings
+            .vocab_column_list(None)
+            .await
+            .expect("direct settings positive control");
+        let before_settings = settings.connection_query_count();
+        assert!(
+            before_settings > first_settings,
+            "direct queries reach shared observer"
+        );
+        let before = watcher.read_calls;
+        for _ in 0..3 {
+            assert!(!watcher.columns_changed().await.expect("idle columns"));
+            assert!(watcher.poll().await.expect("idle poll").is_empty());
+        }
+        assert_eq!(watcher.read_calls, before, "idle must skip real read calls");
+        assert_eq!(
+            work.reader_high_water_query_count(),
+            Some(before_work),
+            "idle dispatches no reader high-water aggregates (not an all-SQL claim)"
+        );
+        assert_eq!(
+            settings.connection_query_count(),
+            before_settings,
+            "idle dispatches no settings connection queries; token SQL is excluded"
+        );
+    }
+
+    #[tokio::test]
+    async fn polling_gate_other_work_connection_is_seen() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        assert!(watcher.poll().await.expect("first empty poll").is_empty());
+        let before = watcher.read_calls;
+        let rival = self::work(&dir).await;
+        let on = card(&rival, "external", "developer", &["orchestrator"]).await;
+        let events = watcher.poll().await.expect("external write");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].item, on.id);
+        assert!(watcher.read_calls.high_water > before.high_water);
+        assert!(watcher.read_calls.head > before.head);
+    }
+
+    #[tokio::test]
+    async fn polling_gate_work_commit_after_sample_is_not_consumed() {
+        for idle in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let work = work(&dir).await;
+            let rival = self::work(&dir).await;
+            let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+            if idle {
+                assert!(watcher.poll().await.expect("prime idle gate").is_empty());
+            }
+            let sampled = work.data_version().await.expect("sample");
+            assert!(sampled.is_some(), "real file reader control");
+            let committed = std::cell::OnceCell::new();
+            let events = watcher
+                .poll_after_sample(|| async {
+                    let on = card(&rival, "between", "developer", &["orchestrator"]).await;
+                    committed.set(on.id).expect("one commit");
+                })
+                .await
+                .expect("interleaved poll");
+            let id = committed.get().expect("hook ran");
+            assert_ne!(work.data_version().await.expect("after commit"), sampled);
+            assert_eq!(watcher.work_completed, sampled, "retain the pre-read token");
+            if idle {
+                assert!(
+                    events.is_empty(),
+                    "the sampled idle tick may defer the commit"
+                );
+            } else {
+                assert_eq!(events.len(), 1);
+                assert_eq!(&events[0].item, id);
+            }
+            let before = watcher.read_calls;
+            let next = watcher.poll().await.expect("tick after commit");
+            assert!(watcher.read_calls.high_water > before.high_water);
+            if idle {
+                assert_eq!(next.len(), 1, "the idle gate must not swallow the commit");
+                assert_eq!(&next[0].item, id);
+            } else {
+                assert!(next.is_empty(), "unchanged high-water needs no second scan");
+            }
+            let stable = watcher.read_calls;
+            assert!(watcher.poll().await.expect("stable").is_empty());
+            assert_eq!(watcher.read_calls, stable);
+        }
+    }
+
+    #[tokio::test]
+    async fn polling_gate_settings_commit_after_sample_is_not_consumed() {
+        for idle in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let work = work(&dir).await;
+            let settings = polling_settings(&dir).await;
+            settings
+                .board_column_set_private("todo", true)
+                .await
+                .expect("private");
+            let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+            let rival = hylla_settings::SettingsDb::open(&path)
+                .await
+                .expect("external settings");
+            let on = card(&work, "between", "developer", &["orchestrator"]).await;
+            let mut watcher =
+                Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
+            if idle {
+                assert!(watcher.poll().await.expect("prime private gate").is_empty());
+            }
+            let written = work.high_water().await.expect("work mark");
+            let sampled = settings.change_token().await.expect("sample");
+            let events = watcher
+                .poll_after_sample(|| async {
+                    rival
+                        .board_column_set_private("todo", false)
+                        .await
+                        .expect("reveal");
+                })
+                .await
+                .expect("interleaved poll");
+            assert_ne!(
+                settings.change_token().await.expect("after commit"),
+                sampled
+            );
+            assert_eq!(work.high_water().await.expect("unchanged work"), written);
+            assert_eq!(watcher.eligibility_completed, Some(sampled));
+            if idle {
+                assert!(
+                    events.is_empty(),
+                    "the sampled idle tick may defer the reveal"
+                );
+            } else {
+                assert_eq!(events.len(), 1);
+                assert_eq!(events[0].item, on.id);
+            }
+            let before = watcher.read_calls;
+            let next = watcher.poll().await.expect("tick after reveal");
+            assert!(
+                watcher.read_calls.head > before.head,
+                "eligibility must be read again"
+            );
+            assert_eq!(next.len(), 1);
+            assert_eq!(next[0].item, on.id);
+            watcher.delivered(&next[0]).await.expect("delivery");
+            assert!(watcher.poll().await.expect("receipt feedback").is_empty());
+            let stable = watcher.read_calls;
+            assert!(watcher.poll().await.expect("stable").is_empty());
+            assert_eq!(watcher.read_calls, stable);
+        }
+    }
+
+    #[tokio::test]
+    async fn polling_gate_own_work_write_and_receipt_feedback_do_not_duplicate() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        assert!(take(&mut watcher).await.is_empty());
+        let on = card(&work, "own-write", "developer", &["orchestrator"]).await;
+        let events = take(&mut watcher).await;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].item, on.id);
+        assert!(take(&mut watcher).await.is_empty(), "receipt feedback");
+        let before = watcher.read_calls;
+        assert!(take(&mut watcher).await.is_empty(), "stable after receipt");
+        assert_eq!(watcher.read_calls, before);
+    }
+
+    #[tokio::test]
+    async fn polling_gate_supplied_storage_keeps_high_water_fallback() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for file in [false, true] {
+            let storage = if file {
+                hylla_storage_sqlite::SqliteStorage::open_local(dir.path().join("custom.db"))
+                    .await
+                    .expect("file storage")
+            } else {
+                hylla_storage_sqlite::SqliteStorage::open_in_memory()
+                    .await
+                    .expect("memory storage")
+            };
+            let work = Arc::new(
+                WorkGraph::from_storage(Arc::new(storage))
+                    .await
+                    .expect("graph"),
+            );
+            assert_eq!(work.data_version().await.expect("no reader token"), None);
+            let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+            assert!(watcher.poll().await.expect("first poll").is_empty());
+            let before = watcher.read_calls;
+            assert!(watcher.poll().await.expect("idle fallback").is_empty());
+            assert_eq!(watcher.read_calls.high_water, before.high_water + 1);
+            assert_eq!(watcher.read_calls.head, before.head);
+            let on = card(&work, "fallback", "developer", &["orchestrator"]).await;
+            let events = watcher.poll().await.expect("fallback write");
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].item, on.id);
+        }
+    }
+
+    #[tokio::test]
+    async fn polling_gate_settings_tokens_detect_aba_on_shared_and_external_handles() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let settings = polling_settings(&dir).await;
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        let external = hylla_settings::SettingsDb::open(&path)
+            .await
+            .expect("external");
+        for writer in [settings.clone(), external] {
+            let before = settings.change_token().await.expect("before");
+            writer
+                .vocab_column_set_label("todo", Some("temporary"))
+                .await
+                .expect("A to B");
+            writer
+                .vocab_column_set_label("todo", None)
+                .await
+                .expect("B to A");
+            let after = settings.change_token().await.expect("after");
+            assert_ne!(
+                before, after,
+                "restoring content still invalidates a sample"
+            );
+            assert_eq!(after, settings.change_token().await.expect("stable"));
+        }
+    }
+
+    #[tokio::test]
+    async fn polling_gate_failed_eligibility_read_does_not_consume_tokens() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
+        assert!(watcher.poll().await.expect("initial").is_empty());
+        let last = watcher.last;
+        let work_completed = watcher.work_completed;
+        let eligibility_completed = watcher.eligibility_completed;
+        card(&work, "after-failure", "developer", &["orchestrator"]).await;
+        settings
+            .setting_set(
+                hylla_settings::BOARD_ALIASES_KEY,
+                &serde_json::json!({"aliases": 42}),
+            )
+            .await
+            .expect("malformed declaration");
+        for _ in 0..2 {
+            assert!(watcher.poll().await.is_err());
+            assert_eq!(watcher.last, last);
+            assert_eq!(watcher.work_completed, work_completed);
+            assert_eq!(watcher.eligibility_completed, eligibility_completed);
+        }
+        settings
+            .board_aliases_set(&hylla_settings::BoardAliases::default())
+            .await
+            .expect("repair");
+        assert_eq!(watcher.poll().await.expect("retry after repair").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn polling_gate_settings_only_alias_change_reconsiders_pending_work() {
+        for external in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let work = work(&dir).await;
+            let settings = polling_settings(&dir).await;
+            let on = card(&work, "alias", "developer", &["new-alias"]).await;
+            let mut watcher =
+                Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
+            assert!(!watcher.columns_changed().await.expect("first columns"));
+            assert!(watcher.poll().await.expect("not addressed yet").is_empty());
+            let written = work.high_water().await.expect("before");
+            let writer = if external {
+                let path =
+                    Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+                hylla_settings::SettingsDb::open(&path)
+                    .await
+                    .expect("other connection")
+            } else {
+                settings.clone()
+            };
+            writer
+                .board_aliases_set(&hylla_settings::BoardAliases {
+                    aliases: [("new-alias".to_owned(), "orchestrator".to_owned())].into(),
+                })
+                .await
+                .expect("alias write");
+            assert_eq!(work.high_water().await.expect("after"), written);
+            assert!(
+                !watcher.columns_changed().await.expect("same columns"),
+                "aliases do not change tools"
+            );
+            let events = watcher.poll().await.expect("settings-only change");
+            assert_eq!(events.len(), 1, "external={external}: {events:?}");
+            assert_eq!(events[0].item, on.id);
+        }
+    }
+
+    #[tokio::test]
+    async fn polling_gate_unchanged_settings_content_does_not_change_tools() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        let mut watcher = Watcher::start(channel(None), work, Some(settings.clone()));
+        assert!(!watcher.columns_changed().await.expect("first columns"));
+        let columns = hylla_work::board_columns(&settings).await.expect("columns");
+        let column = columns
+            .list()
+            .iter()
+            .find(|c| c.name == "todo")
+            .expect("todo");
+        settings
+            .vocab_column_set_label("todo", column.label.as_deref())
+            .await
+            .expect("same content write");
+        assert!(!watcher.columns_changed().await.expect("same content"));
+        settings
+            .vocab_column_set_label("todo", Some("Next tasks"))
+            .await
+            .expect("changed content");
+        assert!(
+            watcher
+                .columns_changed()
+                .await
+                .expect("changed content positive control")
+        );
+        assert!(
+            !watcher
+                .columns_changed()
+                .await
+                .expect("stable after change")
+        );
+    }
+
+    #[tokio::test]
+    async fn polling_gate_settings_only_private_change_reconsiders_pending_work() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        settings
+            .board_column_set_private("todo", true)
+            .await
+            .expect("private column");
+        let on = card(&work, "private", "developer", &["orchestrator"]).await;
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
+        assert!(!watcher.columns_changed().await.expect("first columns"));
+        assert!(watcher.poll().await.expect("private").is_empty());
+        let written = work.high_water().await.expect("before");
+        settings
+            .board_column_set_private("todo", false)
+            .await
+            .expect("public column");
+        assert_eq!(work.high_water().await.expect("after"), written);
+        assert!(watcher.columns_changed().await.expect("column change"));
+        let events = watcher.poll().await.expect("newly public");
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].item, on.id);
+    }
+
+    #[tokio::test]
+    async fn polling_gate_external_privacy_changes_leave_work_mark_unchanged() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        let external = hylla_settings::SettingsDb::open(&path)
+            .await
+            .expect("external settings");
+        let on = card(&work, "privacy", "developer", &["orchestrator"]).await;
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        assert!(!watcher.columns_changed().await.expect("initial columns"));
+        let first = watcher.poll().await.expect("public control");
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].item, on.id);
+        let written = work.high_water().await.expect("work mark");
+        for private in [true, false] {
+            external
+                .board_column_set_private("todo", private)
+                .await
+                .expect("external privacy change");
+            assert_eq!(work.high_water().await.expect("work after change"), written);
+            assert!(watcher.columns_changed().await.expect("tool list change"));
+            let before = watcher.read_calls;
+            let events = watcher.poll().await.expect("eligibility change");
+            assert!(watcher.read_calls.head > before.head);
+            if private {
+                assert!(
+                    events.is_empty(),
+                    "a pending public item must now be withheld"
+                );
+            } else {
+                assert_eq!(
+                    events.len(),
+                    1,
+                    "the same pending item becomes eligible again"
+                );
+                assert_eq!(events[0].item, on.id);
+            }
+            let stable = watcher.read_calls;
+            assert!(watcher.poll().await.expect("stable privacy").is_empty());
+            assert_eq!(watcher.read_calls, stable);
+        }
+    }
+
+    #[tokio::test]
+    async fn polling_gate_due_events_failure_keeps_completed_state() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        let on = card(&work, "malformed", "developer", &["orchestrator"]).await;
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        assert_eq!(watcher.poll().await.expect("valid control").len(), 1);
+        let completed = (
+            watcher.last,
+            watcher.work_completed,
+            watcher.eligibility_completed,
+            watcher.rows_read,
+        );
+        let scope = hylla_model::Scope::Artifact(
+            hylla_model::ArtifactRef::new("hylla.work", "main").expect("artifact"),
+        );
+        let original = work
+            .storage()
+            .get_node(&scope, &on.id)
+            .await
+            .expect("raw row");
+        let mut malformed = original.clone();
+        malformed.core.content = Some("{\"author\":42}".to_owned());
+        let next = work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1;
+        malformed.version =
+            hylla_model::SnapshotWindow::open(Snapshot::committed(next).expect("next snapshot"));
+        work.storage()
+            .apply(hylla_model::ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![malformed],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("malformed work payload through real storage");
+        let head = work.head().await.expect("head reads undecoded rows");
+        assert!(matches!(
+            due_events(&head, &watcher.channel, &names(&["orchestrator"]), &watcher.sent, &BTreeSet::new()),
+            Err(WorkError::Corrupt { id, .. }) if id == on.id
+        ));
+        for _ in 0..2 {
+            let before = watcher.read_calls;
+            assert!(matches!(
+                watcher.poll().await,
+                Err(BoardChannelError::Work(WorkError::Corrupt { id, .. })) if id == on.id
+            ));
+            assert!(
+                watcher.read_calls.head > before.head,
+                "each failed scan is retried"
+            );
+            assert_eq!(
+                (
+                    watcher.last,
+                    watcher.work_completed,
+                    watcher.eligibility_completed,
+                    watcher.rows_read
+                ),
+                completed,
+            );
+            assert!(watcher.sent.is_empty());
+        }
+        let mut repaired = original;
+        repaired.version = hylla_model::SnapshotWindow::open(
+            Snapshot::committed(next + 1).expect("repair snapshot"),
+        );
+        work.storage()
+            .apply(hylla_model::ChangeSet {
+                scope,
+                evict_file_paths: Vec::new(),
+                nodes: vec![repaired],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("repair payload through real storage");
+        let events = watcher.poll().await.expect("retry after repair");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].item, on.id);
     }
 
     /// Exactly what the rule names goes out: an item addressed to the
