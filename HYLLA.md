@@ -298,8 +298,8 @@ what hosted CI does and does not run.
   lane's gate runs only its mapped e2e specs at desktop width; the full matrix runs once, in the
   push gate (DL-602 item 1).
 - **WORK LANDS ON MAIN THROUGH ONE PULL REQUEST PER BATCH, NEVER A DIRECT PUSH (DL-675)**, merged
-  only when green. Until that flow is built, the DL-436 item 2 route stands (`git push --no-verify`
-  to main), each push named on card da64e06f; hosted CI is the second check, watched.
+  only when green, through `land.py pr`. No route falls back to pushing main; hosted CI on the pull
+  request is watched at its exact SHA (`docs/constitution/gate.md`, "LAND THROUGH A PULL REQUEST").
 - **THE LOCAL GATE IS LIGHT; THE PULL REQUEST'S CI RUNS THE HEAVY TIERS (DL-676)**, except that
   **the full e2e set runs locally once per batch, and passes, before its pull request opens
   (DL-683)**.
@@ -359,9 +359,10 @@ Workflow design is Claude Code's own best practice (DL-355, DL-368). What is our
   (DL-628)**, desktop and phone included; a payload crossing a bounded transport is tested at a
   realistic size.
 - **A mutating agent works in its own lane and build dir** — never the live tree or another's lane.
-- **AT MOST TWO RUST WORKFLOWS AT ONCE, AND TWO IS THE TARGET; UP TO THREE FRONT-END-ONLY ONES BESIDE
-  THEM (DL-431).** A front-end-only lane runs no cargo tests, after a check that no Rust file
-  changed, and still proves itself on the real app and a simulator, seen.
+- **LANES POOL FREELY; HEAVY RUNS GO THROUGH THE ONE LOAD-AWARE QUEUE (DL-704, amending DL-431 and
+  DL-600).** Builds, tests, real-app, simulator and e2e runs wait their turn in `lanes.py run`; its
+  threshold and admission are declared data. A front-end-only lane runs no cargo tests, after a check
+  that no Rust file changed, and still proves itself on the real app and a simulator, seen.
 - **UNTIL MVP, SPEED FIRST (DL-436).** Each lane brings **every package it touches, whole,** up to
   DL-435 (DL-566); its independent check refuses a lane that leaves a stand-in for Hylla's own code
   in a touched package. The orchestrator uses the board ONLY through the MCP.
@@ -370,8 +371,6 @@ Workflow design is Claude Code's own best practice (DL-355, DL-368). What is our
   is a `waiting_on_human` card; never wait for an answer in chat.
 - **"WAITING ON YOU" HOLDS ONLY WHAT WAITS ON HIM (DL-561)**: move a card out the moment it no
   longer needs him; one short `Q: <what>` card per ask, pointing to the detail card.
-- **A NEW LANE OF ANY KIND STARTS ONLY WHILE THE 5-MINUTE LOAD IS UNDER ABOUT THREE PER CORE
-  (DL-600 item 1).**
 - **The orchestrator does not write production Rust or TS**; it plans, dispatches, verifies,
   commits, and writes governance, docs and config.
 - **A fork the orchestrator can recommend on is the orchestrator's to rule**, recorded (DL-337 item
