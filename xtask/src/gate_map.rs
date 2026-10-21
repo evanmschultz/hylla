@@ -22,7 +22,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
-use crate::{cargo_delta, ci_job, gate_stamp, ts_imports};
+use crate::{cargo_delta, ci_job, gate_flakes, gate_stamp, ts_imports};
 
 /// One tier of the local gate recipe. Each name is the word the recipe passes to `runs`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1781,7 +1781,8 @@ pub fn changed_paths(root: &Path, base: &str) -> Result<Vec<String>> {
 const USAGE: &str = "usage: cargo xtask gate-plan [--base <rev>] [--path <p>...] \
      [--shell [--heavy <tier,...|all>] [--no-stamps] | --github-output [--event <github event>]] \
      | --backend [--path <p>...] \
-     | --record --tree <tree id or ''> --gate <GATE_NAME> --tiers <tier,...> --scope <JSON> --head <commit>";
+     | --record --tree <tree id or ''> --gate <GATE_NAME> --tiers <tier,...> --scope <JSON> --head <commit> \
+     --flakes <the run's flake dir>";
 
 /// The plan for the change set since `base`'s merge-base with HEAD (the working tree included),
 /// the root lock and manifest compared against that merge-base. `None` when there is no base:
@@ -1843,9 +1844,18 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let mut tiers: Option<String> = None;
     let mut recorded_scope: Option<String> = None;
     let mut recorded_head: Option<String> = None;
+    let mut flakes_run: Option<PathBuf> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
+            "--flakes" => {
+                flakes_run = Some(
+                    it.next()
+                        .filter(|d| !d.is_empty())
+                        .context("gate-plan: --flakes needs the run's flake dir")?
+                        .into(),
+                )
+            }
             "--head" => {
                 recorded_head = Some(
                     it.next()
@@ -1927,7 +1937,13 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         if ci_job::git(root, &["rev-parse", "HEAD"])?.as_deref() != Some(expected_head.as_str()) {
             bail!("gate-plan: HEAD moved during the gate run");
         }
-        gate_stamp::record_scoped(root, &tree, &gate, &[tiers], &scope)?;
+        // The recipe always names its ledger dir, so a record never omits a flake it re-ran.
+        let run = flakes_run.context("gate-plan: --record needs --flakes")?;
+        let flakes: Vec<String> = gate_flakes::read_ledger(&run)?
+            .iter()
+            .map(gate_flakes::Flake::record)
+            .collect();
+        gate_stamp::record_scoped(root, &tree, &gate, &[tiers], &scope, &flakes)?;
         return Ok(());
     }
     if tree.is_some()
@@ -1935,6 +1951,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         || tiers.is_some()
         || recorded_scope.is_some()
         || recorded_head.is_some()
+        || flakes_run.is_some()
     {
         bail!("gate-plan: --tree, --gate and --tiers go with --record\n{USAGE}");
     }
@@ -3620,6 +3637,7 @@ mod tests {
                 gate: "hylla-gate-lane-x".to_owned(),
                 tiers: tiers.iter().map(|t| (*t).to_owned()).collect(),
                 scope: serde_json::Value::Null,
+                flakes: Vec::new(),
             }],
         }
     }
@@ -3700,7 +3718,8 @@ mod tests {
     }
 
     /// Runs `script` under bash with a `cargo` on PATH that appends its arguments to a log and
-    /// prints `stdout`, exiting `code`. Returns bash's stdout and the log.
+    /// prints `stdout`, exiting `code`; a call whose arguments hold `FAKE_CARGO_FAIL_ON` (from
+    /// `env`) exits 1 instead and prints nothing. Returns bash's stdout and the log.
     fn with_fake_cargo(
         script: &str,
         env: &[(&str, &str)],
@@ -3710,10 +3729,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("cargo.log");
         let fake = dir.path().join("cargo");
+        // The xtask the recipe's `step()` reads the load through; `FAKE_XTASK_FAIL` makes it fail.
+        let xtask = dir.path().join("xtask");
+        std::fs::write(
+            &xtask,
+            "#!/bin/sh\nif [ -n \"$FAKE_XTASK_FAIL\" ]; then exit 1; fi\n\
+             echo \"gate-load: $3: load1 1.00 load5 2.00\"\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&xtask).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+        std::fs::set_permissions(&xtask, perms).unwrap();
         std::fs::write(
             &fake,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nprintf '%s\\n' {}\nexit {code}\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\n\
+                 if [ -n \"$FAKE_CARGO_FAIL_ON\" ]; then case \"$*\" in *\"$FAKE_CARGO_FAIL_ON\"*) \
+                 exit 1;; esac; fi\nprintf '%s' {}\nexit {code}\n",
                 sh_quote(log.to_str().unwrap()),
                 sh_quote(stdout),
             ),
@@ -3733,6 +3765,9 @@ mod tests {
             .env_remove("GATE_NO_STAMPS")
             .env_remove("GATE_HEAVY")
             .env_remove("GATE_BASE")
+            .env_remove("FAKE_CARGO_FAIL_ON")
+            .env_remove("FAKE_XTASK_FAIL")
+            .env("GATE_XTASK", &xtask)
             .envs(env.iter().copied())
             .output()
             .expect("bash runs");
@@ -3771,26 +3806,152 @@ mod tests {
             ("GATE_RAN", "tests"),
             ("GATE_TARGET", "/nowhere"),
             ("GATE_SKIPS", ""),
+            ("GATE_FLAKES", "/nowhere/gate-flakes/1-2"),
         ];
+        let note = "xtask gate-flakes note --run /nowhere/gate-flakes/1-2";
+        let record = "xtask gate-plan --record --tree t --gate hylla-gate-lane-x --tiers tests \
+             --scope {} --head h --flakes /nowhere/gate-flakes/1-2";
         let script = format!("GATE_FAILURES=\"$SEED_FAILURES\"\n{tail}");
         let mut failing = base.to_vec();
         failing.push(("SEED_FAILURES", "\\n  FAILED: cargo nextest run"));
         let (out, log) = with_fake_cargo(&script, &failing, "", 0);
-        assert!(log.is_empty(), "a failing run recorded a stamp: {log}");
+        assert_eq!(log.trim(), note, "a failing run recorded a stamp: {log}");
         assert!(out.contains("GATE_RESULT: FAIL"), "{out}");
         let mut passing = base.to_vec();
         passing.push(("SEED_FAILURES", ""));
         let (out, log) = with_fake_cargo(&script, &passing, "", 0);
         assert_eq!(
             log.trim(),
-            "xtask gate-plan --record --tree t --gate hylla-gate-lane-x --tiers tests --scope {} --head h",
-            "a passing run records its pass once"
+            format!("{note}\n{record}"),
+            "a passing run reads its flakes, then records its pass once"
         );
-        assert!(out.contains("GATE_RESULT: PASS"), "{out}");
-        let (out, _) = with_fake_cargo(&script, &passing, "", 1);
+        assert!(out.contains("GATE_RESULT: PASS\n"), "{out}");
+        // Each step logs the load at its start and its end, around its own output.
+        let start = out.find("gate-load: stamp: start: load1 1.00 load5 2.00\n");
+        let end = out.find("gate-load: stamp: end: load1 1.00 load5 2.00\n");
+        assert!(
+            start.is_some_and(|s| end.is_some_and(|e| s < e)),
+            "the stamp step does not log its load: {out}"
+        );
+        // A load that cannot be read fails the gate, and records nothing.
+        let mut load_fails = passing.clone();
+        load_fails.push(("FAKE_XTASK_FAIL", "1"));
+        let (out, _) = with_fake_cargo(&script, &load_fails, "", 0);
+        assert!(
+            out.contains("GATE_RESULT: FAIL")
+                && out.contains("FAILED: the load at stamp's start")
+                && out.contains("FAILED: the load at stamp's end"),
+            "a load that cannot be read passed the gate: {out}"
+        );
+        // The flake ledger's note is the verdict's suffix, word for word.
+        let flaked = " (1 flakes re-run: e2e: playwright.config.ts [p] › a.spec.ts › t)";
+        let (out, _) = with_fake_cargo(&script, &passing, flaked, 0);
+        assert!(
+            out.contains(&format!("GATE_RESULT: PASS{flaked}\n")),
+            "the verdict does not name the flake: {out}"
+        );
+        let mut record_fails = passing.clone();
+        record_fails.push(("FAKE_CARGO_FAIL_ON", "gate-plan --record"));
+        let (out, _) = with_fake_cargo(&script, &record_fails, "", 0);
         assert!(
             out.contains("GATE_RESULT: FAIL") && out.contains("gate-plan --record"),
             "a record that failed passed the gate: {out}"
+        );
+        // A ledger that cannot be read fails the gate before anything is recorded.
+        let mut note_fails = passing.clone();
+        note_fails.push(("FAKE_CARGO_FAIL_ON", "gate-flakes note"));
+        let (out, log) = with_fake_cargo(&script, &note_fails, "", 0);
+        assert!(
+            out.contains("GATE_RESULT: FAIL") && out.contains("load-flake ledger"),
+            "an unreadable ledger passed the gate: {out}"
+        );
+        assert_eq!(
+            log.trim(),
+            note,
+            "an unreadable ledger still recorded a stamp"
+        );
+    }
+
+    /// DL-600 items 2-3 in the recipe: vitest and both e2e branches run through `gate-flakes`
+    /// with this run's ledger, so no step reaches the verdict without the re-run rule, and the
+    /// shared branch calls the xtask the plan built, at the path cargo's alias builds it to.
+    #[test]
+    fn the_recipe_runs_vitest_and_e2e_under_the_load_flake_rule() {
+        let r = recipe();
+        let flakes = "GATE_FLAKES=\"$GATE_TARGET/gate-flakes/";
+        let defined = r.find(flakes).expect("the recipe names its flake ledger");
+        assert!(
+            defined < r.find("step() {").unwrap(),
+            "GATE_FLAKES is set after step()"
+        );
+        // step() reads the load through the xtask the plan builds, the same path the shared
+        // e2e branch calls.
+        assert!(
+            r.find("GATE_XTASK=\"$GATE_TARGET/debug/xtask\"\n")
+                .is_some_and(|at| at < r.find("step() {").unwrap()),
+            "GATE_XTASK is not set before step()"
+        );
+        let keep = "--run \"$GATE_FLAKES\" --keep-in \"$GATE_ROOT\"";
+        for (tier, var) in [
+            ("vitest-app", "GATE_VITEST_APP"),
+            ("vitest-mobile", "GATE_VITEST_MOBILE"),
+        ] {
+            let line = r
+                .lines()
+                .find(|l| l.starts_with(&format!("runs {tier} && step {tier} ")))
+                .unwrap_or_else(|| panic!("no {tier} step"));
+            assert!(
+                line.ends_with(&format!(
+                    "cargo xtask gate-flakes {tier} {keep} -- \"${{{var}[@]}}\""
+                )),
+                "{line}"
+            );
+        }
+        let joined = r.replace("\\\n", " ");
+        let open = "if runs e2e; then\n";
+        let block = joined[joined.find(open).unwrap()..]
+            .split("\nfi\n")
+            .next()
+            .unwrap();
+        let steps: Vec<&str> = block
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with("step e2e "))
+            .collect();
+        assert_eq!(steps.len(), 2, "{block}");
+        assert!(
+            steps[0].contains(&format!(
+                "-- \"$GATE_TARGET/debug/xtask\" gate-flakes e2e {keep}"
+            )),
+            "{}",
+            steps[0]
+        );
+        assert!(
+            steps[1].ends_with(&format!("cargo xtask gate-flakes e2e {keep}")),
+            "{}",
+            steps[1]
+        );
+        let code: Vec<&str> = r
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .collect();
+        assert!(
+            code.iter()
+                .all(|l| !l.contains("pnpm test:e2e") && !l.contains("node_modules/.bin/vitest")),
+            "a step runs vitest or e2e outside the load-flake rule"
+        );
+        // `cargo xtask` builds xtask's dev profile into CARGO_TARGET_DIR/debug, so the shared
+        // branch's path is the binary the plan just ran.
+        let alias = std::fs::read_to_string(root().join(".cargo/config.toml")).unwrap();
+        let line = alias
+            .lines()
+            .find(|l| l.trim_start().starts_with("xtask"))
+            .expect("the xtask alias");
+        assert!(
+            line.contains("run --quiet --package xtask --")
+                && !line.contains("--release")
+                && !line.contains("--profile"),
+            "{line}"
         );
     }
 
@@ -3843,6 +4004,23 @@ mod tests {
             let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
             let e = run(&root(), &args).expect_err("--no-stamps without --shell");
             assert!(e.to_string().contains("--no-stamps shapes"), "{e}");
+        }
+    }
+
+    /// Each of the record's own flags, alone, is refused outside `--record`.
+    #[test]
+    fn a_record_flag_without_record_is_refused() {
+        for args in [
+            &["--flakes", "/r"][..],
+            &["--head", "h"][..],
+            &["--scope", "{}"][..],
+            &["--tree", "t"][..],
+            &["--gate", "g"][..],
+            &["--tiers", "tests"][..],
+        ] {
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            let e = run(&root(), &args).expect_err("a record flag without --record");
+            assert!(e.to_string().contains("go with --record"), "{args:?}: {e}");
         }
     }
 

@@ -229,11 +229,59 @@ keeps the slot; queue output and timeout errors name the PIDs with that slot fil
   There, a test that passes only on Playwright's CI retry fails the job and is named "flaky"
   (`--fail-on-flaky-tests`, `E2E_FAIL_ON_FLAKY` in `xtask/src/ci_job.rs`); it is never green.
   A change the map cannot place runs everything.
+- **The recipe does the re-run itself** for `vitest-app`, `vitest-mobile` and `e2e`, through
+  `cargo xtask gate-flakes` (`xtask/src/gate_flakes.rs`):
+  - The failed tests come from the tool's own reports, never from console text: Playwright's
+    `--reporter=json`, and for vitest its `--reporter=json` plus the gate's second report,
+    `xtask/src/gate_flakes_vitest_reporter.mjs`, through vitest's Reporter API. vitest's JSON report
+    has no field for an error outside a test (a `beforeAll` or `afterAll` hook, a file that did not
+    collect) or an unhandled error, so beside a timed-out test it reads as the timeout alone.
+  - **It fails closed.** Each of these is real, and fails the step:
+    - an error outside any test, an unhandled error, or an interrupted run;
+    - a failed suite the report counts that no failed test sits under (two sibling describes with
+      one title count as one, so that case fails too), or a run that did not succeed with no
+      failed test;
+    - two vitest reports that do not describe one run;
+    - a test that did not run and declares no skip (Playwright: skipped with no `skip` or `fixme`
+      annotation; vitest: still pending at the end).
+  - **A Playwright serial group is one unit.** After a test in a serial group fails, Playwright
+    skips the rest of the outermost serial suite, with no annotation. When every failure in such a
+    group is a timeout, the whole group is re-run alone, twice, and every test in it must run and
+    pass. When its failure is real, the group is no flake, and every test it stopped is real too.
+  - Each test that only timed out is re-run alone, by its exact id (vitest: its file and its
+    anchored full name; Playwright: a `--test-list` line naming config, project, file and titles,
+    one line per test of its group), with its config's own arguments, up to twice. The first
+    failed re-run ends it, and the step fails.
+  - **Load is logged.** Every recipe step prints `gate-load: <step>: start|end: load1 … load5 …`,
+    read by `cargo xtask gate-flakes load`. Each flake records the load at its first failure
+    (sampled every 5 s through the first run) and at the start of each re-run, in the ledger, the
+    stamp's flake entry and the pull request's body.
+  - What counts as a timeout is a closed list (`Signal` in that file): Playwright's result status
+    `timedOut`; a Playwright error with a `Timeout: <n>ms` header line, `Timeout <n>ms exceeded`,
+    or `timeout of <n>ms`; vitest's `Test timed out in <n>ms.` or `Hook timed out in <n>ms.`, or
+    the line `Error: STACK_TRACE_ERROR`, which vitest 4.1.11's JSON report records in their place
+    (a test holds that reading to the pinned vitest); and `Timed out in waitFor!` or
+    `Timed out in waitUntil!`. Every error of the attempt must be one, except that under
+    `timedOut` the page call the timeout's teardown cut short ("Target page, context or browser
+    has been closed") is part of the timeout.
+  - **Not a timeout, so never re-run:** a wrong value; a test's own helper that throws its own
+    words (`settings-models.spec.ts` "backend readiness timed out after"); `vi.waitFor` ending with
+    its callback's last error; a run-level error (a web server that did not start, global setup, a
+    file that did not load); a vitest hook that timed out; `interrupted`; a report that disagrees
+    with the exit status.
+  - The step prints `GATE_FLAKE_CARD:` for each flake, with its first failure kept in a
+    `hylla-evidence-flake-*` dir under the scratch root; the orchestrator writes the card.
+  - The verdict reads `GATE_RESULT: PASS (N flakes re-run: <ids>)`, and the stamp records the ids
+    with their load (`flakes`), which `land.py pr` puts in the pull request's body. `e2e-full` is
+    recorded only when every e2e test ran and passed, first time or alone twice.
+  - `gate-flakes e2e` runs every config `test:e2e` runs, the warm-entry controls and expiry
+    configs included, and reads and judges each config's report.
+- Whether the recipe narrows a lane's e2e to its mapped specs (DL-602 item 1) is state: read
+  `xtask/src/gate_map.rs` and the recipe below. Until it does, whoever runs the gate narrows by hand
+  and names it in the result. The real-app tier's nextest runs have no re-run yet.
 - Every mapped e2e gate runs the warm-entry controls and expiry configs, locally and in hosted
   CI. They run whole, with no browser-project, spec-path or shard filter. The expiry check waits
   for the real **30-second** setup deadline; this cost is required, not an optional slow check.
-- Whether the recipe does the re-run and the narrowing itself is state: read `xtask/src/gate_map.rs`
-  and the recipe below. Until it does, whoever runs the gate does both and names them in the result.
 
 **THE MAP IS `cargo xtask gate-plan` (`xtask/src/gate_map.rs`).** The recipe below asks it once
 and runs only what it selects.
@@ -402,7 +450,14 @@ export FILE_MODES_TEST_REQUIRED=1
 mkdir -p "$GATE_TARGET"; echo "GATE_TARGET=$GATE_TARGET CARGO_INCREMENTAL=$CARGO_INCREMENTAL CARGO_PROFILE_TEST_DEBUG=$CARGO_PROFILE_TEST_DEBUG PDFIUM_TEST_LIB_DIR=$PDFIUM_TEST_LIB_DIR"
 GATE_FAILURES=""
 GATE_SKIPS=""
-step() { echo "=== $1 ==="; shift; "$@" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: $*"; }
+# This run's load-flake ledger (DL-600 items 2-3). The vitest and e2e steps re-run a test that only
+# timed out alone, twice, through `cargo xtask gate-flakes`; each one that passed both is written
+# here, and the verdict and the stamp name it.
+GATE_FLAKES="$GATE_TARGET/gate-flakes/$(date +%s)-$$"
+# The xtask the plan below builds. Each step logs the machine's load at its start and its end, read
+# by it, so a timeout can be judged against the load it ran under.
+GATE_XTASK="$GATE_TARGET/debug/xtask"
+step() { echo "=== $1 ==="; local s=$1; shift; "$GATE_XTASK" gate-flakes load "$s: start" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: the load at $s's start"; "$@" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: $*"; "$GATE_XTASK" gate-flakes load "$s: end" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: the load at $s's end"; }
 
 # THE DL-440 MAP decides every tier below (`cargo xtask gate-plan`, §2.1 above). It prints each
 # changed path, what it selects, and every tier as RUN or SKIP with the reason. A plan that fails
@@ -479,11 +534,12 @@ runs foundation && step foundation env CARGO_TARGET_DIR="$GATE_TARGET" cargo xta
 runs tool-suites && step tool-suites env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask tool-suites
 # `frontend-static` through the SAME entry point hosted CI calls: tsc over src and e2e, biome lint
 # and format, and `licence lists current`. The vitest steps run each project's binary as
-# `ci-job frontend-unit` does, narrowed by the plan to `vitest related` where it can be. All need
+# `ci-job frontend-unit` does, narrowed by the plan to `vitest related` where it can be, through
+# `gate-flakes`, which reads vitest's JSON report and re-runs only a timeout. All need
 # `pnpm install --frozen-lockfile` in app/ AND mobile/.
 runs frontend-static && step frontend-static env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask ci-job frontend-static
-runs vitest-app && step vitest-app env -C app node_modules/.bin/vitest "${GATE_VITEST_APP[@]}"
-runs vitest-mobile && step vitest-mobile env -C mobile node_modules/.bin/vitest "${GATE_VITEST_MOBILE[@]}"
+runs vitest-app && step vitest-app env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-flakes vitest-app --run "$GATE_FLAKES" --keep-in "$GATE_ROOT" -- "${GATE_VITEST_APP[@]}"
+runs vitest-mobile && step vitest-mobile env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-flakes vitest-mobile --run "$GATE_FLAKES" --keep-in "$GATE_ROOT" -- "${GATE_VITEST_MOBILE[@]}"
 
 # THE TWO TAURI CRATES, outside the workspace and so blind to every `--workspace` step. Each runs
 # when the change reaches it through a path dependency. Clippy COMPILES test targets and never
@@ -574,12 +630,17 @@ if runs e2e; then
     exit 1
   fi
   E2E_FAILURES_BEFORE="$GATE_FAILURES"
+  # `gate-flakes e2e` runs what `pnpm test:e2e` runs, each config with Playwright's JSON report,
+  # then re-runs only a timeout. On a shared backend it runs inside `gate-tier`, which holds the
+  # prebuilt binaries, as the xtask the plan built in "$GATE_TARGET".
   if [ "$GATE_BACKEND" = shared ]; then
-    step e2e env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-tier e2e --checkout . --base "$GATE_BACKEND_COMMIT"
+    step e2e env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-tier e2e --checkout . --base "$GATE_BACKEND_COMMIT" \
+      -- "$GATE_TARGET/debug/xtask" gate-flakes e2e --run "$GATE_FLAKES" --keep-in "$GATE_ROOT"
   else
-    step e2e env -C app CARGO_TARGET_DIR="$GATE_TARGET" pnpm test:e2e
+    step e2e env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-flakes e2e --run "$GATE_FLAKES" --keep-in "$GATE_ROOT"
   fi
-  # Only this completed, unfiltered full command can prove the local matrix ran.
+  # Only this completed, unfiltered full command can prove the local matrix ran. A test in it that
+  # timed out counts only after it passed alone twice; the stamp names it.
   case ",${GATE_HEAVY:-}," in
     *,e2e,*|*,all,*)
       if [ "$GATE_FAILURES" = "$E2E_FAILURES_BEFORE" ]; then
@@ -597,13 +658,15 @@ runs tree-leaks && step tree-leaks env CARGO_TARGET_DIR="$GATE_TARGET" cargo xta
 # A PASS records the tiers it ran against the clean tree it started on (DL-676 item 4), and that
 # record is what `land.py pr` asks for before it opens a pull request. A tree that moved during the
 # run fails the gate: its tests read bytes no tree id names. A run that started with changes records
-# nothing and says so.
-[ -z "$GATE_FAILURES" ] && step stamp env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-plan --record --tree "$GATE_TREE" --gate "$GATE_NAME" --tiers "$GATE_RAN" --scope "$GATE_STAMP_SCOPE" --head "$GATE_HEAD"
+# nothing and says so. The record and the verdict both name every load flake re-run (DL-600).
+GATE_FLAKE_NOTE="$(env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-flakes note --run "$GATE_FLAKES")" \
+  || GATE_FAILURES="$GATE_FAILURES\n  FAILED: the load-flake ledger in $GATE_FLAKES"
+[ -z "$GATE_FAILURES" ] && step stamp env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-plan --record --tree "$GATE_TREE" --gate "$GATE_NAME" --tiers "$GATE_RAN" --scope "$GATE_STAMP_SCOPE" --head "$GATE_HEAD" --flakes "$GATE_FLAKES"
 GATE_DONE=1
 if [ -n "$GATE_FAILURES" ]; then
   printf 'GATE_RESULT: FAIL%b\n' "$GATE_FAILURES"; false
 else
-  echo "GATE_RESULT: PASS"
+  echo "GATE_RESULT: PASS$GATE_FLAKE_NOTE"
 fi
 ```
 
@@ -747,7 +810,8 @@ What the code cannot say for itself:
   armed. `ci-result` needs `e2e`. `ci-job lint` holds each matrix and each shard's total to its
   constant.
 - Without the variable, `ci-job e2e` runs the pull request's one project and `ci-job e2e-full`
-  the whole matrix, unsharded; `GATE_HEAVY=e2e` runs `pnpm test:e2e`, the whole matrix.
+  the whole matrix, unsharded; `GATE_HEAVY=e2e` runs what `pnpm test:e2e` runs, the whole matrix,
+  through `gate-flakes e2e`.
 - `dependency-guard` (`dependency-guard.yml`, pull requests only): the one job that does NOT call
   its entry point, because it must never run code from the branch it judges. Its inline script is
   held to `xtask/src/dependency_guard.rs` by `ci-job lint` and by tests that run the script.
@@ -789,11 +853,12 @@ away from the only file that violates it checks ZERO files and reports green (DL
 shadcn and ai-elements files are therefore in scope; a violation in one is fixed by a typed wrapper
 in `modules/` or a reasoned `@ts-expect-error`, never by a hand-edit a regeneration discards.
 **THE §2.1 RECIPE RUNS `frontend-static` AND THE VITEST PROJECTS ITSELF**, `frontend-static` by
-`cargo xtask ci-job frontend-static` and each vitest project by its own binary, so tsc, biome, the
-licence lists and vitest reach `GATE_RESULT`. Its
-other FE step is `step e2e env -C app CARGO_TARGET_DIR="$GATE_TARGET" pnpm test:e2e`, which is
+`cargo xtask ci-job frontend-static` and each vitest project by its own binary under
+`cargo xtask gate-flakes`, so tsc, biome, the licence lists and vitest reach `GATE_RESULT`. Its
+other FE step is `step e2e ... cargo xtask gate-flakes e2e`, which runs what `pnpm test:e2e` runs:
 `tsc --noEmit -p tsconfig.e2e.json` followed by the main, quiet-board and stale-list runs
-(`playwright.config.ts`, `playwright.quiet.config.ts`, `playwright.stale.config.ts`). **Do not read a green `frontend-static` as
+(`playwright.config.ts`, `playwright.quiet.config.ts`, `playwright.stale.config.ts`), read from
+the script itself. **Do not read a green `frontend-static` as
 "the frontend lints clean"** — see (1) and (2) above.
 
 **NEVER READ THE GATE'S STATUS THROUGH A PIPELINE OR A TRAILING `echo`. Redirect to a log and read

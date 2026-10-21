@@ -1797,6 +1797,7 @@ fn scan(root: &Path) -> Result<Vec<String>> {
         &read(ci_job::CACHE_WARM_WORKFLOW),
     ));
     all.extend(ci_job::e2e_parity_problems(root));
+    all.extend(crate::gate_flakes::vitest_pin_problems(root));
     all.extend(security_cache_problems(&read(ci_job::SECURITY_WORKFLOW)));
     all.extend(release_problems(&read(ci_job::RELEASE_WORKFLOW)));
     Ok(all)
@@ -1847,9 +1848,10 @@ mod tests {
             &crate::workspace_root().unwrap().join(".github"),
             &root.join(".github"),
         );
-        // The app files the e2e parity check reads beside the workflows.
+        // The app files the e2e parity and vitest pin checks read beside the workflows.
         for f in [
             "app/package.json",
+            "mobile/package.json",
             "app/tests/e2e-bins.ts",
             "app/playwright.config.ts",
         ] {

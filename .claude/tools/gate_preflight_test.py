@@ -46,6 +46,42 @@ class GatePreflight(unittest.TestCase):
         self.assertIsNotNone(self.refusal([
             {"head": "b" * 40, "gate": "g", "tiers": ["e2e-full"]}], schema=1))
 
+    def flakes(self, passes):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = "a" * 40
+            folder = Path(tmp) / land.GATE_STAMP_DIR
+            folder.mkdir()
+            (folder / f"{tree}.json").write_text(json.dumps(
+                {"schema": 2, "tree": tree, "passes": passes}))
+            def git(args, cwd):
+                value = tree if args[1] == "rev-parse" and args[-1].endswith("^{tree}") else tmp
+                return subprocess.CompletedProcess(args, 0, value + "\n", "")
+            with patch.object(land, "run", side_effect=git):
+                return land.gate_flakes("b" * 40)
+
+    def test_flakes_come_from_the_exact_head_only(self):
+        self.assertEqual(self.flakes([
+            {"head": "c" * 40, "tiers": ["e2e-full"], "flakes": ["other head"]},
+            {"head": "b" * 40, "tiers": ["e2e-full"], "flakes": ["x", "y"]},
+            {"head": "b" * 40, "tiers": ["lint"], "flakes": ["y", "z"]},
+            {"head": "b" * 40, "tiers": ["lint"]},
+        ]), ["x", "y", "z"])
+
+    def test_a_flake_list_that_cannot_be_read_stops_the_landing(self):
+        with self.assertRaises(land.StepFailed):
+            self.flakes([{"head": "b" * 40, "flakes": "x"}])
+        with self.assertRaises(land.StepFailed):
+            self.flakes([{"head": "b" * 40, "flakes": [1]}])
+
+    def test_pr_body_names_every_flake(self):
+        plain = land.pr_body(["feat(a): one"], [])
+        self.assertEqual(plain, "Landed on local main and checked by the local gate:\n\n"
+                                "- feat(a): one")
+        body = land.pr_body(["feat(a): one", "fix(b): two"], ["e2e x", "vitest-app y"])
+        self.assertTrue(body.startswith(plain))
+        self.assertIn("2 load flake(s)", body)
+        self.assertIn("- `e2e x`\n- `vitest-app y`", body)
+
     def test_non_object_record_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp) / land.GATE_STAMP_DIR

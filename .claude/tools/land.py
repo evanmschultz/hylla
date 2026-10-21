@@ -820,6 +820,45 @@ def gate_pass_refusal(sha: str) -> str | None:
     return None
 
 
+def gate_flakes(sha: str) -> list[str]:
+    """The load flakes the gate re-ran alone and passed on exactly `sha` (DL-600), in order.
+
+    Read from the same record `gate_pass_refusal` accepted. A record that names a flake list it
+    cannot read raises, so a pull request never claims "no flakes" over a list it could not see."""
+    tree = run(["git", "rev-parse", f"{sha}^{{tree}}"], REPO)
+    common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], REPO)
+    if tree.returncode or common.returncode:
+        raise StepFailed(f"FAILED at read the gate's flakes: cannot read {sha[:12]}'s tree")
+    path = Path(common.stdout.strip()) / GATE_STAMP_DIR / f"{tree.stdout.strip()}.json"
+    try:
+        doc = json.loads(path.read_text())
+    except (OSError, ValueError) as e:
+        raise StepFailed(f"FAILED at read the gate's flakes: {path} cannot be read ({e})") from e
+    if not isinstance(doc, dict):
+        raise StepFailed(f"FAILED at read the gate's flakes: {path} is not a gate record")
+    out: list[str] = []
+    for p in doc.get("passes", []):
+        if not isinstance(p, dict) or p.get("head") != sha:
+            continue
+        flakes = p.get("flakes", [])
+        if not isinstance(flakes, list) or not all(isinstance(f, str) for f in flakes):
+            raise StepFailed(f"FAILED at read the gate's flakes: {path} holds a `flakes` that is "
+                             f"not a list of test ids: {flakes!r}")
+        out.extend(f for f in flakes if f not in out)
+    return out
+
+
+def pr_body(subjects: list[str], flakes: list[str]) -> str:
+    """The pull request's body: the landings, then every load flake the gate re-ran (DL-600)."""
+    body = "Landed on local main and checked by the local gate:\n\n" + "\n".join(
+        f"- {s}" for s in subjects)
+    if flakes:
+        body += (f"\n\nThe gate re-ran {len(flakes)} load flake(s) alone, twice each, and both "
+                 "re-runs passed (DL-600). Each needs a card and a fix, never a raised timeout:"
+                 "\n\n" + "\n".join(f"- `{f}`" for f in flakes))
+    return body
+
+
 def _gh_json(name: str, cmd: list[str], deadline: float, ok: tuple[int, ...] = (0,)):
     """One gh call bounded by the wait's deadline, its stdout parsed as JSON. `None` when gh says
     no checks are reported yet."""
@@ -1012,7 +1051,9 @@ def _pr_land(remote: str, base: str, timeout: float, interval: int) -> int:
     if why := gate_pass_refusal(sha):
         print(f"REFUSE: {why}", file=sys.stderr)
         return 1
-    print(f"ok the gate passed {sha[:12]}")
+    flakes = gate_flakes(sha)
+    print(f"ok the gate passed {sha[:12]}"
+          + (f" ({len(flakes)} flakes re-run: {', '.join(flakes)})" if flakes else ""))
     subjects = step("list the batch", ["git", "log", "--first-parent", "--format=%s",
                                        f"{upstream}..{sha}"], REPO).stdout.splitlines()
     batch = f"{PR_BRANCH_PREFIX}{sha[:12]}"
@@ -1036,8 +1077,7 @@ def _pr_land(remote: str, base: str, timeout: float, interval: int) -> int:
     else:
         title = (subjects[0] if len(subjects) == 1
                  else f"land: {len(subjects)} landings up to {sha[:12]}")
-        body = "Landed on local main and checked by the local gate:\n\n" + "\n".join(
-            f"- {s}" for s in subjects)
+        body = pr_body(subjects, flakes)
         created = step("open the pull request",
                        ["gh", "pr", "create", "--base", base, "--head", batch, "--title", title,
                         "--body", body], REPO).stdout.split()

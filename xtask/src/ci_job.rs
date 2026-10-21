@@ -529,7 +529,22 @@ const E2E_SCRIPT: &str = "test:e2e";
 const E2E_BINS: &str = "app/tests/e2e-bins.ts";
 
 /// The type-check's arguments, then each `playwright test` call's config and its other arguments.
-type E2eScript = (Vec<String>, Vec<(String, Vec<String>)>);
+pub(crate) type E2eScript = (Vec<String>, Vec<(String, Vec<String>)>);
+
+/// What `pnpm test:e2e` runs in `root`'s app, read from the script itself, so a step that runs the
+/// binaries directly runs exactly the script's type-check and configs.
+pub(crate) fn e2e_script(root: &Path) -> Result<E2eScript> {
+    let path = root.join("app/package.json");
+    let text =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let doc: serde_json::Value =
+        serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+    let script = doc["scripts"][E2E_SCRIPT]
+        .as_str()
+        .with_context(|| format!("{}: no `{E2E_SCRIPT}` script", path.display()))?;
+    e2e_script_plan(script)
+        .map_err(|why| anyhow::anyhow!("{}: `{E2E_SCRIPT}`: {why}", path.display()))
+}
 
 /// What `pnpm test:e2e` runs, read from its script: the type-check's arguments, then each
 /// `playwright test` call's config in order (no `-c` is Playwright's default config) and any

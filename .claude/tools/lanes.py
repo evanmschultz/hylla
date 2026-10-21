@@ -22,7 +22,8 @@
     python3 -B lanes.py gate-backend --checkout <dir> [--base main]
                                                        `shared` for a front-end-only checkout
     python3 -B lanes.py gate-tier real-app|e2e --checkout <dir> [--base main] [--filter E]
-                                                       the gate tier on <base>'s prebuilt binaries
+                                     [-- <command>]    the gate tier on <base>'s prebuilt binaries;
+                                                       e2e runs <command> for `pnpm test:e2e`
     python3 -B lanes.py shared-e2e [--base main]     build <base>'s e2e binaries if <base> moved
                                                        or one is missing; print their dir, for a
                                                        direct HYLLA_E2E_PREBUILT_DIR run (heavy:
@@ -2236,13 +2237,17 @@ def _serve_front_end(app_dir, log):
 E2E_ARGV = ["pnpm", "test:e2e"]
 
 
-def gate_tier(repo, checkout, tier, root=None, base="main", filter_expr=None, out=None):
+def gate_tier(repo, checkout, tier, root=None, base="main", filter_expr=None, out=None,
+              command=None):
     """Run the gate's `real-app` or `e2e` tier for `checkout` on `base`'s shared prebuilt binaries,
     compiling no Rust. Refuses a checkout whose Rust differs from `base`'s tip. Returns the tier's
     exit code; each run works on its own clones of the shared outputs, so a rebuild for a newer
-    commit never changes a binary under it."""
+    commit never changes a binary under it. `command` replaces the e2e tier's `pnpm test:e2e`:
+    the recipe's load-flake runner, which must re-run a test on the same binaries."""
     root = reap._root(root)
     checkout = os.path.realpath(checkout)
+    if command and tier != "e2e":
+        raise LaneError(f"gate-tier {tier} takes no command; only e2e runs one in its place")
     backend, why = gate_backend(checkout, base)
     if backend != "shared":
         raise LaneError(f"{why}: only a front-end-only change runs on {base}'s prebuilt binaries; "
@@ -2279,7 +2284,7 @@ def gate_tier(repo, checkout, tier, root=None, base="main", filter_expr=None, ou
                 for name, _, _ in E2E_BINS:
                     _replace_with_clone(os.path.join(bins, name), os.path.join(run, name))
             _say(f"e2e on {base}'s prebuilt binaries ({why}): {E2E_PREBUILT_VAR}={run}")
-            return subprocess.run(E2E_ARGV, cwd=os.path.join(checkout, "app"),
+            return subprocess.run(list(command or E2E_ARGV), cwd=os.path.join(checkout, "app"),
                                   env=cargo_env(run, {E2E_PREBUILT_VAR: run}), stdout=out,
                                   stderr=subprocess.STDOUT if out else None).returncode
         raise LaneError(f"no gate tier {tier!r}: real-app or e2e")
@@ -4913,6 +4918,8 @@ def main(argv):
     gt.add_argument("--checkout", required=True)
     gt.add_argument("--base", default="main")
     gt.add_argument("--filter", help="real-app: the nextest filter the recipe runs")
+    gt.add_argument("command", nargs="*", help="e2e, after `--`: what runs in place of "
+                                               "`pnpm test:e2e`, on the same binaries")
     se = sub.add_parser("shared-e2e", help="build <base>'s shared e2e binaries when <base> moved "
                                            "or one is missing, then print the dir holding them "
                                            f"(what {E2E_PREBUILT_VAR} names)")
@@ -5131,7 +5138,8 @@ def main(argv):
         print(backend)
         return 0
     if args.cmd == "gate-tier":
-        return gate_tier(repo, args.checkout, args.tier, base=args.base, filter_expr=args.filter)
+        return gate_tier(repo, args.checkout, args.tier, base=args.base, filter_expr=args.filter,
+                         command=args.command)
     if args.cmd == "shared-e2e":
         print(shared_e2e(repo, base=args.base))
         return 0
