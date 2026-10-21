@@ -63,7 +63,12 @@ every keep with its reason:
                                            hylla-lanetest-<job>.log file: NEVER, listed with size
                                            and age, since a card may cite it
     hylla-seeds                            NEVER: lanes.py's warm seeds, idle by design
-    hylla-evidence-* (dir or file)         NEVER, on every deleting path: agent evidence
+    hylla-evidence-* (dir or file)         NEVER on any other deleting path: agent evidence. The
+                                           sweep deletes an evidence DIR only when its
+                                           .hylla-evidence-card names cards and every one has a
+                                           marker in hylla-cards-done/; it flags a copied data
+                                           dir (hylla.db, lsp-workspaces), report only
+    hylla-cards-done                       NEVER: the done-card markers
     hylla-* / cas-* / bage-gate-* dirs under the scratch root, and
     <session root>/claude-<uid>/<project>/<session-uuid>/ other than the current session
                                            when idle
@@ -124,9 +129,15 @@ symlink, NEVER_CLEAN, and the standing gate dirs unless --standing.
     python3 -B reap.py lane <lane>        delete a removed lane's build dirs, every suffix in
                                           LANE_BUILD_SUFFIXES; refuses a live lane
     python3 -B reap.py orphans            print `lane <x>` / `unit <y>` lines, each a valid reap argv
+    python3 -B reap.py evidence <name> --card <key> [--card <key> ...]
+                                          make <root>/hylla-evidence-<name> and record the cards
+                                          that cite it; the sweep deletes it once every one of
+                                          them is marked done
+    python3 -B reap.py evidence-done <key>
+                                          mark a card done (the orchestrator, on a move to Done or
+                                          Archive); evidence citing only done cards is swept
     python3 -B reap.py evidence-report    list every hylla-evidence-* entry with size and age,
-                                          oldest first; REPORT ONLY: whether a live card or open
-                                          lane still links it is the orchestrator's check
+                                          oldest first; REPORT ONLY
     python3 -B reap.py free               check the declared free-space minimum
     python3 -B reap.py where              print the resolved scratch paths for agent briefs
     python3 -B reap.py root               print the resolved, marker-verified scratch root
@@ -188,8 +199,18 @@ LANE_BUILD_SUFFIXES = ("", TAURI, "-mobile", "-rel", "-doclint", "-docwarn")
 NEVER_CLEAN = frozenset({"hylla-gate-lane-dev-phone-tauri"})
 # Where agents are told to keep evidence: dirs and files of this prefix are kept by every deleting
 # path, however idle, because evidence must outlive the job that wrote it. It shares the sweep's
-# `hylla-` prefix, so without this the general arm deletes it. Read ONLY through `protected_refusal`.
+# `hylla-` prefix, so without this the general arm deletes it. Read ONLY through `protected_refusal`;
+# the sweep's one exception is a dir every citing card of which is done (`evidence_done_refusal`).
 EVIDENCE_PREFIX = "hylla-evidence-"
+# Inside an evidence dir: the keys of the cards that cite it, one per line (`reap.py evidence`).
+EVIDENCE_CARD_FILE = ".hylla-evidence-card"
+# One empty file per card the orchestrator moved to Done or Archive (`reap.py evidence-done`). The
+# sweep never reads the board: board data reaches agents through the MCP only, and this marker is
+# how the orchestrator, which has it, tells the sweep.
+CARDS_DONE_DIR = "hylla-cards-done"
+# Names that mean a whole data dir was copied into evidence, where row dumps and logs belong: one
+# test ingest's `lsp-workspaces` alone is 3.3 GiB.
+DATA_DIR_MARKS = ("hylla.db", "lsp-workspaces")
 # `lanes.py`'s warm seeds. Kept by the sweep: a seed is idle BY DESIGN between lane creations, and
 # an idle-timer delete would turn the next lane cold. `lanes.py seed refresh` owns its contents.
 SEEDS_DIR = "hylla-seeds"
@@ -552,7 +573,8 @@ def _matches(name):
 
 def protected_refusal(path):
     """Why no deleting path may touch `path`, or None. THE one reader of NEVER_CLEAN and
-    EVIDENCE_PREFIX.
+    EVIDENCE_PREFIX; only the sweep's `_sweep_guard` passes an evidence dir, and only while
+    `evidence_done_refusal` finds every card it names done.
 
     Asked on the name as given AND as resolved, case-folded: APFS opens `DEV-PHONE` as `dev-phone`,
     and a trailing slash would otherwise leave an empty basename.
@@ -668,7 +690,8 @@ def _lease_name_refusal(name):
     prefix = next((p for p in SWEEP_PREFIXES if name.startswith(p)), None)
     if prefix is None or len(name) == len(prefix):
         return f"{name!r} does not start with one of {SWEEP_PREFIXES} followed by a name"
-    if (name in STANDING or name == SEEDS_DIR or _matches(name) or name.startswith(LANE_PREFIX)
+    if (name in STANDING or name in (SEEDS_DIR, CARDS_DONE_DIR) or _matches(name)
+            or name.startswith(LANE_PREFIX)
             or name.startswith(MUT_PREFIX) or name.startswith(TESTDIR_PREFIX)):
         return f"{name!r} is a name another reap arm owns"
     return protected_refusal(name)
@@ -708,6 +731,106 @@ def lease(name, root=None, owner=None):
             os.unlink(tmp)
         raise
     return path
+
+
+def _check_card(card):
+    if not isinstance(card, str) or not _ID.fullmatch(card):
+        raise ReapError(f"card key {card!r} is not a single safe name component; refusing")
+
+
+def evidence(name, cards, root=None):
+    """Make `<root>/hylla-evidence-<name>` (if absent) and add `cards` to the cards that cite it;
+    returns its path. Every key is checked before anything is made."""
+    if not isinstance(name, str) or not _ID.fullmatch(name):
+        raise ReapError(f"evidence: {name!r} is not a single safe name component; refusing")
+    if not cards:
+        raise ReapError("evidence: name at least one citing card with --card; refusing")
+    for card in cards:
+        _check_card(card)
+    root = os.path.realpath(_root(root))
+    path = os.path.join(root, EVIDENCE_PREFIX + name)
+    _confine(path)
+    if os.path.islink(path) or (os.path.lexists(path) and not os.path.isdir(path)):
+        raise ReapError(f"evidence: {path} exists and is not a plain directory; refusing")
+    os.makedirs(path, exist_ok=True)
+    had = evidence_cards(path) if os.path.lexists(os.path.join(path, EVIDENCE_CARD_FILE)) else []
+    keys = list(dict.fromkeys(had + list(cards)))
+    fd, tmp = tempfile.mkstemp(dir=path, prefix=EVIDENCE_CARD_FILE + ".")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("".join(f"{k}\n" for k in keys))
+        os.replace(tmp, os.path.join(path, EVIDENCE_CARD_FILE))
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
+    return path
+
+
+def evidence_cards(path):
+    """The card keys an evidence dir names; ReapError when its card file is missing, unreadable,
+    empty or holds anything but keys."""
+    card_file = os.path.join(path, EVIDENCE_CARD_FILE)
+    if os.path.islink(card_file) or not os.path.isfile(card_file):
+        raise ReapError(f"{card_file} is not a regular file")
+    try:
+        with open(card_file, encoding="utf-8") as fh:
+            keys = [line.strip() for line in fh.read(65536).splitlines() if line.strip()]
+    except (OSError, UnicodeDecodeError) as e:
+        raise ReapError(f"{card_file} unreadable ({e})") from None
+    if not keys:
+        raise ReapError(f"{card_file} names no card")
+    for key in keys:
+        _check_card(key)
+    return keys
+
+
+def evidence_done(card, root=None):
+    """Mark `card` done, so evidence citing only done cards is swept; returns the marker's path."""
+    _check_card(card)
+    root = os.path.realpath(_root(root))
+    marks = os.path.join(root, CARDS_DONE_DIR)
+    _confine(marks)
+    if os.path.islink(marks) or (os.path.lexists(marks) and not os.path.isdir(marks)):
+        raise ReapError(f"evidence-done: {marks} is not a plain directory; refusing")
+    os.makedirs(marks, exist_ok=True)
+    path = os.path.join(marks, card)
+    with open(path, "a", encoding="utf-8"):
+        pass
+    return path
+
+
+def card_done(card, root=None):
+    marker = os.path.join(os.path.realpath(_root(root)), CARDS_DONE_DIR, card)
+    return os.path.isfile(marker) and not os.path.islink(marker)
+
+
+def evidence_done_refusal(path, root):
+    """Why the evidence at `path` must stay, or None when every card it names is done. Anything
+    undecidable keeps it: a wrong delete loses someone's proof for good."""
+    if os.path.islink(path) or not os.path.isdir(path):
+        return "not a plain directory: kept"
+    if not os.path.lexists(os.path.join(path, EVIDENCE_CARD_FILE)):
+        return "no citing card (DL-540): kept until `reap.py evidence` names one"
+    try:
+        cards = evidence_cards(path)
+    except ReapError as e:
+        return f"card file undecidable: {e}"
+    live = [c for c in cards if not card_done(c, root)]
+    if live:
+        return f"cited by card(s) not marked done: {', '.join(live)}"
+    return None
+
+
+def _data_dir_copies(path, depth=4):
+    """The DATA_DIR_MARKS names found within `depth` levels under `path`; symlinks not followed."""
+    found = set()
+    top = path.rstrip(os.sep).count(os.sep)
+    for here, dirs, files in os.walk(path):
+        found.update(n for n in dirs + files if n in DATA_DIR_MARKS)
+        if here.count(os.sep) - top >= depth:
+            dirs[:] = []
+    return sorted(found)
 
 
 def _cargo_locks(target):
@@ -1292,15 +1415,20 @@ def _newest_mtime(path):
     return newest
 
 
-def _sweep_guard(path, container, allowed, marker_root=None):
+def _sweep_guard(path, container, allowed, marker_root=None, done_evidence=False):
     """Why `path` must not be deleted by a sweep, or None. Re-checked at the moment of deletion.
 
     `marker_root` is the declared scratch root whose marker must still be valid; None for the
     session root, which the harness owns and whose arm deletes only session-uuid and mut-copy names.
+    `done_evidence` lets an evidence dir through only while every card it names is done.
     """
     protected = protected_refusal(path)
     if protected:
-        return protected
+        if not (done_evidence and _is_evidence(path)):
+            return protected
+        why = evidence_done_refusal(path, allowed)
+        if why:
+            return f"{protected}; {why}"
     if marker_root is not None:
         why = _marker_refusal(marker_root)
         if why:
@@ -1316,6 +1444,11 @@ def _sweep_guard(path, container, allowed, marker_root=None):
     if not _inside(path, allowed):
         return f"resolves outside {allowed}"
     return None
+
+
+def _is_evidence(path):
+    return os.path.basename(os.path.normpath(path)).casefold().startswith(
+        EVIDENCE_PREFIX.casefold())
 
 
 def _remove(path):
@@ -1380,9 +1513,9 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
     def keep(path, why):
         report["kept"].append((path, why))
 
-    def consider(path, container, why, needs_idle, base=root_real):
+    def consider(path, container, why, needs_idle, base=root_real, done_evidence=False):
         marker_root = declared if base == root_real else None
-        refusal = _sweep_guard(path, container, base, marker_root)
+        refusal = _sweep_guard(path, container, base, marker_root, done_evidence)
         if refusal:
             return keep(path, refusal)
         held = held_refusal(path, base, held_by_base[base])
@@ -1399,7 +1532,8 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
         size = du(path)
         if not dry_run:
             # The lease again, at the delete: one taken after the snapshot above still counts.
-            refusal = _sweep_guard(path, container, base, marker_root) or lease_refusal(path)
+            refusal = (_sweep_guard(path, container, base, marker_root, done_evidence)
+                       or lease_refusal(path))
             if refusal:
                 return keep(path, refusal)
             try:
@@ -1452,7 +1586,20 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
         path = os.path.join(root_real, name)
         m = _MUT_COPY.fullmatch(name)
         if name.casefold().startswith(EVIDENCE_PREFIX.casefold()):
-            keep(path, protected_refusal(path))
+            if os.path.isdir(path) and not os.path.islink(path):
+                copies = _data_dir_copies(path)
+                if copies:
+                    report["notes"].append(
+                        f"evidence {path} holds a data-dir copy ({', '.join(copies)}), "
+                        f"{_gib(du_unknown(path))}: keep row dumps and logs, not whole data dirs")
+            why = evidence_done_refusal(path, root_real)
+            if why:
+                keep(path, f"{protected_refusal(path)}; {why}")
+            else:
+                consider(path, root_real, "every card citing it is done", False,
+                         done_evidence=True)
+        elif name == CARDS_DONE_DIR:
+            keep(path, "done-card markers: read by the evidence arm, never swept")
         elif name in STANDING:
             if trim_standing:
                 _trim_standing(path, held, report, dry_run, du, declared)
@@ -1875,8 +2022,8 @@ def print_git_trash(repo=None):
 def evidence_report(root=None, now=None, du=None):
     """[(path, bytes, age in seconds or None)] for every `hylla-evidence-*` entry, oldest first.
 
-    REPORT ONLY: evidence lives while a live card or open lane links it (DL-540), and that link is
-    on the board, which this cannot read. A symlink is sized as itself and never followed.
+    REPORT ONLY: the sweep deletes an evidence dir once every card it names is marked done
+    (`evidence_done_refusal`). A symlink is sized as itself and never followed.
     """
     root_real = os.path.realpath(_root(root))
     now = time.time() if now is None else now
@@ -1901,8 +2048,8 @@ def _print_evidence(rows):
         mib = "?" if size < 0 else f"{size / 2**20:.1f} MiB"
         print(f"{mib:>12}  {days:>7}  {path}")
     total = sum(s for _, s, _ in rows if s > 0)
-    print(f"{len(rows)} entries, {_gib(total)}. Report only: nothing deleted; evidence goes once no "
-          "live card or open lane links it (DL-540).")
+    print(f"{len(rows)} entries, {_gib(total)}. Report only: nothing deleted; the sweep "
+          "deletes an evidence dir once every card it names is marked done (DL-540).")
     return 0
 
 
@@ -2135,6 +2282,13 @@ def main(argv):
     if argv == ["orphans"]:
         for kind, ident in list_orphans():
             print(f"{kind} {ident}")
+        return 0
+    if len(argv) >= 4 and argv[0] == "evidence" and len(argv) % 2 == 0 \
+            and all(flag == "--card" for flag in argv[2::2]):
+        print(f"evidence {evidence(argv[1], argv[3::2])} cited by {', '.join(argv[3::2])}")
+        return 0
+    if len(argv) == 2 and argv[0] == "evidence-done":
+        print(f"card {argv[1]} marked done: {evidence_done(argv[1])}")
         return 0
     if argv == ["evidence-report"]:
         return _print_evidence(evidence_report())
