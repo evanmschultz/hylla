@@ -21053,3 +21053,27 @@ written before he approves its map; an agent messages another outside the board.
 
 Broken if: Hylla code, docs or hooks name a multiplexer other than in the env removal; a lane app
 installs as "Hylla Dev".
+
+## DL-731 · CONSTITUTIONS FOR AUTHORITY, SKILLS FOR TASKS; SPEC BECOMES REQUIREMENT CARDS PLUS A NESTED CODE ALMANAC; NO SENDER SILENCES A RECIPIENT; BOARD READS AND WRITES BATCH WHOLE NESTED CARDS (dev-ruled 2026-10-21: card 31106d4e "1 c 2 b (but the almanac should be nested sub cards …) … 3. A is good for now"; on the MCP research "If things have a recipient, sender CANNOT silent it for the receiver … read receipts … are for senders!"; "a card and all of its nested things should be able to be done in a single call")
+
+1. **A shared constitution and an orchestrator constitution carry authority, safety and board
+   communication. Plan, build, review, test, FE and research-and-debate are skills**, loaded for the
+   task, never able to override a constitution. Session names stay until he approves a rename. This
+   shapes the packaging of DL-729 item 3; the approved rule map stands.
+2. **SPEC.md is replaced, requirement by requirement, by small requirement cards** that only the
+   orchestrator edits and agents request changes to; nothing unbuilt is lost and nothing is copied
+   wholesale. **A nested code almanac** (a parent card per domain, a child per layer: MCP, CLI, FE,
+   Tauri, DB, crates) maps where code lives and its key contracts, checked at a named HEAD and kept
+   current on each merge. It retires when Hylla's own graph proves it does the same job better.
+3. **One board column holds constitutions and skills, tagged by kind**, for now; it is tuned by use.
+   Agents are asked for ergonomics feedback on a regular poll.
+4. **A sender can never silence a message for its recipient.** A write naming a recipient is always
+   delivered, with a receipt. `notify` decides only whether the developer's phone is pushed, and
+   only when he is not a recipient. **Read receipts are shown to senders**, never to the recipient.
+5. **One board read returns many cards, chosen sub-cards and chosen entries; one board write does a
+   card and everything nested in it**; several top-level cards may share one write, every item
+   checked before any is written. The board's replies stay compact JSON.
+
+Broken if: a skill overrides a constitution; SPEC is deleted before every requirement has a home; a
+message with a recipient is not delivered; the developer sees receipts for items sent to him; a card
+and its nested items need more than one write call.
