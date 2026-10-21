@@ -36,6 +36,7 @@ import type {
   CardChangeOutcome,
   CardDecision,
   CardDeleteOutcome,
+  CardMoveOutcome,
   CardWriteOutcome,
   ConceptAnalogyPolicy,
   ConfidenceTier,
@@ -1163,7 +1164,7 @@ export interface HyllaClient {
     cardVersion: string,
     column: string,
     position?: number,
-  ): Promise<CardChangeOutcome>;
+  ): Promise<CardMoveOutcome>;
   /**
    * Takes board card `cardId` off the board into the Archived lane; nothing
    * on it is deleted. Refused as {@link kanbanCardMove} is.
@@ -2362,7 +2363,7 @@ class HyllaTransportClient implements HyllaClient {
     cardVersion: string,
     column: string,
     position?: number,
-  ): Promise<CardChangeOutcome> {
+  ): Promise<CardMoveOutcome> {
     const t = this.transport;
     const request = {
       card_id: cardId,

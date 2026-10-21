@@ -1476,6 +1476,14 @@ export interface CardChangeOutcome {
   colour?: string | null;
 }
 
+/** A move preserves the card fields even when no new version is written. */
+export interface CardMoveOutcome extends CardChangeOutcome {
+  /** Who requested the move, not necessarily the card version's author. */
+  actor: string;
+  /** Whether the move wrote a column change or an order. */
+  changed: boolean;
+}
+
 /** What a card or comment the person wrote became — mirror of `hylla_fe_api::CardWriteOutcome`. */
 export interface CardWriteOutcome {
   /** The card or comment written. */

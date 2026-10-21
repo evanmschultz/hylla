@@ -43,8 +43,8 @@ use hylla_fe_api::work_board::{
 };
 use hylla_fe_api::{
     ArchivedLaneRequest, Author, BoardColumnRequest, BoardTagRequest, CardArchiveRequest,
-    CardChangeOutcome, CardDeleteOutcome, CardDeleteRequest, CardEditRequest, CardMoveRequest,
-    CardPinRequest, CardStyleRequest, KanbanBoard, KanbanBoardMark, KanbanCardRead,
+    CardChangeOutcome, CardDeleteOutcome, CardDeleteRequest, CardEditRequest, CardMoveOutcome,
+    CardMoveRequest, CardPinRequest, CardStyleRequest, KanbanBoard, KanbanBoardMark, KanbanCardRead,
     KanbanCardVersion, KanbanColumn, WorkflowEvent, WorkflowEventPage,
 };
 use hylla_settings::{
@@ -636,7 +636,7 @@ fn board_person() -> Result<Author, String> {
 pub async fn hylla_card_move(
     state: State<'_, HyllaState>,
     request: CardMoveRequest,
-) -> Result<CardChangeOutcome, String> {
+) -> Result<CardMoveOutcome, String> {
     kanban_card_move(
         state.work(),
         state.settings(),
