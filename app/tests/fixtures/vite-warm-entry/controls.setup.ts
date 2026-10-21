@@ -37,10 +37,11 @@ export default async function controlsSetup(): Promise<void> {
     server.once("close", () => {
       realServerClosed = true;
     });
-    const close = server.close.bind(server);
-    server.close = async () => {
+    const kill = server.kill.bind(server);
+    server.kill = async () => {
       serverCloseCalls += 1;
-      await close();
+      await kill();
+      assert(realServerClosed, "owned server exits before kill resolves");
     };
     return server;
   };
@@ -48,6 +49,9 @@ export default async function controlsSetup(): Promise<void> {
   let contexts = 0;
   let closedContexts = 0;
   let serverCloses = 0;
+  const disconnectFailure = new Error(
+    "probe connected client disconnect failed",
+  );
   let isolated = false;
   let foreignBoundary = false;
   let realContextClosed = false;
@@ -74,6 +78,7 @@ export default async function controlsSetup(): Promise<void> {
     browser.close = async (options) => {
       serverCloses += 1;
       await closeBrowser(options);
+      throw disconnectFailure;
     };
     browser.newContext = async (options) => {
       const context = await newContext(options);
@@ -386,7 +391,10 @@ export default async function controlsSetup(): Promise<void> {
         firstClose,
         "all cleanup callers join the same close promise",
       );
-      await firstClose;
+      await assert.rejects(
+        firstClose,
+        (error: unknown) => error === disconnectFailure,
+      );
       assert.equal(
         serverCloses,
         1,
@@ -396,7 +404,7 @@ export default async function controlsSetup(): Promise<void> {
       assert.equal(
         serverCloseCalls,
         1,
-        "midsetup failure closes the owned server once",
+        "midsetup failure reaps the owned server once",
       );
       assert(
         realServerClosed,

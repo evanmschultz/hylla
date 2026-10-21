@@ -111,6 +111,8 @@ type FoldBarProps = Omit<
    * never stands alone on a line of its own.
    */
   arrowLeads?: boolean;
+  /** The bar keeps the target; its arrow needs only its drawn width. */
+  compactArrow?: boolean;
   pressTestId?: string;
   pressClassName?: string;
   /**
@@ -138,6 +140,7 @@ export function FoldBar({
   ofId,
   controls,
   arrowLeads = false,
+  compactArrow = false,
   pressTestId,
   pressClassName,
   bleed = true,
@@ -151,7 +154,12 @@ export function FoldBar({
   const hasControls =
     controls !== undefined && controls !== null && controls !== false;
   const drawnArrow = (
-    <span className="flex size-(--touch-target) shrink-0 items-center justify-center">
+    <span
+      className={cn(
+        "flex min-h-(--touch-target) shrink-0 items-center justify-center",
+        compactArrow ? "w-5" : "w-(--touch-target)",
+      )}
+    >
       <FoldArrow folded={folded} foldsTo={foldsTo} className="size-5" />
     </span>
   );

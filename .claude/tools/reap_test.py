@@ -1945,10 +1945,13 @@ def foreign_world(root, outside):
     p = {n: os.path.join(root, n) for n in (
         FOREIGN + "live", FOREIGN + "gone", FOREIGN + "plain", FOREIGN + "plainfresh",
         FOREIGN + "wrongjob", FOREIGN + "lost", FOREIGN + "junk", FOREIGN + "theirs",
-        "hylla-gate-lane-live")}
+        FOREIGN + "live-base", FOREIGN + "gone-verify", "hylla-gate-lane-live")}
     mk(*p.values())
     for job in ("live", "gone"):
         reap.write_lane_owner(p[FOREIGN + job], bage, job)
+    # A lane's `<job>-<suffix>` dirs are clones of its build dir, so they carry the lane's own stamp.
+    reap.write_lane_owner(p[FOREIGN + "live-base"], bage, "live")
+    reap.write_lane_owner(p[FOREIGN + "gone-verify"], bage, "gone")
     reap.write_lane_owner(p[FOREIGN + "wrongjob"], bage, "live")
     reap.write_lane_owner(p[FOREIGN + "theirs"], home, "theirs")
     with open(os.path.join(p[FOREIGN + "lost"], reap.LANE_OWNER_FILE), "w") as fh:
@@ -1988,6 +1991,11 @@ def run_foreign_cases():
             and "idle" in deleted.get(p[FOREIGN + "plain"], ""))
         res["an unstamped foreign-prefix dir keeps the idle arm: fresh is kept"] = (
             os.path.isdir(p[FOREIGN + "plainfresh"]))
+        res["a lane's suffixed dir stamped with the lane's job is kept while the lane lives"] = (
+            os.path.isdir(p[FOREIGN + "live-base"]) and "owned by a registered" in kept.get(
+                p[FOREIGN + "live-base"], ""))
+        res["a lane's suffixed dir stamped with the lane's job is reaped once no lane owns it"] = (
+            not os.path.lexists(p[FOREIGN + "gone-verify"]) and p[FOREIGN + "gone-verify"] in deleted)
         res["a stamp naming another job than the dir's is kept as undecidable"] = (
             os.path.isdir(p[FOREIGN + "wrongjob"]) and "undecidable" in kept.get(
                 p[FOREIGN + "wrongjob"], ""))

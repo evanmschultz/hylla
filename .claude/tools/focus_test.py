@@ -370,7 +370,21 @@ check("park FIRES: an app the hook never finds a window of is a failure, not a p
       isinstance(err, focus.FocusError) and "no window" in str(err), f"{got} {err}")
 # The failure carries what tells "slow under load" from "never showed one" (card 495c8c64).
 check("park: no window says how often the hook was asked and the load at the deadline",
-      re.search(r"asked \d+ times; load1 [\d.]+ at the deadline", str(err)), f"{err}")
+      re.search(r"\d+s waited in all, asked \d+ times; load1 [\d.]+ at the deadline", str(err)),
+      f"{err}")
+
+
+# A lane window measured under load arrived well after 30 s: one 40 s late is slow, not missing.
+hook = Hook({LANE_PID: [(15195, "S")]}, no_window_calls=40)
+got, err = do_park(hook)
+check("park: a window that first appears 40 s after launch is parked within the default wait",
+      err is None and hook.ws(LANE_PID, 15195) == PARKED, f"{got} {err}")
+
+hook = Hook({98446: [(14777, "S")]})
+got, err = do_park(hook)
+check("park FIRES: a window that never appears still fails loud at the default wait",
+      isinstance(err, focus.FocusError) and "no window" in str(err)
+      and f"within {focus.PARK_WAIT_S:g}s" in str(err), f"{got} {err}")
 
 hook = Hook({LANE_PID: [(15195, "S")]}, fail=[str(LANE_PID)])
 got, err = do_park(hook)

@@ -13,7 +13,7 @@
 //! its own write and reports a miss that never happened.
 
 use std::io::{BufRead, BufReader, Write};
-use std::process::{ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Stdio};
 
 use serde_json::{Value, json};
 
@@ -75,7 +75,7 @@ fn serve_admin_prompt_upsert_get_delete_round_trip() {
         settings_rows::UNREACHABLE_EMBED_BASE_URL,
     );
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let mut child = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", &data_dir)
         .arg("serve")
         .stdin(Stdio::piped())

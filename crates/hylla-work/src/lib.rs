@@ -64,6 +64,7 @@ use hylla_storage::traits::{InitializeContentExpected, VeracityAnchor};
 use hylla_storage::{
     CasDriftCause, CasExpectation, CasIntent, RetireAnchor, Storage, StorageError,
 };
+pub use hylla_storage_sqlite::RetrySnapshot;
 use hylla_storage_sqlite::{SqliteStorage, WriteContention};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -2381,6 +2382,25 @@ pub struct WorkGraph {
 }
 
 impl WorkGraph {
+    /// Reader high-water aggregate dispatches, not all work SQL. Includes `head`.
+    /// `None` means supplied storage has no observer here. Token probes are excluded.
+    #[must_use]
+    pub fn reader_high_water_query_count(&self) -> Option<u64> {
+        self.file
+            .as_ref()
+            .map(|store| store.reader_high_water_query_count())
+    }
+
+    /// Cumulative adapter retry observations when this graph opened `work.db`.
+    ///
+    /// Includes reads and writes, not SQLite's internal busy waits. `None` means
+    /// storage was supplied through the port, so its observations are unavailable.
+    /// Concurrent snapshots are not one atomic sample.
+    #[must_use]
+    pub fn lock_retry_snapshot(&self) -> Option<RetrySnapshot> {
+        self.file.as_ref().map(|store| store.lock_retry_snapshot())
+    }
+
     /// Opens `work.db` at the path hylla-config resolves.
     ///
     /// # Errors

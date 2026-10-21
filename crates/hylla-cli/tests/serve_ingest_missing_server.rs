@@ -3,7 +3,7 @@
 //! install hint as data, driven through the real `hylla serve` binary.
 
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use hylla_settings::{LspServer, SettingsDb};
 use serde_json::{Value, json};
@@ -30,7 +30,7 @@ async fn mcp_ingest_missing_server_is_a_typed_error_with_install_hint() {
     );
 
     // Seed first, so the declaration below overrides the shipped rust row.
-    let seeded = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let seeded = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", &data_dir)
         .args(["--json", "lsp", "list"])
         .output()
@@ -55,7 +55,7 @@ async fn mcp_ingest_missing_server_is_a_typed_error_with_install_hint() {
         .await
         .expect("setup: declare an absent rust server");
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let mut child = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", &data_dir)
         .arg("serve")
         .stdin(Stdio::piped())

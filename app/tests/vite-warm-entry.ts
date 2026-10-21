@@ -147,34 +147,36 @@ export class ViteWarmupOwner {
           });
           const server = this.server;
           if (!server) return;
+          let disconnectError: unknown;
           try {
+            this.mark("cleanup client disconnect");
             await withinBound(
-              (async () => {
-                this.mark("cleanup client disconnect");
-                await this.browser?.close();
-                this.mark("cleanup server close");
-                await server.close();
-                this.mark("cleanup server closed");
-              })(),
+              this.browser?.close() ?? Promise.resolve(),
               5_000,
-              "warm-entry graceful browser close",
+              "warm-entry client disconnect",
             );
           } catch (error) {
-            this.mark("cleanup graceful FAILED");
-            try {
-              await withinBound(
-                server.kill(),
-                5_000,
-                "warm-entry owned browser kill",
-              );
-            } catch (killError) {
+            disconnectError = error;
+          }
+          // Entry contexts are already closed. Reap our disposable server
+          // even when its client cannot disconnect.
+          this.mark("cleanup owned server kill");
+          try {
+            await withinBound(
+              server.kill(),
+              5_000,
+              "warm-entry owned browser kill",
+            );
+          } catch (error) {
+            if (disconnectError !== undefined)
               throw new AggregateError(
-                [error, killError],
-                "browser close and owned kill failed",
+                [disconnectError, error],
+                "disconnect and owned kill failed",
               );
-            }
             throw error;
           }
+          this.mark("cleanup server closed");
+          if (disconnectError !== undefined) throw disconnectError;
         })(),
         VITE_WARMUP_CLEANUP_BOUND_MS,
         "warm-entry owner cleanup",

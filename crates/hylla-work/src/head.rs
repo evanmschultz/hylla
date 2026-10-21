@@ -429,6 +429,20 @@ pub fn added_order<'a>(edges: impl Iterator<Item = &'a Edge>) -> Vec<NodeId> {
 }
 
 impl WorkGraph {
+    /// A file-change token comparable only on this graph's persistent reader.
+    ///
+    /// `None` means storage was supplied through the port or has no separate
+    /// file reader. It is not evidence that the work graph stayed unchanged.
+    ///
+    /// # Errors
+    /// Storage failure while sampling the file reader.
+    pub async fn data_version(&self) -> Result<Option<i64>, WorkError> {
+        match &self.file {
+            Some(file) => Ok(file.data_version().await.map_err(StorageError::from)?),
+            None => Ok(None),
+        }
+    }
+
     /// The latest write `work.db` records, closes included: it moves on every
     /// write through any handle or process, and on nothing else, so a reader
     /// holding the value it last read knows whether anything changed.

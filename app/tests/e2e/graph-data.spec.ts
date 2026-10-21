@@ -353,6 +353,10 @@ test.describe("graph data wiring (live devserver)", () => {
     page.on("requestfinished", onFinished);
     page.on("requestfailed", onFailed);
     try {
+      // Freeze and drain the setup jump before creating the held request:
+      // otherwise that jump can consume its transport deadline.
+      await page.clock.pauseAt(new Date("2026-01-02T00:00:00Z"));
+      await expect.poll(() => active.size).toBe(0);
       await page.route(/\/graph_head(?:\?|$)/, async (route) => {
         const request = route.request();
         if (!isHead(request) || heldRequest) {
@@ -366,7 +370,7 @@ test.describe("graph data wiring (live devserver)", () => {
         await gate;
         await route.fulfill({ response });
       });
-      await page.clock.pauseAt(new Date("2026-01-02T00:00:00Z"));
+      await page.clock.fastForward(2000);
       mark("pause and start held head");
       await expect.poll(() => responseHeld).toBe(true);
       mark("real head response");

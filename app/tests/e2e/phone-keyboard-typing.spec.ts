@@ -660,8 +660,8 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     await showKeyboard(page, keyboardFor(viewport));
     await typeLines(page);
 
-    // Put away, then brought back by a tap at the end of the answer. The
-    // header stays folded, as the person left it: measured once settled.
+    // A tap restores focus; the end-caret fixture below lets the last-line
+    // oracle measure reveal without assuming native textarea hit placement.
     await box.blur();
     await showKeyboard(page, 0);
     await expect(page.locator("html")).toHaveAttribute(
@@ -674,9 +674,23 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     );
     const size = await box.boundingBox();
     if (size === null) throw new Error("the answer box is not laid out");
-    // On the last line shown, past its end, clear of the rounded corner.
+    // Restore focus clear of the rounded corner; selection is set below.
     await box.click({ position: { x: size.width - 24, y: size.height - 20 } });
     await expect(box).toBeFocused();
+    await box.evaluate((element: HTMLTextAreaElement) =>
+      element.setSelectionRange(element.value.length, element.value.length),
+    );
+    expect(
+      await box.evaluate((element: HTMLTextAreaElement) => ({
+        start: element.selectionStart,
+        end: element.selectionEnd,
+        length: element.value.length,
+      })),
+    ).toEqual({
+      start: LINES.join("\n").length,
+      end: LINES.join("\n").length,
+      length: LINES.join("\n").length,
+    });
     await showKeyboard(page, keyboardFor(viewport));
     await expectLineShown(page, "the keyboard brought back by a tap");
     await shot("reopened");

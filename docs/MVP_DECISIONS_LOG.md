@@ -21077,3 +21077,44 @@ installs as "Hylla Dev".
 Broken if: a skill overrides a constitution; SPEC is deleted before every requirement has a home; a
 message with a recipient is not delivered; the developer sees receipts for items sent to him; a card
 and its nested items need more than one write call.
+
+## DL-732 · BROWSER TESTS RUN IN WEBKIT, THE ENGINE HYLLA SHIPS; A BATCH RUNS ONLY ITS MAPPED SPECS AND THE FULL SET RUNS NIGHTLY; BEFORE MVP AN ACCESSIBILITY FINDING IS A CARD, NOT A BLOCK; AT RELEASE BOTH GO BACK (dev-ruled 2026-10-21: card q-e2e-engine-2026-10-21 "I agree. Take the same model. We NEED this to happen fast now, and any purely accessibility issues are carded and fixed as we go"; "Oh, so we actually need chromium less then?"; "it can't be each pr right now … But, with release, it should be every pr so we KNOW things are good"; "make sure that the prerelease card has the info to change this rule and go back to the hard accessibility issues are a failure")
+
+Amends DL-683 (the full local e2e set before every batch pull request) and, until release, Rule
+Zero item 2's blocking of automated accessibility checks. It does not repeal either at release.
+
+1. **WebKit runs every browser spec** at the phone, tablet and desktop sizes. Chromium runs only the
+   specs that need a Chromium-only tool, each listed with its reason, and the nightly full run.
+2. **Copy, paste and the other tools the developer uses every day are proved by the real-app tier**,
+   in the real app; a daily tool with no real-app check gets one.
+3. **A batch pull request runs only the browser specs the gate map links to its changed paths.** A
+   change to shared code still links to every spec.
+4. **The full browser set runs every night in hosted CI**; a red night becomes a card at once.
+5. **Before MVP, an automated accessibility finding never blocks a pull request or a stable
+   update.** The check still runs, in every place it runs today, and each finding becomes a card,
+   fixed with the next work. One declared setting turns blocking back on.
+6. **At release and after it, every pull request runs the full browser set and accessibility
+   findings block again**, unless a proven method shows that unchanged code cannot break. The
+   release card (7a432ca1) carries both.
+
+Broken if: a batch waits on specs its change does not reach; a red night is not carded; an
+accessibility finding blocks a batch before release, or goes uncarded; a release or later pull
+request ships without the full set and blocking accessibility checks.
+
+## DL-733 · THREE INGEST CHOICES SPEC LEFT OPEN: A CONTAINER PUBLISHES BEFORE ITS SUMMARY; AN UNRESOLVED IMPORT IS REPORTED, NEVER A STAND-IN; A CONTAINER SITS ONE LEVEL ABOVE WHAT IT HOLDS (dev-ruled 2026-10-21: card q-spec-three-forks-2026-10-21 "Make this a fucking ruling" — the orchestrator rules them, recorded here)
+
+Settles DL-328 vs DL-348 item 6 (what a container does before its summary exists) and DL-348
+item 2's open container level. These are ingest mechanics: their home is the almanac's ingest
+area, never a requirement card.
+
+1. **A container (module, crate, package and above) with no summary yet publishes its structure
+   now**, with no vector and a loud "summary pending" status. It is summarised and embedded once
+   its children and dependencies are. It never embeds its children's raw text.
+2. **An import whose target is not ingested is reported** as an unresolved import with its place.
+   No placeholder node is made. When the target is ingested later, the real node and edge are made
+   then. Hylla never guesses a target (INV-064).
+3. **A container's level is one above the highest level of the units it holds or needs**, a cycle
+   counting as one unit; the artifact is always the highest. Levels still never schedule work.
+
+Broken if: a container waits on a separate summary pass before it publishes, or embeds child text;
+an unresolved import creates any node; a container's level sits below a unit it holds.

@@ -10,7 +10,7 @@ import type {
 import { BACKEND, SETTINGS_ROUTES, transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
-import { openPinnedBox } from "./card-box";
+import { openPinnedBox, recipientWordsSight } from "./card-box";
 import {
   fakeKeyboard,
   mountPhoneHandling,
@@ -779,11 +779,8 @@ test("card: a press outside the list of who gets it only shuts it, and the box k
 });
 
 /**
- * Sideways, the keyboard down, with two names: the folded "To" reads
- * "To: builder +1" with no gap before "+1", the label line keeps its label,
- * and the sent comment's delivery line reads as one sentence, each line it
- * runs on to starting at its left. On the simulator "+2" stood a gap away,
- * and "and 2 more" wrapped to a line starting part way along, under the name.
+ * Sideways, the keyboard down: every recipient is drawn whole, the label
+ * stays visible, and the separate delivery line reads as one sentence.
  */
 test("card, sideways 874x402, keyboard down: the folded To and the delivery line read whole", async ({
   page,
@@ -837,7 +834,7 @@ test("card, sideways 874x402, keyboard down: the folded To and the delivery line
   });
   await expect(box).toHaveValue("");
 
-  // builder first, then the default: "To: builder +1".
+  // Builder first, then every default recipient, all drawn by name.
   await mark(page, "typing");
   await box.click();
   await page.keyboard.type("To both");
@@ -860,25 +857,20 @@ test("card, sideways 874x402, keyboard down: the folded To and the delivery line
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
   await box.blur();
-  await expect(line).toContainText(`To: builder +${first.length}`);
+  const names = ["builder", ...first];
+  const expectedWords = `To ${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+  await expect(line.locator("[data-composer-to-words]")).toHaveText(
+    expectedWords,
+  );
   await transitionsDone(page);
   await picture(page, info, "names-folded-to");
   await mark(page, "sending");
-  const gap = await line.evaluate((b) => {
-    const name = b.querySelector("[data-composer-to-first]") as HTMLElement;
-    const range = document.createRange();
-    range.selectNodeContents(name);
-    return {
-      cut: name.scrollWidth > name.clientWidth,
-      after:
-        name.getBoundingClientRect().right -
-        range.getBoundingClientRect().right,
-    };
+  const sight = await recipientWordsSight(line);
+  expect(sight, JSON.stringify(sight)).toMatchObject({
+    text: expectedWords,
+    whole: true,
+    ellipsis: false,
   });
-  expect(gap.cut, JSON.stringify(gap)).toBe(false);
-  expect
-    .soft(gap.after, `room after "builder": ${JSON.stringify(gap)}`)
-    .toBeLessThanOrEqual(1);
   // The label stays on the line beside who it goes to (DL-641), drawn, not
   // only read out.
   const label = await form

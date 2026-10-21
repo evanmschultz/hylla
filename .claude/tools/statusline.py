@@ -41,7 +41,8 @@ if sys.version_info < (3, 11) and not os.environ.get("STATUSLINE_REEXEC"):
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # ONE source of truth for lane naming — see the note in land.py.
-from reap import REGISTRY_NAME, WORKTREES_LOCK, ReapError, scratch_root  # noqa: E402
+from reap import (REGISTRY_NAME, WORKTREES_LOCK, ReapError, fseventsd_rss_bytes,  # noqa: E402
+                  fseventsd_warning, scratch_root)
 from worktrees import BRANCH_PREFIX, BUILD_DIRS, PREFIX  # noqa: E402
 import worktrees  # noqa: E402
 
@@ -244,17 +245,30 @@ def unlanded_lanes(repo: Path) -> list[str]:
         raise GitError(f"unlanded lanes: {e}") from e
 
 
-def collect(repo: Path, lanes: Path) -> dict[str, list[str]]:
+def fseventsd_now() -> str | None:
+    """fseventsd's warning as the hourly sweep prints it, or None under the limit."""
+    return fseventsd_warning(fseventsd_rss_bytes())
+
+
+def collect(repo: Path, lanes: Path, fseventsd=None) -> dict[str, list[str]]:
+    """Every count; `fseventsd` reads its warning, `fseventsd_now` when not given."""
+    fseventsd = fseventsd or fseventsd_now
     unpushed = [line for line in git("log", "--oneline", "origin/main..main", cwd=repo).splitlines()
                 if line.strip()]
     junk = (untracked_images(repo) + ignored_junk(repo)
             + [f"{repo.parent.name}/{n}" for n in bare_junk(repo.parent, bare_layout(repo, lanes))])
+    # Read, never acted on: the fix needs sudo and is his. Unreadable is said, never read as small.
+    try:
+        warning = fseventsd()
+    except (ReapError, OSError, subprocess.TimeoutExpired) as e:
+        warning = f"fseventsd unreadable: {one_line(str(e))}"
     return {
         "unpushed": unpushed,
         "unlanded": unlanded_lanes(repo),
         "parked": lanes_with_uncommitted(lanes),
         "to_reap": spent_lanes_still_present(repo, lanes),
         "junk": junk,
+        "warnings": [warning] if warning else [],
     }
 
 
@@ -265,11 +279,13 @@ LABELS = (("unpushed", "unpushed"), ("unlanded", "unlanded"), ("parked", "parked
 
 def summary(found: dict[str, list[str]]) -> str:
     parts = [f"{len(found[k])} {label}" for k, label in LABELS if found.get(k)]
+    # A warning is one sentence that names its fix, so it is shown whole, not counted.
+    parts += found.get("warnings") or []
     return "hygiene: " + " · ".join(parts) if parts else ""
 
 
 def details(found: dict[str, list[str]]) -> str:
-    lines = []
+    lines = list(found.get("warnings") or [])
     for key, label in LABELS:
         items = found.get(key, [])
         if not items:

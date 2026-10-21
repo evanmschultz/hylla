@@ -11,7 +11,7 @@
 //! dispatches concurrently, so pipelined writes let a read race its own write.
 
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
 use serde_json::{Value, json};
 
@@ -60,7 +60,7 @@ impl Serve {
             settings_rows::UNREACHABLE_EMBED_BASE_URL,
         );
 
-        let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        let mut child = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
             .env("HYLLA_DATA_DIR", &data_dir)
             .arg("serve")
             .stdin(Stdio::piped())

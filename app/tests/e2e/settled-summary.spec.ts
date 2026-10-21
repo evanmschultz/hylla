@@ -160,6 +160,7 @@ function isClaimant(disposition: Disposition): disposition is Claimant {
  */
 const LEDGER: Readonly<Record<string, Disposition>> = {
   "README.md": "not-readiness",
+  "a11y-exit-focus.spec.ts": "not-readiness",
   "a11y-ipc.ts": "not-readiness",
   "a11y-phone.spec.ts": "not-readiness",
   "a11y-scan.ts": "not-readiness",
@@ -364,6 +365,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "typed-line.ts": "not-readiness",
   // Presses a view's Minimize or To sidebar; it reads no renderer state.
   "view-dock.ts": "not-readiness",
+  "vite-warm-entry.spec.ts": "not-readiness",
   "work-writes.ts": "not-readiness",
   "zoom.spec.ts": "not-readiness",
 };

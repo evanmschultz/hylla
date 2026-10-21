@@ -610,6 +610,8 @@ def reap(lane: Path, branch: str, prefix: str | None = None, tip: str | None = N
     job = lane.name[len(PREFIX):]
     if rc := forget_disposition(job):
         return rc
+    if rc := reap_derived_data():
+        return rc
     root = scratch_root()
     if root is None:
         return 1
@@ -618,6 +620,19 @@ def reap(lane: Path, branch: str, prefix: str | None = None, tip: str | None = N
         # Hylla lane's.
         return clean_build_dirs(job, root, prefix)
     return clean_build_dirs(job, root) or release_test_runtime(job, root)
+
+
+def reap_derived_data() -> int:
+    """Xcode's DerivedData of every lane that is gone, this one included: a lane's iOS build leaves
+    one there, outside every build dir this reap cleans."""
+    try:
+        report = reaptool.reap_derived_data(str(LANES))
+    except (reaptool.ReapError, OSError) as e:
+        print(f"FAILED at reap DerivedData: {e}", file=sys.stderr)
+        return 1
+    for path, why in report["deleted"]:
+        print(f"ok removed DerivedData {path}: {why}")
+    return 0
 
 
 ARCHIVE_PREFIX = "archive/"

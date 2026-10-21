@@ -6512,6 +6512,12 @@ mod tests {
         // its working successor (DL-71 first-edit leg).
         let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
         let server = server_with(n, scope.clone(), ScopeBinding::unrestricted()).await;
+        let wal = server
+            .ephemeral_wal
+            .as_ref()
+            .expect("owned WAL")
+            .path()
+            .to_path_buf();
 
         let out = server
             .run_graph_edit(GraphEditParams {
@@ -6547,6 +6553,9 @@ mod tests {
             Snapshot::working(1, 1).unwrap()
         );
         assert!(updated.version.version_start.is_working());
+        assert!(wal.is_dir(), "the live server owns its WAL");
+        drop(server);
+        assert!(!wal.exists(), "leaked WAL: {}", wal.display());
     }
 
     /// Seeds ONE node carrying a ROOT-RELATIVE locator plus the `artifact_roots`

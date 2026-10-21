@@ -25,6 +25,7 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use hylla_sqlite::Fault;
+use hylla_sqlite::contention::{RetryCounters, RetrySnapshot};
 use rusqlite::Connection;
 
 use crate::contention::with_lock_retry;
@@ -88,6 +89,8 @@ pub(crate) struct Conn {
     /// Set once the reader waits as declared; until then reads stay on the
     /// write connection.
     reads_apart: Arc<OnceLock<()>>,
+    /// Whole-operation retry observations shared by this handle's clones.
+    retry_counters: RetryCounters,
 }
 
 impl Conn {
@@ -131,6 +134,7 @@ impl Conn {
             database,
             contention: Arc::new(OnceLock::new()),
             reads_apart: Arc::new(OnceLock::new()),
+            retry_counters: RetryCounters::default(),
         }
     }
 
@@ -142,6 +146,28 @@ impl Conn {
             (Some(reader), Some(())) => reader,
             _ => &self.seam,
         }
+    }
+
+    /// A file-change token from the persistent reader. The writer cannot see
+    /// its own commits through `data_version`, so an unsplit store has no token.
+    pub(crate) async fn data_version(&self) -> Result<Option<i64>, SqliteError> {
+        let (Some(reader), Some(())) = (&self.reader, self.reads_apart.get()) else {
+            return Ok(None);
+        };
+        Self::run_on(
+            reader,
+            self.contention.get(),
+            &self.database,
+            &self.retry_counters,
+            |conn| {
+                Ok(Some(conn.pragma_query_value(
+                    None,
+                    "data_version",
+                    |row| row.get(0),
+                )?))
+            },
+        )
+        .await
     }
 
     /// Runs `operation` on the connection once every earlier caller is done,
@@ -168,7 +194,14 @@ impl Conn {
         F: Fn(&mut Connection) -> Result<T, SqliteError> + Send + Sync + 'static,
         T: Send + 'static,
     {
-        Self::run_on(&self.seam, self.contention.get(), &self.database, operation).await
+        Self::run_on(
+            &self.seam,
+            self.contention.get(),
+            &self.database,
+            &self.retry_counters,
+            operation,
+        )
+        .await
     }
 
     /// [`with_conn`](Self::with_conn) for an operation that only reads: it
@@ -201,13 +234,21 @@ impl Conn {
             conn.execute_batch("COMMIT")?;
             Ok(value)
         };
-        Self::run_on(self.read_seam(), policy, &self.database, snapshot).await
+        Self::run_on(
+            self.read_seam(),
+            policy,
+            &self.database,
+            &self.retry_counters,
+            snapshot,
+        )
+        .await
     }
 
     async fn run_on<T, F>(
         seam: &hylla_sqlite::Conn,
         policy: Option<&WriteContention>,
         database: &str,
+        counters: &RetryCounters,
         operation: F,
     ) -> Result<T, SqliteError>
     where
@@ -215,11 +256,16 @@ impl Conn {
         T: Send + 'static,
     {
         let operation = Arc::new(operation);
-        with_lock_retry(policy, database, || {
+        with_lock_retry(policy, database, Some(counters), || {
             let operation = Arc::clone(&operation);
             seam.with_conn(move |conn| operation(conn))
         })
         .await
+    }
+
+    /// Cumulative observations at this handle's read and write retry boundaries.
+    pub(crate) fn lock_retry_snapshot(&self) -> RetrySnapshot {
+        self.retry_counters.snapshot()
     }
 
     /// The declared policy, or `None` when undeclared.
@@ -716,6 +762,61 @@ mod tests {
         (dir, store, rival)
     }
 
+    #[tokio::test]
+    async fn retry_snapshots_count_whole_operations_share_clones_and_isolate_opens() {
+        let (dir, store, rival) = store_and_rival_holding_the_write_lock().await;
+        let independent = Conn::open_local(dir.path().join("shared.db"))
+            .await
+            .unwrap();
+        let clone = store.clone();
+        store
+            .declare_contention(WriteContention::from_millis(0, 3, 0, 0).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(store.lock_retry_snapshot(), RetrySnapshot::default());
+        let err = clone
+            .with_conn(|conn| insert(conn, "ours"))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            SqliteError::WriteContention { attempts: 3, .. }
+        ));
+        let writes = RetrySnapshot {
+            lock_retries: 2,
+            exhausted: 1,
+            ..RetrySnapshot::default()
+        };
+        assert_eq!(store.lock_retry_snapshot(), writes);
+        assert_eq!(clone.lock_retry_snapshot(), writes);
+        assert_eq!(independent.lock_retry_snapshot(), RetrySnapshot::default());
+
+        rival.execute_batch("ROLLBACK; BEGIN EXCLUSIVE").unwrap();
+        let err = clone.with_read(keys).await.unwrap_err();
+        assert!(matches!(
+            err,
+            SqliteError::WriteContention { attempts: 3, .. }
+        ));
+        let both = RetrySnapshot {
+            lock_retries: 4,
+            exhausted: 2,
+            ..RetrySnapshot::default()
+        };
+        assert_eq!(store.lock_retry_snapshot(), both);
+        rival.execute_batch("ROLLBACK").unwrap();
+        clone
+            .with_conn(|conn| insert(conn, "normal"))
+            .await
+            .unwrap();
+        assert_eq!(
+            clone.with_read(keys).await.unwrap(),
+            vec!["normal".to_owned()]
+        );
+        assert_eq!(store.lock_retry_snapshot(), both);
+        independent.with_read(keys).await.unwrap();
+        assert_eq!(independent.lock_retry_snapshot(), RetrySnapshot::default());
+    }
+
     /// An insert that counts how many times it ran.
     fn counted_insert(
         tries: &Arc<AtomicU32>,
@@ -826,6 +927,7 @@ mod tests {
         store.with_conn(counted_insert(&tries)).await.unwrap();
         releaser.join().unwrap();
         assert_eq!(tries.load(Ordering::SeqCst), 1);
+        assert_eq!(store.lock_retry_snapshot(), RetrySnapshot::default());
     }
 
     /// The race behind both writers losing: under the shipped rollback journal

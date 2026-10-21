@@ -171,10 +171,14 @@ def sim_create(job, device_type, runtime, boot=False, runner=None, pid=None):
     if not udid:
         raise DeviceError(f"simctl create {name}: printed no udid")
     if boot:
-        code, out, err = _run(["xcrun", "simctl", "boot", udid], runner)
-        if code != 0:
-            _delete_device(udid, runner)
-            raise DeviceError(f"simctl boot {udid}: {(err or out).strip()}; device deleted")
+        # `boot` returns while about 250 of the device's processes still start; `bootstatus`
+        # returns once it has finished, so a caller holding the boot slot holds it through that.
+        for argv in (["xcrun", "simctl", "boot", udid], ["xcrun", "simctl", "bootstatus", udid]):
+            code, out, err = _run(argv, runner)
+            if code != 0:
+                _delete_device(udid, runner)
+                raise DeviceError(f"simctl {argv[2]} {udid}: {(err or out).strip()}; "
+                                  "device deleted")
     return udid
 
 
