@@ -351,6 +351,9 @@ LOAD_PER_CORE = 3
 # (`hylla-`, `cas-`) ever matches it.
 SIM_BOOT_LOCK = ".hylla-sim-boot.lock"
 # How long a boot waits for the slot and the load, in all, before it refuses; and how often it looks.
+# How long a lane simulator's keeper owns it when the agent names no `--ttl-minutes`. A dead agent's
+# simulator stays "owned", and unsweepable, until then; at 120 it held a booted device for two hours.
+SIM_KEEPER_TTL_MIN = 60
 SIM_BOOT_WAIT_S = 1800.0
 SIM_BOOT_POLL_S = 5.0
 
@@ -4947,7 +4950,7 @@ def main(argv):
     s.add_argument("job")
     s.add_argument("--app", required=True)
     s.add_argument("--bundle-id", required=True)
-    s.add_argument("--ttl-minutes", type=float, default=120)
+    s.add_argument("--ttl-minutes", type=float, default=SIM_KEEPER_TTL_MIN)
     s.add_argument("--show", action="store_true",
                    help="also show the device in the simulator viewer (reused if one runs; "
                         "`release` closes one this lane opened)")

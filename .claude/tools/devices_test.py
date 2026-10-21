@@ -167,6 +167,31 @@ check("a device that fails to boot is deleted rather than left behind",
       isinstance(err, dv.DeviceError) and mk.issued("xcrun", "simctl", "delete"),
       f"{err!r} {mk.calls}")
 
+# A bare `simctl boot` returns while about 250 of the device's processes still start, so the boot
+# slot was freed into that tail. The create waits on `bootstatus` before it returns.
+ok = Fake({("xcrun", "simctl", "create"): (0, "U-NEW\n", ""),
+           ("xcrun", "simctl", "boot"): (0, "", ""),
+           ("xcrun", "simctl", "bootstatus"): (0, "Device already booted\n", "")})
+udid, err = attempt(lambda: dv.sim_create("j", "iPhone 17", "iOS 27.0", boot=True, runner=ok))
+check("a booted device is returned only after bootstatus says it finished booting",
+      err is None and udid == "U-NEW"
+      and [c[:4] for c in ok.calls if c[:2] == ["xcrun", "simctl"]][-2:]
+      == [["xcrun", "simctl", "boot", "U-NEW"], ["xcrun", "simctl", "bootstatus", "U-NEW"]],
+      f"{err!r} {ok.calls}")
+slow = Fake({("xcrun", "simctl", "create"): (0, "U-NEW\n", ""),
+             ("xcrun", "simctl", "boot"): (0, "", ""),
+             ("xcrun", "simctl", "bootstatus"): (127, "", "timed out"),
+             ("xcrun", "simctl", "shutdown"): (0, "", ""),
+             ("xcrun", "simctl", "delete"): (0, "", "")})
+_, err = attempt(lambda: dv.sim_create("j", "iPhone 17", "iOS 27.0", boot=True, runner=slow))
+check("a device that never finishes booting is deleted and the create fails loud",
+      isinstance(err, dv.DeviceError) and "bootstatus" in str(err)
+      and slow.issued("xcrun", "simctl", "delete"), f"{err!r} {slow.calls}")
+plain = Fake({("xcrun", "simctl", "create"): (0, "U-NEW\n", "")})
+udid, err = attempt(lambda: dv.sim_create("j", "iPhone 17", "iOS 27.0", runner=plain))
+check("control: a create with no boot waits on nothing",
+      err is None and not plain.issued("xcrun", "simctl", "bootstatus"), f"{err!r}")
+
 # ------------------------------------------------------ act container refusal
 
 CONTAINERS = [

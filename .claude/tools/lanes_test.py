@@ -1358,6 +1358,9 @@ class FakeXcode:
         if argv[:3] == ["xcrun", "simctl", "boot"]:
             self.devices[argv[3]]["state"] = "Booted"
             return (0, "", "")
+        if argv[:3] == ["xcrun", "simctl", "bootstatus"]:
+            booted = self.devices.get(argv[3], {}).get("state") == "Booted"
+            return (0, "", "") if booted else (1, "", "not booting")
         if argv[:3] == ["xcrun", "simctl", "shutdown"]:
             if argv[3] in self.devices:
                 self.devices[argv[3]]["state"] = "Shutdown"
