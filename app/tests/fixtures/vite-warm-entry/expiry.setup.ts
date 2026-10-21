@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { createServer } from "vite";
 import { freePort } from "../../e2e/phone-vite";
+import {
+  FIXTURE_BOUND_PROTOCOL,
+  isFixtureBoundExpiry,
+} from "../../fixture-bound";
 import { withinBound } from "../../owned-process";
 import { VITE_WARMUP_BOUND_MS, warmViteEntry } from "../../vite-warm-entry";
 
@@ -53,6 +57,9 @@ export default async function expirySetup(): Promise<void> {
     await assert.rejects(
       warmViteEntry(`http://127.0.0.1:${address.port}`),
       (error: unknown) => {
+        assert(error instanceof Error);
+        assert(isFixtureBoundExpiry(error));
+        assert(error.message.startsWith(`${FIXTURE_BOUND_PROTOCOL.timeout}:`));
         assert.match(String(error), /FAILED; stage=entry module response/);
         assert.match(String(error), /30000ms/);
         return true;

@@ -147,6 +147,8 @@ pub enum Signal {
     /// `vi.waitFor` or `vi.waitUntil` giving up with no error of the callback's own:
     /// `Timed out in waitFor!` or `Timed out in waitUntil!`.
     VitestWait,
+    /// An owned fixture reports its typed bound expiry through the shared wire declaration.
+    FixtureBound,
 }
 
 impl fmt::Display for Signal {
@@ -158,6 +160,7 @@ impl fmt::Display for Signal {
             Signal::TimeBudget => "time budget",
             Signal::VitestTimeout => "vitest timeout",
             Signal::VitestWait => "vitest wait",
+            Signal::FixtureBound => "fixture bound expiry",
         })
     }
 }
@@ -233,21 +236,50 @@ fn has_count(text: &str, before: &str, after: &str) -> bool {
     })
 }
 
+fn fixture_bound_signal(message: &str) -> Option<Signal> {
+    static MARKER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let protocol: serde_json::Value =
+            serde_json::from_str(include_str!("../../app/tests/fixture-bound-protocol.json"))
+                .expect("fixture bound wire declaration");
+        protocol["timeout"]
+            .as_str()
+            .expect("timeout marker")
+            .to_owned()
+    });
+    let marker = MARKER.as_str();
+    let line = first_line(message);
+    let message = line.strip_prefix("Error: ").unwrap_or(&line);
+    message
+        .strip_prefix(marker)
+        .is_some_and(|rest| rest.starts_with(": "))
+        .then_some(Signal::FixtureBound)
+}
+
 /// The timeout one Playwright error message shows, if it shows one.
 pub fn playwright_signal(message: &str) -> Option<Signal> {
     let text = strip_ansi(message);
-    let assertion = text.lines().any(|l| {
-        l.trim()
-            .strip_prefix("Timeout:")
-            .map(str::trim_start)
-            .and_then(|r| r.strip_suffix("ms"))
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-    });
-    if assertion {
+    let first = first_line(&text);
+    let words = first.strip_prefix("Error: ").unwrap_or(&first);
+    let assertion_header = words.starts_with("expect(") || words.starts_with("Expected:");
+    let assertion = assertion_header
+        && text.lines().any(|l| {
+            l.trim()
+                .strip_prefix("Timeout:")
+                .map(str::trim_start)
+                .and_then(|r| r.strip_suffix("ms"))
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        });
+    if let Some(signal) = fixture_bound_signal(&text) {
+        Some(signal)
+    } else if assertion {
         Some(Signal::AssertionDeadline)
-    } else if has_count(&text, "Timeout ", "ms exceeded") {
+    } else if (first.starts_with("TimeoutError: ") || words.starts_with("Timeout "))
+        && has_count(&first, "Timeout ", "ms exceeded")
+    {
         Some(Signal::WaitDeadline)
-    } else if has_count(&text, "timeout of ", "ms") || has_count(&text, "Timeout of ", "ms") {
+    } else if (words.starts_with("Test timeout of ") || words.starts_with('"'))
+        && (has_count(&first, "timeout of ", "ms") || has_count(&first, "Timeout of ", "ms"))
+    {
         Some(Signal::TimeBudget)
     } else {
         None
@@ -327,6 +359,9 @@ pub fn vitest_pin_problems(root: &Path) -> Vec<String> {
 /// The timeout one vitest failure message shows, if it shows one. vitest records `stack ||
 /// message`, so the words are on the first line, after the error's name.
 pub fn vitest_signal(message: &str) -> Option<Signal> {
+    if let Some(signal) = fixture_bound_signal(message) {
+        return Some(signal);
+    }
     let first = first_line(message);
     if first == VITEST_TIMEOUT_STACK {
         return Some(Signal::VitestTimeout);
@@ -1643,6 +1678,53 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn wrapped_warm_entry_expiry_is_a_timeout_but_assertions_are_real() {
+        let expiry = "Error: phone Vite (app) failed: [vite-warm-entry] phone-desktop: FAILED; stage=shell readiness; duration=30006ms; bound=30000ms — warm-entry operation exceeded 30000ms";
+        assert!(matches!(
+            classify_playwright("failed", &s(&[expiry])),
+            Cause::Real(_)
+        ));
+        let marked = format!("Error: HYLLA_FIXTURE_BOUND_EXPIRED: {expiry}");
+        assert_eq!(
+            classify_playwright("failed", &s(&[&marked])),
+            Cause::Timeout(Signal::FixtureBound)
+        );
+        assert_eq!(
+            classify_vitest(&s(&[&marked])),
+            Cause::Timeout(Signal::FixtureBound)
+        );
+        for real in [
+            format!("Error: assertion failed\n{marked}"),
+            format!("Error: reported {marked}"),
+            "TypeError: HYLLA_FIXTURE_BOUND_EXPIRED: foreign".to_owned(),
+            "Error: HYLLA_FIXTURE_BOUND_EXPIRED_extra: foreign".to_owned(),
+            "x\nTimeout: 5000ms\n".to_owned(),
+            "Error: phone failed\nAggregateError: mixed\nTimeoutError: locator.waitFor: Timeout 30000ms exceeded.\nError: assertion failed".to_owned(),
+        ] {
+            assert!(matches!(
+                classify_playwright("failed", &s(&[&real])),
+                Cause::Real(_)
+            ));
+            assert!(matches!(classify_vitest(&s(&[&real])), Cause::Real(_)));
+        }
+        assert!(matches!(
+            classify_playwright("failed", &s(&[&marked, "Error: expected 2 to be 3"])),
+            Cause::Real(_)
+        ));
+        assert!(matches!(
+            classify_vitest(&s(&[&marked, "Error: expected 2 to be 3"])),
+            Cause::Real(_)
+        ));
+        assert!(matches!(
+            classify_playwright(
+                "failed",
+                &s(&["Error: phone Vite (app) failed: AssertionError: expected 2 to be 3"])
+            ),
+            Cause::Real(_)
+        ));
+    }
+
     /// Playwright's timeout forms, coloured as its matcher header prints them, and what is not one.
     #[test]
     fn playwright_timeouts_are_a_closed_list() {
@@ -1704,7 +1786,10 @@ mod tests {
             "the header form is a whole line"
         );
         assert_eq!(
-            classify_playwright("failed", &["x\nTimeout: 5000ms\n".to_owned()]),
+            classify_playwright(
+                "failed",
+                &["expect(locator).toBeVisible()\nTimeout: 5000ms\n".to_owned()]
+            ),
             Cause::Timeout(Signal::AssertionDeadline)
         );
         assert!(matches!(
@@ -1760,6 +1845,35 @@ mod tests {
             }],
             "errors": [],
         })
+    }
+
+    #[test]
+    fn fixture_marker_survives_report_reading_without_hiding_real_errors() {
+        let marker = "Error: HYLLA_FIXTURE_BOUND_EXPIRED: phone setup";
+        for (errors, timeout) in [
+            (vec![marker], true),
+            (vec![marker, "Error: expected 2 to be 3"], false),
+            (
+                vec![
+                    "Error: phone failed\nTimeoutError: Timeout 30000ms exceeded\nAssertionError: bad",
+                ],
+                false,
+            ),
+        ] {
+            let errors: Vec<_> = errors
+                .iter()
+                .map(|message| serde_json::json!({"message": message}))
+                .collect();
+            let doc = pw_report(serde_json::json!([{
+                "projectName": "mobile-375x667", "status": "unexpected", "results": [{
+                    "status": "failed", "retry": 0, "errors": errors
+                }]
+            }]));
+            let report = read_playwright(&doc, "playwright.config.ts").unwrap();
+            let judged = judge("e2e", false, &report);
+            assert_eq!(judged.timeouts.len(), usize::from(timeout));
+            assert_eq!(judged.real.is_empty(), timeout);
+        }
     }
 
     /// Describe titles nest under the file; a test skipped by declaration is not counted, and
