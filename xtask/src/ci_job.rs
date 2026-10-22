@@ -1066,6 +1066,16 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
             let app = root.join("app");
             let bin = app.join("node_modules/.bin");
             vec![
+                task(
+                    "no font sources or declared font packages",
+                    crate::no_fonts::check,
+                ),
+                in_dir(cmd(root, bin.join("vite"), &["build"]), app.clone()),
+                in_dir(
+                    cmd(root, bin.join("vite"), &["build", "--mode", "mobile"]),
+                    app.clone(),
+                ),
+                task("no shipped font assets", crate::no_fonts::built),
                 in_dir(
                     cmd(root, bin.join("tsc"), &["--noEmit", "-p", "tsconfig.json"]),
                     app.clone(),
@@ -2444,6 +2454,27 @@ pub(crate) mod tests {
         assert!(
             labels.iter().any(|l| l.ends_with("biome lint .")),
             "frontend-static no longer lints the config scope: {labels:?}"
+        );
+    }
+
+    #[test]
+    fn frontend_static_checks_font_sources_and_both_fresh_builds() {
+        let steps = steps(job("frontend-static").unwrap(), &root());
+        let source = steps.iter().position(|step| matches!(step.action, Action::Task(f) if std::ptr::fn_addr_eq(f, crate::no_fonts::check as fn(&Path) -> Result<()>))).expect("missing source/package font guard");
+        let built = steps.iter().position(|step| matches!(step.action, Action::Task(f) if std::ptr::fn_addr_eq(f, crate::no_fonts::built as fn(&Path) -> Result<()>))).expect("missing build asset font guard");
+        let between: Vec<_> = steps[source + 1..built]
+            .iter()
+            .map(|s| s.label.as_str())
+            .collect();
+        assert!(
+            between.iter().any(|s| s.ends_with("vite build")),
+            "{between:?}"
+        );
+        assert!(
+            between
+                .iter()
+                .any(|s| s.ends_with("vite build --mode mobile")),
+            "{between:?}"
         );
     }
 

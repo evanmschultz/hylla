@@ -93,6 +93,14 @@ describe("General's fonts", () => {
     ]);
   });
 
+  it("names the system font as the blank interface setting", async () => {
+    usePreferencesStore.setState({ uiFontFamily: "" });
+    await general();
+    const field = screen.getByRole("textbox", { name: "Interface font" });
+    expect(field.getAttribute("placeholder")).toBe("System font");
+    expect(screen.getByText("Blank uses the system font.")).toBeTruthy();
+  });
+
   it("hold no part's own size or font, and no bold picker of their own", async () => {
     await general();
     const titles = rowTitles(document.body).join("\n");
