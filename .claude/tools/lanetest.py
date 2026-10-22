@@ -40,7 +40,7 @@ no registered lane worktree and no test dir; either only while no process holds 
 them; `--execute` deletes exactly those. `io.hylla.*` and every identifier outside the test prefix
 are never read.
 
-    python3 -B lanetest.py release <job>
+    python3 -B lanetest.py release <job> [--dry-run] [--keep-sims]
     python3 -B lanetest.py orphans [--execute]
 """
 
@@ -753,9 +753,20 @@ def _without_pid(text, pid):
     return "\n".join(out) + "\n"
 
 
-def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None, spare=None):
+# What a job's simulator needs, which `release --keep-sims` leaves running: the keeper that owns
+# the device (`devices.py` reaps it once the keeper is gone), the viewer showing it, and the owner
+# watch, which still releases the whole job, device included, once the agent ends.
+SIM_ROLES = ("keeper", "viewer", "owner")
+
+
+def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None, spare=None,
+            keep_sims=False):
     """Kill the job's recorded processes, delete its simulators, stop what its own binaries left
     holding the test dir (`_stop_strays`), then delete the dir.
+
+    `keep_sims` ends only the desktop: every recorded process outside SIM_ROLES, and the strays.
+    The simulators, the SIM_ROLES processes and the test dir that records them stay, so the device
+    can pair with the next desktop the job launches.
 
     `spare` is the pid of the job's own process that runs this release: its owner watch, which
     releases the job when its owner ends. It is never signalled, and the log it holds open in the
@@ -780,10 +791,21 @@ def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None
                         report["notes"].append(f"pid {spare} ({rec.get('role', '?')}) runs this "
                                                "release; it exits when the release returns")
                         continue
+                    if keep_sims and rec.get("role") in SIM_ROLES:
+                        report["notes"].append(f"pid {rec.get('pid')} ({rec.get('role')}) kept "
+                                               "for the simulator")
+                        continue
                     _stop(rec, report, dry_run)
             except LaneTestError as e:
                 report["kept"].append((path, str(e)))
                 minted = False
+    taken = lsof or reap.lsof_snapshot
+    snapshot = taken if spare is None else (lambda: _without_pid(taken(), spare))
+    if keep_sims:
+        if minted and not report["failed"]:
+            _stop_strays(job, path, root, snapshot(), report, dry_run)
+            report["notes"].append(f"simulators of {job} and {path} kept (keep-sims)")
+        return report
     # Simulators only for a dir this module minted for this job: an absent, foreign or unreadable
     # dir says nothing about whose `cas-sim-<job>-*` devices exist, and a job name can be reused.
     if sims and minted:
@@ -796,8 +818,6 @@ def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None
         report["kept"].append((path, "a recorded process could not be proven ours; dir kept"))
         return report
     root_real = os.path.realpath(root)
-    taken = lsof or reap.lsof_snapshot
-    snapshot = taken if spare is None else (lambda: _without_pid(taken(), spare))
     text = snapshot()
     if _stop_strays(job, path, root, text, report, dry_run):
         # What the first listing showed held is stale once a holder is gone.
@@ -838,8 +858,13 @@ def format_release(report, dry_run=False):
 
 def main(argv):
     if len(argv) >= 2 and argv[0] == "release":
+        unknown = [a for a in argv[2:] if a not in ("--dry-run", "--keep-sims")]
+        if unknown:
+            print(f"lanetest: release takes --dry-run and --keep-sims, not {unknown}",
+                  file=sys.stderr)
+            return 2
         dry = "--dry-run" in argv[2:]
-        report = release(argv[1], dry_run=dry)
+        report = release(argv[1], dry_run=dry, keep_sims="--keep-sims" in argv[2:])
         print(format_release(report, dry) or f"nothing recorded for {argv[1]}")
         return 1 if report["failed"] else 0
     if argv[:1] == ["orphans"] and argv[1:] in ([], ["--execute"]):

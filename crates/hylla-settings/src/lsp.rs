@@ -39,7 +39,7 @@ use crate::{SealDriverError, SettingsDb, SettingsError};
 pub struct LspServer {
     /// Language key (PK, e.g. `"rust"`). CANONICALIZED to ASCII-lowercase on write
     /// AND lookup ([`SettingsDb::lsp_set`]/`lsp_get`/`lsp_remove`) so it always
-    /// matches the L2 gate's query — bage's [`Lang::name`] is canonical lowercase
+    /// matches the L2 gate's query — bage's `Lang::name` is canonical lowercase
     /// (`"rust"`, `"toml"`, …). Without this a `"Python"`/`"Toml"` registration
     /// would store verbatim and NEVER satisfy the lowercase gate query — a silent
     /// miss (NIT L2fix). A bage typo (`"rustt"`) still won't match, but that is

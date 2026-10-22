@@ -147,6 +147,8 @@ pub enum Signal {
     /// `vi.waitFor` or `vi.waitUntil` giving up with no error of the callback's own:
     /// `Timed out in waitFor!` or `Timed out in waitUntil!`.
     VitestWait,
+    /// An owned fixture reports its typed bound expiry through the shared wire declaration.
+    FixtureBound,
 }
 
 impl fmt::Display for Signal {
@@ -158,6 +160,7 @@ impl fmt::Display for Signal {
             Signal::TimeBudget => "time budget",
             Signal::VitestTimeout => "vitest timeout",
             Signal::VitestWait => "vitest wait",
+            Signal::FixtureBound => "fixture bound expiry",
         })
     }
 }
@@ -233,21 +236,50 @@ fn has_count(text: &str, before: &str, after: &str) -> bool {
     })
 }
 
+fn fixture_bound_signal(message: &str) -> Option<Signal> {
+    static MARKER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let protocol: serde_json::Value =
+            serde_json::from_str(include_str!("../../app/tests/fixture-bound-protocol.json"))
+                .expect("fixture bound wire declaration");
+        protocol["timeout"]
+            .as_str()
+            .expect("timeout marker")
+            .to_owned()
+    });
+    let marker = MARKER.as_str();
+    let line = first_line(message);
+    let message = line.strip_prefix("Error: ").unwrap_or(&line);
+    message
+        .strip_prefix(marker)
+        .is_some_and(|rest| rest.starts_with(": "))
+        .then_some(Signal::FixtureBound)
+}
+
 /// The timeout one Playwright error message shows, if it shows one.
 pub fn playwright_signal(message: &str) -> Option<Signal> {
     let text = strip_ansi(message);
-    let assertion = text.lines().any(|l| {
-        l.trim()
-            .strip_prefix("Timeout:")
-            .map(str::trim_start)
-            .and_then(|r| r.strip_suffix("ms"))
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-    });
-    if assertion {
+    let first = first_line(&text);
+    let words = first.strip_prefix("Error: ").unwrap_or(&first);
+    let assertion_header = words.starts_with("expect(") || words.starts_with("Expected:");
+    let assertion = assertion_header
+        && text.lines().any(|l| {
+            l.trim()
+                .strip_prefix("Timeout:")
+                .map(str::trim_start)
+                .and_then(|r| r.strip_suffix("ms"))
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        });
+    if let Some(signal) = fixture_bound_signal(&text) {
+        Some(signal)
+    } else if assertion {
         Some(Signal::AssertionDeadline)
-    } else if has_count(&text, "Timeout ", "ms exceeded") {
+    } else if (first.starts_with("TimeoutError: ") || words.starts_with("Timeout "))
+        && has_count(&first, "Timeout ", "ms exceeded")
+    {
         Some(Signal::WaitDeadline)
-    } else if has_count(&text, "timeout of ", "ms") || has_count(&text, "Timeout of ", "ms") {
+    } else if (words.starts_with("Test timeout of ") || words.starts_with('"'))
+        && (has_count(&first, "timeout of ", "ms") || has_count(&first, "Timeout of ", "ms"))
+    {
         Some(Signal::TimeBudget)
     } else {
         None
@@ -262,12 +294,36 @@ const TIMEOUT_TEARDOWN: &str = "Target page, context or browser has been closed"
 /// timeout. A soft assertion's wrong value beside a timeout makes the attempt real. Under
 /// `timedOut`, the call the timeout's teardown cut short ([`TIMEOUT_TEARDOWN`]) is part of it.
 pub fn classify_playwright(status: &str, errors: &[String]) -> Cause {
+    let runner_budgets: Vec<String> = if status == "timedOut" {
+        errors
+            .iter()
+            .filter_map(|error| {
+                let line = first_line(&strip_ansi(error));
+                let words = line.strip_prefix("Error: ").unwrap_or(&line);
+                let count = words
+                    .strip_prefix("Test timeout of ")?
+                    .strip_suffix("ms exceeded.")?;
+                (!count.is_empty() && count.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| words.to_owned())
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let signals: Vec<Option<Signal>> = errors
         .iter()
         .map(|e| {
             playwright_signal(e).or_else(|| {
-                (status == "timedOut" && strip_ansi(e).contains(TIMEOUT_TEARDOWN))
-                    .then_some(Signal::StatusTimedOut)
+                let text = strip_ansi(e);
+                let line = first_line(&text);
+                let words = line.strip_prefix("Error: ").unwrap_or(&line);
+                let press_budget = words.strip_prefix("locator.press: ");
+                (status == "timedOut"
+                    && (text.contains(TIMEOUT_TEARDOWN)
+                        || press_budget.is_some_and(|budget| {
+                            runner_budgets.iter().any(|runner| runner == budget)
+                        })))
+                .then_some(Signal::StatusTimedOut)
             })
         })
         .collect();
@@ -288,7 +344,7 @@ pub fn classify_playwright(status: &str, errors: &[String]) -> Cause {
 }
 
 /// The first line vitest's JSON report gives its own test or hook timeout. The report keeps
-/// `stack || message`, and vitest 4.1.11's `makeTimeoutError` gives the timeout the stack it
+/// `stack || message`, and vitest 4.1.12's `makeTimeoutError` gives the timeout the stack it
 /// captured when the test was defined, without swapping its message in, so the words "timed out"
 /// never reach the report. No other error in that runner starts its stack with this line: its
 /// fixture and suite-hook errors put their own message first (`@vitest/runner`
@@ -297,7 +353,7 @@ const VITEST_TIMEOUT_STACK: &str = "Error: STACK_TRACE_ERROR";
 
 /// The vitest whose reports this module was read from, in both projects: the JSON report's
 /// timeout line, and the Reporter API the gate's second report uses.
-pub const VITEST: &str = "4.1.11";
+pub const VITEST: &str = "4.1.12";
 
 /// Where a project's pinned vitest is not [`VITEST`]. In `ci-job lint`, because a vitest bump is a
 /// front-end change, which runs no xtask test (DL-440), and a timeout read the old way would then
@@ -327,6 +383,9 @@ pub fn vitest_pin_problems(root: &Path) -> Vec<String> {
 /// The timeout one vitest failure message shows, if it shows one. vitest records `stack ||
 /// message`, so the words are on the first line, after the error's name.
 pub fn vitest_signal(message: &str) -> Option<Signal> {
+    if let Some(signal) = fixture_bound_signal(message) {
+        return Some(signal);
+    }
     let first = first_line(message);
     if first == VITEST_TIMEOUT_STACK {
         return Some(Signal::VitestTimeout);
@@ -1643,6 +1702,53 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn wrapped_warm_entry_expiry_is_a_timeout_but_assertions_are_real() {
+        let expiry = "Error: phone Vite (app) failed: [vite-warm-entry] phone-desktop: FAILED; stage=shell readiness; duration=30006ms; bound=30000ms — warm-entry operation exceeded 30000ms";
+        assert!(matches!(
+            classify_playwright("failed", &s(&[expiry])),
+            Cause::Real(_)
+        ));
+        let marked = format!("Error: HYLLA_FIXTURE_BOUND_EXPIRED: {expiry}");
+        assert_eq!(
+            classify_playwright("failed", &s(&[&marked])),
+            Cause::Timeout(Signal::FixtureBound)
+        );
+        assert_eq!(
+            classify_vitest(&s(&[&marked])),
+            Cause::Timeout(Signal::FixtureBound)
+        );
+        for real in [
+            format!("Error: assertion failed\n{marked}"),
+            format!("Error: reported {marked}"),
+            "TypeError: HYLLA_FIXTURE_BOUND_EXPIRED: foreign".to_owned(),
+            "Error: HYLLA_FIXTURE_BOUND_EXPIRED_extra: foreign".to_owned(),
+            "x\nTimeout: 5000ms\n".to_owned(),
+            "Error: phone failed\nAggregateError: mixed\nTimeoutError: locator.waitFor: Timeout 30000ms exceeded.\nError: assertion failed".to_owned(),
+        ] {
+            assert!(matches!(
+                classify_playwright("failed", &s(&[&real])),
+                Cause::Real(_)
+            ));
+            assert!(matches!(classify_vitest(&s(&[&real])), Cause::Real(_)));
+        }
+        assert!(matches!(
+            classify_playwright("failed", &s(&[&marked, "Error: expected 2 to be 3"])),
+            Cause::Real(_)
+        ));
+        assert!(matches!(
+            classify_vitest(&s(&[&marked, "Error: expected 2 to be 3"])),
+            Cause::Real(_)
+        ));
+        assert!(matches!(
+            classify_playwright(
+                "failed",
+                &s(&["Error: phone Vite (app) failed: AssertionError: expected 2 to be 3"])
+            ),
+            Cause::Real(_)
+        ));
+    }
+
     /// Playwright's timeout forms, coloured as its matcher header prints them, and what is not one.
     #[test]
     fn playwright_timeouts_are_a_closed_list() {
@@ -1680,6 +1786,56 @@ mod tests {
         }
     }
 
+    #[test]
+    fn locator_press_budget_companion_requires_matching_runner_timeout() {
+        let budget = "Test timeout of 30000ms exceeded.".to_owned();
+        let press = "Error: locator.press: Test timeout of 30000ms exceeded.\nCall log:\n  - waiting for getByLabel('Max input tokens')".to_owned();
+        assert_eq!(
+            classify_playwright("timedOut", &[budget.clone(), press.clone()]),
+            Cause::Timeout(Signal::StatusTimedOut)
+        );
+        for status in ["failed", "interrupted"] {
+            assert!(matches!(
+                classify_playwright(status, &[budget.clone(), press.clone()]),
+                Cause::Real(_)
+            ));
+        }
+        for bad in [
+            "Error: locator.press: Test timeout of 40000ms exceeded.",
+            "Error: locator.press: Test timeout of 30000ms exceeded. TypeError",
+            "Error: locator.press: Test timeout of ms exceeded.",
+            "Error: diagnostic\nlocator.press: Test timeout of 30000ms exceeded.",
+        ] {
+            assert!(
+                matches!(
+                    classify_playwright("timedOut", &[budget.clone(), bad.to_owned()]),
+                    Cause::Real(_)
+                ),
+                "{bad}"
+            );
+        }
+        assert!(matches!(
+            classify_playwright("timedOut", std::slice::from_ref(&press)),
+            Cause::Real(_)
+        ));
+        for real in [
+            "expect(received).toBe(expected)\nExpected: 3\nReceived: 2",
+            "Error: Element is not attached to the DOM",
+            "Error: entry HTTP 503",
+            "TypeError: missing field",
+        ] {
+            for errors in [
+                vec![real.to_owned(), budget.clone(), press.clone()],
+                vec![budget.clone(), press.clone(), real.to_owned()],
+            ] {
+                assert!(
+                    matches!(classify_playwright("timedOut", &errors), Cause::Real(_)),
+                    "{real}"
+                );
+            }
+        }
+    }
+
     /// An attempt is a timeout only when its status says so or every error is one; a soft
     /// assertion's wrong value beside a timeout is real.
     #[test]
@@ -1704,7 +1860,10 @@ mod tests {
             "the header form is a whole line"
         );
         assert_eq!(
-            classify_playwright("failed", &["x\nTimeout: 5000ms\n".to_owned()]),
+            classify_playwright(
+                "failed",
+                &["expect(locator).toBeVisible()\nTimeout: 5000ms\n".to_owned()]
+            ),
             Cause::Timeout(Signal::AssertionDeadline)
         );
         assert!(matches!(
@@ -1760,6 +1919,35 @@ mod tests {
             }],
             "errors": [],
         })
+    }
+
+    #[test]
+    fn fixture_marker_survives_report_reading_without_hiding_real_errors() {
+        let marker = "Error: HYLLA_FIXTURE_BOUND_EXPIRED: phone setup";
+        for (errors, timeout) in [
+            (vec![marker], true),
+            (vec![marker, "Error: expected 2 to be 3"], false),
+            (
+                vec![
+                    "Error: phone failed\nTimeoutError: Timeout 30000ms exceeded\nAssertionError: bad",
+                ],
+                false,
+            ),
+        ] {
+            let errors: Vec<_> = errors
+                .iter()
+                .map(|message| serde_json::json!({"message": message}))
+                .collect();
+            let doc = pw_report(serde_json::json!([{
+                "projectName": "mobile-375x667", "status": "unexpected", "results": [{
+                    "status": "failed", "retry": 0, "errors": errors
+                }]
+            }]));
+            let report = read_playwright(&doc, "playwright.config.ts").unwrap();
+            let judged = judge("e2e", false, &report);
+            assert_eq!(judged.timeouts.len(), usize::from(timeout));
+            assert_eq!(judged.real.is_empty(), timeout);
+        }
     }
 
     /// Describe titles nest under the file; a test skipped by declaration is not counted, and
@@ -2143,7 +2331,7 @@ mod tests {
         serde_json::from_str(text).unwrap()
     }
 
-    /// Real vitest 4.1.11 JSON reports of a probe: two runner timeouts (whose report lines read
+    /// Real vitest 4.1.12 JSON reports of a probe: two runner timeouts (whose report lines read
     /// `Error: STACK_TRACE_ERROR`, never "timed out") and one wrong value; then the timeout
     /// re-run alone by the arguments this module builds, which ran it and skipped the rest.
     #[test]
@@ -2393,7 +2581,7 @@ mod tests {
         .unwrap()
     }
 
-    /// Real vitest 4.1.11 reports of the four probes whose failure sits outside any test, read
+    /// Real vitest 4.1.12 reports of the four probes whose failure sits outside any test, read
     /// with the gate's second report: each names that failure, and none is a flake.
     #[test]
     fn a_vitest_failure_outside_a_test_is_real() {
@@ -2444,7 +2632,7 @@ mod tests {
         }
         let clean = vitest_probe_report("timeout-once");
         assert!(clean.problems.is_empty(), "{:?}", clean.problems);
-        assert_eq!(clean.failures[0].at, Some(1_792_521_828_340));
+        assert_eq!(clean.failures[0].at, Some(1_792_650_780_593));
         assert_eq!(judge("v", false, &clean).timeouts.len(), 1);
     }
 

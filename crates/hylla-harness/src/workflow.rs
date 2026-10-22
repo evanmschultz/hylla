@@ -39,6 +39,10 @@
 //! Startup crash recovery runs [`WorkflowAgentSpawner::recover`] once
 //! ([`recover_pending_promotions`]); every per-run recovery error is surfaced in
 //! the returned report, never silently dropped.
+//!
+//! [`MintRecord`]: crate::gate::MintRecord
+//! [`SensitiveCopy`]: crate::seed::SensitiveCopy
+//! [`PreparedSpawn`]: crate::adapters::PreparedSpawn
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;

@@ -616,7 +616,7 @@ pub struct HyllaServer {
     ///
     /// A plain `std::sync::Mutex` (NOT `tokio`): the guard SPECULATIVELY claims
     /// adoption with a single non-`await` `insert`, then verifies off-lock — it
-    /// never holds the lock across the [`Storage::working_band_state`] read, so it
+    /// never holds the lock across the [`Storage::working_band_state`](hylla_storage::Storage::working_band_state) read, so it
     /// adds NO serialization window that would order two concurrent same-band first
     /// edits (which must still RACE their region_hash/StaleSeq CAS to one winner —
     /// the [`gdd_write_locks`] concurrency invariant). The shared `Arc` rides every
@@ -817,7 +817,7 @@ impl HyllaServer {
 
     /// Overrides the weighted-graph rerank tuning the `hylla_search` leg
     /// blends with. Builder-style so the existing
-    /// [`HyllaServer::new`]/[`HyllaServer::with_gdd_wal`] signatures stay
+    /// `HyllaServer::new`/[`HyllaServer::with_gdd_wal`] signatures stay
     /// untouched (every read-only/test server keeps the `WEIGHTS_DEFAULTS_TOML`
     /// defaults); a production serve path resolves the ONE config cascade and
     /// injects the result here so search ranks with the operator's tuning.
@@ -852,7 +852,7 @@ impl HyllaServer {
 
     /// Wires the persisted-trust gate (DL-1/DL-10/DL-12) every GDD/edit leg
     /// consults before touching disk. Builder-style so the existing
-    /// [`HyllaServer::new`]/[`HyllaServer::with_gdd_wal`] signatures — used by
+    /// `HyllaServer::new`/[`HyllaServer::with_gdd_wal`] signatures — used by
     /// read-only servers and every non-GDD tool test — stay untouched; only a
     /// server that must serve GDD attaches a [`TrustGate`]. Absent, GDD legs
     /// fail closed (refuse as `Unknown`).

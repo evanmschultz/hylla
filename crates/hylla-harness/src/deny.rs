@@ -376,4 +376,60 @@ mod tests {
             .expect_err("env must be a table");
         assert_eq!(err, FloorEnvError::NotATable);
     }
+
+    /// `packaging/lagom/deny/*.toml` are readable copies of the shipped floors, and nothing reads
+    /// them: a route names a deny set, resolved from `settings.db`, seeded from
+    /// `seed/deny_sets.json`. A copy that drifts tells its reader a floor no agent runs under, so
+    /// there is one per shipped set, none other, and each parses through the production
+    /// deserializer to exactly the shipped floor.
+    #[test]
+    fn every_packaged_deny_toml_is_exactly_its_shipped_floor() {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/lagom/deny");
+        let seeds: Vec<Value> =
+            serde_json::from_str(SHIPPED_DENY_SETS).expect("the shipped deny sets parse");
+        let shipped: std::collections::BTreeSet<String> = seeds
+            .iter()
+            .map(|s| {
+                s["name"]
+                    .as_str()
+                    .expect("a shipped set has a name")
+                    .to_owned()
+            })
+            .collect();
+        let packaged: std::collections::BTreeSet<String> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+            .map(|e| e.expect("a directory entry").path())
+            .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+            .map(|p| {
+                p.file_stem()
+                    .expect("a file name")
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(
+            packaged, shipped,
+            "one packaged copy per shipped deny set, none other"
+        );
+        let drifted: Vec<String> = shipped
+            .iter()
+            .filter_map(|name| {
+                let path = dir.join(format!("{name}.toml"));
+                let body = std::fs::read_to_string(&path)
+                    .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                let copy: BuiltinDenySet = toml::from_str::<DenySetDocument>(&body)
+                    .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+                    .into();
+                let floor = shipped_floor(name);
+                (copy != floor)
+                    .then(|| format!("{name}:\n  packaged {copy:?}\n  shipped  {floor:?}"))
+            })
+            .collect();
+        assert!(
+            drifted.is_empty(),
+            "packaged copies differ from the shipped floors:\n{}",
+            drifted.join("\n")
+        );
+    }
 }

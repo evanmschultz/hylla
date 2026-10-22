@@ -5,6 +5,9 @@
 
 What it does, in order, and the one thing it never does:
 
+0. Backs up the data directory, before anything is asked to quit: an APFS clone beside it,
+   `<name>-backup-<UTC stamp>`, without the control token or any socket. A failed backup stops
+   here with nothing changed; `--backup-only` makes the backup, prints its path and stops.
 1. Reads which daemon holds the terminals and every desktop shell it holds, through the NEW
    install's own daemon program (`identify`, `list`), which starts nothing.
 2. Asks the running app to "update now" over its own socket, with this launch's token. The app
@@ -13,7 +16,10 @@ What it does, in order, and the one thing it never does:
    asks the person and waits, and so does this (`--unsaved-wait-s`); the person may say not now,
    which stops this with nothing changed. A running app with no such socket is an older build:
    this stops and says to quit it by hand.
-3. Waits for the app to be gone, then checks the daemon and every shell are still there.
+3. Waits for the app to be gone, then checks the daemon and every shell are still there, and
+   backs up the data directory again. With the app quit nothing writes mid-copy, so this second
+   backup is the consistent one. If it fails, the old app is opened again unchanged (unless
+   `--no-launch`) and nothing is installed.
 4. Swaps the bundle whole: the new one is copied beside the old with `ditto`, the old renamed
    aside, the new renamed in. A file a running process maps is never written over: macOS kills
    a process whose code is overwritten in place, and the daemon is such a process.
@@ -32,22 +38,30 @@ nothing of the developer's.
 from __future__ import annotations
 
 import argparse
+import ctypes
+import errno
 import getpass
 import json
 import os
 import plistlib
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 DAEMON_PROGRAM = "hylla-sessions"
 SESSIONS_SOCKET = "sessions.sock"
 CONTROL_SOCKET = "app-control.sock"
 CONTROL_TOKEN = "app-control.token"
+# `CLONE_NOFOLLOW` in <sys/clonefile.h>: a link is cloned as a link, never what it points at.
+CLONE_NOFOLLOW = 0x0001
+# `RENAME_EXCL` in <sys/stdio.h>: the rename fails with EEXIST rather than replace the target.
+RENAME_EXCL = 0x00000004
 
 
 class InstallError(Exception):
@@ -241,6 +255,97 @@ def check_moved(before: list[Shell], old: Daemon, now: Daemon | None, listing,
     return problems
 
 
+def _libc_call(name: str, *argtypes):
+    """A libc function by name, or None where libc has no such call."""
+    call = getattr(ctypes.CDLL(None, use_errno=True), name, None)
+    if call is not None:
+        call.argtypes = argtypes
+        call.restype = ctypes.c_int
+    return call
+
+
+def _clonefile():
+    """libc's `clonefile(2)`: an APFS copy-on-write clone, so a backup costs no space until either
+    side changes."""
+    return _libc_call("clonefile", ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32)
+
+
+def _renamex_np():
+    """libc's `renamex_np(2)`. With `RENAME_EXCL` the check that a target is free and the rename
+    onto it are one step, so nothing made in between is ever replaced."""
+    return _libc_call("renamex_np", ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+
+
+def clone(src: Path, dst: Path, clonefile) -> None:
+    if clonefile(os.fsencode(src), os.fsencode(dst), CLONE_NOFOLLOW) != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, f"clonefile {src}: {os.strerror(err)}")
+
+
+def rename_excl(src: Path, dst: Path, renamex_np) -> None:
+    if renamex_np(os.fsencode(src), os.fsencode(dst), RENAME_EXCL) != 0:
+        err = ctypes.get_errno()
+        if err == errno.EEXIST:
+            raise InstallError(f"the backup: {dst} already exists; nothing was changed")
+        raise OSError(err, f"renamex_np {src}: {os.strerror(err)}")
+
+
+def backup(data_dir: Path, now: datetime | None = None, label: str = "backup") -> Path:
+    """Clones `data_dir` to a sibling `<name>-backup-<UTC stamp>` and returns it.
+
+    The control token and every socket stay behind: the token is this launch's key to quitting
+    the app, and a socket is a live endpoint, not data. Any other file that is neither a regular
+    file, a folder nor a link is refused, since a backup that silently skips it is not one. The
+    clone is built under a `.partial-<pid>` name and renamed in only when whole, and never over
+    anything at the target, so a failure leaves no backup and nothing else changed."""
+    data_dir = Path(os.path.realpath(data_dir))
+    if not data_dir.is_dir():
+        raise InstallError(f"the backup: {data_dir} is not a folder; nothing was changed")
+    stamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%dT%H%M%S%fZ")
+    target = data_dir.with_name(f"{data_dir.name}-backup-{stamp}")
+    clonefile, renamex_np = _clonefile(), _renamex_np()
+    if clonefile is None or renamex_np is None:
+        raise InstallError("the backup: this system has no clonefile(2) or renamex_np(2); "
+                           "nothing was changed")
+    staged = target.with_name(f"{target.name}.partial-{os.getpid()}")
+    try:
+        os.mkdir(staged, 0o700)
+    except OSError as e:
+        raise InstallError(f"the backup could not start ({e}); nothing was changed") from e
+    left_out = []
+    try:
+        for here, dirs, files in os.walk(data_dir):
+            rel = Path(here).relative_to(data_dir)
+            for name in sorted(dirs):
+                src = Path(here) / name
+                if src.is_symlink():
+                    clone(src, staged / rel / name, clonefile)
+                else:
+                    os.mkdir(staged / rel / name, stat.S_IMODE(src.lstat().st_mode))
+            dirs[:] = [d for d in dirs if not (Path(here) / d).is_symlink()]
+            for name in sorted(files):
+                src = Path(here) / name
+                mode = src.lstat().st_mode
+                if name == CONTROL_TOKEN or stat.S_ISSOCK(mode):
+                    left_out.append(str(rel / name))
+                    continue
+                if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
+                    raise InstallError(f"the backup: {src} is neither a file, a folder nor a "
+                                       "link, and a backup does not skip what it cannot copy; "
+                                       "nothing was changed")
+                clone(src, staged / rel / name, clonefile)
+        rename_excl(staged, target, renamex_np)
+    except InstallError:
+        shutil.rmtree(staged, ignore_errors=True)
+        raise
+    except OSError as e:
+        shutil.rmtree(staged, ignore_errors=True)
+        raise InstallError(f"the backup failed ({e}); nothing was changed") from e
+    log(f"{label}: {target}")
+    log(f"left out of the backup: {', '.join(left_out) or 'nothing'}")
+    return target
+
+
 def install(args) -> int:
     app, new, data = Path(args.app), Path(args.new), Path(args.data_dir)
     old_exe = main_executable(app)
@@ -248,6 +353,8 @@ def install(args) -> int:
     new_program = program_of(new)
     if not new_program.is_file():
         raise InstallError(f"{new} carries no {DAEMON_PROGRAM}; it cannot hold the terminals")
+    # Before anything asks the app to quit: a failed backup stops here, with nothing changed.
+    backup(data)
 
     identity = ask_daemon(new_program, "identify", data, args.ask_ms)
     old = daemon_of(identity) if identity else None
@@ -283,6 +390,18 @@ def install(args) -> int:
         lost = sorted(set(before) - set(still), key=lambda s: s.session)
         if lost:
             raise InstallError(f"the quit ended {lost}; nothing was changed")
+
+    # The app has quit, so nothing writes its databases mid-copy: this is the consistent backup.
+    try:
+        backup(data, label="backup (consistent, app quit)")
+    except InstallError as e:
+        log(f"FAILED: {e}")
+        if args.launch:
+            subprocess.run(["open", "-g", str(app)], check=True, timeout=60)
+            log(f"opened the old app again, unchanged, at {app}; nothing was installed")
+        else:
+            log("the old app is left closed (--no-launch); nothing was installed")
+        return 1
 
     aside = swap(app, new)
     log(f"installed {new} at {app}; the old bundle is at {aside} until the check passes")
@@ -320,9 +439,12 @@ def install(args) -> int:
 
 def parse(argv):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--app", required=True, help="the installed bundle to replace")
-    p.add_argument("--new", required=True, help="the new bundle to install")
+    p.add_argument("--app", help="the installed bundle to replace")
+    p.add_argument("--new", help="the new bundle to install")
     p.add_argument("--data-dir", required=True, help="the installed app's data directory")
+    p.add_argument("--backup-only", action="store_true",
+                   help="make the data backup, print its path, and stop: nothing is asked to "
+                        "quit and nothing is installed")
     p.add_argument("--notice-ms", type=int, default=3000,
                    help="how long the app may wait to show its notice; the app refuses more "
                         "than 10000 (`NOTICE_MAX_MS` in update_now.rs)")
@@ -334,12 +456,18 @@ def parse(argv):
                         "past it the update is called off and nothing is changed")
     p.add_argument("--no-launch", dest="launch", action="store_false",
                    help="leave the new app closed (a lane relaunches through lanes.py)")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if not args.backup_only and not (args.app and args.new):
+        p.error("--app and --new are required, unless --backup-only")
+    return args
 
 
 def main(argv=None) -> int:
     args = parse(sys.argv[1:] if argv is None else argv)
     try:
+        if args.backup_only:
+            backup(Path(args.data_dir))
+            return 0
         return install(args)
     except (InstallError, subprocess.CalledProcessError, OSError) as e:
         log(f"FAILED: {e}")

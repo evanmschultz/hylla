@@ -26,6 +26,11 @@ fn write_config(root: &Path) -> std::path::PathBuf {
 
 /// Serves once, issues one `hylla_admin_workflow_get`, and returns the id=2 response.
 fn serve_get(data_dir: &Path, id: &str) -> Value {
+    serve_session(data_dir, id).0
+}
+
+/// [`serve_get`], also returning the process's whole stdout and stderr.
+fn serve_session(data_dir: &Path, id: &str) -> (Value, String, String) {
     let mut child = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", data_dir)
         .arg("serve")
@@ -57,11 +62,12 @@ fn serve_get(data_dir: &Path, id: &str) -> Value {
     let output = child.wait_with_output().expect("wait for hylla serve");
     let stdout = String::from_utf8(output.stdout).expect("utf8 stdout");
     let stderr = String::from_utf8(output.stderr).expect("utf8 stderr");
-    stdout
+    let response = stdout
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .find(|v| v.get("id") == Some(&json!(2)))
-        .unwrap_or_else(|| panic!("no id=2 response; stdout={stdout:?} stderr={stderr:?}"))
+        .unwrap_or_else(|| panic!("no id=2 response; stdout={stdout:?} stderr={stderr:?}"));
+    (response, stdout, stderr)
 }
 
 fn structured(response: &Value) -> &Value {
@@ -93,6 +99,122 @@ fn fresh_serve_answers_the_shipped_default_and_it_validates() {
         Some(&json!("workflow-not-found")),
         "{absent}"
     );
+}
+
+/// A data dir opened only by `hylla serve` holds the shipped harness profiles and agent routes, as
+/// one the CLI run, the devserver or the desktop app opened does: without them every shipped
+/// workflow run over MCP is refused for want of a route. Graded against an empty db seeded the
+/// shipped way, so the test names no route itself and moves when the shipped set does.
+#[tokio::test]
+async fn a_fresh_serve_seeds_the_shipped_harness_profiles_and_agent_routes() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let config_path = write_config(root.path());
+    structured(&serve_get(&config_path, SHIPPED_ID));
+
+    let shipped = SettingsDb::open_in_memory()
+        .await
+        .expect("open a reference db");
+    let report = shipped
+        .seed_default_agent_routes()
+        .await
+        .expect("seed the reference db");
+    assert!(
+        !report.inserted.is_empty(),
+        "control: the shipped seed writes nothing, so this test grades nothing"
+    );
+    let routes = |db: SettingsDb| async move {
+        db.routes_list(None)
+            .await
+            .expect("list routes")
+            .items
+            .into_iter()
+            .map(|r| r.agent_type)
+            .collect::<Vec<_>>()
+    };
+    let profiles = |db: SettingsDb| async move {
+        db.harness_list(None)
+            .await
+            .expect("list harness profiles")
+            .items
+            .into_iter()
+            .map(|p| p.name)
+            .collect::<Vec<_>>()
+    };
+
+    let settings_path = root.path().join("state").join("settings.db");
+    let served = SettingsDb::open(settings_path.to_str().expect("utf8"))
+        .await
+        .expect("open the served settings.db");
+    assert_eq!(
+        routes(served.clone()).await,
+        routes(shipped.clone()).await,
+        "a fresh serve does not hold the shipped agent routes"
+    );
+    assert_eq!(
+        profiles(served).await,
+        profiles(shipped).await,
+        "a fresh serve does not hold the shipped harness profiles"
+    );
+}
+
+/// A shipped harness profile the user edited is kept on restart and named on stderr with the line
+/// every host prints, while stdout, the MCP channel, carries only JSON-RPC.
+#[tokio::test]
+async fn an_edited_shipped_profile_is_named_on_stderr_and_never_on_stdout() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let config_path = write_config(root.path());
+    structured(&serve_get(&config_path, SHIPPED_ID));
+
+    let settings_path = root.path().join("state").join("settings.db");
+    let db = SettingsDb::open(settings_path.to_str().expect("utf8"))
+        .await
+        .expect("open the served settings.db");
+    let mut edited = db
+        .harness_list(None)
+        .await
+        .expect("list harness profiles")
+        .items
+        .into_iter()
+        .next()
+        .expect("a fresh serve seeded a harness profile");
+    edited.timeout_ms += 1;
+    db.harness_upsert(&edited).await.expect("edit the profile");
+    drop(db);
+
+    // The id the seed reports for this edit, read from a reference db edited the same way.
+    let reference = SettingsDb::open_in_memory()
+        .await
+        .expect("open a reference db");
+    reference
+        .seed_default_agent_routes()
+        .await
+        .expect("seed the reference db");
+    reference
+        .harness_upsert(&edited)
+        .await
+        .expect("edit the reference");
+    let kept = reference
+        .seed_default_agent_routes()
+        .await
+        .expect("re-seed the reference")
+        .edited_kept;
+    assert_eq!(
+        kept.len(),
+        1,
+        "control: the reference names one kept edit: {kept:?}"
+    );
+    let warning = hylla_settings::kept_edit_warning(&kept[0]);
+
+    let (response, stdout, stderr) = serve_session(&config_path, SHIPPED_ID);
+    structured(&response);
+    assert!(
+        stderr.contains(&warning),
+        "stderr does not name the kept edit {warning:?}: {stderr}"
+    );
+    for line in stdout.lines() {
+        serde_json::from_str::<Value>(line)
+            .unwrap_or_else(|e| panic!("stdout carries a non-JSON-RPC line ({e}): {line:?}"));
+    }
 }
 
 #[tokio::test]

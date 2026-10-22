@@ -28,7 +28,7 @@ NAMED_DATA = "/nonexistent/hylla-lanetest-x/data"
 FILE_TOOLS = ("Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep")
 
 
-def decide(tool: str, tool_input: dict, cwd: Path = REPO) -> str:
+def decide(tool: str, tool_input: dict, cwd: Path = REPO, env: dict | None = None) -> str:
     payload = json.dumps({"tool_name": tool, "tool_input": tool_input, "cwd": str(cwd)})
     out = subprocess.run(
         [sys.executable, "-B", str(GUARD)],
@@ -37,12 +37,13 @@ def decide(tool: str, tool_input: dict, cwd: Path = REPO) -> str:
         text=True,
         check=True,
         cwd=HERE,
+        env=env,
     ).stdout
     return "deny" if '"deny"' in out else "allow"
 
 
-def bash(command: str, cwd: Path = REPO) -> str:
-    return decide("Bash", {"command": command}, cwd)
+def bash(command: str, cwd: Path = REPO, env: dict | None = None) -> str:
+    return decide("Bash", {"command": command}, cwd, env)
 
 
 DENIED_BY_NAME = [
@@ -176,6 +177,88 @@ def path_cases(d: Data) -> tuple[list[tuple[str, Path, str]], list[tuple[str, di
     return shell, tools
 
 
+class Lane:
+    """A declared scratch root holding a lane test dir as lanetest mints it, its running app's two
+    files in its data dir, beside look-alikes the tooling did not mint."""
+
+    JOB = "acg"
+
+    def __init__(self) -> None:
+        self.root = Path(os.path.realpath(tempfile.mkdtemp(prefix="acg-scratch")))
+        (self.root / ".hylla-scratch-root").write_text(f"{self.root}\n")
+        self.test = self.mint(self.root / f"hylla-lanetest-{self.JOB}", self.JOB)
+        self.data = self.test / "data"
+        # Named as a lane dir, but no marker: not the tooling's.
+        self.unmarked = self.root / "hylla-lanetest-unmarked"
+        self.unmarked.mkdir()
+        self.fill(self.unmarked / "data")
+        # A marker naming another job.
+        self.wrong_job = self.mint(self.root / "hylla-lanetest-other", "someone-else")
+        # Minted, but not a direct child of the root.
+        self.nested = self.mint(self.root / "deeper" / f"hylla-lanetest-{self.JOB}", self.JOB)
+        self.env = {**os.environ, "CASCADE_SCRATCH_ROOT": str(self.root)}
+        self.env.pop("CASCADE_REAP_CONFINE_ROOT", None)
+        self.env.pop("CASCADE_SCRATCH_REQUIRE_MOUNT", None)
+
+    def mint(self, test: Path, job: str) -> Path:
+        test.mkdir(parents=True)
+        (test / ".hylla-lanetest").write_text(f"{job}\n")
+        (test / "home").mkdir()
+        self.fill(test / "data")
+        return test
+
+    @staticmethod
+    def fill(data: Path) -> None:
+        data.mkdir()
+        for name in ("app-control.sock", "app-control.token", "app-control-audit.jsonl"):
+            (data / name).write_text("x\n")
+
+    def close(self) -> None:
+        shutil.rmtree(self.root)
+
+
+def lane_cases(lane: Lane, outside: Data) -> list[tuple[str, dict, str]]:
+    """(shell command, env, verdict): a lane's own test app may be handed its data dir; its two
+    files, and every data dir the tooling did not mint, stay refused."""
+    D = lane.data
+    declared = lane.env
+    undeclared = {k: v for k, v in lane.env.items() if k != "CASCADE_SCRATCH_ROOT"}
+    # The refused command from the board (comment 4398e591), its data dir this lane's.
+    real_app_run = (
+        "PATH=/opt/homebrew/opt/python@3.14/libexec/bin:$HOME/.cargo/bin:$PATH python3 -B "
+        f"{REPO}/.claude/tools/lanes.py run {Lane.JOB} -- env "
+        "HYLLA_REALAPP_WEBDRIVER=http://127.0.0.1:57469 "
+        f"HYLLA_REALAPP_DATA_DIR={D} "
+        f"HYLLA_REALAPP_CLI={lane.root}/hylla-gate-lane-{Lane.JOB}/debug/hylla "
+        f"HYLLA_REALAPP_SHOTS={lane.root}/hylla-evidence-{Lane.JOB}-board-idle1 "
+        "pnpm --dir app exec vitest run tests/real-app/board-control.test.ts "
+        "-t 'new cards start on top, newest first'"
+    )
+    return [
+        (real_app_run, declared, "allow"),
+        (f"HYLLA_DATA_DIR={D} {REPO}/target/debug/hylla board", declared, "allow"),
+        (f"ls '{D}'", declared, "allow"),
+        (f"cat '{D}'/logs.txt", declared, "allow"),
+        # Its two files, by name, by glob, by moving in, by a search: still refused.
+        (f"cat '{D}'/app-control.token", declared, "deny"),
+        (f"nc -U '{D}'/app-control.sock", declared, "deny"),
+        (f"cat '{D}'/*.token", declared, "deny"),
+        (f"cat '{D}'/*", declared, "deny"),
+        (f"cd '{D}' && cat *.token", declared, "deny"),
+        (f"rg . '{D}'", declared, "deny"),
+        (f"cp -R '{D}' /tmp/acg-copy", declared, "deny"),
+        # Not the tooling's: no marker, another job's marker, not a direct child of the root.
+        (f"HYLLA_REALAPP_DATA_DIR={lane.unmarked / 'data'} true", declared, "deny"),
+        (f"HYLLA_REALAPP_DATA_DIR={lane.wrong_job / 'data'} true", declared, "deny"),
+        (f"HYLLA_REALAPP_DATA_DIR={lane.nested / 'data'} true", declared, "deny"),
+        # With no scratch root declared, nothing is a lane's.
+        (f"HYLLA_REALAPP_DATA_DIR={D} true", undeclared, "deny"),
+        # A data dir outside the scratch root, as the developer's apps keep theirs.
+        (f"HYLLA_REALAPP_DATA_DIR={outside.dir} true", declared, "deny"),
+        (f"ls '{outside.dir}'", declared, "deny"),
+    ]
+
+
 def wired_guards(matcher_has: str) -> list[str] | None:
     """The guards the tracked settings run under fail_closed.py for a matcher naming
     `matcher_has`, or None when no entry does."""
@@ -248,6 +331,7 @@ def main() -> int:
         if '"deny"' not in out:
             failures.append(f"should DENY input it cannot judge: {raw!r}")
     d = Data()
+    lane = Lane()
     try:
         shell, tools = path_cases(d)
         for command, cwd, want in shell:
@@ -256,9 +340,14 @@ def main() -> int:
         for tool, tool_input, cwd, want in tools:
             if decide(tool, tool_input, cwd) != want:
                 failures.append(f"should {want.upper()} (cwd {cwd}): {tool} {tool_input}")
+        for command, env, want in lane_cases(lane, d):
+            scratch = env.get("CASCADE_SCRATCH_ROOT", "undeclared")
+            if bash(command, REPO, env) != want:
+                failures.append(f"should {want.upper()} (scratch {scratch}): {command}")
         wiring_cases(d, failures)
     finally:
         d.close()
+        lane.close()
     for line in failures:
         print(line)
     print(f"app_control_guard: {len(failures)} failure(s)")

@@ -52,14 +52,14 @@ use crate::{
 /// add only a dead, untestable error branch.
 ///
 /// `pub(crate)` so the E6 extract-done marker
-/// ([`crate::handlers::extract_ready`]) writes its per-artifact marker node at
+/// ([`mod@crate::handlers::extract_ready`]) writes its per-artifact marker node at
 /// the SAME committed band — single-sourcing the BC1 band across every plain
 /// corpus-scope node this crate freshly mints, so a marker can never drift onto
 /// a working-looking band a GDD/reconcile sweep would destroy.
 pub(crate) const CONCEPT_VERSION: Snapshot = Snapshot(Snapshot::SCALE);
 
 /// The identity namespace concept-node ids are built under — MOVED to
-/// `hylla-model` (`scope.rs`) in D2 so [`hylla_model::NodeCore::validate`]'s AF8
+/// `hylla-model` (`scope.rs`) in D2 so [`hylla_model::NodeCore::validate`](hylla_model::Validate::validate)'s AF8
 /// id↔scope coherence check and this constructor share ONE definition (the
 /// validator must agree with the constructor). Re-exported here so every
 /// existing `hylla_concept::handlers::corpus_concept_namespace` call site

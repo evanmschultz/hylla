@@ -366,7 +366,7 @@ CREATE INDEX IF NOT EXISTS idx_workflow_events_run ON workflow_events (run_id, i
 ///      CHECK does not (and a `json_valid` CHECK cannot) enforce array-of-string
 ///      shape.
 ///   2. Array-of-string SHAPE is enforced by the TYPED Rust boundary, not the
-///      CHECK: [`crate::lsp::SettingsDb::lsp_set`] takes `Vec<String>` and
+///      CHECK: [`crate::SettingsDb::lsp_set`] takes `Vec<String>` and
 ///      serializes it, so the write path STRUCTURALLY cannot emit a non-array;
 ///      and the read path [`crate::lsp`]'s `row_to_lsp` reconstructs via
 ///      `Vec<String>`, so a raw-inserted valid-but-non-array blob surfaces as a
@@ -413,8 +413,8 @@ ALTER TABLE trusted_paths ADD COLUMN artifact_id TEXT;
 ///   row seen after a crash is a STALE in-flight reserve. It is NOT auto-cleared
 ///   at open (that would clobber a LIVE cross-process holder's ref); it is left
 ///   conservative-safe (`> 0` blocks the unbind guard, so
-///   the binding is retained) and DIAGNOSABLE via [`SettingsDb::trust_list`],
-///   cleared only by the EXPLICIT [`SettingsDb::trust_repair_stale_reserves`]
+///   the binding is retained) and DIAGNOSABLE via [`crate::SettingsDb::trust_list`],
+///   cleared only by the EXPLICIT [`crate::SettingsDb::trust_repair_stale_reserves`]
 ///   operator repair.
 /// - `bound_durable` = 1 once ANY leg DURABLY mutated under the root (the
 ///   permanent TOFU pin). Once set, a later leg's `reserve_refs`-hits-0 release
@@ -1767,7 +1767,7 @@ const V31_UUID_TABLES: [&str; 14] = [
 /// forget one; the guard refuses an update back to NULL, standing in for the
 /// `NOT NULL` the ALTER cannot declare; the unique index refuses a duplicate.
 ///
-/// Self-idempotent apart from the ALTER, which [`apply_step`] guards with
+/// Self-idempotent apart from the ALTER, which [`apply_step_on`] guards with
 /// [`column_exists`]. Each trigger sits on ONE line with its `CREATE TRIGGER`
 /// so the transaction-opener scan can tell its body keyword from an opener.
 /// FROZEN once shipped.
@@ -1789,7 +1789,7 @@ CREATE TRIGGER IF NOT EXISTS {table}_uuid_required BEFORE UPDATE OF uuid ON {tab
 /// rather than hiding the row. No `CHECK` on length or wording — a description
 /// is the user's text.
 ///
-/// `ALTER ADD COLUMN` is not self-idempotent, so [`apply_step`] guards it with
+/// `ALTER ADD COLUMN` is not self-idempotent, so [`apply_step_on`] guards it with
 /// [`column_exists`]. FROZEN once shipped.
 const DDL_PROMPT_GROUP_DESCRIPTION: &str = r#"
 ALTER TABLE prompt_groups ADD COLUMN description TEXT NOT NULL DEFAULT '';

@@ -172,16 +172,21 @@ export interface Edge {
 }
 
 /**
- * One concept group — `hylla_search::analytics::ConceptGroup`. Membership =
- * embeddings prefilter + LLM pairwise verdict over grounded summaries, so
- * members may share NO edges at all. That is why this type vacated the
- * network-science name it once bore (`SPEC.md` §4.20.1): that construct is
- * detected from topology ALONE, the exact opposite basis. The vacated name is
- * RESERVED for genuine topological detection, which does not exist yet.
+ * One concept group — `hylla_search::analytics::ConceptGroup`: a concept node
+ * plus every node with an `expresses` edge to it. Membership is whatever the
+ * minting caller supplied, not anything detected from the graph, so members
+ * may share NO edges at all. That is why this type vacated the network-science
+ * name it once bore (`SPEC.md` §4.20.1): that construct is detected from
+ * topology ALONE, which `hylla_search::analytics::communities` does, separately.
  */
 export interface ConceptGroup {
   concept_id: NodeId;
   slug: string;
+  /**
+   * The concept's grounded summary: the sentence its mint wrote, read from the
+   * concept node. Never the slug, and never empty: a concept without one fails
+   * the whole read.
+   */
   summary: string;
   members: NodeId[];
 }

@@ -1264,12 +1264,14 @@ class HyllaTransportClient implements HyllaClient {
 
   async graphView(query: GraphViewQuery): Promise<GraphView> {
     const t = this.transport;
-    const view =
+    // In the backend's words: the graph page shows this refusal as its alert.
+    const view = await refusedInWords(() =>
       t.kind === "tauri"
-        ? await tauriInvoke<GraphView>("hylla_graph_view", { query })
-        : await httpRequest<GraphView>(t.baseUrl, "/graph_view", {
+        ? tauriInvoke<GraphView>("hylla_graph_view", { query })
+        : httpRequest<GraphView>(t.baseUrl, "/graph_view", {
             body: query,
-          });
+          }),
+    );
     return { ...view, edges: view.edges.map(parseGraphViewEdge) };
   }
 

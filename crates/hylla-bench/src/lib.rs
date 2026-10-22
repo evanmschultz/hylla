@@ -10,7 +10,7 @@
 //!
 //! The `hylla-fusion` retriever plus `tests/fixtures/golden` is the golden-query harness
 //! DL-374 item 4 requires before fusion weights may be called tuned: a real code fixture
-//! through Hylla's real ingest, judged queries, and [`sweep`] to measure every weight
+//! through Hylla's real ingest, judged queries, and [`sweep()`] to measure every weight
 //! setting of a declared grid against them.
 
 mod declaration;

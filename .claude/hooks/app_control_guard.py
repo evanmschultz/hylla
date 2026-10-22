@@ -27,7 +27,12 @@ WHAT IT LETS THROUGH:
 
 - the install tool, only when the script run is, by `realpath`, THIS repository's
   `.claude/tools/stable_install.py`: a file of the same name elsewhere is anyone's code;
-- the audit file `app-control-audit.jsonl`: it is where every request is recorded.
+- the audit file `app-control-audit.jsonl`: it is where every request is recorded;
+- a shell argument naming a lane's own test dir, or anything in it but the two files: a
+  `hylla-lanetest-<job>` dir directly under the declared scratch root, with the marker
+  `lanetest.py` mints it with. Its app is a lane's test app, never the developer's, and a lane
+  hands that app its data dir. Naming either file, a glob or link reaching one, and a searching
+  command on the dir stay refused there too.
 
 WHAT IT DOES NOT SEE. A CONVENIENCE, LIKE signal_guard.py, NOT A BOUNDARY:
 
@@ -73,7 +78,8 @@ AUDIT = "app-control-audit.jsonl"
 MOVERS = frozenset({"cd", "pushd"})
 GLOB_CHARS = re.compile(r"[*?\[]")
 
-TOOL = Path(__file__).resolve().parent.parent / "tools" / "stable_install.py"
+TOOLS = Path(__file__).resolve().parent.parent / "tools"
+TOOL = TOOLS / "stable_install.py"
 PYTHONS = re.compile(r"^python3?(\.\d+)?$")
 # Commands that read every file under a directory they are given.
 SEARCHERS = frozenset({
@@ -138,6 +144,30 @@ def in_data_dir(path: str) -> bool:
         here = parent
 
 
+def in_lane_test_dir(path: str) -> bool:
+    """Whether `path` lies in a lane's own test dir: `hylla-lanetest-<job>`, a direct child of the
+    declared scratch root, carrying the marker naming its job that `lanetest.py` mints it with. Its
+    app is a lane's test app, never the developer's, so handing that app its own data dir is not a
+    reach for his update socket. The two files themselves stay refused by name and by real path.
+    The scratch root and the minting rule are the tooling's own, read through it."""
+    try:
+        if str(TOOLS) not in sys.path:
+            sys.path.insert(0, str(TOOLS))
+        import lanetest  # noqa: PLC0415 - only a data-dir argument needs it
+        import reap  # noqa: PLC0415
+
+        root = os.path.realpath(reap._root(None))
+    except Exception:  # noqa: BLE001 - no declared root, or no tooling: nothing is a lane's
+        return False
+    if os.path.commonpath([path, root]) != root or path == root:
+        return False
+    test = os.path.relpath(path, root).split(os.sep)[0]
+    if not test.startswith(lanetest.TESTDIR_PREFIX):
+        return False
+    job = test[len(lanetest.TESTDIR_PREFIX):]
+    return lanetest.refusal(os.path.join(root, test), job, root) is None
+
+
 def holds_secret(directory: str) -> bool:
     """Whether `directory` holds either file, itself or up to LEVELS below it."""
     budget = [BUDGET]
@@ -171,7 +201,7 @@ def reaches(word: str, cwd: str, searching: bool, shell: bool = False) -> bool:
         for path in resolve(part, cwd):
             if is_secret(path) or (searching and holds_secret(path)):
                 return True
-            if shell and in_data_dir(path):
+            if shell and in_data_dir(path) and not in_lane_test_dir(path):
                 return True
     return False
 

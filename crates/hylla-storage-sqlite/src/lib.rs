@@ -1,28 +1,14 @@
 //! Embedded (SQLite) storage adapter for Hylla — the primary, no-Docker
 //! backend.
 //!
-//! This crate builds [`SqliteStorage`] up incrementally across Wave 1 units:
-//! the prior unit (schema + apply + artifact bookkeeping) landed the write
-//! side — `ensure_schema`, the sole atomic `apply(ChangeSet)` primitive with
-//! REAL window-closing, and artifact CRUD. This unit (`reads`) lands the
-//! read side: `get_node`, cursor-drained `nodes`/`edges` streams, and
-//! explicit-`limit` `nodes_page`/`edges_page`. Later units (`search`,
-//! `vector`) round out the remaining capability surface; only once every
-//! method the [`hylla_storage::Storage`] trait requires exists does a single
-//! `impl Storage for SqliteStorage` block get written (deliberately deferred
-//! rather than half-implementing an object-safe trait here).
-//!
-//! In the meantime `SqliteStorage` exposes its behavior as inherent `async
-//! fn`s (plus two non-async `nodes`/`edges` stream methods) whose names and
-//! signatures already match the trait methods they will eventually satisfy,
-//! so wiring the trait later is a mechanical delegation rather than a
-//! rewrite.
-//!
-//! This unit (`search`/`vector`) lands the last two capability methods
-//! (`search`, `vector`) plus `dep_drift`, so every method
-//! [`hylla_storage::Storage`] requires now exists — the `impl Storage for
-//! SqliteStorage` block below is exactly that promised "mechanical
-//! delegation", written once here rather than duplicated per module.
+//! [`SqliteStorage`] holds each capability as an inherent method in its own
+//! module — the atomic `apply(ChangeSet)` write and artifact bookkeeping, the
+//! reads (`get_node`, cursor-drained `nodes`/`edges` streams, explicit-`limit`
+//! pages) and `search` — and the one `impl Storage for SqliteStorage` block
+//! below delegates to them, so each trait method has a single implementation.
+//! Two methods are not delegations: `vector` hands out this adapter as the
+//! vector index only once an embedding width is configured, and `dep_drift`
+//! returns an empty list because this adapter tracks no dependency drift.
 
 pub mod activation;
 pub mod advance;
@@ -635,7 +621,7 @@ pub enum SqliteError {
     #[error(transparent)]
     Time(#[from] hylla_sqlite::utc::TimeError),
 
-    /// [`crate::advance::SqliteStorage::advance_working`]'s compare-and-set did
+    /// [`crate::SqliteStorage::advance_working`]'s compare-and-set did
     /// not hold (F5 substrate, DL-5): the GDD working-band edit's target open
     /// row drifted its working snapshot / `region_hash`, or was evicted /
     /// duplicated / lost its locator. Loud, zero writes — mirrors
@@ -649,7 +635,7 @@ pub enum SqliteError {
         conflict: WorkingAdvanceConflict,
     },
 
-    /// [`crate::advance::SqliteStorage::advance_working_set`]'s EDGE working-band
+    /// [`crate::SqliteStorage::advance_working_set`]'s EDGE working-band
     /// CAS did not hold (D3s-1a): an `EdgeOpen`/`EdgeClose` leg's
     /// `(from, to, edge_family, relation_kind)` identity drifted its working
     /// snapshot / [`hylla_storage::traits::edge_content_fingerprint`], was
@@ -675,7 +661,7 @@ pub enum SqliteError {
         conflict: Box<WorkingEdgeConflict>,
     },
 
-    /// [`crate::advance::SqliteStorage::advance_working_set`] was handed an
+    /// [`crate::SqliteStorage::advance_working_set`] was handed an
     /// EMPTY fold. A no-node intersection fold is a caller bug, surfaced LOUD
     /// (never a silent zero-node success) — mirrors
     /// [`hylla_storage::StorageError::WorkingAdvanceEmptySet`].
@@ -910,7 +896,7 @@ pub enum SqliteError {
         requested: WriteContention,
     },
 
-    /// [`crate::vector::SqliteStorage::ensure_vector_schema`] opened a database
+    /// [`crate::SqliteStorage::ensure_vector_schema`] opened a database
     /// whose EXISTING `node_embeddings` table was built for a width that
     /// differs from the width this store is now configured for. Re-creating
     /// the table would lose its vectors and the table's own width CHECK
@@ -928,7 +914,7 @@ pub enum SqliteError {
         configured: usize,
     },
 
-    /// [`crate::vector::SqliteStorage::ensure_vector_schema`] found a
+    /// [`crate::SqliteStorage::ensure_vector_schema`] found a
     /// `node_embeddings` table that PHYSICALLY EXISTS (a `sqlite_master` row)
     /// but whose `embedding` COLUMN width could not be read from its on-disk
     /// DDL — no `embedding` column, or one that does not carry this adapter's
@@ -969,7 +955,7 @@ pub enum SqliteError {
     )]
     VectorSchemaMissing,
 
-    /// [`crate::vector::SqliteStorage::ensure_vector_schema`] tried to migrate a
+    /// [`crate::SqliteStorage::ensure_vector_schema`] tried to migrate a
     /// PRE-WG6 `node_embeddings` table (one shaped before the version-window
     /// columns existed) to the versioned schema, but found DUPLICATE
     /// `(scope_kind, artifact_id, branch, node_id)` identities that cannot
@@ -989,7 +975,7 @@ pub enum SqliteError {
         duplicates: usize,
     },
 
-    /// [`crate::vector::SqliteStorage::ensure_vector_schema`] found a
+    /// [`crate::SqliteStorage::ensure_vector_schema`] found a
     /// `node_embeddings` table carrying SOME but not ALL of the WG6 versioned
     /// shape (`version_start` NOT NULL IN the PK + nullable `version_end`) — a
     /// PARTIAL / drifted migration. The completeness probe checks the FULL shape,
@@ -1022,7 +1008,7 @@ pub enum SqliteError {
     )]
     VectorSchemaFacetOutsideKey,
 
-    /// [`crate::vector::SqliteStorage::upsert_node_embedding`] was asked to file
+    /// `SqliteStorage::upsert_node_embedding` was asked to file
     /// an embedding under a `(scope, node_id)` identity that has NO row in the
     /// `nodes` table (any window). An embedding is a DERIVED side-index OF a
     /// graph node; filing one under an identity the graph does not contain (a
@@ -1039,7 +1025,7 @@ pub enum SqliteError {
         id: NodeId,
     },
 
-    /// [`crate::vector::SqliteStorage::upsert_node_embedding`] was asked to write
+    /// `SqliteStorage::upsert_node_embedding` was asked to write
     /// an embedding at a snapshot STRICTLY EARLIER than the identity's currently-
     /// open (HEAD) embedding row's `version_start` — a stale / out-of-order
     /// writer (DL-92). The open row is NEWER than the incoming snapshot, so
@@ -1064,7 +1050,7 @@ pub enum SqliteError {
         attempted: i64,
     },
 
-    /// [`crate::search::SqliteStorage::search`] was asked to filter by
+    /// [`crate::SqliteStorage::search`] was asked to filter by
     /// [`hylla_model::SearchQuery::language`], but this adapter's `nodes`
     /// schema (`crate::schema`) carries no `language` column to filter on
     /// yet. Rather than silently ignoring the facet and returning
@@ -1462,16 +1448,14 @@ impl SqliteStorage {
     }
 }
 
-/// Wires every inherent method this crate's prior units (`schema`, `apply`,
-/// `artifact`, `reads`) and this unit (`search`, `vector`) already built —
-/// `ensure_schema` additionally runs the FTS5/vector DDL those units land,
-/// since a caller going through the `Storage` port only ever calls this one
-/// `ensure_schema`, never the module-internal `ensure_search_schema`/
-/// `ensure_vector_schema` directly. `dep_drift` has no dedicated write path
-/// in this adapter yet (no unit through this one has built dependency-drift
-/// bookkeeping — the cross-surface JOIN is `hylla-deps`'s job, fed
-/// by a future storage extension), so it honestly reports "nothing tracked
-/// yet" via an empty `Vec` rather than a fabricated finding.
+/// Delegates each trait method to the inherent method of the same name, except
+/// `vector` and `dep_drift`, below. `ensure_schema` also runs the FTS5 and
+/// vector DDL, since a caller going through the `Storage` port only ever calls
+/// this one `ensure_schema`, never the module-internal
+/// `ensure_search_schema`/`ensure_vector_schema`. `dep_drift` returns an empty
+/// `Vec`: this adapter keeps no dependency-drift bookkeeping (the cross-surface
+/// JOIN is `hylla-deps`'s job), and an empty answer is "nothing tracked", never
+/// a fabricated finding.
 #[async_trait]
 impl Storage for SqliteStorage {
     async fn ensure_schema(&self) -> Result<(), StorageError> {

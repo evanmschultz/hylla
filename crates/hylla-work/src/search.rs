@@ -272,6 +272,11 @@ pub struct BoardSearchReport {
     pub not_embedded: Vec<NodeId>,
     /// Vector hits on nodes written after the pinned write, left out.
     pub newer_than_view: usize,
+    /// Pieces of text that changed while this search embedded them: each is
+    /// ranked by the text this search read, and its vector is not saved, so
+    /// the next search embeds the new text.
+    #[serde(default)]
+    pub changed_while_embedding: Vec<NodeId>,
     /// Kept cards whose nearest piece is under the model's declared
     /// similarity threshold, so meaning did not return them.
     #[serde(default)]
@@ -973,13 +978,27 @@ impl WorkGraph {
                     },
                 });
             }
-            if vectors.save(&self.scope, writes).await? {
-                scored = scan().await?.into_iter().map(|h| (h.id, h.score)).collect();
+            let saved = vectors.save(&self.scope, writes).await?;
+            if saved.saved {
+                // A node that changed under the search is scored by the text
+                // the search read, as the board it returns shows it, never by
+                // whatever vector its new text has.
+                let changed: HashSet<&NodeId> = saved.changed.iter().collect();
+                scored = scan()
+                    .await?
+                    .into_iter()
+                    .filter(|h| !changed.contains(&h.id))
+                    .map(|h| (h.id, h.score))
+                    .collect();
+                scored.extend(in_hand.into_iter().filter(|(id, _)| changed.contains(id)));
             } else {
                 // Another writer holds work.db: the vectors just made are
                 // scored as they are, and saved by a later search.
                 scored.extend(in_hand);
             }
+            let mut changed = saved.changed;
+            changed.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+            report.changed_while_embedding = changed;
         }
 
         let mut ranked = Ranked::default();
