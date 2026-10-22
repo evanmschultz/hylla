@@ -1125,7 +1125,14 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
         // workspace-excluded manifest, so deleting a Tauri crate's composition call leaves a dead
         // `run()` and a green suite. It rides this job because this job already builds both trees.
         "tauri-suites" => {
-            let mut out = Vec::new();
+            // The pty daemon tests build `hylla-sessions` from the root workspace with
+            // `--frozen`, so the root lock's crates must already be here; the Tauri manifests
+            // fetch only their own.
+            let mut out = vec![cmd(
+                root,
+                "cargo",
+                &["fetch", "--locked", "--manifest-path", "Cargo.toml"],
+            )];
             for (manifest, suffix) in TAURI_MANIFESTS {
                 let lint = &[
                     "clippy",
@@ -2612,6 +2619,27 @@ pub(crate) mod tests {
         }
         let l = labels("tauri-suites");
         assert_eq!(unlinted(&l, &excluded), Vec::<String>::new(), "{l:?}");
+    }
+
+    /// The pty daemon tests build `hylla-sessions` from the root workspace with `--frozen`, so
+    /// they resolve the ROOT lock; the Tauri manifests fetch only their own. A runner whose
+    /// registry holds just the app lock's crates fails them on a version the two locks disagree
+    /// on, so the root lock is fetched before any suite runs.
+    #[test]
+    fn tauri_suites_fetch_the_root_lock_before_the_suites_run() {
+        let l = labels("tauri-suites");
+        let fetch = l
+            .iter()
+            .position(|s| s == "cargo fetch --locked --manifest-path Cargo.toml")
+            .unwrap_or_else(|| panic!("tauri-suites never fetches the root lock: {l:?}"));
+        let first_suite = l
+            .iter()
+            .position(|s| s.starts_with("cargo nextest "))
+            .expect("tauri-suites runs nextest");
+        assert!(
+            fetch < first_suite,
+            "the root fetch runs after a suite: {l:?}"
+        );
     }
 
     /// The control on the check above: it reads its input, so dropping one manifest's step names
