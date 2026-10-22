@@ -4900,8 +4900,12 @@ def main(argv):
     rn = sub.add_parser("renew", help="lease the lane another day: its work goes on")
     rn.add_argument("job")
     rn.add_argument("--card", help="the card it serves; required when none is recorded")
-    for verb in ("env", "cli", "release", "graph"):
+    for verb in ("env", "cli", "graph"):
         sub.add_parser(verb).add_argument("job")
+    rl = sub.add_parser("release", help="end the job's apps and simulators and delete its test dir")
+    rl.add_argument("job")
+    rl.add_argument("--keep-sims", action="store_true",
+                    help="end only the desktop and its daemon; keep the simulators and the test dir")
     rs = sub.add_parser("reseed", help="after merging main into a lane: swap each build dir whose "
                                        "checkout moved for the current seed")
     rs.add_argument("job")
@@ -5247,7 +5251,7 @@ def main(argv):
               f"{got['exe']}")
         return 0
     if args.cmd == "release":
-        report = lanetest.release(args.job)
+        report = lanetest.release(args.job, keep_sims=args.keep_sims)
         print(lanetest.format_release(report) or f"nothing recorded for {args.job}")
         return 1 if report["failed"] else 0
     return 2

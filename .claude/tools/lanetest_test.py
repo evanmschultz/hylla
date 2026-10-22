@@ -11,6 +11,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -1208,8 +1209,66 @@ def freed_arguments_are_the_same_process():
         lt.identity = saved
 
 
+def fake_xcrun():
+    """A `bin` dir whose `xcrun` logs its argv and fails, and the log: on PATH, it proves which
+    simctl calls a CLI made, and no real simulator can be touched."""
+    work = tempfile.mkdtemp(dir=BOX, prefix="xcrun-")
+    log, exe = os.path.join(work, "calls.log"), os.path.join(work, "xcrun")
+    open(log, "w").close()
+    with open(exe, "w", encoding="utf-8") as fh:
+        fh.write(f'#!/bin/sh\necho "$*" >> {shlex.quote(log)}\nexit 1\n')
+    os.chmod(exe, 0o755)
+    return work, log
+
+
+def keep_sims_releases_the_desktop_and_keeps_the_simulator():
+    """`release <job> --keep-sims`, on both CLIs, ends what the desktop runs: its app, front end
+    and parker, and the sessions daemon it left. It keeps what the job's simulator needs: the
+    keeper that owns the device, the viewer, the owner watch that releases the whole job once its
+    agent ends, and the test dir that records them and the slot. It makes no simctl call."""
+    tools = os.path.dirname(os.path.abspath(lt.__file__))
+    bindir, log = fake_xcrun()
+    env = {**os.environ, "PATH": bindir + os.pathsep + os.environ["PATH"]}
+    for cli, job in ((os.path.join(tools, "lanetest.py"), "keep"),
+                     (os.path.join(tools, "lanes.py"), "keepl")):
+        root = new_root(job)
+        env[reap.SCRATCH_VAR] = root
+        open(log, "w").close()
+        ends = [sleeper(job, root), sleeper(job, root, role="frontend"),
+                sleeper(job, root, role="parker")]
+        keeper = lt.spawn_keeper(job, 300, root)
+        spawned.append(keeper)
+        keeps = [keeper, sleeper(job, root, role="viewer"), sleeper(job, root, role="owner")]
+        _, data = lt.ensure(job, root)
+        ends.append(daemon(lane_binary(root, job), data))
+        time.sleep(0.3)
+        name = os.path.basename(cli)
+        run = subprocess.run([sys.executable, "-B", cli, "release", job, "--keep-sims"], env=env,
+                             cwd=tools, capture_output=True, text=True, timeout=120)
+        time.sleep(0.2)
+        said = (run.stdout + run.stderr).strip()
+        if run.returncode != 0:
+            fail(f"{name} release --keep-sims exited {run.returncode}: {said}")
+        if any(alive(p) for p in ends):
+            fail(f"{name} release --keep-sims left the desktop's processes running "
+                 f"({[p for p in ends if alive(p)]} of {ends}): {said}")
+        if not all(alive(p) for p in keeps):
+            fail(f"{name} release --keep-sims ended what the simulator needs "
+                 f"({[p for p in keeps if not alive(p)]} of keeper, viewer, owner {keeps}): {said}")
+        if not os.path.isdir(lt.testdir(job, root)):
+            fail(f"{name} release --keep-sims deleted the test dir its keeper is recorded in")
+        with open(log, encoding="utf-8") as fh:
+            calls = fh.read().strip()
+        if calls:
+            fail(f"{name} release --keep-sims called xcrun: {calls}")
+        for p in keeps:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(p, 9)
+
+
 def main():
-    for case in (exiting_process_is_gone, exiting_state_alone_is_gone,
+    for case in (keep_sims_releases_the_desktop_and_keeps_the_simulator,
+                 exiting_process_is_gone, exiting_state_alone_is_gone,
                  freed_arguments_are_the_same_process, release_from_inside_the_job,
                  stop_role_stops_only_that_role, lane_apps_alive_follows_the_records,
                  one_watcher_per_lane,
