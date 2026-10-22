@@ -1702,6 +1702,36 @@ mod tests {
         ));
     }
 
+    /// The vite-warm-entry ordering test at load1 26-31 (batch gate 7f053f435): its outer budget
+    /// ran out while its nested runner's setup expired. Read as the nested runner's text, the
+    /// expiry is no evidence and the attempt is real; raised by the spec as the typed expiry it
+    /// read from the nested run's own report, it is a timeout. The spec's own tests prove it
+    /// raises the one for an expiry and keeps any other failure real.
+    #[test]
+    fn a_nested_setup_expiry_counts_only_when_raised_as_the_typed_expiry() {
+        let budget = "Test timeout of 30000ms exceeded.";
+        let as_text = "Error: [vite-warm-entry] owned browser event=process acquired; pid=65839; \
+             elapsed=171ms; load1=26.822265625\n[vite-warm-entry] desktop http://127.0.0.1:62869: \
+             FAILED; stage=shell readiness; duration=30002ms; bound=30000ms FixtureBoundExpired \
+             [Error]: HYLLA_FIXTURE_BOUND_EXPIRED: warm-entry operation exceeded 30000ms\n\n  \
+             191 |     releaseEntry();";
+        assert!(matches!(
+            classify_playwright("timedOut", &s(&[budget, as_text])),
+            Cause::Real(why) if why.contains("not a timeout")
+                && why.contains("[vite-warm-entry] owned browser event=process acquired")
+        ));
+        let typed = "Error: HYLLA_FIXTURE_BOUND_EXPIRED: nested runner: fixture bound expiry: \
+             Vite setup failed";
+        assert_eq!(
+            classify_playwright("timedOut", &s(&[budget, typed])),
+            Cause::Timeout(Signal::StatusTimedOut)
+        );
+        assert_eq!(
+            classify_playwright("failed", &s(&[typed])),
+            Cause::Timeout(Signal::FixtureBound)
+        );
+    }
+
     #[test]
     fn wrapped_warm_entry_expiry_is_a_timeout_but_assertions_are_real() {
         let expiry = "Error: phone Vite (app) failed: [vite-warm-entry] phone-desktop: FAILED; stage=shell readiness; duration=30006ms; bound=30000ms — warm-entry operation exceeded 30000ms";

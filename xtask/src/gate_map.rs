@@ -487,6 +487,11 @@ pub const RULES: &[Rule] = &[
         why: "the Playwright setup process owner",
     },
     Rule {
+        pat: Pat::File("app/tests/nested-runner.ts"),
+        effects: &[T(Tier::FrontendStatic), T(Tier::E2e)],
+        why: "how a Playwright spec reads a nested runner's failure",
+    },
+    Rule {
         pat: Pat::Under("app/tests/fixtures/vite-warm-entry/"),
         effects: &[T(Tier::FrontendStatic), T(Tier::E2e)],
         why: "the Playwright warm-entry controls and expiry probes",
@@ -3525,6 +3530,8 @@ mod tests {
         for file in [
             "app/tests/vite-warm-entry.ts",
             "app/tests/owned-process.ts",
+            "app/tests/nested-runner.ts",
+            "app/tests/fixtures/vite-warm-entry/nested-failure.config.ts",
             "app/tests/fixtures/vite-warm-entry/controls.config.ts",
             "app/tests/fixtures/vite-warm-entry/expiry.config.ts",
             "app/tests/fixtures/vite-warm-entry/controls.probe.ts",
