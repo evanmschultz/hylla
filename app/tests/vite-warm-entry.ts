@@ -37,6 +37,7 @@ async function prepare(page: Page, entry: Entry): Promise<void> {
       // Phone-local store calls bypass the remote invoker. Use the fresh-store
       // native replies from openPairedSettings, not the shell bridge's null.
       await answerCommands(page, {
+        remote_sessions: [],
         "plugin:store|load": 1,
         "plugin:store|get": [null, false],
         "plugin:store|entries": [],
