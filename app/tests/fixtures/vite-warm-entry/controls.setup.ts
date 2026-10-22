@@ -13,9 +13,11 @@ import {
   ViteWarmupOwner,
   warmViteEntry,
 } from "../../vite-warm-entry";
+import { phoneSessionListControl } from "./phone-session-list";
 
 // Setup keeps owned-browser cleanup outside the active test's trace recorder.
 export default async function controlsSetup(): Promise<void> {
+  await phoneSessionListControl();
   const preaborted = new AbortController();
   const preabortedReason = new Error("probe owner cancelled before setup");
   preaborted.abort(preabortedReason);

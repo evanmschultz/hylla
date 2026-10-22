@@ -2418,7 +2418,7 @@ fn lookup(sel: &Selector, scopes: &[Outputs]) -> Option<Value> {
 /// load-bearing: a duplicated edge would double-count an in-degree and schedule
 /// the successor twice.
 ///
-/// `pub(crate)` so [`crate::validate`] can single-source the SAME edge set the
+/// `pub(crate)` so [`mod@crate::validate`] can single-source the SAME edge set the
 /// engine schedules by — a validator that consulted only DECLARED edges would
 /// contradict the runtime (accept a pipeline the engine cycles on, or reject a
 /// pipeline the engine runs race-free).

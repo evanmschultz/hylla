@@ -36,6 +36,7 @@ import type {
   CardChangeOutcome,
   CardDecision,
   CardDeleteOutcome,
+  CardMoveOutcome,
   CardWriteOutcome,
   ConceptAnalogyPolicy,
   ConfidenceTier,
@@ -1163,7 +1164,7 @@ export interface HyllaClient {
     cardVersion: string,
     column: string,
     position?: number,
-  ): Promise<CardChangeOutcome>;
+  ): Promise<CardMoveOutcome>;
   /**
    * Takes board card `cardId` off the board into the Archived lane; nothing
    * on it is deleted. Refused as {@link kanbanCardMove} is.
@@ -1264,12 +1265,14 @@ class HyllaTransportClient implements HyllaClient {
 
   async graphView(query: GraphViewQuery): Promise<GraphView> {
     const t = this.transport;
-    const view =
+    // In the backend's words: the graph page shows this refusal as its alert.
+    const view = await refusedInWords(() =>
       t.kind === "tauri"
-        ? await tauriInvoke<GraphView>("hylla_graph_view", { query })
-        : await httpRequest<GraphView>(t.baseUrl, "/graph_view", {
+        ? tauriInvoke<GraphView>("hylla_graph_view", { query })
+        : httpRequest<GraphView>(t.baseUrl, "/graph_view", {
             body: query,
-          });
+          }),
+    );
     return { ...view, edges: view.edges.map(parseGraphViewEdge) };
   }
 
@@ -2362,7 +2365,7 @@ class HyllaTransportClient implements HyllaClient {
     cardVersion: string,
     column: string,
     position?: number,
-  ): Promise<CardChangeOutcome> {
+  ): Promise<CardMoveOutcome> {
     const t = this.transport;
     const request = {
       card_id: cardId,

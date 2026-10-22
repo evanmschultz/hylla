@@ -56,7 +56,7 @@ every keep with its reason:
                                            an unreadable stamp or repository keeps; an unstamped
                                            one falls to the idle arm below. <name>-gate- must be
                                            in SWEEP_PREFIXES, or `lanes.py` refuses the lane
-    hylla-lanetest-<job>                   when no registered lane worktree owns <job>, through
+    hylla-lanetest-<job>                   when no registered lane worktree owns <job> AND idle, through
                                            `lanetest.release`: recorded processes stopped by exact
                                            pid + identity, `cas-sim-<job>-*` simulators deleted;
                                            one with no marker, or a loose
@@ -1632,7 +1632,8 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
         stamped = set()
         for name in names:
             if name.startswith(TESTDIR_PREFIX):
-                _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report, now)
+                _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report, now,
+                               idle_s=idle_s)
                 continue
             if _foreign_lane(name):
                 if _sweep_foreign_lane(name, root_real, keep, consider):
@@ -1764,11 +1765,14 @@ def _sweep_foreign_lane(name, root_real, keep, consider):
     return True
 
 
-def _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report, now=None):
+def _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report, now=None, *, idle_s):
     """A killed lane's test runtime: stop its recorded processes and simulators, delete its data.
 
     Same ownership rule as a lane build dir — a registered lane owning the job keeps it, an
-    undecidable listing keeps it — then `lanetest.release`, which refuses a dir it did not mint.
+    undecidable listing keeps it — then the idle window (`idle_s`, IDLE_VAR), then
+    `lanetest.release`, which refuses a dir it did not mint. No lane owning a job does not prove
+    its dir dead: a tool's own job, as the real tier's holder, is never a lane, and a sweep without
+    the window took such a dir in the middle of a run.
 
     An UNMARKED dir or a loose `<prefix><job>.log` file that no lane owns is REPORTED in
     `report["leftovers"]` with size and age, and never deleted: agents have kept reference data
@@ -1800,6 +1804,15 @@ def _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report, now=
         except OSError:
             age = None
         report.setdefault("leftovers", []).append((path, du(path), age))
+        return
+    try:
+        age = (time.time() if now is None else now) - _newest_mtime(path)
+    except OSError as e:
+        report["kept"].append((path, f"mtime unreadable: {e}"))
+        return
+    if age < idle_s:
+        report["kept"].append((path, f"touched {age / 3600:.1f}h ago, under {IDLE_VAR}="
+                                     f"{idle_s / 3600:g}"))
         return
     size = du(path) if os.path.isdir(path) and not os.path.islink(path) else -1
     try:

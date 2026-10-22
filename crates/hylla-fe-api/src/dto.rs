@@ -1614,7 +1614,7 @@ pub struct KanbanBoardChanges {
     /// ever held, empty while it has held none. Kept with the reader's copy.
     pub store_id: String,
     /// The fingerprint of every card on the board at `at`, by id and
-    /// `touched_seq` ([`board_digest`](crate::board_sync::board_digest)). A
+    /// `touched_seq` (`board_sync::board_digest`). A
     /// reader that computes another from its own copy has missed something
     /// and reads the board whole.
     pub ids_digest: String,
@@ -1972,6 +1972,19 @@ pub struct CardChangeOutcome {
     /// Its colour now.
     #[serde(default)]
     pub colour: Option<String>,
+}
+
+/// A move keeps the card state separate from the person who requested it,
+/// because a no-op preserves the existing card version and its author.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardMoveOutcome {
+    /// The card state, kept at the top level on the wire for existing clients.
+    #[serde(flatten)]
+    pub card: CardChangeOutcome,
+    /// Who requested the move, even when it wrote nothing.
+    pub actor: String,
+    /// Whether the move wrote a column change or an order.
+    pub changed: bool,
 }
 
 /// The person makes a board card, with any files they added in the composer.

@@ -290,10 +290,18 @@ export default defineConfig(
     // under each other.
     ...(mode === "mobile"
       ? {
-          optimizeDeps: { exclude: TAURI_PACKAGES },
+          // Paired settings also load the desktop shell under the phone graph.
+          optimizeDeps: {
+            entries: ["mobile.html", "index.html"],
+            exclude: TAURI_PACKAGES,
+          },
           cacheDir: "node_modules/.vite-mobile",
         }
-      : {}),
+      : {
+          // Browser fixtures import this outside the HTML entry graph, so their
+          // mocks dependency must be known before they mount.
+          optimizeDeps: { include: ["@tauri-apps/api/mocks"] },
+        }),
     resolve: {
       alias: {
         "@": path.resolve(__dirname, "./src"),

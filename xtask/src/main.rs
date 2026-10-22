@@ -11,10 +11,14 @@
 //! never a silent false PASS — per the project rule that a skipped tier must be visible.
 //!
 //! Subcommands:
+//!
+//! ```text
 //!   ci         env-guard → test-doubles-guard → exact-pins → unused-deps → duplicate-deps
 //!              → doc-counts → doc-foundation → tool-suites → fmt --check → clippy -D warnings
 //!              → test+coverage (floor 70%) → doctests → tree-leaks → size (report only)
 //!   fmt        cargo fmt --all
+//!   fmt-manifest <Cargo.toml>
+//!              cargo fmt --check on one manifest the workspace excludes, behind the rustfmt proof
 //!   lint       cargo clippy --all-targets --all-features -- -D warnings
 //!   test       cargo nextest run (fallback: cargo test)
 //!   coverage   cargo llvm-cov ... then a JSON report judged against the 70% floor; a refused
@@ -67,6 +71,10 @@
 //!              rule — failed tests from the tool's reports, each timeout (or its whole serial
 //!              group) re-run alone twice, anything else real; `note` prints the verdict's
 //!              `(N flakes re-run: ...)`; `load` prints the machine's load (gate_flakes.rs)
+//!   constitution <check|seal|install|hook> [--root <dir>]: the contributor constitutions and
+//!              skills from constitutions/hylla.json; `install` writes only on a typed `yes`, and
+//!              `hook` is the SessionStart hook that loads the role XTASK_ROLE names (constitution.rs)
+//! ```
 
 mod act;
 mod action_pins;
@@ -75,6 +83,7 @@ mod bench;
 mod cargo_delta;
 mod case_guard;
 mod ci_job;
+mod constitution;
 mod coverage;
 mod dep_hygiene;
 mod dependency_guard;
@@ -113,6 +122,16 @@ fn main() -> Result<()> {
     match task.as_deref() {
         Some("ci") => ci(),
         Some("fmt") => fmt(),
+        Some("fmt-manifest") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            match args.as_slice() {
+                [manifest] => fmt_gate::check_manifest(&workspace_root()?, manifest),
+                _ => bail!(
+                    "cargo xtask fmt-manifest takes one manifest path, not {args:?}\n\
+                     usage: cargo xtask fmt-manifest <Cargo.toml>"
+                ),
+            }
+        }
         Some("lint") => lint(),
         Some("test") => {
             test()?;
@@ -168,6 +187,10 @@ fn main() -> Result<()> {
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
         Some("doctor") => doctor::run(&workspace_root()?),
+        Some("constitution") => constitution::run(
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+            workspace_root,
+        ),
         Some("gate-plan") => gate_map::run(
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
@@ -179,14 +202,14 @@ fn main() -> Result<()> {
         other => {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
-                 <ci|fmt|lint|test|coverage|doctests|size|env-guard|test-doubles-guard|tree-leaks\
+                 <ci|fmt|fmt-manifest <Cargo.toml>|lint|test|coverage|doctests|size|env-guard|test-doubles-guard|tree-leaks\
                  |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation|tool-suites|owned-pins\
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
                  |bench --declaration <file> --run-dir <dir>|ci-job <job|all|changed|pre-push|release-check|list>\
                  |doctor|gate-plan [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] \
                  | --github-output [--event <e>]] | --backend [--path <p>...]\
                  |gate-flakes <vitest-app|vitest-mobile|e2e|note> --run <dir> [--keep-in <dir>] [-- <args>] \
-                 | gate-flakes load <label>>",
+                 | gate-flakes load <label>|constitution <check|seal|install|hook> [--root <dir>]>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);
@@ -209,6 +232,7 @@ fn ci_steps() -> Vec<CiStep> {
         ("duplicate-deps", dep_hygiene::duplicates),
         ("doc-counts", doc_counts::check),
         ("doc-foundation", doc_foundation::check),
+        ("constitution check", constitution::check),
         ("tool-suites", tool_suites::check),
         ("fmt --check", fmt_gate::check),
         ("clippy -D warnings", |_| {
@@ -493,6 +517,23 @@ mod ci_tests {
             at("unused-dep ignore reasons").is_none(),
             "the reasons check runs inside unused-deps; a second copy runs it twice"
         );
+    }
+
+    /// The constitution document is validated, digest and budget included, on every gate run. It
+    /// reads files only, so it runs with the doc checks, before anything builds.
+    #[test]
+    fn ci_runs_the_constitution_check_before_the_build() {
+        let steps = ci_steps();
+        let at = |label: &str| steps.iter().position(|(l, _)| *l == label);
+        let step = at("constitution check").expect("cargo xtask ci has no constitution check step");
+        assert!(
+            std::ptr::fn_addr_eq(
+                steps[step].1,
+                constitution::check as fn(&Path) -> Result<()>
+            ),
+            "the constitution check step does not run constitution::check"
+        );
+        assert!(step < at("clippy -D warnings").unwrap());
     }
 }
 

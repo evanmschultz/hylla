@@ -27,7 +27,7 @@ use std::sync::Arc;
 pub use address::{AddressError, address};
 pub use attachment::{AttachPolicy, AttachmentFile, plain_size, probe_all};
 pub use board::{
-    Board, BoardColumns, BoardControlError, ColumnChange, board_columns, board_order,
+    Board, BoardColumns, BoardControlError, ColumnChange, MoveOutcome, board_columns, board_order,
     check_entry_label, taken_off,
 };
 pub use declared::{
@@ -4762,8 +4762,8 @@ impl WorkGraph {
     /// `declared` (its row id in `settings.db`): from this write on, every
     /// card write into the column under that declaration is refused. A card
     /// written into the column meanwhile makes the mark read the node again.
-    /// Returns the node as marked, which [`unmark_column_removal`]
-    /// (Self::unmark_column_removal) takes to undo it.
+    /// Returns the node as marked, which
+    /// [`unmark_column_removal`](Self::unmark_column_removal) takes to undo it.
     ///
     /// # Errors
     /// [`WorkError::Drift`] when card writes kept landing in the column, a
