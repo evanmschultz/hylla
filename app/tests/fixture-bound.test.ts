@@ -5,6 +5,7 @@ import {
   FixtureBoundExpired,
   fixtureFailure,
   isFixtureBoundExpiry,
+  joinFixtureStops,
   ownedPlaywrightFailure,
 } from "./fixture-bound";
 import { withinBound } from "./owned-process";
@@ -62,6 +63,43 @@ describe("fixture bound protocol producers", () => {
     );
     expect(rendered.message.split(marker)).toHaveLength(2);
     expect(rendered.cause).toBe(aggregate);
+  });
+
+  it("joins the actual phone teardown producer without losing an all-expiry declaration", async () => {
+    const expiry = fixtureFailure(
+      "phone startup failed",
+      new FixtureBoundExpired("shell readiness"),
+    );
+    await expect(
+      joinFixtureStops("phone Vite teardown failed", [
+        Promise.reject(expiry),
+        Promise.resolve(),
+      ]),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof FixtureBoundExpired &&
+        error.message.startsWith(`${marker}: phone Vite teardown failed`),
+    );
+    for (const failures of [
+      [expiry, new Error("entry HTTP 503")],
+      [new Error("cleanup failed"), expiry],
+      [new Error(`${marker}: diagnostic text only`)],
+    ]) {
+      await expect(
+        joinFixtureStops(
+          "phone Vite teardown failed",
+          failures.map((failure) => Promise.reject(failure)),
+        ),
+      ).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof Error &&
+          !isFixtureBoundExpiry(error) &&
+          !error.message.includes(marker),
+      );
+    }
+    await expect(
+      joinFixtureStops("phone Vite teardown failed", [Promise.resolve()]),
+    ).resolves.toBeUndefined();
   });
 
   it("keeps mixed, nested, empty and cyclic failures real without diagnostic marker leaks", () => {

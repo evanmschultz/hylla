@@ -205,6 +205,43 @@ DENIED = [
     # git's dashed programs.
     "/Library/Developer/CommandLineTools/usr/libexec/git-core/git-push",
     "\"$(git --exec-path)/git-commit\" -m x",
+    # find runs each file it finds as the program, so `-name git` makes it git.
+    "find /usr/bin -name git -exec {} push \\;",
+    "find . -execdir {} push +",
+    "find . -ok {} push \\;",
+    "find . -okdir ./{} push \\;",
+    # A name the gate cannot read, exported or declared, can be GIT_CONFIG_GLOBAL.
+    "X=GIT_CONFIG_GLOBAL; export $X=/tmp/c; git x",
+    "export ${X}=/tmp/c; git x",
+    "declare -x \"$X\"=/tmp/c; git x",
+    "typeset -x $X=/tmp/c; git x",
+    "export $A; git x",
+    # A program another command hands to a shell is judged as one.
+    "tar -I 'git push' -cf /tmp/a.tar src",
+    "tar --use-compress-program='git push' -cf /tmp/a.tar src",
+    "tar --use-compress-program 'git push' -cf /tmp/a.tar src",
+    "tar -I \"$P\" -cf /tmp/a.tar src",
+    "rsync -e 'git push' a b",
+    "rsync -avze 'git push' a b",
+    "rsync --rsh='git push' a b",
+    "rsync --rsh 'git push' a b",
+    # HOME and XDG_CONFIG_HOME pick the config file git reads its aliases from.
+    "HOME=/tmp/e git x",
+    "XDG_CONFIG_HOME=/tmp/e git status",
+    "export HOME=/tmp/e; git x",
+    "env HOME=/tmp/e git x",
+    "declare -x XDG_CONFIG_HOME=/tmp/e && git x",
+    "sh -c 'HOME=/tmp/e git x'",
+    "HOME=/tmp/e /usr/bin/git x",
+    # GH_CONFIG_DIR and XDG_CONFIG_HOME pick the config file gh reads its aliases from.
+    "GH_CONFIG_DIR=/tmp/e gh mm 5",
+    "XDG_CONFIG_HOME=/tmp/e gh mm 5",
+    "export GH_CONFIG_DIR=/tmp/e; gh mm 5",
+    "env GH_CONFIG_DIR=/tmp/e gh mm 5",
+    "declare -x GH_CONFIG_DIR=/tmp/e && gh mm 5",
+    "sh -c 'GH_CONFIG_DIR=/tmp/e gh mm 5'",
+    # With neither set, gh reads `$HOME/.config/gh` (`gh help environment`).
+    "HOME=/tmp/e gh mm 5",
 ]
 
 ALLOWED = [
@@ -293,6 +330,27 @@ ALLOWED = [
     "rg -l x | xargs rg -n y",
     "env -i PATH=/usr/bin ls",
     "env -u FOO ls -S",
+    "find . -name '*.rs' -exec grep -n foo {} +",
+    "find . -exec echo {} \\;",
+    "find /tmp/x -exec rm {} \\;",
+    "export PAGER=cat",
+    "export FOO=\"$HOME/x\" BAR",
+    "declare -x LANG=C",
+    "tar -czf /tmp/a.tgz src",
+    "tar -I zstd -cf /tmp/a.tar src",
+    "tar --use-compress-program='zstd -19' -cf /tmp/a.tar src",
+    "rsync -e 'ssh -p 22' a b",
+    "rsync -avze ssh a b",
+    "rsync -av a/ b/",
+    "HOME=/tmp/e cargo test -p xtask",
+    "export XDG_CONFIG_HOME=/tmp/x; ls",
+    "echo $HOME; git status",
+    "git -C \"$HOME/x\" status",
+    "echo $HOME=x; git status",
+    "echo export $PATH",
+    "GH_CONFIG_DIR=/tmp/e ls",
+    "GH_CONFIG_DIR=/tmp/e git status",
+    "echo $GH_CONFIG_DIR=x; gh pr list",
 ]
 
 failures = []

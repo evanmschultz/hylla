@@ -10,7 +10,7 @@
 //! that its author read an item a channel event brought.
 //!
 //! Every change to a card's place, pin, archive, parent, text or look goes through
-//! [`Board`], so it writes the line in the card's thread that every surface
+//! [`Board`](hylla_work::Board), so it writes the line in the card's thread that every surface
 //! writes. A column whose cards are the person's alone is not an agent's: its
 //! cards read as absent, and no agent puts a card there (DL-574 item 3).
 //!
@@ -19,12 +19,12 @@
 //! change to the person's columns needs their yes to exactly that change
 //! (DL-574 item 6).
 //!
-//! Every tool that names a card asks [`reach`] whether the caller reaches it,
+//! Every tool that names a card asks [`reach`](crate::tools::card::reach) whether the caller reaches it,
 //! whether it comes as its own tool or as an item of `hylla_board_batch`: a
 //! card named directly, a new card's parent, and the card a question being
-//! answered hangs on. So a rule placed in [`reach`] binds every one of them.
+//! answered hangs on. So a rule placed in [`reach`](crate::tools::card::reach) binds every one of them.
 //! The orchestrator-only tools still refuse a pinned serve first, and the
-//! agent-only ones refuse an unpinned serve first; [`reach`] decides the card.
+//! agent-only ones refuse an unpinned serve first; [`reach`](crate::tools::card::reach) decides the card.
 //!
 //! A card entering a column declared `needs_human` asks the developer: it
 //! raises an ordinary question about itself on itself and pushes it, so it is
@@ -50,7 +50,7 @@
 //!
 //! The card and the author are PINNED: lagom injects `card_id` and `agent_id`
 //! as fixed arguments, and the serve that hosts the agent carries the same pair
-//! as its [`CardPin`]. The server compares every call against its own pin, so an
+//! as its [`CardPin`](crate::tools::card::CardPin). The server compares every call against its own pin, so an
 //! argument that slipped past the proxy still cannot write as another agent or
 //! onto another card.
 
@@ -4368,6 +4368,7 @@ impl HyllaServer {
                 to,
                 links,
             } => {
+                let prior_creates = plan.created.len();
                 let mut step = self
                     .plan_create(
                         work,
@@ -4385,7 +4386,13 @@ impl HyllaServer {
                     .await?;
                 // Last, so a refusal above never leaves a copy made for a link.
                 step.links = self
-                    .wire_links("hylla_card_create", work, None, links)
+                    .wire_links_in_plan(
+                        "hylla_card_create",
+                        work,
+                        None,
+                        links,
+                        Some((plan, prior_creates)),
+                    )
                     .await?;
                 Ok(BoardStep::Create(step))
             }
@@ -4421,11 +4428,12 @@ impl HyllaServer {
                     .await?;
                 let card = plan.cards.get(&step.card_key).map(|c| c.id.clone());
                 step.links = self
-                    .wire_links(
+                    .wire_links_in_plan(
                         "hylla_question_ask",
                         work,
                         planned_link_card(plan, card.as_ref()),
                         links,
+                        Some((plan, plan.created.len())),
                     )
                     .await?;
                 Ok(BoardStep::Ask(step))
@@ -4503,11 +4511,12 @@ impl HyllaServer {
         links: Vec<LinkWire>,
     ) -> Result<NoteStep, CardToolError> {
         note.links = self
-            .wire_links(
+            .wire_links_in_plan(
                 note.tool,
                 work,
                 planned_link_card(plan, Some(&note.card)),
                 links,
+                Some((plan, plan.created.len())),
             )
             .await?;
         Ok(note)
@@ -6005,6 +6014,17 @@ impl HyllaServer {
         card: Option<&NodeId>,
         wire: Vec<LinkWire>,
     ) -> Result<WireLinks, CardToolError> {
+        self.wire_links_in_plan(tool, work, card, wire, None).await
+    }
+
+    async fn wire_links_in_plan(
+        &self,
+        tool: &'static str,
+        work: &WorkGraph,
+        card: Option<&NodeId>,
+        wire: Vec<LinkWire>,
+        planned: Option<(&BoardPlan, usize)>,
+    ) -> Result<WireLinks, CardToolError> {
         if wire.is_empty() {
             return Ok(WireLinks::default());
         }
@@ -6028,7 +6048,7 @@ impl HyllaServer {
             copies: Vec::new(),
         };
         match self
-            .resolve_wire(tool, work, settings, card, wire, &mut done)
+            .resolve_wire(tool, work, card, wire, &mut done, planned)
             .await
         {
             Ok(()) => Ok(done),
@@ -6044,11 +6064,14 @@ impl HyllaServer {
         &self,
         tool: &'static str,
         work: &WorkGraph,
-        settings: &hylla_settings::SettingsDb,
         card: Option<&NodeId>,
         wire: Vec<LinkWire>,
         done: &mut WireLinks,
+        planned: Option<(&BoardPlan, usize)>,
     ) -> Result<(), CardToolError> {
+        let settings = self
+            .settings_db()
+            .map_err(|_| CardToolError::SettingsNotConfigured { tool })?;
         let work_err = |source| CardToolError::work(tool, source);
         let mut reusable: Vec<hylla_work::AttachmentFile> = match card {
             Some(card) => work
@@ -6091,9 +6114,25 @@ impl HyllaServer {
                             card_id: reached,
                         });
                     }
-                    hylla_work::NewLinkTarget::Card(
-                        self.existing_card(work, tool, &reached).await?.id,
-                    )
+                    let prior = planned.and_then(|(plan, count)| {
+                        plan.cards
+                            .get(&reached)
+                            .filter(|card| plan.created[..count].contains(&card.id))
+                    });
+                    let id = if let Some(card) = prior {
+                        if !sight.sees_place(Place::Card {
+                            column: card.column.as_deref(),
+                        }) {
+                            return Err(CardToolError::CardNotFound {
+                                tool,
+                                card_id: reached,
+                            });
+                        }
+                        card.id.clone()
+                    } else {
+                        self.existing_card(work, tool, &reached).await?.id
+                    };
+                    hylla_work::NewLinkTarget::Card(id)
                 }
                 LinkTargetWire::Comment { node_id } => {
                     // Anything but a comment on a card the caller reaches is refused in the

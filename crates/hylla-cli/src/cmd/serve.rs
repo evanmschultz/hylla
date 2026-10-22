@@ -420,6 +420,15 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
     hylla_workflow::seed_shipped_defaults(&settings)
         .await
         .context("seed the shipped default workflow definitions and prompts")?;
+    // A shipped workflow run over MCP needs its harness profiles and agent routes, and serve may be
+    // the first host to open this settings.db. The warnings reach stderr, never the MCP stdout.
+    let routes = settings
+        .seed_default_agent_routes()
+        .await
+        .context("seed the shipped default harness profiles and agent routes")?;
+    for row in &routes.edited_kept {
+        tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
+    }
     // Insert-if-absent: the ready tool's claims refuse without a declared lease,
     // and a user's edit or removal survives.
     settings

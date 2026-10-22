@@ -1,5 +1,12 @@
 # The shipped DEFAULT floor for a spawned codex agent.
 #
+# A READABLE COPY of the shipped `codex-default` deny set. Hylla never reads
+# this file: a route names a deny set in `deny_set_ref`, and Hylla resolves the
+# name from settings.db, seeded from `crates/hylla-settings/seed/deny_sets.json`,
+# the one source. Editing this file changes no agent; `claude-default.toml` says
+# how to store your own. A test in `hylla-harness` (deny.rs) holds this copy to
+# the seed.
+#
 # codex exposes no per-tool deny key at all: its containment is
 # `sandbox_mode = "read-only"` (an OS sandbox denying every write) plus
 # `[features] shell_tool = false, unified_exec = false`, which the adapter pins

@@ -64,6 +64,18 @@ export function fixtureFailure(context: string, failure: unknown): Error {
     : new Error(detail, { cause: failure });
 }
 
+export async function joinFixtureStops(
+  context: string,
+  stops: readonly Promise<unknown>[],
+): Promise<void> {
+  const results = await Promise.allSettled(stops);
+  const failures = results.flatMap((result) =>
+    result.status === "rejected" ? [result.reason] : [],
+  );
+  if (failures.length)
+    throw fixtureFailure(context, new AggregateError(failures, context));
+}
+
 /** Call only where the fixture owns the Playwright operation and its timeout. */
 export function ownedPlaywrightFailure(error: unknown, label: string): unknown {
   return error instanceof errors.TimeoutError

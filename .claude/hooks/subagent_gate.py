@@ -19,10 +19,15 @@ What is denied, and nothing more:
 - What hides the verb: a git or gh verb word that is not plain text (`$`, a substitution,
   backticks, a glob); git or gh given arguments by xargs; a shell fed its commands on stdin, by a
   here-string or here-document, or from a process substitution; a shell `-c` or eval payload whose
-  command word cannot be named; `env -S`.
+  command word cannot be named; `env -S`; `find -exec` (`-execdir`, `-ok`, `-okdir`) with `{}` as
+  the program, since `-name git` makes the found file git; a `tar -I`/`--use-compress-program` or
+  `rsync -e`/`--rsh` program, judged as a `sh -c` payload.
 - What redefines a verb: `git -c` or `--config-env` setting an alias.* or include key, or with a
   value that is not plain text; `git config` naming an alias.* or include key; any GIT_CONFIG*
-  assignment.
+  assignment; an export or declare (`export`, `declare`, `typeset`, `readonly`, `local`) of a name
+  that is not plain text, which can be a GIT_CONFIG* name; HOME or XDG_CONFIG_HOME set anywhere in
+  a command that names git, and GH_CONFIG_DIR, XDG_CONFIG_HOME or HOME in one that names gh,
+  since each picks the config file that program reads aliases from.
 
 A convenience, not a boundary (DL-288, DL-543): it reads a command string, so an alias already in a
 git or gh config, a script file or a program that runs git itself is invisible to it. The boundary
@@ -98,6 +103,20 @@ STDIN_FILES = ("-", "/dev/stdin")
 MAX_DEPTH = 4
 # Last resort for text no tokenizer reads: whether git or gh could be in it at all.
 NAMES_GIT = re.compile(r"(?<![\w.-])(git|gh)(?![\w.-])")
+# Per program, the variables that pick the config file it reads its aliases from, as
+# GIT_CONFIG_GLOBAL does for git: (whether a command names it, an assignment of one, the name).
+CONFIG_HOMES = (
+    # git itself, or one of its dashed programs (`git-push`).
+    (re.compile(r"(?<![\w.-])git(?![\w.])"),
+     re.compile(r"(?<![\w.${-])(HOME|XDG_CONFIG_HOME)="), "git"),
+    (re.compile(r"(?<![\w.-])gh(?![\w.-])"),
+     re.compile(r"(?<![\w.${-])(GH_CONFIG_DIR|XDG_CONFIG_HOME|HOME)="), "gh"),
+)
+# Builtins that assign the names they are given.
+EXPORTERS = frozenset({"export", "declare", "typeset", "readonly", "local"})
+FIND_RUNS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+# Commands that hand an option's value to a shell as a program: (short letter, long option).
+PROGRAM_OPTIONS = {"tar": ("I", "--use-compress-program"), "rsync": ("e", "--rsh")}
 
 
 def _literal(word) -> bool:
@@ -364,6 +383,22 @@ def _env_splits(args) -> bool:
     return False
 
 
+def _program_values(args, letter: str, long: str) -> list[str]:
+    """Every value `args` gives the option `-<letter>` or `long`: a program the command runs
+    through a shell. In a short cluster (`-avze ssh`) the rest after the letter, or else the next
+    word, is its value."""
+    found = []
+    for k, a in enumerate(args):
+        following = args[k + 1] if k + 1 < len(args) else ""
+        if a == long:
+            found.append(following)
+        elif a.startswith(long + "="):
+            found.append(a.partition("=")[2])
+        elif a.startswith("-") and not a.startswith("--") and letter in a[1:]:
+            found.append(a[a.index(letter, 1) + 1:] or following)
+    return found
+
+
 def _segment_verdict(tokens, piped: bool, depth: int, raw=None) -> str | None:
     words = list(command_word_indices(tokens))
     if depth > 0 and None in words:
@@ -394,6 +429,17 @@ def _segment_verdict(tokens, piped: bool, depth: int, raw=None) -> str | None:
             found = verdict(" ".join(rest), depth + 1)
         elif name == "env" and _env_splits(rest):
             found = "env -S"
+        elif name == "find" and any(a in FIND_RUNS and k + 1 < len(rest) and "{}" in rest[k + 1]
+                                    for k, a in enumerate(rest)):
+            found = "find running each file it finds as the program ({} as the command)"
+        elif name in EXPORTERS and j in shell_at and any(
+                not a.startswith(("-", "+")) and not _literal(a.partition("=")[0])
+                for a in rest):
+            found = f"{name} of a name the gate cannot read (it could be GIT_CONFIG*)"
+        elif name in PROGRAM_OPTIONS:
+            found = next(filter(None, (verdict(p, depth + 1)
+                                       for p in _program_values(rest, *PROGRAM_OPTIONS[name]))),
+                         None)
         else:
             found = None
         if found:
@@ -472,6 +518,10 @@ def verdict(command: str, depth: int = 0, loops: bool = True) -> str | None:
     """The git or gh write `command` runs, or None."""
     if depth > MAX_DEPTH:
         return f"commands nested past depth {MAX_DEPTH}"
+    for names, assigns, program in CONFIG_HOMES if depth == 0 else ():
+        if names.search(command) and (home := assigns.search(command)):
+            return (f"{home.group(1)} set in a command that runs {program}: it picks the config "
+                    f"file {program} reads its aliases from")
     if depth == 0 and loops and (variants := loop_variants(command)):
         for variant in variants:
             if found := verdict(variant, depth, loops=False):

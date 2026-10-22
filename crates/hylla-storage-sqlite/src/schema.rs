@@ -26,7 +26,7 @@
 //! at the storage layer (`WHERE enrichment_status = ?`) — making
 //! `hylla_model::enrichment`'s "no opaque JSON blobs for queryable state"
 //! rule TRUE rather than aspirational. `enrichment_json` stays the lossless
-//! source of truth that [`crate::reads::row_to_node`] hydrates from; the
+//! source of truth that `crate::reads::row_to_node` hydrates from; the
 //! promoted columns are a redundant filter/index surface only, written from
 //! the SAME record on every upsert so they can never drift.
 //!

@@ -860,6 +860,26 @@ def the_next_run_under_any_build_dir_ends_a_killed_runs_launch():
             fail(f"an ended launch was noted still: {said} {got}")
 
 
+@contextlib.contextmanager
+def _no_simulators():
+    """lanetest's simctl replaced by a recorder that lists no device, so a release this suite
+    reaches never drives the real simctl, and a runner with no simctl at all (Linux CI) does not
+    fail it. Yields the calls it saw."""
+    calls = []
+
+    def runner(argv):
+        calls.append(list(argv))
+        if argv[:4] == ["xcrun", "simctl", "list", "devices"]:
+            return (0, json.dumps({"devices": {}}), "")
+        return (1, "", f"this suite lists simulators only, not {argv}")
+    saved = lanetest.SIM_RUNNER
+    lanetest.SIM_RUNNER = runner
+    try:
+        yield calls
+    finally:
+        lanetest.SIM_RUNNER = saved
+
+
 @case
 def a_sweep_while_a_run_holds_the_holders_dir_keeps_it():
     """The sweep releases a lane test dir no registered lane worktree owns (`reap`'s testdir
@@ -868,9 +888,9 @@ def a_sweep_while_a_run_holds_the_holders_dir_keeps_it():
     def sweep(root):
         report = {"kept": [], "failed": [], "deleted": [], "notes": []}
         reap._sweep_testdir(os.path.basename(lanetest.testdir(holder_job(), root)), root,
-                            reap.REPO, [], None, lambda _: 0, False, report)
+                            reap.REPO, [], None, lambda _: 0, False, report, idle_s=0)
         return report
-    with scratch_root() as root:
+    with _no_simulators(), scratch_root() as root:
         with _holder_taken(root) as path:
             with open(os.path.join(path, LAUNCHES), "w", encoding="utf-8") as fh:
                 fh.write("{}")
