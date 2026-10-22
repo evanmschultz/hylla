@@ -50,6 +50,18 @@ async fn real_app_board_specs_pass_against_the_real_desktop() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_board_column_readiness_passes_against_the_real_desktop() {
+    real_app::run_case_as(
+        "real_app_board_column_readiness_passes_against_the_real_desktop",
+        "tests/real-app/board-control.test.ts",
+        "board control on the real desktop app new cards start on top, newest first",
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
 /// A links regression can run alone without narrowing the gate's board coverage.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
