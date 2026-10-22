@@ -8,12 +8,12 @@ streams, unproven end to end, and not support.** A declaration
 command, its timeout, its auth, and its **output mode** — which of Hylla's
 stdout parsers normalizes the run into events.
 
-**Read this as a description of the library, not of a shipped end-to-end
-feature.** The spawn path
-([`run_admitted`](../../crates/hylla-runtime/src/lib.rs)) is exercised only by
-its own tests today; `hylla workflow` validates a definition and spawns
-nothing. Everything below is what happens *when a caller drives that path* —
-wiring it to a user-facing command is in progress, not done.
+**Read this as a description of the code path, not as a claim that a harness
+works end to end.** The user-facing entry point is `hylla workflow run`: it
+admits a declared workflow, resolves its spawner and drives it through the
+runtime's spawn path ([`resolve_spawner` and
+`drive_projected`](../../crates/hylla-runtime/src/lib.rs)). Everything below is
+what happens when that path runs.
 
 **A harness whose stdout format Hylla ships no parser for is designed to still
 run; none is proven end to end.** Declare

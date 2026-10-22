@@ -1,28 +1,14 @@
 //! Embedded (SQLite) storage adapter for Hylla — the primary, no-Docker
 //! backend.
 //!
-//! This crate builds [`SqliteStorage`] up incrementally across Wave 1 units:
-//! the prior unit (schema + apply + artifact bookkeeping) landed the write
-//! side — `ensure_schema`, the sole atomic `apply(ChangeSet)` primitive with
-//! REAL window-closing, and artifact CRUD. This unit (`reads`) lands the
-//! read side: `get_node`, cursor-drained `nodes`/`edges` streams, and
-//! explicit-`limit` `nodes_page`/`edges_page`. Later units (`search`,
-//! `vector`) round out the remaining capability surface; only once every
-//! method the [`hylla_storage::Storage`] trait requires exists does a single
-//! `impl Storage for SqliteStorage` block get written (deliberately deferred
-//! rather than half-implementing an object-safe trait here).
-//!
-//! In the meantime `SqliteStorage` exposes its behavior as inherent `async
-//! fn`s (plus two non-async `nodes`/`edges` stream methods) whose names and
-//! signatures already match the trait methods they will eventually satisfy,
-//! so wiring the trait later is a mechanical delegation rather than a
-//! rewrite.
-//!
-//! This unit (`search`/`vector`) lands the last two capability methods
-//! (`search`, `vector`) plus `dep_drift`, so every method
-//! [`hylla_storage::Storage`] requires now exists — the `impl Storage for
-//! SqliteStorage` block below is exactly that promised "mechanical
-//! delegation", written once here rather than duplicated per module.
+//! [`SqliteStorage`] holds each capability as an inherent method in its own
+//! module — the atomic `apply(ChangeSet)` write and artifact bookkeeping, the
+//! reads (`get_node`, cursor-drained `nodes`/`edges` streams, explicit-`limit`
+//! pages) and `search` — and the one `impl Storage for SqliteStorage` block
+//! below delegates to them, so each trait method has a single implementation.
+//! Two methods are not delegations: `vector` hands out this adapter as the
+//! vector index only once an embedding width is configured, and `dep_drift`
+//! returns an empty list because this adapter tracks no dependency drift.
 
 pub mod activation;
 pub mod advance;
@@ -1462,16 +1448,14 @@ impl SqliteStorage {
     }
 }
 
-/// Wires every inherent method this crate's prior units (`schema`, `apply`,
-/// `artifact`, `reads`) and this unit (`search`, `vector`) already built —
-/// `ensure_schema` additionally runs the FTS5/vector DDL those units land,
-/// since a caller going through the `Storage` port only ever calls this one
-/// `ensure_schema`, never the module-internal `ensure_search_schema`/
-/// `ensure_vector_schema` directly. `dep_drift` has no dedicated write path
-/// in this adapter yet (no unit through this one has built dependency-drift
-/// bookkeeping — the cross-surface JOIN is `hylla-deps`'s job, fed
-/// by a future storage extension), so it honestly reports "nothing tracked
-/// yet" via an empty `Vec` rather than a fabricated finding.
+/// Delegates each trait method to the inherent method of the same name, except
+/// `vector` and `dep_drift`, below. `ensure_schema` also runs the FTS5 and
+/// vector DDL, since a caller going through the `Storage` port only ever calls
+/// this one `ensure_schema`, never the module-internal
+/// `ensure_search_schema`/`ensure_vector_schema`. `dep_drift` returns an empty
+/// `Vec`: this adapter keeps no dependency-drift bookkeeping (the cross-surface
+/// JOIN is `hylla-deps`'s job), and an empty answer is "nothing tracked", never
+/// a fabricated finding.
 #[async_trait]
 impl Storage for SqliteStorage {
     async fn ensure_schema(&self) -> Result<(), StorageError> {
