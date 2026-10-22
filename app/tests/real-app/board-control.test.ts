@@ -39,6 +39,7 @@ describe.skipIf(!declared)("board control on the real desktop app", () => {
   const ids: Record<string, string> = {};
   let reports = "";
   let n = 0;
+  let timingStarted = false;
 
   async function shot(name: string): Promise<void> {
     if (!SHOTS) return;
@@ -168,11 +169,31 @@ describe.skipIf(!declared)("board control on the real desktop app", () => {
         : null,
     );
     await wd.scriptTimeout(30_000);
+    await wd.run(
+      `const started = performance.now();
+       const timing = { started, column: null, cards: null };
+       window.__boardControlTiming = timing;
+       const read = () => {
+         const section = document.querySelector('section[data-column="' + arguments[0] + '"]');
+         if (section && timing.column === null) timing.column = performance.now() - started;
+         if (section?.querySelectorAll('[data-board-card-id]').length === 3 && timing.cards === null)
+           timing.cards = performance.now() - started;
+       };
+       window.__boardControlObserver?.disconnect();
+       window.__boardControlObserver = new MutationObserver(read);
+       window.__boardControlObserver.observe(document.body, { childList: true, subtree: true });
+       read();`,
+      column,
+    );
+    timingStarted = true;
     // The person's own column, made as the app makes one.
     const added = await wd.invoke("hylla_board_column", {
       request: { op: "add", name: column, label },
     });
     expect("ok" in added, JSON.stringify(added)).toBe(true);
+    await wd.run(
+      `window.__boardControlTiming.columnWritten = performance.now() - window.__boardControlTiming.started;`,
+    );
     for (const k of ["a", "b", "c"]) {
       keys[k] = `realapp-${k}-${stamp}`;
       const card = workWrite("hylla_card_create", {
@@ -184,12 +205,18 @@ describe.skipIf(!declared)("board control on the real desktop app", () => {
       }) as { node_id: string };
       ids[k] = card.node_id;
     }
+    await wd.run(
+      `window.__boardControlTiming.cardsWritten = performance.now() - window.__boardControlTiming.started;`,
+    );
     const tab = await wd.hyllaTab("Board");
     const back = await wd
       .until("the board", () => wd.find("[data-board-page]"), 2_000)
       .catch(() => null);
     if (back === null) await wd.click(tab);
     await wd.until("the board in the page", () => wd.find("[data-board-page]"));
+    await wd.run(
+      `window.__boardControlTiming.boardNavigated = performance.now() - window.__boardControlTiming.started;`,
+    );
     // A menu or a card an earlier run left open is closed, as a person would.
     await wd.press("");
     for (let i = 0; i < 6; i++) {
@@ -204,7 +231,27 @@ describe.skipIf(!declared)("board control on the real desktop app", () => {
   }, 120_000);
 
   afterAll(async () => {
-    await wd?.close();
+    try {
+      if (timingStarted) {
+        const timing = await wd.run<unknown>(
+          `window.__boardControlObserver?.disconnect();
+           return { ...window.__boardControlTiming, elapsed: performance.now() - window.__boardControlTiming.started };`,
+        );
+        console.log("board-control readiness:", JSON.stringify(timing));
+        if (SHOTS) {
+          mkdirSync(SHOTS, { recursive: true });
+          writeFileSync(
+            path.join(SHOTS, "board-control-readiness.json"),
+            JSON.stringify(timing, null, 2),
+          );
+        }
+      }
+    } catch {
+      // Diagnostics must not replace the setup or readiness failure.
+      console.warn("board-control readiness capture failed");
+    } finally {
+      await wd?.close();
+    }
   });
 
   it("new cards start on top, newest first", async () => {

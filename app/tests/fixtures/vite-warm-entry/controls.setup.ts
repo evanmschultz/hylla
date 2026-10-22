@@ -3,15 +3,21 @@ import path from "node:path";
 import { type Browser, type ConnectOptions, chromium } from "@playwright/test";
 import { createServer } from "vite";
 import { freePort } from "../../e2e/phone-vite";
+import {
+  FIXTURE_BOUND_PROTOCOL,
+  isFixtureBoundExpiry,
+} from "../../fixture-bound";
 import { withinBound } from "../../owned-process";
 import {
   VITE_WARMUP_BOUND_MS,
   ViteWarmupOwner,
   warmViteEntry,
 } from "../../vite-warm-entry";
+import { phoneSessionListControl } from "./phone-session-list";
 
 // Setup keeps owned-browser cleanup outside the active test's trace recorder.
 export default async function controlsSetup(): Promise<void> {
+  await phoneSessionListControl();
   const preaborted = new AbortController();
   const preabortedReason = new Error("probe owner cancelled before setup");
   preaborted.abort(preabortedReason);
@@ -141,6 +147,7 @@ export default async function controlsSetup(): Promise<void> {
     for (const control of [
       "success without signal",
       "HTTP failure without signal",
+      "page error without shell",
       "HTTP failure",
       "owner cancellation",
       "owner cancellation with foreign cleanup error",
@@ -208,6 +215,9 @@ export default async function controlsSetup(): Promise<void> {
                 });
                 if (control === "success without signal") {
                   next();
+                } else if (control === "page error without shell") {
+                  res.setHeader("Content-Type", "application/javascript");
+                  res.end('throw new Error("probe main failed before shell");');
                 } else if (control.startsWith("HTTP failure")) {
                   res.statusCode = 503;
                   res.end("entry failure control");
@@ -248,7 +258,25 @@ export default async function controlsSetup(): Promise<void> {
           await assert.rejects(
             owner.warm(origin, "desktop", signal),
             (error: unknown) => {
-              if (control.startsWith("HTTP failure")) {
+              assert(
+                !isFixtureBoundExpiry(error),
+                "HTTP, cancellation and foreign cleanup stay real",
+              );
+              assert(!String(error).includes(FIXTURE_BOUND_PROTOCOL.timeout));
+              if (control === "page error without shell") {
+                assert(error instanceof Error);
+                assert.match(error.message, /probe main failed before shell/);
+                assert.match(error.message, /stage=shell readiness;/);
+                assert(error.cause instanceof AggregateError);
+                assert(
+                  error.cause.errors.some(
+                    (cause: unknown) =>
+                      cause instanceof Error &&
+                      cause.message === "probe main failed before shell",
+                  ),
+                  "the observed browser error survives the shell wait expiry",
+                );
+              } else if (control.startsWith("HTTP failure")) {
                 assert(error instanceof Error);
                 assert(
                   error.message.includes(
@@ -369,7 +397,7 @@ export default async function controlsSetup(): Promise<void> {
       }
       if (failure !== undefined) throw failure;
     }
-    assert.equal(contexts, 6, "one fresh context for each real entry");
+    assert.equal(contexts, 7, "one fresh context for each real entry");
     assert.equal(
       closedContexts,
       contexts,

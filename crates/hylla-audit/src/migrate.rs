@@ -460,7 +460,7 @@ const V8_COLUMN_PRESENT: &str =
 /// change a column's type nor add a CHECK in place. Every row keeps its uuid
 /// and `gc_id`, and every column keeps its position. A stored millisecond
 /// value no four-digit year can hold has no stored form; [`migrate`] refuses
-/// it by name before this step runs ([`V9_UNSTORABLE`]), so no time is lost
+/// it by name before this step runs ([`v9_refuse_unstorable`]), so no time is lost
 /// to a NULL.
 ///
 /// FROZEN once released, like [`DDL_V1`].

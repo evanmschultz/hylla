@@ -5,7 +5,7 @@
 //! Adapter-free by construction: the host hands in an `Arc<dyn FeApi>` and a
 //! `SettingsDb`, so this module never names a storage adapter. Transport policy
 //! that is the host's — bind address, CORS — stays with the host and wraps the
-//! returned [`Router`].
+//! returned [`Router`](axum::Router).
 //!
 //! `TrustKind` / `TrustDecision` / `OutputMode` / `ApiAuthMode` carry NO serde
 //! derives, so the wire uses lowercase string tokens mapped here; an unknown

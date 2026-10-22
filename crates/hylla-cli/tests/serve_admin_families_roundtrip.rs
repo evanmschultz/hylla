@@ -814,6 +814,7 @@ fn serve_admin_routes_set_refuses_a_pasted_env_value() {
     );
     // Synthetic paste, credential-SHAPED and credential-free.
     let pasted = "SK7QP2ZM9X4TVB8CNH3GLW6RYD1EJF5AU0KOI2PS9TXQ4MZV7BND8CGH3RLW6YEJ1F5A";
+    let before = serve.ok("hylla_admin_routes_list", json!({}));
 
     let err = serve.refused(
         "hylla_admin_routes_set",
@@ -843,12 +844,10 @@ fn serve_admin_routes_set_refuses_a_pasted_env_value() {
 
     let listed = serve.ok("hylla_admin_routes_list", json!({}));
     assert!(
-        listed
-            .get("routes")
-            .and_then(Value::as_array)
-            .is_some_and(Vec::is_empty),
+        !listed.to_string().contains("probe-agent-env"),
         "a refused declaration must leave no row: {listed}"
     );
+    assert_eq!(listed, before, "a refused declaration must change no row");
 }
 
 #[test]

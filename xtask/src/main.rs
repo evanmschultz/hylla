@@ -11,10 +11,14 @@
 //! never a silent false PASS — per the project rule that a skipped tier must be visible.
 //!
 //! Subcommands:
+//!
+//! ```text
 //!   ci         env-guard → test-doubles-guard → exact-pins → unused-deps → duplicate-deps
 //!              → doc-counts → doc-foundation → tool-suites → fmt --check → clippy -D warnings
 //!              → test+coverage (floor 70%) → doctests → tree-leaks → size (report only)
 //!   fmt        cargo fmt --all
+//!   fmt-manifest <Cargo.toml>
+//!              cargo fmt --check on one manifest the workspace excludes, behind the rustfmt proof
 //!   lint       cargo clippy --all-targets --all-features -- -D warnings
 //!   test       cargo nextest run (fallback: cargo test)
 //!   coverage   cargo llvm-cov ... then a JSON report judged against the 70% floor; a refused
@@ -67,6 +71,7 @@
 //!              rule — failed tests from the tool's reports, each timeout (or its whole serial
 //!              group) re-run alone twice, anything else real; `note` prints the verdict's
 //!              `(N flakes re-run: ...)`; `load` prints the machine's load (gate_flakes.rs)
+//! ```
 
 mod act;
 mod action_pins;
@@ -112,6 +117,16 @@ fn main() -> Result<()> {
     match task.as_deref() {
         Some("ci") => ci(),
         Some("fmt") => fmt(),
+        Some("fmt-manifest") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            match args.as_slice() {
+                [manifest] => fmt_gate::check_manifest(&workspace_root()?, manifest),
+                _ => bail!(
+                    "cargo xtask fmt-manifest takes one manifest path, not {args:?}\n\
+                     usage: cargo xtask fmt-manifest <Cargo.toml>"
+                ),
+            }
+        }
         Some("lint") => lint(),
         Some("test") => {
             test()?;
@@ -170,7 +185,7 @@ fn main() -> Result<()> {
         other => {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
-                 <ci|fmt|lint|test|coverage|doctests|size|env-guard|test-doubles-guard|tree-leaks\
+                 <ci|fmt|fmt-manifest <Cargo.toml>|lint|test|coverage|doctests|size|env-guard|test-doubles-guard|tree-leaks\
                  |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation|tool-suites|owned-pins\
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
                  |bench --declaration <file> --run-dir <dir>|ci-job <job|all|changed|pre-push|release-check|list>\

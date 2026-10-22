@@ -74,7 +74,8 @@ fn concept_node(slug: &str) -> Node {
             kind: CONCEPT_NODE_KIND.into(),
             name: slug.into(),
             locator: None,
-            content: None,
+            // Mint always writes a grounded summary here; a seeded concept carries one too.
+            content: Some(format!("what the nodes expressing {slug} share")),
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
@@ -366,10 +367,13 @@ fn submit_and_list_return_the_result_shape_a_client_reads() {
         json!(sense_id),
         "the listing must key on the id submit returned: {group}"
     );
-    // The graph model carries no summary predicate on a node, so the projection
-    // labels a group with its slug — asserted so a fabricated summary would be
-    // caught rather than welcomed.
-    assert_eq!(group["summary"], json!("binary-search"), "{group}");
+    // The group's summary is the grounded summary the submit minted, read back from the
+    // concept node, and never the slug beside it.
+    assert_eq!(
+        group["summary"],
+        json!("halves a sorted range each step until the key is found"),
+        "{group}"
+    );
     assert_eq!(
         members_of(group),
         vec![node_id("a.rs"), node_id("b.rs")],

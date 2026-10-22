@@ -492,6 +492,15 @@ pub const RULES: &[Rule] = &[
         why: "the Playwright warm-entry controls and expiry probes",
     },
     Rule {
+        pat: Pat::File("app/tests/fixture-bound-protocol.json"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRelated(Project::App),
+            PackageAt("xtask/"),
+        ],
+        why: "the fixture timeout protocol shared by app tests and the compiled gate classifier",
+    },
+    Rule {
         pat: Pat::Under("app/tests/"),
         effects: &[T(Tier::FrontendStatic), VitestRelated(Project::App)],
         why: "app tests run by vitest",
@@ -895,7 +904,7 @@ pub struct PathJob {
     pub names: &'static [&'static str],
     /// These exact paths, and everything under one that ends in `/`.
     pub paths: &'static [&'static str],
-    /// What the paths above are: the skip reason reads "no changed path is <why>".
+    /// What the paths above are: the skip reason reads `no changed path is <why>`.
     pub why: &'static str,
 }
 
@@ -2763,6 +2772,78 @@ mod tests {
         recipe[0].to_owned()
     }
 
+    /// The recipe's rustdoc check runs under the flags hosted CI's lint job uses, with the doctests
+    /// over the reached libraries, and beside each Tauri crate's clippy in that crate's own dir.
+    /// Each tier is asked once, since every `runs` call records its tier as run.
+    #[test]
+    fn the_recipe_runs_the_ruled_rustdoc_check_in_the_doc_and_tauri_tiers() {
+        let recipe = recipe();
+        let flags = crate::ci_job::RUSTDOC_FLAGS;
+        for (tier, dir, doc) in [
+            (
+                "doctests",
+                "GATE_TARGET",
+                "cargo doc --locked --all-features --no-deps \"${GATE_DOC_SCOPE[@]}\"".to_owned(),
+            ),
+            (
+                "tauri-clippy",
+                "GATE_TAURI",
+                "cargo doc --locked --manifest-path app/src-tauri/Cargo.toml --no-deps".to_owned(),
+            ),
+            (
+                "mobile-clippy",
+                "GATE_MOBILE",
+                "cargo doc --locked --manifest-path mobile/src-tauri/Cargo.toml --no-deps"
+                    .to_owned(),
+            ),
+        ] {
+            let open = format!("if runs {tier}; then\n");
+            let at = recipe
+                .find(&open)
+                .unwrap_or_else(|| panic!("no `{open}` block"));
+            let block = recipe[at + open.len()..].split("\nfi\n").next().unwrap();
+            let wants = format!("env CARGO_TARGET_DIR=\"${dir}\" RUSTDOCFLAGS=\"{flags}\" {doc}");
+            assert!(
+                block.contains(&wants),
+                "the `{tier}` block does not run `{wants}`:\n{block}"
+            );
+            assert_eq!(
+                recipe.matches(&format!("runs {tier} ")).count()
+                    + recipe.matches(&format!("runs {tier};")).count(),
+                1,
+                "`{tier}` is asked more than once"
+            );
+        }
+    }
+
+    /// The workspace fmt check in `lint` cannot reach a Tauri crate, so each Tauri clippy block
+    /// checks its crate's formatting first, through xtask's rustfmt proof.
+    #[test]
+    fn the_recipe_format_checks_each_tauri_crate_beside_its_clippy() {
+        let recipe = recipe();
+        for (tier, manifest) in [
+            ("tauri-clippy", "app/src-tauri/Cargo.toml"),
+            ("mobile-clippy", "mobile/src-tauri/Cargo.toml"),
+        ] {
+            let open = format!("if runs {tier}; then\n");
+            let at = recipe
+                .find(&open)
+                .unwrap_or_else(|| panic!("no `{open}` block"));
+            let block = recipe[at + open.len()..].split("\nfi\n").next().unwrap();
+            let wants = format!(
+                "env CARGO_TARGET_DIR=\"$GATE_TARGET\" cargo xtask fmt-manifest {manifest}"
+            );
+            let fmt = block
+                .find(&wants)
+                .unwrap_or_else(|| panic!("the `{tier}` block does not run `{wants}`:\n{block}"));
+            let clippy = block.find("cargo clippy").expect("the block runs clippy");
+            assert!(
+                fmt < clippy,
+                "the `{tier}` fmt check runs after clippy:\n{block}"
+            );
+        }
+    }
+
     /// DL-591 item 3 in the recipe: on a `shared` backend, real-app and e2e run through
     /// `lanes.py gate-tier` and compile nothing; any other backend compiles them. A recipe that
     /// always compiles passes every other suite, so this is what holds the branch.
@@ -3400,6 +3481,23 @@ mod tests {
             let plan = of(&pkgs, &[file]);
             assert!(run_set(&plan).contains("e2e"), "{file}");
         }
+    }
+
+    #[test]
+    fn fixture_bound_protocol_changes_run_app_and_xtask_tests() {
+        let pkgs = real();
+        let file = "app/tests/fixture-bound-protocol.json".to_owned();
+        let plan = plan_with(
+            &pkgs,
+            std::slice::from_ref(&file),
+            &[],
+            &RootDelta::unknown("not compared"),
+            None,
+        );
+        assert!(plan.everything.is_none(), "{:?}", plan.everything);
+        assert!(ws_names(&pkgs, &plan).contains("xtask"));
+        assert!(run_set(&plan).contains("frontend-static"));
+        assert!(matches!(plan.app, Vitest::Related(ref paths) if paths.contains(&file)));
     }
 
     #[test]

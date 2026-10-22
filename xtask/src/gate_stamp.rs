@@ -160,7 +160,7 @@ pub fn record(root: &Path, tree: &str, gate: &str, tiers: &[String]) -> Result<O
     record_scoped(root, tree, gate, tiers, &serde_json::Value::Null, &[])
 }
 
-/// [`record`] with the plan's scope, and the load flakes the run re-ran and passed.
+/// `record` with the plan's scope, and the load flakes the run re-ran and passed.
 pub fn record_scoped(
     root: &Path,
     tree: &str,

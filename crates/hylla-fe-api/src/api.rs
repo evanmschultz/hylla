@@ -3522,6 +3522,55 @@ mod tests {
         }
     }
 
+    /// A concept with no grounded summary is bad stored data: the graph view's concept overlay
+    /// refuses with a server fault, and its body names the concept so the page can say which.
+    #[tokio::test]
+    async fn graph_view_names_a_concept_with_no_grounded_summary() {
+        let storage = store().await;
+        let api = LiveFeApi::new(storage.clone());
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut concept = node(
+            &hylla_concept::handlers::corpus_concept_namespace(),
+            "ungrounded",
+            "concept.Concept",
+            "ungrounded",
+        );
+        concept.core.scope = Scope::Corpus;
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![concept.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+
+        let error = api
+            .graph_view(GraphViewQuery {
+                scope,
+                kinds: Vec::new(),
+                include_concept_groups: true,
+            })
+            .await
+            .expect_err("a concept with no grounded summary refuses the overlay");
+        let response = error.into_response();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        let json: serde_json::Value = serde_json::from_slice(&body).expect("json envelope");
+        assert_eq!(
+            json["error"],
+            serde_json::json!(format!(
+                "concept `{}` has no grounded summary",
+                concept.core.id
+            )),
+            "{json}"
+        );
+    }
+
     /// Drives the REAL `IntoResponse` conversion: the status is the only
     /// wire-visible signal a client can branch on, and the impl's bare
     /// catch-all would silently class this caller omission as a `500`.

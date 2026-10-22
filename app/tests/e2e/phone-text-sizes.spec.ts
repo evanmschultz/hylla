@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Page, TestInfo } from "@playwright/test";
+import { joinFixtureStops } from "../fixture-bound";
 import {
   answerCommands,
   BACKEND,
@@ -45,15 +46,10 @@ function origin(): Promise<string> {
 }
 
 test.afterAll(async () => {
-  const results = await Promise.allSettled([
+  await joinFixtureStops("phone Vite teardown failed", [
     stopPhoneVite(),
-    reference?.stop(),
+    reference?.stop() ?? Promise.resolve(),
   ]);
-  const failures = results.flatMap((result) =>
-    result.status === "rejected" ? [result.reason] : [],
-  );
-  if (failures.length)
-    throw new AggregateError(failures, "phone Vite teardown failed");
 });
 
 type Text = { words: string; px: number; line: number; weight: number };

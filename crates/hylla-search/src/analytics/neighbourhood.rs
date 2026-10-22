@@ -3,7 +3,7 @@
 //!
 //! An agent asking "what is around X" must not pay one round trip per hop: each trip
 //! is context spent re-establishing where it was. The walk here is the same batched
-//! frontier BFS [`crate::analytics::shortest_path`] runs — one edge read per frontier
+//! frontier BFS [`crate::analytics::shortest_path()`] runs — one edge read per frontier
 //! node, never the whole scope's edge set — and it hands back what it walked.
 //!
 //! Every bound that cuts the answer is REPORTED in [`Truncation`]: the hop limit

@@ -4,7 +4,7 @@
 //! `hylla_graph_nav` answers a neighbourhood question in ONE call (DL-358): the
 //! nodes AND the edges between them, out to `max_hops`, in the declared
 //! direction and edge kinds, at the pin — absent pin = latest. The walk is
-//! [`hylla_search::analytics::neighbourhood`]; this module projects it through
+//! [`hylla_search::analytics::neighbourhood()`]; this module projects it through
 //! the caller's scope binding. A hidden node is never shown; a visible node
 //! reached THROUGH hidden ones is, with a tunnel entry naming how many hidden
 //! hops it crossed, and a directed cycle made only of hidden nodes is the loud

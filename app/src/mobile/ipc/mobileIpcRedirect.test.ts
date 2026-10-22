@@ -75,6 +75,25 @@ describe("mobile IPC redirect", () => {
     ).toBe(realCore);
   });
 
+  it("scans both paired phone entries without shipping the desktop entry", () => {
+    expect(mobile.config.optimizeDeps.entries).toEqual([
+      "mobile.html",
+      "index.html",
+    ]);
+    expect(mobile.config.build.rolldownOptions.input).toEqual({
+      mobile: path.join(appDir, "mobile.html"),
+    });
+    expect(mobile.config.cacheDir).toBe(
+      path.join(appDir, "node_modules/.vite-mobile"),
+    );
+    expect(mobile.config.optimizeDeps.include).not.toContain(
+      "@tauri-apps/api/mocks",
+    );
+    expect(desktop.config.optimizeDeps.include).toContain(
+      "@tauri-apps/api/mocks",
+    );
+  });
+
   it("keeps every @tauri-apps package out of dependency pre-bundling in mobile mode, where the redirect cannot reach", () => {
     const excluded = mobile.config.optimizeDeps.exclude ?? [];
     expect(excluded).toContain("@tauri-apps/api");

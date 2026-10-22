@@ -123,7 +123,7 @@ pub struct HarnessProfile {
     /// argv PREFIX prepended VERBATIM (wrappers: `nice`, sandbox launcher).
     /// Never split/quoted/expanded — literal argv elements.
     pub prefix: Vec<String>,
-    /// The harness executable (argv[0] after `prefix`), e.g. `claude`, `codex`.
+    /// The harness executable (argv\[0\] after `prefix`), e.g. `claude`, `codex`.
     pub cmd: String,
     /// Headless-mode subcommand/flags fixed for this harness (e.g.
     /// `["-p", "--output-format", "stream-json", "--verbose"]` for claude);

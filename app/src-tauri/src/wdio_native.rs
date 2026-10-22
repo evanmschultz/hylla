@@ -72,6 +72,7 @@ const RIGHT_MOUSE_DOWN: usize = 3;
 const RIGHT_MOUSE_UP: usize = 4;
 const LEFT_MOUSE_DRAGGED: usize = 6;
 const COMMAND: usize = 1 << 20;
+const SHIFT: usize = 1 << 17;
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -86,13 +87,17 @@ enum Input {
         key_code: u16,
         window: String,
     },
-    /// The main-menu item whose key equivalent is Cmd+`chars`, chosen as
-    /// AppKit chooses it for an active app: its action sent up the responder
-    /// chain from the window's first responder. The menu's own dispatch sends
-    /// a nil-targeted action to the key window, and an inactive app has none,
-    /// so the walk starts here, at the responder the key window would have
-    /// had.
-    MenuItem { chars: String },
+    /// The main-menu item whose key equivalent is Cmd+`chars`, Cmd+Shift+`chars`
+    /// with `shift` (Redo's), chosen as AppKit chooses it for an active app:
+    /// its action sent up the responder chain from the window's first
+    /// responder. The menu's own dispatch sends a nil-targeted action to the
+    /// key window, and an inactive app has none, so the walk starts here, at
+    /// the responder the key window would have had.
+    MenuItem {
+        chars: String,
+        #[serde(default)]
+        shift: bool,
+    },
     /// The main menu's Quit, chosen as a click on it chooses it: the menu
     /// holding it performs it, sending `terminate:` up the responder chain.
     QuitMenuItem,
@@ -757,12 +762,29 @@ unsafe fn key_event(
     ]
 }
 
+/// Whether a menu item's key equivalent `key` with modifiers `mask` is
+/// Cmd+`chars`, or Cmd+Shift+`chars` with `shift`. AppKit stores a Shift chord
+/// either as the Shift flag or as the capital letter with Cmd alone.
+fn chord_is(key: &str, mask: usize, chars: &str, shift: bool) -> bool {
+    if shift {
+        (key == chars && mask == COMMAND | SHIFT)
+            || (key == chars.to_uppercase() && key != chars && mask == COMMAND)
+    } else {
+        key == chars && mask == COMMAND
+    }
+}
+
 /// The item in `menu`, or any menu under it, whose key equivalent is
-/// Cmd+`chars` alone: its title, its action and the item itself.
+/// Cmd+`chars` alone, or Cmd+Shift+`chars` with `shift`: its title, its
+/// action and the item itself.
 ///
 /// # Safety
 /// Main thread only; `menu` is a live `NSMenu` or null.
-unsafe fn menu_item(menu: *mut AnyObject, chars: &str) -> Option<(String, Sel, *mut AnyObject)> {
+unsafe fn menu_item(
+    menu: *mut AnyObject,
+    chars: &str,
+    shift: bool,
+) -> Option<(String, Sel, *mut AnyObject)> {
     if menu.is_null() {
         return None;
     }
@@ -773,7 +795,7 @@ unsafe fn menu_item(menu: *mut AnyObject, chars: &str) -> Option<(String, Sel, *
         let mask: usize = msg_send![item, keyEquivalentModifierMask];
         let action: Option<Sel> = msg_send![item, action];
         if let Some(action) = action {
-            if !key.is_null() && (*key).to_string() == chars && mask == COMMAND {
+            if !key.is_null() && chord_is(&(*key).to_string(), mask, chars, shift) {
                 let title: *mut NSString = msg_send![item, title];
                 let title = if title.is_null() {
                     String::new()
@@ -784,7 +806,7 @@ unsafe fn menu_item(menu: *mut AnyObject, chars: &str) -> Option<(String, Sel, *
             }
         }
         let sub: *mut AnyObject = msg_send![item, submenu];
-        if let Some(found) = menu_item(sub, chars) {
+        if let Some(found) = menu_item(sub, chars, shift) {
             return Some(found);
         }
     }
@@ -1069,6 +1091,40 @@ unsafe fn window_state(app: &AppHandle, ns_app: *mut AnyObject, active: bool) ->
     serde_json::json!({ "app_active": active, "windows": windows })
 }
 
+/// The undo manager the first responder's chain answers with, as it stands:
+/// how deep its open grouping is, whether it can undo and redo, and the name
+/// of what one Undo would take back. Reported beside every input, so a spec
+/// whose Undo takes back more or less than one step says what AppKit held.
+///
+/// # Safety
+/// Main thread only, with a live NSWindow.
+unsafe fn undo_state(window: *mut AnyObject) -> serde_json::Value {
+    let responder: *mut AnyObject = msg_send![window, firstResponder];
+    let manager: *mut AnyObject = if responder.is_null() {
+        msg_send![window, undoManager]
+    } else {
+        msg_send![responder, undoManager]
+    };
+    if manager.is_null() {
+        return serde_json::json!({ "manager": null });
+    }
+    let level: isize = msg_send![manager, groupingLevel];
+    let can_undo: Bool = msg_send![manager, canUndo];
+    let can_redo: Bool = msg_send![manager, canRedo];
+    let name: *mut NSString = msg_send![manager, undoActionName];
+    let name = if name.is_null() {
+        String::new()
+    } else {
+        (*name).to_string()
+    };
+    serde_json::json!({
+        "grouping_level": level,
+        "can_undo": can_undo.as_bool(),
+        "can_redo": can_redo.as_bool(),
+        "undo_action_name": name,
+    })
+}
+
 fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
     let label = match input {
         Input::Key { window, .. } => window.as_str(),
@@ -1091,6 +1147,7 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
             msg_send![info, systemUptime]
         };
         let active: Bool = msg_send![ns_app, isActive];
+        let undo_before = undo_state(window);
         let mut taken_by = Vec::new();
         if matches!(
             input,
@@ -1102,10 +1159,11 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
             end_event_undo_group(ns_app);
         }
         match input {
-            Input::MenuItem { chars } => {
+            Input::MenuItem { chars, shift } => {
                 let menu: *mut AnyObject = msg_send![ns_app, mainMenu];
-                let Some((title, action, item)) = menu_item(menu, chars) else {
-                    return serde_json::json!({ "error": format!("no menu item for Cmd+{chars}") });
+                let Some((title, action, item)) = menu_item(menu, chars, *shift) else {
+                    let chord = if *shift { "Cmd+Shift" } else { "Cmd" };
+                    return serde_json::json!({ "error": format!("no menu item for {chord}+{chars}") });
                 };
                 let responder: *mut AnyObject = msg_send![window, firstResponder];
                 // Up the responder chain from the first responder, as a
@@ -1128,6 +1186,8 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                     "action": action.name().to_string_lossy(),
                     "responder": class_name,
                     "sent": sent.as_bool(),
+                    "undo_before": undo_before,
+                    "undo_after": undo_state(window),
                 });
             }
             Input::QuitMenuItem => {
@@ -1338,6 +1398,46 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                 return pasteboard_state(private);
             }
         }
-        serde_json::json!({ "app_active": active.as_bool(), "taken_by": taken_by })
+        serde_json::json!({
+            "app_active": active.as_bool(),
+            "taken_by": taken_by,
+            "undo_before": undo_before,
+            "undo_after": undo_state(window),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{chord_is, COMMAND, SHIFT};
+
+    #[test]
+    fn a_shift_chord_matches_either_way_appkit_stores_it_and_nothing_else() {
+        assert!(chord_is("z", COMMAND, "z", false), "Cmd+Z");
+        assert!(
+            chord_is("z", COMMAND | SHIFT, "z", true),
+            "Cmd+Shift+Z by flag"
+        );
+        assert!(chord_is("Z", COMMAND, "z", true), "Cmd+Shift+Z by capital");
+        assert!(
+            !chord_is("z", COMMAND, "z", true),
+            "Cmd+Z is not Redo's chord"
+        );
+        assert!(
+            !chord_is("z", COMMAND | SHIFT, "z", false),
+            "Redo's chord is not Cmd+Z"
+        );
+        assert!(
+            !chord_is("Z", COMMAND, "z", false),
+            "a capital is not Cmd+Z"
+        );
+        assert!(
+            !chord_is("Z", COMMAND | SHIFT, "z", true),
+            "Shift twice is no chord here"
+        );
+        assert!(
+            !chord_is("[", COMMAND, "[", true),
+            "a key with no capital is not its own Shift chord"
+        );
     }
 }

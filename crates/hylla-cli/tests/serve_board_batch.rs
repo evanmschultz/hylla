@@ -112,6 +112,89 @@ fn card<'a>(cards: &'a [Value], key: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("no card {key}: {cards:?}"))
 }
 
+#[test]
+fn a_later_batch_item_links_to_an_earlier_created_card() {
+    let env = env();
+    let out = ok(
+        &env.data_dir,
+        "hylla_board_batch",
+        json!({"author": ORCH, "items": [
+            {"op": "create", "card_key": "target", "column": "backlog", "title": "Target", "body": "target"},
+            {"op": "create", "card_key": "source", "column": "backlog", "title": "Source", "body": "source"},
+            {"op": "comment", "card_key": "source", "body": "[Target](./ref/target)",
+             "links": [{"key": "target", "target": {"kind": "card", "card_id": "target"}}]}
+        ]}),
+    );
+    for item in out["items"].as_array().expect("items") {
+        assert_eq!(item["status"], json!("landed"), "{item}");
+    }
+    let board = cards(&env.data_dir);
+    assert_eq!(board.len(), 2);
+    let note = &card(&board, "source")["comments"][0];
+    assert_eq!(
+        note["links"][0]["target"]["card_id"],
+        json!("target"),
+        "{note}"
+    );
+}
+
+#[test]
+fn batch_links_to_missing_forward_and_current_create_targets_write_nothing() {
+    for target in ["missing", "later", "source"] {
+        let env = env();
+        let response = serve(
+            &env.data_dir,
+            &[],
+            &[("hylla_board_batch", json!({"author": ORCH, "items": [
+                {"op": "create", "card_key": "earlier", "column": "backlog", "title": "Earlier", "body": "earlier"},
+                {"op": "create", "card_key": "source", "column": "backlog", "title": "Source", "body": "source",
+                 "links": [{"key": "target", "target": {"kind": "card", "card_id": target}}]},
+                {"op": "create", "card_key": "later", "column": "backlog", "title": "Later", "body": "later"}
+            ]}))],
+        ).remove(0);
+        assert_eq!(
+            refused(&response, "card-not-found")["data"]["batch_index"],
+            json!(1)
+        );
+        assert!(cards(&env.data_dir).is_empty(), "target {target}");
+    }
+}
+
+#[test]
+fn every_link_bearing_batch_item_resolves_an_earlier_create() {
+    let env = env();
+    let link = json!([{"key": "target", "target": {"kind": "card", "card_id": "target"}}]);
+    let out = ok(
+        &env.data_dir,
+        "hylla_board_batch",
+        json!({"author": ORCH, "items": [
+            {"op": "create", "card_key": "target", "column": "backlog", "title": "Target", "body": "target"},
+            {"op": "create", "card_key": "source", "column": "backlog", "title": "Source", "body": "source", "links": link},
+            {"op": "ask", "card_key": "source", "title": "Question", "body": "question", "links": link},
+            {"op": "comment", "card_key": "source", "body": "comment", "links": link},
+            {"op": "outcome", "card_key": "source", "body": "outcome", "links": link}
+        ]}),
+    );
+    assert_eq!(out["items"].as_array().expect("items").len(), 5);
+    for item in out["items"].as_array().expect("items") {
+        assert_eq!(item["status"], json!("landed"), "{item}");
+    }
+    let board = cards(&env.data_dir);
+    let source = card(&board, "source");
+    for item in [
+        source,
+        &source["questions"][0],
+        &source["comments"][0],
+        &source["outcomes"][0],
+    ] {
+        assert_eq!(
+            item["links"][0]["target"]["card_id"],
+            json!("target"),
+            "{item}"
+        );
+    }
+}
+
 /// Every item lands in order, a later item acting on a card an earlier one
 /// created, and each gets its own audit row under its single tool's name.
 #[tokio::test(flavor = "multi_thread")]
