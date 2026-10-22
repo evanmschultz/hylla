@@ -21118,3 +21118,17 @@ area, never a requirement card.
 
 Broken if: a container waits on a separate summary pass before it publishes, or embeds child text;
 an unresolved import creates any node; a container's level sits below a unit it holds.
+
+## DL-734 · A STABLE UPDATE MOVES THE MAC AND THE PHONES TOGETHER, AND ORCH DOES ALL OF IT WITHOUT ASKING (dev-ruled 2026-10-22: card b690846b "Go, but I shouldn't have to say go, it should just be done. Update orch constitution to make it clear that any stable update that affects mobile, those builds should be done together and everything!"; amends DL-728 item 2)
+
+The Mac was updated alone, and his iPhone and iPad could not reach any terminal: the new desktop
+sent a message the older phone app did not know.
+
+1. **Orch builds the Mac app and the iOS app from the same commit, before installing either.**
+2. **Orch installs the Mac, the iPhone and the iPad together, in one go**, so no device runs a build
+   the others cannot talk to. Then it checks the iPad and uploads to TestFlight.
+3. **No go-ahead is asked** for any step of this duty. The one ask left is an app quit that only he
+   can do; the backup always comes first.
+
+Broken if: the Mac is installed while the phones still run an older build; orch asks him for a go
+on any step of the stable update.
