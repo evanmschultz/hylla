@@ -4,6 +4,24 @@ import { FIXTURE_BOUND_PROTOCOL, FixtureBoundExpired } from "./fixture-bound";
 /** Exit of a nested Playwright run. */
 export type NestedExit = { code: number | null; signal: NodeJS.Signals | null };
 
+/**
+ * Where an outer Playwright run sends its JSON report. Playwright's JSON
+ * reporter takes these over its config's own `outputFile`, so a nested run
+ * that kept them would write the outer run's report, the one the gate judges.
+ */
+const OUTER_REPORT_ENV = [
+  "PLAYWRIGHT_JSON_OUTPUT_FILE",
+  "PLAYWRIGHT_JSON_OUTPUT_DIR",
+  "PLAYWRIGHT_JSON_OUTPUT_NAME",
+] as const;
+
+/** The environment a nested Playwright run starts with: `env`, less the outer run's report. */
+export function nestedEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const nested = { ...env };
+  for (const key of OUTER_REPORT_ENV) delete nested[key];
+  return nested;
+}
+
 const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
 
 /** The words of an error's first line, as `gate_flakes` reads them. */

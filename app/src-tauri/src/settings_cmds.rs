@@ -44,8 +44,8 @@ use hylla_fe_api::work_board::{
 use hylla_fe_api::{
     ArchivedLaneRequest, Author, BoardColumnRequest, BoardTagRequest, CardArchiveRequest,
     CardChangeOutcome, CardDeleteOutcome, CardDeleteRequest, CardEditRequest, CardMoveOutcome,
-    CardMoveRequest, CardPinRequest, CardStyleRequest, KanbanBoard, KanbanBoardMark, KanbanCardRead,
-    KanbanCardVersion, KanbanColumn, WorkflowEvent, WorkflowEventPage,
+    CardMoveRequest, CardPinRequest, CardStyleRequest, KanbanBoard, KanbanBoardMark,
+    KanbanCardRead, KanbanCardVersion, KanbanColumn, WorkflowEvent, WorkflowEventPage,
 };
 use hylla_settings::{
     model_setting_key, provider_setting_key, strip_model_setting_prefix,
