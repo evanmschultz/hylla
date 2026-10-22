@@ -904,7 +904,7 @@ pub struct PathJob {
     pub names: &'static [&'static str],
     /// These exact paths, and everything under one that ends in `/`.
     pub paths: &'static [&'static str],
-    /// What the paths above are: the skip reason reads "no changed path is <why>".
+    /// What the paths above are: the skip reason reads `no changed path is <why>`.
     pub why: &'static str,
 }
 

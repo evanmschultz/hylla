@@ -621,7 +621,7 @@ pub enum SqliteError {
     #[error(transparent)]
     Time(#[from] hylla_sqlite::utc::TimeError),
 
-    /// [`crate::advance::SqliteStorage::advance_working`]'s compare-and-set did
+    /// [`crate::SqliteStorage::advance_working`]'s compare-and-set did
     /// not hold (F5 substrate, DL-5): the GDD working-band edit's target open
     /// row drifted its working snapshot / `region_hash`, or was evicted /
     /// duplicated / lost its locator. Loud, zero writes — mirrors
@@ -635,7 +635,7 @@ pub enum SqliteError {
         conflict: WorkingAdvanceConflict,
     },
 
-    /// [`crate::advance::SqliteStorage::advance_working_set`]'s EDGE working-band
+    /// [`crate::SqliteStorage::advance_working_set`]'s EDGE working-band
     /// CAS did not hold (D3s-1a): an `EdgeOpen`/`EdgeClose` leg's
     /// `(from, to, edge_family, relation_kind)` identity drifted its working
     /// snapshot / [`hylla_storage::traits::edge_content_fingerprint`], was
@@ -661,7 +661,7 @@ pub enum SqliteError {
         conflict: Box<WorkingEdgeConflict>,
     },
 
-    /// [`crate::advance::SqliteStorage::advance_working_set`] was handed an
+    /// [`crate::SqliteStorage::advance_working_set`] was handed an
     /// EMPTY fold. A no-node intersection fold is a caller bug, surfaced LOUD
     /// (never a silent zero-node success) — mirrors
     /// [`hylla_storage::StorageError::WorkingAdvanceEmptySet`].
@@ -896,7 +896,7 @@ pub enum SqliteError {
         requested: WriteContention,
     },
 
-    /// [`crate::vector::SqliteStorage::ensure_vector_schema`] opened a database
+    /// [`crate::SqliteStorage::ensure_vector_schema`] opened a database
     /// whose EXISTING `node_embeddings` table was built for a width that
     /// differs from the width this store is now configured for. Re-creating
     /// the table would lose its vectors and the table's own width CHECK
@@ -914,7 +914,7 @@ pub enum SqliteError {
         configured: usize,
     },
 
-    /// [`crate::vector::SqliteStorage::ensure_vector_schema`] found a
+    /// [`crate::SqliteStorage::ensure_vector_schema`] found a
     /// `node_embeddings` table that PHYSICALLY EXISTS (a `sqlite_master` row)
     /// but whose `embedding` COLUMN width could not be read from its on-disk
     /// DDL — no `embedding` column, or one that does not carry this adapter's
@@ -955,7 +955,7 @@ pub enum SqliteError {
     )]
     VectorSchemaMissing,
 
-    /// [`crate::vector::SqliteStorage::ensure_vector_schema`] tried to migrate a
+    /// [`crate::SqliteStorage::ensure_vector_schema`] tried to migrate a
     /// PRE-WG6 `node_embeddings` table (one shaped before the version-window
     /// columns existed) to the versioned schema, but found DUPLICATE
     /// `(scope_kind, artifact_id, branch, node_id)` identities that cannot
@@ -975,7 +975,7 @@ pub enum SqliteError {
         duplicates: usize,
     },
 
-    /// [`crate::vector::SqliteStorage::ensure_vector_schema`] found a
+    /// [`crate::SqliteStorage::ensure_vector_schema`] found a
     /// `node_embeddings` table carrying SOME but not ALL of the WG6 versioned
     /// shape (`version_start` NOT NULL IN the PK + nullable `version_end`) — a
     /// PARTIAL / drifted migration. The completeness probe checks the FULL shape,
@@ -1008,7 +1008,7 @@ pub enum SqliteError {
     )]
     VectorSchemaFacetOutsideKey,
 
-    /// [`crate::vector::SqliteStorage::upsert_node_embedding`] was asked to file
+    /// `SqliteStorage::upsert_node_embedding` was asked to file
     /// an embedding under a `(scope, node_id)` identity that has NO row in the
     /// `nodes` table (any window). An embedding is a DERIVED side-index OF a
     /// graph node; filing one under an identity the graph does not contain (a
@@ -1025,7 +1025,7 @@ pub enum SqliteError {
         id: NodeId,
     },
 
-    /// [`crate::vector::SqliteStorage::upsert_node_embedding`] was asked to write
+    /// `SqliteStorage::upsert_node_embedding` was asked to write
     /// an embedding at a snapshot STRICTLY EARLIER than the identity's currently-
     /// open (HEAD) embedding row's `version_start` — a stale / out-of-order
     /// writer (DL-92). The open row is NEWER than the incoming snapshot, so
@@ -1050,7 +1050,7 @@ pub enum SqliteError {
         attempted: i64,
     },
 
-    /// [`crate::search::SqliteStorage::search`] was asked to filter by
+    /// [`crate::SqliteStorage::search`] was asked to filter by
     /// [`hylla_model::SearchQuery::language`], but this adapter's `nodes`
     /// schema (`crate::schema`) carries no `language` column to filter on
     /// yet. Rather than silently ignoring the facet and returning

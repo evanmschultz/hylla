@@ -3,14 +3,15 @@
 //!
 //! This is a thin `#[tool]` wrapper over `hylla-search` — it does not
 //! reimplement ranking or the imports facet (both already live there), it only
-//! translates the wire-shaped [`SearchParams`] into a retrieval call and drops
+//! translates the wire-shaped [`SearchParams`](crate::tools::search::SearchParams) into a retrieval call and drops
 //! any hit the caller's [`crate::ScopeBinding`] does not permit before
 //! returning. Absent `mode` selects snapshot-pinned weighted keyword
 //! retrieval; a present one selects [`hylla_search::vector_search_weighted`], whose
 //! index is HEAD-only and unpaged — hence the guard that refuses rather than
 //! silently widens.
 //!
-//! This module also defines [`ToolError`] and [`parse_node_id`], shared by
+//! This module also defines [`ToolError`](crate::tools::search::ToolError) and
+//! [`parse_node_id`](crate::tools::search::parse_node_id), shared by
 //! every sibling `tools::*` module in this crate — collecting them here
 //! (rather than duplicating per file) keeps the "every tool's error
 //! ultimately becomes one `rmcp::ErrorData`" conversion in exactly one
@@ -311,7 +312,7 @@ pub(crate) async fn read_node_at(
 /// Converts a wire-supplied raw id string into a [`hylla_model::NodeId`].
 ///
 /// `NodeId` derives `Deserialize` as a transparent newtype over a
-/// [`smol_str::SmolStr`] (no extra validation happens there — any string is
+/// `smol_str::SmolStr` (no extra validation happens there — any string is
 /// a well-formed `SmolStr`), so round-tripping through `serde_json` is the
 /// only public way to build one from an already-formed id string (the other
 /// public constructor, `NodeIdBuilder`, composes a *new* id from segments,

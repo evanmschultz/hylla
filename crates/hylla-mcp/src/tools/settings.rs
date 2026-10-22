@@ -27,7 +27,7 @@
 //! runs `validate_algo_id` + the closed token/positive-cap/non-negative-margin
 //! domain rules) BEFORE any `setting_set`, so an invalid setting is a typed,
 //! ZERO-partial-write refusal. The wire params carry a local
-//! [`ModelSettingDto`] mirror (schema-derived) rather than `AlgoModelSetting`
+//! [`ModelSettingDto`](crate::tools::settings::ModelSettingDto) mirror (schema-derived) rather than `AlgoModelSetting`
 //! itself, which is not `JsonSchema` — a field added to the config DTO fails
 //! THIS build (exhaustive destructure) instead of silently dropping off the wire.
 

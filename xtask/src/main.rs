@@ -11,6 +11,8 @@
 //! never a silent false PASS — per the project rule that a skipped tier must be visible.
 //!
 //! Subcommands:
+//!
+//! ```text
 //!   ci         env-guard → test-doubles-guard → exact-pins → unused-deps → duplicate-deps
 //!              → doc-counts → doc-foundation → tool-suites → fmt --check → clippy -D warnings
 //!              → test+coverage (floor 70%) → doctests → tree-leaks → size (report only)
@@ -67,6 +69,7 @@
 //!              rule — failed tests from the tool's reports, each timeout (or its whole serial
 //!              group) re-run alone twice, anything else real; `note` prints the verdict's
 //!              `(N flakes re-run: ...)`; `load` prints the machine's load (gate_flakes.rs)
+//! ```
 
 mod act;
 mod action_pins;

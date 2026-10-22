@@ -4,7 +4,7 @@
 //! **Why FTS5, and why triggers instead of touching `crate::apply`:** the
 //! bundled SQLite is compiled with `-DSQLITE_ENABLE_FTS5` (verified
 //! live below, per this unit's acceptance criteria — see
-//! [`fts5_virtual_table_creation_and_match_query_syntax_works_live`]), so a
+//! `fts5_virtual_table_creation_and_match_query_syntax_works_live`), so a
 //! `CREATE VIRTUAL TABLE ... USING fts5(...)` index is available with no
 //! extra dependency. Rather than hand-writing a second insert call inside
 //! [`crate::apply`] (out of this unit's file scope, and a second write path
@@ -79,7 +79,7 @@ use crate::{SqliteError, SqliteStorage, scope_columns};
 /// The FTS5 virtual table + sync triggers, run once by
 /// [`SqliteStorage::ensure_search_schema`]. Depends on `nodes` already
 /// existing (created by [`SqliteStorage::ensure_schema`] in `crate::schema`),
-/// so callers must run that first — [`crate::lib`]'s `impl Storage` wires
+/// so callers must run that first — [`crate::SqliteStorage`]'s `impl Storage` wires
 /// the order.
 ///
 /// External content (`content='nodes'`): content is stored once, in `nodes`
@@ -542,7 +542,7 @@ fn build_search_page(mut items: Vec<SearchHit>, offset: usize) -> Page<SearchHit
     }
 }
 
-/// Reconstructs a hit's [`Veracity`] from the stored `nodes.veracity` column.
+/// Reconstructs a hit's [`hylla_model::Veracity`] from the stored `nodes.veracity` column.
 ///
 /// The column is `REAL` and the store is a file on disk, so the write path's
 /// range check is not this read's evidence. A value outside the domain is a

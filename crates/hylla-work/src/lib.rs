@@ -4762,8 +4762,8 @@ impl WorkGraph {
     /// `declared` (its row id in `settings.db`): from this write on, every
     /// card write into the column under that declaration is refused. A card
     /// written into the column meanwhile makes the mark read the node again.
-    /// Returns the node as marked, which [`unmark_column_removal`]
-    /// (Self::unmark_column_removal) takes to undo it.
+    /// Returns the node as marked, which
+    /// [`unmark_column_removal`](Self::unmark_column_removal) takes to undo it.
     ///
     /// # Errors
     /// [`WorkError::Drift`] when card writes kept landing in the column, a
