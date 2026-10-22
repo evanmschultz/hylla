@@ -551,6 +551,7 @@ runs vitest-mobile && step vitest-mobile env CARGO_TARGET_DIR="$GATE_TARGET" car
 # when the change reaches it through a path dependency. Clippy COMPILES test targets and never
 # RUNS them: a green check over a red suite is measured, so the run is what counts here.
 if runs tauri-clippy; then
+  step tauri-fmt env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask fmt-manifest app/src-tauri/Cargo.toml
   step tauri-clippy env CARGO_TARGET_DIR="$GATE_TAURI" cargo clippy --locked \
     --manifest-path app/src-tauri/Cargo.toml --all-targets -- -D warnings
   step tauri-rustdoc env CARGO_TARGET_DIR="$GATE_TAURI" RUSTDOCFLAGS="-D warnings --document-private-items -A rustdoc::private_intra_doc_links" cargo doc --locked --manifest-path app/src-tauri/Cargo.toml --no-deps
@@ -558,6 +559,7 @@ fi
 runs tauri-test && step tauri-test env CARGO_TARGET_DIR="$GATE_TAURI" cargo nextest run \
   --manifest-path app/src-tauri/Cargo.toml --no-fail-fast
 if runs mobile-clippy; then
+  step mobile-fmt env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask fmt-manifest mobile/src-tauri/Cargo.toml
   step mobile-clippy env CARGO_TARGET_DIR="$GATE_MOBILE" cargo clippy --locked \
     --manifest-path mobile/src-tauri/Cargo.toml --all-targets -- -D warnings
   step mobile-rustdoc env CARGO_TARGET_DIR="$GATE_MOBILE" RUSTDOCFLAGS="-D warnings --document-private-items -A rustdoc::private_intra_doc_links" cargo doc --locked --manifest-path mobile/src-tauri/Cargo.toml --no-deps

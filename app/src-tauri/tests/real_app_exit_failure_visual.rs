@@ -142,11 +142,7 @@ async fn focus_diagnostics(app: &RealApp) -> serde_json::Value {
 // app/tests/e2e/board-way-back.spec.ts, “by keyboard, ‹ on a card a bell row
 // opened puts focus on the bell with its ring shown”. NotificationBell uses
 // the shipped Button default, not a test element or an injected stylesheet.
-async fn keyboard_focus_control(
-    app: &RealApp,
-    report: &Path,
-    shots: &Path,
-) -> serde_json::Value {
+async fn keyboard_focus_control(app: &RealApp, report: &Path, shots: &Path) -> serde_json::Value {
     let count = app
         .run_async(
             "const done = arguments[arguments.length - 1];
@@ -180,7 +176,8 @@ async fn keyboard_focus_control(
         serde_json::to_vec_pretty(&result).expect("focus control JSON"),
     )
     .expect("focus control evidence");
-    app.screenshot(&shots.join("keyboard-focus-control.png")).await;
+    app.screenshot(&shots.join("keyboard-focus-control.png"))
+        .await;
     assert_eq!(result["reachable"], true, "native Tab control: {result}");
     result
 }
@@ -238,15 +235,16 @@ async fn keyboard_button(
 
 async fn pending(app: &RealApp) {
     println!("exit visual: waiting for deferred layout IPC");
-    let state = app.until_ok(
-        "the real flush to reach the deferred external IPC boundary",
-        WAIT,
-        "const done = arguments[arguments.length - 1];
+    let state = app
+        .until_ok(
+            "the real flush to reach the deferred external IPC boundary",
+            WAIT,
+            "const done = arguments[arguments.length - 1];
          const f = window.__exitFault;
          done({ ok: !!f.reject && f.quits === 0 && f.shown === 0,
            writes: f.writes, quits: f.quits, shown: f.shown, declined: f.declined });",
-    )
-    .await;
+        )
+        .await;
     println!("exit visual: deferred layout IPC {state}");
 }
 
@@ -279,13 +277,16 @@ async fn capture(app: &RealApp, shots: &Path, name: &str, selector: &str) {
            done({ ok: running.length === 0, running: running.map((a) =>
              ({ state: a.playState, timing: a.effect?.getComputedTiming() })) });
          }));",
-    ).await;
+    )
+    .await;
     let source = std::fs::read_to_string(
         real_app::manifest_dir().join("../node_modules/axe-core/axe.min.js"),
     )
     .expect("installed axe-core 4.13.0; no downloaded or substituted scanner");
     let injected = app
-        .run(&format!("{source}; return window.axe?.version === '4.13.0';"))
+        .run(&format!(
+            "{source}; return window.axe?.version === '4.13.0';"
+        ))
         .await;
     assert_eq!(injected, true, "{injected}");
     let hit_areas = app.run_async_with(
@@ -334,9 +335,13 @@ async fn capture(app: &RealApp, shots: &Path, name: &str, selector: &str) {
     std::fs::write(
         shots.join(format!("{name}-hit-areas.json")),
         serde_json::to_vec_pretty(&hit_areas).expect("hit area JSON"),
-    ).expect("hit area evidence");
+    )
+    .expect("hit area evidence");
     app.screenshot(&shots.join(format!("{name}.png"))).await;
-    assert_eq!(hit_areas["ok"], true, "obscured or unreachable action: {hit_areas}");
+    assert_eq!(
+        hit_areas["ok"], true,
+        "obscured or unreachable action: {hit_areas}"
+    );
     let result = app
         .run_async_with(
             "const done = arguments[arguments.length - 1];
@@ -423,9 +428,13 @@ async fn capture(app: &RealApp, shots: &Path, name: &str, selector: &str) {
         "axe tested nothing: {result}"
     );
     assert_eq!(result["violations"], serde_json::json!([]), "{result}");
-    let measurements = result["contrastMeasurements"].as_array().expect("contrast measurements");
+    let measurements = result["contrastMeasurements"]
+        .as_array()
+        .expect("contrast measurements");
     assert!(
-        measurements.iter().all(|measurement| measurement["ok"] == true),
+        measurements
+            .iter()
+            .all(|measurement| measurement["ok"] == true),
         "contrast still needs review; overlap is not a pass: {result}"
     );
     // aria-hidden-focus stays in the evidence. The native Tab cycle below
@@ -433,20 +442,29 @@ async fn capture(app: &RealApp, shots: &Path, name: &str, selector: &str) {
 }
 
 async fn quit_focus_stays_inside(app: &RealApp, report: &Path) {
-    let count = app.run_async(
-        "const done = arguments[arguments.length - 1];
+    let count = app
+        .run_async(
+            "const done = arguments[arguments.length - 1];
          done(document.querySelectorAll('[data-testid=\"quit-ask\"] button').length);",
-    ).await.as_u64().expect("quit action count");
+        )
+        .await
+        .as_u64()
+        .expect("quit action count");
     assert!(count >= 2, "quit dialog has no complete action set");
     for _ in 0..(count * 2 + 2) {
         key(app, report, "\t", 48).await;
-        let focused = app.run_async(
-            "const done = arguments[arguments.length - 1];
+        let focused = app
+            .run_async(
+                "const done = arguments[arguments.length - 1];
              const el = document.activeElement;
              done({ ok: !!el?.closest('[data-testid=\"quit-ask\"]')
                && !el.closest('[aria-hidden=\"true\"]'), text: el?.outerHTML });",
-        ).await;
-        assert_eq!(focused["ok"], true, "focus escaped into the hidden shell: {focused}");
+            )
+            .await;
+        assert_eq!(
+            focused["ok"], true,
+            "focus escaped into the hidden shell: {focused}"
+        );
     }
 }
 
@@ -466,7 +484,14 @@ async fn real_app_quit_layout_ipc_failure_stays_open_and_keyboard_cancel_works()
          done({ ok: !!document.querySelector('[data-testid=\"quit-ask\"]') });",
     )
     .await;
-    keyboard_button(&app, &report, "[data-testid=\"quit-ask\"]", "Quit", &control).await;
+    keyboard_button(
+        &app,
+        &report,
+        "[data-testid=\"quit-ask\"]",
+        "Quit",
+        &control,
+    )
+    .await;
     pending(&app).await;
     reject(&app).await;
     app.until_ok(
@@ -484,7 +509,14 @@ async fn real_app_quit_layout_ipc_failure_stays_open_and_keyboard_cancel_works()
     capture(&app, &shots, "quit-layout-ipc-failed", "body").await;
     quit_focus_stays_inside(&app, &report).await;
     // The retained Quit button is the retry; no failed save may remove it.
-    keyboard_button(&app, &report, "[data-testid=\"quit-ask\"]", "Quit", &control).await;
+    keyboard_button(
+        &app,
+        &report,
+        "[data-testid=\"quit-ask\"]",
+        "Quit",
+        &control,
+    )
+    .await;
     pending(&app).await;
     app.until_ok(
         "retry clears the old quit error",
@@ -493,7 +525,14 @@ async fn real_app_quit_layout_ipc_failure_stays_open_and_keyboard_cancel_works()
          done({ ok: !document.querySelector('[data-testid=\"quit-ask\"] [role=\"alert\"]') });",
     )
     .await;
-    keyboard_button(&app, &report, "[data-testid=\"quit-ask\"]", "Cancel", &control).await;
+    keyboard_button(
+        &app,
+        &report,
+        "[data-testid=\"quit-ask\"]",
+        "Cancel",
+        &control,
+    )
+    .await;
     reject(&app).await;
     app.until_ok(
         "Cancel clears the question despite the late rejection",
@@ -557,13 +596,27 @@ async fn real_app_update_layout_ipc_pending_and_failure_allow_keyboard_not_now()
         "[data-testid=\"update-waiting\"]",
     )
     .await;
-    keyboard_button(&app, &report, "[data-testid=\"update-waiting\"]", "Retry", &control).await;
+    keyboard_button(
+        &app,
+        &report,
+        "[data-testid=\"update-waiting\"]",
+        "Retry",
+        &control,
+    )
+    .await;
     pending(&app).await;
     reject(&app).await;
     app.until_ok("retry fails visibly too", WAIT,
         "const done = arguments[arguments.length - 1];
          done({ ok: !!document.querySelector('[data-testid=\"update-waiting\"] [role=\"alert\"]') });").await;
-    keyboard_button(&app, &report, "[data-testid=\"update-waiting\"]", "Not now", &control).await;
+    keyboard_button(
+        &app,
+        &report,
+        "[data-testid=\"update-waiting\"]",
+        "Not now",
+        &control,
+    )
+    .await;
     app.until_ok(
         "failed update cancelled",
         WAIT,

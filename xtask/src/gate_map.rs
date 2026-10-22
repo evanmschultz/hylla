@@ -2816,6 +2816,34 @@ mod tests {
         }
     }
 
+    /// The workspace fmt check in `lint` cannot reach a Tauri crate, so each Tauri clippy block
+    /// checks its crate's formatting first, through xtask's rustfmt proof.
+    #[test]
+    fn the_recipe_format_checks_each_tauri_crate_beside_its_clippy() {
+        let recipe = recipe();
+        for (tier, manifest) in [
+            ("tauri-clippy", "app/src-tauri/Cargo.toml"),
+            ("mobile-clippy", "mobile/src-tauri/Cargo.toml"),
+        ] {
+            let open = format!("if runs {tier}; then\n");
+            let at = recipe
+                .find(&open)
+                .unwrap_or_else(|| panic!("no `{open}` block"));
+            let block = recipe[at + open.len()..].split("\nfi\n").next().unwrap();
+            let wants = format!(
+                "env CARGO_TARGET_DIR=\"$GATE_TARGET\" cargo xtask fmt-manifest {manifest}"
+            );
+            let fmt = block
+                .find(&wants)
+                .unwrap_or_else(|| panic!("the `{tier}` block does not run `{wants}`:\n{block}"));
+            let clippy = block.find("cargo clippy").expect("the block runs clippy");
+            assert!(
+                fmt < clippy,
+                "the `{tier}` fmt check runs after clippy:\n{block}"
+            );
+        }
+    }
+
     /// DL-591 item 3 in the recipe: on a `shared` backend, real-app and e2e run through
     /// `lanes.py gate-tier` and compile nothing; any other backend compiles them. A recipe that
     /// always compiles passes every other suite, so this is what holds the branch.

@@ -180,6 +180,14 @@ pub const TAURI_MANIFESTS: &[(&str, &str)] = &[
     ("app/src-tauri/Cargo.toml", "-tauri"),
 ];
 
+/// Each [`TAURI_MANIFESTS`] entry's formatting check, in the same order, behind the rustfmt proof.
+/// A task takes only the root, so each manifest needs its own; the length is the manifests' own,
+/// so adding a manifest without its check does not compile.
+const TAURI_FMT: [fn(&Path) -> Result<()>; TAURI_MANIFESTS.len()] = [
+    |root| fmt_gate::check_manifest(root, TAURI_MANIFESTS[0].0),
+    |root| fmt_gate::check_manifest(root, TAURI_MANIFESTS[1].0),
+];
+
 /// What both e2e jobs run on. The ingest that seeds the devserver is language-server first, so
 /// the seed needs rust-analyzer.
 const E2E_TOOLS: &[Tool] = &[
@@ -1160,7 +1168,7 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
             Ok(shard) => e2e_steps(root, shard, E2eScope::Full),
             Err(_) => vec![task("e2e shard", e2e_shard_refused)],
         },
-        // Clippy and the rustdoc check here and nowhere else: the lint job's are `--workspace`,
+        // fmt, clippy and the rustdoc check here and nowhere else: the lint job's are `--workspace`,
         // which cannot see a workspace-excluded manifest, so deleting a Tauri crate's composition
         // call leaves a dead `run()` and a green suite. They ride this job because this job
         // already builds both trees.
@@ -1173,7 +1181,12 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                 "cargo",
                 &["fetch", "--locked", "--manifest-path", "Cargo.toml"],
             )];
-            for (manifest, suffix) in TAURI_MANIFESTS {
+            for ((manifest, suffix), fmt) in TAURI_MANIFESTS.iter().zip(TAURI_FMT) {
+                let fmt = task(
+                    &format!("cargo fmt --manifest-path {manifest} -- --check"),
+                    fmt,
+                );
+                out.push(fmt);
                 let lint = &[
                     "clippy",
                     "--locked",
@@ -2673,6 +2686,25 @@ pub(crate) mod tests {
         }
         let l = labels("tauri-suites");
         assert_eq!(unlinted(&l, &excluded), Vec::<String>::new(), "{l:?}");
+    }
+
+    /// `cargo fmt --all` stops at the workspace, so each Tauri crate's formatting is checked by
+    /// name, behind the rustfmt proof, before its clippy.
+    #[test]
+    fn every_workspace_excluded_manifest_is_format_checked_before_its_clippy() {
+        let l = labels("tauri-suites");
+        for m in workspace_excluded() {
+            let fmt = format!("cargo fmt --manifest-path {m} -- --check");
+            let at = l
+                .iter()
+                .position(|s| *s == fmt)
+                .unwrap_or_else(|| panic!("tauri-suites never runs `{fmt}`: {l:?}"));
+            let clippy = l
+                .iter()
+                .position(|s| s.starts_with("cargo clippy ") && s.contains(&m))
+                .expect("every manifest is linted");
+            assert!(at < clippy, "`{fmt}` runs after its clippy: {l:?}");
+        }
     }
 
     /// The workspace rustdoc check is as blind to the Tauri crates as its clippy, so each one is
