@@ -187,7 +187,9 @@ pub struct ConceptGroupDto {
     pub concept_id: String,
     /// The concept's stable slug.
     pub slug: String,
-    /// A human-readable group label.
+    /// A human-readable group label: the concept's slug, the same value as
+    /// `slug`. It is NOT a grounded summary; the concept node holds that as
+    /// its `content`, which this tool does not return.
     pub summary: String,
     /// Every node expressing this concept, scope-filtered.
     pub members: Vec<String>,
