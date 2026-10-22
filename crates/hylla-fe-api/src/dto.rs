@@ -1614,7 +1614,7 @@ pub struct KanbanBoardChanges {
     /// ever held, empty while it has held none. Kept with the reader's copy.
     pub store_id: String,
     /// The fingerprint of every card on the board at `at`, by id and
-    /// `touched_seq` ([`board_digest`](crate::board_sync::board_digest)). A
+    /// `touched_seq` (`board_sync::board_digest`). A
     /// reader that computes another from its own copy has missed something
     /// and reads the board whole.
     pub ids_digest: String,

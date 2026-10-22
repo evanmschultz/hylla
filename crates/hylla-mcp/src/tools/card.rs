@@ -10,7 +10,7 @@
 //! that its author read an item a channel event brought.
 //!
 //! Every change to a card's place, pin, archive, parent, text or look goes through
-//! [`Board`], so it writes the line in the card's thread that every surface
+//! [`Board`](hylla_work::Board), so it writes the line in the card's thread that every surface
 //! writes. A column whose cards are the person's alone is not an agent's: its
 //! cards read as absent, and no agent puts a card there (DL-574 item 3).
 //!
@@ -19,12 +19,12 @@
 //! change to the person's columns needs their yes to exactly that change
 //! (DL-574 item 6).
 //!
-//! Every tool that names a card asks [`reach`] whether the caller reaches it,
+//! Every tool that names a card asks [`reach`](crate::tools::card::reach) whether the caller reaches it,
 //! whether it comes as its own tool or as an item of `hylla_board_batch`: a
 //! card named directly, a new card's parent, and the card a question being
-//! answered hangs on. So a rule placed in [`reach`] binds every one of them.
+//! answered hangs on. So a rule placed in [`reach`](crate::tools::card::reach) binds every one of them.
 //! The orchestrator-only tools still refuse a pinned serve first, and the
-//! agent-only ones refuse an unpinned serve first; [`reach`] decides the card.
+//! agent-only ones refuse an unpinned serve first; [`reach`](crate::tools::card::reach) decides the card.
 //!
 //! A card entering a column declared `needs_human` asks the developer: it
 //! raises an ordinary question about itself on itself and pushes it, so it is
@@ -50,7 +50,7 @@
 //!
 //! The card and the author are PINNED: lagom injects `card_id` and `agent_id`
 //! as fixed arguments, and the serve that hosts the agent carries the same pair
-//! as its [`CardPin`]. The server compares every call against its own pin, so an
+//! as its [`CardPin`](crate::tools::card::CardPin). The server compares every call against its own pin, so an
 //! argument that slipped past the proxy still cannot write as another agent or
 //! onto another card.
 

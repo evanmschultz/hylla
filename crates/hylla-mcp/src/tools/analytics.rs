@@ -133,7 +133,7 @@ pub struct ShortestPathParams {
 pub struct ShortestPathOutput {
     /// Every hop of the shortest directed path, `from` first and `to` last
     /// inclusive, or `None` if no path exists. Unlike `hylla_graph_nav`,
-    /// [`hylla_search::analytics::shortest_path`] carries no per-hop `kind`
+    /// [`hylla_search::analytics::shortest_path()`] carries no per-hop `kind`
     /// this tool could scope-filter on — a caller resolving hop kinds should
     /// follow up with `hylla_node_full` per id.
     pub path: Option<Vec<String>>,

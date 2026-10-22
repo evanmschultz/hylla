@@ -3,7 +3,7 @@
 //!
 //! `hylla-skill` is pure domain logic with no filesystem skill-def loader yet
 //! (`.hylla/skills/*.toml` config-cascade loading is a later build unit,
-//! not this one). This module ships a small, fixed [`BUILTIN_SKILLS`]
+//! not this one). This module ships a small, fixed `BUILTIN_SKILLS`
 //! table instead of inventing a loader outside this unit's file scope: every
 //! entry is a real, valid [`hylla_skill::SkillDef`] TOML, `hylla_skill_list`
 //! reflects it verbatim, and `hylla_skill_run` resolves a request's
@@ -74,7 +74,7 @@ pub(crate) enum SkillToolError {
 /// so that leg recovers it by TYPE — a downcast, still not a string.
 ///
 /// The check leg is ENUMERATED, never universal: recovery reaches only a box
-/// whose concrete type is named here, and [`Tier2CheckRegistry::run_check`]
+/// whose concrete type is named here, and [`Tier2CheckRegistry::run_check`](hylla_skill::CheckRegistry::run_check)
 /// mints that box at three sites. In CODE ORDER: the scope guard boxes a
 /// `String` it formats itself, which carries no storage error to find; the
 /// cross-surface JOIN boxes `hylla_deps::JoinError`; the `GraphCheck` pack

@@ -55,7 +55,7 @@ const EXTRACT_DONE_SEGMENT: &str = "__extract_done__";
 
 /// The deterministic corpus-scope [`NodeId`] of `artifact`'s extract-done
 /// marker: `__corpus__@concepts/__extract_done__/<artifact_id>@<branch>`. Built
-/// under [`corpus_concept_namespace`] so [`hylla_model::NodeCore::validate`]'s
+/// under [`corpus_concept_namespace`] so [`hylla_model::NodeCore::validate`](hylla_model::Validate::validate)'s
 /// AF8 id↔scope check passes for the [`Scope::Corpus`] marker, with the
 /// artifact ref rendered as a trailing segment to keep the marker per-artifact.
 #[must_use]
