@@ -71,6 +71,9 @@
 //!              rule — failed tests from the tool's reports, each timeout (or its whole serial
 //!              group) re-run alone twice, anything else real; `note` prints the verdict's
 //!              `(N flakes re-run: ...)`; `load` prints the machine's load (gate_flakes.rs)
+//!   constitution <check|seal|install|hook> [--root <dir>]: the contributor constitutions and
+//!              skills from constitutions/hylla.json; `install` writes only on a typed `yes`, and
+//!              `hook` is the SessionStart hook that loads the role XTASK_ROLE names (constitution.rs)
 //! ```
 
 mod act;
@@ -80,6 +83,7 @@ mod bench;
 mod cargo_delta;
 mod case_guard;
 mod ci_job;
+mod constitution;
 mod coverage;
 mod dep_hygiene;
 mod dependency_guard;
@@ -174,6 +178,10 @@ fn main() -> Result<()> {
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
         Some("doctor") => doctor::run(&workspace_root()?),
+        Some("constitution") => constitution::run(
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+            workspace_root,
+        ),
         Some("gate-plan") => gate_map::run(
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
@@ -192,7 +200,7 @@ fn main() -> Result<()> {
                  |doctor|gate-plan [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] \
                  | --github-output [--event <e>]] | --backend [--path <p>...]\
                  |gate-flakes <vitest-app|vitest-mobile|e2e|note> --run <dir> [--keep-in <dir>] [-- <args>] \
-                 | gate-flakes load <label>>",
+                 | gate-flakes load <label>|constitution <check|seal|install|hook> [--root <dir>]>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);
@@ -215,6 +223,7 @@ fn ci_steps() -> Vec<CiStep> {
         ("duplicate-deps", dep_hygiene::duplicates),
         ("doc-counts", doc_counts::check),
         ("doc-foundation", doc_foundation::check),
+        ("constitution check", constitution::check),
         ("tool-suites", tool_suites::check),
         ("fmt --check", fmt_gate::check),
         ("clippy -D warnings", |_| {
@@ -499,6 +508,23 @@ mod ci_tests {
             at("unused-dep ignore reasons").is_none(),
             "the reasons check runs inside unused-deps; a second copy runs it twice"
         );
+    }
+
+    /// The constitution document is validated, digest and budget included, on every gate run. It
+    /// reads files only, so it runs with the doc checks, before anything builds.
+    #[test]
+    fn ci_runs_the_constitution_check_before_the_build() {
+        let steps = ci_steps();
+        let at = |label: &str| steps.iter().position(|(l, _)| *l == label);
+        let step = at("constitution check").expect("cargo xtask ci has no constitution check step");
+        assert!(
+            std::ptr::fn_addr_eq(
+                steps[step].1,
+                constitution::check as fn(&Path) -> Result<()>
+            ),
+            "the constitution check step does not run constitution::check"
+        );
+        assert!(step < at("clippy -D warnings").unwrap());
     }
 }
 
