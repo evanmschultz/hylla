@@ -514,7 +514,13 @@ runs gate-tests && step gate-tests env CARGO_TARGET_DIR="$GATE_TARGET" cargo nex
 # misused from outside the crate never executes in the partitions above. Doctests
 # compile as EXTERNAL crates, which is exactly why they are the right instrument
 # for a seam lock and exactly why they are invisible here without this step.
-runs doctests && step doctests env CARGO_TARGET_DIR="$GATE_TARGET" cargo test --doc "${GATE_DOC_SCOPE[@]}"
+# The rustdoc check rides the same scope, under the flags hosted CI's lint job uses
+# (`RUSTDOC_FLAGS` in xtask/src/ci_job.rs): every intra-doc link resolves, private ones included.
+# It reuses the check builds the clippy tier left in GATE_TARGET and writes only its `doc` dir.
+if runs doctests; then
+  step doctests env CARGO_TARGET_DIR="$GATE_TARGET" cargo test --doc "${GATE_DOC_SCOPE[@]}"
+  step rustdoc env CARGO_TARGET_DIR="$GATE_TARGET" RUSTDOCFLAGS="-D warnings --document-private-items -A rustdoc::private_intra_doc_links" cargo doc --locked --all-features --no-deps "${GATE_DOC_SCOPE[@]}"
+fi
 # The plan always skips coverage (DL-591): `cargo xtask ci` and the nightly workflow run it.
 runs coverage && step coverage env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask coverage
 runs size && step size env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask size
@@ -544,12 +550,18 @@ runs vitest-mobile && step vitest-mobile env CARGO_TARGET_DIR="$GATE_TARGET" car
 # THE TWO TAURI CRATES, outside the workspace and so blind to every `--workspace` step. Each runs
 # when the change reaches it through a path dependency. Clippy COMPILES test targets and never
 # RUNS them: a green check over a red suite is measured, so the run is what counts here.
-runs tauri-clippy && step tauri-clippy env CARGO_TARGET_DIR="$GATE_TAURI" cargo clippy --locked \
-  --manifest-path app/src-tauri/Cargo.toml --all-targets -- -D warnings
+if runs tauri-clippy; then
+  step tauri-clippy env CARGO_TARGET_DIR="$GATE_TAURI" cargo clippy --locked \
+    --manifest-path app/src-tauri/Cargo.toml --all-targets -- -D warnings
+  step tauri-rustdoc env CARGO_TARGET_DIR="$GATE_TAURI" RUSTDOCFLAGS="-D warnings --document-private-items -A rustdoc::private_intra_doc_links" cargo doc --locked --manifest-path app/src-tauri/Cargo.toml --no-deps
+fi
 runs tauri-test && step tauri-test env CARGO_TARGET_DIR="$GATE_TAURI" cargo nextest run \
   --manifest-path app/src-tauri/Cargo.toml --no-fail-fast
-runs mobile-clippy && step mobile-clippy env CARGO_TARGET_DIR="$GATE_MOBILE" cargo clippy --locked \
-  --manifest-path mobile/src-tauri/Cargo.toml --all-targets -- -D warnings
+if runs mobile-clippy; then
+  step mobile-clippy env CARGO_TARGET_DIR="$GATE_MOBILE" cargo clippy --locked \
+    --manifest-path mobile/src-tauri/Cargo.toml --all-targets -- -D warnings
+  step mobile-rustdoc env CARGO_TARGET_DIR="$GATE_MOBILE" RUSTDOCFLAGS="-D warnings --document-private-items -A rustdoc::private_intra_doc_links" cargo doc --locked --manifest-path mobile/src-tauri/Cargo.toml --no-deps
+fi
 runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo nextest run --locked \
   --manifest-path mobile/src-tauri/Cargo.toml --no-fail-fast
 # THE REAL-APP FILES TIER (DL-435 item 4): the front end's boundary fakes (`FakeDisk`,

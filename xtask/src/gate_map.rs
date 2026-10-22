@@ -2772,6 +2772,50 @@ mod tests {
         recipe[0].to_owned()
     }
 
+    /// The recipe's rustdoc check runs under the flags hosted CI's lint job uses, with the doctests
+    /// over the reached libraries, and beside each Tauri crate's clippy in that crate's own dir.
+    /// Each tier is asked once, since every `runs` call records its tier as run.
+    #[test]
+    fn the_recipe_runs_the_ruled_rustdoc_check_in_the_doc_and_tauri_tiers() {
+        let recipe = recipe();
+        let flags = crate::ci_job::RUSTDOC_FLAGS;
+        for (tier, dir, doc) in [
+            (
+                "doctests",
+                "GATE_TARGET",
+                "cargo doc --locked --all-features --no-deps \"${GATE_DOC_SCOPE[@]}\"".to_owned(),
+            ),
+            (
+                "tauri-clippy",
+                "GATE_TAURI",
+                "cargo doc --locked --manifest-path app/src-tauri/Cargo.toml --no-deps".to_owned(),
+            ),
+            (
+                "mobile-clippy",
+                "GATE_MOBILE",
+                "cargo doc --locked --manifest-path mobile/src-tauri/Cargo.toml --no-deps"
+                    .to_owned(),
+            ),
+        ] {
+            let open = format!("if runs {tier}; then\n");
+            let at = recipe
+                .find(&open)
+                .unwrap_or_else(|| panic!("no `{open}` block"));
+            let block = recipe[at + open.len()..].split("\nfi\n").next().unwrap();
+            let wants = format!("env CARGO_TARGET_DIR=\"${dir}\" RUSTDOCFLAGS=\"{flags}\" {doc}");
+            assert!(
+                block.contains(&wants),
+                "the `{tier}` block does not run `{wants}`:\n{block}"
+            );
+            assert_eq!(
+                recipe.matches(&format!("runs {tier} ")).count()
+                    + recipe.matches(&format!("runs {tier};")).count(),
+                1,
+                "`{tier}` is asked more than once"
+            );
+        }
+    }
+
     /// DL-591 item 3 in the recipe: on a `shared` backend, real-app and e2e run through
     /// `lanes.py gate-tier` and compile nothing; any other backend compiles them. A recipe that
     /// always compiles passes every other suite, so this is what holds the branch.
