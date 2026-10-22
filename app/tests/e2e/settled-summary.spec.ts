@@ -266,6 +266,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "kanban.spec.ts": "not-readiness",
   "keyring-toast.spec.ts": "not-readiness",
   "launch-command-dialog.spec.ts": "not-readiness",
+  "listen-refused.spec.ts": "not-readiness",
   "mount/boardFinder.tsx": "not-readiness",
   // Mounts a card's files with a stand-in desk; it reads no renderer state.
   "mount/cardFiles.tsx": "not-readiness",

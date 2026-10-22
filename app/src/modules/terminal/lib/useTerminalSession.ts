@@ -70,6 +70,10 @@ import {
 } from "./startOnDesktop";
 import { noteTerminalActivity } from "./terminalNames";
 import "../block/block.css";
+import {
+  ListenRefused,
+  sayListenRefused,
+} from "@/modules/notices/listenRefused";
 import { ensureAgentActivityListener, isAgentActivePty } from "./agentActivity";
 import {
   acquireSlot,
@@ -634,12 +638,12 @@ function onLeafCommandState(leafId: number, running: boolean): void {
   }
 }
 
-ensureAgentActivityListener((ptyId) => {
+function onAgentRunExited(ptyId: number): void {
   const leafId = leafIdForPty(ptyId);
   if (leafId === null) return;
   const s = sessions.get(leafId);
   if (s) scheduleHiddenRelease(leafId, s);
-});
+}
 
 /**
  * Why typing sent now would reach no shell, or null when it would. The
@@ -1026,7 +1030,17 @@ function ensureLostListener(): void {
       e.payload.unchecked === true,
     ),
   ).catch((e: unknown) => {
-    console.error("[hylla] a lost shell will not be heard:", e);
+    sayListenRefused(
+      new ListenRefused(
+        PTY_LOST_EVENT,
+        "a lost shell will not be heard",
+        {
+          title: "Hylla cannot hear when a shell is lost.",
+          body: "If a shell is lost, its terminal will not say so or offer a new one.",
+        },
+        e,
+      ),
+    );
   });
 }
 
@@ -2106,6 +2120,10 @@ function attachSession(
   s.container = container;
 
   if (s.visibleNow) bindLeafToSlot(leafId, s);
+  // A mirrored terminal's id is the desktop's, and the desktop sends its
+  // agent runs over the link, so every terminal hears them; only a local
+  // shell can be lost here.
+  ensureAgentActivityListener(onAgentRunExited);
   if (!s.remote) ensureLostListener();
 
   if (!s.pty && !s.ptyOpening && !s.shellExited) {
