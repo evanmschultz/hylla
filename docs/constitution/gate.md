@@ -285,9 +285,10 @@ keeps the slot; queue output and timeout errors name the PIDs with that slot fil
 
 **THE MAP IS `cargo xtask gate-plan` (`xtask/src/gate_map.rs`).** The recipe below asks it once
 and runs only what it selects.
-- **What it compares:** the tree, untracked files included, against the merge-base of
-  `GATE_BASE`. Unset, that is the upstream, else `origin/main`: for a push, the pushed range. A
-  lane sets `GATE_BASE=main`.
+- **What it compares:** the tracked tree against the merge-base of `GATE_BASE`. Unset, that is
+  the upstream, else `origin/main`: for a push, the pushed range. A lane sets `GATE_BASE=main`.
+  An untracked file is never pushed, so it never widens the plan: each one is named as
+  "untracked: … not pushed, not gated; commit it to gate it".
 - **How it selects:** `RULES` maps path shapes to tiers. A path inside a Rust package selects it
   and every package that depends on it through a path dependency, in all three Cargo graphs
   (`cargo metadata`). `READS` adds the files a package's tests read from outside it. A front-end

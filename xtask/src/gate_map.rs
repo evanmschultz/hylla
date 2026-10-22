@@ -1772,19 +1772,28 @@ pub fn report(
     out
 }
 
-/// Every path that differs from `base`: committed, staged, unstaged, and untracked but not
-/// ignored. A lane's new file is never staged, so leaving untracked files out would under-test.
+/// Every tracked path that differs from `base`: committed, staged and unstaged. An untracked
+/// file is never pushed, so it never widens the plan; [`untracked_paths`] names it instead.
+/// Every gate runs on a committed tree, where a lane's new files are tracked.
 pub fn changed_paths(root: &Path, base: &str) -> Result<Vec<String>> {
-    let mut set: BTreeSet<String> = ci_job::changed_files(root, &[base])?.into_iter().collect();
+    let set: BTreeSet<String> = ci_job::changed_files(root, &[base])?.into_iter().collect();
+    Ok(set.into_iter().collect())
+}
+
+/// Every untracked file git does not ignore: not pushed, so not gated.
+pub fn untracked_paths(root: &Path) -> Result<Vec<String>> {
     let untracked = ci_job::git(root, &["ls-files", "--others", "--exclude-standard"])?
         .context("`git ls-files --others --exclude-standard` failed")?;
-    set.extend(
-        untracked
-            .lines()
-            .filter(|l| !l.is_empty())
-            .map(str::to_owned),
-    );
-    Ok(set.into_iter().collect())
+    Ok(untracked
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+/// The warning for one untracked file.
+fn untracked_warning(path: &str) -> String {
+    format!("gate-plan: untracked: {path}: not pushed, not gated; commit it to gate it")
 }
 
 const USAGE: &str = "usage: cargo xtask gate-plan [--base <rev>] [--path <p>...] \
@@ -2039,6 +2048,11 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             (label, changed.len(), p)
         }
     };
+    if paths.is_empty() && event.is_none() {
+        for path in untracked_paths(root)? {
+            eprintln!("{}", untracked_warning(&path));
+        }
+    }
     let mut scope = stamp_scope(&pkgs, &p, &resolved_base);
     // Only the shell plan executes shared binaries from the base tip, not its merge-base.
     let backend_commit = if shell_out {
@@ -4208,6 +4222,90 @@ mod tests {
         assert!(
             line.contains("${GATE_HEAVY:+--heavy \"$GATE_HEAVY\"}"),
             "{line}"
+        );
+    }
+
+    /// A repo on `main` with one commit, then a `work` branch: `git` runs in it with a fixed
+    /// identity, and fails the test on any error.
+    fn branch_repo() -> (tempfile::TempDir, impl Fn(&[&str])) {
+        let d = tempfile::tempdir().unwrap();
+        let repo = d.path().to_owned();
+        let git = move |args: &[&str]| {
+            let o = Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .output()
+                .unwrap();
+            assert!(
+                o.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&o.stderr)
+            );
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::create_dir(d.path().join("docs")).unwrap();
+        std::fs::write(d.path().join("docs/notes.md"), "a\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "one"]);
+        git(&["checkout", "-q", "-b", "work"]);
+        (d, git)
+    }
+
+    /// The guide no map rule names: tracked, it alone runs every tier.
+    const PASTED: &str = "OpenRouter Claude Code Guide.md";
+
+    /// A file pasted into the checkout and never added is never pushed, so it never widens
+    /// the plan: the plan is the one the pushed change makes alone.
+    #[test]
+    fn an_untracked_file_never_widens_the_plan() {
+        let (d, git) = branch_repo();
+        let repo = d.path();
+        std::fs::write(repo.join("docs/notes.md"), "b\n").unwrap();
+        git(&["commit", "-q", "-am", "docs"]);
+        std::fs::write(repo.join(PASTED), "pasted\n").unwrap();
+        let pkgs = real();
+        let (_, changed, p) = plan_since(repo, &pkgs, Some("main")).unwrap();
+        assert_eq!(changed, vec!["docs/notes.md".to_owned()]);
+        assert_eq!(p.everything, None, "{:?}", p.routes);
+        assert_eq!(p.everything, of(&pkgs, &["docs/notes.md"]).everything);
+    }
+
+    /// The untracked file is named, with what that means, and an ignored one is not.
+    #[test]
+    fn an_untracked_file_is_named_and_an_ignored_one_is_not() {
+        let (d, git) = branch_repo();
+        let repo = d.path();
+        std::fs::write(repo.join(".gitignore"), "*.log\n").unwrap();
+        git(&["add", ".gitignore"]);
+        git(&["commit", "-q", "-m", "ignore"]);
+        std::fs::write(repo.join(PASTED), "pasted\n").unwrap();
+        std::fs::write(repo.join("build.log"), "ignored\n").unwrap();
+        assert_eq!(untracked_paths(repo).unwrap(), vec![PASTED.to_owned()]);
+        assert_eq!(
+            untracked_warning(PASTED),
+            format!("gate-plan: untracked: {PASTED}: not pushed, not gated; commit it to gate it")
+        );
+    }
+
+    /// The control: the same file committed is in the push, and, named by no rule, it runs
+    /// every tier.
+    #[test]
+    fn a_tracked_file_no_rule_names_still_runs_every_tier() {
+        let (d, git) = branch_repo();
+        let repo = d.path();
+        std::fs::write(repo.join(PASTED), "pasted\n").unwrap();
+        git(&["add", PASTED]);
+        git(&["commit", "-q", "-m", "guide"]);
+        let (_, changed, p) = plan_since(repo, &real(), Some("main")).unwrap();
+        assert_eq!(changed, vec![PASTED.to_owned()]);
+        assert!(
+            p.everything.as_deref().is_some_and(|w| w.contains(PASTED)),
+            "{:?}",
+            p.everything
         );
     }
 
