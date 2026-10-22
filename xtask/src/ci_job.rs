@@ -166,9 +166,9 @@ const CARGO_SHEAR: Tool = Tool {
 /// in ci.yml installs. Reports, not OnPath: a suite green under another interpreter proves
 /// nothing about CI's.
 pub const PYTHON: Tool = Tool {
-    what: "python3 3.14.8",
-    probe: Probe::Reports("python3", &["--version"], "Python 3.14.8"),
-    hint: "install CPython 3.14.8, the version .github/workflows/ci.yml pins (DL-533), and put \
+    what: "python3 3.14.9",
+    probe: Probe::Reports("python3", &["--version"], "Python 3.14.9"),
+    hint: "install CPython 3.14.9, the version .github/workflows/ci.yml pins (DL-533), and put \
            it first on PATH as python3",
 };
 
