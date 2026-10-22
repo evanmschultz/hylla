@@ -492,6 +492,15 @@ pub const RULES: &[Rule] = &[
         why: "the Playwright warm-entry controls and expiry probes",
     },
     Rule {
+        pat: Pat::File("app/tests/fixture-bound-protocol.json"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRelated(Project::App),
+            PackageAt("xtask/"),
+        ],
+        why: "the fixture timeout protocol shared by app tests and the compiled gate classifier",
+    },
+    Rule {
         pat: Pat::Under("app/tests/"),
         effects: &[T(Tier::FrontendStatic), VitestRelated(Project::App)],
         why: "app tests run by vitest",
@@ -3400,6 +3409,23 @@ mod tests {
             let plan = of(&pkgs, &[file]);
             assert!(run_set(&plan).contains("e2e"), "{file}");
         }
+    }
+
+    #[test]
+    fn fixture_bound_protocol_changes_run_app_and_xtask_tests() {
+        let pkgs = real();
+        let file = "app/tests/fixture-bound-protocol.json".to_owned();
+        let plan = plan_with(
+            &pkgs,
+            std::slice::from_ref(&file),
+            &[],
+            &RootDelta::unknown("not compared"),
+            None,
+        );
+        assert!(plan.everything.is_none(), "{:?}", plan.everything);
+        assert!(ws_names(&pkgs, &plan).contains("xtask"));
+        assert!(run_set(&plan).contains("frontend-static"));
+        assert!(matches!(plan.app, Vitest::Related(ref paths) if paths.contains(&file)));
     }
 
     #[test]
