@@ -1478,6 +1478,18 @@ pub struct CardStateOutput {
     pub needs_you: Option<NeedsYouOutput>,
 }
 
+/// A move's operation result, separate from the card version's authorship.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CardMoveOutput {
+    /// The card version after the move.
+    #[serde(flatten)]
+    pub state: CardStateOutput,
+    /// Who requested this move, including a no-op.
+    pub actor: String,
+    /// Whether the move wrote a column change or an order and thread line.
+    pub changed: bool,
+}
+
 /// One declared column as an agent reads it.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ColumnDto {
@@ -2223,7 +2235,9 @@ impl CardBatchItem {
 pub enum BatchItemResult {
     /// A created card, question, comment or outcome.
     Written(CardWriteOutput),
-    /// A moved, archived or unarchived card.
+    /// A move, including an explicit no-op.
+    Moved(CardMoveOutput),
+    /// An archived or unarchived card.
     State(CardStateOutput),
     /// Files attached to a card or to something on it.
     Attached(CardAttachOutput),
@@ -4538,7 +4552,7 @@ impl HyllaServer {
             BoardStep::Move(step) => self
                 .apply_move(work, plan, step)
                 .await
-                .map(BatchItemResult::State),
+                .map(BatchItemResult::Moved),
             BoardStep::Archive(step) => self
                 .apply_archive(work, step)
                 .await
@@ -4645,7 +4659,7 @@ impl HyllaServer {
         work: &WorkGraph,
         plan: &mut BoardPlan,
         step: MoveStep,
-    ) -> Result<CardStateOutput, CardToolError> {
+    ) -> Result<CardMoveOutput, CardToolError> {
         const TOOL: &str = "hylla_card_move";
         let refuse = |source| CardToolError::refused_or_work(TOOL, source);
         let card = self.existing_card(work, TOOL, &step.card_key).await?;
@@ -4665,7 +4679,7 @@ impl HyllaServer {
         self.plan_columns(plan, TOOL).await?;
         let moved = self
             .board_for(TOOL)?
-            .place(&card, &step.author, &step.column, step.position)
+            .place_outcome(&card, &step.author, &step.column, step.position)
             .await
             .map_err(|source| CardToolError::board(TOOL, source))?;
         let needs_you = match asking {
@@ -4677,14 +4691,18 @@ impl HyllaServer {
                     notify,
                     &step.card_key,
                     &step.column,
-                    &moved,
+                    &moved.card,
                     step.author,
                 )
                 .await?,
             ),
             None => None,
         };
-        Ok(card_state(step.card_key, moved, needs_you))
+        Ok(CardMoveOutput {
+            actor: moved.actor.as_str().to_owned(),
+            changed: moved.changed,
+            state: card_state(step.card_key, moved.card, needs_you),
+        })
     }
 
     async fn apply_archive(
@@ -4843,7 +4861,7 @@ impl HyllaServer {
     pub(crate) async fn run_card_move(
         &self,
         params: CardMoveParams,
-    ) -> Result<CardStateOutput, CardToolError> {
+    ) -> Result<CardMoveOutput, CardToolError> {
         const TOOL: &str = "hylla_card_move";
         self.refuse_pinned(TOOL)?;
         let work = self.work_for(TOOL)?;
@@ -6915,7 +6933,7 @@ impl HyllaServer {
     async fn hylla_card_move_tool(
         &self,
         Parameters(params): Parameters<CardMoveParams>,
-    ) -> Result<Json<CardStateOutput>, rmcp::ErrorData> {
+    ) -> Result<Json<CardMoveOutput>, rmcp::ErrorData> {
         self.run_card_move(params)
             .await
             .map(Json)

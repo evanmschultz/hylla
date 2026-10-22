@@ -1974,6 +1974,19 @@ pub struct CardChangeOutcome {
     pub colour: Option<String>,
 }
 
+/// A move keeps the card state separate from the person who requested it,
+/// because a no-op preserves the existing card version and its author.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardMoveOutcome {
+    /// The card state, kept at the top level on the wire for existing clients.
+    #[serde(flatten)]
+    pub card: CardChangeOutcome,
+    /// Who requested the move, even when it wrote nothing.
+    pub actor: String,
+    /// Whether the move wrote a column change or an order.
+    pub changed: bool,
+}
+
 /// The person makes a board card, with any files they added in the composer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

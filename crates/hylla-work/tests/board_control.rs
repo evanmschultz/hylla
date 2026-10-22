@@ -61,6 +61,10 @@ fn agent() -> Author {
 }
 
 async fn card(s: &Stores, key: &str, column: &str) -> WorkNode {
+    card_by(s, key, column, agent()).await
+}
+
+async fn card_by(s: &Stores, key: &str, column: &str, author: Author) -> WorkNode {
     let columns = board_columns(&s.settings)
         .await
         .expect("columns")
@@ -70,7 +74,7 @@ async fn card(s: &Stores, key: &str, column: &str) -> WorkNode {
         .create_card(
             NewCard {
                 key: key.to_owned(),
-                author: agent(),
+                author,
                 title: format!("Card {key}"),
                 column: column.to_owned(),
                 body: format!("text of {key}"),
@@ -392,6 +396,308 @@ async fn a_move_lands_where_asked_and_writes_a_line_that_reaches_the_orchestrato
         .await
         .expect("same place");
     assert_eq!(s.work.high_water().await.expect("mark"), before);
+}
+
+#[derive(Clone, Copy)]
+enum PlacementCase {
+    CrossColumn,
+    Reorder,
+    Noop,
+}
+
+async fn placement_authors(prior: &str, mover: &str, case: PlacementCase) {
+    let mut s = stores().await;
+    s.work = s.work.with_author_ids(s.settings.clone());
+    let board = Board::new(&s.work, &s.settings);
+    let prior = Author::new(prior).expect("prior author");
+    let mover = Author::new(mover).expect("mover");
+    let a = card_by(&s, "authored", "backlog", prior.clone()).await;
+    let b = card(&s, "beside", "backlog").await;
+    let ready = card(&s, "destination", "ready").await;
+    let prior = s.work.identified(prior).await.expect("prior identity");
+    let mover = s.work.identified(mover).await.expect("mover identity");
+    assert_eq!(a.author, prior);
+    uuid::Uuid::parse_str(prior.id().expect("prior identity UUID")).expect("valid prior UUID");
+    uuid::Uuid::parse_str(mover.id().expect("mover identity UUID")).expect("valid mover UUID");
+    assert_ne!(prior.id(), mover.id());
+
+    // An existing order makes a reorder prove replacement, not just creation.
+    board
+        .place(&b, &prior, "backlog", Some(1))
+        .await
+        .expect("establish prior author's order");
+    assert_eq!(order_of(&s, "backlog").await, [a.id.clone(), b.id.clone()]);
+    let before = now(&s, &a).await;
+    let history_before = board.history(&a.id).await.expect("history before");
+    let order_before = s.work.column_order("backlog").await.expect("order before");
+    let shown_before = board.order().await.expect("shown order before");
+    let head = s.work.head().await.expect("head before");
+    let thread_before = head.sources_into(&a.id, WorkEdgeKind::On);
+    let lines_before = lines(&s, &a).await;
+    let mark_before = s.work.high_water().await.expect("mark before");
+    let (column, position) = match case {
+        PlacementCase::CrossColumn => ("ready", Some(1)),
+        PlacementCase::Reorder => ("backlog", Some(1)),
+        PlacementCase::Noop => ("backlog", Some(0)),
+    };
+    let outcome = board
+        .place_outcome(&before, &mover, column, position)
+        .await
+        .expect("place as distinct mover");
+    let after = now(&s, &a).await;
+    assert_eq!(
+        outcome.card, after,
+        "returned version is the stored version"
+    );
+    assert_eq!(outcome.actor, mover);
+    assert_eq!(outcome.changed, !matches!(case, PlacementCase::Noop));
+    let history_after = board.history(&a.id).await.expect("history after");
+    let order_after = s.work.column_order("backlog").await.expect("order after");
+    let said = lines(&s, &a).await;
+    match case {
+        PlacementCase::CrossColumn => {
+            assert_eq!(after.id, before.id);
+            assert_ne!(after.uuid, before.uuid);
+            assert_eq!(after.author, mover);
+            assert_eq!(after.column.as_deref(), Some("ready"));
+            assert_eq!(history_after.len(), history_before.len() + 1);
+            assert!(
+                history_after
+                    .iter()
+                    .any(|v| v.node.uuid == before.uuid && v.node.author == prior)
+            );
+            assert!(
+                history_after
+                    .iter()
+                    .any(|v| v.node == after && v.window.version_end.is_none())
+            );
+            assert_eq!(order_of(&s, "backlog").await, std::slice::from_ref(&b.id));
+            assert_eq!(
+                order_of(&s, "ready").await,
+                [ready.id.clone(), a.id.clone()]
+            );
+            assert_eq!(said.len(), lines_before.len() + 1);
+            let line = said.last().expect("move line");
+            assert_eq!(line.author, mover);
+            assert_eq!(
+                line.change,
+                Some(BoardChange::Moved {
+                    from: "backlog".to_owned(),
+                    to: "ready".to_owned(),
+                    position: Some(1),
+                    revealed: false,
+                    concealed: false,
+                })
+            );
+            let destination = s
+                .work
+                .column_order("ready")
+                .await
+                .expect("destination order")
+                .expect("stored");
+            assert_eq!(destination.author, mover);
+        }
+        PlacementCase::Reorder => {
+            // A placement changes the order and its line, not the card version.
+            assert_eq!(after, before);
+            assert_eq!(after.author, prior);
+            assert_eq!(history_after, history_before);
+            assert_eq!(order_of(&s, "backlog").await, [b.id.clone(), a.id.clone()]);
+            assert_eq!(said.len(), lines_before.len() + 1);
+            let line = said.last().expect("reorder line");
+            assert_eq!(line.author, mover);
+            assert_eq!(
+                line.change,
+                Some(BoardChange::Reordered {
+                    column: "backlog".to_owned(),
+                    position: 1,
+                })
+            );
+        }
+        PlacementCase::Noop => {
+            assert_eq!(after, before);
+            assert_eq!(after.author, prior);
+            assert_eq!(s.work.high_water().await.expect("mark after"), mark_before);
+            assert_eq!(history_after, history_before);
+            assert_eq!(order_after, order_before);
+            assert_eq!(
+                board.order().await.expect("shown order after").columns,
+                shown_before.columns
+            );
+            assert_eq!(said, lines_before);
+            assert_eq!(
+                s.work
+                    .head()
+                    .await
+                    .expect("head after")
+                    .sources_into(&a.id, WorkEdgeKind::On),
+                thread_before
+            );
+        }
+    }
+    if !matches!(case, PlacementCase::Noop) {
+        let old = order_before.expect("prior order");
+        let new = order_after.expect("changed order");
+        assert_ne!(new.uuid, old.uuid);
+        assert_ne!(new.order, old.order);
+        assert_eq!(new.author, mover);
+        assert!(s.work.high_water().await.expect("mark after") > mark_before);
+    }
+
+    let root = Utf8PathBuf::from_path_buf(s._dir.path().to_path_buf()).expect("utf8");
+    let reopened = WorkGraph::open_at(&root.join("work.db"), &cascade())
+        .await
+        .expect("independent work adapter");
+    let settings = SettingsDb::open(root.join("settings.db"))
+        .await
+        .expect("independent settings adapter");
+    let persisted = Board::new(&reopened, &settings);
+    assert_eq!(reopened.node(&a.id).await.expect("persisted card"), after);
+    assert_eq!(
+        persisted.history(&a.id).await.expect("persisted history"),
+        history_after
+    );
+    assert_eq!(
+        persisted.order().await.expect("persisted order").columns,
+        board.order().await.expect("writer order").columns
+    );
+    assert_eq!(
+        reopened.high_water().await.expect("persisted mark"),
+        s.work.high_water().await.expect("writer mark")
+    );
+    for column in ["backlog", "ready"] {
+        assert_eq!(
+            reopened
+                .column_order(column)
+                .await
+                .expect("persisted order node"),
+            s.work
+                .column_order(column)
+                .await
+                .expect("writer order node")
+        );
+    }
+    let reader_head = reopened.head().await.expect("reader head");
+    let writer_head = s.work.head().await.expect("writer head");
+    let thread = writer_head.sources_into(&a.id, WorkEdgeKind::On);
+    assert_eq!(reader_head.sources_into(&a.id, WorkEdgeKind::On), thread);
+    for id in thread {
+        assert_eq!(
+            reader_head.node(&id).expect("persisted entry"),
+            writer_head.node(&id).expect("writer entry")
+        );
+    }
+}
+
+#[tokio::test]
+async fn cross_column_builder_prior_orchestrator_mover() {
+    placement_authors("builder", "orchestrator", PlacementCase::CrossColumn).await;
+}
+
+#[tokio::test]
+async fn cross_column_orchestrator_prior_builder_mover() {
+    placement_authors("orchestrator", "builder", PlacementCase::CrossColumn).await;
+}
+
+#[tokio::test]
+async fn reorder_builder_prior_orchestrator_mover() {
+    placement_authors("builder", "orchestrator", PlacementCase::Reorder).await;
+}
+
+#[tokio::test]
+async fn reorder_orchestrator_prior_builder_mover() {
+    placement_authors("orchestrator", "builder", PlacementCase::Reorder).await;
+}
+
+#[tokio::test]
+async fn noop_builder_prior_orchestrator_mover() {
+    placement_authors("builder", "orchestrator", PlacementCase::Noop).await;
+}
+
+#[tokio::test]
+async fn noop_orchestrator_prior_builder_mover() {
+    placement_authors("orchestrator", "builder", PlacementCase::Noop).await;
+}
+
+async fn stale_placement_noop(case: &str) {
+    let s = stores().await;
+    let path = Utf8PathBuf::from_path_buf(s._dir.path().join("work.db")).expect("utf8");
+    let second = WorkGraph::open_at(&path, &cascade()).await.expect("second");
+    let board = Board::new(&s.work, &s.settings);
+    let other = Board::new(&second, &s.settings);
+    let made = card(&s, "stale-noop", "backlog").await;
+    let stale = if case == "archived" {
+        board.archive(&made, &agent(), true).await.expect("archive")
+    } else {
+        made
+    };
+    let current = match case {
+        "no-position" => other
+            .place(&stale, &developer(), "ready", None)
+            .await
+            .expect("other move"),
+        "archived" => other
+            .archive(&stale, &developer(), false)
+            .await
+            .expect("other restore"),
+        "same-position" => other
+            .pin(&stale, &developer(), true)
+            .await
+            .expect("other pin"),
+        _ => unreachable!("test case"),
+    };
+    let before = s.work.high_water().await.expect("mark before");
+    let history = board.history(&stale.id).await.expect("history before");
+    let orders = board.order().await.expect("orders before").columns;
+    let thread = lines(&s, &stale).await;
+    let position = (case != "no-position").then_some(0);
+    let result = board
+        .place_outcome(&stale, &agent(), "backlog", position)
+        .await;
+    assert_eq!(s.work.high_water().await.expect("mark after"), before);
+    assert_eq!(now(&s, &stale).await, current);
+    assert_eq!(
+        board.history(&stale.id).await.expect("history after"),
+        history
+    );
+    assert_eq!(board.order().await.expect("orders after").columns, orders);
+    assert_eq!(lines(&s, &stale).await, thread);
+    assert!(
+        matches!(&result, Err(BoardControlError::Work(e)) if matches!(**e, WorkError::Drift { .. })),
+        "a stale apparent no-op must report drift: {result:?}"
+    );
+}
+
+#[tokio::test]
+async fn stale_placement_noop_without_position_is_drift() {
+    stale_placement_noop("no-position").await;
+}
+
+#[tokio::test]
+async fn stale_placement_noop_archived_is_drift() {
+    stale_placement_noop("archived").await;
+}
+
+#[tokio::test]
+async fn stale_placement_noop_same_position_is_drift() {
+    stale_placement_noop("same-position").await;
+}
+
+#[tokio::test]
+async fn archived_placement_noop_keeps_actor_and_writes_nothing() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let made = card(&s, "archived-noop", "backlog").await;
+    let archived = board.archive(&made, &agent(), true).await.expect("archive");
+    let before = s.work.high_water().await.expect("mark before");
+    let outcome = board
+        .place_outcome(&archived, &developer(), "backlog", Some(0))
+        .await
+        .expect("no-op");
+    assert_eq!(outcome.card, archived);
+    assert_eq!(outcome.actor, developer());
+    assert!(!outcome.changed);
+    assert_eq!(s.work.high_water().await.expect("mark after"), before);
 }
 
 /// Drafts are the person's: moving into Drafts sends one line, moving among
