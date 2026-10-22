@@ -766,6 +766,36 @@ describe("useTerminalSession remote leaf", () => {
     expect([term.cols, term.rows]).toEqual([100, 30]);
   });
 
+  it("malformed resize metadata cannot shift replay byte offsets", async () => {
+    const { leafId, desktop } = await mountRemote();
+    const narrow = `P> ${"abcdefghijklmnopqrstuvwxyz0"} \r\x1b[Krest-of-line\r\n`;
+    const wide = "P> echo wide\r\nwide\r\n";
+    desktop.send({ kind: "size", cols: 100, rows: 30 });
+    desktop.send({ kind: "replay-begin", truncated: false });
+    desktop.sendRaw({ replay: "sizes", sizes: [[0, 30, 24]] });
+    desktop.sendRaw({ replay: "sizes", sizes: [[0, 30, null]] });
+    desktop.sendRaw({ replay: "sizes", sizes: [[narrow.length, 100, 30]] });
+    desktop.send({ kind: "output", data: bytes(narrow + wide) });
+    desktop.send({ kind: "replay-end" });
+    const term = termOf(leafId);
+    await term.flush();
+    expect(bufferText(term.term).split("\n").slice(0, 4)).toEqual([
+      "P> abcdefghijklmnopqrstuvwxyz0",
+      "rest-of-line",
+      "P> echo wide",
+      "wide",
+    ]);
+    expect(bufferText(term.term)).toContain("Resize history entry 0");
+    desktop.send({ kind: "output", data: bytes("LIVE-AFTER-WARNING\r\n") });
+    await term.flush();
+    const text = bufferText(term.term);
+    expect(text).toContain("LIVE-AFTER-WARNING");
+    expect(text.indexOf("LIVE-AFTER-WARNING")).toBeGreaterThan(
+      text.indexOf("Resize history entry 0"),
+    );
+    expect([term.cols, term.rows]).toEqual([100, 30]);
+  });
+
   // A loaded machine makes xterm stop parsing between parts and finish later.
   // The grid's own lock to the desktop's size must not run in that gap, or the
   // narrow part is read at the wide size and its first row is erased.
