@@ -76,6 +76,11 @@ jobs:
                   echo "free after cleanup: ${FREE_GB}GB"
                   test "${FREE_GB}" -ge 25
 
+            # The terminal-session tests start /bin/zsh, the shell the desktop
+            # runs on macOS; ubuntu-24.04 ships without it.
+            - name: Install zsh
+              run: sudo apt-get update && sudo apt-get install -y zsh
+
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
