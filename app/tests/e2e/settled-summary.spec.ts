@@ -238,6 +238,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "fixtures/make-ask-first.py": "not-readiness",
   "fixtures/make-twelve-pages.py": "not-readiness",
   "fixtures/reload-control.html": "not-readiness",
+  // Builds a PDF naming the standard 14 fonts; it reads no renderer state.
+  "fixtures/standard14Pdf.ts": "not-readiness",
   "fixtures/twelve-pages.pdf": "not-readiness",
   "fold-bars.ts": "not-readiness",
   "fonts.spec.ts": "not-readiness",

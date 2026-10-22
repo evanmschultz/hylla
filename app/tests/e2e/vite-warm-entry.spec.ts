@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 import { FixtureBoundExpired } from "../fixture-bound";
-import { nestedRunFailure } from "../nested-runner";
+import { nestedEnv, nestedRunFailure } from "../nested-runner";
 import { stopOwnedProcess, withinBound } from "../owned-process";
 import { freePort } from "./phone-vite";
 
@@ -19,6 +20,9 @@ async function nestedProbe(
 ): Promise<Error | null> {
   const app = path.resolve(import.meta.dirname, "../..");
   const report = info.outputPath(`nested-${probe}-report.json`);
+  // The gate names its own JSON report in this variable; a nested run must
+  // write neither there nor anywhere but its own path.
+  const outer = info.outputPath(`outer-${probe}-report.json`);
   const output: string[] = [];
   const cli = fileURLToPath(import.meta.resolve("@playwright/test/cli"));
   const child = spawn(
@@ -31,12 +35,13 @@ async function nestedProbe(
     ],
     {
       cwd: app,
-      env: {
+      env: nestedEnv({
         ...process.env,
+        PLAYWRIGHT_JSON_OUTPUT_FILE: outer,
         HYLLA_NESTED_PROBE: probe,
         HYLLA_WARM_PROBE_REPORT: report,
         HYLLA_WARM_PROBE_OUTPUT: info.outputPath(`nested-${probe}-output`),
-      },
+      }),
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     },
@@ -52,6 +57,10 @@ async function nestedProbe(
   });
   try {
     const result = await withinBound(exited, 20_000, `nested ${probe} probe`);
+    expect(
+      existsSync(outer),
+      "the nested run wrote the outer run's report",
+    ).toBe(false);
     return nestedRunFailure(result, report, output.join(""));
   } finally {
     await stopOwnedProcess(child, exited);
@@ -252,7 +261,7 @@ test("setup holds workers behind the real Vite entry response", async ({}, info)
       port,
     });
     const origin = `http://127.0.0.1:${port}`;
-    const env = { ...process.env };
+    const env = nestedEnv({ ...process.env });
     // Exercise the no-DB early-return path without letting nested teardown
     // remove the outer runner's pinned binaries or touch its seeded databases.
     for (const key of [
