@@ -37,6 +37,28 @@ const SPECS: [(&str, Writer); 6] = [
     ("tests/real-app/board-control.test.ts", Writer::Orchestrator),
 ];
 
+/// Specs never start on a page WebKit counts as hidden: they would fail one
+/// after another on popovers that never leave, and say nothing of why.
+#[test]
+fn a_page_that_is_not_visible_is_refused_before_any_spec() {
+    for state in [
+        serde_json::json!("hidden"),
+        serde_json::json!("prerender"),
+        serde_json::Value::Null,
+    ] {
+        let refusal = real_app::hidden_page_refusal("t", &state).expect("refused");
+        assert!(
+            refusal.starts_with("t: NOT RUN: the test app's page is not visible"),
+            "{refusal}"
+        );
+        assert!(refusal.contains(&state.to_string()), "{refusal}");
+    }
+    assert_eq!(
+        real_app::hidden_page_refusal("t", &serde_json::json!("visible")),
+        None
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_board_specs_pass_against_the_real_desktop() {
