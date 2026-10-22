@@ -294,12 +294,36 @@ const TIMEOUT_TEARDOWN: &str = "Target page, context or browser has been closed"
 /// timeout. A soft assertion's wrong value beside a timeout makes the attempt real. Under
 /// `timedOut`, the call the timeout's teardown cut short ([`TIMEOUT_TEARDOWN`]) is part of it.
 pub fn classify_playwright(status: &str, errors: &[String]) -> Cause {
+    let runner_budgets: Vec<String> = if status == "timedOut" {
+        errors
+            .iter()
+            .filter_map(|error| {
+                let line = first_line(&strip_ansi(error));
+                let words = line.strip_prefix("Error: ").unwrap_or(&line);
+                let count = words
+                    .strip_prefix("Test timeout of ")?
+                    .strip_suffix("ms exceeded.")?;
+                (!count.is_empty() && count.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| words.to_owned())
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let signals: Vec<Option<Signal>> = errors
         .iter()
         .map(|e| {
             playwright_signal(e).or_else(|| {
-                (status == "timedOut" && strip_ansi(e).contains(TIMEOUT_TEARDOWN))
-                    .then_some(Signal::StatusTimedOut)
+                let text = strip_ansi(e);
+                let line = first_line(&text);
+                let words = line.strip_prefix("Error: ").unwrap_or(&line);
+                let press_budget = words.strip_prefix("locator.press: ");
+                (status == "timedOut"
+                    && (text.contains(TIMEOUT_TEARDOWN)
+                        || press_budget.is_some_and(|budget| {
+                            runner_budgets.iter().any(|runner| runner == budget)
+                        })))
+                .then_some(Signal::StatusTimedOut)
             })
         })
         .collect();
@@ -1759,6 +1783,56 @@ mod tests {
             ("Timeout: 5000ms and more", None),
         ] {
             assert_eq!(playwright_signal(m), want, "{m:?}");
+        }
+    }
+
+    #[test]
+    fn locator_press_budget_companion_requires_matching_runner_timeout() {
+        let budget = "Test timeout of 30000ms exceeded.".to_owned();
+        let press = "Error: locator.press: Test timeout of 30000ms exceeded.\nCall log:\n  - waiting for getByLabel('Max input tokens')".to_owned();
+        assert_eq!(
+            classify_playwright("timedOut", &[budget.clone(), press.clone()]),
+            Cause::Timeout(Signal::StatusTimedOut)
+        );
+        for status in ["failed", "interrupted"] {
+            assert!(matches!(
+                classify_playwright(status, &[budget.clone(), press.clone()]),
+                Cause::Real(_)
+            ));
+        }
+        for bad in [
+            "Error: locator.press: Test timeout of 40000ms exceeded.",
+            "Error: locator.press: Test timeout of 30000ms exceeded. TypeError",
+            "Error: locator.press: Test timeout of ms exceeded.",
+            "Error: diagnostic\nlocator.press: Test timeout of 30000ms exceeded.",
+        ] {
+            assert!(
+                matches!(
+                    classify_playwright("timedOut", &[budget.clone(), bad.to_owned()]),
+                    Cause::Real(_)
+                ),
+                "{bad}"
+            );
+        }
+        assert!(matches!(
+            classify_playwright("timedOut", std::slice::from_ref(&press)),
+            Cause::Real(_)
+        ));
+        for real in [
+            "expect(received).toBe(expected)\nExpected: 3\nReceived: 2",
+            "Error: Element is not attached to the DOM",
+            "Error: entry HTTP 503",
+            "TypeError: missing field",
+        ] {
+            for errors in [
+                vec![real.to_owned(), budget.clone(), press.clone()],
+                vec![budget.clone(), press.clone(), real.to_owned()],
+            ] {
+                assert!(
+                    matches!(classify_playwright("timedOut", &errors), Cause::Real(_)),
+                    "{real}"
+                );
+            }
         }
     }
 
