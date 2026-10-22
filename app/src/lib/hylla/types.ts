@@ -183,8 +183,9 @@ export interface ConceptGroup {
   concept_id: NodeId;
   slug: string;
   /**
-   * A label: the concept's slug, the same value as `slug`. It is NOT a grounded
-   * summary; the concept node holds that as its `content`, not carried here.
+   * The concept's grounded summary: the sentence its mint wrote, read from the
+   * concept node. Never the slug, and never empty: a concept without one fails
+   * the whole read.
    */
   summary: string;
   members: NodeId[];
