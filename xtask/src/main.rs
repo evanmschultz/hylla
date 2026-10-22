@@ -89,6 +89,7 @@ mod gate_flakes;
 mod gate_map;
 mod gate_stamp;
 mod licences;
+mod no_fonts;
 mod owned_pins;
 mod prepush;
 mod reclaim;
@@ -124,6 +125,14 @@ fn main() -> Result<()> {
         Some("test-doubles-guard") => test_doubles_guard::check(&workspace_root()?),
         Some("tree-leaks") => tree_leaks::check(&workspace_root()?),
         Some("exact-pins") => exact_pins::check(&workspace_root()?),
+        Some("no-fonts") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            match args.as_slice() {
+                [] => no_fonts::check(&workspace_root()?),
+                [flag] if flag == "--built" => no_fonts::built(&workspace_root()?),
+                _ => anyhow::bail!("usage: cargo xtask no-fonts [--built]"),
+            }
+        }
         Some("unused-deps") => dep_hygiene::unused(&workspace_root()?),
         Some("duplicate-deps") => dep_hygiene::duplicates(&workspace_root()?),
         Some("doc-counts") => doc_counts::check(&workspace_root()?),
