@@ -479,6 +479,40 @@ enum Ending {
     Quits,
 }
 
+/// How long a fresh app's page is given to become visible.
+const VISIBLE_WITHIN: Duration = Duration::from_secs(10);
+
+/// Why specs cannot run on a page whose `document.visibilityState` is
+/// `state`, or `None` when they can. WebKit freezes animations in a hidden
+/// page, so a popover or dialog that closes never leaves it, and every spec
+/// after the first fails far from that cause.
+pub fn hidden_page_refusal(test: &str, state: &serde_json::Value) -> Option<String> {
+    (state != "visible").then(|| {
+        format!(
+            "{test}: NOT RUN: the test app's page is not visible (document.visibilityState is \
+             {state}). WebKit freezes animations in a hidden page, so a popover or dialog that \
+             closes stays drawn, and the specs would fail on that. Make the test window \
+             visible (its AeroSpace workspace shown on a monitor) and run again."
+        )
+    })
+}
+
+/// Waits for `app`'s page to be visible, and fails at once naming it when it
+/// does not become so.
+async fn require_visible(app: &RealApp, test: &str) {
+    let deadline = Instant::now() + VISIBLE_WITHIN;
+    loop {
+        let state = app.run("return document.visibilityState").await;
+        let Some(refusal) = hidden_page_refusal(test, &state) else {
+            return;
+        };
+        if Instant::now() > deadline {
+            panic!("{refusal}");
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
 async fn run_specs_in(
     test: &str,
     specs: &[&str],
@@ -490,6 +524,7 @@ async fn run_specs_in(
 ) {
     let bin = wdio_bin(test);
     let app = RealApp::launch(&bin, data).await;
+    require_visible(&app, test).await;
     // The specs open a session of their own.
     let base = app.base().to_owned();
     let mut running = app.end().await;
