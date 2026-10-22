@@ -3946,6 +3946,124 @@ mod tests {
         true
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn encrypted_attach_preserves_hundreds_of_sizes_in_a_truncated_real_pty_replay() {
+        use crate::modules::pty::{resize_live, test_support::desktop_write};
+
+        const PTY: u32 = 9257;
+        const RESIZES: u16 = 600;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (spawned, desktop) = desktop_cat(PTY);
+        // Short lines stay below the real terminal's canonical input limit.
+        // Waiting for both echo and cat output separates each sizing turn.
+        let padding = "x".repeat(255);
+        for turn in 0..RESIZES {
+            resize_live(PTY, 80 + turn, 24 + turn % 17).expect("resize the owned PTY");
+            for line in 0..7 {
+                let marker = format!("replay-size-{turn:04}-{line}\n");
+                let input = format!("{padding}{marker}");
+                desktop_write(PTY, input.as_bytes()).expect("write one bounded line to cat");
+                assert!(
+                    shows(&desktop, marker.replace('\n', "\r\n").as_bytes(), 2).await,
+                    "cat did not confirm output at sizing turn {turn}, line {line}"
+                );
+            }
+        }
+
+        let source_bytes = desktop.lock().unwrap().len();
+        let snapshot = crate::modules::pty::remote_attach(PTY).expect("the owned PTY is shared");
+        let expected = session_limits().replay(&snapshot.replay);
+        drop(snapshot);
+        assert!(
+            (2 * 1024 * 1024..3 * 1024 * 1024).contains(&source_bytes),
+            "expected near 2 MiB of real output, got {source_bytes} bytes"
+        );
+        assert!(
+            expected.truncated,
+            "real output must overflow the replay ring"
+        );
+        assert!(
+            expected.sizes.len() > 200,
+            "retain hundreds of sizing turns"
+        );
+        assert!(expected.bytes.len() > source_bytes / 3);
+        let expected_sizes: Vec<(u64, u16, u16)> = expected
+            .sizes
+            .iter()
+            .map(|size| (size.at, size.cols, size.rows))
+            .collect();
+
+        let server = testing::serve(&declaration(Some(ATTACH_COMMANDS)), app.handle())
+            .await
+            .expect("the encrypted server starts")
+            .expect("a declared bind yields a server");
+        let mut phone = phone(&server).await;
+        let mut seen = Viewer::default();
+        let attached = ask(&mut phone, &mut seen, attach_to(1, PTY, "replay-phone")).await;
+        assert!(matches!(attached, DesktopFrame::OkJson { id: 1, .. }));
+        watch_until(&mut phone, &mut seen, |view| view.saw(&replay_end())).await;
+        assert!(
+            seen.stray.is_empty(),
+            "replay transport closed: {:?}",
+            seen.stray
+        );
+        assert!(seen.saw(&serde_json::json!({"replay": "begin", "truncated": true})));
+        assert!(seen.saw(&replay_end()), "the replay must finish");
+        let delivered = seen.output();
+        let mut sizes = Vec::<(u64, u16, u16)>::new();
+        let mut sizes_messages = 0;
+        for piece in &seen.pieces {
+            if let Piece::Json(payload) = piece {
+                if payload["replay"] == "sizes" {
+                    sizes_messages += 1;
+                    sizes.extend(
+                        serde_json::from_value::<Vec<(u64, u16, u16)>>(payload["sizes"].clone())
+                            .expect("each encrypted sizes message contains complete triples"),
+                    );
+                }
+            }
+        }
+        assert_eq!(sizes, expected_sizes, "no sizing turn is lost or reordered");
+        assert!(sizes.iter().all(|size| size.0 <= delivered.len() as u64));
+        assert!(sizes.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+        assert_eq!(
+            delivered, expected.bytes,
+            "the complete sanitized replay arrives"
+        );
+
+        let live_start = delivered.len();
+        desktop_write(PTY, b"encrypted-replay-live-sentinel\n").expect("cat remains writable");
+        watch_until(&mut phone, &mut seen, |view| {
+            occurrences(
+                &view.output()[live_start..],
+                b"encrypted-replay-live-sentinel\r\n",
+            ) == 2
+        })
+        .await;
+        assert!(
+            seen.stray.is_empty(),
+            "live transport closed: {:?}",
+            seen.stray
+        );
+        assert_eq!(
+            occurrences(
+                &seen.output()[live_start..],
+                b"encrypted-replay-live-sentinel\r\n"
+            ),
+            2,
+            "both echo and cat output arrive after replay-end"
+        );
+        assert!(spawned.alive(), "the owned cat remains live");
+        eprintln!(
+            "encrypted real PTY: {RESIZES} resizes, {source_bytes} source bytes, {} replay bytes, {} complete triples in {sizes_messages} sizes messages; live sentinel received",
+            delivered.len(), sizes.len()
+        );
+        drop(phone);
+        drop(server.stop());
+        drop(spawned);
+    }
+
     fn held_by(answer: &DesktopFrame, device: &str) -> bool {
         matches!(answer, DesktopFrame::Error { message, .. }
             if message.starts_with("session_held:") && message.contains(&format!("{device:?}")))

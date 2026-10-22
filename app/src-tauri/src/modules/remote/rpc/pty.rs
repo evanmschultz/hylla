@@ -658,6 +658,62 @@ mod tests {
         (sizes, messages, largest)
     }
 
+    #[test]
+    fn huge_source_offsets_are_rebased_before_a_truncated_replay_is_sent() {
+        use crate::modules::pty::fanout::{Fanout, FanoutLimits};
+
+        let mut sizes: Vec<_> = (0..512)
+            .map(|i| size(i * 8, 60 + (i % 140) as u16, 24))
+            .collect();
+        sizes.extend(
+            [(1_u64 << 53) - 1, 1_u64 << 53, (1_u64 << 53) + 1, u64::MAX]
+                .into_iter()
+                .enumerate()
+                .map(|(i, at)| size(at, 100 + i as u16, 24)),
+        );
+        let source = Replay {
+            bytes: b"output!\n".repeat(512),
+            truncated: true,
+            sizes,
+        };
+        let fanout = Fanout::new(FanoutLimits {
+            ring_bytes: 2048,
+            broadcast_chunks: 1,
+        });
+        fanout.seed(&source.bytes, source.truncated, &source.sizes);
+        let (seeded, _subscriber) = fanout.attach();
+        assert!(seeded.truncated);
+        assert!(seeded.sizes.len() > 200);
+        for replay in [&source, &seeded] {
+            let expected: Vec<_> = replay
+                .sizes
+                .iter()
+                .map(|s| size(s.at.min(replay.bytes.len() as u64), s.cols, s.rows))
+                .collect();
+            for bound in [max_frame(), 1024] {
+                let sent = replay_sent(replay, bound);
+                let (got, messages, _) = sizes_framed(&sent, bound);
+                let bytes: Vec<u8> = sent
+                    .iter()
+                    .filter_map(|s| match s {
+                        Sent::Raw(bytes) => Some(bytes.as_slice()),
+                        _ => None,
+                    })
+                    .flatten()
+                    .copied()
+                    .collect();
+                assert_eq!(bytes, replay.bytes);
+                assert_eq!(got, expected);
+                assert!(got.iter().all(|s| s.at <= bytes.len() as u64));
+                assert!(got.iter().all(|s| s.at < (1_u64 << 53)));
+                assert!(got.windows(2).all(|s| s[0].at <= s[1].at));
+                if bound == 1024 {
+                    assert!(messages > 1);
+                }
+            }
+        }
+    }
+
     /// A window dragged for a while leaves a size every few lines of a large
     /// ring. Every size reaches the phone, and no message outgrows the frame
     /// bound: at the shipped bound, and at one so tight the sizes need many
