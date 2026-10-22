@@ -665,11 +665,37 @@ def sweep_releases_only_dead_lanes():
         lt.SIM_RUNNER = FakeSim([])
         try:
             reap._sweep_testdir(lt.TESTDIR_PREFIX + job, os.path.realpath(root), repo, listing,
-                                lsof_now, lambda p: 0, False, rep)
+                                lsof_now, lambda p: 0, False, rep, idle_s=0)
         finally:
             lt.SIM_RUNNER = None
         if not os.path.isdir(lt.testdir(job, root)):
             fail(f"sweep released {job}'s test runtime, which only {why} said was owned")
+
+
+def sweep_keeps_an_unowned_test_dir_until_idle():
+    """No lane owning a job is not proof its test dir is dead: a tool's own job (the real tier's
+    holder) is never a lane. Under a declared idle window the sweep keeps a freshly touched
+    unowned test dir and still releases one untouched past the window."""
+    root = new_root("sweepidle")
+    repo = lane_repo()
+    fresh, _ = lt.ensure("fresh", root)
+    stale, _ = lt.ensure("stale", root)
+    backdate(stale)
+    env = dict(os.environ, **{reap.IDLE_VAR: "6"})
+    lt.SIM_RUNNER = FakeSim([])
+    try:
+        rep = reap.sweep(root=root, repo=repo, env=env, lsof=lsof_now,
+                         registry=os.path.join(root, "none.json"), session_scratch=None)
+    finally:
+        lt.SIM_RUNNER = None
+    if not os.path.isdir(fresh):
+        fail(f"sweep released an unowned test dir touched under {reap.IDLE_VAR}=6: "
+             f"{rep['deleted']}")
+    elif not any(p == fresh and reap.IDLE_VAR in why for p, why in rep["kept"]):
+        fail(f"sweep kept the fresh test dir without saying it is under the idle window: "
+             f"{rep['kept']}")
+    if os.path.lexists(stale):
+        fail(f"sweep kept an unowned test dir untouched past the window: {rep['kept']}")
 
 
 def lane_repo(*lanes):
@@ -1276,7 +1302,8 @@ def main():
                  reused_pid_survives, refuses_unminted,
                  held_dir_kept, library_state_cleared, user_dir_state_cleared,
                  user_dirs_follow_only_the_real_library, keeper_needs_ttl,
-                 sweep_releases_only_dead_lanes, job_names_map_one_to_one, identifiers_are_exact,
+                 sweep_releases_only_dead_lanes, sweep_keeps_an_unowned_test_dir_until_idle,
+                 job_names_map_one_to_one, identifiers_are_exact,
                  unusable_pids_refused, truly_reused_pid_survives, library_symlinks_kept,
                  recheck_before_rmtree, ensure_refuses_existing, unrecorded_daemon_stopped,
                  shared_backend_daemon_stopped, home_only_in_a_dir_minted_with_one, sweep_unmarked_leftovers, library_orphans,

@@ -888,7 +888,7 @@ def a_sweep_while_a_run_holds_the_holders_dir_keeps_it():
     def sweep(root):
         report = {"kept": [], "failed": [], "deleted": [], "notes": []}
         reap._sweep_testdir(os.path.basename(lanetest.testdir(holder_job(), root)), root,
-                            reap.REPO, [], None, lambda _: 0, False, report)
+                            reap.REPO, [], None, lambda _: 0, False, report, idle_s=0)
         return report
     with _no_simulators(), scratch_root() as root:
         with _holder_taken(root) as path:
