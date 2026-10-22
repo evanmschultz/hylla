@@ -226,6 +226,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "client-routes.spec.ts": "not-readiness",
   "concept-groups.spec.ts": "not-readiness",
   "concept-pane.spec.ts": "not-readiness",
+  "concept-summary-missing.spec.ts": "not-readiness",
   "console-collectors.ts": "not-readiness",
   "console-errors.spec.ts": "not-readiness",
   "corpus-scope.ts": "not-readiness",
