@@ -293,6 +293,11 @@ pub const JOBS: &[Job] = &[
                 probe: Probe::File("mobile/node_modules/.bin/vitest"),
                 hint: "cd mobile && pnpm install --frozen-lockfile",
             },
+            Tool {
+                what: "python3",
+                probe: Probe::OnPath(&["python3"]),
+                hint: "install Python 3; the lanes declare and pair suites run on it",
+            },
         ],
     },
     // `per_push: true` blocks a push while an advisory is open, which is the tier working. An open
@@ -1120,6 +1125,10 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                     dir,
                 )
             }))
+            .chain(std::iter::once(task(
+                "lanes declare and pair suites",
+                lanes_suites_check,
+            )))
             .map(independent)
             .collect(),
         // `--all-vulns` so nothing is filtered as unimportant: any finding, a MAL- malicious-package
@@ -1699,6 +1708,91 @@ fn vitest_projects_check(root: &Path) -> Result<()> {
         eprintln!("  {p}");
     }
     bail!("{} vitest project problem(s), listed above", problems.len())
+}
+
+/// The `.claude/tools` suites hosted CI runs after vitest. They drive `lanes.py declare` and
+/// `pair` against stand-in device tools; `tool-suites`, which also runs their real tier, is local
+/// only (DL-533 item 5), so without this step no hosted job would run them.
+const LANES_SUITES: [&str; 2] = [
+    ".claude/tools/lanes_declare_test.py",
+    ".claude/tools/lanes_pair_test.py",
+];
+
+/// The one SKIP these suites may print here: the real-desktop tier builds under this Mac's
+/// scratch root, which this step withholds.
+const REAL_DESKTOP_SKIP: &str = "SKIP the real-desktop tier (";
+
+/// What the suites never see here: a value that would lead them to a real root or build, or
+/// require the real tier this step withholds.
+const LANES_SUITES_UNSET: [&str; 3] = [
+    "CASCADE_SCRATCH_ROOT",
+    "CARGO_TARGET_DIR",
+    crate::tool_suites::REQUIRE_VAR,
+];
+
+/// What is wrong with one run of `suite`: it failed, it never said every case passed, or it
+/// skipped anything but the real-desktop tier. Empty when it passed.
+fn lanes_suite_problems(suite: &str, succeeded: bool, out: &str) -> Vec<String> {
+    let stem = Path::new(suite)
+        .file_stem()
+        .map(|s| s.to_string_lossy().trim_end_matches("_test").to_owned())
+        .unwrap_or_default();
+    let mut problems = Vec::new();
+    if !succeeded {
+        problems.push(format!("{suite} failed"));
+    }
+    let summary = out.lines().map(str::trim).any(|l| {
+        l.strip_prefix(&format!("{stem}: "))
+            .and_then(|rest| rest.strip_suffix(" case(s), 0 failure(s)"))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    });
+    if !summary {
+        problems.push(format!(
+            "{suite} never said `{stem}: N case(s), 0 failure(s)`"
+        ));
+    }
+    for line in out.lines() {
+        if line.contains("SKIP") && !line.starts_with(REAL_DESKTOP_SKIP) {
+            problems.push(format!("{suite} skipped: {}", line.trim()));
+        }
+    }
+    problems
+}
+
+/// `python3 -B <suite>` in `root`, without [`LANES_SUITES_UNSET`].
+fn lanes_suite_command(root: &Path, suite: &str) -> Command {
+    let mut command = Command::new("python3");
+    command.arg("-B").arg(suite).current_dir(root);
+    for key in LANES_SUITES_UNSET {
+        command.env_remove(key);
+    }
+    command
+}
+
+fn lanes_suites_check(root: &Path) -> Result<()> {
+    let mut problems = Vec::new();
+    for suite in LANES_SUITES {
+        println!("\n▶ python3 -B {suite}");
+        let started = std::time::Instant::now();
+        let run = lanes_suite_command(root, suite)
+            .output()
+            .with_context(|| format!("failed to spawn python3 for {suite}"))?;
+        let out = format!(
+            "{}{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        print!("{out}");
+        println!("{suite}: {:.1} s", started.elapsed().as_secs_f64());
+        problems.extend(lanes_suite_problems(suite, run.status.success(), &out));
+    }
+    if problems.is_empty() {
+        return Ok(());
+    }
+    for p in &problems {
+        eprintln!("  {p}");
+    }
+    bail!("{} lanes suite problem(s), listed above", problems.len())
 }
 
 #[cfg(test)]
@@ -2624,8 +2718,87 @@ pub(crate) mod tests {
     #[test]
     fn every_frontend_unit_step_runs_whatever_a_sibling_reports() {
         let s = steps(job("frontend-unit").unwrap(), &root());
-        assert_eq!(s.len(), 1 + VITEST_PROJECTS.len());
+        assert_eq!(s.len(), 2 + VITEST_PROJECTS.len());
         assert!(s.iter().all(|x| x.independent));
+    }
+
+    /// Hosted CI runs the lanes declare and pair suites once, after vitest, as their own step.
+    #[test]
+    fn frontend_unit_runs_the_lanes_suites_after_vitest() {
+        let l = labels("frontend-unit");
+        let at = |want: &str| l.iter().position(|s| s == want);
+        let suites = at("lanes declare and pair suites").expect("the lanes suites step");
+        assert_eq!(suites, l.len() - 1, "{l:?}");
+        assert!(
+            l.iter().filter(|s| s.contains("/vitest ")).count() == VITEST_PROJECTS.len(),
+            "{l:?}"
+        );
+        assert_eq!(
+            LANES_SUITES,
+            [
+                ".claude/tools/lanes_declare_test.py",
+                ".claude/tools/lanes_pair_test.py"
+            ]
+        );
+        for suite in LANES_SUITES {
+            assert!(root().join(suite).is_file(), "{suite}");
+        }
+        assert!(LANES_SUITES_UNSET.contains(&crate::tool_suites::REQUIRE_VAR));
+    }
+
+    /// Each suite runs without the scratch root, the build dir, or the gate's demand for its real
+    /// tier, so it never reaches this Mac's real root.
+    #[test]
+    fn a_lanes_suite_never_sees_a_real_root_or_the_real_tier_demand() {
+        let command = lanes_suite_command(Path::new("/r"), PAIR);
+        let removed: BTreeSet<String> = command
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            removed,
+            BTreeSet::from([
+                "CASCADE_SCRATCH_ROOT".to_owned(),
+                "CARGO_TARGET_DIR".to_owned(),
+                "XTASK_TOOL_SUITES_REQUIRE_REAL".to_owned(),
+            ])
+        );
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, ["-B", PAIR]);
+        assert_eq!(command.get_current_dir(), Some(Path::new("/r")));
+    }
+
+    const PAIR: &str = ".claude/tools/lanes_pair_test.py";
+
+    #[test]
+    fn a_lanes_suite_that_passed_every_case_is_clean() {
+        let out = "ok one\nSKIP the real-desktop tier (every real case): no root\nlanes_pair: 12 case(s), 0 failure(s)\n";
+        assert_eq!(lanes_suite_problems(PAIR, true, out), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_lanes_suite_that_skipped_anything_else_is_red() {
+        let out = "SKIP the shared tier (every real shared-build case): stale\nlanes_pair: 12 case(s), 0 failure(s)\n";
+        let p = lanes_suite_problems(PAIR, true, out);
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(p[0].contains("skipped: SKIP the shared tier"), "{p:?}");
+    }
+
+    #[test]
+    fn a_lanes_suite_that_failed_or_never_summed_up_is_red() {
+        let failed = lanes_suite_problems(PAIR, false, "lanes_pair: 12 case(s), 0 failure(s)\n");
+        assert_eq!(failed, [format!("{PAIR} failed")]);
+        for out in [
+            "lanes_pair: 12 case(s), 1 failure(s)\n",
+            "lanes_declare: 12 case(s), 0 failure(s)\n",
+            "lanes_pair:  case(s), 0 failure(s)\n",
+            "",
+        ] {
+            let p = lanes_suite_problems(PAIR, true, out);
+            assert_eq!(p.len(), 1, "{out:?}: {p:?}");
+            assert!(p[0].contains("never said"), "{out:?}: {p:?}");
+        }
     }
 
     #[test]

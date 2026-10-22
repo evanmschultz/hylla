@@ -432,7 +432,8 @@ jobs:
             - name: Checks
               run: cargo xtask ci-job frontend-static
 
-    # Frontend unit tier: the vitest suites of app/ and mobile/. Without it no
+    # Frontend unit tier: the vitest suites of app/ and mobile/, then the lanes
+    # declare and pair suites (`xtask/src/ci_job.rs`). Without it no hosted
     # gate runs them, so a red unit test ships. Binaries from node_modules/.bin
     # for the same exit-status reason as frontend-static.
     frontend-unit:
