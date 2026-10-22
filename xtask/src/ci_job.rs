@@ -180,6 +180,14 @@ pub const TAURI_MANIFESTS: &[(&str, &str)] = &[
     ("app/src-tauri/Cargo.toml", "-tauri"),
 ];
 
+/// Each [`TAURI_MANIFESTS`] entry's formatting check, in the same order, behind the rustfmt proof.
+/// A task takes only the root, so each manifest needs its own; the length is the manifests' own,
+/// so adding a manifest without its check does not compile.
+const TAURI_FMT: [fn(&Path) -> Result<()>; TAURI_MANIFESTS.len()] = [
+    |root| fmt_gate::check_manifest(root, TAURI_MANIFESTS[0].0),
+    |root| fmt_gate::check_manifest(root, TAURI_MANIFESTS[1].0),
+];
+
 /// What both e2e jobs run on. The ingest that seeds the devserver is language-server first, so
 /// the seed needs rust-analyzer.
 const E2E_TOOLS: &[Tool] = &[
@@ -837,6 +845,8 @@ enum Action {
         args: Vec<String>,
         cwd: PathBuf,
         target_dir: Option<PathBuf>,
+        /// Set on the child alone, so a step's tool flags never leak into the next step.
+        env: Vec<(&'static str, &'static str)>,
     },
     Task(fn(&Path) -> Result<()>),
 }
@@ -858,9 +868,19 @@ fn cmd(root: &Path, program: impl Into<PathBuf>, args: &[&str]) -> Step {
             args: args.iter().map(|a| a.to_string()).collect(),
             cwd: root.to_path_buf(),
             target_dir: None,
+            env: Vec::new(),
         },
         independent: false,
     }
+}
+
+/// `step` with `key=value` in its child's environment, shown in its label so a log says what ran.
+fn with_env(mut step: Step, key: &'static str, value: &'static str) -> Step {
+    if let Action::Cmd { env, .. } = &mut step.action {
+        env.push((key, value));
+        step.label = format!("{key}=\"{value}\" {}", step.label);
+    }
+    step
 }
 
 fn task(label: &str, f: fn(&Path) -> Result<()>) -> Step {
@@ -905,7 +925,7 @@ fn bans_files(root: &Path) -> Result<()> {
     dep_hygiene::bans_files_check(root)
 }
 
-/// Lint's one whole-workspace build. The local gate runs `lint` without it
+/// Lint's whole-workspace clippy. The local gate runs `lint` without it
 /// ([`LINT_NO_CLIPPY`]) and runs the same clippy as its own `clippy` tier only when the change
 /// reaches a workspace package (DL-440); hosted CI runs it always.
 const WORKSPACE_CLIPPY: &[&str] = &[
@@ -918,12 +938,34 @@ const WORKSPACE_CLIPPY: &[&str] = &[
     "warnings",
 ];
 
-/// `ci-job lint-no-clippy`: every `lint` step but [`WORKSPACE_CLIPPY`].
+/// The rustdoc check: every intra-doc link resolves, private ones included, since these docs are
+/// written for whoever maintains the code. Linking a private item is allowed: rustdoc still warns
+/// on it under `--document-private-items`, and the link is checked all the same. The local gate's
+/// recipe (`docs/constitution/gate.md`) states the same flags, and a test holds the two together.
+pub(crate) const RUSTDOC_FLAGS: &str =
+    "-D warnings --document-private-items -A rustdoc::private_intra_doc_links";
+
+/// Lint's whole-workspace rustdoc check, run under [`RUSTDOC_FLAGS`] with every feature, as its
+/// clippy is: a link behind a feature or `cfg` breaks only in the build that turns it on.
+const WORKSPACE_DOC: &[&str] = &[
+    "doc",
+    "--locked",
+    "--workspace",
+    "--all-features",
+    "--no-deps",
+];
+
+/// `ci-job lint-no-clippy`: every `lint` step but its two whole-workspace builds,
+/// [`WORKSPACE_CLIPPY`] and [`WORKSPACE_DOC`]. The local gate runs each over the reached packages
+/// instead, in its `clippy` and `doctests` tiers.
 pub const LINT_NO_CLIPPY: &str = "lint-no-clippy";
 
-fn is_workspace_clippy(s: &Step) -> bool {
+fn is_workspace_build(s: &Step) -> bool {
     matches!(&s.action, Action::Cmd { program, args, .. }
-        if program.as_os_str() == "cargo" && args.iter().map(String::as_str).eq(WORKSPACE_CLIPPY.iter().copied()))
+        if program.as_os_str() == "cargo"
+            && [WORKSPACE_CLIPPY, WORKSPACE_DOC]
+                .iter()
+                .any(|build| args.iter().map(String::as_str).eq(build.iter().copied())))
 }
 
 /// The lint steps that format, build or run suites, after the manifest-only guards.
@@ -933,6 +975,11 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
         // rustfmt that never ran, and both are exit 0 (fmt_gate).
         task("cargo fmt --all -- --check", fmt_gate::check),
         cmd(root, "cargo", WORKSPACE_CLIPPY),
+        with_env(
+            cmd(root, "cargo", WORKSPACE_DOC),
+            "RUSTDOCFLAGS",
+            RUSTDOC_FLAGS,
+        ),
         // The `.claude/tools` suites are not here: they drive this Mac's lanes and devices, so
         // the local gate runs them (`cargo xtask tool-suites`, DL-533 item 5).
         // The hook that keeps cargo builds on the scratch volume; a refusal nothing runs is
@@ -1121,9 +1168,10 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
             Ok(shard) => e2e_steps(root, shard, E2eScope::Full),
             Err(_) => vec![task("e2e shard", e2e_shard_refused)],
         },
-        // Clippy here and nowhere else: the lint job's clippy is `--workspace`, which cannot see a
-        // workspace-excluded manifest, so deleting a Tauri crate's composition call leaves a dead
-        // `run()` and a green suite. It rides this job because this job already builds both trees.
+        // fmt, clippy and the rustdoc check here and nowhere else: the lint job's are `--workspace`,
+        // which cannot see a workspace-excluded manifest, so deleting a Tauri crate's composition
+        // call leaves a dead `run()` and a green suite. They ride this job because this job
+        // already builds both trees.
         "tauri-suites" => {
             // The pty daemon tests build `hylla-sessions` from the root workspace with
             // `--frozen`, so the root lock's crates must already be here; the Tauri manifests
@@ -1133,7 +1181,12 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                 "cargo",
                 &["fetch", "--locked", "--manifest-path", "Cargo.toml"],
             )];
-            for (manifest, suffix) in TAURI_MANIFESTS {
+            for ((manifest, suffix), fmt) in TAURI_MANIFESTS.iter().zip(TAURI_FMT) {
+                let fmt = task(
+                    &format!("cargo fmt --manifest-path {manifest} -- --check"),
+                    fmt,
+                );
+                out.push(fmt);
                 let lint = &[
                     "clippy",
                     "--locked",
@@ -1145,6 +1198,11 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                     "warnings",
                 ][..];
                 out.push(with_sibling_target(cmd(root, "cargo", lint), suffix));
+                let doc = &["doc", "--locked", "--manifest-path", manifest, "--no-deps"][..];
+                out.push(with_sibling_target(
+                    with_env(cmd(root, "cargo", doc), "RUSTDOCFLAGS", RUSTDOC_FLAGS),
+                    suffix,
+                ));
                 for tail in [&["--no-run"][..], &["--no-fail-fast"][..]] {
                     let mut args = vec!["nextest", "run", "--locked", "--manifest-path", manifest];
                     args.extend_from_slice(tail);
@@ -1312,7 +1370,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             root,
             &[job("lint").expect("lint is registered")],
             &[],
-            &|s| !is_workspace_clippy(s),
+            &|s| !is_workspace_build(s),
         ),
         Some("pre-push") => prepush::run(root),
         Some("act") => act_only(root, &args[1..]),
@@ -1496,9 +1554,10 @@ fn run_step(root: &Path, step: &Step) -> Result<()> {
             args,
             cwd,
             target_dir,
+            env,
         } => {
             let mut c = Command::new(program);
-            c.args(args).current_dir(cwd);
+            c.args(args).current_dir(cwd).envs(env.iter().copied());
             if let Some(dir) = target_dir {
                 println!("  CARGO_TARGET_DIR={}", dir.display());
                 c.env("CARGO_TARGET_DIR", dir);
@@ -2331,23 +2390,31 @@ pub(crate) mod tests {
         assert_eq!(E2E_FULL_SHARDS, 6);
     }
 
-    /// The local gate's lint drops exactly lint's whole-workspace clippy, which it runs over the
-    /// reached packages instead; hosted CI's lint keeps it.
+    /// The local gate's lint drops exactly lint's whole-workspace clippy and rustdoc check, which
+    /// it runs over the reached packages instead; hosted CI's lint keeps both.
     #[test]
-    fn lint_no_clippy_drops_only_the_workspace_clippy() {
+    fn lint_no_clippy_drops_only_the_workspace_clippy_and_doc() {
         let all = steps(job("lint").unwrap(), &root());
         let dropped: Vec<&String> = all
             .iter()
-            .filter(|s| is_workspace_clippy(s))
+            .filter(|s| is_workspace_build(s))
             .map(|s| &s.label)
             .collect();
         assert_eq!(
             dropped,
-            ["cargo clippy --all-targets --all-features --workspace -- -D warnings"],
-            "the hosted lint job must keep its one workspace clippy"
+            [
+                "cargo clippy --all-targets --all-features --workspace -- -D warnings".to_owned(),
+                format!(
+                    "RUSTDOCFLAGS=\"{RUSTDOC_FLAGS}\" cargo doc --locked --workspace \
+                     --all-features --no-deps"
+                ),
+            ]
+            .iter()
+            .collect::<Vec<_>>(),
+            "the hosted lint job must keep its workspace clippy and its workspace rustdoc check"
         );
-        let kept = all.iter().filter(|s| !is_workspace_clippy(s)).count();
-        assert_eq!(kept + 1, all.len());
+        let kept = all.iter().filter(|s| !is_workspace_build(s)).count();
+        assert_eq!(kept + 2, all.len());
         assert!(
             all.iter().any(|s| s.label == "cargo fmt --all -- --check"),
             "fmt stays in lint-no-clippy"
@@ -2619,6 +2686,41 @@ pub(crate) mod tests {
         }
         let l = labels("tauri-suites");
         assert_eq!(unlinted(&l, &excluded), Vec::<String>::new(), "{l:?}");
+    }
+
+    /// `cargo fmt --all` stops at the workspace, so each Tauri crate's formatting is checked by
+    /// name, behind the rustfmt proof, before its clippy.
+    #[test]
+    fn every_workspace_excluded_manifest_is_format_checked_before_its_clippy() {
+        let l = labels("tauri-suites");
+        for m in workspace_excluded() {
+            let fmt = format!("cargo fmt --manifest-path {m} -- --check");
+            let at = l
+                .iter()
+                .position(|s| *s == fmt)
+                .unwrap_or_else(|| panic!("tauri-suites never runs `{fmt}`: {l:?}"));
+            let clippy = l
+                .iter()
+                .position(|s| s.starts_with("cargo clippy ") && s.contains(&m))
+                .expect("every manifest is linted");
+            assert!(at < clippy, "`{fmt}` runs after its clippy: {l:?}");
+        }
+    }
+
+    /// The workspace rustdoc check is as blind to the Tauri crates as its clippy, so each one is
+    /// documented by name under the same flags, in the job that already builds it.
+    #[test]
+    fn every_workspace_excluded_manifest_is_documented_by_name() {
+        let l = labels("tauri-suites");
+        for m in workspace_excluded() {
+            let wants = format!(
+                "RUSTDOCFLAGS=\"{RUSTDOC_FLAGS}\" cargo doc --locked --manifest-path {m} --no-deps"
+            );
+            assert!(
+                l.contains(&wants),
+                "tauri-suites never runs `{wants}`: {l:?}"
+            );
+        }
     }
 
     /// The pty daemon tests build `hylla-sessions` from the root workspace with `--frozen`, so
