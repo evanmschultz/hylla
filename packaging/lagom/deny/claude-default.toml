@@ -6,9 +6,14 @@
 # Hylla's own seeded agent protocol — the PAYLOAD, which no flag here may
 # suppress.
 #
-# WHY A FILE: a compiled floor is a HYLLA.md §1 violation even when its value is
-# the one we want (DL-304 item 1b). Edit this, or point a route's `deny_set_ref`
-# at your own asset — Hylla stamps whatever it is handed.
+# A READABLE COPY of the shipped `claude-default` deny set. Hylla never reads
+# this file: a route names a deny set in `deny_set_ref`, and Hylla resolves the
+# name from settings.db, seeded from `crates/hylla-settings/seed/deny_sets.json`,
+# the one source. Editing this file changes no agent. To change a floor, store
+# your own as JSON with `hylla settings set deny_set.<name> '<json>'` (`--file`
+# for a long one) and point a route's `deny_set_ref` at that name; `hylla
+# settings reset deny_set.<name>` returns a shipped name to its seed. A test in
+# `hylla-harness` (deny.rs) holds this copy to the seed.
 #
 # Every field but `deny` is optional. Only the claude adapter honours `allow`,
 # `args`, `settings` and `argv_allow`; codex and omp refuse an asset that sets
@@ -87,7 +92,15 @@ allow = ["mcp__hylla__*"]
 #
 # AN EMPTY LIST IS LEGAL and, with `--tools ""` also dropped, hands the agent its
 # full builtin surface, shell included (DL-304 item 1a).
-deny = ["Bash", "Read", "Edit", "Write", "NotebookEdit", "Glob", "Grep"]
+#
+# BOARD-ONLY BY DEFAULT: Hylla's agents talk only through the board (DL-348
+# item 18), so the harness's own messaging tools are denied here and inbound
+# cross-session messages are refused below. A floor you declare may turn
+# messaging back on.
+deny = [
+  "Bash", "Read", "Edit", "Write", "NotebookEdit", "Glob", "Grep",
+  "SendMessage", "ListAgents",
+]
 
 # Keys added to the generated settings file. Only the exact key the adapter
 # writes is refused — `permissions.deny`, `enableAllProjectMcpServers`,
@@ -96,3 +109,5 @@ deny = ["Bash", "Read", "Edit", "Write", "NotebookEdit", "Glob", "Grep"]
 [settings]
 # Auto memory is the one inherited source `--setting-sources ""` leaves on.
 autoMemoryEnabled = false
+# Board-only: no message from another session reaches the agent.
+crossSessionInbound = "refuse"
