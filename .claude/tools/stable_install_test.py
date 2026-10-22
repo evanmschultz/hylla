@@ -206,10 +206,13 @@ class World:
                     found.append(f"pid {proc.pid} was stopped")
         return found
 
-    def daemon(self, *, as_app: bool = False, handover: str = "ok", shells=("desktop-1",)):
+    def daemon(self, *, as_app: bool = False, handover: str = "ok", shells=("desktop-1",),
+               pid: int | None = None):
+        """The terminal service; `pid` names a process of the test's own to stand as it, else a
+        recorder is started for it."""
         exe = self.app / "Contents" / "MacOS" / ("Hylla" if as_app else "hylla-sessions")
         sessions = [{"session": name, "pid": self.sleeper(), "exited": None} for name in shells]
-        state = {"daemon": {"pid": self.sleeper(), "exe": str(exe),
+        state = {"daemon": {"pid": pid or self.sleeper(), "exe": str(exe),
                             "exe_ino": exe.stat().st_ino, "protocol": 1, "can_hand_over": True},
                  "sessions": sessions, "handover": handover,
                  "next_daemon_pid": self.sleeper()}
@@ -235,12 +238,15 @@ class World:
 
     def old_build_running(self) -> subprocess.Popen:
         """A process listed as the installed app's own executable, with no update socket; it
-        writes down every signal it can catch, as the recorders do."""
+        writes down every signal it can catch, as the recorders do. The executable is built
+        once: rewriting it under a running copy would end that copy."""
         exe = self.app / "Contents" / "MacOS" / "Hylla"
         source = self.root / "wait.c"
-        source.write_text(OLD_APP_C)
-        subprocess.run(["cc", "-o", str(exe), str(source)], check=True, timeout=120)
-        heard, ready = self.root / "signals-old-app.txt", self.root / "ready-old-app"
+        if not source.exists():
+            source.write_text(OLD_APP_C)
+            subprocess.run(["cc", "-o", str(exe), str(source)], check=True, timeout=120)
+        n = len(self.recorders)
+        heard, ready = self.root / f"signals-old-app-{n}.txt", self.root / f"ready-old-app-{n}"
         proc = subprocess.Popen([str(exe), str(heard), str(ready)], start_new_session=True)
         self.procs.append(proc)
         deadline = time.monotonic() + 10
@@ -355,6 +361,35 @@ def an_older_build_running_is_refused_and_nothing_changes(w: World):
     run = w.run()
     assert run.returncode == 1, run.stdout + run.stderr
     assert "older build" in run.stdout and "Nothing was changed" in run.stdout, run.stdout
+    assert (w.app / "marker").read_text() == "old"
+    assert not any(c[0] == "handover" for c in w.read_state()["calls"])
+
+
+def a_terminal_service_run_as_the_app_is_not_taken_for_the_app(w: World):
+    """An older build runs its terminal service from the app's own executable. With the app
+    quit, that service is the only process listed as the executable, and it is no app."""
+    service = w.old_build_running()
+    w.daemon(as_app=True, pid=service.pid)
+    run = w.run()
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "older build" not in run.stdout, run.stdout
+    assert "the app is not running" in run.stdout, run.stdout
+    assert (w.app / "marker").read_text() == "new", run.stdout
+    handover = [c for c in w.read_state()["calls"] if c[0] == "handover"]
+    assert handover and handover[0][handover[0].index("--exe") + 1] == str(
+        w.app / "Contents/MacOS/Hylla"), handover
+    assert service.poll() is None, "the terminal service ended"
+
+
+def an_older_app_beside_a_service_run_as_the_app_is_still_refused(w: World):
+    service = w.old_build_running()
+    w.daemon(as_app=True, pid=service.pid)
+    app = w.old_build_running()
+    run = w.run()
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert f"is running (pid {app.pid})" in run.stdout and "older build" in run.stdout, \
+        run.stdout
+    assert f"{service.pid}" not in run.stdout.split("is running (pid")[1].split(")")[0], run.stdout
     assert (w.app / "marker").read_text() == "old"
     assert not any(c[0] == "handover" for c in w.read_state()["calls"])
 
@@ -660,6 +695,8 @@ def main() -> int:
     cases = [every_shell_moves, a_daemon_run_as_the_app_moves_to_its_own_program,
              a_lost_shell_fails_loudly_and_keeps_the_old_bundle, a_failed_handover_fails_loudly,
              an_older_build_running_is_refused_and_nothing_changes,
+             a_terminal_service_run_as_the_app_is_not_taken_for_the_app,
+             an_older_app_beside_a_service_run_as_the_app_is_still_refused,
              an_update_waits_while_the_person_saves, a_person_who_says_not_now_changes_nothing,
              no_app_and_no_daemon_installs, a_new_build_without_a_daemon_program_is_refused,
              backup_only_clones_the_data_without_the_token_or_any_socket,

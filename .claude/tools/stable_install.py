@@ -188,14 +188,15 @@ def update_now(data_dir: Path, notice_ms: int, timeout_s: float,
     return answer
 
 
-def app_running(exe: Path) -> list[int]:
-    """Pids running exactly `exe`, the old app's own executable."""
+def app_running(exe: Path, besides: frozenset[int] = frozenset()) -> list[int]:
+    """Pids running exactly `exe`, the old app's own executable, but for `besides`: an older
+    build runs its terminal service from that same executable, and the service is no app."""
     out = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,comm="], capture_output=True,
                          text=True, check=True, timeout=10).stdout
     pids = []
     for line in out.splitlines():
         pid, _, comm = line.strip().partition(" ")
-        if pid.isdigit() and comm.strip() == str(exe):
+        if pid.isdigit() and comm.strip() == str(exe) and int(pid) not in besides:
             pids.append(int(pid))
     return pids
 
@@ -369,7 +370,7 @@ def install(args) -> int:
     answer = update_now(data, args.notice_ms, args.ask_ms / 1000 + args.notice_ms / 1000 + 5,
                         args.unsaved_wait_s)
     if answer is None:
-        running = app_running(old_exe)
+        running = app_running(old_exe, frozenset() if old is None else frozenset({old.pid}))
         if running:
             raise InstallError(
                 f"{app} is running (pid {', '.join(map(str, running))}) and has no update "
