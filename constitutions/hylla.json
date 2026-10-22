@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "ddb38643eabbd5af2a4b2164e010f5a2d81532b3de3b80d74172e98ea66023b4",
+  "digest": "42e9116ebae2cbdcbc78ff796d054995fe623aa91f854113a4251d7380b12d38",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -199,8 +199,8 @@
         {
           "id": "orch-perform-only-the-authorized-release-duties",
           "title": "Orch: perform only the authorized release duties",
-          "body": "After a green batch merge, perform the DL-728 duty: back up stable data, build/install stable on Mac and iPhone, check iPad and upload TestFlight. Use the reviewed release component for safe installation, under shared process-safety controls.\n\nThis duty does not authorize other build workflows or process stops. Owned-package release has its own child.\n\nSource: DL-728 item 2; shared process safety; release component.",
-          "source": "card constitution-orch-release-draft; DL-728 item 2"
+          "body": "After a green batch merge, do the whole DL-728 duty at once, with no go-ahead asked: back up stable data; build the Mac app and the iOS app from the same commit; install the Mac, the iPhone and the iPad together, so no device runs a build the others cannot talk to; check the iPad; upload TestFlight. Never install the Mac alone. Ask only for an app quit that only the developer can do. Use the reviewed release component for safe installation, under shared process-safety controls.\n\nThis duty does not authorize other build workflows or process stops. Owned-package release has its own child.\n\nSource: DL-728 item 2; DL-734; shared process safety; release component.",
+          "source": "card constitution-orch-release-draft; DL-728 item 2; DL-734"
         },
         {
           "id": "orch-follow-current-owned-package-release-definitions",
