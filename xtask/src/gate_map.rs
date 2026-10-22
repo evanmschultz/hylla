@@ -308,7 +308,7 @@ pub const RULES: &[Rule] = &[
             T(Tier::ToolSuites),
             VitestFile(Project::App, "tests/self-pair/self-pair.test.ts"),
         ],
-        why: "dev tooling; the app's self-pair test runs two of its suites",
+        why: "dev tooling; the app's self-pair test drives it, and the frontend-unit job runs its declare and pair suites",
     },
     Rule {
         pat: Pat::Under(".claude/hooks/"),

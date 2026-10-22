@@ -17,7 +17,7 @@ import {
   it,
   vi,
 } from "vitest";
-import { ExplorerSearch } from "./ExplorerSearch";
+import { ExplorerSearch, SEARCH_PAGE } from "./ExplorerSearch";
 import { FakeDisk, type FakeEntry } from "./fsBoundary.test-support";
 
 /**
@@ -25,11 +25,14 @@ import { FakeDisk, type FakeEntry } from "./fsBoundary.test-support";
  * page at a time (`fs_search`'s `limit` and `offset`), and the list asks for
  * the next one when the reader does. The desktop's own paging is proven on
  * the real app (`tests/real-app/explorer.test.ts`).
+ *
+ * The list pages small here: rendering hundreds of hits in jsdom is what made
+ * these tests outrun their bound under load, and paging is the same at any size.
  */
 
-const N = 450;
-/** The page the list asks the desktop for. */
-const PAGE_SIZE = 200;
+const N = 7;
+/** The page the list asks the desktop for here. */
+const PAGE_SIZE = 3;
 const DISK = new FakeDisk({
   "/w": [
     ...Array.from(
@@ -77,6 +80,23 @@ afterEach(() => {
 const hits = () => document.querySelectorAll("[data-search-hit]").length;
 
 describe("a search with more matches than one page", () => {
+  it("asks the desktop for 200 hits at a time unless told otherwise", async () => {
+    expect(SEARCH_PAGE).toBe(200);
+    render(
+      <ExplorerSearch
+        rootPath="/w"
+        onOpenFile={() => {}}
+        open
+        onRequestClose={() => {}}
+      />,
+    );
+    fireEvent.change(screen.getByRole("textbox", { name: "Search files" }), {
+      target: { value: "f" },
+    });
+    await waitFor(() => expect(hits()).toBe(N));
+    expect(pages).toEqual([{ offset: 0, limit: 200 }]);
+  });
+
   it("shows how many there are, and every one is a tap or two away", async () => {
     render(
       <ExplorerSearch
@@ -85,29 +105,30 @@ describe("a search with more matches than one page", () => {
         open
         onRequestClose={() => {}}
         touch
+        pageSize={PAGE_SIZE}
       />,
     );
     fireEvent.change(screen.getByRole("textbox", { name: "Search files" }), {
       target: { value: "f" },
     });
-    await waitFor(() => expect(hits()).toBe(200));
-    expect(screen.getByText("200 of 450")).toBeTruthy();
+    await waitFor(() => expect(hits()).toBe(3));
+    expect(screen.getByText("3 of 7")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Show more" }));
-    await waitFor(() => expect(hits()).toBe(400));
-    expect(screen.getByText("400 of 450")).toBeTruthy();
+    await waitFor(() => expect(hits()).toBe(6));
+    expect(screen.getByText("6 of 7")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Show more" }));
     await waitFor(() => expect(hits()).toBe(N));
     // All shown: no count, no button, and no word of a partial list.
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
-    expect(screen.queryByText(/ of 450/)).toBeNull();
+    expect(screen.queryByText(/ of 7/)).toBeNull();
     expect(screen.queryByText(/Some results only|Type more/)).toBeNull();
     // Each page carried on from the last; none asked for everything at once.
     expect(pages).toEqual([
-      { offset: 0, limit: 200 },
-      { offset: 200, limit: 200 },
-      { offset: 400, limit: 200 },
+      { offset: 0, limit: 3 },
+      { offset: 3, limit: 3 },
+      { offset: 6, limit: 3 },
     ]);
     // Each match once, and nothing from the guarded folder.
     const names = [...document.querySelectorAll("[data-search-hit]")].map(
@@ -127,23 +148,24 @@ describe("a search with more matches than one page", () => {
         onOpenFile={() => {}}
         open
         onRequestClose={() => {}}
+        pageSize={PAGE_SIZE}
       />,
     );
     const box = screen.getByRole("textbox", { name: "Search files" });
     fireEvent.change(box, { target: { value: "f" } });
-    await waitFor(() => expect(hits()).toBe(200));
+    await waitFor(() => expect(hits()).toBe(3));
     fireEvent.click(screen.getByRole("button", { name: "Show more" }));
-    await waitFor(() => expect(hits()).toBe(400));
-    fireEvent.change(box, { target: { value: "f12" } });
+    await waitFor(() => expect(hits()).toBe(6));
+    fireEvent.change(box, { target: { value: "f001" } });
     const fewer = (
-      DISK.handle("fs_search", { root: "/w", query: "f12" }) as {
+      DISK.handle("fs_search", { root: "/w", query: "f001" }) as {
         total: number;
       }
     ).total;
-    expect(fewer).toBeLessThan(200);
+    expect(fewer).toBeLessThan(PAGE_SIZE);
     await waitFor(() => expect(hits()).toBe(fewer));
     expect(screen.queryByText(/ of /)).toBeNull();
-    expect(pages[pages.length - 1]).toEqual({ offset: 0, limit: 200 });
+    expect(pages[pages.length - 1]).toEqual({ offset: 0, limit: 3 });
   });
 });
 
@@ -181,6 +203,7 @@ describe("a search the desktop refuses", () => {
         open
         onRequestClose={() => {}}
         touch
+        pageSize={PAGE_SIZE}
       />,
     );
     fireEvent.change(screen.getByRole("textbox", { name: "Search files" }), {
@@ -203,6 +226,7 @@ describe("a search the desktop refuses", () => {
         open
         onRequestClose={() => {}}
         touch
+        pageSize={PAGE_SIZE}
       />,
     );
     fireEvent.change(screen.getByRole("textbox", { name: "Search files" }), {

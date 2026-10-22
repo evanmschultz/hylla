@@ -1001,24 +1001,28 @@ describe("a card open while somebody else changes the board", () => {
     [
       "sent with no reply, and the board could not be read to check",
       async () => {
-        const { panel, change, read, answer } = await openAndType();
+        const { panel, change, read, answer, world } = await openAndType();
         deadlinesOnTestTime();
-        answer.mockImplementation(() => {
-          read.mockImplementationOnce(() => {
-            throw { error: "store locked" };
-          });
-          return NO_REPLY();
-        });
+        answer.mockImplementation(NO_REPLY);
         await act(async () => {
           fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
         });
+        // The board polls on its own clock, so a read may land at any moment:
+        // every read fails from here, the one after the deadline included.
+        read.mockImplementation(() => {
+          throw { error: "store locked" };
+        });
         await waitOutTheSend();
-        const alert = await within(panel).findByRole(
-          "alert",
-          undefined,
-          NEXT_READ,
-        );
-        expect(alert.textContent).toContain("store locked");
+        // The reply's own alert; the card says the board is unavailable too.
+        await waitFor(() => {
+          const reply = within(panel)
+            .getAllByRole("alert")
+            .find((a) => a.textContent?.startsWith("No response yet"));
+          expect(reply?.textContent).toContain(
+            "Board read failed: store locked",
+          );
+        }, NEXT_READ);
+        read.mockImplementation(() => boardOf(world.cards));
         change(() => null);
       },
     ],
