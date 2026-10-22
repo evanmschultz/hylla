@@ -2,8 +2,9 @@
 //! engine (H4) folds a harness's raw stdout through, one line at a time.
 //!
 //! [`LineParser`]: crate::spawn::LineParser
+//! [`RunOutcome`]: crate::outcome::RunOutcome
 //!
-//! One stateful parser per [`OutputMode`](crate::profile::OutputMode):
+//! One stateful parser per [`OutputMode`]:
 //! - [`ClaudeJsonParser`] — Claude Code `--output-format stream-json` (NDJSON,
 //!   one event object per line; its `system/init` line additionally exposes the
 //!   loaded-MCP-server set = the runner's isolation-verification input, via

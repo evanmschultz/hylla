@@ -17,7 +17,7 @@
 //!
 //! The compare-and-set (BOTH working snapshot AND `region_hash`, read inside
 //! one `IMMEDIATE` transaction so the check-then-write is race-free) mirrors
-//! [`crate::apply::SqliteStorage::apply_cas`]'s gate, but the mutation is an
+//! [`crate::SqliteStorage::apply_cas`]'s gate, but the mutation is an
 //! in-place `UPDATE` of `version_start`, deliberately NOT the close+insert of
 //! `apply` (which would create the history row this primitive exists to avoid).
 //!
@@ -261,7 +261,7 @@ fn derive_new_snapshot(
 /// `Snapshot::new(7)`) are EXCLUDED by every `% SCALE == 0` boundary filter, so
 /// they contribute `0` (a band-0 corpus's first session correctly clamps to
 /// band 1). Working rows (`% SCALE != 0`) are structurally excluded on every arm.
-/// Shared by [`promote_working`]'s forward guard ([`crate::promote`]) so the
+/// Shared by [`crate::SqliteStorage::promote_working`]'s forward guard ([`crate::promote`]) so the
 /// session-band and the promote-forward definition of "head band" never diverge.
 pub(crate) fn artifact_head_committed_band(
     tx: &Connection,

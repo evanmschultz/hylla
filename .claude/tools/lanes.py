@@ -392,7 +392,8 @@ STEPS = {
     # identity; a lane passes its own.
     # `app-wdio` is what `lanes.py app --wdio` runs; `tests-realapp` is the gate's real-app tier
     # (docs/constitution/gate.md); `check` is the gate's tauri-check; `clippy` is ci-job
-    # tauri-suites'. Each has its own feature set or mode, so each its own dependency units.
+    # tauri-suites'; `doc` is the rustdoc check both run, whose dependencies build in check mode
+    # without dev targets. Each has its own feature set or mode, so each its own dependency units.
     "tauri": [
         ("app", ["pnpm", "tauri", "build", "--debug", "--no-bundle", "--config", "{override}"]),
         ("app-wdio", ["pnpm", "tauri", "build", "--debug", "--no-bundle", "--config", "{override}",
@@ -402,6 +403,7 @@ STEPS = {
                            "wdio,tauri/custom-protocol"]),
         ("check", ["cargo", "check", "--locked", "--all-targets"]),
         ("clippy", ["cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings"]),
+        ("doc", ["cargo", "doc", "--locked", "--no-deps"]),
     ],
     # `ios-sim` is mobile/package.json's `ios:build:sim:dev`, unsigned: signing is Xcode's step, and
     # switching the identity (dev to `ios:build:sim`'s) was measured to rebuild hylla-mobile alone,
@@ -410,6 +412,7 @@ STEPS = {
     "mobile": [
         ("tests", ["cargo", "nextest", "run", "--locked", "--no-run"]),
         ("clippy", ["cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings"]),
+        ("doc", ["cargo", "doc", "--locked", "--no-deps"]),
         ("ios-sim", ["pnpm", "tauri", "ios", "build", "--debug", "--target", "aarch64-sim",
                      "--no-sign", "--config", "src-tauri/tauri.dev.conf.json", "--config",
                      "{override}"]),
@@ -4929,8 +4932,12 @@ def main(argv):
     rn = sub.add_parser("renew", help="lease the lane another day: its work goes on")
     rn.add_argument("job")
     rn.add_argument("--card", help="the card it serves; required when none is recorded")
-    for verb in ("env", "cli", "release", "graph"):
+    for verb in ("env", "cli", "graph"):
         sub.add_parser(verb).add_argument("job")
+    rl = sub.add_parser("release", help="end the job's apps and simulators and delete its test dir")
+    rl.add_argument("job")
+    rl.add_argument("--keep-sims", action="store_true",
+                    help="end only the desktop and its daemon; keep the simulators and the test dir")
     rs = sub.add_parser("reseed", help="after merging main into a lane: swap each build dir whose "
                                        "checkout moved for the current seed")
     rs.add_argument("job")
@@ -5276,7 +5283,7 @@ def main(argv):
               f"{got['exe']}")
         return 0
     if args.cmd == "release":
-        report = lanetest.release(args.job)
+        report = lanetest.release(args.job, keep_sims=args.keep_sims)
         print(lanetest.format_release(report) or f"nothing recorded for {args.job}")
         return 1 if report["failed"] else 0
     return 2

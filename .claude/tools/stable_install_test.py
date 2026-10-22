@@ -15,12 +15,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).parent
@@ -102,6 +105,10 @@ while True:
     conn.sendall(json.dumps({"ok": True, "pid": os.getpid(), "notice_shown": True}).encode() + b"\n")
     conn.close()
     os.unlink(path)
+    # What the app writes as it quits, so a backup shows whether it was taken before or after.
+    open(os.path.join(data, "app.quit"), "w").close()
+    if os.path.exists(os.path.join(data, "app.poison")):
+        os.mkfifo(os.path.join(data, "late.fifo"))
     sys.exit(0)
 '''
 
@@ -251,6 +258,12 @@ class World:
              "--notice-ms", "100", *extra],
             capture_output=True, text=True, env=env, timeout=120)
 
+    def backup_only(self) -> subprocess.CompletedProcess:
+        env = dict(os.environ, STABLE_INSTALL_TEST_STATE=str(self.state))
+        return subprocess.run(
+            [sys.executable, "-B", str(TOOL), "--backup-only", "--data-dir", str(self.data)],
+            capture_output=True, text=True, env=env, timeout=120)
+
     def read_state(self):
         return json.loads(self.state.read_text())
 
@@ -385,6 +398,241 @@ def a_new_build_without_a_daemon_program_is_refused(w: World):
     assert (w.app / "marker").read_text() == "old"
 
 
+def fill_data(w: World) -> socket.socket:
+    """The data an installed app keeps beside its two control files, and a live sessions socket;
+    returns the socket so it stays bound while the case runs."""
+    (w.data / "hylla.db").write_bytes(b"corpus" * 1000)
+    (w.data / "logs").mkdir()
+    (w.data / "logs" / "app.log").write_text("a line\n")
+    (w.data / "linked").symlink_to("hylla.db")
+    sessions = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sessions.bind(str(w.data / "sessions.sock"))
+    return sessions
+
+
+def backups_of(w: World) -> list[Path]:
+    return sorted(p for p in w.root.iterdir() if p.name.startswith("data-backup-"))
+
+
+def the_backup(w: World, run: subprocess.CompletedProcess) -> Path:
+    found = backups_of(w)
+    assert len(found) == 1, f"{len(found)} backup(s): {found}\n{run.stdout}{run.stderr}"
+    return found[0]
+
+
+def tree(root: Path) -> dict[str, bytes | str]:
+    """Every entry below `root`, a link as its target and a file as its bytes."""
+    found: dict[str, bytes | str] = {}
+    for path in sorted(root.rglob("*")):
+        rel = str(path.relative_to(root))
+        if path.is_symlink():
+            found[rel] = f"-> {os.readlink(path)}"
+        elif path.is_file():
+            found[rel] = path.read_bytes()
+        elif path.is_dir():
+            found[rel] = "dir"
+        else:
+            found[rel] = "special"
+    return found
+
+
+def backup_only_clones_the_data_without_the_token_or_any_socket(w: World):
+    w.no_daemon()
+    sessions = fill_data(w)
+    app = w.running_app()
+    try:
+        before = tree(w.data)
+        run = w.backup_only()
+        assert run.returncode == 0, run.stdout + run.stderr
+        backup = the_backup(w, run)
+        assert f"backup: {os.path.realpath(backup)}" in run.stdout, run.stdout
+        assert re.fullmatch(r"data-backup-\d{8}T\d{12}Z", backup.name), backup.name
+        copied = tree(backup)
+        for gone in ("app-control.token", "app-control.sock", "sessions.sock"):
+            assert gone in before, f"control: the data dir holds no {gone}"
+            assert gone not in copied, f"the backup holds {gone}"
+        kept = {k: v for k, v in before.items()
+                if k not in ("app-control.token", "app-control.sock", "sessions.sock")}
+        assert copied == kept, (sorted(copied), sorted(kept))
+        assert tree(w.data) == before, "the backup changed the data dir"
+        assert app.poll() is None and not (w.data / "app.asked").exists(), "the app was asked"
+        assert (w.app / "marker").read_text() == "old"
+    finally:
+        sessions.close()
+
+
+def an_install_backs_up_before_the_quit_and_again_after_it(w: World):
+    w.daemon()
+    sessions = fill_data(w)
+    try:
+        w.running_app()
+        run = w.run()
+        assert run.returncode == 0, run.stdout + run.stderr
+        found = backups_of(w)
+        assert len(found) == 2, f"{len(found)} backup(s): {found}\n{run.stdout}"
+        first, second = found
+        for backup in found:
+            assert (backup / "hylla.db").read_bytes() == b"corpus" * 1000
+            assert not (backup / "app-control.token").exists(), f"{backup} holds the token"
+        # The first is taken while the app runs, the second once it has quit.
+        assert not (first / "app.quit").exists(), "the first backup was taken after the quit"
+        assert (second / "app.quit").exists(), "the second backup was taken before the quit"
+        said = run.stdout.find(f"backup: {os.path.realpath(first)}")
+        asked = run.stdout.find("is quitting for the update")
+        consistent = run.stdout.find(f"backup (consistent, app quit): {os.path.realpath(second)}")
+        installed = run.stdout.find("stable_install: installed ")
+        assert 0 <= said < asked < consistent < installed, run.stdout
+    finally:
+        sessions.close()
+
+
+def tool_module():
+    sys.path.insert(0, str(HERE))
+    import stable_install
+    return stable_install
+
+
+def a_failed_consistent_backup_reopens_the_old_app_and_stops(w: World):
+    """Backup 2 fails once the app has quit: the old app is opened again, unchanged, and nothing
+    is installed. Run in this process so `open` is recorded at the boundary, never run."""
+    import contextlib
+    import io
+
+    stable_install = tool_module()
+    w.daemon()
+    (w.data / "hylla.db").write_bytes(b"corpus")
+    (w.data / "app.poison").touch()
+    app = w.running_app()
+    opened, real_run = [], subprocess.run
+
+    def run_but_open(cmd, *a, **k):
+        if cmd[0] == "open":
+            opened.append(list(cmd))
+            return subprocess.CompletedProcess(cmd, 0)
+        return real_run(cmd, *a, **k)
+
+    out = io.StringIO()
+    saved_env = os.environ.get("STABLE_INSTALL_TEST_STATE")
+    os.environ["STABLE_INSTALL_TEST_STATE"] = str(w.state)
+    stable_install.subprocess.run = run_but_open
+    try:
+        with contextlib.redirect_stdout(out):
+            rc = stable_install.main(
+                ["--app", str(w.app), "--new", str(w.new), "--data-dir", str(w.data),
+                 "--quit-timeout-s", "10", "--notice-ms", "100"])
+    finally:
+        stable_install.subprocess.run = real_run
+        if saved_env is None:
+            os.environ.pop("STABLE_INSTALL_TEST_STATE", None)
+        else:
+            os.environ["STABLE_INSTALL_TEST_STATE"] = saved_env
+    said = out.getvalue()
+    assert rc == 1, said
+    assert app.wait(timeout=10) == 0, "control: the app did not quit"
+    assert "late.fifo is neither a file" in said, said
+    assert opened == [["open", "-g", str(w.app)]], opened
+    assert "opened the old app again, unchanged" in said and "nothing was installed" in said, said
+    assert (w.app / "marker").read_text() == "old"
+    assert w.leftovers() == [], w.leftovers()
+    assert not any(c[0] == "handover" for c in w.read_state()["calls"])
+    assert len(backups_of(w)) == 1 and not any(".partial-" in p.name for p in w.root.iterdir()), \
+        sorted(p.name for p in w.root.iterdir())
+
+
+def a_failed_consistent_backup_without_launch_says_the_app_stays_closed(w: World):
+    w.daemon()
+    (w.data / "hylla.db").write_bytes(b"corpus")
+    (w.data / "app.poison").touch()
+    w.running_app()
+    run = w.run()
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert "the old app is left closed (--no-launch)" in run.stdout, run.stdout
+    assert "nothing was installed" in run.stdout, run.stdout
+    assert (w.app / "marker").read_text() == "old"
+    assert not any(c[0] == "handover" for c in w.read_state()["calls"])
+
+
+def a_failed_backup_stops_the_install_before_any_quit(w: World):
+    w.daemon()
+    (w.data / "hylla.db").write_bytes(b"corpus")
+    unreadable = w.data / "unreadable.db"
+    unreadable.write_bytes(b"x")
+    unreadable.chmod(0)
+    try:
+        app = w.running_app()
+        run = w.run()
+        assert run.returncode == 1, run.stdout + run.stderr
+        assert "FAILED: the backup" in run.stdout and "nothing was changed" in run.stdout, \
+            run.stdout
+        assert app.poll() is None and not (w.data / "app.asked").exists(), "the app was asked"
+        assert (w.app / "marker").read_text() == "old"
+        assert backups_of(w) == [] and not any(".partial-" in p.name for p in w.root.iterdir()), \
+            sorted(p.name for p in w.root.iterdir())
+    finally:
+        unreadable.chmod(0o600)
+
+
+def a_file_it_cannot_copy_fails_the_backup_rather_than_being_skipped(w: World):
+    (w.data / "hylla.db").write_bytes(b"corpus")
+    os.mkfifo(w.data / "a.fifo")
+    run = w.backup_only()
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert "a.fifo is neither a file, a folder nor a link" in run.stdout, run.stdout
+    assert backups_of(w) == [] and not any(".partial-" in p.name for p in w.root.iterdir()), \
+        sorted(p.name for p in w.root.iterdir())
+
+
+def a_backup_never_replaces_a_target_made_while_it_copies(w: World):
+    """Something else makes the target after the check and before the rename. An empty folder is
+    the hard case: a plain rename(2) replaces it without a word."""
+    stable_install = tool_module()
+    (w.data / "hylla.db").write_bytes(b"corpus")
+    at = datetime(2026, 10, 22, 13, 46, 0, 654321, tzinfo=timezone.utc)
+    target = w.root / "data-backup-20261022T134600654321Z"
+    real_clone = stable_install.clone
+
+    def clone_and_race(src, dst, clonefile):
+        os.makedirs(target, exist_ok=True)
+        real_clone(src, dst, clonefile)
+
+    stable_install.clone = clone_and_race
+    try:
+        stable_install.backup(w.data, now=at)
+    except stable_install.InstallError as e:
+        assert "already exists" in str(e) and "nothing was changed" in str(e), e
+    else:
+        raise AssertionError("the backup was renamed over a target made while it copied")
+    finally:
+        stable_install.clone = real_clone
+    assert target.is_dir() and list(target.iterdir()) == [], \
+        f"the other target was replaced: {list(target.iterdir())}"
+    assert not any(".partial-" in p.name for p in w.root.iterdir()), \
+        sorted(p.name for p in w.root.iterdir())
+
+
+def a_backup_never_reuses_a_target(w: World):
+    stable_install = tool_module()
+
+    assert hasattr(stable_install, "backup"), "stable_install has no backup step"
+    (w.data / "hylla.db").write_bytes(b"corpus")
+    at = datetime(2026, 10, 22, 13, 45, 0, 123456, tzinfo=timezone.utc)
+    first = stable_install.backup(w.data, now=at)
+    assert first.name == "data-backup-20261022T134500123456Z", first.name
+    try:
+        stable_install.backup(w.data, now=at)
+    except stable_install.InstallError as e:
+        assert "already exists" in str(e) and "nothing was changed" in str(e), e
+    else:
+        raise AssertionError("a second backup at the same stamp was taken")
+    assert [p.name for p in backups_of(w)] == [first.name], backups_of(w)
+    assert not any(".partial-" in p.name for p in w.root.iterdir())
+    # Two backups taken one after another get two stamps.
+    w.no_daemon()
+    a, b = w.backup_only(), w.backup_only()
+    assert a.returncode == 0 and b.returncode == 0, a.stdout + b.stdout
+    assert len(backups_of(w)) == 3, backups_of(w)
+
+
 def the_recorders_hear_a_signal(failures: list[str]) -> None:
     """The check itself: a recorder sent SIGTERM says so, and one sent SIGKILL reads as gone.
     Without this, a recorder that heard nothing would pass every case."""
@@ -413,7 +661,15 @@ def main() -> int:
              a_lost_shell_fails_loudly_and_keeps_the_old_bundle, a_failed_handover_fails_loudly,
              an_older_build_running_is_refused_and_nothing_changes,
              an_update_waits_while_the_person_saves, a_person_who_says_not_now_changes_nothing,
-             no_app_and_no_daemon_installs, a_new_build_without_a_daemon_program_is_refused]
+             no_app_and_no_daemon_installs, a_new_build_without_a_daemon_program_is_refused,
+             backup_only_clones_the_data_without_the_token_or_any_socket,
+             an_install_backs_up_before_the_quit_and_again_after_it,
+             a_failed_consistent_backup_reopens_the_old_app_and_stops,
+             a_failed_consistent_backup_without_launch_says_the_app_stays_closed,
+             a_failed_backup_stops_the_install_before_any_quit,
+             a_file_it_cannot_copy_fails_the_backup_rather_than_being_skipped,
+             a_backup_never_replaces_a_target_made_while_it_copies,
+             a_backup_never_reuses_a_target]
     for body in cases:
         case(failures, body.__name__, body)
     the_recorders_hear_a_signal(failures)

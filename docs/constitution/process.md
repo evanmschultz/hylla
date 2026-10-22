@@ -55,9 +55,14 @@ It reads a subagent's command string and refuses exactly this, nothing more:
   except list; `api` with a method other than GET, or with a body and no explicit GET.
 - A hidden verb: a git or gh verb that is not plain text (`$`, a substitution, backticks, a glob);
   git or gh fed arguments by `xargs`; a shell reading commands from stdin, `<<<`, a here-document
-  or `<( )`; a `sh -c` or `eval` payload whose command cannot be named; `env -S`.
+  or `<( )`; a `sh -c` or `eval` payload whose command cannot be named; `env -S`; `find -exec`
+  (`-execdir`, `-ok`, `-okdir`) with `{}` as the program; a `tar -I`/`--use-compress-program` or
+  `rsync -e`/`--rsh` program, judged as a `sh -c` payload.
 - A redefined verb: `git -c`/`--config-env` setting `alias.*` or `include*`, or with a value that
-  is not plain text; `git config` naming such a key; any `GIT_CONFIG*` assignment.
+  is not plain text; `git config` naming such a key; any `GIT_CONFIG*` assignment; an `export`,
+  `declare`, `typeset`, `readonly` or `local` of a name that is not plain text; `HOME` or
+  `XDG_CONFIG_HOME` set in a command that names git; `GH_CONFIG_DIR`, `XDG_CONFIG_HOME` or `HOME`
+  set in a command that names gh.
 
 An alias already in a git or gh config, a script file, or a program that runs git itself (a
 `python3 -c` calling subprocess) is invisible to it. The boundary is three things (DL-541).

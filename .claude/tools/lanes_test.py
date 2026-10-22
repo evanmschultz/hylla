@@ -2358,7 +2358,8 @@ def build_key(argv):
 
 
 def gate_cargo_commands(manifest):
-    """Every cargo argv in the gate recipe that builds `manifest`."""
+    """Every cargo argv in the gate recipe that builds `manifest`. A `cargo xtask` line that names
+    the manifest builds xtask, in the workspace's dir, which the workspace set's xtask step seeds."""
     import shlex
     out = []
     for line in gate_recipe().splitlines():
@@ -2366,7 +2367,7 @@ def gate_cargo_commands(manifest):
         if not line or line.startswith("#") or manifest not in line:
             continue
         words = shlex.split(line, comments=True)
-        if "cargo" in words:
+        if "cargo" in words and words[words.index("cargo") + 1:][:1] != ["xtask"]:
             out.append(words[words.index("cargo"):])
     return out
 

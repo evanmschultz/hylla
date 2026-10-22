@@ -1,4 +1,5 @@
 import type { ChildProcess } from "node:child_process";
+import { FixtureBoundExpired } from "./fixture-bound";
 
 export const OWNED_PROCESS_STOP_BOUND_MS = 5_000;
 
@@ -14,7 +15,7 @@ export async function withinBound<T>(
       operation,
       new Promise<never>((_, reject) => {
         timer = setTimeout(
-          () => reject(new Error(`${label} exceeded ${ms}ms`)),
+          () => reject(new FixtureBoundExpired(`${label} exceeded ${ms}ms`)),
           ms,
         );
       }),

@@ -257,7 +257,7 @@ pub enum SpawnError {
     /// The child process failed to start (exec error: not found, EACCES, …).
     #[error("failed to spawn {program}: {source}")]
     Spawn {
-        /// argv[0] that failed to exec.
+        /// argv\[0\] that failed to exec.
         program: String,
         #[source]
         source: std::io::Error,
@@ -279,7 +279,7 @@ pub enum SpawnError {
     /// The child was not reaped within [`POST_SIGNAL_REAP_TIMEOUT`] after its
     /// process group was tree-killed — the leader is wedged past its own SIGKILL
     /// (uninterruptible state) or the group signal was lost. Distinct from
-    /// [`DrainTimeout`]: this bounds the WAIT-for-exit, that bounds the
+    /// [`DrainTimeout`](Self::DrainTimeout): this bounds the WAIT-for-exit, that bounds the
     /// post-teardown stdout drain — two independent hang surfaces, two typed
     /// failures (DL-37). `disposition` records which race arm forced the teardown
     /// (`"timed_out"` / `"cancelled"`) for operator triage.

@@ -1332,7 +1332,7 @@ fn reject_corpus_scope_working_band(cs: &ChangeSet) -> Result<(), SqliteError> {
 /// before this, `apply_cas(Structural)` minted working NODES at ANY caller band
 /// (executed: a RETIRED band `< session` whose `committed(N+1)` mapping already
 /// exists, so promote conflicts and reconcile deletes it — P3; and a LEAPFROG
-/// band `> session` — P7). The `max(_, 1)` clamp matches [`derive_new_snapshot`]
+/// band `> session` — P7). The `max(_, 1)` clamp matches `crate::advance::derive_new_snapshot`
 /// so a band-0/no-committed-content artifact authorizes exactly band 1 (a real
 /// working row), never band 0's fake-committed `working(0,1) == 1`. Corpus scope
 /// is already rejected pre-txn ([`reject_corpus_scope_working_band`]), so a

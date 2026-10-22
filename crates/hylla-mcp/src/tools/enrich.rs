@@ -5,7 +5,7 @@
 //! already-tested store-backed handlers
 //! ([`hylla_enrich::enrichment_context`], [`hylla_enrich::submit_summaries`],
 //! [`hylla_enrich::enrichment_ready`]) — this module owns exactly the
-//! wire-shape conversion, the [`StorageAdapter`] that lets those handlers run
+//! wire-shape conversion, the [`StorageAdapter`](crate::tools::enrich::StorageAdapter) that lets those handlers run
 //! against this crate's `Arc<dyn hylla_storage::Storage>` (they're generic
 //! over [`hylla_enrich::EnrichmentStore`], not `dyn Storage`, so they stay
 //! decoupled from the storage crate's full surface), and the SPEC §1.1.16
