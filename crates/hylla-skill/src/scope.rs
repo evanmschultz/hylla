@@ -1,4 +1,4 @@
-//! `ScopeProvider` / `ScopeRegistry` — resolves a [`SkillDef::scope_key`]
+//! `ScopeProvider` / `ScopeRegistry` — resolves a [`SkillDef::scope_key`](crate::SkillDef::scope_key)
 //! string into a concrete [`hylla_model::Scope`] without this crate ever
 //! hardcoding what the keys mean.
 //!

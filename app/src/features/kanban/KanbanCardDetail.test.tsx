@@ -2591,6 +2591,88 @@ describe("card text as Markdown (DL-464)", () => {
  * next read, marked new. A reader at the end of the card is taken to it; one
  * reading higher up is offered a button instead, so nothing moves under them.
  */
+describe("a growing dock keeps the thread's reading place", () => {
+  for (const question of [true, false]) {
+    for (const away of [false, true]) {
+      it(`${question ? "question" : "comment end"}, ${away ? "scrolled away" : "visible"}`, () => {
+        let height = 101;
+        let dockHeight = 167;
+        let body: HTMLElement | null = null;
+        const callbacks: (() => void)[] = [];
+        vi.stubGlobal(
+          "ResizeObserver",
+          class {
+            constructor(callback: ResizeObserverCallback) {
+              callbacks.push(() =>
+                callback([], this as unknown as ResizeObserver),
+              );
+            }
+            observe() {}
+            disconnect() {}
+          },
+        );
+        const rect = (top: number, size: number) => ({
+          top,
+          bottom: top + size,
+          height: size,
+          left: 0,
+          right: 268,
+          width: 268,
+          x: 0,
+          y: top,
+          toJSON() {},
+        });
+        const bounds = vi
+          .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+          .mockImplementation(function (this: HTMLElement) {
+            if (this.dataset.testid === "kanban-card-body")
+              return rect(45, height);
+            if (this.hasAttribute("data-card-dock"))
+              return rect(45 + height, dockHeight);
+            if (this.matches("[data-question-id] h3"))
+              return rect(134 - (body?.scrollTop ?? 0), 40);
+            return rect(0, 0);
+          });
+        const client = vi
+          .spyOn(HTMLElement.prototype, "clientHeight", "get")
+          .mockImplementation(function (this: HTMLElement) {
+            return this.dataset.testid === "kanban-card-body" ? height : 0;
+          });
+        const scroll = vi
+          .spyOn(HTMLElement.prototype, "scrollHeight", "get")
+          .mockImplementation(function (this: HTMLElement) {
+            return this.dataset.testid === "kanban-card-body" ? 603 : 0;
+          });
+        try {
+          renderPanel(vi.fn(), {
+            ...boardCard(),
+            questions: question ? boardCard().questions : [],
+          });
+          body = screen.getByTestId("kanban-card-body");
+          body.scrollTop = question ? (away ? 200 : 28) : away ? 120 : 502;
+          fireEvent.scroll(body);
+          const before = body.scrollTop;
+          height = 81;
+          dockHeight = 187;
+          act(() => {
+            for (const callback of callbacks) callback();
+          });
+          expect(body.scrollTop).toBe(away ? before : question ? 48 : 522);
+          // A repeated resize delivery must not walk farther past the question.
+          act(() => {
+            for (const callback of callbacks) callback();
+          });
+          expect(body.scrollTop).toBe(away ? before : question ? 48 : 522);
+        } finally {
+          bounds.mockRestore();
+          client.mockRestore();
+          scroll.mockRestore();
+        }
+      });
+    }
+  }
+});
+
 describe("a comment arriving while the card is open", () => {
   const EARLIER = {
     id: "hylla.work@main/comment/earlier",

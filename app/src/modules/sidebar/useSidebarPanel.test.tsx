@@ -15,7 +15,11 @@ import type { PanelImperativeHandle } from "react-resizable-panels";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LEGACY_SIDEBAR_LAYOUT_KEY } from "./layout";
 import type { SidebarPanel } from "./types";
-import { SIDEBAR_MIN_WIDTH, useSidebarLayout } from "./useSidebarPanel";
+import {
+  SIDEBAR_MIN_WIDTH,
+  sidebarFoldedByPerson,
+  useSidebarLayout,
+} from "./useSidebarPanel";
 
 /**
  * A sidebar remembers which view the person chose in it: folding it, by hand
@@ -80,6 +84,39 @@ function mount() {
   const secondary = () => hook.result.current.groups.secondary;
   return { secondary, unmount: hook.unmount };
 }
+
+describe("the person's sidebar fold state", () => {
+  it.each([
+    { collapsed: false, inPixels: 219.999, folded: false },
+    { collapsed: false, inPixels: 100, folded: false },
+    { collapsed: true, inPixels: 300, folded: true },
+  ])("honours panel state $collapsed at $inPixels pixels", ({
+    collapsed,
+    inPixels,
+    folded,
+  }) => {
+    expect(sidebarFoldedByPerson(collapsed, inPixels)).toBe(folded);
+  });
+
+  it.each([
+    { inPixels: 219.999, folded: false },
+    { inPixels: 219.5, folded: false },
+    { inPixels: 219.499, folded: true },
+    { inPixels: 220, folded: false },
+    { inPixels: 300, folded: false },
+    { inPixels: 32, folded: true },
+  ])("uses rounded pixels without a panel ref at $inPixels pixels", ({
+    inPixels,
+    folded,
+  }) => {
+    const panelRef: { current: PanelImperativeHandle | null } = {
+      current: null,
+    };
+    expect(
+      sidebarFoldedByPerson(panelRef.current?.isCollapsed(), inPixels),
+    ).toBe(folded);
+  });
+});
 
 describe("a sidebar keeps the view the person chose", () => {
   it("shows it again after the person folds and unfolds the sidebar", () => {

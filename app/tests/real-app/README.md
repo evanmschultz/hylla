@@ -99,7 +99,8 @@ system clipboard is the person's, so a `wdio` build never writes it:
   and fails if it moved.
 
 They open a window, so they are `#[ignore]`d: a default run reports them
-SKIPPED.
+SKIPPED. The §2.1 gate's `real-app-files` step runs
+`real_app_terminal_paste.rs`; no gate runs `real_app_card_text.rs`.
 
 - Run them with `--run-ignored only` and `HYLLA_REALAPP_BIN` set.
 - Build the tests with the same features as the binary

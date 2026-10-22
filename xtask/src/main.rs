@@ -11,6 +11,8 @@
 //! never a silent false PASS — per the project rule that a skipped tier must be visible.
 //!
 //! Subcommands:
+//!
+//! ```text
 //!   ci         env-guard → test-doubles-guard → exact-pins → unused-deps → duplicate-deps
 //!              → doc-counts → doc-foundation → tool-suites → fmt --check → clippy -D warnings
 //!              → test+coverage (floor 70%) → doctests → tree-leaks → size (report only)
@@ -62,6 +64,12 @@
 //!              `lanes.py gate-backend` asks for (gate_map.rs); `--shell` skips a tier a passing
 //!              gate ran on the same clean tree (`--no-stamps` runs it), and `--record` is how
 //!              the recipe records such a pass (gate_stamp.rs, DL-676 item 4)
+//!   gate-flakes <vitest-app|vitest-mobile|e2e> --run <dir> --keep-in <dir> [-- <vitest args>]
+//!              | note --run <dir> | load <label>: one recipe step under DL-600's load-flake
+//!              rule — failed tests from the tool's reports, each timeout (or its whole serial
+//!              group) re-run alone twice, anything else real; `note` prints the verdict's
+//!              `(N flakes re-run: ...)`; `load` prints the machine's load (gate_flakes.rs)
+//! ```
 
 mod act;
 mod action_pins;
@@ -80,6 +88,7 @@ mod env_guard;
 mod exact_pins;
 mod fmt_gate;
 mod foundation;
+mod gate_flakes;
 mod gate_map;
 mod gate_stamp;
 mod licences;
@@ -157,6 +166,10 @@ fn main() -> Result<()> {
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
+        Some("gate-flakes") => gate_flakes::run(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
         other => {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
@@ -165,7 +178,9 @@ fn main() -> Result<()> {
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
                  |bench --declaration <file> --run-dir <dir>|ci-job <job|all|changed|pre-push|release-check|list>\
                  |doctor|gate-plan [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] \
-                 | --github-output [--event <e>]] | --backend [--path <p>...]>",
+                 | --github-output [--event <e>]] | --backend [--path <p>...]\
+                 |gate-flakes <vitest-app|vitest-mobile|e2e|note> --run <dir> [--keep-in <dir>] [-- <args>] \
+                 | gate-flakes load <label>>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);
@@ -352,13 +367,21 @@ fn run(program: &str, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// The workspace the gate is STANDING IN, resolved at run time from the process's cwd.
-///
-/// WHY not `env!("CARGO_MANIFEST_DIR")`: the constant names the tree that COMPILED the binary.
-/// `cargo xtask` makes the two agree; executing the uplifted `<target-dir>/debug/xtask` does not,
-/// and one target dir holds one such slot for every tree that builds into it — the standing gate
-/// dirs are shared across worktrees, and the pre-push hook builds the pushed commit's own `xtask`
-/// from a checkout it then deletes. A gate's subject is the tree it is run in.
+#[cfg(test)]
+fn test_package_dir() -> &'static str {
+    static ROOT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        let root = std::env::var("CARGO_MANIFEST_DIR")
+            .expect("test runner must supply CARGO_MANIFEST_DIR");
+        assert!(
+            Path::new(&root).is_absolute(),
+            "CARGO_MANIFEST_DIR must be absolute"
+        );
+        root
+    })
+}
+
+/// A gate grades its runtime checkout, not the tree that built its executable.
 fn workspace_root() -> Result<PathBuf> {
     let cwd = std::env::current_dir().context("reading the current directory")?;
     workspace_root_from(&cwd)
@@ -477,7 +500,7 @@ mod env_namespace_tests {
     fn no_xtask_source_names_a_variable_in_the_product_namespace() {
         // Built from parts so this file does not contain the literal it hunts.
         let needle = format!("\"{}_", "HYLLA");
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let src = std::path::Path::new(crate::test_package_dir()).join("src");
         let mut read = 0;
         let mut found = Vec::new();
         for entry in std::fs::read_dir(&src).unwrap() {
@@ -542,7 +565,7 @@ mod root_tests {
         assert_eq!(found, elsewhere, "the walk stopped somewhere else");
         assert_ne!(
             found,
-            Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap(),
+            Path::new(crate::test_package_dir()).parent().unwrap(),
             "the root came from the build, not the run"
         );
     }

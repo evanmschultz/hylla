@@ -22,20 +22,12 @@ unmaintained = "all"
 unused-ignored-advisory = "allow"
 # Same ids as osv-scanner.toml, which carries the machine-read expiry.
 ignore = [
-    { id = "RUSTSEC-2025-0075", reason = "unic-char-range unmaintained, no fix; held by tauri-utils via urlpattern 0.3" },
-    { id = "RUSTSEC-2025-0080", reason = "unic-common unmaintained, no fix; held by tauri-utils via urlpattern 0.3" },
-    { id = "RUSTSEC-2025-0081", reason = "unic-char-property unmaintained, no fix; held by tauri-utils via urlpattern 0.3" },
-    { id = "RUSTSEC-2025-0098", reason = "unic-ucd-version unmaintained, no fix; held by tauri-utils via urlpattern 0.3" },
-    { id = "RUSTSEC-2025-0100", reason = "unic-ucd-ident unmaintained, no fix; held by tauri-utils via urlpattern 0.3" },
-    { id = "RUSTSEC-2024-0370", reason = "proc-macro-error unmaintained, no fix, build-time; held by glib-macros 0.18 (Tauri's Linux gtk stack)" },
+    { id = "RUSTSEC-2024-0370", reason = "proc-macro-error unmaintained, no fix, build-time; held by glib-macros and gtk3-macros 0.18 (Tauri's Linux gtk stack)" },
     { id = "RUSTSEC-2024-0436", reason = "paste unmaintained, no fix, build-time proc macro; held by rav1e 0.8.1 via ravif, and by pulp 0.22.3 via exr in the Tauri graph" },
-    { id = "RUSTSEC-2024-0429", reason = "glib 0.18.5 unsound VariantStrIter; the fix is 0.20.0, which needs Tauri off gtk 0.18 (Linux webview only)" },
-    { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.39.4 held by wayland-scanner 0.31.10, a Linux build-time proc macro reading the protocol XML we ship; our own graph already resolves the fixed 0.41.0" },
-    { id = "RUSTSEC-2026-0195", reason = "quick-xml 0.39.4 held by wayland-scanner 0.31.10, a Linux build-time proc macro reading the protocol XML we ship; our own graph already resolves the fixed 0.41.0" },
+    { id = "RUSTSEC-2024-0429", reason = "glib 0.18.5 unsound VariantStrIter; the fix is 0.20.0, which needs Tauri and tauri-plugin-wdio-webdriver off gtk/cairo-rs 0.18 (Linux webview only)" },
     { id = "RUSTSEC-2026-0370", reason = "zvariant unmaintained, no fix; held by zbus 5.17 under notify-rust (tauri-plugin-notification) and tauri-plugin-opener, the Linux D-Bus path only" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names unmaintained, no fix; held by zbus 5.17 under notify-rust (tauri-plugin-notification) and tauri-plugin-opener, the Linux D-Bus path only" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive unmaintained, no fix, build-time proc macro; held by zbus 5.17 (Linux D-Bus path only)" },
-    { id = "RUSTSEC-2026-0235", reason = "rkyv 0.7.46 is a lock entry behind rust_decimal 1.42.1's optional rkyv feature, which nothing enables; `cargo tree --target all -e all --all-features -i rkyv@0.7.46` finds no path where the same command does find the Linux-only glib and quick-xml" },
 ]
 
 [licenses]

@@ -37,14 +37,38 @@
         // and follows this alone, so a page painted against the device
         // appearance gets the other mode's chrome punched through it.
         root.style.colorScheme = resolved;
-        root.style.backgroundColor =
-          resolved === "dark" ? "#0a0a0a" : "#ffffff";
+        // The default theme's background, which the native launch screen
+        // shows too (LaunchScreen.storyboard): launch, this frame and the app
+        // are one colour, with no white frame between them.
+        var launch = resolved === "dark" ? "#1e1e2e" : "#eff1f5";
+        root.style.backgroundColor = launch;
+        // The stylesheet arrives before the bundle runs, and `body` paints
+        // `--background` from it; its own default is another colour, so it
+        // gets the launch colour too. The theme replaces it when it applies.
+        root.style.setProperty("--background", launch);
       })();
     </script>
   </head>
 
   <body>
-    <div id="mobile-root"></div>
+    <!-- Words from the first paint, before the bundle has loaded: a blank
+         screen reads as a hung app. The app draws over them when it starts. -->
+    <div id="mobile-root">
+      <div
+        role="status"
+        style="
+          display: flex;
+          min-height: 100vh;
+          align-items: center;
+          justify-content: center;
+          font: 17px -apple-system, system-ui, sans-serif;
+          color: CanvasText;
+          opacity: 0.7;
+        "
+      >
+        Opening Hylla…
+      </div>
+    </div>
     <script type="module" src="/src/mobile/main.tsx"></script>
   </body>
 </html>

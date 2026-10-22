@@ -1,4 +1,4 @@
-# Hylla nightly coverage — SEPARATE workflow on purpose.
+# Hylla weekly coverage — SEPARATE workflow on purpose.
 #
 # Coverage lived in ci.yml until 2026-07-14. A scheduled run uses the default
 # branch ref, so it shared ci.yml's `ci-ci-refs/heads/main` concurrency group
@@ -28,8 +28,8 @@ name: coverage
 
 on:
     schedule:
-        # Nightly 03:00 UTC.
-        - cron: "0 3 * * *"
+        # Weekly, Monday 03:00 UTC: before MVP the weekly trend is enough (DL-716).
+        - cron: "0 3 * * 1"
     workflow_dispatch:
 
 permissions: read-all
@@ -49,7 +49,7 @@ env:
 
 jobs:
     coverage:
-        name: coverage (llvm-cov · nightly)
+        name: coverage (llvm-cov · weekly)
         runs-on: ubuntu-24.04
         # 150min COLD cap: this job's cache key has never been warmed; a cold
         # instrumented build of the 567-dep workspace on 2 cores exceeds the
@@ -75,6 +75,11 @@ jobs:
                   FREE_GB=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
                   echo "free after cleanup: ${FREE_GB}GB"
                   test "${FREE_GB}" -ge 25
+
+            # The terminal-session tests start /bin/zsh, the shell the desktop
+            # runs on macOS; ubuntu-24.04 ships without it.
+            - name: Install zsh
+              run: sudo apt-get update && sudo apt-get install -y zsh
 
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12

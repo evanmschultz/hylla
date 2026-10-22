@@ -733,6 +733,10 @@ pub(crate) async fn card_edit_impl(
         hylla_fe_api::work_board::CardChangeError::Link(inner) => {
             hylla_fe_api::card_write::card_write_refusal(&inner).error
         }
+        // A refused recipient, in the person's words, as a write says it.
+        hylla_fe_api::work_board::CardChangeError::Recipients(inner) => {
+            hylla_fe_api::card_write::recipient_refusal(&inner).error
+        }
         other => other.to_string(),
     })
 }

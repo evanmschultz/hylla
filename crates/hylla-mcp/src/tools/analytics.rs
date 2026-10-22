@@ -133,7 +133,7 @@ pub struct ShortestPathParams {
 pub struct ShortestPathOutput {
     /// Every hop of the shortest directed path, `from` first and `to` last
     /// inclusive, or `None` if no path exists. Unlike `hylla_graph_nav`,
-    /// [`hylla_search::analytics::shortest_path`] carries no per-hop `kind`
+    /// [`hylla_search::analytics::shortest_path()`] carries no per-hop `kind`
     /// this tool could scope-filter on — a caller resolving hop kinds should
     /// follow up with `hylla_node_full` per id.
     pub path: Option<Vec<String>>,
@@ -187,7 +187,9 @@ pub struct ConceptGroupDto {
     pub concept_id: String,
     /// The concept's stable slug.
     pub slug: String,
-    /// A human-readable group label.
+    /// A human-readable group label: the concept's slug, the same value as
+    /// `slug`. It is NOT a grounded summary; the concept node holds that as
+    /// its `content`, which this tool does not return.
     pub summary: String,
     /// Every node expressing this concept, scope-filtered.
     pub members: Vec<String>,

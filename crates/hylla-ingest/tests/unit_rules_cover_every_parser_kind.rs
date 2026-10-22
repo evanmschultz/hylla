@@ -53,7 +53,8 @@ fn sample_for(lang: Lang) -> &'static str {
 }
 
 fn fixture_root() -> Utf8PathBuf {
-    Utf8Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/unit_kinds")
+    Utf8Path::new(hylla_config::source_root::test_package_dir_str())
+        .join("tests/fixtures/unit_kinds")
 }
 
 /// Every declaration spelling ingest would look up for `sample`, in the same

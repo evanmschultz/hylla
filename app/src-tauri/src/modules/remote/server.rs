@@ -37,7 +37,6 @@ use super::removed::RemovedBook;
 use super::share::{positive, SessionLimits};
 use super::{pairing, rpc, terminal};
 use crate::modules::pty::fanout::{self, FanoutConfigError, FanoutLimits};
-use crate::modules::pty::PhoneKey;
 
 /// Absent = the server is OFF and no socket is bound.
 pub const BIND_KEY: &str = "remote_terminal.bind";
@@ -979,12 +978,6 @@ pub(super) struct Revocation {
 }
 
 impl Revocation {
-    /// The key this connection's handshake proved: the phone, as nothing it
-    /// says about itself can change.
-    pub(super) fn phone(&self) -> PhoneKey {
-        PhoneKey(self.device)
-    }
-
     /// The enrolled row this connection authenticated as: its id and label.
     /// Absent only for a device unenrolled between admission and this read.
     pub(super) fn device(&self) -> Option<(String, String)> {

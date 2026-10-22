@@ -1,6 +1,7 @@
-import { expect, type Page, type TestInfo, test } from "@playwright/test";
+import type { Page, TestInfo } from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, test } from "./strict-page";
 import {
   installTauriShellBridge,
   SHIPPED_DEFAULTS_ROUTES,

@@ -180,9 +180,7 @@ fn open(app: tauri::AppHandle, opened: Result<Option<NoticeTarget>, LostReason>)
                 let Some(main) = app.get_webview_window("main") else {
                     return Ok(());
                 };
-                main.unminimize()
-                    .and_then(|()| crate::focus::bring_forward(&main))
-                    .map_err(|e| e.to_string())
+                crate::focus::bring_back(&main).map_err(|e| e.to_string())
             },
             || {
                 match opened {

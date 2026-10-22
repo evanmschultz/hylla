@@ -608,6 +608,26 @@ def build_dir_failures() -> list[str]:
         if any(seeded.rglob("*.rlib")):
             bad.append("landing a seeded lane left its build dir full")
 
+        # A normal lane app can keep an executable open without holding Cargo's build lock.
+        live = built("hylla-gate-lane-ordinary")
+        holder = subprocess.Popen([sys.executable, "-c",
+                                   "import sys,time; f=open(sys.argv[1], 'rb'); "
+                                   "print('ready', flush=True); time.sleep(300)",
+                                   str(next(live.rglob("*.rlib")))],
+                                  stdout=subprocess.PIPE, text=True)
+        try:
+            assert holder.stdout.readline().strip() == "ready"
+            if land.clean_build_dirs("ordinary", root=scratch) != 0:
+                bad.append("live ordinary app cleanup did not report a deferred clean")
+            if not any(live.rglob("*.rlib")):
+                bad.append("exact land cleanup removed a live ordinary app's outputs")
+        finally:
+            holder.terminate()
+            holder.wait(timeout=10)
+        land.clean_build_dirs("ordinary", root=scratch)
+        if any(live.rglob("*.rlib")):
+            bad.append("ordinary app outputs were not reclaimed after their holder stopped")
+
         # The developer's Dev app runs from this dir; nothing holds it between runs.
         dev = built("hylla-gate-lane-dev-phone-tauri")
         land.clean_build_dirs("dev-phone", root=scratch)
@@ -1268,14 +1288,15 @@ def stamp_path(repo: Path, sha: str) -> Path:
     return Path(common) / land.GATE_STAMP_DIR / f"{tree}.json"
 
 
-def record_gate_pass(repo: Path, sha: str) -> None:
+def record_gate_pass(repo: Path, sha: str, flakes: list[str] | None = None) -> None:
     """The record the §2.1 gate writes on a PASS at `sha` (xtask/src/gate_stamp.rs), in its
     format: what `land.py pr` must find before it sends anything."""
     path = stamp_path(repo, sha)
     path.parent.mkdir(parents=True, exist_ok=True)
     tree = path.stem
-    path.write_text(json.dumps({"tree": tree, "passes": [
-        {"head": sha, "gate": "hylla-gate", "tiers": ["lint", "tests"]}]}))
+    path.write_text(json.dumps({"schema": 2, "tree": tree, "passes": [
+        {"head": sha, "gate": "hylla-gate", "tiers": ["lint", "tests", "e2e-full"],
+         "scope": {"merge_base": sha}, "flakes": flakes or []}]}))
 
 
 @contextlib.contextmanager
@@ -1309,6 +1330,9 @@ def pr_failures() -> list[str]:
         sha = git("rev-parse", "main", cwd=repo).stdout.strip()
         batch = f"{land.PR_BRANCH_PREFIX}{sha[:12]}"
         before = git("--git-dir", str(remote), "rev-parse", "main", cwd=root).stdout.strip()
+        # The gate re-ran a load flake on this head (DL-600); the pull request must name it.
+        flake = "playwright.config.ts [desktop-1280x800] › board.spec.ts › a card opens"
+        record_gate_pass(repo, sha, [flake])
         with patched_env(env):
             rc, out, err = land_capture("pr", "--timeout", "30", "--interval", "1")
         calls = gh_calls(root)
@@ -1316,6 +1340,12 @@ def pr_failures() -> list[str]:
             return ["control: the fake gh was never called (is it first on PATH?)"]
         if rc != 0:
             bad.append(f"pr: a green landing failed: {err!r}")
+        made = next((c for c in calls if c[:2] == ["pr", "create"]), [])
+        body = made[made.index("--body") + 1] if "--body" in made else ""
+        if f"- `{flake}`" not in body or "1 load flake(s)" not in body:
+            bad.append(f"pr: the pull request's body does not name the gate's flake: {body!r}")
+        if f"1 flakes re-run: {flake}" not in out:
+            bad.append(f"pr: the run does not say which flakes the gate re-ran: {out!r}")
         remote_main = git("--git-dir", str(remote), "rev-parse", "main", cwd=root).stdout.strip()
         if git("merge-base", "--is-ancestor", sha, remote_main, cwd=repo).returncode:
             bad.append("pr: the remote's main does not hold the landed tip")

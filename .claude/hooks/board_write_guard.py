@@ -18,7 +18,8 @@ import json
 import sys
 
 MCP_PREFIX = "mcp__hylla_board__"
-MCP_READS = {"hylla_card_get", "hylla_board_get"}
+MCP_READS = {"hylla_card_get", "hylla_board_get", "hylla_board_entry_get",
+             "hylla_card_children", "hylla_board_columns"}
 SEARCH = "hylla_board_search"
 
 

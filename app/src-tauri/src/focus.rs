@@ -72,6 +72,12 @@ pub trait Window {
     /// # Errors
     /// The window could not be shown.
     fn show_window(&self) -> tauri::Result<()>;
+    /// Takes it out of the Dock when it is minimised, without making the app
+    /// active.
+    ///
+    /// # Errors
+    /// The window could not be restored.
+    fn unminimize_window(&self) -> tauri::Result<()>;
     /// Makes it the key window of the active app.
     ///
     /// # Errors
@@ -97,6 +103,9 @@ impl<R: tauri::Runtime> Window for tauri::WebviewWindow<R> {
     fn show_window(&self) -> tauri::Result<()> {
         self.show()
     }
+    fn unminimize_window(&self) -> tauri::Result<()> {
+        self.unminimize()
+    }
     fn make_key(&self) -> tauri::Result<()> {
         self.set_focus()
     }
@@ -116,6 +125,19 @@ impl<R: tauri::Runtime> Window for tauri::WebviewWindow<R> {
 pub fn bring_forward(window: &impl Window) -> tauri::Result<()> {
     window.show_window()?;
     raise_unless_unseen(&window.build_identifier(), || window.make_key()).map(|_| ())
+}
+
+/// Brings `window` back for a question the person must answer there: out of
+/// the Dock when minimised, shown, in front of the app's other windows, and,
+/// unless the build runs unseen, the key window of the active app. A minimised
+/// window, or one behind Settings, would hold the question where nobody sees
+/// it.
+///
+/// # Errors
+/// The window could not be restored, shown or focused.
+pub fn bring_back(window: &impl Window) -> tauri::Result<()> {
+    window.unminimize_window()?;
+    bring_forward(window)
 }
 
 /// Keeps `window` over the app's main window, unless the build runs unseen:
@@ -461,6 +483,9 @@ mod tests {
         fn show_window(&self) -> tauri::Result<()> {
             self.record("show")
         }
+        fn unminimize_window(&self) -> tauri::Result<()> {
+            self.record("unminimize")
+        }
         fn make_key(&self) -> tauri::Result<()> {
             self.record("make key")
         }
@@ -570,6 +595,28 @@ mod tests {
                 &["show"]
             } else {
                 &["show", "make key"]
+            };
+            assert_eq!(window.calls(), strs(want), "{shown}");
+        }
+    }
+
+    #[test]
+    fn bring_back_restores_and_shows_a_test_build_and_never_makes_it_key() {
+        let window = Seen::new(LANE);
+        bring_back(&window).expect("brought back");
+        assert_eq!(window.calls(), strs(&["unminimize", "show"]));
+    }
+
+    #[test]
+    fn bring_back_restores_shows_and_makes_the_real_app_key_unless_driven() {
+        let driven = cfg!(feature = "wdio");
+        for shown in SHOWN {
+            let window = Seen::new(shown);
+            bring_back(&window).expect("brought back");
+            let want: &[&str] = if driven {
+                &["unminimize", "show"]
+            } else {
+                &["unminimize", "show", "make key"]
             };
             assert_eq!(window.calls(), strs(want), "{shown}");
         }
@@ -881,7 +928,7 @@ mod tests {
     /// each one.
     #[test]
     fn nothing_in_the_backend_activates_the_app_but_this_module() {
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let src = Path::new(hylla_config::source_root::test_package_dir_str()).join("src");
         let hits = callers(&src, &["rs"], &BACKEND_CALLS, &["src/focus.rs"]);
         assert!(
             hits.is_empty(),
@@ -991,7 +1038,7 @@ mod tests {
     /// module or a call gated on the build running unseen.
     #[test]
     fn nothing_in_the_backend_shows_a_window_ungated() {
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let src = Path::new(hylla_config::source_root::test_package_dir_str()).join("src");
         let hits = callers(&src, &["rs"], &SHOW_CALLS, &["src/focus.rs"]);
         let (open, stale) = ungated(&hits, &GATED_SHOWS);
         assert!(
@@ -1006,7 +1053,7 @@ mod tests {
     /// to, so every app this crate builds is told through [`at_launch`].
     #[test]
     fn every_app_built_here_asks_before_activating_at_launch() {
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let src = Path::new(hylla_config::source_root::test_package_dir_str()).join("src");
         let own = ["src/focus.rs"];
         let builders = callers(&src, &["rs"], &["tauri::Builder::default()"], &own);
         assert!(!builders.is_empty(), "no app builder found to check");
@@ -1031,7 +1078,7 @@ mod tests {
     /// rule, and the permissions for the direct calls are never granted.
     #[test]
     fn nothing_in_the_page_pulls_a_window_forward_directly() {
-        let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let app = Path::new(hylla_config::source_root::test_package_dir_str()).join("..");
         let mut hits: Vec<String> = callers(
             &app.join("src"),
             &["ts", "tsx"],
@@ -1048,7 +1095,8 @@ mod tests {
         .into_iter()
         .filter(|h| !h.contains(".test."))
         .collect();
-        let caps = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let caps =
+            Path::new(hylla_config::source_root::test_package_dir_str()).join("capabilities");
         hits.extend(callers(
             &caps,
             &["json"],

@@ -1280,8 +1280,8 @@ pub struct KanbanEntry {
     #[serde(default)]
     pub notify: Option<bool>,
     /// The board change a `board_change` line records: `action` (moved,
-    /// reordered, pinned, unpinned, archived, restored, edited, styled) and
-    /// its details.
+    /// reordered, pinned, unpinned, archived, restored, edited, styled,
+    /// reparented, recipients) and its details.
     #[serde(default)]
     pub change: Option<serde_json::Value>,
     /// Who wrote it.
@@ -1614,7 +1614,7 @@ pub struct KanbanBoardChanges {
     /// ever held, empty while it has held none. Kept with the reader's copy.
     pub store_id: String,
     /// The fingerprint of every card on the board at `at`, by id and
-    /// `touched_seq` ([`board_digest`](crate::board_sync::board_digest)). A
+    /// `touched_seq` (`board_sync::board_digest`). A
     /// reader that computes another from its own copy has missed something
     /// and reads the board whole.
     pub ids_digest: String,
@@ -1734,6 +1734,11 @@ pub struct CardEditRequest {
     /// leaves the links as they are. See [`LinkRequest`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub links: Option<Vec<LinkRequest>>,
+    /// Who the card itself goes to now, replacing who it went to (DL-681
+    /// item 6); absent leaves them. Given on its own, never with a title,
+    /// text or links, so each change has its own line in the thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Vec<String>>,
 }
 
 impl CardEditRequest {
@@ -2046,10 +2051,15 @@ pub enum LinkRequestTarget {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         branch: Option<String>,
     },
-    /// A person or an agent already on the card, by board identity.
+    /// A person or an agent picked with "@" (DL-681): on the card, or among
+    /// whom the item is sent to. The link names them; only `to` sends.
     Person {
-        /// Their board identity, a UUID.
-        id: String,
+        /// The name they were picked under.
+        name: String,
+        /// Their board identity, a UUID, when the picker knew it; the write
+        /// refuses one that is not the id `name` writes under.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
     },
 }
 
@@ -2094,7 +2104,7 @@ pub enum KanbanLinkTarget {
         /// The card's work-graph id.
         id: String,
     },
-    /// A comment, question, answer or outcome.
+    /// A comment, question, answer or outcome, and the card it is on.
     Comment {
         /// The entry's work-graph id.
         id: String,
@@ -2102,6 +2112,10 @@ pub enum KanbanLinkTarget {
         /// absent when its id does not say.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         entry: Option<KanbanLinkedEntry>,
+        /// The work-graph id of the card the entry is on; absent on a link
+        /// stored before links named it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card_id: Option<String>,
     },
     /// A file, through the attachment that pins it; it is in the card's
     /// files.
@@ -2122,6 +2136,9 @@ pub enum KanbanLinkTarget {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
+    /// Something the reader may not see (DL-691 item 2): the link exists,
+    /// and nothing of what it points at is said.
+    Unseen,
 }
 
 /// Which thread item a link names.

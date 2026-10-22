@@ -524,7 +524,6 @@ mod tests {
             1,
             super::super::frames::shipped_max_frame(),
             super::super::tests::parts(),
-            crate::modules::pty::PhoneKey([0; 32]),
             None,
         );
         let got = arm(super::super::Args::Json(serde_json::Map::new()), out).await;
@@ -1052,7 +1051,7 @@ mod tests {
         pairs.push(("hylla_link_read", r, d));
         // The picker's page, a card's link status, and the line chooser's
         // facts answer the phone as they answer the desktop.
-        let page = json!({"query": "", "limit": 10});
+        let page = json!({"mode": "card", "query": "", "limit": 10});
         let r = p
             .call("hylla_link_candidates", json!({"request": page}))
             .await;
@@ -2584,7 +2583,7 @@ mod tests {
         };
         let room = super::super::frames::max_raw_reply(super::super::frames::shipped_max_frame());
         let page = |limit: u32, cursor: Option<u64>| {
-            json!({"request": {"card_id": card.id.as_str(), "query": "src/",
+            json!({"request": {"mode": "file", "card_id": card.id.as_str(), "query": "src/",
                                "cursor": cursor, "limit": limit}})
         };
 
@@ -2624,7 +2623,7 @@ mod tests {
                 .expect("long file");
         }
         let long = |cursor: Option<u64>| {
-            json!({"request": {"card_id": card.id.as_str(), "query": "xxxxxxxx",
+            json!({"request": {"mode": "file", "card_id": card.id.as_str(), "query": "xxxxxxxx",
                                "cursor": cursor, "limit": 5000}})
         };
         let first = p

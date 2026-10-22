@@ -2,8 +2,8 @@ import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { WebDriver } from "./webdriver";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { WebDriver, WebDriverProtocolError } from "./webdriver";
 
 /**
  * THE PERSON WRITES ON THE BOARD IN THE REAL DESKTOP APP (DL-540 item 3,
@@ -65,6 +65,8 @@ describe.skipIf(WEBDRIVER === undefined)(
   () => {
     let wd: WebDriver;
     let project = "";
+    let recipientKeyToRemove: string | null = null;
+    let madeCardCreated = false;
     const stamp = Date.now().toString(36);
     // Named for this run: the app keeps a file an earlier run saved under the
     // same name, and saves this one beside it under another.
@@ -198,34 +200,164 @@ describe.skipIf(WEBDRIVER === undefined)(
       );
     }
 
+    /** Each history step gets one Back; only its observed result permits another. */
+    async function returnToBoard(): Promise<void> {
+      const deadline = Date.now() + 30_000;
+      let backingFrom: string | null = null;
+      for (;;) {
+        const state = await wd.run<{
+          detailId: string | null;
+          detailOpen: boolean;
+          newCard: boolean;
+          modals: string[];
+          stripVisible: boolean;
+          tilesVisible: boolean;
+          emptyVisible: boolean;
+        }>(
+          `const visible = (el) => {
+             if (!el || el.closest('[hidden], [aria-hidden="true"]')) return false;
+             const r = el.getBoundingClientRect();
+             return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility === "visible";
+           };
+           const strip = document.querySelector('[data-board-page] [data-column-strip]');
+           return {
+             detailId: document.querySelector('[data-testid="kanban-card-detail"]')?.dataset.cardId ?? null,
+             detailOpen: document.querySelector('[data-testid="kanban-card-detail"]') !== null,
+             newCard: document.querySelector('[data-testid="kanban-new-card"]') !== null,
+             modals: [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')].filter(visible).map((el) => el.outerHTML),
+             stripVisible: visible(strip),
+             tilesVisible: strip !== null && [...strip.querySelectorAll('[data-board-card-id]')].some(visible),
+             emptyVisible: visible(document.querySelector('[data-empty-board]')),
+           };`,
+        );
+        if (state.modals.length > 0)
+          throw new Error(
+            `board cleanup found an unknown modal: ${JSON.stringify(state)}`,
+          );
+        if (
+          !state.detailOpen &&
+          !state.newCard &&
+          ((state.stripVisible && state.tilesVisible) ||
+            (!madeCardCreated && state.emptyVisible))
+        )
+          return;
+        if (Date.now() >= deadline)
+          throw new Error(
+            `board cleanup: not within 30000 ms: ${JSON.stringify(state)}`,
+          );
+        const step = state.newCard ? "new-card" : state.detailId;
+        if (step !== null && step !== backingFrom) {
+          const back = await wd.find('[data-testid="kanban-card-back"]');
+          if (back !== null) {
+            backingFrom = step;
+            await wd.click(back);
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    }
+
+    async function findMarkScroll(title: string): Promise<string | null> {
+      const found = await wd.run<boolean>(
+        `document.querySelectorAll("[data-realapp-fit]").forEach((x) => x.removeAttribute("data-realapp-fit"));
+         const b = [...document.querySelectorAll("[data-board-card-id]")]
+           .find((x) => (x.textContent ?? "").includes(arguments[0]));
+         b?.scrollIntoView({ block: "center" });
+         b?.setAttribute("data-realapp-fit", "");
+         return b !== undefined;`,
+        title,
+      );
+      return found ? wd.find("[data-realapp-fit]") : null;
+    }
+
+    async function openBoardCard(
+      title: string,
+      afterFind?: (opener: string) => Promise<void>,
+    ): Promise<void> {
+      let cardId: string | null = null;
+      try {
+        await wd.findAndClick(
+          "the card on the board",
+          () => findMarkScroll(title),
+          async (opener) => {
+            cardId = await wd.run<string | null>(
+              `return document.querySelector("[data-realapp-fit]")?.getAttribute("data-board-card-id") ?? null;`,
+            );
+            expect(cardId, "the card has its exact board id").toBeTruthy();
+            await afterFind?.(opener);
+          },
+        );
+      } catch (error) {
+        try {
+          const state = await wd.run(
+            `return {
+             title: arguments[0],
+             board: [...document.querySelectorAll("[data-board-page] [data-column-strip]")].map((b) => ({ hidden: b.closest('[aria-hidden="true"], [hidden]') !== null, rect: { width: b.getBoundingClientRect().width, height: b.getBoundingClientRect().height }, text: b.textContent })),
+             detail: document.querySelector('[data-testid="kanban-card-detail"]')?.dataset.cardId ?? null,
+             cards: [...document.querySelectorAll("[data-board-card-id]")].map((b) => ({ id: b.getAttribute("data-board-card-id"), text: b.textContent })),
+             search: document.querySelector('[data-testid="kanban-search-close"]') !== null,
+             filters: document.querySelector('[data-testid="kanban-filters-toggle"]')?.getAttribute("aria-expanded") ?? null,
+             alerts: [...document.querySelectorAll('[role="alert"]')].map((a) => a.textContent),
+           };`,
+            title,
+          );
+          console.info("compose card-open failure", state);
+          note("compose-card-open-failure", state);
+          await shot("compose-card-open-failure");
+        } catch (diagnosticError) {
+          console.info("compose card-open diagnostic failed", diagnosticError);
+        }
+        throw error;
+      }
+      await wd.until("the exact card detail", async () =>
+        (await wd.run<string | null>(
+          `return document.querySelector('[data-testid="kanban-card-detail"]')?.dataset.cardId ?? null;`,
+        )) === cardId
+          ? true
+          : null,
+      );
+    }
+
+    /** A successful toggle is never repeated while its new state draws. */
+    async function unfoldComment(form: string): Promise<void> {
+      const css = `${form} [data-testid="composer-fold"]`;
+      const deadline = Date.now() + 30_000;
+      let clicked = false;
+      for (;;) {
+        const expanded = await wd.run<string | null>(
+          `return document.querySelector(arguments[0])?.getAttribute("aria-expanded") ?? null;`,
+          css,
+        );
+        if (expanded === "true") return;
+        if (expanded !== null && expanded !== "false") {
+          throw new Error(`invalid comment fold state: ${expanded}`);
+        }
+        if (expanded === "false" && !clicked) {
+          try {
+            const fold = await wd.find(css);
+            if (fold !== null) {
+              await wd.click(fold);
+              clicked = true;
+            }
+          } catch (error) {
+            if (
+              !(error instanceof WebDriverProtocolError) ||
+              error.code !== "stale element reference"
+            )
+              throw error;
+          }
+        }
+        if (Date.now() > deadline) {
+          throw new Error("the comment box unfolded: not within 30000 ms");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    }
+
     /** Opens the card the first test made, its pinned box unfolded. */
     async function openMadeCard(): Promise<void> {
-      const title = `Made in the real app ${stamp}`;
-      const opener = await wd.until("the card on the board", () =>
-        wd
-          .run<boolean>(
-            `document.querySelectorAll("[data-realapp-fit]").forEach((x) => x.removeAttribute("data-realapp-fit"));
-             const b = [...document.querySelectorAll("[data-board-card-id]")]
-               .find((x) => (x.textContent ?? "").includes(arguments[0]));
-             b?.scrollIntoView({ block: "center" });
-             b?.setAttribute("data-realapp-fit", "");
-             return b !== undefined;`,
-            title,
-          )
-          .then((found) => (found ? wd.find("[data-realapp-fit]") : null)),
-      );
-      await wd.click(opener);
-      const form = '[data-testid="kanban-comment-form"]';
-      const fold = await wd.until("the box's fold", () =>
-        wd.find(`${form} [data-testid="composer-fold"]`),
-      );
-      if (
-        (await wd.run<string | null>(
-          `return document.querySelector(arguments[0] + ' [data-testid="composer-fold"]')?.getAttribute("aria-expanded") ?? null;`,
-          form,
-        )) === "false"
-      )
-        await wd.click(fold);
+      await openBoardCard(`Made in the real app ${stamp}`);
+      await unfoldComment('[data-testid="kanban-comment-form"]');
     }
 
     /**
@@ -322,6 +454,7 @@ describe.skipIf(WEBDRIVER === undefined)(
            const r = (el) => { if (!el) return null; const b = el.getBoundingClientRect(); return { top: Math.round(b.top - top), bottom: Math.round(b.bottom - top), height: Math.round(b.height) }; };
            done({
              area: { height: area.clientHeight, scrollHeight: area.scrollHeight },
+             children: [...form.querySelectorAll('[data-composer-head], [data-composer-send-row]')].map(e => ({ text: e.textContent, rect: r(e), children: [...e.children].map(c => ({ text: c.textContent, rect: r(c), children: [...c.children].map(d => ({ text: d.textContent, rect: r(d) })) })) })),
              held: [...form.querySelectorAll("[data-composer-held]")].map((e) => e.hasAttribute("data-composer-top") ? "top" : "row"),
              rects: { head: r(form.querySelector("[data-composer-head]")), to: r(form.querySelector("[data-composer-to]")), box: r(form.querySelector("textarea")), preview: r(form.querySelector('section[aria-label^="Preview of"]')), send: r(form.querySelector('[data-composer-send-row]')) },
              toSeen: to.seen, toHeight: to.height,
@@ -353,57 +486,47 @@ describe.skipIf(WEBDRIVER === undefined)(
       );
     }
 
-    /**
-     * What the label line's "To" shows: its words, how wide its first name is
-     * drawn against its whole width and its least, and whether the line sits
-     * wholly inside the pinned area.
-     */
+    /** Whole routing words must be painted inside the button and the dock. */
     async function lineShows(): Promise<{
       text: string;
-      first: string;
-      drawn: number;
-      whole: number;
-      least: number;
+      words: string;
+      fragments: { left: number; right: number; top: number; bottom: number }[];
+      clipped: number;
       inside: boolean;
     }> {
       return wd.run(
         `const b = document.querySelector('[data-testid="kanban-comment-form"] [data-testid="composer-to-line"]');
-         const f = b.querySelector("[data-composer-to-first]");
+         const words = b.querySelector("[data-composer-to-words]");
          const area = b.closest("[data-card-dock]");
          const a = area.getBoundingClientRect();
          const r = b.getBoundingClientRect();
+         const range = document.createRange();
+         range.selectNodeContents(words);
+         const fragments = [...range.getClientRects()].map(f => ({ left: f.left, right: f.right, top: f.top, bottom: f.bottom }));
+         const left = Math.max(r.left, a.left + area.clientLeft);
+         const right = Math.min(r.right, a.left + area.clientLeft + area.clientWidth);
+         const top = Math.max(r.top, a.top + area.clientTop);
+         const bottom = Math.min(r.bottom, a.top + area.clientTop + area.clientHeight);
          return {
            text: b.textContent,
-           first: f.textContent,
-           drawn: f.clientWidth,
-           whole: f.scrollWidth,
-           least: Number.parseFloat(getComputedStyle(f).minWidth) || 0,
+           words: words.textContent,
+           fragments,
+           clipped: fragments.filter(f => f.left < left - 0.5 || f.right > right + 0.5 || f.top < top - 0.5 || f.bottom > bottom + 0.5).length,
            inside: r.left >= a.left - 0.5 && r.right <= a.right + 0.5 && r.top >= a.top - 0.5 && r.bottom <= a.bottom + 0.5,
          };`,
       );
     }
 
-    /**
-     * The first name is read on the line: whole, or cut short no narrower
-     * than its least; the rest counted as "+n"; the line wholly in sight.
-     */
-    function expectFirstNameSeen(
+    function expectWholeNamesSeen(
       shows: Awaited<ReturnType<typeof lineShows>>,
       names: readonly string[],
     ): void {
       const said = JSON.stringify(shows);
-      expect(shows.first, said).toBe(names[0]);
-      expect(shows.text, said).toBe(
-        `To: ${names[0]}${names.length > 1 ? ` +${names.length - 1}` : ""}`,
-      );
-      // A short name, with no least, is drawn whole; a long one at least to
-      // its least.
-      expect(shows.drawn, said).toBeGreaterThan(0);
-      expect(shows.drawn, said).toBeGreaterThanOrEqual(
-        shows.least === 0
-          ? shows.whole
-          : Math.min(shows.whole, Math.floor(shows.least)),
-      );
+      const whole = `To ${names.join(", ").replace(/, ([^,]*)$/, " and $1")}`;
+      expect(shows.words, said).toBe(whole);
+      expect(shows.text, said).toBe(whole);
+      expect(shows.fragments.length, said).toBeGreaterThan(0);
+      expect(shows.clipped, said).toBe(0);
       expect(shows.inside, said).toBe(true);
     }
 
@@ -466,9 +589,38 @@ describe.skipIf(WEBDRIVER === undefined)(
         await press("Close search", '[data-testid="kanban-search-close"]');
     }, 60_000);
 
+    // Vitest runs this after a failed body or its finally, and reports hook errors
+    // alongside the original failure. Box, size and theme cleanup cannot skip Back.
+    afterEach(async () => {
+      await returnToBoard();
+      if (recipientKeyToRemove !== null) {
+        await wd.run(
+          "window.localStorage.removeItem(arguments[0]); return true;",
+          recipientKeyToRemove,
+        );
+        recipientKeyToRemove = null;
+      }
+    }, 60_000);
+
     afterAll(async () => {
       await wd?.close();
     });
+
+    it("returns from an unfinished new card to the empty board", async () => {
+      await press("New card", '[data-testid="kanban-new-card-open"]');
+      await wd.until("the unfinished new card", () =>
+        wd.find('[data-testid="kanban-new-card-form"]'),
+      );
+      try {
+        await returnToBoard();
+      } finally {
+        if (await wd.find('[data-testid="kanban-new-card"]'))
+          await press(
+            "Back from the unfinished card",
+            '[data-testid="kanban-card-back"]',
+          );
+      }
+    }, 120_000);
 
     it("makes a card with a file, and the card shows the file it was made with", async () => {
       const title = `Made in the real app ${stamp}`;
@@ -515,19 +667,31 @@ describe.skipIf(WEBDRIVER === undefined)(
           ? true
           : null,
       );
-      const opener = await wd.until("the card on the board", () =>
-        wd
-          .run<boolean>(
-            `const b = [...document.querySelectorAll("[data-board-card-id]")]
-               .find((x) => (x.textContent ?? "").includes(arguments[0]));
-             b?.setAttribute("data-realapp-made", "");
-             return b !== undefined;`,
-            title,
-          )
-          .then((found) => (found ? wd.find("[data-realapp-made]") : null)),
+      madeCardCreated = true;
+      await openBoardCard(title, async () => {
+        await shot("compose-2-board-after-create");
+      });
+      const animations = await wd.run(
+        `return document.getAnimations().map((animation) => {
+           const timing = animation.effect?.getTiming();
+           const target = animation.effect?.target;
+           return {
+             animationName: animation.animationName ?? null,
+             id: animation.id,
+             playState: animation.playState,
+             iterations: timing?.iterations === Infinity ? "Infinity" : timing?.iterations ?? null,
+             fill: timing?.fill ?? null,
+             target: target instanceof Element ? {
+               tag: target.tagName,
+               testid: target.getAttribute("data-testid"),
+               role: target.getAttribute("role"),
+               class: target.getAttribute("class"),
+             } : null,
+           };
+         });`,
       );
-      await shot("compose-2-board-after-create");
-      await wd.click(opener);
+      console.info("compose first detail animations", animations);
+      note("compose-first-detail-animations", animations);
       const files = await wd.until("the card's own file, drawn", () =>
         wd.run<{ text: string; img: string } | null>(
           `const d = document.querySelector('[data-testid="kanban-card-detail"]');
@@ -545,8 +709,7 @@ describe.skipIf(WEBDRIVER === undefined)(
 
     it("comments on the card with a file, and the comment carries it", async () => {
       const form = '[data-testid="kanban-comment-form"]';
-      // The box opens folded (DL-605 item 3): the person opens it.
-      await press("the box's fold", `${form} [data-testid="composer-fold"]`);
+      await openMadeCard();
       await wd.type(
         await wd.until("the comment box", () => wd.find(`${form} textarea`)),
         "Here is what I saw.",
@@ -597,6 +760,7 @@ describe.skipIf(WEBDRIVER === undefined)(
     }, 120_000);
 
     it("folds Details and each comment with the one arrow, and says where each file is in the project's words", async () => {
+      await openMadeCard();
       const detail = '[data-testid="kanban-card-detail"]';
       // No disclosure triangle anywhere on the card (DL-546 item 1).
       expect(
@@ -664,7 +828,170 @@ describe.skipIf(WEBDRIVER === undefined)(
       );
       await shot("compose-7-comment-folded");
       expect(await axe(detail)).toEqual([]);
-      await press("Back", '[data-testid="kanban-card-back"]');
+    }, 120_000);
+
+    it("opens the same card after a real column filter remounts its board button", async () => {
+      const search = '[data-testid="kanban-search-close"]';
+      const column = '[data-testid="kanban-filter-column"]';
+      const options = '[role="listbox"] [role="option"]';
+      let cardId: string | null = null;
+      const showColumnPicker = async () => {
+        const expanded = await wd.run<string | null>(
+          `return document.querySelector('[data-testid="kanban-filters-toggle"]')?.getAttribute("aria-expanded") ?? null;`,
+        );
+        expect(expanded, "the search has a filter disclosure").toMatch(
+          /^(true|false)$/,
+        );
+        if (expanded === "false")
+          await press(
+            "Sort and filter",
+            '[data-testid="kanban-filters-toggle"]',
+          );
+        await press("Column", column);
+        await wd.until("the declared column options", () => wd.find(options));
+      };
+      const chooseColumn = async (label: string) => {
+        const found = await wd.run<boolean>(
+          `document.querySelectorAll("[data-realapp-column-option]").forEach((x) => x.removeAttribute("data-realapp-column-option"));
+           const option = [...document.querySelectorAll(arguments[0])]
+             .find((x) => x.textContent.trim() === arguments[1]);
+           option?.setAttribute("data-realapp-column-option", "");
+           return option !== undefined;`,
+          options,
+          label,
+        );
+        expect(found, `the declared column option ${label}`).toBe(true);
+        await press(label, "[data-realapp-column-option]");
+        await wd.until("the column picker closed", async () =>
+          (await wd.find('[role="listbox"]')) === null ? true : null,
+        );
+      };
+      try {
+        await openBoardCard(
+          `Made in the real app ${stamp}`,
+          async (oldHandle) => {
+            const card = await wd.run<{
+              id: string | null;
+              column: string | null;
+              label: string | null;
+            }>(
+              `const b = document.querySelector("[data-realapp-fit]");
+             window.__realappRemountOriginal = b;
+             const column = b?.closest("[data-column]");
+             return {
+               id: b?.getAttribute("data-board-card-id") ?? null,
+               column: column?.getAttribute("data-column") ?? null,
+               label: column?.querySelector("[data-column-label]")?.textContent.trim() ?? null,
+             };`,
+            );
+            expect(
+              card.id,
+              "the created card has its exact board id",
+            ).toBeTruthy();
+            expect(
+              card.column,
+              "the card belongs to an actual column",
+            ).toBeTruthy();
+            expect(
+              card.label,
+              "the actual column has its declared label",
+            ).toBeTruthy();
+            cardId = card.id;
+            const target = `[data-board-card-id=${JSON.stringify(card.id)}]`;
+            await press("Search", '[data-testid="kanban-search-open"]');
+            await showColumnPicker();
+            const labels = await wd.run<string[]>(
+              `return [...document.querySelectorAll(arguments[0])].map((x) => x.textContent.trim());`,
+              options,
+            );
+            expect(labels).toContain("All columns");
+            expect(labels).toContain(card.label);
+            const different = labels.find(
+              (label) => label !== "All columns" && label !== card.label,
+            );
+            expect(
+              different,
+              "a different declared column is offered",
+            ).toBeDefined();
+            if (!different)
+              throw new Error("no different declared column is offered");
+            await chooseColumn(different);
+            await wd.until(
+              "the exact card absent under the other column",
+              async () => ((await wd.find(target)) === null ? true : null),
+            );
+            await showColumnPicker();
+            await chooseColumn("All columns");
+            const freshHandle = await wd.until("the exact card remounted", () =>
+              wd.find(target),
+            );
+            expect(
+              await wd.run<boolean>(
+                `return window.__realappRemountOriginal?.isConnected === false;`,
+              ),
+              "the product detached the original card node",
+            ).toBe(true);
+            await wd.run(
+              `window.__realappBeforeSearchClose = document.querySelector(arguments[0]);`,
+              target,
+            );
+            await press("Close search", search);
+            await wd.until("the normal board header", () =>
+              wd.find('[data-testid="kanban-new-card-open"]'),
+            );
+            expect(
+              await wd.find(target),
+              "the same card remains on the normal board",
+            ).not.toBeNull();
+            const connectivity = await wd.run(
+              `return {
+               originalConnected: window.__realappRemountOriginal?.isConnected,
+               beforeCloseConnected: window.__realappBeforeSearchClose?.isConnected,
+               sameNode: window.__realappBeforeSearchClose === document.querySelector(arguments[0]),
+             };`,
+              target,
+            );
+            console.info(
+              "compose-card-remount after Search close",
+              connectivity,
+            );
+            note("compose-card-remount", {
+              ...card,
+              oldHandle,
+              freshHandle,
+              different,
+              connectivity,
+            });
+          },
+        );
+        await wd.until("the remounted card opened", () =>
+          wd.find('[data-testid="kanban-card-detail"]'),
+        );
+        expect(
+          await wd.run<string | null>(
+            `return document.querySelector('[data-testid="kanban-card-detail"]')?.dataset.cardId ?? null;`,
+          ),
+          "the opened detail belongs to the same created card",
+        ).toBe(cardId);
+      } finally {
+        try {
+          if (await wd.find(search)) {
+            if (await wd.find('[role="listbox"]')) await wd.press(ESCAPE);
+            await showColumnPicker();
+            await chooseColumn("All columns");
+          }
+        } finally {
+          try {
+            if (await wd.find(search)) await press("Close search", search);
+          } finally {
+            await wd.run(
+              `delete window.__realappRemountOriginal;
+               delete window.__realappBeforeSearchClose;
+               return true;`,
+            );
+          }
+        }
+      }
     }, 120_000);
 
     // The ruling on the pinned box (card d664bda3): at the smallest window
@@ -678,31 +1005,10 @@ describe.skipIf(WEBDRIVER === undefined)(
       try {
         await wd.setSize(420, 280);
         const title = `Made in the real app ${stamp}`;
-        const opener = await wd.until("the card on the board", () =>
-          wd
-            .run<boolean>(
-              `const b = [...document.querySelectorAll("[data-board-card-id]")]
-                 .find((x) => (x.textContent ?? "").includes(arguments[0]));
-               b?.scrollIntoView({ block: "center" });
-               b?.setAttribute("data-realapp-fit", "");
-               return b !== undefined;`,
-              title,
-            )
-            .then((found) => (found ? wd.find("[data-realapp-fit]") : null)),
-        );
-        await wd.click(opener);
-        const fold = await wd.until("the box's fold", () =>
-          wd.find(`${form} [data-testid="composer-fold"]`),
-        );
-        if (
-          (await wd.run<string | null>(
-            `return document.querySelector(arguments[0] + ' [data-testid="composer-fold"]')?.getAttribute("aria-expanded") ?? null;`,
-            form,
-          )) === "false"
-        )
-          await wd.click(fold);
-        // Names no one here is called: the desktop refuses it, at length,
-        // and keeps the text.
+        // Names no one here is called, kept as picked on this device, as a
+        // draft picked for sessions since gone keeps them: the desktop
+        // refuses the send, at length, and keeps the text. A typed `@name`
+        // is plain text and refuses nothing (DL-681 item 2).
         const names = [
           "alpha-reviewer",
           "bravo-builder",
@@ -715,14 +1021,26 @@ describe.skipIf(WEBDRIVER === undefined)(
           "india-researcher",
           "juliet-verifier",
         ];
-        const ping = `Ping ${names.map((n) => `@${n}`).join(" ")} please.`;
+        await openBoardCard(title, async () => {
+          const id = await wd.run<string>(
+            `return document.querySelector("[data-realapp-fit]").getAttribute("data-board-card-id");`,
+          );
+          recipientKeyToRemove = keptToKey(id);
+          await wd.run(
+            "localStorage.setItem(arguments[0], arguments[1]); return true;",
+            recipientKeyToRemove,
+            JSON.stringify(names),
+          );
+        });
+        await unfoldComment(form);
+        const ping = `Ping ${names.join(" ")} please.`;
         await wd.type(
           await wd.until("the comment box", () => wd.find(`${form} textarea`)),
           ping,
         );
         // Left and opened again, as a person comes back to a draft: the box
         // is first laid out holding it, never seen at one line.
-        await press("Back", '[data-testid="kanban-card-back"]');
+        await returnToBoard();
         await openMadeCard();
         await wd.until("the draft kept", async () =>
           (await wd.run<string | null>(
@@ -856,7 +1174,6 @@ describe.skipIf(WEBDRIVER === undefined)(
         await leaveBox(form);
         await wd.setSize(was.width, was.height);
       }
-      await press("Back", '[data-testid="kanban-card-back"]');
     }, 120_000);
 
     // The same ruling while the person writes, and DL-641: who it goes to
@@ -922,10 +1239,20 @@ describe.skipIf(WEBDRIVER === undefined)(
         await shot("compose-9-typing-420x280");
         note("compose-9-typing-420x280", { without, withSwitch });
         // The switch moves nothing while the box is typed in: what shows of
-        // who it goes to and Send, and where the area is scrolled, are main's.
+        // who it goes to and Send, and where the box and Send sit in the
+        // area's content, are main's. Where the area rests is not compared:
+        // WebKit's own caret reveal may leave it a few px from where the
+        // composer would, with all of it still in sight.
         const sight = (s: unknown) => {
-          const p = s as Awaited<ReturnType<typeof pinnedSight>>;
-          return [p.toSeen, p.sendSeen, p.scrollTop];
+          const p = s as Awaited<ReturnType<typeof pinnedSight>> & {
+            rects: { box: { top: number }; send: { top: number } };
+          };
+          return [
+            p.toSeen,
+            p.sendSeen,
+            p.rects.box.top + p.scrollTop,
+            p.rects.send.top + p.scrollTop,
+          ];
         };
         expect(sight(withSwitch.two)).toEqual(sight(without.two));
         expect(sight(withSwitch.nine)).toEqual(sight(without.nine));
@@ -1018,7 +1345,6 @@ describe.skipIf(WEBDRIVER === undefined)(
         await leaveBox(form);
         await wd.setSize(was.width, was.height);
       }
-      await press("Back", '[data-testid="kanban-card-back"]');
     }, 120_000);
 
     // DL-641: folded into the label line while the box is typed in, the row
@@ -1071,7 +1397,6 @@ describe.skipIf(WEBDRIVER === undefined)(
         await leaveBox(form);
         await wd.setSize(was.width, was.height);
       }
-      await press("Back", '[data-testid="kanban-card-back"]');
     }, 120_000);
 
     // DL-641 item 2: folded into the label line, who it goes to keeps the
@@ -1152,9 +1477,10 @@ describe.skipIf(WEBDRIVER === undefined)(
           LONG_NAMES[1],
           "reviewer",
         ];
+        recipientKeyToRemove = keptToKey(cardId);
         await wd.run(
           "window.localStorage.setItem(arguments[0], arguments[1]); return true;",
-          keptToKey(cardId),
+          recipientKeyToRemove,
           JSON.stringify(keep),
         );
         await openMadeCard();
@@ -1180,7 +1506,7 @@ describe.skipIf(WEBDRIVER === undefined)(
         expect([all[0], ...all.slice(2)]).toEqual([keep[0], ...keep.slice(2)]);
         const four = await lineShows();
         note("compose-11-to-line-4-420x280", { all, four });
-        expectFirstNameSeen(four, all);
+        expectWholeNamesSeen(four, all);
         for (const mode of ["light", "dark"]) {
           await theme(mode);
           await settled(form);
@@ -1249,7 +1575,7 @@ describe.skipIf(WEBDRIVER === undefined)(
         await menuSettled();
         const one = await lineShows();
         note("compose-11-to-line-1-420x280", { before, one });
-        expectFirstNameSeen(one, before);
+        expectWholeNamesSeen(one, before);
         for (const mode of ["light", "dark"]) {
           await theme(mode);
           await menuSettled();
@@ -1282,7 +1608,7 @@ describe.skipIf(WEBDRIVER === undefined)(
         await menuSettled();
         const two = await lineShows();
         note("compose-12-to-line-2-420x280", { toggled, two });
-        expectFirstNameSeen(two, toggled);
+        expectWholeNamesSeen(two, toggled);
         for (const mode of ["light", "dark"]) {
           await theme(mode);
           await menuSettled();
@@ -1314,15 +1640,10 @@ describe.skipIf(WEBDRIVER === undefined)(
         }
         expect(await axe(form)).toEqual([]);
       } finally {
-        await wd.run(
-          "window.localStorage.removeItem(arguments[0]); return true;",
-          keptToKey(cardId),
-        );
         await theme(stored ?? "system");
         await leaveBox(form);
         await wd.setSize(was.width, was.height);
       }
-      await press("Back", '[data-testid="kanban-card-back"]');
     }, 120_000);
   },
 );

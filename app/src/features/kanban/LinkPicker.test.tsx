@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 
-import type { LinkCandidates, LinkProbe, LinkRequest } from "@/lib/hylla";
+import type {
+  LinkCandidates,
+  LinkMode,
+  LinkProbe,
+  LinkRequest,
+} from "@/lib/hylla";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
@@ -49,32 +54,45 @@ afterEach(() => {
 
 const FILE = "/work/hylla/app/src/attachment.rs";
 
-const PAGE: LinkCandidates = {
-  items: [
-    { kind: "file", path: FILE, relative: "app/src/attachment.rs" },
+/** One page in `mode` holding `items`, all of them. */
+function pageOf(
+  mode: LinkMode,
+  items: LinkCandidates["items"],
+  over: Partial<LinkCandidates> = {},
+): LinkCandidates {
+  return { mode, items, start: 0, total: items.length, ...over };
+}
+
+/** What the desktop offers in each mode (DL-687): one kind each. */
+const PAGES: Record<LinkMode, LinkCandidates> = {
+  file: pageOf(
+    "file",
+    [{ kind: "file", path: FILE, relative: "app/src/attachment.rs" }],
+    { project: "/work/hylla" },
+  ),
+  card: pageOf("card", [
     {
       kind: "card",
       id: "card-2",
       title: "Attachments ride the board",
       column: "backlog",
     },
+  ]),
+  comment: pageOf("comment", [
     {
       kind: "comment",
       id: "comment-1",
+      card_id: "card-2",
       entry: "comment",
       author: "planner",
       first_line: "A linked file is a pointer.",
     },
-    { kind: "person", name: "reviewer", id: "uuid-r", why: ["sent to"] },
-    { kind: "person", name: "ghost", why: ["wrote here"] },
-  ],
-  start: 0,
-  total: 5,
-  counts: { people: 2, comments: 1, cards: 1, files: 1 },
-  project: "/work/hylla",
+  ]),
 };
 
-const ONE_CARD = { people: 0, comments: 0, cards: 1, files: 0 };
+/** The desktop's answer to a page asked for: the page of its mode. */
+const PAGE: Answer = ({ request }) =>
+  PAGES[(request as { mode: LinkMode }).mode];
 
 const COMMITTED: LinkProbe = {
   file_name: "attachment.rs",
@@ -119,7 +137,7 @@ function Harness({
       previewUnder={3}
       maxLines={6}
       withoutFiles
-      linking={{ links, setLinks, cardId: "card-1" }}
+      linking={{ links, setLinks, cardId: "card-1", cardTitle: "Card one" }}
     />
   );
 }
@@ -209,21 +227,18 @@ describe("the [[ picker", () => {
     ]);
     expect(screen.queryByRole("combobox", { name: "Link to" })).toBeNull();
     expect(document.activeElement).toBe(box);
-    expect(box.selectionStart).toBe(seen.text.length);
+    // The box shows the link as its words; the caret is after them.
+    expect(box.value).toBe("See Attachments ride the board");
+    expect(box.selectionStart).toBe(box.value.length);
   });
 
   it("selects the first match as the answer to a typed query lands, so Return picks it", async () => {
-    const cards: LinkCandidates = {
-      items: [
-        { kind: "card", id: "card-9", title: "Ride along", column: "backlog" },
-      ],
-      start: 0,
-      total: 1,
-      counts: ONE_CARD,
-    };
+    const cards = pageOf("card", [
+      { kind: "card", id: "card-9", title: "Ride along", column: "backlog" },
+    ]);
     const { box } = open({
-      page: ({ request }) =>
-        (request as { query: string }).query === "" ? PAGE : cards,
+      page: (args) =>
+        (args.request as { query: string }).query === "" ? PAGE(args) : cards,
     });
     const input = await openPicker(box);
     typeInQuery(input, "ride");
@@ -240,19 +255,14 @@ describe("the [[ picker", () => {
   });
 
   it("Return before a typed query's list lands links nothing from the old list, and says it is searching", async () => {
-    const cards: LinkCandidates = {
-      items: [
-        { kind: "card", id: "card-9", title: "Ride along", column: "backlog" },
-      ],
-      start: 0,
-      total: 1,
-      counts: ONE_CARD,
-    };
+    const cards = pageOf("card", [
+      { kind: "card", id: "card-9", title: "Ride along", column: "backlog" },
+    ]);
     let land = (): void => {};
     const { box } = open({
-      page: ({ request }) =>
-        (request as { query: string }).query === ""
-          ? PAGE
+      page: (args) =>
+        (args.request as { query: string }).query === ""
+          ? PAGE(args)
           : new Promise((r) => {
               land = () => r(cards);
             }),
@@ -359,69 +369,20 @@ describe("the [[ picker", () => {
   });
 
   it("says how many it shows of how many match", async () => {
-    const many: LinkCandidates = {
-      items: Array.from({ length: 50 }, (_, i) => ({
+    const many = pageOf(
+      "card",
+      Array.from({ length: 50 }, (_, i) => ({
         kind: "card" as const,
         id: `card-${i}`,
         title: `Card ${i}`,
         column: "backlog",
       })),
-      start: 0,
-      total: 812,
-      counts: { people: 0, comments: 0, cards: 812, files: 0 },
-      next: 50,
-    };
+      { total: 812, next: 50 },
+    );
     const { box } = open({ page: many });
     box.focus();
     typeInBox(box, "[[");
     expect(await screen.findByText("Showing 50 of 812")).toBeTruthy();
-    // The group says it is only part of what matches, too.
-    expect(
-      screen.getByRole("group", { name: "Cards · 50 of 812" }),
-    ).toBeTruthy();
-  });
-
-  it("shows every group the first page holds, each saying how many match", async () => {
-    // As the server answers a large project: the groups take turns, so the
-    // first page holds people, comments and cards among thousands of files.
-    const page: LinkCandidates = {
-      items: [
-        { kind: "person", name: "planner", id: "uuid-p", why: ["sent to"] },
-        {
-          kind: "comment",
-          id: "comment-1",
-          entry: "comment",
-          author: "builder",
-          first_line: "built it",
-        },
-        { kind: "card", id: "card-2", title: "Plan review", column: "todo" },
-        { kind: "file", path: "/w/src/planner.rs", relative: "src/planner.rs" },
-        { kind: "file", path: "/w/src/plan.rs", relative: "src/plan.rs" },
-      ],
-      start: 0,
-      total: 2964,
-      counts: { people: 1, comments: 1, cards: 1, files: 2961 },
-      next: 5,
-    };
-    const { box } = open({ page });
-    box.focus();
-    typeInBox(box, "[[");
-    expect(
-      await screen.findByRole("group", {
-        name: "People and agents on this card",
-      }),
-    ).toBeTruthy();
-    expect(
-      screen.getByRole("group", { name: "Comments on this card" }),
-    ).toBeTruthy();
-    expect(screen.getByRole("group", { name: "Cards" })).toBeTruthy();
-    expect(
-      screen.getByRole("group", { name: "Files · 2 of 2961" }),
-    ).toBeTruthy();
-    expect(
-      screen.getByRole("option", { name: "plannersent to" }).ariaDisabled,
-    ).toBe("false");
-    expect(screen.getByText("Showing 5 of 2964")).toBeTruthy();
   });
 
   it("shows the next page on asking, after the ones shown", async () => {
@@ -434,13 +395,11 @@ describe("the [[ picker", () => {
     const { box, d } = open({
       page: ({ request }) => {
         const start = (request as { cursor?: number }).cursor ?? 0;
-        return {
-          items: Array.from({ length: 50 }, (_, i) => card(start + i)),
-          start,
-          total: 120,
-          counts: { people: 0, comments: 0, cards: 120, files: 0 },
-          next: start + 50,
-        };
+        return pageOf(
+          "card",
+          Array.from({ length: 50 }, (_, i) => card(start + i)),
+          { start, total: 120, next: start + 50 },
+        );
       },
     });
     box.focus();
@@ -561,7 +520,7 @@ describe("the [[ picker", () => {
     expect(seen.links).toEqual([]);
   });
 
-  it("puts the whole link in with one insert over the [[, so one Undo takes it out", async () => {
+  it("puts the link's words in with one insert over the [[, so one Undo takes it out", async () => {
     const { box } = open();
     const input = await openPicker(box);
     const inserts: { text: string; from: number; to: number }[] = [];
@@ -583,22 +542,147 @@ describe("the [[ picker", () => {
       fireEvent.keyDown(input, { key: "Enter" });
       await waitFor(() => expect(inserts).toHaveLength(1));
       expect(inserts[0]).toEqual({
-        text: "[Attachments ride the board](./ref/r1)",
+        text: "Attachments ride the board",
         from: 4,
         to: 6,
       });
+      await waitFor(() =>
+        expect(seen.text).toBe("See [Attachments ride the board](./ref/r1)"),
+      );
     } finally {
       // biome-ignore lint/suspicious/noExplicitAny: jsdom has no execCommand of its own.
       delete (document as any).execCommand;
     }
   });
 
-  it("offers a name with no id as words that say so, never as a row to pick", async () => {
+  it("offers no person or agent in any mode: they are picked with @ (DL-687 item 1)", async () => {
+    const { box, d } = open();
+    await openPicker(box);
+    for (const name of ["File", "Card", "Comment"]) {
+      fireEvent.click(screen.getByRole("tab", { name }));
+      await waitFor(() =>
+        expect(
+          screen.getByRole("tab", { name }).getAttribute("aria-selected"),
+        ).toBe("true"),
+      );
+      expect(screen.queryByText(/People and agents/)).toBeNull();
+    }
+    const modes = d
+      .calls("hylla_link_candidates")
+      .map((c) => (c.request as { mode: LinkMode }).mode);
+    expect(new Set(modes)).toEqual(new Set(["card", "file"]));
+  });
+
+  it("shows one mode at a time, Card first, from a tab row a keyboard reaches (DL-687 item 2)", async () => {
+    const { box, d } = open();
+    await openPicker(box);
+    const tabs = screen.getByRole("tablist", { name: "Link to what" });
+    const named = screen
+      .getAllByRole("tab")
+      .map((t) => [t.textContent, t.getAttribute("aria-selected")]);
+    expect(named).toEqual([
+      ["File", "false"],
+      ["Card", "true"],
+      ["Comment", "false"],
+    ]);
+    // One tab stop: the chosen tab; the arrow keys move between them.
+    const card = screen.getByRole("tab", { name: "Card" });
+    expect(card.tabIndex).toBe(0);
+    expect(screen.getByRole("tab", { name: "File" }).tabIndex).toBe(-1);
+    card.focus();
+    fireEvent.keyDown(tabs, { key: "ArrowLeft" });
+    const file = screen.getByRole("tab", { name: "File" });
+    await waitFor(() =>
+      expect(file.getAttribute("aria-selected")).toBe("true"),
+    );
+    expect(document.activeElement).toBe(file);
+    expect(
+      await screen.findByRole("option", { name: /attachment\.rs/ }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("option", { name: /Attachments ride/ }),
+    ).toBeNull();
+    fireEvent.keyDown(tabs, { key: "End" });
+    expect(
+      screen
+        .getByRole("tab", { name: "Comment" })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(
+      last(d.calls("hylla_link_candidates"))?.request as { mode: LinkMode },
+    ).toMatchObject({ mode: "card" });
+  });
+
+  it("picks a comment inside its card, as lines inside a file: the card, then the comment, and the link names both (DL-687 item 3)", async () => {
+    const { box, d } = open();
+    const input = await openPicker(box);
+    fireEvent.click(screen.getByRole("tab", { name: "Comment" }));
+    // First the card, this one offered first.
+    expect(
+      await screen.findByRole("option", { name: /This card/ }),
+    ).toBeTruthy();
+    // The words that find the card are not kept to search its comments.
+    typeInQuery(input, "attach");
+    fireEvent.click(
+      await screen.findByRole("option", { name: /Attachments ride the board/ }),
+    );
+    expect((input as HTMLInputElement).value).toBe("");
+    // Then its comments, the card named over them, with a way back.
+    expect(
+      await screen.findByText("Comments on Attachments ride the board"),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Back to cards" })).toBeTruthy();
+    expect(
+      last(d.calls("hylla_link_candidates"))?.request as Record<
+        string,
+        unknown
+      >,
+    ).toMatchObject({ mode: "comment", in_card: "card-2" });
+    fireEvent.click(
+      await screen.findByRole("option", { name: /A linked file is a pointer/ }),
+    );
+    await waitFor(() =>
+      expect(seen.text).toBe(
+        "See [Comment by planner on Attachments ride the board](./ref/r1)",
+      ),
+    );
+    expect(seen.links).toEqual([
+      { key: "r1", target: { kind: "comment", id: "comment-1" } },
+    ]);
+  });
+
+  it("on the phone, a swipe across the list moves between the modes", async () => {
+    vi.stubEnv("MODE", "mobile");
     const { box } = open();
     await openPicker(box);
-    const ghost = screen.getByRole("option", { name: /ghost/ });
-    expect(ghost.getAttribute("aria-disabled")).toBe("true");
-    expect(ghost.textContent).toContain("No id for this name yet");
+    const picker = document.querySelector("[data-link-picker]") as HTMLElement;
+    const swipe = (fromX: number, toX: number) => {
+      fireEvent.touchStart(picker, {
+        touches: [{ clientX: fromX, clientY: 300 }],
+      });
+      fireEvent.touchEnd(picker, {
+        changedTouches: [{ clientX: toX, clientY: 305 }],
+      });
+    };
+    swipe(300, 100);
+    expect(
+      screen
+        .getByRole("tab", { name: "Comment" })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    swipe(100, 300);
+    swipe(100, 300);
+    expect(
+      screen.getByRole("tab", { name: "File" }).getAttribute("aria-selected"),
+    ).toBe("true");
+    // A finger moving down the list scrolls it and changes nothing.
+    fireEvent.touchStart(picker, { touches: [{ clientX: 200, clientY: 100 }] });
+    fireEvent.touchEnd(picker, {
+      changedTouches: [{ clientX: 260, clientY: 400 }],
+    });
+    expect(
+      screen.getByRole("tab", { name: "File" }).getAttribute("aria-selected"),
+    ).toBe("true");
   });
 
   it("passes axe, every rule, with the picker open: nothing the box may not carry", async () => {
@@ -618,9 +702,16 @@ describe("the [[ picker", () => {
 });
 
 describe("the line chooser", () => {
+  /** Turns the picker to File, its row for the file on the list. */
+  async function toFiles() {
+    fireEvent.click(screen.getByRole("tab", { name: "File" }));
+    await screen.findByRole("option", { name: /attachment\.rs/ });
+  }
+
   async function chooseFile() {
     const opened = open();
     const input = await openPicker(opened.box);
+    await toFiles();
     fireEvent.keyDown(input, { key: "Enter" });
     await screen.findByRole("group", { name: "Lines of attachment.rs" });
     return opened;
@@ -745,6 +836,7 @@ describe("the line chooser", () => {
       }),
     });
     const input = await openPicker(opened.box);
+    await toFiles();
     fireEvent.keyDown(input, { key: "Enter" });
     expect(
       await screen.findByText(
@@ -764,6 +856,7 @@ describe("the line chooser", () => {
       }),
     });
     const input = await openPicker(opened.box);
+    await toFiles();
     fireEvent.keyDown(input, { key: "Enter" });
     expect(
       await screen.findByText("Copied in: it is outside the project."),
@@ -777,6 +870,7 @@ describe("the line chooser", () => {
       },
     });
     const input = await openPicker(opened.box);
+    await toFiles();
     fireEvent.keyDown(input, { key: "Enter" });
     expect((await screen.findByRole("alert")).textContent).toContain(
       "Stored with Git LFS: Hylla can't pin its lines.",

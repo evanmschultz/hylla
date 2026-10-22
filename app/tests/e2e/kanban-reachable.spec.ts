@@ -1,6 +1,7 @@
-import { expect, type Page, type TestInfo, test } from "@playwright/test";
+import type { Page, TestInfo } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
 import { openCommandPalette } from "./palette";
+import { expect, test } from "./strict-page";
 import {
   installTauriShellBridge,
   KANBAN_ROUTES,

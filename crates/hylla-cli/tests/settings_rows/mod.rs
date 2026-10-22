@@ -12,9 +12,20 @@ use std::process::{Command, Output};
 /// issue a request.
 pub const UNREACHABLE_EMBED_BASE_URL: &str = "http://127.0.0.1:1/v1";
 
+/// Child commands must not inherit the operator's Hylla paths or declarations.
+pub fn fixture_command(executable: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(executable);
+    for (key, _) in std::env::vars_os() {
+        if key.as_encoded_bytes().starts_with(b"HYLLA_") {
+            command.env_remove(key);
+        }
+    }
+    command
+}
+
 /// `hylla <args>` with `data_dir` as the only declared location.
 pub fn hylla(data_dir: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+    let mut command = fixture_command(env!("CARGO_BIN_EXE_hylla"));
     command.env("HYLLA_DATA_DIR", data_dir);
     command
 }

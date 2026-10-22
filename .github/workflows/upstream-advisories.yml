@@ -8,7 +8,7 @@
 # that covers a version in our lockfiles. A failed scheduled run opens an issue
 # through scheduled-failure.yml.
 #
-# Weekly, Monday 05:00 UTC, clear of the nightly coverage and daily security
+# Weekly, Monday 05:00 UTC, clear of the weekly coverage and daily security
 # runs. Pins: see ci.yml's header.
 
 name: upstream-advisories

@@ -53,7 +53,12 @@ export type Ownership = {
 export type OwnerState =
   | { held: "nobody" }
   | { held: "me" }
-  | { held: "them"; device: string };
+  | {
+      held: "them";
+      device: string;
+      /** Its connection, so a view can tell whether that device is on the link. */
+      connection: number;
+    };
 
 export const FREE: OwnerState = { held: "nobody" };
 
@@ -64,10 +69,20 @@ export const FREE: OwnerState = { held: "nobody" };
  */
 let mine: number | null = isPhoneBuild() ? null : DESKTOP_CONNECTION;
 const redraws = new Set<() => void>();
+const rereads = new Set<() => void>();
 
+/**
+ * A new connection, the first included, is where the desktop may have just
+ * given this device control: as it attaches a terminal this device opened
+ * (DL-657), or by moving its control onto a reconnect (DL-660). The word
+ * saying so may have gone with an old link, landed before a view listened,
+ * or been read before the attach, so every view asks again.
+ */
 export function rememberMyConnection(connection: number): void {
+  const moved = mine !== connection;
   mine = connection;
   for (const redraw of redraws) redraw();
+  if (moved) for (const reread of rereads) reread();
 }
 
 export function myConnection(): number | null {
@@ -99,6 +114,7 @@ function stateOf(word: Ownership | null): OwnerState {
       ownerId === DESKTOP_CONNECTION
         ? DESKTOP_NAME
         : (owner?.device ?? DESKTOP_NAME),
+    connection: ownerId,
   };
 }
 
@@ -223,13 +239,15 @@ export function watchOwnership(
     word(next);
   };
 
+  let reads = 0;
   const read = (): void => {
     const asked = told;
+    const n = ++reads;
     invoke<unknown>("terminal_owner", { id: pty }).then(
       (raw) => {
         // A word that already landed is newer than this read, whichever way
-        // it went.
-        if (told === asked) show(ownershipOf(raw));
+        // it went, and so is the answer to a later read.
+        if (told === asked && n === reads) show(ownershipOf(raw));
       },
       () => {
         if (told === 0) show(null);
@@ -237,6 +255,7 @@ export function watchOwnership(
     );
   };
   read();
+  rereads.add(read);
 
   const heard = (next: Ownership): void => {
     if (next.pty === pty) show(next);
@@ -248,17 +267,42 @@ export function watchOwnership(
     if (status === "live") read();
   });
 
+  // A refused listen is said at once: a rejection left until cleanup is an
+  // unhandled one. The reads above still keep the owner current.
   const stop = listen<unknown>(TERMINAL_OWNER_EVENT, (event) => {
     const next = ownershipOf(event.payload);
     if (next !== null) heard(next);
+  }).catch((e: unknown) => {
+    console.error(
+      "[hylla] a change of who holds this terminal will not be heard:",
+      e,
+    );
+    return () => {};
   });
 
   return () => {
     live = false;
+    rereads.delete(read);
     takes.delete(heard);
     offLink();
     void stop.then((off) => off()).catch(() => {});
   };
+}
+
+/**
+ * How long the burst of the typist on `connection` still holds `pty`, read
+ * from the desktop now, or null once it does not (it went quiet, someone else
+ * typed, or the desktop could not say). A late or lost renewal says nothing
+ * about whether typing stopped; this answer does.
+ */
+export async function holdingNow(
+  pty: number,
+  connection: number,
+): Promise<number | null> {
+  const word = ownershipOf(
+    await invoke<unknown>("terminal_owner", { id: pty }),
+  );
+  return word?.holder?.connection === connection ? word.holdMs : null;
 }
 
 /** Every watcher, so a take's own answer is drawn like the event it matches. */
@@ -269,10 +313,13 @@ const takes = new Set<(w: Ownership) => void>();
  * that lost control stays blurred until someone uses the terminal, and the
  * desktop's own typing is never refused, so a phone gone quiet in another room
  * never leaves the Mac unusable — only marked until its next keystroke.
+ * `heard` gets every word as it comes, renewals included, which `draw` never
+ * sees apart: a renewal changes nobody's control, only how long a burst runs.
  */
 export function watchTerminalOwner(
   pty: number,
   draw: (state: OwnerState) => void,
+  heard?: (word: Ownership | null) => void,
 ): () => void {
   let told = false;
   let last: Ownership | null = null;
@@ -285,12 +332,38 @@ export function watchTerminalOwner(
   const stop = watchOwnership(pty, (word) => {
     told = true;
     last = word;
+    heard?.(word);
     draw(stateOf(word));
   });
 
   return () => {
     redraws.delete(redraw);
     stop();
+  };
+}
+
+/** Views that show a refused keystroke for the terminal they cover. */
+const typingRefusals = new Set<(pty: number, refusal: string) => boolean>();
+
+/**
+ * A keystroke on `pty` the desktop refused with a hold (DL-686 item 1): the
+ * cover over that terminal says so in the words a refused click gets. True
+ * when a view showed it. With no cover up, the refusal standing on the
+ * terminal (`heldRefusal.ts`) is what the cover says once it comes up.
+ */
+export function sayTypingRefused(pty: number, refusal: string): boolean {
+  let shown = false;
+  for (const show of [...typingRefusals]) shown = show(pty, refusal) || shown;
+  return shown;
+}
+
+/** Hears every refused keystroke until the returned call. */
+export function onTypingRefused(
+  show: (pty: number, refusal: string) => boolean,
+): () => void {
+  typingRefusals.add(show);
+  return () => {
+    typingRefusals.delete(show);
   };
 }
 

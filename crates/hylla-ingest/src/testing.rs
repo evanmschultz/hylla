@@ -1,4 +1,4 @@
-//! Shared test-only construction of a [`ContentEmbeddingRuntime`].
+//! Shared test-only construction of a [`ContentEmbeddingRuntime`](crate::embedding::ContentEmbeddingRuntime).
 //!
 //! Dozens of fixture sites across this crate's unit AND `tests/` targets must
 //! attach a runtime; each minting its own would make every declared test value

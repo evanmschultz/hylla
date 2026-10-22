@@ -278,9 +278,10 @@ export function IngestLauncher({
   const ignoreHintId = React.useId();
 
   const loadChoices = React.useCallback(
-    async (keepType?: string) => {
+    async (keepType?: string, isCurrent: () => boolean = () => true) => {
       try {
         const loaded = await client.ingestChoices();
+        if (!isCurrent()) return;
         setChoices(loaded);
         const next =
           keepType && loaded.artifact_types.some((t) => t.name === keepType)
@@ -289,6 +290,7 @@ export function IngestLauncher({
         setType(next);
         setPromptSet(prefill(loaded, next));
       } catch (err) {
+        if (!isCurrent()) return;
         setError(err instanceof Error ? err.message : String(err));
       }
     },
@@ -296,7 +298,11 @@ export function IngestLauncher({
   );
 
   React.useEffect(() => {
-    void loadChoices();
+    let ignore = false;
+    void loadChoices(undefined, () => !ignore);
+    return () => {
+      ignore = true;
+    };
   }, [loadChoices]);
 
   const serving = servingSets(choices, type);

@@ -47,8 +47,8 @@ fn writable(file: &str) -> Option<&'static [&'static str]> {
 
 /// The action whose `with.tool` list names what gets installed.
 const INSTALL_ACTION: &str = "taiki-e/install-action@";
-const CHECKOUT_ACTION: &str = "actions/checkout@";
-const TOOLCHAIN_ACTION: &str = "dtolnay/rust-toolchain@";
+pub(crate) const CHECKOUT_ACTION: &str = "actions/checkout@";
+pub(crate) const TOOLCHAIN_ACTION: &str = "dtolnay/rust-toolchain@";
 
 /// install-action's legal `fallback:` values, from its `action.yml`. Its `main.sh` bails on any
 /// other spelling, so this rule buys the same refusal a whole CI round earlier.
@@ -950,6 +950,101 @@ fn job_calls(src: &str) -> Vec<(usize, String)> {
     out
 }
 
+/// Each job-level call in `src`: its target, and the 0-based line range of the calling job.
+fn call_jobs(src: &str) -> Vec<(String, std::ops::Range<usize>)> {
+    let (owned, _) = structural(src);
+    let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
+    let Some(start) = lines.iter().position(|l| {
+        let t = match comment_at(l) {
+            Some(i) => l[..i].trim_end(),
+            None => l.trim_end(),
+        };
+        t == "jobs:"
+    }) else {
+        return Vec::new();
+    };
+    let body: Vec<usize> = (start + 1..lines.len())
+        .take_while(|&i| !significant(lines[i]) || indent(lines[i]) > 0)
+        .filter(|&i| significant(lines[i]))
+        .collect();
+    let Some(&first) = body.first() else {
+        return Vec::new();
+    };
+    let ji = indent(lines[first]);
+    let heads: Vec<usize> = body
+        .iter()
+        .copied()
+        .filter(|&i| indent(lines[i]) == ji)
+        .collect();
+    // The job runs from its head to the next head; the last runs to the end of the file, since no
+    // job-level line follows the `jobs:` block.
+    job_calls(src)
+        .into_iter()
+        .filter_map(|(line, target)| {
+            let at = line - 1;
+            let head = heads.iter().copied().rfind(|&h| h < at)?;
+            let next = heads
+                .iter()
+                .copied()
+                .find(|&h| h > at)
+                .unwrap_or(lines.len());
+            Some((target, head..next))
+        })
+        .collect()
+}
+
+/// Where the reusable workflow `callee` asks for a wider token than the job in `caller` that
+/// calls it grants. GitHub lets a called workflow keep or narrow its caller's token, never widen
+/// it, and fails the caller's run before it starts otherwise (Context7
+/// `/websites/github_en_actions`, "Access and permissions for nested workflows"). The caller's
+/// grant is the calling job's `permissions:`, else the caller workflow's; every block in the
+/// callee, at any level, must fit inside it.
+pub(crate) fn call_permission_problems(
+    caller: &str,
+    caller_src: &str,
+    callee: &str,
+    callee_src: &str,
+) -> Vec<String> {
+    let (caller_owned, _) = structural(caller_src);
+    let caller_lines: Vec<&str> = caller_owned.iter().map(String::as_str).collect();
+    let caller_blocks = permission_blocks(&caller_lines);
+    let (callee_owned, _) = structural(callee_src);
+    let callee_lines: Vec<&str> = callee_owned.iter().map(String::as_str).collect();
+    let callee_blocks = permission_blocks(&callee_lines);
+    let mut out = Vec::new();
+    for (target, span) in call_jobs(caller_src) {
+        if target.strip_prefix("./") != Some(callee) {
+            continue;
+        }
+        let grant = caller_blocks
+            .iter()
+            .find(|p| !p.top_level && span.contains(&(p.line - 1)))
+            .or_else(|| caller_blocks.iter().find(|p| p.top_level));
+        let Some(grant) = grant else {
+            out.push(format!(
+                "{callee}: {caller}:{} calls it with the repository's default token, which this \
+                 check cannot read; give the calling job a `permissions:`",
+                span.start + 1
+            ));
+            continue;
+        };
+        for p in &callee_blocks {
+            for (scope, mine, theirs) in p.widenings(grant) {
+                out.push(format!(
+                    "{callee}:{}: asks `{scope}: {}`, wider than the `{}` {caller}:{} grants the \
+                     job that calls it; a called workflow may keep or narrow its caller's token, \
+                     never widen it",
+                    p.line,
+                    mine.as_str(),
+                    theirs.as_str(),
+                    grant.line
+                ));
+            }
+        }
+    }
+    out
+}
+
 /// The `uses: ./…` targets in `src`, by line. Block-scalar bodies are blanked first, because a `run:`
 /// script naming one declares no step.
 fn local_uses(src: &str) -> Vec<(usize, String)> {
@@ -1034,6 +1129,24 @@ pub(crate) fn scan(root: &Path, toolchain: &str) -> Result<(usize, Vec<String>)>
         }
     }
     all.extend(unaccounted(root, &queue[..read], &calls));
+    // Once per pair: the check already reads every call from caller to callee.
+    let pairs: BTreeSet<&(PathBuf, PathBuf)> = calls.iter().collect();
+    for (caller, callee) in pairs {
+        let rel = |p: &Path| {
+            p.strip_prefix(root)
+                .unwrap_or(p)
+                .to_string_lossy()
+                .replace('\\', "/")
+        };
+        let text =
+            |p: &Path| std::fs::read_to_string(p).with_context(|| format!("reading {}", rel(p)));
+        all.extend(call_permission_problems(
+            &rel(caller),
+            &text(caller)?,
+            &rel(callee),
+            &text(callee)?,
+        ));
+    }
     Ok((read, all))
 }
 
@@ -2084,6 +2197,181 @@ mod tests {
         assert!(
             p.iter()
                 .any(|m| m.starts_with(".github/workflows/reusable.yml") && m.contains("can move")),
+            "{p:?}"
+        );
+    }
+
+    /// A called workflow's token can only be the same as its caller's or narrower (Context7
+    /// `/websites/github_en_actions`, "Access and permissions for nested workflows"); one that
+    /// asks for more fails the caller's run before it starts. The caller's grant is the calling
+    /// job's `permissions:` when it has one, else the workflow's; every block in the callee, at
+    /// any level, must fit inside it. The real release → e2e-full pair fits, and the scan runs
+    /// the rule over every call.
+    #[test]
+    fn a_called_workflow_asking_more_than_its_caller_grants_is_red() {
+        let caller = |job_perms: &str, top: &str| {
+            format!(
+                "name: r\npermissions: {top}\njobs:\n    gate:\n{job_perms}        \
+                 uses: ./.github/workflows/callee.yml\n    other:\n        runs-on: x\n"
+            )
+        };
+        let read_job = "        permissions:\n            contents: read\n";
+        let callee = |top: &str, job: &str| {
+            let top = match top.strip_prefix('\n') {
+                Some(block) => format!("permissions:\n{}", block.trim_start_matches('\n')),
+                None => format!("permissions: {top}"),
+            };
+            format!("name: c\n{top}\njobs:\n    a:\n{job}        runs-on: x\n")
+        };
+        let fits = [
+            (
+                caller(read_job, "write-all"),
+                callee("\n    contents: read", ""),
+            ),
+            (caller(read_job, "write-all"), callee("{}", "")),
+            (caller("", "read-all"), callee("read-all", "")),
+            (caller("", "write-all"), callee("\n    contents: write", "")),
+        ];
+        let callee_file = ".github/workflows/callee.yml";
+        for (c, e) in &fits {
+            let p = call_permission_problems("r.yml", c, callee_file, e);
+            assert!(p.is_empty(), "{c}\n{e}\n{p:?}");
+        }
+        // A call to another file is not this callee's to answer for.
+        let p = call_permission_problems(
+            "r.yml",
+            &caller(read_job, "write-all"),
+            ".github/workflows/other.yml",
+            &callee("write-all", ""),
+        );
+        assert!(p.is_empty(), "{p:?}");
+        let wider = [
+            (caller(read_job, "write-all"), callee("read-all", "")),
+            (
+                caller(read_job, "write-all"),
+                callee("\n    contents: write", ""),
+            ),
+            (
+                caller(read_job, "write-all"),
+                callee("\n    issues: read", ""),
+            ),
+            (
+                caller(read_job, "write-all"),
+                callee(
+                    "\n    contents: read",
+                    "        permissions:\n            contents: write\n",
+                ),
+            ),
+            (caller("", "read-all"), callee("write-all", "")),
+        ];
+        for (c, e) in &wider {
+            let p = call_permission_problems("r.yml", c, callee_file, e);
+            assert!(
+                p.iter()
+                    .any(|m| m.starts_with(callee_file) && m.contains("r.yml")),
+                "{c}\n{e}\n{p:?}"
+            );
+        }
+        // The grant is the CALLING job's: another job's `permissions:`, before or after it, with
+        // blank lines and comments between jobs, never stands in for it.
+        let call = "        uses: ./.github/workflows/callee.yml\n";
+        let job = |id: &str, body: &str| format!("\n    # {id}\n    {id}:\n{body}");
+        let wf = |top: &str, jobs: &[String]| {
+            format!("name: r\npermissions: {top}\njobs:\n{}", jobs.concat())
+        };
+        let write_all = "        permissions: write-all\n";
+        let red = [
+            // An earlier job's wider grant.
+            wf(
+                "read-all",
+                &[
+                    job("first", &format!("{write_all}        runs-on: x\n")),
+                    job("gate", call),
+                ],
+            ),
+            // A later job's wider grant.
+            wf(
+                "read-all",
+                &[
+                    job("gate", call),
+                    job("last", &format!("{write_all}        runs-on: x\n")),
+                ],
+            ),
+            // The same, with the next job's head right after the call line.
+            format!(
+                "name: r\npermissions: read-all\njobs:\n    gate:\n{call}    last:\n{write_all}        \
+                 runs-on: x\n"
+            ),
+            // The calling job's own narrower grant, last in it, right before the next job.
+            format!(
+                "name: r\npermissions: write-all\njobs:\n    gate:\n{call}        permissions: \
+                 read-all\n    last:\n        runs-on: x\n"
+            ),
+        ];
+        for c in &red {
+            let p = call_permission_problems("r.yml", c, callee_file, &callee("write-all", ""));
+            assert!(p.iter().any(|m| m.starts_with(callee_file)), "{c}\n{p:?}");
+        }
+        // An earlier job's narrower grant does not replace the calling job's wider one.
+        let c = wf(
+            "write-all",
+            &[
+                job(
+                    "first",
+                    "        permissions:\n            contents: read\n        runs-on: x\n",
+                ),
+                job(
+                    "gate",
+                    &format!("        permissions:\n            contents: write\n{call}"),
+                ),
+            ],
+        );
+        let fits = call_permission_problems(
+            "r.yml",
+            &c,
+            callee_file,
+            &callee("\n    contents: write", ""),
+        );
+        assert!(fits.is_empty(), "{c}\n{fits:?}");
+        // The real pair, through the scan.
+        let root = crate::workspace_root().unwrap();
+        let read = |f: &str| std::fs::read_to_string(root.join(f)).unwrap();
+        let (release, full) = (
+            read(crate::ci_job::RELEASE_WORKFLOW),
+            read(crate::ci_job::E2E_FULL_WORKFLOW),
+        );
+        assert_eq!(
+            call_permission_problems(
+                crate::ci_job::RELEASE_WORKFLOW,
+                &release,
+                crate::ci_job::E2E_FULL_WORKFLOW,
+                &full
+            ),
+            Vec::<String>::new()
+        );
+        let widened = full.replacen(
+            "permissions:\n    contents: read\n",
+            "permissions: read-all\n",
+            1,
+        );
+        assert_ne!(
+            widened, full,
+            "e2e-full.yml asks for `contents: read` alone"
+        );
+        let p = scan(
+            repo(&[
+                (crate::ci_job::RELEASE_WORKFLOW, release.clone()),
+                (crate::ci_job::E2E_FULL_WORKFLOW, widened),
+            ])
+            .path(),
+            "1.99.0",
+        )
+        .unwrap()
+        .1;
+        assert!(
+            p.iter()
+                .any(|m| m.starts_with(crate::ci_job::E2E_FULL_WORKFLOW)
+                    && m.contains(crate::ci_job::RELEASE_WORKFLOW)),
             "{p:?}"
         );
     }

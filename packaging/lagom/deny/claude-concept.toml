@@ -6,10 +6,13 @@
 # artifact and branch pinned. So it needs no builtin tool, no memory, no hook,
 # no skill, no subagent and only a few turns.
 #
-# These are DEFAULTS. Edit this file, or point a route's `deny_set_ref` at your
-# own, and Hylla stamps what it is handed. Every flag and key below is Claude
-# Code's own (code.claude.com/docs/en/cli-reference, settings-reference,
-# env-vars).
+# A READABLE COPY of the shipped `claude-concept` deny set. Hylla never reads
+# this file: a route names a deny set in `deny_set_ref`, and Hylla resolves the
+# name from settings.db, seeded from `crates/hylla-settings/seed/deny_sets.json`,
+# the one source. Editing this file changes no agent; `claude-default.toml` says
+# how to store your own. A test in `hylla-harness` (deny.rs) holds this copy to
+# the seed. Every flag and key below is Claude Code's own
+# (code.claude.com/docs/en/cli-reference, settings-reference, env-vars).
 
 # What a PROFILE may put on argv. This governs what a declaration may carry into
 # a spawn; it is NOT the capability boundary, which is the lagom seal plus
@@ -30,7 +33,11 @@ args = [
 allow = ["mcp__hylla__*"]
 
 # Redundant with `--tools ""`, kept so dropping that flag hands back no shell.
-deny = ["Bash", "Read", "Edit", "Write", "NotebookEdit", "Glob", "Grep"]
+# The messaging tools keep the agent board-only, as in `claude-default.toml`.
+deny = [
+  "Bash", "Read", "Edit", "Write", "NotebookEdit", "Glob", "Grep",
+  "SendMessage", "ListAgents",
+]
 
 [settings]
 autoMemoryEnabled = false
@@ -39,6 +46,7 @@ disableAllHooks = true
 disableBundledSkills = true
 disableWorkflows = true
 enableArtifact = false
+crossSessionInbound = "refuse"
 
 # Non-secret OFF switches (DL-387 item 4). Only names on Hylla's fixed list may
 # appear here, and only with the value "1"; any other env value is refused.

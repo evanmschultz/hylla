@@ -217,7 +217,7 @@ fn serve(listener: &TcpListener, webview: &tauri::WebviewWindow<MockRuntime>, vi
 }
 
 fn app_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("runtime test package"))
         .join("../../app")
         .canonicalize()
         .expect("the app folder sits beside mobile/")

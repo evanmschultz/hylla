@@ -161,12 +161,14 @@ function SaveThere({
 export function DesktopMarkupSheet({
   client,
   cardId,
+  cardTitle,
   choices,
   defaultTo,
   onSent,
 }: {
   client: HyllaClient;
   cardId: string;
+  cardTitle: string;
   choices: readonly string[];
   defaultTo: readonly string[];
   onSent: (nodeId: string) => void;
@@ -212,6 +214,7 @@ export function DesktopMarkupSheet({
       key={shown.id}
       client={client}
       cardId={cardId}
+      cardTitle={cardTitle}
       originalName={shown.original.file_name}
       copies={copies}
       choices={choices}

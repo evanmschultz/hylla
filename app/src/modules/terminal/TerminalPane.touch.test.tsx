@@ -3,12 +3,14 @@
 import { fireEvent } from "@testing-library/dom";
 import { cleanup, waitFor } from "@testing-library/react";
 import type { Terminal } from "@xterm/xterm";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, vi } from "vitest";
 import {
   DesktopIpc,
   DesktopMirror,
+  dropOrphanedStyleSheets,
   type IpcAnswer,
   installTerminalHost,
+  it,
   layOutCells,
   parsed,
   renderPane,
@@ -37,6 +39,9 @@ layOutCells({ width: 8, height: ROW });
 
 const pool = await import("./lib/rendererPool");
 const session = await import("./lib/useTerminalSession");
+// Loaded with the file, not inside the first test's time: the pane's module
+// tree is most of what a first `renderPane` waited on.
+await Promise.all([import("./TerminalPane"), import("@/modules/theme")]);
 
 const finger = (y: number) => ({ touches: [{ clientX: 200, clientY: y }] });
 
@@ -113,6 +118,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   ipc.reset(desktop);
   shellOutput = null;
+  dropOrphanedStyleSheets();
 });
 
 /**
@@ -220,15 +226,16 @@ describe("TerminalPane touch scrolling", () => {
     expect(moved(term, from)).toBe(5);
   });
 
-  it("a drag on the phone's own terminal scrolls its history", async () => {
+  // No phone owns a terminal (DL-656): every pane in the phone build mirrors.
+  it("a drag on a pane in the phone build scrolls the terminal's history", async () => {
     vi.stubEnv("MODE", "mobile");
-    const { root, term } = await ownWithHistory();
-    const surface = grid(root);
+    const { root, term } = await mirroredWithHistory();
+    const scroller = root.querySelector("[data-mirror-scroll]") as Element;
     // The view at its top, as a browser holds it: the drag is the history's.
-    Object.defineProperty(surface, "scrollTop", { get: () => 0, set() {} });
+    Object.defineProperty(scroller, "scrollTop", { get: () => 0, set() {} });
     const from = term.buffer.active.viewportY;
 
-    dragDown(surface);
+    dragDown(scroller);
 
     expect(moved(term, from)).toBe(-5);
   });

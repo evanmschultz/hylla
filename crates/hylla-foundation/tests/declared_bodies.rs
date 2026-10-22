@@ -16,14 +16,19 @@ use hylla_enrich::{Eligibility, EligibilityPolicy as _};
 use hylla_model::{EdgeFamily, Node, NodeId, SnapshotPredicate};
 use support::*;
 
-const E2E_SEED_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/e2e-seed");
+fn e2e_seed_dir() -> String {
+    format!(
+        "{}/../../fixtures/e2e-seed",
+        hylla_test_support::test_package_dir_str()
+    )
+}
 
 const MODULES: [&str; 3] = ["inventory", "pricing", "report"];
 
 /// The seed crate's code. Its lockfile is dependency data this harness's
 /// eligibility declaration has no class for, and no module chain runs through it.
 fn seed_files() -> Files {
-    let mut files = files_under(E2E_SEED_DIR);
+    let mut files = files_under(&e2e_seed_dir());
     files
         .remove("Cargo.lock")
         .expect("precondition: the seed crate carries a lockfile");

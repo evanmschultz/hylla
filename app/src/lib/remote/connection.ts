@@ -101,6 +101,13 @@ export interface RemoteConnection {
   readonly streaming?: boolean;
   /** Hears every change of {@link streaming}; returns the unsubscribe. */
   onStreaming?(fn: (streaming: boolean) => void): () => void;
+  /**
+   * Whether any of the session's output has reached this view. An answered
+   * attach is not a screen: a shell just started has drawn nothing yet. Kept
+   * here rather than by whoever listens, since a view drawn again later must
+   * know a quiet screen from one still on its way.
+   */
+  readonly drawn?: boolean;
 }
 
 /**

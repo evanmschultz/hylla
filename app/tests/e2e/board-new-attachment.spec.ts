@@ -8,11 +8,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, type Page, type TestInfo, test } from "@playwright/test";
-import { transitionsDone } from "./a11y-ipc";
+import type { Page, TestInfo } from "@playwright/test";
+import { BACKEND, transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, test } from "./strict-page";
+import { installTauriShellBridge, KANBAN_ROUTES } from "./tauri-shell-bridge";
 import { workWrite } from "./work-writes";
 
 /**
@@ -402,7 +404,10 @@ test.describe("a new file (live devserver)", () => {
 
   test("a name that would hide the file is refused in words, and nothing is saved", async ({
     page,
+    browserErrors,
   }, info) => {
+    // The devserver's refusal of the name, which the test provokes.
+    browserErrors.expect(/status of 400 \(Bad Request\)$/);
     const { root, work } = repo(info);
     const card = mint(info, "refused");
     const detail = await openCard(page, card.nodeId, work);
@@ -427,7 +432,10 @@ test.describe("a new file (live devserver)", () => {
 
   test("outside the folders open in Hylla, the place is refused in words and nothing is saved", async ({
     page,
+    browserErrors,
   }, info) => {
+    // The devserver's refusal of the place, which the test provokes.
+    browserErrors.expect(/status of 403 \(Forbidden\)$/);
     // A repository, so only the open-folder rule can refuse it.
     const closed = mkdtempSync(path.join(tmpdir(), "hylla-e2e-closed-"));
     try {
@@ -460,7 +468,10 @@ test.describe("a new file (live devserver)", () => {
 
   test("outside any repository, nothing is saved until a folder is chosen", async ({
     page,
+    browserErrors,
   }, info) => {
+    // The devserver's "choose a folder first", which the test provokes.
+    browserErrors.expect(/status of 409 \(Conflict\)$/);
     const plain = ownDir(info, "norepo");
     const card = mint(info, "norepo");
     const detail = await openCard(page, card.nodeId, plain);
@@ -517,6 +528,7 @@ test.describe("a new file (live devserver)", () => {
 test.describe("the phone terminal bar's + (live devserver)", () => {
   /** The phone terminal's bar for a folder in `work`, with no shell behind it. */
   async function mountBar(page: Page, work: string) {
+    await installTauriShellBridge(page, BACKEND, KANBAN_ROUTES);
     await page.goto("/kanban.html", { waitUntil: "load" });
     await page.addScriptTag({
       type: "module",
@@ -537,7 +549,6 @@ test.describe("the phone terminal bar's + (live devserver)", () => {
       /1280x800/.test(info.project.name),
       "The bar is the phone's; it is judged at the phone and tablet sizes",
     );
-    const errors = collectBrowserErrors(page);
     const { root, work } = repo(info);
     const keys = await mountBar(page, work);
     const plus = keys.getByRole("button", { name: "Add file" });
@@ -572,10 +583,6 @@ test.describe("the phone terminal bar's + (live devserver)", () => {
       .withTags(WCAG)
       .analyze();
     expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual([]);
-    // The mounted bar has no shell, and the terminal modules it loads listen
-    // for the desktop's events at import; with no desktop that listen fails.
-    const others = errors.filter((e) => !/transformCallback/.test(e));
-    expect(others, others.join("\n")).toEqual([]);
   });
 
   test("with Compose closed and no shell to type into, the file is saved and the bar says it was not typed", async ({
