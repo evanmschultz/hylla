@@ -26,9 +26,9 @@
 //! A concept group is the opposite: its members may share no edges with one
 //! another at all. Two different objects wearing one name, hence the rename.
 //! Nothing here DETECTS anything — it reads back already-minted `expresses`
-//! edges. The vacated name stays RESERVED for genuine topological detection,
-//! which this workspace does not implement (no Louvain/Leiden/modularity/
-//! Infomap/SBM code exists).
+//! edges. Topological detection lives in [`communities`](mod@super::communities) (the
+//! hierarchical map equation over the corpus graph), a separate read that
+//! shares nothing with this one.
 
 use futures::StreamExt;
 use hylla_model::{EdgeQuery, NodeId, NodeQuery, Scope, SnapshotPredicate};
@@ -53,15 +53,10 @@ pub struct ConceptGroup {
     /// The concept's stable slug (= its `NodeCore::name`, per
     /// `hylla-concept`'s submission handler).
     pub slug: String,
-    /// A human-readable group label.
-    ///
-    /// The current graph model (`hylla-model::Node`) carries no free-text
-    /// summary predicate on a node — `hylla_concept::Concept::summary` exists
-    /// as a domain value but is not yet written to the graph itself (see
-    /// `hylla-concept/src/handlers/submit.rs`, which only persists
-    /// `id`/`scope`/`kind`/`name`). Until a summary predicate lands on the
-    /// node, this is the concept's slug — the best available label, not a
-    /// fabricated grounded summary.
+    /// A human-readable group label: the concept's slug, the same value as
+    /// [`ConceptGroup::slug`]. It is NOT a grounded summary. The concept
+    /// node holds its grounded summary as its `content` (written by
+    /// `hylla-concept`'s mint), and this projection does not read it.
     pub summary: String,
     /// Every node with an `expresses` edge pointing at this concept.
     pub members: Vec<NodeId>,
