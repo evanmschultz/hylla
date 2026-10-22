@@ -320,7 +320,7 @@ pub fn classify_playwright(status: &str, errors: &[String]) -> Cause {
 }
 
 /// The first line vitest's JSON report gives its own test or hook timeout. The report keeps
-/// `stack || message`, and vitest 4.1.11's `makeTimeoutError` gives the timeout the stack it
+/// `stack || message`, and vitest 4.1.12's `makeTimeoutError` gives the timeout the stack it
 /// captured when the test was defined, without swapping its message in, so the words "timed out"
 /// never reach the report. No other error in that runner starts its stack with this line: its
 /// fixture and suite-hook errors put their own message first (`@vitest/runner`
@@ -329,7 +329,7 @@ const VITEST_TIMEOUT_STACK: &str = "Error: STACK_TRACE_ERROR";
 
 /// The vitest whose reports this module was read from, in both projects: the JSON report's
 /// timeout line, and the Reporter API the gate's second report uses.
-pub const VITEST: &str = "4.1.11";
+pub const VITEST: &str = "4.1.12";
 
 /// Where a project's pinned vitest is not [`VITEST`]. In `ci-job lint`, because a vitest bump is a
 /// front-end change, which runs no xtask test (DL-440), and a timeout read the old way would then
@@ -2257,7 +2257,7 @@ mod tests {
         serde_json::from_str(text).unwrap()
     }
 
-    /// Real vitest 4.1.11 JSON reports of a probe: two runner timeouts (whose report lines read
+    /// Real vitest 4.1.12 JSON reports of a probe: two runner timeouts (whose report lines read
     /// `Error: STACK_TRACE_ERROR`, never "timed out") and one wrong value; then the timeout
     /// re-run alone by the arguments this module builds, which ran it and skipped the rest.
     #[test]
@@ -2507,7 +2507,7 @@ mod tests {
         .unwrap()
     }
 
-    /// Real vitest 4.1.11 reports of the four probes whose failure sits outside any test, read
+    /// Real vitest 4.1.12 reports of the four probes whose failure sits outside any test, read
     /// with the gate's second report: each names that failure, and none is a flake.
     #[test]
     fn a_vitest_failure_outside_a_test_is_real() {
@@ -2558,7 +2558,7 @@ mod tests {
         }
         let clean = vitest_probe_report("timeout-once");
         assert!(clean.problems.is_empty(), "{:?}", clean.problems);
-        assert_eq!(clean.failures[0].at, Some(1_792_521_828_340));
+        assert_eq!(clean.failures[0].at, Some(1_792_650_780_593));
         assert_eq!(judge("v", false, &clean).timeouts.len(), 1);
     }
 
