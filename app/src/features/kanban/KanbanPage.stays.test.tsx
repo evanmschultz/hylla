@@ -1164,7 +1164,7 @@ describe("a card open while somebody else changes the board", () => {
     // Who wrote it leads, on the line its fold arrow ends; a desktop that
     // names no person leaves the reader's own word for it. Where it went
     // follows, under the text.
-    const leads = `You${TYPED}Not delivered to orchestrator`;
+    const leads = `YouTime not kept${TYPED}Not delivered to orchestrator`;
     expect(
       wordsOf(within(item).getByRole("list", { name: "Replies" })).slice(
         0,
