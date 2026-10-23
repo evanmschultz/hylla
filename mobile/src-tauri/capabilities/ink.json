@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "ink",
+  "description": "Handwriting on the iPad's ink pad, read by Vision (DL-692); iOS only because the plugin is linked into the iOS build alone, and tauri-build skips a capability whose platforms exclude the target. The markup viewer's `open` stays ungranted: the app's own markup commands call it.",
+  "windows": ["main"],
+  "platforms": ["iOS"],
+  "permissions": [
+    "hylla-markup:allow-ink-available",
+    "hylla-markup:allow-ink-write"
+  ]
+}

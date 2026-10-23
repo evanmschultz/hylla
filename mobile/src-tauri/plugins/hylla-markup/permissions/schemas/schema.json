@@ -295,6 +295,30 @@
       "type": "string",
       "oneOf": [
         {
+          "description": "Enables the ink_available command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-ink-available",
+          "markdownDescription": "Enables the ink_available command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ink_available command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-ink-available",
+          "markdownDescription": "Denies the ink_available command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the ink_write command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-ink-write",
+          "markdownDescription": "Enables the ink_write command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ink_write command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-ink-write",
+          "markdownDescription": "Denies the ink_write command without any pre-configured scope."
+        },
+        {
           "description": "Enables the open command without any pre-configured scope.",
           "type": "string",
           "const": "allow-open",
@@ -307,10 +331,10 @@
           "markdownDescription": "Denies the open command without any pre-configured scope."
         },
         {
-          "description": "Grants the webview nothing: the app opens the viewer through its own markup commands.",
+          "description": "Grants the webview nothing: the app opens the viewer through its own markup commands, and the app's `ink` capability grants the ink pad's two commands by name.",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Grants the webview nothing: the app opens the viewer through its own markup commands."
+          "markdownDescription": "Grants the webview nothing: the app opens the viewer through its own markup commands, and the app's `ink` capability grants the ink pad's two commands by name."
         }
       ]
     }

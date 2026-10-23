@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -124,12 +124,35 @@ describe("no background work", () => {
     "gen/apple/hylla-mobile_iOS/Info.plist",
     "gen/apple/hylla-mobile_iOS/hylla-mobile_iOS.entitlements",
   ];
-  /** The phone's own native code. */
+  /** Every Swift file under `dir`, relative to `SRC_TAURI`. */
+  function swiftUnder(dir: string): string[] {
+    const full = path.join(SRC_TAURI, dir);
+    return readdirSync(full, { recursive: true, encoding: "utf8" })
+      .filter((f) => f.endsWith(".swift"))
+      .map((f) => path.join(dir, f))
+      .sort();
+  }
+  /**
+   * The phone's own native code: every Swift source of every plugin, found,
+   * so a new file is scanned without a line here.
+   */
   const NATIVE = [
-    "push/ios/Sources/HyllaPushPlugin.swift",
-    "plugins/hylla-markup/ios/Sources/MarkupPlugin.swift",
+    ...swiftUnder("push/ios/Sources"),
+    ...readdirSync(path.join(SRC_TAURI, "plugins")).flatMap((p) =>
+      swiftUnder(path.join("plugins", p, "ios/Sources")),
+    ),
     "gen/apple/Sources/hylla-mobile/main.mm",
   ];
+
+  it("the native scan finds every plugin's Swift sources", () => {
+    for (const known of [
+      "push/ios/Sources/HyllaPushPlugin.swift",
+      "plugins/hylla-markup/ios/Sources/MarkupPlugin.swift",
+      "plugins/hylla-markup/ios/Sources/InkPadScreen.swift",
+    ]) {
+      expect(NATIVE, known).toContain(known);
+    }
+  });
   const BACKGROUND_KEYS = [
     "UIBackgroundModes",
     "BGTaskSchedulerPermittedIdentifiers",

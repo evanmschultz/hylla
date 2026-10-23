@@ -19,6 +19,23 @@ struct OpenAnswer: Encodable {
   let saved: Int
 }
 
+struct InkWriteArgs: Decodable {
+  /// Where the pad's "Keep handwriting" switch starts.
+  let keepInk: Bool
+  /// The app's folder for a kept ink picture.
+  let saveDir: String
+}
+
+struct InkAvailability: Encodable {
+  let available: Bool
+}
+
+/// What the ink pad read. `inkPath` is there only when the person kept the handwriting.
+struct InkWritten: Encodable {
+  let text: String
+  let inkPath: String?
+}
+
 /// Markup is a button on Hylla's viewer, so pressing it must open straight into drawing
 /// (DL-664). Quick Look has no public way to start in its markup mode, so the screen is our own:
 /// a PencilKit canvas over the picture, or over each page of a PDF, with the tool picker already
@@ -28,6 +45,7 @@ class MarkupPlugin: Plugin {
   private var pending: Invoke?
   private var saved = 0
   private var failures: [String] = []
+  private var inkPending: Invoke?
 
   @objc public func open(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(OpenArgs.self)
@@ -62,15 +80,65 @@ class MarkupPlugin: Plugin {
       screen.onFinish = { marked in
         self.finish(marked: marked, stem: stem, saveDir: saveDir)
       }
-      // In a navigation controller so Cancel, Done and the file's name always show: shown
-      // bare, the screen had no bars and read as a black, stuck page.
-      let nav = UINavigationController(rootViewController: screen)
-      nav.modalPresentationStyle = .fullScreen
-      // A swipe down must not drop marks the person has not chosen to throw away.
-      nav.isModalInPresentation = true
-      var top = host
-      while let shown = top.presentedViewController { top = shown }
-      top.present(nav, animated: true)
+      // In bars so Cancel, Done and the file's name always show: shown bare, the screen had no
+      // bars and read as a black, stuck page.
+      presentInBars(screen, over: host)
+    }
+  }
+
+  /// Whether this device offers handwriting: an iPad whose Vision reads text.
+  @objc public func inkAvailable(_ invoke: Invoke) {
+    DispatchQueue.main.async {
+      invoke.resolve(InkAvailability(available: InkReading.available))
+    }
+  }
+
+  /// Opens the ink pad, and answers once the person's writing is read into text, or rejects
+  /// under a code: `cancelled` when the person closed it. Its own guard, apart from the markup
+  /// screen's, so one never locks the other out.
+  @objc public func inkWrite(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(InkWriteArgs.self)
+    let saveDir = URL(fileURLWithPath: args.saveDir, isDirectory: true)
+    DispatchQueue.main.async {
+      // Checked here too, not only in the page: the iPhone build must never show the pad.
+      guard UIDevice.current.userInterfaceIdiom == .pad else {
+        invoke.reject("Handwriting opens on an iPad only.", code: "ipadOnly")
+        return
+      }
+      guard self.inkPending == nil else {
+        invoke.reject("The ink pad is already open.", code: "busy")
+        return
+      }
+      guard let host = self.manager.viewController else {
+        invoke.reject("The app has no screen to show the ink pad on.", code: "noScreen")
+        return
+      }
+      // Before the pad opens, so a person is never left writing what can never be read.
+      let languages: [String]
+      do {
+        languages = try InkReading.languages(
+          preferred: Locale.preferredLanguages, supported: InkReading.supportedLanguages())
+      } catch let failure as InkFailure {
+        invoke.reject(failure.message, code: failure.code)
+        return
+      } catch {
+        invoke.reject(
+          "Vision cannot read handwriting here: \(error.localizedDescription)",
+          code: "noRecognition")
+        return
+      }
+      let screen = InkPadScreen(keepInk: args.keepInk, saveDir: saveDir, languages: languages)
+      self.inkPending = invoke
+      // The plugin lives as long as the app, and onFinish is cleared after one call.
+      screen.onFinish = { result in
+        let pending = self.inkPending
+        self.inkPending = nil
+        switch result {
+        case .success(let written): pending?.resolve(written)
+        case .failure(let failure): pending?.reject(failure.message, code: failure.code)
+        }
+      }
+      presentInBars(screen, over: host)
     }
   }
 
@@ -146,6 +214,33 @@ func lightInk(_ drawing: PKDrawing, from rect: CGRect, scale: CGFloat) -> UIImag
   return ink
 }
 
+/// The safe area less what the tool picker covers: the largest strip beside it, so nothing the
+/// person can draw on sits under the picker.
+func areaBeside(_ toolPicker: PKToolPicker, in view: UIView) -> CGRect {
+  let safe = view.bounds.inset(by: view.safeAreaInsets)
+  let covered = toolPicker.frameObscured(in: view).intersection(safe)
+  guard !covered.isNull, !covered.isEmpty else { return safe }
+  let strips = [
+    CGRect(x: safe.minX, y: safe.minY, width: safe.width, height: covered.minY - safe.minY),
+    CGRect(x: safe.minX, y: covered.maxY, width: safe.width, height: safe.maxY - covered.maxY),
+    CGRect(x: safe.minX, y: safe.minY, width: covered.minX - safe.minX, height: safe.height),
+    CGRect(x: covered.maxX, y: safe.minY, width: safe.maxX - covered.maxX, height: safe.height),
+  ]
+  return strips.max { $0.width * $0.height < $1.width * $1.height } ?? safe
+}
+
+/// Presents `screen` full screen in bars over whatever the app shows on top: the bars keep Cancel
+/// and the title in reach, and a swipe down cannot drop work the person has not chosen to throw
+/// away.
+func presentInBars(_ screen: UIViewController, over host: UIViewController) {
+  let nav = UINavigationController(rootViewController: screen)
+  nav.modalPresentationStyle = .fullScreen
+  nav.isModalInPresentation = true
+  var top = host
+  while let shown = top.presentedViewController { top = shown }
+  top.present(nav, animated: true)
+}
+
 /// The screen both kinds share: the bars, what Done and Cancel do, and the room left beside the
 /// tool picker. A subclass draws the file and renders the marked copy.
 class MarkupScreen: UIViewController, PKToolPickerObserver {
@@ -204,20 +299,7 @@ class MarkupScreen: UIViewController, PKToolPickerObserver {
     view.bringSubviewToFront(busy)
   }
 
-  /// The safe area less what the tool picker covers: the largest strip beside it, so nothing the
-  /// person can draw on sits under the picker.
-  var drawableArea: CGRect {
-    let safe = view.bounds.inset(by: view.safeAreaInsets)
-    let covered = toolPicker.frameObscured(in: view).intersection(safe)
-    guard !covered.isNull, !covered.isEmpty else { return safe }
-    let strips = [
-      CGRect(x: safe.minX, y: safe.minY, width: safe.width, height: covered.minY - safe.minY),
-      CGRect(x: safe.minX, y: covered.maxY, width: safe.width, height: safe.maxY - covered.maxY),
-      CGRect(x: safe.minX, y: safe.minY, width: covered.minX - safe.minX, height: safe.height),
-      CGRect(x: covered.maxX, y: safe.minY, width: safe.maxX - covered.maxX, height: safe.height),
-    ]
-    return strips.max { $0.width * $0.height < $1.width * $1.height } ?? safe
-  }
+  var drawableArea: CGRect { areaBeside(toolPicker, in: view) }
 
   func toolPickerFramesObscuredDidChange(_ toolPicker: PKToolPicker) {
     view.setNeedsLayout()

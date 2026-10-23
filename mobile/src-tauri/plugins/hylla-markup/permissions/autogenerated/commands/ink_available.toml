@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-ink-available"
+description = "Enables the ink_available command without any pre-configured scope."
+commands.allow = ["ink_available"]
+
+[[permission]]
+identifier = "deny-ink-available"
+description = "Denies the ink_available command without any pre-configured scope."
+commands.deny = ["ink_available"]

@@ -22,6 +22,12 @@ let package = Package(
       dependencies: [
         .byName(name: "Tauri")
       ],
-      path: "Sources")
+      path: "Sources"),
+    // Run on an iPad simulator with `xcodebuild test`; needs `../.tauri/tauri-api`, which the
+    // app's iOS build writes.
+    .testTarget(
+      name: "InkReadingTests",
+      dependencies: ["tauri-plugin-hylla-markup"],
+      path: "Tests/InkReadingTests"),
   ]
 )

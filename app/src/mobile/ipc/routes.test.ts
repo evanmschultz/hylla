@@ -141,6 +141,8 @@ describe("mobile invoke routing", () => {
       "markup_pending",
       "markup_read",
       "markup_discard",
+      "plugin:hylla-markup|ink_available",
+      "plugin:hylla-markup|ink_write",
     ]) {
       expect(isPhoneLocal(cmd), cmd).toBe(true);
     }
@@ -152,6 +154,9 @@ describe("mobile invoke routing", () => {
       "question_link_takex",
       "markup_openx",
       "plugin:hylla-markup|open",
+      "plugin:hylla-markup|ink_writex",
+      "plugin:hylla-markup|ink",
+      "ink_write",
       "phone_unlockx",
       "phone_lock_statex",
       "phone_lock",

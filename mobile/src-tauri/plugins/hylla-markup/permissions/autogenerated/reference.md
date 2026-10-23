@@ -1,6 +1,6 @@
 ## Default Permission
 
-Grants the webview nothing: the app opens the viewer through its own markup commands.
+Grants the webview nothing: the app opens the viewer through its own markup commands, and the app's `ink` capability grants the ink pad's two commands by name.
 
 ## Permission Table
 
@@ -10,6 +10,58 @@ Grants the webview nothing: the app opens the viewer through its own markup comm
 <th>Description</th>
 </tr>
 
+
+<tr>
+<td>
+
+`hylla-markup:allow-ink-available`
+
+</td>
+<td>
+
+Enables the ink_available command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`hylla-markup:deny-ink-available`
+
+</td>
+<td>
+
+Denies the ink_available command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`hylla-markup:allow-ink-write`
+
+</td>
+<td>
+
+Enables the ink_write command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`hylla-markup:deny-ink-write`
+
+</td>
+<td>
+
+Denies the ink_write command without any pre-configured scope.
+
+</td>
+</tr>
 
 <tr>
 <td>
