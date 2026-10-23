@@ -1460,6 +1460,9 @@ function QuestionItem({
   // An open question is what the card waits on, so it shows with its Reply;
   // an answered one folds to its line, unless a push named it (DL-613).
   const [folded, setFolded] = useState(!open && !linked);
+  useLayoutEffect(() => {
+    if (linked) setFolded(false);
+  }, [linked]);
   const bodyId = useId();
   // Only where its Markdown shows differently is there anything to switch.
   const switchToRaw = rendersDifferently(
@@ -4208,7 +4211,10 @@ export function KanbanCardDetail({
                         question={q}
                         index={i}
                         questions={card.questions}
-                        linked={q.id === focusQuestionId}
+                        linked={
+                          q.id === focusQuestionId ||
+                          q.answers.some((a) => a.id === focusQuestionId)
+                        }
                         sent={sent[q.id] ?? null}
                         replying={q.id === replyTo?.id}
                         onReply={() => pick(q.id)}

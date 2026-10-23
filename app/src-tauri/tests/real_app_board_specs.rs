@@ -74,6 +74,18 @@ async fn real_app_links_pass_against_the_real_desktop() {
     .await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_column_approval_link_passes_against_the_real_desktop() {
+    real_app::run_case_as(
+        "real_app_column_approval_link_passes_against_the_real_desktop",
+        "tests/real-app/links.test.ts",
+        "links in card text on the real desktop app a column change note links to the approving answer",
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
 /// Isolates pagination without accepting a filtered run as full-suite proof.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
