@@ -270,6 +270,28 @@ export class WebDriver {
     );
   }
 
+  async wheel(x: number, y: number, deltaY: number): Promise<void> {
+    await call(this.base, "POST", `/session/${this.id}/actions`, {
+      actions: [
+        {
+          type: "wheel",
+          id: "history",
+          actions: [
+            {
+              type: "scroll",
+              origin: "viewport",
+              x,
+              y,
+              deltaX: 0,
+              deltaY,
+              duration: 200,
+            },
+          ],
+        },
+      ],
+    });
+  }
+
   /** One key pressed and let go, as the keyboard sends it: `` is Escape. */
   async press(key: string): Promise<void> {
     await call(this.base, "POST", `/session/${this.id}/actions`, {
