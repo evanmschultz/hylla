@@ -1,6 +1,6 @@
 """The hook `.claude/hooks/lane_owner.py`: the jobs an agent launched are released when that agent
-stops, and never a job another live agent, or the session itself, also launched. It lives here, as
-`build_nice_test.py` does, so the gate's tool-suites tier runs it.
+stops, and never a job another live agent, or the session itself, also launched. It lives here, in
+`.claude/tools/`, so the gate's tool-suites tier runs it.
 
 The hook runs as Claude Code runs it: a subprocess fed one recorded event on stdin. The jobs are
 real lanetest jobs under a throwaway scratch root, their processes real `sleep`s recorded as `app`

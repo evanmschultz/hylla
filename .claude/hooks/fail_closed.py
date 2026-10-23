@@ -11,13 +11,7 @@ Each guard is imported and its `main()` run with the hook input on stdin, in ord
 deny wins and is passed on as the guard gave it: exit 2 with its stderr reason, or exit 0 with its
 deny decision on stdout. Every guard allowing (`main()` returns 0, prints nothing) allows. Anything
 else denies with a reason naming the guard: an exception, another return value, no `main`, output
-that is neither a deny decision nor a rewrite.
-
-A REWRITE is the one output besides a deny: `hookSpecificOutput.updatedInput` with no
-`permissionDecision`, which Claude Code applies and then puts through its normal permission
-evaluation (`build_nice.py` puts build commands under `nice`). The other guards judged the line as
-written, but the shell runs the rewritten one, so every guard judges that too before it is passed
-on: a rewrite they refuse denies, as do two rewrites of one call and a rewrite that changes again.
+that is not a deny decision.
 
 One process, because a process per guard costs a Python start each on every Bash call.
 
@@ -118,27 +112,6 @@ def _is_deny(text):
         return False
     specific = decision.get("hookSpecificOutput")
     return isinstance(specific, dict) and specific.get("permissionDecision") == "deny"
-
-
-def _rewritten_input(text):
-    """The `updatedInput` of a rewrite, or None when `text` is not one.
-
-    A rewrite changes the call's input and decides nothing: Claude Code applies it and then runs
-    its normal permission evaluation on it. One that also carries a `permissionDecision` would
-    approve or defer the call, which no guard here may do, so it is not a rewrite."""
-    import json
-    try:
-        decision = json.loads(text)
-    except ValueError:
-        return None
-    if not isinstance(decision, dict) or set(decision) != {"hookSpecificOutput"}:
-        return None
-    specific = decision["hookSpecificOutput"]
-    if (not isinstance(specific, dict) or "permissionDecision" in specific
-            or specific.get("hookEventName") != "PreToolUse"):
-        return None
-    updated = specific.get("updatedInput")
-    return updated if isinstance(updated, dict) else None
 
 
 def landed_at(frame, guard_path):
@@ -268,76 +241,42 @@ def run(argv):
         return _deny(guard, "It did not decide within {0}s; the timer landed at {1}.".format(
             TIMEOUT_S, landed[0]))
 
-    def judge(payload, tag=""):
-        """(exit status to return now, or None for every guard allowing; the one rewrite)."""
-        rewrite = None
+    signal.signal(signal.SIGALRM, on_alarm)
+    signal.setitimer(signal.ITIMER_REAL, TIMEOUT_S)
+    faulthandler.dump_traceback_later(TIMEOUT_S + 2, exit=True, file=sys.__stderr__)
+    try:
         for guard in guards:
             current[0] = guard
             path = os.path.join(HERE, guard)
             began = time.time()
             try:
-                code, out, err = run_guard(path, payload)
+                code, out, err = run_guard(path, raw)
             except Timeout:
-                timings.append((guard + tag, time.time() - began))
-                return too_slow(guard), None
+                timings.append((guard, time.time() - began))
+                return too_slow(guard)
             except BaseException as exc:  # noqa: BLE001 - every failure of a guard denies
-                timings.append((guard + tag, time.time() - began))
+                timings.append((guard, time.time() - began))
                 said[0] = "crash"
                 detail = traceback.format_exception_only(type(exc), exc)
-                return _deny(guard, "It raised {0}".format(_last_line("".join(detail)))), None
-            timings.append((guard + tag, time.time() - began))
+                return _deny(guard, "It raised {0}".format(_last_line("".join(detail))))
+            timings.append((guard, time.time() - began))
             if fired[0]:
-                return too_slow(guard), None
+                return too_slow(guard)
             if err:
                 sys.__stderr__.write(err)
             if code == DENY:
                 said[0] = "deny"
-                return DENY, None
+                return DENY
             if code != ALLOW:
                 said[0] = "crash"
-                return _deny(guard, "It exited {0}: {1}".format(code, _last_line(err))), None
+                return _deny(guard, "It exited {0}: {1}".format(code, _last_line(err)))
             if out.strip():
                 if _is_deny(out):
                     said[0] = "deny"
                     sys.__stdout__.write(out)
-                    return ALLOW, None
-                updated = _rewritten_input(out)
-                if updated is None:
-                    return refuse(guard, "It printed output that is neither a deny decision nor "
-                                 "a rewrite: {0!r}".format(out.strip()[:200])), None
-                # Two rewrites of one call would each be judged without the other.
-                if rewrite is not None:
-                    return refuse(guard, "A second guard rewrote the call ({0} did first); one "
-                                 "rewrite per call.".format(rewrite[0])), None
-                rewrite = (guard, updated, out)
-        return None, rewrite
-
-    signal.signal(signal.SIGALRM, on_alarm)
-    signal.setitimer(signal.ITIMER_REAL, TIMEOUT_S)
-    faulthandler.dump_traceback_later(TIMEOUT_S + 2, exit=True, file=sys.__stderr__)
-    try:
-        import json
-        verdict, rewrite = judge(raw)
-        if verdict is not None:
-            return verdict
-        if rewrite is None:
-            return ALLOW
-        # The rewritten line is what the shell will run, so every guard judges it too; a rewrite
-        # the guards would refuse denies, and a rewrite that rewrites again is not settled.
-        try:
-            event = json.loads(raw.decode("utf-8"))
-        except ValueError:
-            return refuse(rewrite[0], "It rewrote a call whose input is not JSON.")
-        if not isinstance(event, dict):
-            return refuse(rewrite[0], "It rewrote a call whose input is not an object.")
-        event["tool_input"] = rewrite[1]
-        verdict, again = judge(json.dumps(event).encode("utf-8"), " (rewrite)")
-        if verdict is not None:
-            return verdict
-        if again is not None:
-            return refuse(again[0], "It rewrote its own rewrite again; a rewrite must be final.")
-        said[0] = "rewrite"
-        sys.__stdout__.write(rewrite[2])
+                    return ALLOW
+                return refuse(guard, "It printed output that is not a deny decision: {0!r}".format(
+                    out.strip()[:200]))
         return ALLOW
     except Timeout:
         return too_slow(current[0])
