@@ -173,7 +173,21 @@ function parseBoardSearchAnswer(raw: unknown): BoardSearchAnswer {
   const answer = raw as Partial<BoardSearchAnswer> | null;
   expectList("the board search's cards", answer?.cards);
   expectList("the board search's modes", answer?.modes);
-  return raw as BoardSearchAnswer;
+  const result = raw as BoardSearchAnswer;
+  return {
+    ...result,
+    cards: result.cards.map((card) => {
+      const projected = card as typeof card & {
+        node_id?: string;
+        card_id?: string;
+      };
+      return {
+        ...card,
+        id: projected.node_id ?? card.id,
+        key: projected.card_id ?? card.key,
+      };
+    }),
+  };
 }
 
 /**

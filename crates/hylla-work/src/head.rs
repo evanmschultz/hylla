@@ -49,6 +49,10 @@ impl WorkHead {
         self.row(id)
     }
 
+    pub(crate) fn rows_contain(&self, id: &NodeId) -> bool {
+        self.rows.contains_key(id)
+    }
+
     /// How many rows are open here, of every kind.
     pub(crate) fn row_count(&self) -> usize {
         self.rows.len()
@@ -479,7 +483,15 @@ impl WorkGraph {
     /// # Errors
     /// Storage failure.
     pub async fn head(&self) -> Result<WorkHead, WorkError> {
-        let at = self.high_water().await?;
+        self.head_at(self.high_water().await?).await
+    }
+
+    /// Historical rows are needed to keep a listing stable across writers.
+    /// Callers validate external snapshot values before this read.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub(crate) async fn head_at(&self, at: Snapshot) -> Result<WorkHead, WorkError> {
         let pinned = Some(SnapshotPredicate::At(at));
         let nodes: Vec<Node> = self
             .storage

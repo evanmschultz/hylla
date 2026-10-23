@@ -793,8 +793,11 @@ pub const REGISTRY: &[ToolSpec] = &[
                   relevance; the last word, with nothing after it, also matches words it \
                   begins), vector (nearest meaning, only cards at or above the model's declared \
                   similarity threshold) or mixed (both, fused by the declared keyword and vector \
-                  weights). Each card says why it matched. Every match is returned unless limit \
-                  pages them; filtered counts what was left out.",
+                  weights). fields projects exact named card fields; reasons are opt-in. \
+                  count_only returns filtered per-column and per-state totals without rows; state \
+                  buckets overlap. Queryless listings pin snapshot_seq and accept offset plus limit \
+                  for disjoint id-ordered ranges across writes. Ranked cursors refuse board changes. \
+                  Current privacy is checked on every page; filtered.withheld counts revoked rows.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,

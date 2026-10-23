@@ -24,6 +24,496 @@ use hylla_work::{
     WorkNodeKind,
 };
 
+#[tokio::test]
+async fn pinned_listing_supports_disjoint_offsets_and_rejects_future_snapshots() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    for key in ["a", "b", "c", "d"] {
+        card(&work, key, "backlog", key, "original").await;
+    }
+    let original = hylla_work::search_board_as_declared(&work, None, None, Default::default())
+        .await
+        .expect("original");
+    let writer = open(&dir).await;
+    card(&writer, "aa", "backlog", "Inserted", "new").await;
+    for offset in [0, 2] {
+        let request = serde_json::from_value(serde_json::json!({
+            "snapshot_seq": original.at_seq, "offset": offset, "limit": 2
+        }))
+        .expect("range request");
+        let range = hylla_work::search_board_as_declared(&work, None, None, request)
+            .await
+            .expect("pinned range");
+        assert_eq!(range.at_seq, original.at_seq);
+        assert_eq!(range.cards, original.cards[offset..offset + 2]);
+    }
+    for snapshot_seq in [-1, original.at_seq + 100, i64::MAX] {
+        let request = serde_json::from_value(serde_json::json!({
+            "snapshot_seq": snapshot_seq
+        }))
+        .expect("well-shaped snapshot request");
+        assert!(
+            hylla_work::search_board_as_declared(&work, None, None, request)
+                .await
+                .is_err(),
+            "invalid snapshot {snapshot_seq} must not return a board"
+        );
+    }
+}
+
+#[tokio::test]
+async fn pinned_listing_counts_each_page_privacy_revocation_without_shifting_ranges() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    card(&work, "a", "backlog", "Public a", "body").await;
+    card(&work, "b", "running", "Public b", "body").await;
+    card(&work, "c", "backlog", "Public c", "body").await;
+    let original = hylla_work::search_board_as_declared(&work, None, None, Default::default())
+        .await
+        .expect("original");
+    for (offset, expected, withheld) in [
+        (0, serde_json::json!([{"card_id": "a"}]), 1),
+        (2, serde_json::json!([{"card_id": "c"}]), 0),
+    ] {
+        let request = serde_json::from_value(serde_json::json!({
+            "snapshot_seq": original.at_seq, "offset": offset, "limit": 2,
+            "fields": ["card_id"]
+        }))
+        .expect("range request");
+        let page = hylla_work::search_board_withholding(
+            &work,
+            None,
+            None,
+            request,
+            BTreeSet::from(["running".to_owned()]),
+        )
+        .await
+        .expect("privacy page");
+        let wire = serde_json::to_value(page).expect("wire");
+        assert_eq!(wire["cards"], expected);
+        assert_eq!(wire["filtered"]["withheld"], withheld);
+        assert_eq!(wire["matched"], 2);
+        assert_eq!(wire["counts"]["columns"], serde_json::json!({"backlog": 2}));
+    }
+}
+
+#[tokio::test]
+async fn a_cursor_from_a_different_work_file_is_refused() {
+    let first_dir = tempfile::tempdir().expect("first file");
+    let second_dir = tempfile::tempdir().expect("second file");
+    let first = open(&first_dir).await;
+    let second = open(&second_dir).await;
+    for work in [&first, &second] {
+        card(work, "a", "backlog", "First", "body").await;
+        card(work, "b", "backlog", "Second", "body").await;
+    }
+    let page = first
+        .search_board(
+            &BoardSearch {
+                limit: NonZeroUsize::new(1),
+                ..BoardSearch::default()
+            },
+            None,
+        )
+        .await
+        .expect("page");
+    assert!(matches!(
+        second
+            .search_board(
+                &BoardSearch {
+                    after: page.next_cursor,
+                    ..BoardSearch::default()
+                },
+                None
+            )
+            .await,
+        Err(WorkError::BadSearchCursor { .. })
+    ));
+}
+
+#[tokio::test]
+async fn projected_updated_seq_counts_thread_activity_not_only_card_versions() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = card(&work, "a", "backlog", "Public a", "body").await;
+    let old_head = work.head().await.expect("before");
+    let old_seq =
+        old_head.thread_latest(&a.id).expect("old activity").value() / hylla_model::Snapshot::SCALE;
+    note(&work, WorkNodeKind::Comment, "a-c", &a, "New activity").await;
+    let now = work.head().await.expect("after");
+    let new_seq =
+        now.thread_latest(&a.id).expect("new activity").value() / hylla_model::Snapshot::SCALE;
+    assert!(new_seq > old_seq);
+    assert_eq!(work.node(&a.id).await.expect("card").uuid, a.uuid);
+    let request = serde_json::from_value(serde_json::json!({
+        "fields": ["card_id", "updated_seq"]
+    }))
+    .expect("projection");
+    let answer = hylla_work::search_board_as_declared(&work, None, None, request)
+        .await
+        .expect("search");
+    let wire = serde_json::to_value(answer).expect("wire");
+    assert_eq!(
+        wire["cards"],
+        serde_json::json!([{"card_id": "a", "updated_seq": new_seq}])
+    );
+}
+
+#[tokio::test]
+async fn compact_listing_request_and_counts_are_shared() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    card(
+        &work,
+        "a",
+        "backlog",
+        "Review the parser boundary",
+        "A realistic card body",
+    )
+    .await;
+    let request = serde_json::from_value(serde_json::json!({
+        "fields": ["card_id", "title"], "count_only": true
+    }))
+    .expect("compact request");
+    let answer = hylla_work::search_board_as_declared(&work, None, None, request)
+        .await
+        .expect("count");
+    let wire = serde_json::to_value(answer).expect("wire");
+    assert_eq!(wire["matched"], 1);
+    assert_eq!(wire["cards"], serde_json::json!([]));
+    assert_eq!(wire["counts"]["columns"]["backlog"], 1);
+    assert_eq!(wire["counts"]["states"]["active"], 1);
+}
+
+#[tokio::test]
+async fn queryless_cursor_keeps_original_rows_after_second_handle_writes_and_reopen() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    card(&work, "a", "backlog", "Original a", "body a").await;
+    card(&work, "b", "running", "Original b", "body b").await;
+    let original = work
+        .search_board(&BoardSearch::default(), None)
+        .await
+        .expect("original");
+    let first = work
+        .search_board(
+            &BoardSearch {
+                limit: NonZeroUsize::new(1),
+                ..BoardSearch::default()
+            },
+            None,
+        )
+        .await
+        .expect("first");
+    let writer = open(&dir).await;
+    card(&writer, "aa", "done", "Concurrent card", "new body").await;
+    drop(work);
+    let reopened = open(&dir).await;
+    let second = reopened
+        .search_board(
+            &BoardSearch {
+                after: first.next_cursor,
+                limit: NonZeroUsize::new(1),
+                ..BoardSearch::default()
+            },
+            None,
+        )
+        .await
+        .expect("historical page survives writes");
+    assert_eq!(second.at, original.at);
+    assert_eq!(second.cards, original.cards[1..]);
+    let fresh = reopened
+        .search_board(&BoardSearch::default(), None)
+        .await
+        .expect("fresh");
+    assert_eq!(keys(&fresh), ["a", "aa", "b"]);
+}
+
+#[tokio::test]
+async fn compact_listing_projects_exact_keys_and_refuses_owner_and_unknown_fields() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    card(
+        &work,
+        "a",
+        "backlog",
+        "Review the parser boundary",
+        "A realistic card body",
+    )
+    .await;
+    let request = serde_json::from_value(serde_json::json!({
+        "fields": ["card_id", "title", "column"]
+    }))
+    .expect("projection request");
+    let answer = hylla_work::search_board_as_declared(&work, None, None, request)
+        .await
+        .expect("projection");
+    let wire = serde_json::to_value(answer).expect("wire");
+    assert_eq!(
+        wire["cards"],
+        serde_json::json!([{
+            "card_id": "a", "title": "Review the parser boundary", "column": "backlog"
+        }])
+    );
+    for field in ["owner", "updated", "unknown"] {
+        let request = serde_json::from_value::<hylla_work::BoardSearchRequest>(
+            serde_json::json!({"fields": [field]}),
+        );
+        assert!(
+            request.is_err(),
+            "unsupported field {field} must fail loudly"
+        );
+    }
+}
+
+#[tokio::test]
+async fn search_cursor_refuses_different_filters_and_query() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    card(&work, "a", "backlog", "heron", "body a").await;
+    card(&work, "b", "running", "heron", "body b").await;
+    let first = work
+        .search_board(
+            &BoardSearch {
+                query: keyword("heron"),
+                limit: NonZeroUsize::new(1),
+                ..BoardSearch::default()
+            },
+            None,
+        )
+        .await
+        .expect("first");
+    for changed in [
+        BoardSearch {
+            query: keyword("body"),
+            after: first.next_cursor.clone(),
+            ..BoardSearch::default()
+        },
+        BoardSearch {
+            query: keyword("heron"),
+            columns: Some(BTreeSet::from(["backlog".to_owned()])),
+            after: first.next_cursor,
+            ..BoardSearch::default()
+        },
+    ] {
+        assert!(
+            matches!(
+                work.search_board(&changed, None).await,
+                Err(WorkError::BadSearchCursor { .. })
+            ),
+            "cursor cannot change its request"
+        );
+    }
+}
+
+#[tokio::test]
+async fn pinned_listing_freezes_edits_moves_archive_delete_and_threads() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let reader = open(&dir).await;
+    let a = card(&reader, "a", "backlog", "Original a", "body a").await;
+    let b = card(&reader, "b", "running", "Original b", "body b").await;
+    let c = card(&reader, "c", "done", "Original c", "body c").await;
+    let d = card(&reader, "d", "backlog", "Original d", "body d").await;
+    let original = reader
+        .search_board(&BoardSearch::default(), None)
+        .await
+        .expect("original");
+    let first = reader
+        .search_board(
+            &BoardSearch {
+                limit: NonZeroUsize::new(1),
+                ..BoardSearch::default()
+            },
+            None,
+        )
+        .await
+        .expect("first");
+    let writer = open(&dir).await;
+    writer
+        .revise(&a, orch(), "changed body")
+        .await
+        .expect("edit");
+    writer
+        .move_card(&b, orch(), "done", &columns())
+        .await
+        .expect("move");
+    writer.archive_card(&c, orch()).await.expect("archive");
+    writer.delete_card(&d).await.expect("delete");
+    ask(&writer, "b-q", &b, "Concurrent question", "New thread").await;
+    let old = reader
+        .search_board(
+            &BoardSearch {
+                after: first.next_cursor,
+                ..BoardSearch::default()
+            },
+            None,
+        )
+        .await
+        .expect("historical remainder");
+    assert_eq!(old.at, original.at);
+    assert_eq!(old.matched, original.matched);
+    assert_eq!(old.cards, original.cards[1..]);
+    let fresh = reader
+        .search_board(&BoardSearch::default(), None)
+        .await
+        .expect("fresh");
+    assert_eq!(keys(&fresh), ["a", "b", "c"]);
+    assert_eq!(fresh.cards[1].column.as_deref(), Some("done"));
+    assert!(fresh.cards[1].states.contains(&CardState::Waiting));
+    assert_eq!(fresh.cards[2].states, [CardState::Archived]);
+}
+
+#[tokio::test]
+async fn compact_438_card_listing_has_only_requested_keys_and_reports_bytes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    for index in 0..438 {
+        card(&work, &format!("task-{index:04}"), if index % 2 == 0 { "backlog" } else { "running" },
+            &format!("Review parser boundary {index}: preserve historical board rows"),
+            "Check the SQLite storage boundary. Reproduce the failure with a second handle. Keep prior rows readable and refuse a cursor that changes its filters.").await;
+    }
+    let request = serde_json::from_value(serde_json::json!({
+        "fields": ["card_id", "title", "column"], "states": ["active"]
+    }))
+    .expect("projection");
+    let answer = hylla_work::search_board_as_declared(&work, None, None, request)
+        .await
+        .expect("438 rows");
+    let wire = serde_json::to_value(answer).expect("wire");
+    let rows = wire["cards"].as_array().expect("rows");
+    assert_eq!(rows.len(), 438);
+    let expected = BTreeSet::from(["card_id", "title", "column"]);
+    for row in rows {
+        assert_eq!(
+            row.as_object()
+                .expect("object")
+                .keys()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>(),
+            expected
+        );
+    }
+    assert_eq!(wire["counts"]["columns"]["backlog"], 219);
+    assert_eq!(wire["counts"]["columns"]["running"], 219);
+    let bytes = serde_json::to_vec(&wire).expect("encoded").len();
+    println!("COMPACT_438_BYTES={bytes}");
+    assert!(bytes < 100_000, "compact payload: {bytes} bytes");
+}
+
+#[tokio::test]
+async fn match_reasons_are_opt_in_on_the_shared_wire() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    card(
+        &work,
+        "a",
+        "backlog",
+        "heron migration",
+        "observe the herons",
+    )
+    .await;
+    for (request, included) in [
+        (serde_json::json!({"query": "heron"}), false),
+        (
+            serde_json::json!({"query": "heron", "fields": ["card_id", "reasons"]}),
+            true,
+        ),
+    ] {
+        let answer = hylla_work::search_board_as_declared(
+            &work,
+            None,
+            None,
+            serde_json::from_value(request).expect("request"),
+        )
+        .await
+        .expect("search");
+        let wire = serde_json::to_value(answer).expect("wire");
+        assert_eq!(wire["cards"][0].get("reasons").is_some(), included);
+        if included {
+            assert!(
+                !wire["cards"][0]["reasons"]
+                    .as_array()
+                    .expect("reasons")
+                    .is_empty()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn listing_counts_apply_filters_before_pagination_and_states_overlap() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = card(&work, "a", "backlog", "Waiting card", "body").await;
+    ask(&work, "a-q", &a, "Which route?", "Choose a route").await;
+    card(&work, "b", "backlog", "Active card", "body").await;
+    card(&work, "c", "done", "Other column", "body").await;
+    for count_only in [false, true] {
+        let request = serde_json::from_value(serde_json::json!({
+            "columns": ["backlog"], "limit": 1, "count_only": count_only,
+            "fields": ["card_id"]
+        }))
+        .expect("request");
+        let answer = hylla_work::search_board_as_declared(&work, None, None, request)
+            .await
+            .expect("search");
+        let wire = serde_json::to_value(answer).expect("wire");
+        assert_eq!(wire["matched"], 2);
+        assert_eq!(wire["counts"]["columns"], serde_json::json!({"backlog": 2}));
+        assert_eq!(wire["counts"]["states"]["active"], 2);
+        assert_eq!(wire["counts"]["states"]["waiting"], 1);
+        assert_eq!(
+            wire["cards"].as_array().expect("rows").len(),
+            usize::from(!count_only)
+        );
+    }
+}
+
+#[tokio::test]
+async fn pinned_listing_rechecks_current_column_privacy_and_reports_withheld() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let reader = open(&dir).await;
+    card(&reader, "a", "backlog", "Public a", "body").await;
+    let b = card(&reader, "b", "running", "Public b", "body").await;
+    let first = reader
+        .search_board(
+            &BoardSearch {
+                limit: NonZeroUsize::new(1),
+                withheld: BTreeSet::from(["done".to_owned()]),
+                ..BoardSearch::default()
+            },
+            None,
+        )
+        .await
+        .expect("first");
+    let writer = open(&dir).await;
+    let private = writer
+        .move_card(&b, orch(), "done", &columns())
+        .await
+        .expect("becomes private");
+    writer
+        .delete_card(&private)
+        .await
+        .expect("delete after revocation");
+    let page = reader
+        .search_board(
+            &BoardSearch {
+                after: first.next_cursor,
+                withheld: BTreeSet::from(["done".to_owned()]),
+                ..BoardSearch::default()
+            },
+            None,
+        )
+        .await
+        .expect("pinned privacy check");
+    assert!(
+        page.cards.is_empty(),
+        "moving private must revoke historical content"
+    );
+    let wire = serde_json::to_value(page).expect("wire");
+    assert_eq!(wire["report"]["withheld"], 1);
+}
+
 const DIM: u32 = 16;
 
 fn cascade() -> Cascade {

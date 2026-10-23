@@ -148,6 +148,7 @@ export function useBoardSearch(
           query: words,
           mode: asking,
           every_word: asking === "keyword",
+          fields: ["node_id", "card_id", "score", "reasons"],
         })
         .then(
           (found) => {

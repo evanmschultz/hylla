@@ -4357,6 +4357,20 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{found}");
         assert_eq!(found["cards"][0]["key"], "h");
         assert_eq!(found["modes"], serde_json::json!(["keyword"]));
+        assert!(found["cards"][0].get("reasons").is_none());
+        let (status, projected) = call(
+            "POST",
+            "/board_search",
+            r#"{"query":"herons","fields":["card_id","title"]}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{projected}");
+        assert_eq!(projected["cards"][0].as_object().expect("row").len(), 2);
+        let (status, counted) = call("POST", "/board_search", r#"{"count_only":true}"#).await;
+        assert_eq!(status, StatusCode::OK, "{counted}");
+        assert_eq!(counted["cards"], serde_json::json!([]));
+        let (status, _) = call("POST", "/board_search", r#"{"fields":["owner"]}"#).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
 
         let (status, refused) = call(
             "POST",

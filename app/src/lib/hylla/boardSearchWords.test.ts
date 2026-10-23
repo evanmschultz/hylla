@@ -29,6 +29,31 @@ async function refused(refusal: unknown): Promise<unknown> {
   );
 }
 
+it("normalizes explicitly projected card identities without losing the key", async () => {
+  mockWindows("main");
+  mockIPC(() => ({
+    at_seq: 1,
+    cards: [
+      {
+        node_id: "hylla.work@main/card/a",
+        card_id: "a",
+        score: null,
+        reasons: [],
+      },
+    ],
+    matched: 1,
+    truncated: false,
+    next_cursor: null,
+    modes: ["keyword"],
+  }));
+  const client = createHyllaClient({ transport: { kind: "tauri" } });
+  const answer = await client.boardSearch({
+    fields: ["node_id", "card_id", "score", "reasons"],
+  });
+  expect(answer.cards[0].id).toBe("hylla.work@main/card/a");
+  expect(answer.cards[0].key).toBe("a");
+});
+
 describe("a refused board search in the person's words", () => {
   it("says meaning is off, where to turn it on, and that words still work", async () => {
     const err = await refused({

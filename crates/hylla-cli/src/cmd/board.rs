@@ -28,6 +28,8 @@ pub struct BoardArgs {
 /// `hylla board` actions.
 #[derive(Debug, Subcommand)]
 pub enum BoardAction {
+    /// Searches or lists the board through the shared service.
+    Search(BoardSearchArgs),
     /// Lists the board's declarations: columns, card kinds, entry labels,
     /// colours, and whether the Archived lane shows.
     Columns,
@@ -69,6 +71,43 @@ pub enum BoardAction {
     },
     /// "Your order": every column's cards, top first, and the archived cards.
     Order,
+}
+
+/// Shared board search inputs.
+#[derive(Debug, Args)]
+pub struct BoardSearchArgs {
+    /// Words to rank against; omit for an id-ordered listing.
+    query: Option<String>,
+    /// keyword, vector or mixed.
+    #[arg(long)]
+    mode: Option<String>,
+    /// Require every query word.
+    #[arg(long)]
+    every_word: bool,
+    /// Columns to include, separated by commas.
+    #[arg(long, value_delimiter = ',')]
+    columns: Option<Vec<String>>,
+    /// States to include, separated by commas.
+    #[arg(long, value_delimiter = ',')]
+    states: Option<Vec<String>>,
+    /// Exact card fields, separated by commas. Reasons are opt-in.
+    #[arg(long, value_delimiter = ',')]
+    fields: Option<Vec<String>>,
+    /// Return filtered totals without rows. State buckets overlap.
+    #[arg(long)]
+    count_only: bool,
+    /// Committed write count for a queryless historical listing.
+    #[arg(long)]
+    snapshot_seq: Option<i64>,
+    /// Start of a disjoint pinned range.
+    #[arg(long)]
+    offset: Option<usize>,
+    /// Most rows to return.
+    #[arg(long)]
+    limit: Option<u32>,
+    /// Next cursor from the previous page.
+    #[arg(long)]
+    cursor: Option<String>,
 }
 
 /// One column change.
@@ -358,6 +397,28 @@ pub async fn run(env: &common::HostEnv, args: BoardArgs) -> anyhow::Result<Board
     let s = stores(env).await?;
     let board = Board::new(&s.work, &s.settings);
     match args.action {
+        BoardAction::Search(args) => {
+            let request = serde_json::from_value(json!({
+                "query": args.query, "mode": args.mode, "every_word": args.every_word,
+                "columns": args.columns, "states": args.states, "fields": args.fields,
+                "count_only": args.count_only, "snapshot_seq": args.snapshot_seq,
+                "offset": args.offset, "limit": args.limit, "cursor": args.cursor,
+            }))
+            .context("invalid board search request")?;
+            let cascade = common::build_cascade_with_settings(env).await?;
+            let answer = hylla_work::search_board_as_declared(
+                &s.work,
+                Some(&s.settings),
+                Some(&cascade),
+                request,
+            )
+            .await?;
+            Ok(BoardReport::new(
+                "search",
+                format!("{} matching cards", answer.matched),
+                serde_json::to_value(answer)?,
+            ))
+        }
         BoardAction::Columns => {
             let columns = s.settings.vocab_column_list(None).await?.items;
             let tag_json = |list: Vec<hylla_settings::BoardTagDecl>| {

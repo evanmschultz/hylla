@@ -56,8 +56,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use futures::TryStreamExt;
-use hylla_model::{NodeId, NodeQuery, Snapshot};
+use hylla_model::{NodeId, Snapshot};
 use hylla_work::settings_request::DecisionsAhead;
 use hylla_work::{
     Author, Board, BoardChange, BoardControlError, CorpusRef, CorpusTarget, EntryMeta, NewCard,
@@ -2786,16 +2785,19 @@ fn write_number(at: Snapshot) -> i64 {
 }
 
 /// Every card key at HEAD, archived ones included.
-async fn card_keys(work: &WorkGraph) -> Result<Vec<String>, WorkError> {
-    let rows: Vec<hylla_model::Node> = work
-        .storage()
-        .nodes(NodeQuery {
-            kinds: vec![WorkNodeKind::Card.as_str().into()],
-            ..NodeQuery::default()
-        })
-        .try_collect()
-        .await?;
-    Ok(rows.into_iter().map(|r| r.core.name.to_string()).collect())
+async fn card_keys(work: &WorkGraph, private: &BTreeSet<String>) -> Result<Vec<String>, WorkError> {
+    let head = work.head().await?;
+    let mut keys = Vec::new();
+    for id in head.ids_of(WorkNodeKind::Card) {
+        if !head
+            .column_of(&id)?
+            .as_ref()
+            .is_some_and(|column| private.contains(column))
+        {
+            keys.push(head.key(&id)?.to_owned());
+        }
+    }
+    Ok(keys)
 }
 
 /// The one key `named` means among `keys`: itself when a card has it, else
@@ -3159,7 +3161,9 @@ impl HyllaServer {
                 params.card_id
             }
             BoardCaller::Orchestrator => {
-                let keys = card_keys(work).await.map_err(work_err)?;
+                let keys = card_keys(work, &self.private_columns(TOOL).await?)
+                    .await
+                    .map_err(work_err)?;
                 let key = resolve_key(TOOL, keys.iter().map(String::as_str), &params.card_id)?;
                 reach(TOOL, BoardCaller::Orchestrator, Some(&key))?.to_owned()
             }
@@ -3232,7 +3236,7 @@ impl HyllaServer {
                 Ok(reach(tool, BoardCaller::Agent(pin), Some(named))?.to_owned())
             }
             BoardCaller::Orchestrator => {
-                let keys = card_keys(work)
+                let keys = card_keys(work, &self.private_columns(tool).await?)
                     .await
                     .map_err(|source| CardToolError::work(tool, source))?;
                 let key = resolve_key(tool, keys.iter().map(String::as_str), named)?;
@@ -3604,7 +3608,8 @@ impl HyllaServer {
             pin.admit(tool, params.card_id.as_deref(), params.agent_id.as_deref())?;
             pin.admit(tool, None, params.author.as_deref())?;
         }
-        let card_key = reach(tool, caller, params.card_key.as_deref())?.to_owned();
+        let named = reach(tool, caller, params.card_key.as_deref())?;
+        let card_key = self.reached_card_key(work, tool, named).await?;
         let author = match caller {
             BoardCaller::Agent(pin) => writer(tool, pin.agent_id())?,
             BoardCaller::Orchestrator => {
@@ -3879,6 +3884,36 @@ impl HyllaServer {
         Ok(plan.columns.insert(columns))
     }
 
+    async fn planned_card_key(
+        &self,
+        work: &WorkGraph,
+        plan: &BoardPlan,
+        tool: &'static str,
+        named: &str,
+    ) -> Result<String, CardToolError> {
+        if matches!(self.board_caller(tool)?, BoardCaller::Agent(_)) {
+            return self.reached_card_key(work, tool, named).await;
+        }
+        if plan.cards.contains_key(named) {
+            return Ok(named.to_owned());
+        }
+        if let Ok(id) = work.id_for(WorkNodeKind::Card, named) {
+            match work.node(&id).await {
+                Ok(card) if card.kind == WorkNodeKind::Card => return Ok(named.to_owned()),
+                Ok(_)
+                | Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound { .. })) => {}
+                Err(source) => return Err(CardToolError::work(tool, source)),
+            }
+        }
+        let mut keys = card_keys(work, &self.private_columns(tool).await?)
+            .await
+            .map_err(|source| CardToolError::work(tool, source))?;
+        keys.extend(plan.cards.keys().cloned());
+        keys.sort();
+        keys.dedup();
+        resolve_key(tool, keys.iter().map(String::as_str), named)
+    }
+
     /// The card `key` names as the items before this one leave it.
     async fn plan_card(
         &self,
@@ -3924,7 +3959,7 @@ impl HyllaServer {
         // The new card joins its parent's thread, so naming a parent is a write
         // on the parent and must reach it.
         let parent_card_key = match parent_card_key {
-            Some(key) => Some(self.reached(TOOL, Some(&key))?.to_owned()),
+            Some(key) => Some(self.planned_card_key(work, plan, TOOL, &key).await?),
             None => None,
         };
         let author = writer(TOOL, author)?;
@@ -4029,7 +4064,7 @@ impl HyllaServer {
     ) -> Result<MoveStep, CardToolError> {
         const TOOL: &str = "hylla_card_move";
         let refuse = |source| CardToolError::refused_or_work(TOOL, source);
-        let card_key = self.reached(TOOL, Some(&card_key))?.to_owned();
+        let card_key = self.planned_card_key(work, plan, TOOL, &card_key).await?;
         let author = writer(TOOL, author)?;
         let card = self.plan_card(work, plan, TOOL, &card_key).await?;
         let columns = self.plan_columns(plan, TOOL).await?;
@@ -4069,7 +4104,7 @@ impl HyllaServer {
         card_key: String,
     ) -> Result<ArchiveStep, CardToolError> {
         let refuse = |source| CardToolError::refused_or_work(tool, source);
-        let card_key = self.reached(tool, Some(&card_key))?.to_owned();
+        let card_key = self.planned_card_key(work, plan, tool, &card_key).await?;
         let author = writer(tool, author)?;
         let card = self.plan_card(work, plan, tool, &card_key).await?;
         if card.column.is_none() {
@@ -4102,7 +4137,7 @@ impl HyllaServer {
     ) -> Result<AskStep, CardToolError> {
         const TOOL: &str = "hylla_question_ask";
         let refuse = |source| CardToolError::refused_or_work(TOOL, source);
-        let card_key = self.reached(TOOL, Some(&card_key))?.to_owned();
+        let card_key = self.planned_card_key(work, plan, TOOL, &card_key).await?;
         let author = writer(TOOL, author)?;
         let refs = parse_refs(refs).map_err(refuse)?;
         let related = parse_work_refs(work_refs);
@@ -4162,7 +4197,7 @@ impl HyllaServer {
         notify: Option<bool>,
         to: Vec<String>,
     ) -> Result<NoteStep, CardToolError> {
-        let card_key = self.reached(tool, Some(&card_key))?.to_owned();
+        let card_key = self.planned_card_key(work, plan, tool, &card_key).await?;
         let author = writer(tool, author)?;
         let card = self.plan_card(work, plan, tool, &card_key).await?;
         let to = self
@@ -4210,7 +4245,7 @@ impl HyllaServer {
     ) -> Result<AttachStep, CardToolError> {
         const TOOL: &str = "hylla_card_attach";
         let refuse = |source| CardToolError::refused_or_work(TOOL, source);
-        let card_key = self.reached(TOOL, Some(&card_key))?.to_owned();
+        let card_key = self.planned_card_key(work, plan, TOOL, &card_key).await?;
         let author = writer(TOOL, author)?;
         let card = self.plan_card(work, plan, TOOL, &card_key).await?;
         let target = match target_id {
@@ -4764,7 +4799,7 @@ impl HyllaServer {
     ) -> Result<(String, WorkNode, Author), CardToolError> {
         self.refuse_pinned(tool)?;
         let work = self.work_for(tool)?;
-        let card_key = self.reached(tool, Some(card_key))?.to_owned();
+        let card_key = self.reached_card_key(work, tool, card_key).await?;
         let author = writer(tool, author)?;
         let card = self.existing_card(work, tool, &card_key).await?;
         Ok((card_key, card, author))
@@ -4873,8 +4908,8 @@ impl HyllaServer {
             None
         } else {
             let parent_key = self
-                .reached(TOOL, Some(&params.parent_card_key))?
-                .to_owned();
+                .reached_card_key(work, TOOL, &params.parent_card_key)
+                .await?;
             Some(self.existing_card(work, TOOL, &parent_key).await?.id)
         };
         let moved = self
@@ -4892,7 +4927,7 @@ impl HyllaServer {
         const TOOL: &str = "hylla_card_history";
         self.refuse_pinned(TOOL)?;
         let work = self.work_for(TOOL)?;
-        let card_key = self.reached(TOOL, Some(&params.card_key))?.to_owned();
+        let card_key = self.reached_card_key(work, TOOL, &params.card_key).await?;
         let card = self.existing_card(work, TOOL, &card_key).await?;
         let versions = work
             .history(&card.id)
@@ -5335,7 +5370,7 @@ impl HyllaServer {
         self.refuse_pinned(TOOL)?;
         let work = self.work_for(TOOL)?;
         let refuse = |source| CardToolError::refused_or_work(TOOL, source);
-        let card_key = self.reached(TOOL, Some(&params.card_key))?.to_owned();
+        let card_key = self.reached_card_key(work, TOOL, &params.card_key).await?;
         let card = self.existing_card(work, TOOL, &card_key).await?;
         // The delete is anchored on the version the caller read, not the one
         // there now, so a card changed since drifts instead of going unread.
@@ -5375,8 +5410,8 @@ impl HyllaServer {
             .board_channel
             .as_ref()
             .ok_or(CardToolError::BoardChannelOff { tool: TOOL })?;
-        let card_key = self.reached(TOOL, Some(&params.card_key))?.to_owned();
         let work = self.work_for(TOOL)?;
+        let card_key = self.reached_card_key(work, TOOL, &params.card_key).await?;
         let card = self.existing_card(work, TOOL, &card_key).await?;
         let not_on_card = || CardToolError::ItemNotOnCard {
             tool: TOOL,
@@ -5941,7 +5976,7 @@ impl HyllaServer {
             };
             let target = match target {
                 LinkTargetWire::Card { card_id } => {
-                    let reached = self.reached(tool, Some(&card_id))?.to_owned();
+                    let reached = self.reached_card_key(work, tool, &card_id).await?;
                     hylla_work::NewLinkTarget::Card(
                         self.existing_card(work, tool, &reached).await?.id,
                     )

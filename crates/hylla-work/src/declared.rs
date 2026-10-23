@@ -50,6 +50,18 @@ pub struct BoardSearchRequest {
     /// The `next_cursor` of the page before.
     #[serde(default)]
     pub cursor: Option<String>,
+    /// Exact row fields; absent returns the usual row without reasons.
+    #[serde(default)]
+    pub fields: Option<Vec<crate::BoardSearchField>>,
+    /// Return filtered totals without rows.
+    #[serde(default)]
+    pub count_only: bool,
+    /// Pin a queryless listing to this committed write count.
+    #[serde(default)]
+    pub snapshot_seq: Option<i64>,
+    /// Start of a disjoint range in a pinned listing.
+    #[serde(default)]
+    pub offset: Option<usize>,
 }
 
 /// One page of a board search, with what this host offers.
@@ -67,6 +79,8 @@ pub struct BoardSearchAnswer {
     pub next_cursor: Option<String>,
     /// What was left out and why.
     pub filtered: BoardSearchReport,
+    /// Filtered totals before pagination; state buckets overlap.
+    pub counts: crate::search::BoardSearchCounts,
     /// The modes this host offers now; `keyword` alone while board
     /// embeddings are off.
     pub modes: Vec<SearchMode>,
@@ -312,10 +326,9 @@ fn mixed_weights(
     })
 }
 
-/// Runs one board search under the declared setting, on the board every read
-/// shows: each settings decision `settings` holds laid over its request, so a
-/// decided request's card is found in the column and state its answer will
-/// leave it in ([`WorkGraph::search_board_deciding`]).
+/// Runs the shared search under its declared setting. Ranked queries show
+/// settings decisions ahead of their board writes. Queryless listings use
+/// stored rows only, so a later settings decision cannot rewrite a prior pin.
 ///
 /// # Errors
 /// [`BoardSearchRefusal`] naming what refused.
@@ -395,11 +408,17 @@ pub async fn search_board_withholding(
         every_word: req.every_word,
         limit,
         after: req.cursor,
+        snapshot_seq: req.snapshot_seq,
+        offset: req.offset,
+        count_only: req.count_only,
         withheld,
     };
-    let page = work
+    let mut page = work
         .search_board_deciding(&search, vectors.as_ref(), settings)
         .await?;
+    for card in &mut page.cards {
+        card.fields = req.fields.clone();
+    }
     Ok(BoardSearchAnswer {
         at_seq: page.at.value() / hylla_model::Snapshot::SCALE,
         cards: page.cards,
@@ -407,6 +426,7 @@ pub async fn search_board_withholding(
         truncated: page.truncated,
         next_cursor: page.next_cursor,
         filtered: page.report,
+        counts: page.counts,
         modes,
     })
 }

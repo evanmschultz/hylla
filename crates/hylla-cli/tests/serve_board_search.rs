@@ -137,6 +137,167 @@ fn ok(data_dir: &Path, call: (&str, Value)) -> Value {
 }
 
 #[test]
+fn compact_listing_and_counts_cross_separate_serve_processes() {
+    let env = env();
+    let dir = env.data_dir.as_path();
+    ok(dir, create("compact-a", "first original body"));
+    ok(dir, create("compact-b", "second original body"));
+    let first = ok(
+        dir,
+        (
+            "hylla_board_search",
+            json!({
+                "fields": ["card_id", "title"], "limit": 1
+            }),
+        ),
+    );
+    let first = &first["result"]["structuredContent"];
+    assert_eq!(
+        first["cards"],
+        json!([{"card_id": "compact-a", "title": "compact-a"}])
+    );
+    ok(dir, create("compact-aa", "concurrent insertion"));
+    let second = ok(
+        dir,
+        (
+            "hylla_board_search",
+            json!({
+                "fields": ["card_id", "title"], "limit": 1, "cursor": first["next_cursor"]
+            }),
+        ),
+    );
+    let second = &second["result"]["structuredContent"];
+    assert_eq!(second["at_seq"], first["at_seq"]);
+    assert_eq!(
+        second["cards"],
+        json!([{"card_id": "compact-b", "title": "compact-b"}])
+    );
+    let counts = ok(dir, ("hylla_board_search", json!({"count_only": true})));
+    let counts = &counts["result"]["structuredContent"];
+    assert_eq!(counts["cards"], json!([]));
+    assert_eq!(counts["matched"], 3);
+    assert_eq!(counts["counts"]["columns"]["backlog"], 3);
+    for field in ["owner", "updated", "not_a_field"] {
+        let refused = one(dir, ("hylla_board_search", json!({"fields": [field]})));
+        assert!(
+            refused.get("error").is_some(),
+            "unknown field {field}: {refused}"
+        );
+    }
+}
+
+#[test]
+fn direct_cli_search_uses_the_shared_projection_counts_and_snapshot_ranges() {
+    let env = env();
+    let dir = env.data_dir.as_path();
+    ok(dir, create("cli-a", "first original body"));
+    ok(dir, create("cli-b", "second original body"));
+    let mcp = ok(
+        dir,
+        (
+            "hylla_board_search",
+            json!({
+                "fields": ["card_id", "title"], "limit": 1
+            }),
+        ),
+    );
+    let pinned = &mcp["result"]["structuredContent"];
+    ok(dir, create("cli-aa", "concurrent insertion"));
+    let output = settings_rows::hylla(dir)
+        .args([
+            "--json",
+            "board",
+            "search",
+            "--fields",
+            "card_id,title",
+            "--snapshot-seq",
+            &pinned["at_seq"].to_string(),
+            "--offset",
+            "1",
+            "--limit",
+            "1",
+        ])
+        .output()
+        .expect("direct CLI");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).expect("CLI JSON");
+    assert_eq!(
+        report["result"]["cards"],
+        json!([{"card_id": "cli-b", "title": "cli-b"}])
+    );
+    assert_eq!(report["result"]["at_seq"], pinned["at_seq"]);
+    let output = settings_rows::hylla(dir)
+        .args(["--json", "board", "search", "--count-only"])
+        .output()
+        .expect("CLI counts");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).expect("CLI counts JSON");
+    assert_eq!(report["result"]["cards"], json!([]));
+    assert_eq!(report["result"]["matched"], 3);
+    assert_eq!(report["result"]["counts"]["columns"]["backlog"], 3);
+}
+
+#[test]
+fn card_writes_resolve_unique_prefixes_and_refuse_ambiguous_prefixes() {
+    let env = env();
+    let dir = env.data_dir.as_path();
+    ok(dir, create("prefix-1234-first", "first card"));
+    ok(dir, create("prefix-5678-second", "second card"));
+    let moved = ok(
+        dir,
+        (
+            "hylla_card_move",
+            json!({
+                "card_key": "prefix-1234", "author": "orchestrator", "column": "done"
+            }),
+        ),
+    );
+    assert_eq!(
+        moved["result"]["structuredContent"]["card_id"],
+        "prefix-1234-first"
+    );
+    ok(
+        dir,
+        (
+            "hylla_board_batch",
+            json!({
+                "author": "orchestrator", "items": [{"op": "move", "card_key": "prefix-5678", "column": "done"}]
+            }),
+        ),
+    );
+    let refused = one(
+        dir,
+        (
+            "hylla_card_move",
+            json!({
+                "card_key": "prefix-", "author": "orchestrator", "column": "backlog"
+            }),
+        ),
+    );
+    let error = refused["error"].to_string();
+    assert!(
+        error.contains("prefix-1234-first") && error.contains("prefix-5678-second"),
+        "{refused}"
+    );
+    let unchanged = ok(
+        dir,
+        (
+            "hylla_board_search",
+            json!({"columns": ["done"], "count_only": true}),
+        ),
+    );
+    assert_eq!(unchanged["result"]["structuredContent"]["matched"], 2);
+}
+
+#[test]
 fn with_embeddings_off_the_live_list_offers_keyword_alone_and_vector_is_refused() {
     let env = env();
     let dir = env.data_dir.as_path();
@@ -163,7 +324,13 @@ fn with_embeddings_off_the_live_list_offers_keyword_alone_and_vector_is_refused(
     assert_eq!(found["filtered"]["not_matched"], json!(1));
 
     // Typed a letter at a time: the last word begins "herons".
-    let typing = ok(dir, ("hylla_board_search", json!({"query": "hero"})));
+    let typing = ok(
+        dir,
+        (
+            "hylla_board_search",
+            json!({"query": "hero", "fields": ["card_id", "reasons"]}),
+        ),
+    );
     let typing = &typing["result"]["structuredContent"];
     assert_eq!(typing["cards"][0]["card_id"], json!("heron"), "{typing}");
     let mut terms: Vec<&str> = typing["cards"][0]["reasons"]
@@ -255,7 +422,7 @@ fn turning_embeddings_on_offers_and_serves_vector_and_mixed() {
         dir,
         (
             "hylla_board_search",
-            json!({"query": "herons", "mode": "mixed", "columns": ["backlog"]}),
+            json!({"query": "herons", "mode": "mixed", "columns": ["backlog"], "fields": ["card_id", "reasons"]}),
         ),
     );
     let mixed = &mixed["result"]["structuredContent"];

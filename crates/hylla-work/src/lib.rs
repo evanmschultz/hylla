@@ -16,6 +16,7 @@ mod link;
 pub mod new_file;
 mod notice;
 mod search;
+mod search_fields;
 /// Settings changes an agent asks for, decided by the person.
 pub mod settings_request;
 
@@ -45,9 +46,10 @@ pub use link::{
 };
 pub use notice::{NewNotice, Notice, NoticeKind, NoticeRecord, NoticeSource};
 pub use search::{
-    BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, CardHit, CardKind, CardState,
-    MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
+    BoardQuery, BoardSearch, BoardSearchCounts, BoardSearchPage, BoardSearchReport, CardHit,
+    CardKind, CardState, MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
 };
+pub use search_fields::BoardSearchField;
 pub use settings_request::{AskedChange, SettingsApproval, SettingsCall};
 
 use camino::Utf8Path;

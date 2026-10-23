@@ -301,6 +301,7 @@ describe("the search box asks the one board search (DL-531)", () => {
       query: "heron sighting",
       mode: "keyword",
       every_word: true,
+      fields: ["node_id", "card_id", "score", "reasons"],
     });
     expect(screen.getByTestId("kanban-shown").textContent).toBe("1 of 5 cards");
     // While searching, the best match comes first and the sort says so.
@@ -354,6 +355,7 @@ describe("the search box asks the one board search (DL-531)", () => {
       query: "bird watching",
       mode: "vector",
       every_word: false,
+      fields: ["node_id", "card_id", "score", "reasons"],
     });
   }, 60_000);
 
@@ -376,7 +378,15 @@ describe("the search box asks the one board search (DL-531)", () => {
     answer = (request) => ({
       at_seq: 1,
       cards:
-        request.query === "her" ? [hit("a", "title"), hit("d", "comment")] : [],
+        request.query === "her"
+          ? [hit("a", "title"), hit("d", "comment")].map((card) => ({
+              ...card,
+              node_id: card.id,
+              card_id: card.key,
+              id: "",
+              key: "",
+            }))
+          : [],
       matched: request.query === "her" ? 2 : 0,
       truncated: false,
       next_cursor: null,
@@ -396,6 +406,9 @@ describe("the search box asks the one board search (DL-531)", () => {
     // After the pause: the card found only in its comment joins, marked.
     await waitFor(() => expect(shownIds()).toEqual(["a", "d"]));
     expect(asked[asked.length - 1]?.query).toBe("her");
+    expect(asked[asked.length - 1]).toMatchObject({
+      fields: expect.arrayContaining(["reasons"]),
+    });
     expect(screen.getByTestId("kanban-shown").textContent).toBe("2 of 5 cards");
     const d = screen.getByRole("button", {
       name: "Open Card d, found in a comment, 1 open question, new",
@@ -558,6 +571,7 @@ describe("the search box asks the one board search (DL-531)", () => {
       query: "bird watching",
       mode: "keyword",
       every_word: true,
+      fields: ["node_id", "card_id", "score", "reasons"],
     });
     expect(screen.queryByTestId("kanban-search-mode")).toBeNull();
     // Said short on its line, the whole of it under Details.
@@ -667,6 +681,7 @@ describe("the search box asks the one board search (DL-531)", () => {
       query: "bird watching",
       mode: "vector",
       every_word: false,
+      fields: ["node_id", "card_id", "score", "reasons"],
     });
     await waitFor(() => expect(shownIds()).toEqual(["c"]));
     expect(screen.queryByTestId("kanban-search-error")).toBeNull();

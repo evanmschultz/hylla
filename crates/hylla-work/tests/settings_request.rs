@@ -688,6 +688,39 @@ async fn a_decision_ahead_of_the_board_reads_as_its_answer_will_leave_it() {
     assert!(after.is_empty(), "{after:?}");
 }
 
+#[tokio::test]
+async fn pinned_listing_does_not_lay_a_later_settings_decision_over_old_rows() {
+    use hylla_work::{BoardSearchRequest, search_board_as_declared};
+    let w = world().await;
+    let (card, question) = ask_on_the_board(&w, "pinned").await;
+    let request = BoardSearchRequest {
+        limit: Some(1),
+        ..BoardSearchRequest::default()
+    };
+    let original = search_board_as_declared(&w.work, Some(&w.settings), None, request.clone())
+        .await
+        .expect("original");
+    let changes = match &question.settings_approval {
+        Some(SettingsApproval::Request { changes, .. }) => changes.clone(),
+        other => panic!("not a request: {other:?}"),
+    };
+    w.settings
+        .settings_request_decide(question.id.as_str(), SettingsDecision::Approve, &changes)
+        .await
+        .expect("later settings-only decision");
+    let mut pinned = serde_json::to_value(request).expect("request");
+    pinned["snapshot_seq"] = serde_json::json!(original.at_seq);
+    let pinned = serde_json::from_value(pinned).expect("pinned request");
+    let replay = search_board_as_declared(&w.work, Some(&w.settings), None, pinned)
+        .await
+        .expect("historical listing");
+    assert_eq!(
+        replay.cards, original.cards,
+        "a settings decision cannot rewrite a prior pin"
+    );
+    assert_eq!(replay.cards[0].id, card.id);
+}
+
 /// Board search, on every surface, finds a decision `settings.db` holds
 /// whose answer the board's rows lack as every board read shows it: the card
 /// in the decided column and no longer waiting. A search with no settings.db
@@ -711,6 +744,7 @@ async fn board_search_finds_a_decision_ahead_of_the_board_as_decided() {
                 Some(settings),
                 None,
                 BoardSearchRequest {
+                    query: Some("Probe".to_owned()),
                     states,
                     columns,
                     ..BoardSearchRequest::default()

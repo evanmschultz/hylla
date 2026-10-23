@@ -165,9 +165,14 @@ pub struct BoardSearch {
     pub limit: Option<NonZeroUsize>,
     /// The `next_cursor` of the page before.
     pub after: Option<String>,
-    /// Columns whose cards this search never reads: the person's own, when an
-    /// agent searches (DL-574 item 3). Their cards are neither returned nor
-    /// counted.
+    /// Queryless historical listing's committed write count.
+    pub snapshot_seq: Option<i64>,
+    /// Disjoint range start in the pinned listing.
+    pub offset: Option<usize>,
+    /// Return totals without rows.
+    pub count_only: bool,
+    /// Current private columns. Their cards never reach rows or totals.
+    /// Pinned listing ranges keep their positions and report withheld rows.
     pub withheld: BTreeSet<String>,
 }
 
@@ -230,7 +235,7 @@ pub enum CardKind {
 }
 
 /// One card a search returned.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct CardHit {
     /// Card node id.
     pub id: NodeId,
@@ -246,8 +251,66 @@ pub struct CardHit {
     pub states: Vec<CardState>,
     /// Its rank score: bm25, similarity, or fused; `None` without a query.
     pub score: Option<f64>,
-    /// Why it matched, best first.
+    /// Why it matched, best first; absent from the wire unless requested.
+    #[serde(default)]
     pub reasons: Vec<MatchReason>,
+    /// Latest card or thread write, not only the card's current version.
+    pub updated_seq: i64,
+    #[serde(skip)]
+    pub(crate) fields: Option<Vec<crate::BoardSearchField>>,
+}
+
+impl Serialize for CardHit {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        let includes = |name: &str| {
+            self.fields
+                .as_ref()
+                .is_none_or(|fields| fields.iter().any(|field| field.row_name() == name))
+        };
+        macro_rules! field {
+            ($name:literal, $value:expr) => {
+                if includes($name) {
+                    map.serialize_entry($name, $value)?;
+                }
+            };
+        }
+        if includes("id") {
+            map.serialize_entry(
+                if self.fields.is_some() {
+                    "node_id"
+                } else {
+                    "id"
+                },
+                &self.id,
+            )?;
+        }
+        if includes("key") {
+            map.serialize_entry(
+                if self.fields.is_some() {
+                    "card_id"
+                } else {
+                    "key"
+                },
+                &self.key,
+            )?;
+        }
+        field!("kind", &self.kind);
+        field!("title", &self.title);
+        field!("column", &self.column);
+        field!("states", &self.states);
+        field!("score", &self.score);
+        field!("updated_seq", &self.updated_seq);
+        if self
+            .fields
+            .as_ref()
+            .is_some_and(|fields| fields.contains(&crate::BoardSearchField::Reasons))
+        {
+            map.serialize_entry("reasons", &self.reasons)?;
+        }
+        map.end()
+    }
 }
 
 /// What the search left out, and why, so nothing is cut silently.
@@ -283,6 +346,18 @@ pub struct BoardSearchReport {
     /// Keyword index hits read, across every page drained.
     #[serde(default)]
     pub keyword_hits_read: usize,
+    /// Rows in this page withheld by current privacy.
+    #[serde(default)]
+    pub withheld: usize,
+}
+
+/// Totals after filters and ranking, before pagination. State buckets overlap.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardSearchCounts {
+    /// Matches per column; cards on no column use the empty key.
+    pub columns: BTreeMap<String, usize>,
+    /// Matches in each state; a waiting card can also be active or archived.
+    pub states: BTreeMap<CardState, usize>,
 }
 
 /// One page of a board search.
@@ -300,28 +375,46 @@ pub struct BoardSearchPage {
     pub next_cursor: Option<String>,
     /// What was left out and why.
     pub report: BoardSearchReport,
+    /// Filtered totals before pagination.
+    pub counts: BoardSearchCounts,
 }
 
-const CURSOR_PREFIX: &str = "board-search";
-
-fn cursor(at: Snapshot, offset: usize) -> String {
-    format!("{CURSOR_PREFIX}:{}:{offset}", at.value())
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchCursor {
+    version: u8,
+    at: i64,
+    offset: usize,
+    binding: String,
 }
 
-fn parse_cursor(raw: &str) -> Result<(i64, usize), WorkError> {
+fn cursor(at: Snapshot, offset: usize, binding: &str) -> String {
+    serde_json::to_string(&SearchCursor {
+        version: 1,
+        at: at.value(),
+        offset,
+        binding: binding.to_owned(),
+    })
+    .expect("cursor contains only strings and integers")
+}
+
+fn parse_cursor(raw: &str) -> Result<SearchCursor, WorkError> {
     let bad = || WorkError::BadSearchCursor {
         cursor: raw.to_owned(),
     };
-    let mut parts = raw.split(':');
-    let (Some(CURSOR_PREFIX), Some(at), Some(offset), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
+    let parsed: SearchCursor = serde_json::from_str(raw).map_err(|_| bad())?;
+    if parsed.version != 1 || parsed.at < 0 || parsed.at % Snapshot::SCALE != 0 {
         return Err(bad());
-    };
-    Ok((
-        at.parse().map_err(|_| bad())?,
-        offset.parse().map_err(|_| bad())?,
-    ))
+    }
+    Ok(parsed)
+}
+
+fn request_binding(req: &BoardSearch, scope: &hylla_model::Scope) -> String {
+    // Full values avoid hash collisions and bind a cursor across processes.
+    format!(
+        "{scope:?}|{:?}|{:?}|{:?}|{}",
+        req.columns, req.states, req.query, req.every_word
+    )
 }
 
 /// Fails on a hit from outside `artifact`: every leg reads this board's scope
@@ -464,6 +557,7 @@ struct Card {
     title: Option<String>,
     column: Option<String>,
     states: Vec<CardState>,
+    updated_seq: i64,
     kept: bool,
 }
 
@@ -608,12 +702,13 @@ impl Board {
                 true
             };
             board.cards.push(Card {
-                id,
+                id: id.clone(),
                 key,
                 kind,
                 title: node.title,
                 column,
                 states,
+                updated_seq: head.thread_latest(&id)?.value() / Snapshot::SCALE,
                 kept,
             });
         }
@@ -682,10 +777,9 @@ impl WorkGraph {
         self.search_board_deciding(req, vectors, None).await
     }
 
-    /// [`search_board`](Self::search_board) with every decision `settings`
-    /// holds laid over the board first ([`DecisionsAhead`]), so a decided
-    /// request's card is filtered and returned in the column and state every
-    /// board read shows it in. `None` searches `work.db` alone.
+    /// Ranked queries lay settings decisions over their live rows. Queryless
+    /// listings use stored rows so membership and fields share one durable
+    /// snapshot, independent of later settings writes.
     ///
     /// # Errors
     /// As [`search_board`](Self::search_board); a `settings.db` read failure.
@@ -695,10 +789,21 @@ impl WorkGraph {
         vectors: Option<&BoardVectors>,
         settings: Option<&SettingsDb>,
     ) -> Result<BoardSearchPage, WorkError> {
-        let offset = match &req.after {
-            Some(raw) => Some(parse_cursor(raw)?),
-            None => None,
+        let binding = format!("{:?}|{}", self.path, request_binding(req, &self.scope));
+        let pinned = req.after.as_deref().map(parse_cursor).transpose()?;
+        let bad = || WorkError::BadSearchCursor {
+            cursor: req.after.clone().unwrap_or_else(|| {
+                format!("snapshot {:?}, offset {:?}", req.snapshot_seq, req.offset)
+            }),
         };
+        if pinned
+            .as_ref()
+            .is_some_and(|cursor| cursor.binding != binding)
+            || (pinned.is_some() && (req.snapshot_seq.is_some() || req.offset.is_some()))
+            || (req.query.is_some() && (req.snapshot_seq.is_some() || req.offset.is_some()))
+        {
+            return Err(bad());
+        }
         if let Some(query) = &req.query {
             if words(query.text()).is_empty() {
                 return Err(WorkError::EmptyQuery);
@@ -707,43 +812,73 @@ impl WorkGraph {
                 return Err(WorkError::VectorSearchUnavailable);
             }
         }
-        let head = self.head().await?;
-        let offset = match offset {
-            Some((at, _)) if at != head.at().value() => {
-                return Err(WorkError::SearchCursorStale {
-                    cursor_at: at,
-                    board_at: head.at().value(),
-                });
-            }
-            Some((_, offset)) => offset,
-            None => 0,
+        let current = self.head().await?;
+        let at = match (&pinned, req.snapshot_seq) {
+            (Some(cursor), _) => Snapshot::new(cursor.at),
+            (None, Some(seq)) => Snapshot::committed(seq).map_err(|_| bad())?,
+            (None, None) => current.at(),
         };
+        if at > current.at() {
+            return Err(bad());
+        }
+        if req.query.is_some() && at != current.at() {
+            return Err(WorkError::SearchCursorStale {
+                cursor_at: at.value(),
+                board_at: current.at().value(),
+            });
+        }
+        let offset = pinned
+            .as_ref()
+            .map_or(req.offset.unwrap_or(0), |cursor| cursor.offset);
+        let historical_head = if at == current.at() {
+            None
+        } else {
+            Some(self.head_at(at).await?)
+        };
+        let head = historical_head.as_ref().unwrap_or(&current);
         let mut report = BoardSearchReport {
-            board_rows_read: head.row_count() + head.edge_count(),
+            board_rows_read: current.row_count()
+                + current.edge_count()
+                + historical_head
+                    .as_ref()
+                    .map_or(0, |head| head.row_count() + head.edge_count()),
             ..BoardSearchReport::default()
         };
         let ahead = match settings {
-            Some(settings) => DecisionsAhead::read(self, &head, settings).await?,
-            None => DecisionsAhead::default(),
+            Some(settings) if req.query.is_some() => {
+                DecisionsAhead::read(self, head, settings).await?
+            }
+            _ => DecisionsAhead::default(),
         };
-        let board = Board::read(&head, req, &ahead, &mut report)?;
+        let mut historical = req.clone();
+        if req.query.is_none() {
+            historical.withheld.clear();
+        }
+        let board = Board::read(head, &historical, &ahead, &mut report)?;
+        if req.query.is_none() && !req.withheld.is_empty() {
+            let mut private_report = BoardSearchReport::default();
+            let _visible = Board::read(head, req, &ahead, &mut private_report)?;
+            report.on_board = private_report.on_board;
+            report.not_in_columns = private_report.not_in_columns;
+            report.not_in_states = private_report.not_in_states;
+        }
 
         let ranked: Option<Ranked> = match (&req.query, vectors) {
             (None, _) => None,
             (Some(BoardQuery::Keyword(text)), _) => Some(
-                self.keyword(&head, &board, text, req.every_word, &mut report)
+                self.keyword(head, &board, text, req.every_word, &mut report)
                     .await?,
             ),
             (Some(BoardQuery::Vector(text)), Some(vectors)) => Some(
-                self.vector(&head, &board, vectors, text, &mut report)
+                self.vector(head, &board, vectors, text, &mut report)
                     .await?,
             ),
             (Some(BoardQuery::Mixed { text, weights }), Some(vectors)) => {
                 let keyword = self
-                    .keyword(&head, &board, text, req.every_word, &mut report)
+                    .keyword(head, &board, text, req.every_word, &mut report)
                     .await?;
                 let vector = self
-                    .vector(&head, &board, vectors, text, &mut report)
+                    .vector(head, &board, vectors, text, &mut report)
                     .await?;
                 Some(fuse(&board, keyword, vector, weights)?)
             }
@@ -780,23 +915,88 @@ impl WorkGraph {
         };
         report.not_matched = not_matched;
 
-        let matched = hits.len();
+        let range_len = hits.len();
+        let mut counts = BoardSearchCounts::default();
+        let mut private_now = BTreeSet::new();
+        for card in &hits {
+            let column = if current.rows_contain(&card.id) {
+                current.column_of(&card.id)?
+            } else {
+                use futures::TryStreamExt;
+                let rows: Vec<hylla_model::Node> = self
+                    .storage
+                    .nodes(hylla_model::NodeQuery {
+                        scope: Some(self.scope.clone()),
+                        kinds: vec![WorkNodeKind::Card.as_str().into()],
+                        snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::committed(0)?)),
+                        ..hylla_model::NodeQuery::default()
+                    })
+                    .try_filter(|node| std::future::ready(node.core.id == card.id))
+                    .try_collect()
+                    .await?;
+                rows.iter()
+                    .max_by_key(|node| node.version.version_start)
+                    .map(crate::decode)
+                    .transpose()?
+                    .and_then(|node| node.column)
+            };
+            if column
+                .as_ref()
+                .is_some_and(|column| req.withheld.contains(column))
+            {
+                private_now.insert(card.id.clone());
+                continue;
+            }
+            *counts
+                .columns
+                .entry(card.column.clone().unwrap_or_default())
+                .or_default() += 1;
+            for state in &card.states {
+                *counts.states.entry(*state).or_default() += 1;
+            }
+        }
+        let matched = range_len - private_now.len();
+        let newly_private = hits
+            .iter()
+            .filter(|card| {
+                private_now.contains(&card.id)
+                    && card
+                        .column
+                        .as_ref()
+                        .is_none_or(|column| !req.withheld.contains(column))
+            })
+            .count();
+        report.on_board = report.on_board.saturating_sub(newly_private);
         let end = req
             .limit
-            .map_or(matched, |l| offset.saturating_add(l.get()).min(matched));
-        let cards: Vec<CardHit> = hits
-            .into_iter()
-            .skip(offset)
-            .take(end.saturating_sub(offset))
-            .collect();
-        let truncated = end < matched;
+            .map_or(range_len, |l| offset.saturating_add(l.get()).min(range_len));
+        let cards: Vec<CardHit> = if req.count_only {
+            report.withheld = private_now.len();
+            Vec::new()
+        } else {
+            let mut visible = Vec::new();
+            for hit in hits
+                .into_iter()
+                .skip(offset)
+                .take(end.saturating_sub(offset))
+            {
+                if private_now.contains(&hit.id) {
+                    report.withheld += 1;
+                } else {
+                    visible.push(hit);
+                }
+            }
+            visible
+        };
+        let truncated = !req.count_only && end < range_len;
         Ok(BoardSearchPage {
             at: head.at(),
             cards,
             matched,
             truncated,
-            next_cursor: truncated.then(|| cursor(head.at(), end)),
+            next_cursor: truncated.then(|| cursor(head.at(), end, &binding)),
             report,
+            counts,
         })
     }
 
@@ -1118,6 +1318,8 @@ fn hit(card: &Card, score: Option<f64>, reasons: Vec<MatchReason>) -> CardHit {
         states: card.states.clone(),
         score,
         reasons,
+        updated_seq: card.updated_seq,
+        fields: None,
     }
 }
 
@@ -1191,16 +1393,19 @@ mod tests {
     #[test]
     fn a_cursor_round_trips_and_a_foreign_one_is_refused() {
         let at = Snapshot::committed(7).expect("snapshot");
-        assert_eq!(
-            parse_cursor(&cursor(at, 40)).expect("parses"),
-            (at.value(), 40)
-        );
+        let parsed = parse_cursor(&cursor(at, 40, "binding")).expect("parses");
+        assert_eq!((parsed.at, parsed.offset), (at.value(), 40));
+        assert_eq!(parsed.binding, "binding");
         for bad in [
             "",
             "board-search:1",
             "board-search:x:1",
             "other:1:2",
             "board-search:1:2:3",
+            r#"{"version":2,"at":7000000,"offset":0,"binding":"binding"}"#,
+            r#"{"version":1,"at":7000001,"offset":0,"binding":"binding"}"#,
+            r#"{"version":1,"at":-1000000,"offset":0,"binding":"binding"}"#,
+            r#"{"version":1,"at":7000000,"offset":0,"binding":"binding","unknown":true}"#,
         ] {
             assert!(
                 matches!(parse_cursor(bad), Err(WorkError::BadSearchCursor { .. })),

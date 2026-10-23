@@ -1612,7 +1612,27 @@ export interface BoardSearchRequest {
   limit?: number;
   /** The `next_cursor` of the page before. */
   cursor?: string;
+  /** Exact row fields. Reasons are returned only when named. */
+  fields?: BoardSearchField[];
+  /** Filtered totals without rows. State buckets overlap. */
+  count_only?: boolean;
+  /** Committed write count for a queryless historical listing. */
+  snapshot_seq?: number;
+  /** Start of a disjoint range at the pinned write. */
+  offset?: number;
 }
+
+/** Fields returned by the shared search, before transport-specific names. */
+export type BoardSearchField =
+  | "card_id"
+  | "node_id"
+  | "kind"
+  | "title"
+  | "column"
+  | "states"
+  | "score"
+  | "reasons"
+  | "updated_seq";
 
 /** Why one card matched — mirror of `hylla_work::MatchReason`. */
 export interface BoardMatchReason {
@@ -1650,6 +1670,13 @@ export interface BoardSearchAnswer {
   /** True when more matches follow this page. */
   truncated: boolean;
   next_cursor: string | null;
+  /** Filtered totals before paging. Waiting overlaps active or archived. */
+  counts?: {
+    columns: Record<string, number>;
+    states: Partial<Record<BoardCardState, number>>;
+  };
+  /** Omitted rows on this page, including current privacy revocations. */
+  filtered?: { withheld: number };
   /** The modes this host offers now; `keyword` alone while board embeddings are off. */
   modes: BoardSearchMode[];
 }
