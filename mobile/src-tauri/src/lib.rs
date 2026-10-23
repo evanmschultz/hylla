@@ -59,6 +59,7 @@ fn shipped<R: tauri::Runtime>(
 ) -> tauri::Result<tauri::App<R>> {
     builder
         .plugin(tauri_plugin_store::Builder::new().build())
+        .plugin(tauri_plugin_opener::init())
         // A tapped push opens what an opened link opens, through the same route.
         .plugin(hylla_push::init(question_link::on_tapped))
         .setup(|app| boot(app.handle(), phone_lock::STORE))
@@ -214,6 +215,22 @@ mod tests {
             .plugin(tauri_plugin_store::Builder::new().build())
             .build(mock_context(noop_assets()))
             .expect("mock app")
+    }
+
+    #[test]
+    fn external_links_have_the_local_opener() {
+        use tauri_plugin_opener::OpenerExt;
+        let _home = ScratchHome::new("external-links");
+        let app = shipped(mock_builder(), mock_context(noop_assets()))
+            .expect("shipped phone composition");
+        // Accessing managed plugin state fails if registration is missing.
+        let _opener = app.opener();
+        let capability: Value = serde_json::from_str(include_str!("../capabilities/mobile.json"))
+            .expect("mobile capability");
+        assert!(capability["permissions"]
+            .as_array()
+            .expect("permissions")
+            .contains(&json!("opener:default")));
     }
 
     fn defaults(json: &str) -> HashMap<String, Value> {

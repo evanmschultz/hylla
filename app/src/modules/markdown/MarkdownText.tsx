@@ -14,6 +14,7 @@ import {
   Streamdown,
 } from "streamdown";
 import { type LinkPreview, useLinkPreviewKeys } from "./linkSpace";
+import { ExternalLink } from "./ExternalLink";
 
 /**
  * Complete Markdown as the app shows it: rendered once, not streamed, with
@@ -311,6 +312,7 @@ function HyllaRef({
 }
 
 const FILE = {
+  a: ExternalLink,
   code: MarkdownCode,
   "hylla-ref": HyllaRef,
   "hylla-at": HyllaAt,
