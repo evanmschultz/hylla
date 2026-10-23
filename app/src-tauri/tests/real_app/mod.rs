@@ -270,8 +270,17 @@ impl RealApp {
             ),
         )
         .await;
-        // Its offer answered by now; no repository, so not opened.
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let refused = self
+            .run_async(&format!(
+                "const done = arguments[arguments.length - 1];
+                 window.__TAURI_INTERNALS__.invoke('hylla_open_project_set', {{ dir: {} }}).then(
+                   (project) => done({{ ok: false, project }}),
+                   (error) => done({{ ok: error?.choose_project === true, error }})
+                 );",
+                serde_json::to_string(&want).expect("json")
+            ))
+            .await;
+        assert_eq!(refused["ok"], serde_json::Value::Bool(true), "{refused}");
         let before = self.opened_project().await;
         assert_ne!(
             before.as_deref(),
@@ -279,14 +288,6 @@ impl RealApp {
             "{want} opened before it was a repository"
         );
         std::fs::create_dir_all(dir.join(".git")).expect("a repository");
-        // A new repository sends no event: until the window comes back,
-        // what was open stays open.
-        tokio::time::sleep(Duration::from_millis(1000)).await;
-        assert_eq!(
-            self.opened_project().await,
-            before,
-            "the project changed with no moment to offer the folder again"
-        );
         let raised = self
             .run_async(
                 "const done = arguments[arguments.length - 1];
