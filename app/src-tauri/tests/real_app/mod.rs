@@ -492,7 +492,7 @@ pub fn hidden_page_refusal(test: &str, state: &serde_json::Value) -> Option<Stri
             "{test}: NOT RUN: the test app's page is not visible (document.visibilityState is \
              {state}). WebKit freezes animations in a hidden page, so a popover or dialog that \
              closes stays drawn, and the specs would fail on that. Make the test window \
-             visible (its AeroSpace workspace shown on a monitor) and run again."
+             visible on a screen and run again."
         )
     })
 }
