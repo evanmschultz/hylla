@@ -1,0 +1,591 @@
+//! `cargo xtask constitution` through the built binary: the check refuses a bad document, the
+//! install writes nothing until it is accepted and then exactly its files, and the SessionStart
+//! hook gives each role only its own rules or says loudly why it cannot.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use serde_json::{Value, json};
+
+/// The launch-line variable naming the session's role.
+const ROLE_VAR: &str = "XTASK_ROLE";
+const ORCH_RULE: &str = "orch-git";
+const SHARED_RULE: &str = "shared-board";
+const BUILD_RULE: &str = "build-lane";
+
+/// A tempdir standing for a contributor's checkout: a git repository whose `.gitignore` ignores
+/// what the install generates, as this repository's does.
+fn checkout() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().canonicalize().expect("canonical tempdir");
+    let git = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&root)
+        .status()
+        .expect("git init");
+    assert!(git.success());
+    fs::write(
+        root.join(".gitignore"),
+        ".claude/constitution/\n.claude/skills/build/\n.claude/skills/test/\n",
+    )
+    .expect("gitignore");
+    fs::create_dir_all(root.join("constitutions")).expect("constitutions dir");
+    (dir, root)
+}
+
+fn rule(id: &str) -> Value {
+    json!({"id": id, "title": format!("Rule {id}"), "body": format!("Body of {id}."), "source": "DL-1"})
+}
+
+/// A small valid document: the shared constitution, one orch constitution, and two skills.
+fn document() -> Value {
+    json!({
+        "format": 1,
+        "digest": "",
+        "budget": {"max_tokens": 70000, "max_window_share": 0.15, "compact_window": 200000,
+                   "hook_char_cap": 10000, "skill_description_cap": 1536},
+        "roles": ["orch", "builder"],
+        "constitutions": [
+            {"id": "shared", "title": "Shared contributor rules", "shared": true,
+             "index": "Every agent reads these.", "rules": [rule(SHARED_RULE), rule("shared-files")]},
+            {"id": "orch", "title": "Orch authority and duties", "shared": false, "roles": ["orch"],
+             "index": "The orchestrator's duties.", "rules": [rule(ORCH_RULE)]}
+        ],
+        "skills": [
+            {"name": "build", "title": "Build", "trigger": "Use for implementation work.",
+             "index": "How to build.", "requires": ["shared", "test"], "rules": [rule(BUILD_RULE)]},
+            {"name": "test", "title": "Test", "trigger": "Use for test work.",
+             "index": "How to test.", "requires": ["shared"], "rules": [rule("test-oracles")]}
+        ]
+    })
+}
+
+fn write_doc(root: &Path, doc: &Value) {
+    fs::write(
+        root.join("constitutions/hylla.json"),
+        serde_json::to_string_pretty(doc).unwrap(),
+    )
+    .expect("write document");
+}
+
+fn xtask(root: &Path, args: &[&str], stdin: &str, env: &[(&str, &str)]) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_xtask"));
+    cmd.arg("constitution")
+        .args(args)
+        .arg("--root")
+        .arg(root)
+        .current_dir(root);
+    run(cmd, stdin, env)
+}
+
+fn run(mut cmd: Command, stdin: &str, env: &[(&str, &str)]) -> Output {
+    cmd.env_remove(ROLE_VAR).env_remove("CLAUDE_PROJECT_DIR");
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn xtask");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(stdin.as_bytes())
+        .expect("write stdin");
+    child.wait_with_output().expect("wait xtask")
+}
+
+fn text(out: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// Seals `doc` into the checkout and returns the sealed document as written.
+fn sealed(root: &Path, doc: &Value) -> Value {
+    write_doc(root, doc);
+    let out = xtask(root, &["seal"], "", &[]);
+    assert!(out.status.success(), "seal: {}", text(&out));
+    serde_json::from_str(&fs::read_to_string(root.join("constitutions/hylla.json")).unwrap())
+        .unwrap()
+}
+
+fn installed(root: &Path) {
+    sealed(root, &document());
+    let out = xtask(root, &["install"], "yes\n", &[]);
+    assert!(out.status.success(), "install: {}", text(&out));
+}
+
+/// Runs the installed hook binary as Claude Code would: stdin JSON, project dir and role in env.
+fn hook(root: &Path, role: Option<&str>) -> (Value, String) {
+    let bin = root.join(".claude/constitution/bin/constitution-hook");
+    let mut cmd = Command::new(&bin);
+    cmd.args(["constitution", "hook"]).current_dir(root);
+    let mut env = vec![("CLAUDE_PROJECT_DIR", root.to_str().unwrap())];
+    if let Some(r) = role {
+        env.push((ROLE_VAR, r));
+    }
+    let out = run(
+        cmd,
+        r#"{"hook_event_name":"SessionStart","source":"startup"}"#,
+        &env,
+    );
+    assert!(
+        out.status.success(),
+        "the hook always answers in JSON: {}",
+        text(&out)
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).expect("hook stdout is JSON");
+    let ctx = v["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    (v, ctx)
+}
+
+fn refused(out: &Output, needle: &str) {
+    assert!(
+        !out.status.success(),
+        "expected a refusal naming {needle:?}, got success: {}",
+        text(out)
+    );
+    assert!(
+        text(out).contains(needle),
+        "refusal must name {needle:?}: {}",
+        text(out)
+    );
+}
+
+#[test]
+fn check_passes_a_sealed_document_and_reports_each_role() {
+    let (_d, root) = checkout();
+    sealed(&root, &document());
+    let out = xtask(&root, &["check"], "", &[]);
+    assert!(out.status.success(), "{}", text(&out));
+    let said = text(&out);
+    assert!(said.contains("orch") && said.contains("builder"), "{said}");
+}
+
+/// What check measures against the hook cap is exactly what the installed hook sends, header
+/// included, for a role with its own file and for one with only the shared constitution.
+#[test]
+fn check_measures_the_context_the_hook_sends() {
+    let (_d, root) = checkout();
+    installed(&root);
+    let out = xtask(&root, &["check"], "", &[]);
+    assert!(out.status.success(), "{}", text(&out));
+    let said = text(&out);
+    for role in ["orch", "builder"] {
+        let (_, ctx) = hook(&root, Some(role));
+        let want = format!("{role}: ~");
+        let line = said
+            .lines()
+            .find(|l| l.trim_start().starts_with(&want))
+            .unwrap_or_else(|| panic!("no line for {role}: {said}"));
+        assert!(
+            line.contains(&format!("hook context {} chars", ctx.chars().count())),
+            "{line}"
+        );
+    }
+}
+
+/// The SessionStart command exactly as this repository's tracked settings declare it.
+fn tracked_hook_command() -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.claude/settings.json");
+    let settings: Value =
+        serde_json::from_str(&fs::read_to_string(&path).expect("tracked settings")).unwrap();
+    let found: Vec<String> = settings["hooks"]["SessionStart"]
+        .as_array()
+        .expect("a SessionStart list")
+        .iter()
+        .flat_map(|entry| entry["hooks"].as_array().cloned().unwrap_or_default())
+        .filter_map(|h| h["command"].as_str().map(str::to_owned))
+        .filter(|c| c.contains("constitution-hook"))
+        .collect();
+    assert_eq!(found.len(), 1, "one constitution hook command: {found:?}");
+    found[0].clone()
+}
+
+/// Runs the tracked command as Claude Code would, by `sh -c` with the project dir in env.
+fn run_tracked_command(root: &Path, role: Option<&str>) -> Value {
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", &tracked_hook_command()]).current_dir(root);
+    let mut env = vec![("CLAUDE_PROJECT_DIR", root.to_str().unwrap())];
+    if let Some(r) = role {
+        env.push((ROLE_VAR, r));
+    }
+    let out = run(
+        cmd,
+        r#"{"hook_event_name":"SessionStart","source":"startup"}"#,
+        &env,
+    );
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "the tracked command printed no JSON ({e}); exit {:?}: {}",
+            out.status.code(),
+            text(&out)
+        )
+    })
+}
+
+/// A checkout with no install has no hook binary: the tracked command still warns loudly, on
+/// screen and in context, as every other failure does; once installed it gives the role's rules.
+#[test]
+fn the_tracked_hook_command_warns_in_a_checkout_with_no_install() {
+    let (_d, root) = checkout();
+    let v = run_tracked_command(&root, Some("orch"));
+    for field in [
+        v["systemMessage"].as_str(),
+        v["hookSpecificOutput"]["additionalContext"].as_str(),
+    ] {
+        assert!(
+            field
+                .unwrap_or_default()
+                .starts_with("CONSTITUTION NOT LOADED"),
+            "{v}"
+        );
+    }
+    installed(&root);
+    let v = run_tracked_command(&root, Some("orch"));
+    let ctx = v["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(ctx.starts_with("Role orch:"), "{v}");
+}
+
+/// The skill listing shares one budget with every skill a session sees, so check reports our
+/// part of it, and refuses nothing for it: names "build" and "test" (9) plus their triggers (46).
+#[test]
+fn check_reports_the_skills_share_of_the_listing_budget() {
+    let (_d, root) = checkout();
+    sealed(&root, &document());
+    let out = xtask(&root, &["check"], "", &[]);
+    assert!(out.status.success(), "{}", text(&out));
+    let said = text(&out);
+    assert!(
+        said.contains("skill listing: 2 skills, 55 chars of names and descriptions, of about 8000"),
+        "{said}"
+    );
+}
+
+/// Only the hook reads the role: every other verb answers the same with it set as without.
+#[test]
+fn the_role_variable_changes_no_verb_but_the_hook() {
+    let (_d, root) = checkout();
+    sealed(&root, &document());
+    for args in [&["check"][..], &["install"][..]] {
+        let plain = xtask(&root, args, "no\n", &[]);
+        let roled = xtask(&root, args, "no\n", &[(ROLE_VAR, "orch")]);
+        assert_eq!(plain.status.code(), roled.status.code(), "{args:?}");
+        assert_eq!(text(&plain), text(&roled), "{args:?}");
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut readers = Vec::new();
+    for entry in fs::read_dir(&src).unwrap() {
+        let path = entry.unwrap().path();
+        if fs::read_to_string(&path)
+            .unwrap_or_default()
+            .contains(&format!("\"{ROLE_VAR}\""))
+        {
+            readers.push(path.file_name().unwrap().to_string_lossy().into_owned());
+        }
+    }
+    assert_eq!(
+        readers,
+        ["constitution.rs"],
+        "only the constitution module names the role variable"
+    );
+}
+
+#[test]
+fn check_refuses_an_unknown_field() {
+    let (_d, root) = checkout();
+    let mut doc = document();
+    doc["constitutions"][0]["shraed"] = json!(true);
+    write_doc(&root, &doc);
+    refused(&xtask(&root, &["check"], "", &[]), "shraed");
+}
+
+#[test]
+fn check_refuses_a_digest_that_does_not_match_the_content() {
+    let (_d, root) = checkout();
+    let mut doc = sealed(&root, &document());
+    doc["constitutions"][0]["rules"][0]["body"] = json!("Changed after sealing.");
+    write_doc(&root, &doc);
+    refused(&xtask(&root, &["check"], "", &[]), "digest");
+}
+
+#[test]
+fn check_refuses_a_requirement_that_names_nothing() {
+    let (_d, root) = checkout();
+    let mut doc = document();
+    doc["skills"][0]["requires"] = json!(["shared", "nowhere"]);
+    sealed(&root, &doc);
+    refused(&xtask(&root, &["check"], "", &[]), "nowhere");
+}
+
+#[test]
+fn check_refuses_a_name_that_is_not_a_plain_slug() {
+    let (_d, root) = checkout();
+    let mut doc = document();
+    doc["skills"][1]["name"] = json!("../escape");
+    doc["skills"][0]["requires"] = json!(["shared"]);
+    sealed(&root, &doc);
+    refused(&xtask(&root, &["check"], "", &[]), "../escape");
+}
+
+#[test]
+fn check_refuses_a_role_over_the_token_budget() {
+    let (_d, root) = checkout();
+    let mut doc = document();
+    doc["budget"]["max_tokens"] = json!(10);
+    sealed(&root, &doc);
+    refused(&xtask(&root, &["check"], "", &[]), "budget");
+}
+
+#[test]
+fn check_refuses_a_role_file_over_the_hook_cap() {
+    let (_d, root) = checkout();
+    let mut doc = document();
+    doc["constitutions"][1]["rules"][0]["body"] = json!("x".repeat(12_000));
+    sealed(&root, &doc);
+    refused(&xtask(&root, &["check"], "", &[]), "10000");
+}
+
+#[test]
+fn install_writes_nothing_unless_accepted() {
+    let (_d, root) = checkout();
+    sealed(&root, &document());
+    for answer in ["", "no\n", "y\n", "YES please\n"] {
+        let out = xtask(&root, &["install"], answer, &[]);
+        assert!(
+            !out.status.success(),
+            "answer {answer:?} must not install: {}",
+            text(&out)
+        );
+        assert!(
+            text(&out).contains(".claude/constitution/shared.md"),
+            "the plan is shown first"
+        );
+        assert!(
+            !root.join(".claude").exists(),
+            "answer {answer:?} wrote something"
+        );
+    }
+}
+
+#[test]
+fn install_writes_exactly_its_files_once_accepted() {
+    let (_d, root) = checkout();
+    installed(&root);
+    let shared = fs::read_to_string(root.join(".claude/constitution/shared.md")).unwrap();
+    assert!(
+        shared.contains(SHARED_RULE) && !shared.contains(ORCH_RULE),
+        "{shared}"
+    );
+    let orch = fs::read_to_string(root.join(".claude/constitution/roles/orch.md")).unwrap();
+    assert!(
+        orch.contains(ORCH_RULE) && !orch.contains(SHARED_RULE),
+        "{orch}"
+    );
+    let build = fs::read_to_string(root.join(".claude/skills/build/SKILL.md")).unwrap();
+    assert!(
+        build.starts_with("---\nname: build\ndescription: Use for implementation work.\n---\n"),
+        "{build}"
+    );
+    assert!(build.contains(BUILD_RULE), "{build}");
+    assert!(root.join(".claude/skills/test/SKILL.md").is_file());
+    assert!(root.join(".claude/constitution/stamp.json").is_file());
+    assert!(
+        root.join(".claude/constitution/bin/constitution-hook")
+            .is_file()
+    );
+    assert!(
+        !root.join(".claude/constitution/roles/builder.md").exists(),
+        "builder has no role file"
+    );
+}
+
+#[test]
+fn install_refuses_to_overwrite_a_file_it_did_not_write() {
+    let (_d, root) = checkout();
+    sealed(&root, &document());
+    fs::create_dir_all(root.join(".claude/skills/build")).unwrap();
+    fs::write(
+        root.join(".claude/skills/build/SKILL.md"),
+        "someone else's skill",
+    )
+    .unwrap();
+    refused(
+        &xtask(&root, &["install"], "yes\n", &[]),
+        ".claude/skills/build/SKILL.md",
+    );
+    assert_eq!(
+        fs::read_to_string(root.join(".claude/skills/build/SKILL.md")).unwrap(),
+        "someone else's skill"
+    );
+    assert!(
+        !root.join(".claude/constitution").exists(),
+        "a refused install writes nothing"
+    );
+}
+
+#[test]
+fn install_refuses_a_target_git_does_not_ignore() {
+    let (_d, root) = checkout();
+    fs::write(
+        root.join(".gitignore"),
+        ".claude/constitution/\n.claude/skills/build/\n",
+    )
+    .unwrap();
+    sealed(&root, &document());
+    refused(
+        &xtask(&root, &["install"], "yes\n", &[]),
+        ".claude/skills/test/SKILL.md is not ignored by git",
+    );
+    assert!(
+        !root.join(".claude").exists(),
+        "a refused install writes nothing"
+    );
+}
+
+#[test]
+fn install_refuses_a_role_over_its_budget() {
+    let (_d, root) = checkout();
+    let mut doc = document();
+    doc["constitutions"][1]["rules"][0]["body"] = json!("x".repeat(12_000));
+    sealed(&root, &doc);
+    refused(
+        &xtask(&root, &["install"], "yes\n", &[]),
+        "over the hook cap",
+    );
+    assert!(
+        !root.join(".claude").exists(),
+        "a refused install writes nothing"
+    );
+}
+
+#[test]
+fn a_reinstall_removes_what_the_last_install_wrote_and_no_longer_ships() {
+    let (_d, root) = checkout();
+    installed(&root);
+    let mut doc = document();
+    doc["skills"].as_array_mut().unwrap().pop();
+    doc["skills"][0]["requires"] = json!(["shared"]);
+    sealed(&root, &doc);
+    let out = xtask(&root, &["install"], "yes\n", &[]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("remove .claude/skills/test/SKILL.md"),
+        "{}",
+        text(&out)
+    );
+    assert!(!root.join(".claude/skills/test/SKILL.md").exists());
+    assert!(root.join(".claude/skills/build/SKILL.md").exists());
+}
+
+#[test]
+fn the_hook_gives_a_role_its_own_rules_and_no_other_roles() {
+    let (_d, root) = checkout();
+    installed(&root);
+    let (v, ctx) = hook(&root, Some("orch"));
+    assert!(ctx.contains(ORCH_RULE), "{v}");
+    assert!(
+        v.get("systemMessage").is_none(),
+        "no warning when loaded: {v}"
+    );
+    let (v, ctx) = hook(&root, Some("builder"));
+    assert!(
+        !ctx.contains(ORCH_RULE),
+        "builder must not get orch's rules: {v}"
+    );
+    assert!(ctx.contains("builder"), "{v}");
+    assert!(v.get("systemMessage").is_none(), "{v}");
+}
+
+fn warned(v: &Value, ctx: &str, needle: &str) {
+    let msg = v["systemMessage"].as_str().unwrap_or_default();
+    assert!(
+        msg.contains("CONSTITUTION NOT LOADED") && msg.contains(needle),
+        "{v}"
+    );
+    assert!(
+        ctx.contains("CONSTITUTION NOT LOADED") && !ctx.contains(ORCH_RULE),
+        "{v}"
+    );
+}
+
+#[test]
+fn the_hook_warns_with_no_role_and_never_picks_one() {
+    let (_d, root) = checkout();
+    installed(&root);
+    let (v, ctx) = hook(&root, None);
+    warned(&v, &ctx, ROLE_VAR);
+}
+
+#[test]
+fn the_hook_warns_on_an_unknown_role() {
+    let (_d, root) = checkout();
+    installed(&root);
+    let (v, ctx) = hook(&root, Some("intruder"));
+    warned(&v, &ctx, "intruder");
+}
+
+#[test]
+fn the_hook_warns_when_the_install_is_older_than_the_document() {
+    let (_d, root) = checkout();
+    installed(&root);
+    let mut doc = document();
+    doc["constitutions"][1]["rules"][0]["body"] = json!("A newer orch rule.");
+    sealed(&root, &doc);
+    let (v, ctx) = hook(&root, Some("orch"));
+    warned(&v, &ctx, "install");
+}
+
+#[test]
+fn the_hook_warns_when_an_installed_file_was_changed() {
+    let (_d, root) = checkout();
+    installed(&root);
+    fs::write(
+        root.join(".claude/constitution/shared.md"),
+        "edited by hand",
+    )
+    .unwrap();
+    let (v, ctx) = hook(&root, Some("orch"));
+    warned(&v, &ctx, "shared.md");
+}
+
+#[test]
+fn the_hook_refuses_a_binary_whose_digest_is_not_the_stamped_one() {
+    let (_d, root) = checkout();
+    installed(&root);
+    let path = root.join(".claude/constitution/stamp.json");
+    let mut stamp: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    stamp["hook_digest"] = json!("0".repeat(64));
+    fs::write(&path, serde_json::to_string(&stamp).unwrap()).unwrap();
+    let (v, ctx) = hook(&root, Some("orch"));
+    warned(&v, &ctx, "hook binary");
+}
+
+#[test]
+fn the_hook_warns_without_a_project_dir() {
+    let (_d, root) = checkout();
+    installed(&root);
+    let bin = root.join(".claude/constitution/bin/constitution-hook");
+    let mut cmd = Command::new(&bin);
+    cmd.args(["constitution", "hook"]).current_dir(&root);
+    let out = run(cmd, "{}", &[(ROLE_VAR, "orch")]);
+    assert!(out.status.success(), "{}", text(&out));
+    let v: Value = serde_json::from_slice(&out.stdout).expect("JSON");
+    let ctx = v["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap_or_default();
+    warned(&v, ctx, "CLAUDE_PROJECT_DIR");
+}

@@ -1030,7 +1030,7 @@ export default function KanbanPage({
         {sortedRuns.length > 0 && (
           <div hidden={away} className="flex flex-wrap items-center gap-3">
             <Select
-              value={selectedRunId ?? undefined}
+              value={selectedRunId ?? ""}
               onValueChange={setSelectedRunId}
             >
               <SelectTrigger

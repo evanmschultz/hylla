@@ -31,6 +31,7 @@ export type {
 export {
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
+  sidebarFoldedByPerson,
   type SidebarGroupHandle,
   useSidebarLayout,
 } from "./useSidebarPanel";

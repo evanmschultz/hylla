@@ -1,4 +1,4 @@
-import type { AppCloseBlocker } from "@/app/hooks/useAppCloseGuard";
+import type { AppCloseBlocker, QuitReason } from "@/app/hooks/useAppCloseGuard";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -9,7 +9,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Button } from "@/components/ui/button";
+import { Button, focusWithRing } from "@/components/ui/button";
 import type { Tab } from "@/modules/tabs";
 import { useRef, useState } from "react";
 
@@ -27,22 +27,57 @@ type Props = {
   onCancelDeleteClose: () => void;
   onConfirmDeleteClose: () => void;
   pendingAppClose: AppCloseBlocker | null;
+  appCloseError: string | null;
   onCancelAppClose: () => void;
   onConfirmAppClose: () => void;
 };
 
-function appCloseMessage(blocker: AppCloseBlocker): string {
-  const dirty =
-    blocker.dirtyEditors === 1
-      ? "1 file has unsaved changes"
-      : `${blocker.dirtyEditors} files have unsaved changes`;
-  if (blocker.dirtyEditors > 0 && blocker.busyTerminal) {
-    return `A process is still running and ${dirty}. Quitting will terminate it and discard the changes.`;
+/**
+ * What the Mac's own quit does to the terminals: macOS ends everything, the
+ * terminal service included (DL-653 item 2).
+ */
+const SYSTEM_ENDS: Record<Exclude<QuitReason, "quit">, string> = {
+  shutdown: "Shutting down ends your terminals.",
+  restart: "Restarting ends your terminals.",
+  logout: "Logging out ends your terminals.",
+};
+
+/**
+ * What a quit does, one line each. A person's quit keeps every terminal
+ * running in the terminal service, wherever it was opened, the phone's
+ * included (DL-645); only a shell the app holds itself, which no terminal
+ * service holds, is said to end. A shutdown, restart or logout ends them all.
+ * Unsaved files are said either way.
+ */
+export function appCloseLines(blocker: AppCloseBlocker): string[] {
+  const lines: string[] = [];
+  if (blocker.reason !== "quit") {
+    lines.push(SYSTEM_ENDS[blocker.reason]);
+  } else {
+    lines.push(
+      "Your terminals keep running in the background.",
+      "They come back when you open Hylla again.",
+    );
+    const ending = blocker.endingTerminals;
+    if (ending === 1) lines.push("1 terminal cannot keep running, and ends.");
+    if (ending !== null && ending > 1) {
+      lines.push(`${ending} terminals cannot keep running, and end.`);
+    }
+    if (blocker.countError !== undefined) {
+      lines.push(
+        `Hylla could not check which terminals keep running: ${blocker.countError}`,
+      );
+    }
   }
-  if (blocker.dirtyEditors > 0) {
-    return `${dirty.charAt(0).toUpperCase()}${dirty.slice(1)}. Quitting will discard them.`;
+  if (blocker.dirtyEditors === 1) {
+    lines.push("1 file has unsaved changes. Quitting drops them.");
   }
-  return "A process is still running in a terminal. Quitting will terminate it.";
+  if (blocker.dirtyEditors > 1) {
+    lines.push(
+      `${blocker.dirtyEditors} files have unsaved changes. Quitting drops them.`,
+    );
+  }
+  return lines;
 }
 
 /** Confirmation dialogs for closing dirty editors and terminals with live processes. */
@@ -59,6 +94,7 @@ export function CloseDialogs({
   onCancelDeleteClose,
   onConfirmDeleteClose,
   pendingAppClose,
+  appCloseError,
   onCancelAppClose,
   onConfirmAppClose,
 }: Props) {
@@ -69,6 +105,12 @@ export function CloseDialogs({
     lastTitle.current = tabs.find((t) => t.id === pendingCloseTab)?.title;
   }
   const closingTitle = lastTitle.current;
+  // Held for the same reason while the quit question fades out.
+  const lastAppClose = useRef<AppCloseBlocker | null>(null);
+  if (pendingAppClose !== null) lastAppClose.current = pendingAppClose;
+  const quitLines = lastAppClose.current
+    ? appCloseLines(lastAppClose.current)
+    : [];
   const [saving, setSaving] = useState(false);
   return (
     <>
@@ -170,20 +212,38 @@ export function CloseDialogs({
         open={pendingAppClose !== null}
         onOpenChange={(open) => !open && onCancelAppClose()}
       >
-        <AlertDialogContent>
+        <AlertDialogContent
+          data-testid="quit-ask"
+          onOpenAutoFocus={(e) => {
+            // The menu and Cmd+Q ask with no keystroke in the page, so the
+            // browser draws no ring: Cancel, the safe answer, shows its own.
+            e.preventDefault();
+            const cancel = (
+              e.currentTarget as HTMLElement
+            ).querySelector<HTMLElement>("[data-ask-cancel]");
+            if (cancel !== null) focusWithRing(cancel);
+          }}
+        >
           <AlertDialogHeader>
             <AlertDialogTitle>Quit Hylla?</AlertDialogTitle>
-            <AlertDialogDescription>
-              {pendingAppClose ? appCloseMessage(pendingAppClose) : ""}
+            <AlertDialogDescription asChild>
+              <div>
+                {quitLines.map((line) => (
+                  <p key={line}>{line}</p>
+                ))}
+              </div>
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {appCloseError !== null && (
+            <p role="alert" data-tone="error" className="break-words text-body">
+              Hylla did not quit. {appCloseError}
+            </p>
+          )}
           <AlertDialogFooter>
-            <AlertDialogCancel onClick={onCancelAppClose}>
+            <AlertDialogCancel data-ask-cancel="" onClick={onCancelAppClose}>
               Cancel
             </AlertDialogCancel>
-            <AlertDialogAction onClick={onConfirmAppClose}>
-              Quit Anyway
-            </AlertDialogAction>
+            <Button onClick={onConfirmAppClose}>Quit</Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

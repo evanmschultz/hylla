@@ -1,37 +1,103 @@
+import { deviceKind } from "@/lib/deviceKind";
 import {
   ConnectionError,
   type ConnectionEvents,
   type ConnectionState,
   type RemoteConnection,
 } from "@/lib/remote/connection";
-import { deviceKind } from "@/lib/deviceKind";
 import type { CloseInfo, ServerFrame } from "@/lib/remote/frames";
 import {
+  linkNotices,
   linkStatus,
   onLinkStatus,
   onPairingEnd,
-  sayLinkNotice,
+  sayTerminalNotice,
+  unsayTerminalNotice,
 } from "@/lib/remote/linkStatus";
+import { isPtyGone } from "@/lib/remote/ptyGone";
 import { sessionName } from "@/modules/tabs/lib/sessionName";
-import { rememberMyConnection } from "@/modules/terminal/lib/terminalOwner";
+import { computerWord } from "@/modules/terminal/lib/desktopName";
+import {
+  clearHeldRefusal,
+  heldRefusal,
+  onHeldRefusals,
+  sayHeldRefusal,
+} from "@/modules/terminal/lib/heldRefusal";
+import {
+  DESKTOP_DEVICE,
+  rememberMyConnection,
+} from "@/modules/terminal/lib/terminalOwner";
 import { invoke, transformCallback } from "@tauri-apps/api/core";
 
+/** Why the desktop holds a terminal off: `HeldWhy` in `share.rs`. */
+export type HeldFor = "typing" | "opened";
+
+/** The desktop's `session_held:` refusal (`Held` in `share.rs`), read. */
+export type Held = {
+  /** The holder's device, as the desktop labels its connection. */
+  device: string;
+  /** The holder's connection, as the desktop numbers it. */
+  connection: number;
+  /** Read from the `held_for` field, never from the words for a person. */
+  heldFor: HeldFor;
+  /** How long until the same bytes go through. */
+  retryAfterMs: number;
+};
+
+const HELD_FOR: readonly string[] = [
+  "typing",
+  "opened",
+] satisfies readonly HeldFor[];
+
 /**
- * The holder's device named by the desktop's `session_held:` refusal
- * (`Held` in `share.rs`), or null for any other refusal. The name is a Rust
- * `{:?}` string, which JSON reads for every name a device can declare.
+ * The desktop's `session_held:` refusal, or null for any other refusal. A
+ * reason this app does not know is no hold it may guess at, so it is null
+ * too. The name is a Rust `{:?}` string, which JSON reads for every name a
+ * device can declare.
  */
-export function heldBy(refusal: string): string | null {
+export function parseHeld(refusal: string): Held | null {
   const m =
-    /^session_held: pty \d+ is being typed on by ("(?:[^"\\]|\\.)*")/.exec(
+    /^session_held: pty \d+ [a-z ]+ by ("(?:[^"\\]|\\.)*") \(connection (\d+)\); held_for=([a-z_]+); retry_after_ms=(\d+)\s*$/.exec(
       refusal,
     );
-  if (!m) return null;
+  if (!m || !HELD_FOR.includes(m[3])) return null;
+  let device: string;
   try {
-    return String(JSON.parse(m[1]));
+    device = String(JSON.parse(m[1]));
   } catch {
-    return m[1].slice(1, -1);
+    device = m[1].slice(1, -1);
   }
+  return {
+    device,
+    connection: Number(m[2]),
+    heldFor: m[3] as HeldFor,
+    retryAfterMs: Number(m[4]),
+  };
+}
+
+/**
+ * `refusal` standing on terminal `pty` in `words`. A typing hold's words stand
+ * for as long as that hold, renewed while its holder goes on typing
+ * (`heldRefusal.ts`). An opener's hold is shorter than a person reads, so its
+ * words stand until the next act or until the cover goes, never on its clock.
+ */
+export function standHeldRefusal(
+  pty: number,
+  refusal: unknown,
+  words: string = refusalText(refusal),
+): void {
+  const held = parseHeld(String(refusal));
+  sayHeldRefusal(
+    pty,
+    words,
+    held === null || held.heldFor === "opened" ? null : held.retryAfterMs,
+    held?.connection ?? null,
+  );
+}
+
+/** The holder's device named by a `session_held:` refusal, or null. */
+export function heldBy(refusal: string): string | null {
+  return parseHeld(refusal)?.device ?? null;
 }
 
 /**
@@ -48,14 +114,38 @@ export function heldByOther(refusal: string): string | null {
 }
 
 /**
+ * `heldByOther` in the reader's words: the desktop's own label for itself
+ * is a Rust string, and every view names the computer one way (DL-685 item 4).
+ */
+export function holderWord(refusal: string): string | null {
+  const who = heldByOther(refusal);
+  return who === DESKTOP_DEVICE ? computerWord(true) : who;
+}
+
+/**
+ * What a refused take or keystroke says: short, and never silent. Named only
+ * where the name is not this reader's own — a line telling you your own phone
+ * holds the terminal is worse than one that names nobody.
+ */
+export function refusalText(refusal: unknown): string {
+  const text = String(refusal);
+  const held = parseHeld(text);
+  if (held === null) return "Could not take control. Try again.";
+  const name = holderWord(text) ?? "Someone else";
+  // Inside an opener's hold nobody has typed: say what is true.
+  if (held.heldFor === "opened") {
+    return `${name} just opened this terminal. Try again.`;
+  }
+  return `${name} is typing. Try again.`;
+}
+
+/**
  * Milliseconds the desktop says the other side keeps the session, or null for
  * a refusal that is not a wait. This is what makes a hold self-clearing:
  * nothing is shown and nothing is pressed, the same bytes go again.
  */
 export function retryAfterMs(refusal: string): number | null {
-  const m = /retry_after_ms=(\d+)\s*$/.exec(refusal);
-  if (m === null || heldBy(refusal) === null) return null;
-  return Number(m[1]);
+  return parseHeld(refusal)?.retryAfterMs ?? null;
 }
 
 /**
@@ -76,10 +166,82 @@ export type DesktopSessionInfo = {
   cols: number;
   rows: number;
   shell_pid: number;
+  /**
+   * Set for a desktop tab whose shell ended with nobody closing it (DL-661):
+   * no shell runs, so there is nothing to attach, and the phone shows the
+   * desktop's tab as it is. `KeptTab` in `src-tauri/src/modules/pty/mod.rs`.
+   */
+  kept?: KeptOnDesktop;
+  /**
+   * The kept tab's terminal this one was started in place of, on either
+   * device: a phone showing that tab follows it here.
+   */
+  replaces?: number;
 };
 
-export function listDesktopSessions(): Promise<DesktopSessionInfo[]> {
-  return invoke<DesktopSessionInfo[]>("remote_sessions");
+/** Why a kept tab's shell is gone, as the desktop says it. */
+export type KeptWhy = "restart" | "stopped" | "unread";
+
+export type KeptOnDesktop = { name: string; why: KeptWhy };
+
+function isKept(kept: unknown): kept is KeptOnDesktop {
+  if (typeof kept !== "object" || kept === null) return false;
+  const k = kept as Record<string, unknown>;
+  return (
+    typeof k.name === "string" &&
+    (k.why === "restart" || k.why === "stopped" || k.why === "unread")
+  );
+}
+
+/**
+ * What the screen says for {@link DesktopSessionsMalformed}. The computer did
+ * answer, so it is never "could not reach"; what it sent is for a developer.
+ */
+export const SESSIONS_UNREADABLE =
+  "Your computer sent a terminal list this device cannot read.";
+
+/** The computer answered `remote_sessions` with something that is not a list of terminals. */
+export class DesktopSessionsMalformed extends Error {
+  constructor(readonly answer: unknown) {
+    super(
+      `remote_sessions answered ${clean(JSON.stringify(answer) ?? String(answer))}, not a list of terminals`,
+    );
+  }
+}
+
+function isSessionInfo(entry: unknown): entry is DesktopSessionInfo {
+  if (typeof entry !== "object" || entry === null) return false;
+  const e = entry as Record<string, unknown>;
+  return (
+    ["id", "cols", "rows", "shell_pid"].every((k) =>
+      Number.isSafeInteger(e[k]),
+    ) &&
+    (e.kept === undefined || isKept(e.kept)) &&
+    (e.replaces === undefined || Number.isSafeInteger(e.replaces))
+  );
+}
+
+/**
+ * The computer's terminals. The answer crosses the link from another program,
+ * so it is checked here, once: everything that reads the list may then trust
+ * it, and a bad answer is one plain error rather than a crash wherever it is
+ * first read.
+ *
+ * `readAgain` also asks the computer's window to read which of its shells
+ * still run, as its own Try again does, for a tab it could not read; the
+ * list that read changes comes after, as every change does.
+ */
+export async function listDesktopSessions(
+  readAgain = false,
+): Promise<DesktopSessionInfo[]> {
+  const answer = await invoke<unknown>(
+    "remote_sessions",
+    readAgain ? { readAgain: true } : undefined,
+  );
+  if (!Array.isArray(answer) || !answer.every(isSessionInfo)) {
+    throw new DesktopSessionsMalformed(answer);
+  }
+  return answer;
 }
 
 /**
@@ -125,6 +287,26 @@ const UNPAIRED: CloseInfo = {
   reason: "this device is no longer paired with that desktop",
 };
 
+/** `[at, cols, rows]` triples, or null when any entry is not one. */
+function replaySizes(
+  raw: unknown,
+): { at: number; cols: number; rows: number }[] | null {
+  if (!Array.isArray(raw)) return null;
+  const sizes = [];
+  for (const entry of raw) {
+    if (
+      !Array.isArray(entry) ||
+      entry.length !== 3 ||
+      !entry.every((n) => Number.isSafeInteger(n) && n >= 0)
+    ) {
+      return null;
+    }
+    const [at, cols, rows] = entry as number[];
+    sizes.push({ at, cols, rows });
+  }
+  return sizes;
+}
+
 function toFrame(message: unknown): ServerFrame | null {
   // By tag, not `instanceof`: a buffer from another realm is still bytes.
   if (Object.prototype.toString.call(message) === "[object ArrayBuffer]") {
@@ -142,8 +324,54 @@ function toFrame(message: unknown): ServerFrame | null {
   if (m.replay === "begin" && typeof m.truncated === "boolean") {
     return { kind: "replay-begin", truncated: m.truncated };
   }
+  if (m.replay === "sizes") {
+    const sizes = replaySizes((message as { sizes?: unknown }).sizes);
+    return sizes ? { kind: "replay-sizes", sizes } : null;
+  }
   if (m.replay === "end") return { kind: "replay-end" };
   return null;
+}
+
+function badReplaySize(message: unknown): string {
+  const raw = (message as { sizes?: unknown }).sizes;
+  const entries = Array.isArray(raw) ? raw : [raw];
+  const index = Array.isArray(raw)
+    ? entries.findIndex(
+        (entry) =>
+          !Array.isArray(entry) ||
+          entry.length !== 3 ||
+          !entry.every((n) => Number.isSafeInteger(n) && n >= 0),
+      )
+    : 0;
+  const short = shortReplayValue(entries[index]);
+  return `Resize history entry ${index} could not be read: ${short}. Earlier output may wrap differently; the terminal is still connected.`;
+}
+
+function shortReplayValue(value: unknown): string {
+  const preview = (v: unknown, depth: number): string => {
+    if (typeof v === "string") {
+      return `${JSON.stringify(clean(v.slice(0, 120)))}${v.length > 120 ? "…" : ""}`;
+    }
+    if (v === null) return "null";
+    if (Array.isArray(v)) {
+      if (depth === 2) return "[…]";
+      const parts = [];
+      for (let i = 0; i < Math.min(v.length, 4); i++) {
+        parts.push(preview(v[i], depth + 1));
+      }
+      if (v.length > 4) parts.push("…");
+      return `[${parts.join(",")}]`;
+    }
+    if (typeof v === "object") return "{…}";
+    if (typeof v === "number" || typeof v === "boolean") return String(v);
+    return typeof v;
+  };
+  try {
+    const text = preview(value, 0);
+    return text.length > 120 ? `${text.slice(0, 120)}…` : text;
+  } catch {
+    return "unreadable value";
+  }
 }
 
 function clean(text: string): string {
@@ -214,6 +442,7 @@ export function desktopSession(device: string): {
   // being live is not enough: until the attach over it has answered, nothing
   // the desktop prints reaches this view.
   let streaming = false;
+  let drawn = false;
   const streamingListeners = new Set<(streaming: boolean) => void>();
   const setStreaming = (next: boolean) => {
     if (next === streaming) return;
@@ -225,6 +454,7 @@ export function desktopSession(device: string): {
     if (state === "closed") return;
     state = "closed";
     setStreaming(false);
+    takeDownHoldBand();
     if (resend !== null) clearTimeout(resend);
     resend = null;
     if (offline !== null) clearTimeout(offline);
@@ -267,22 +497,76 @@ export function desktopSession(device: string): {
 
   /**
    * No count in the notice: a queued chunk is one keystroke or a whole paste,
-   * so any number would be wrong for one of them. A drop the link caused is
-   * said where the link is, never in the grid, and names the terminal by its
-   * tab's name: the band sits above every terminal the phone mirrors.
+   * so any number would be wrong for one of them. Every drop is said in the
+   * band above the terminal, never in its grid: text in the grid sits under
+   * the cover, faint and cut off, and reads as the shell's own output (Rule
+   * Zero). It names the terminal, and goes when the person moves to another
+   * one (DL-685 item 5).
    */
-  const dropWaiting = (why: string, place: "grid" | "link" = "grid") => {
+  const dropWaiting = (why: string) => {
+    sayDropped(`${notSent()}: ${why}.`);
+  };
+
+  const notSent = () =>
+    `Typing in ${ptyId === null ? "the terminal" : sessionName(ptyId)} was not sent`;
+
+  /** Empties the queue and says `text` for it; false when nothing was held. */
+  const sayDropped = (text: string): boolean => {
     const dropped = waiting.length;
     waiting.length = 0;
     waitedMs = 0;
     forgetWaitForLink();
-    if (dropped === 0) return;
-    if (place === "link") {
-      sayLinkNotice(
-        `pty:${ptyId}`,
-        `Typing in ${ptyId === null ? "the terminal" : sessionName(ptyId)} was not sent: ${why}.`,
-      );
-    } else notice(`${why}; your typing was not sent`);
+    if (dropped === 0) return false;
+    sayTerminalNotice(`pty:${ptyId}`, text, null);
+    return true;
+  };
+
+  /**
+   * The band line for typing another device's hold outlasted. It says the
+   * refusal standing on the terminal, the one the cover over it says, and
+   * lives exactly as long: two clocks would let the band say "Try again."
+   * over a cover that says nothing, or the other way round. It goes once that
+   * refusal stops being true: its hold is up, typing went through, or the
+   * computer that held it went away (a quit, a relaunch).
+   */
+  let holdBand: { text: string; off: () => void } | null = null;
+  const dropBand = (band: { text: string; off: () => void }, pty: number) => {
+    if (holdBand === band) holdBand = null;
+    band.off();
+    unsayTerminalNotice(`pty:${pty}`, band.text);
+  };
+  const takeDownHoldBand = () => {
+    if (ptyId === null) return;
+    if (holdBand !== null) dropBand(holdBand, ptyId);
+    clearHeldRefusal(ptyId);
+  };
+  const sayHoldBand = (refusal: string) => {
+    takeDownHoldBand();
+    if (ptyId === null) return;
+    const pty = ptyId;
+    const words = refusalText(refusal);
+    if (!sayDropped(`${notSent()}. ${words}`)) return;
+    const band = { text: `${notSent()}. ${words}`, off: () => {} };
+    holdBand = band;
+    band.off = onHeldRefusals(() => {
+      if (holdBand !== band) return;
+      const now = heldRefusal(pty);
+      if (now === null) {
+        dropBand(band, pty);
+        return;
+      }
+      // A newer refusal on the same terminal: the band says it, unless the
+      // person already dismissed the band.
+      const text = `${notSent()}. ${now}`;
+      if (text === band.text) return;
+      if (!linkNotices().includes(band.text)) {
+        dropBand(band, pty);
+        return;
+      }
+      band.text = text;
+      sayTerminalNotice(`pty:${pty}`, text, null);
+    });
+    standHeldRefusal(pty, refusal, words);
   };
 
   /**
@@ -297,14 +581,12 @@ export function desktopSession(device: string): {
     if (!limitKnown) {
       dropWaiting(
         "the link went away before the desktop said how long to hold typing",
-        "link",
       );
       return;
     }
     if (waitLimitMs === null) {
       dropWaiting(
         "the link went away, and the desktop sets no time to hold typing for",
-        "link",
       );
       return;
     }
@@ -312,7 +594,6 @@ export function desktopSession(device: string): {
     const away = () =>
       dropWaiting(
         `the link was away longer than the ${Math.round(limit / 1000)}s the desktop holds typing for`,
-        "link",
       );
     if (pastWaitLimit(waitedMs, limit)) {
       away();
@@ -366,6 +647,8 @@ export function desktopSession(device: string): {
         sending = false;
         waiting.shift();
         waitedMs = 0;
+        // Typing went in, so no hold stands between this device and the shell.
+        takeDownHoldBand();
         // The link may have gone away under this write, arming the clock over
         // a queue this shift just emptied. Nothing is held now, so the window
         // ends here rather than charging its remainder to the next keystroke.
@@ -403,15 +686,19 @@ export function desktopSession(device: string): {
           }, wait);
           return;
         }
-        const waited = waitedMs;
         if (wait !== null) {
-          dropWaiting(
-            `${heldByOther(refusal) ?? "someone else"} has been typing for ${Math.round(waited / 1000)}s`,
-          );
+          sayHoldBand(refusal);
           return;
         }
         waiting.length = 0;
         waitedMs = 0;
+        // The computer no longer has this terminal. Raised alone: the pane
+        // closes as any closed terminal's does, in its own words, never this
+        // raw line (DL-686 item 2).
+        if (isPtyGone(refusal)) {
+          emit("error", new ConnectionError("rejected", refusal));
+          return;
+        }
         // Painted into the grid AND raised: a refusal that is not a wait
         // clears nothing by itself, so it must reach the user as an error.
         notice(`typing refused: ${refusal}`);
@@ -431,6 +718,8 @@ export function desktopSession(device: string): {
     if (sessionId === null) return;
     setStreaming(false);
     let next = 0;
+    let replaying = false;
+    const replayNotices: string[] = [];
     const held = new Map<number, ChannelMessage | ChannelEnd>();
     const receive = (raw: ChannelMessage | ChannelEnd) => {
       if (state !== "attached" || gen !== generation) return;
@@ -446,6 +735,16 @@ export function desktopSession(device: string): {
         }
         const frame = toFrame(r.message);
         if (frame === null) {
+          if (
+            typeof r.message === "object" &&
+            r.message !== null &&
+            (r.message as { replay?: unknown }).replay === "sizes"
+          ) {
+            const warning = badReplaySize(r.message);
+            if (replaying) replayNotices.push(warning);
+            else notice(warning);
+            continue;
+          }
           fail(
             new ConnectionError(
               "protocol",
@@ -454,9 +753,15 @@ export function desktopSession(device: string): {
           );
           return;
         }
+        if (frame.kind === "output" && frame.data.length > 0) drawn = true;
         // The first frame may overtake the attach's own reply.
         setStreaming(true);
+        if (frame.kind === "replay-begin") replaying = true;
         emit("frame", frame);
+        if (frame.kind === "replay-end") {
+          replaying = false;
+          for (const warning of replayNotices.splice(0)) notice(warning);
+        }
       }
     };
 
@@ -517,6 +822,9 @@ export function desktopSession(device: string): {
         if (status !== "live") {
           linkLive = false;
           setStreaming(false);
+          // The holder's computer went away with the link: a quit or a
+          // relaunch ends every hold it kept.
+          takeDownHoldBand();
           // The clock is the head keystroke's, so it starts where `flush`
           // starts it: when something is queued into an away link. An absence
           // with an empty queue held nothing, and charging it would spend the
@@ -551,6 +859,9 @@ export function desktopSession(device: string): {
     },
     get streaming() {
       return streaming;
+    },
+    get drawn() {
+      return drawn;
     },
     onStreaming(fn) {
       streamingListeners.add(fn);

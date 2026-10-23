@@ -162,7 +162,7 @@ mod tests {
                          app/,\"role\",\"rule\"\n```\nmore prose\n";
 
     fn workspace_root() -> std::path::PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
+        Path::new(crate::test_package_dir())
             .parent()
             .expect("xtask sits one level below the workspace root")
             .to_path_buf()

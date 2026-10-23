@@ -91,4 +91,9 @@ export class DormantRing {
   byteLength(): number {
     return this.total;
   }
+
+  /** Bytes were dropped to stay within the cap since the last drain. */
+  get cut(): boolean {
+    return this.overflowed;
+  }
 }

@@ -19,7 +19,8 @@ const NERD_FONT_CANDIDATES = [
   "Hasklug Nerd Font",
 ];
 
-const FALLBACK_CHAIN = '"JetBrains Mono", SFMono-Regular, Menlo, monospace';
+const FALLBACK_CHAIN =
+  'ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace';
 
 let detected: string | null = null;
 let detecting: Promise<string> | null = null;
@@ -40,28 +41,18 @@ function installed(family: string): Promise<boolean> {
 }
 
 /**
- * Settles the auto-detected code face before anything draws with it: the
- * bundled face's two weights, and which installed Nerd Font a blank Code font
- * means. A terminal sized before this settles is sized for the wrong face.
+ * Settles which installed Nerd Font a blank Code font means before anything
+ * draws with it. A terminal sized before this settles uses the wrong face.
  */
 export function ensureMonoFontsLoaded(): Promise<void> {
   if (monoReady) return monoReady;
-  const bundled =
-    typeof document === "undefined" || !document.fonts?.load
-      ? Promise.resolve()
-      : Promise.allSettled([
-          document.fonts.load('400 14px "JetBrains Mono"'),
-          document.fonts.load('700 14px "JetBrains Mono"'),
-        ]).then(() => undefined);
-  monoReady = Promise.all([bundled, detectMonoFontFamily()]).then(
-    () => undefined,
-  );
+  monoReady = detectMonoFontFamily().then(() => undefined);
   return monoReady;
 }
 
 /**
  * The stack for a typed face. Blank means the detected Nerd Font; until that
- * is known it is the bundled chain, never a guess at an installed one.
+ * is known it is the system chain, never a guess at an installed one.
  */
 export function resolveFontFamily(userInput: string): string {
   const name = userInput.trim();
@@ -84,7 +75,7 @@ export async function hasNerdFont(): Promise<boolean> {
 /**
  * The General code font for a style built once and never rebuilt, such as a
  * CodeMirror theme: the CSS variable follows a changed setting, and the
- * bundled chain stands in until a window has written it.
+ * system chain stands in until a window has written it.
  */
 export function codeFontStack(): string {
   return `var(--code-font-family, ${FALLBACK_CHAIN})`;
@@ -92,7 +83,7 @@ export function codeFontStack(): string {
 
 /**
  * The first installed Nerd Font, in the candidates' order, as a full stack;
- * the bundled chain when none is installed. Asked once per window.
+ * the system chain when none is installed. Asked once per window.
  */
 export function detectMonoFontFamily(): Promise<string> {
   if (detecting) return detecting;

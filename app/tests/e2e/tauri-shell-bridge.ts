@@ -73,8 +73,16 @@ export interface WindowRequest {
   readonly url?: string;
 }
 
+/** Attachment calls keep the real backend's folder rules and upload protocol. */
+export const ATTACHMENT_ROUTES: Record<string, string> = {
+  hylla_attachment_place: "GET /attachment_place",
+  hylla_attachment_place_choose: "POST /attachment_place_choose",
+  hylla_attachment_save: "POST /attachment_save",
+};
+
 /** Every `hylla_*` command the board issues, mapped to its HTTP route. */
 export const KANBAN_ROUTES: Record<string, string> = {
+  ...ATTACHMENT_ROUTES,
   hylla_kanban_board: "GET /kanban_board",
   hylla_kanban_board_mark: "GET /kanban_board_mark",
   hylla_kanban_board_since: "POST /kanban_board_since",
@@ -189,9 +197,13 @@ export async function windowRequests(page: Page): Promise<WindowRequest[]> {
  * `isTauriRuntime()` and routes the Hylla client onto the `invoke` leg, it also
  * bridges the caller's `hylla_*` commands onto the devserver's own HTTP routes.
  *
- * A TRANSPORT shim, never a data fixture: every byte comes from the live
- * backend, and an unmapped `hylla_*` command REJECTS so the bridge can never
- * silently answer `null` for a call it does not implement.
+ * A TRANSPORT shim for `hylla_*` commands: every byte of a mapped one comes
+ * from the live backend, and an unmapped `hylla_*` command REJECTS, so the
+ * bridge never silently answers `null` for a `hylla_*` call it does not
+ * implement. The desktop-only commands below it answer in the desktop's own
+ * shape for a page that starts no shell and opens no project. Any OTHER
+ * command it does not name still answers `null`, which a real desktop never
+ * sends for most of them.
  *
  * @param routes one entry per `hylla_*` command the surface under test issues,
  *   receiving the invoke args and the `http` helpers bound to the backend.
@@ -240,6 +252,27 @@ export async function installTauriShellBridge(
               String(v),
             );
       };
+      const answer = async (res: Response, path: string) => {
+        if (!res.ok) {
+          const text = await res.text();
+          let body: unknown;
+          try {
+            body = JSON.parse(text);
+          } catch {
+            throw new Error(`${res.status} ${path}: ${text}`);
+          }
+          // Tauri rejects with the refusal object, not an HTTP status string.
+          // The client needs its typed flags to offer the folder picker.
+          if (
+            typeof body === "object" &&
+            body !== null &&
+            typeof (body as { error?: unknown }).error === "string"
+          )
+            throw body;
+          throw new Error(`${res.status} ${path}: ${text}`);
+        }
+        return res.status === 204 ? null : res.json();
+      };
       const call = async (spec: string, args: Record<string, unknown>) => {
         const [verb, path, only] = spec.split(" ");
         const url = new URL(path, `http://${base}`);
@@ -259,8 +292,7 @@ export async function installTauriShellBridge(
                 : { "content-type": "application/json" },
             body: body === undefined ? undefined : JSON.stringify(body),
           });
-          if (!res.ok) throw new Error(`${res.status} ${path}`);
-          return res.status === 204 ? null : res.json();
+          return answer(res, path);
         }
         let query: Record<string, unknown> = args;
         if (only !== undefined) {
@@ -277,8 +309,7 @@ export async function installTauriShellBridge(
         }
         toQuery(url, query);
         const res = await fetch(url);
-        if (!res.ok) throw new Error(`${res.status} ${path}`);
-        return res.json();
+        return answer(res, path);
       };
 
       // Recorded rather than refused, so a spec can prove the app asked for
@@ -320,8 +351,34 @@ export async function installTauriShellBridge(
       const bellKept = new Map<string, Record<string, unknown>>();
       w.__TAURI_INTERNALS__.invoke = async (
         cmd: string,
-        args: Record<string, unknown>,
+        payload:
+          | Record<string, unknown>
+          | Uint8Array<ArrayBuffer>
+          | ArrayBuffer = {},
+        options?: { headers?: HeadersInit },
       ) => {
+        if (cmd === "hylla_attachment_save" && table[cmd] !== undefined) {
+          if (
+            !(payload instanceof Uint8Array || payload instanceof ArrayBuffer)
+          )
+            throw new Error("e2e bridge: attachment_save requires raw bytes");
+          // SAVE_PART_HEADER in src/lib/hylla/client.ts, also PART_HEADER on
+          // the desktop: the HTTP leg carries this same JSON in its query.
+          const part = new Headers(options?.headers).get("x-hylla-part");
+          if (part === null)
+            throw new Error("e2e bridge: attachment_save needs x-hylla-part");
+          const url = new URL("/attachment_save", `http://${base}`);
+          url.searchParams.set("part", part);
+          const res = await fetch(url, {
+            method: "POST",
+            headers: { "content-type": "application/octet-stream" },
+            body: payload,
+          });
+          return answer(res, "/attachment_save");
+        }
+        if (payload instanceof Uint8Array || payload instanceof ArrayBuffer)
+          throw new Error(`e2e bridge: ${cmd} has no raw-byte route`);
+        const args = payload;
         const spec = table[cmd];
         if (spec !== undefined) return call(spec, args ?? {});
         const fromStore = appStore(cmd, args ?? {});
@@ -342,10 +399,46 @@ export async function installTauriShellBridge(
           // What the desktop answers everywhere but Windows.
           case "wsl_list_distros":
             return [];
+          // `WatchLeaseResponse` (src/modules/explorer/lib/watch.ts): the
+          // desktop takes every watch asked for and lets each go when asked.
+          case "fs_watch_add":
+            return {
+              outcomes: (
+                args.leaseRequests as Array<{
+                  requestId: string;
+                  leaseId: string;
+                  path: string;
+                }>
+              ).map((r) => ({
+                requestId: r.requestId,
+                leaseId: r.leaseId,
+                status: "accepted",
+                canonical: r.path,
+                message: null,
+              })),
+            };
+          case "fs_watch_remove":
+            return {
+              outcomes: (
+                (args.leaseReleases as Array<{ leaseId: string }>) ?? []
+              ).map((r) => ({
+                requestId: null,
+                leaseId: r.leaseId,
+                status: "accepted",
+                canonical: null,
+                message: null,
+              })),
+            };
           // This page starts no shell (`pty_open` answers null below), so the
           // terminal service the bridge stands in for holds none.
           case "pty_sessions":
             return [];
+          // `Detached` in src-tauri/src/modules/pty/mod.rs: no shell is live
+          // and none was closed. `stopped` is the desktop's word when it
+          // cannot tell a restart, and here there is nothing to tell.
+          case "pty_detach_all":
+          case "pty_shells_read":
+            return { live: [], closed: [], ended: "stopped" };
           case "plugin:window|get_all_windows":
             return ["main", ...windowRequests.map((r) => r.label)];
           case "plugin:webview|create_webview_window": {

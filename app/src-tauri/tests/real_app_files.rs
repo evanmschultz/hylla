@@ -17,6 +17,16 @@
 
 mod real_app;
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_files_local_pdf_draws_in_the_embedded_desktop() {
+    real_app::run_specs(
+        "real_app_files_local_pdf_draws_in_the_embedded_desktop",
+        &["tests/real-app/local-pdf.test.ts"],
+    )
+    .await;
+}
+
 /// The specs this test runs, relative to `app/`. A spec that takes the app's
 /// focus or windows, or changes its text size, gets an app of its own
 /// (`real_app_terminals`, `real_app_type_look`).

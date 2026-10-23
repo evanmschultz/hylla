@@ -1,5 +1,12 @@
 # The shipped DEFAULT builtin-tool deny set for an omp route.
 #
+# A READABLE COPY of the shipped `omp-default` deny set. Hylla never reads this
+# file: a route names a deny set in `deny_set_ref`, and Hylla resolves the name
+# from settings.db, seeded from `crates/hylla-settings/seed/deny_sets.json`, the
+# one source. Editing this file changes no agent; `claude-default.toml` says how
+# to store your own. A test in `hylla-harness` (deny.rs) holds this copy to the
+# seed.
+#
 # Rendered into the generated `config.yml` as `tools.approval.<name> = deny`.
 # omp has no per-tool REMOVAL surface, so a denied tool stays advertised to the
 # model and only its CALL fails closed — this buys nothing for context

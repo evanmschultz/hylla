@@ -1,5 +1,6 @@
-import { expect, type Page, type TestInfo, test } from "@playwright/test";
+import type { Page, TestInfo } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, test } from "./strict-page";
 
 /**
  * TEXT IN THE PHONE TERMINAL SELECTS AS TEXT DOES EVERYWHERE ON THE PHONE, in

@@ -299,22 +299,30 @@ pub enum InputError {
 
 /// Writes all of `bytes` to the shell. The timeout counts from the last byte
 /// the shell took, so a slow but reading shell is never cut off.
-pub fn write_input(
-    master: &mut File,
+pub fn write_input(master: &mut File, bytes: &[u8], timeout: Duration) -> Result<(), InputError> {
+    write_input_with(master, bytes, timeout, Instant::now, |master, deadline| {
+        wait(master.as_fd(), libc::POLLOUT, Some(deadline))
+    })
+}
+
+fn write_input_with<W: Write>(
+    master: &mut W,
     mut bytes: &[u8],
     timeout: Duration,
+    mut now: impl FnMut() -> Instant,
+    mut ready: impl FnMut(&mut W, Instant) -> io::Result<bool>,
 ) -> Result<(), InputError> {
-    let mut deadline = Instant::now() + timeout;
+    let mut deadline = now() + timeout;
     while !bytes.is_empty() {
         match master.write(bytes) {
             Ok(0) => return Err(InputError::Io(io::ErrorKind::WriteZero.into())),
             Ok(n) => {
                 bytes = &bytes[n..];
-                deadline = Instant::now() + timeout;
+                deadline = now() + timeout;
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                if !wait(master.as_fd(), libc::POLLOUT, Some(deadline)).map_err(InputError::Io)? {
+                if !ready(master, deadline).map_err(InputError::Io)? {
                     return Err(InputError::Stalled {
                         undelivered: bytes.len(),
                     });
@@ -581,78 +589,82 @@ mod tests {
         );
     }
 
-    /// How much input a raw PTY queues before refusing more. It differs by
-    /// kernel (measured: about 1 KiB on macOS, 18 KiB on Linux), so a test
-    /// that must outlast the queue sizes its input from this.
-    fn raw_input_queue() -> usize {
-        let (master, slave) = open_pty(80, 24).expect("openpty");
-        // SAFETY: termios calls on a descriptor this test owns, into a zeroed
-        // live local.
-        unsafe {
-            let mut t: libc::termios = std::mem::zeroed();
-            assert_eq!(libc::tcgetattr(slave.as_raw_fd(), &mut t), 0, "tcgetattr");
-            libc::cfmakeraw(&mut t);
-            assert_eq!(
-                libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &t),
-                0,
-                "tcsetattr"
-            );
-        }
-        set_nonblocking(master.as_raw_fd()).expect("nonblocking");
-        let mut master = File::from(master);
-        let mut queued = 0;
-        loop {
-            match master.write(&[b'a'; 256]) {
-                Ok(n) => queued += n,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return queued,
-                Err(e) => panic!("filling the PTY: {e}"),
-            }
-        }
-    }
-
-    /// The timeout bounds a shell that takes nothing, never one that is slow:
-    /// this shell takes a little input every 100ms, so the whole write lasts
-    /// several timeouts and must still arrive whole.
-    ///
-    /// Each read is 1 KiB because Linux frees room in the queue a kernel
-    /// buffer at a time, not per byte read: measured, 256-byte reads at this
-    /// pace leave a writer waiting past the timeout between two frees.
+    /// Script only the OS write/readiness boundary; the production loop must
+    /// renew its inactivity deadline without relying on reader scheduling.
     #[test]
     fn input_a_slow_but_reading_shell_takes_is_never_cut_off() {
-        let Pty {
-            mut master,
-            mut child,
-        } = spawn(&run(&[
-            "/bin/sh",
-            "-c",
-            "stty raw -echo; echo ready; \
-             while :; do dd bs=1024 count=1 of=/dev/null 2>/dev/null; sleep 0.1; done",
-        ]))
-        .expect("spawn");
-        let mut seen = Vec::new();
-        let mut buf = [0u8; 256];
-        while !String::from_utf8_lossy(&seen).contains("ready") {
-            let n = read_output(&mut master, &mut buf).expect("read");
-            assert!(n > 0, "the shell ended early");
-            seen.extend_from_slice(&buf[..n]);
+        use std::cell::Cell;
+
+        struct Reader {
+            blocked: bool,
+            received: Vec<u8>,
         }
+        impl Write for Reader {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if self.blocked {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                self.blocked = true;
+                self.received.push(bytes[0]);
+                Ok(1)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let start = Instant::now();
+        let clock = Cell::new(start);
         let timeout = Duration::from_millis(400);
-        // 16 KiB past what the queue holds is at least 16 of the shell's
-        // reads, several timeouts at its pace.
-        let input = vec![b'a'; raw_input_queue() + 16 * 1024];
-        let started = Instant::now();
-        let result = write_input(&mut master, &input, timeout);
-        let took = started.elapsed();
-        child.kill().expect("kill");
-        child.wait().expect("reap");
-        assert!(
-            result.is_ok(),
-            "a shell still reading was cut off after {took:?}: {result:?}"
-        );
-        assert!(
-            took > timeout * 2,
-            "the write took {took:?}, so it never outlasted the timeout and proves nothing"
-        );
+        let mut reader = Reader {
+            blocked: true,
+            received: Vec::new(),
+        };
+        let input = b"slow input arrives whole";
+        let mut waits = 0;
+        write_input_with(
+            &mut reader,
+            input,
+            timeout,
+            || clock.get(),
+            |reader, deadline| {
+                assert_eq!(deadline, clock.get() + timeout);
+                clock.set(clock.get() + Duration::from_millis(300));
+                reader.blocked = false;
+                waits += 1;
+                Ok(true)
+            },
+        )
+        .expect("every wait permits progress before its deadline");
+        assert_eq!(reader.received, input);
+        assert_eq!(waits, input.len());
+        assert!(clock.get().duration_since(start) > timeout * 2);
+    }
+
+    #[test]
+    fn input_resumes_when_the_real_pty_reader_drains_it() {
+        let (master, slave) = open_pty(80, 24).expect("openpty");
+        // SAFETY: termios acts only on this test's live slave descriptor.
+        unsafe {
+            let mut mode: libc::termios = std::mem::zeroed();
+            assert_eq!(libc::tcgetattr(slave.as_raw_fd(), &mut mode), 0);
+            libc::cfmakeraw(&mut mode);
+            assert_eq!(libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &mode), 0);
+        }
+        set_nonblocking(master.as_raw_fd()).expect("nonblocking");
+        let input: Vec<u8> = (0..64 * 1024).map(|n| (n % 251) as u8).collect();
+        let expected = input.clone();
+        let (ready, started) = std::sync::mpsc::sync_channel(0);
+        let reader = thread::spawn(move || {
+            let mut slave = File::from(slave);
+            ready.send(()).expect("reader ready");
+            let mut received = vec![0; expected.len()];
+            std::io::Read::read_exact(&mut slave, &mut received).expect("read whole input");
+            assert_eq!(received, expected);
+        });
+        started.recv().expect("reader ready before writing");
+        let mut master = File::from(master);
+        write_input(&mut master, &input, Duration::from_millis(400)).expect("real PTY progress");
+        reader.join().expect("reader completed");
     }
 
     #[test]

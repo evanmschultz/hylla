@@ -1,6 +1,7 @@
-import { expect, type Page, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import type { Result } from "axe-core";
 import { AxeBuilder } from "./a11y-scan";
+import { expect, test } from "./strict-page";
 
 /**
  * About & licences, rendered. Layout and keyboard focus are properties jsdom
@@ -307,7 +308,13 @@ async function lengthenAlerts(page: Page, scope: string): Promise<number> {
   }, LONG);
 }
 
-test("every alert on the page wraps a long message", async ({ page }) => {
+test("every alert on the page wraps a long message", async ({
+  page,
+  browserErrors,
+}) => {
+  browserErrors.expect(
+    /^Failed to load resource: the server responded with a status of 500 \(Internal Server Error\)$/,
+  );
   // An error message is whatever the failure says, so each alert must hold
   // any length. Every error the page can show is raised at once here.
   await installSettingsShell(page, { error: "permission denied" });

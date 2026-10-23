@@ -1,0 +1,183 @@
+{
+  "suites": [
+    {
+      "title": "flake-probe.spec.ts",
+      "file": "flake-probe.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "flake probe",
+          "file": "flake-probe.spec.ts",
+          "line": 8,
+          "column": 6,
+          "specs": [
+            {
+              "title": "times out on its first run only",
+              "ok": false,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 3000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "desktop-1280x800",
+                  "projectName": "desktop-1280x800",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "timedOut",
+                      "duration": 3003,
+                      "error": {
+                        "message": "\u001b[31mTest timeout of 3000ms exceeded.\u001b[39m",
+                        "stack": "\u001b[31mTest timeout of 3000ms exceeded.\u001b[39m"
+                      },
+                      "errors": [
+                        {
+                          "message": "\u001b[31mTest timeout of 3000ms exceeded.\u001b[39m"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-20T10:52:21.075Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "/checkout/app/test-results/run-2026-10-20T10-51-42-904Z/flake-probe-flake-probe-times-out-on-its-first-run-only-desktop-1280x800/error-context.md"
+                        },
+                        {
+                          "name": "trace",
+                          "contentType": "application/zip",
+                          "path": "/checkout/app/test-results/run-2026-10-20T10-51-42-904Z/flake-probe-flake-probe-times-out-on-its-first-run-only-desktop-1280x800/trace.zip"
+                        }
+                      ]
+                    }
+                  ],
+                  "status": "unexpected"
+                }
+              ],
+              "id": "6da8a8282a40462416a0-2fffe3ba067d32aae59a",
+              "file": "flake-probe.spec.ts",
+              "line": 9,
+              "column": 3
+            },
+            {
+              "title": "control fails by a wrong value",
+              "ok": false,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "desktop-1280x800",
+                  "projectName": "desktop-1280x800",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 1,
+                      "status": "failed",
+                      "duration": 5,
+                      "error": {
+                        "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m3\u001b[39m\nReceived: \u001b[31m2\u001b[39m",
+                        "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m3\u001b[39m\nReceived: \u001b[31m2\u001b[39m\n    at /checkout/app/tests/e2e/flake-probe.spec.ts:26:19",
+                        "location": {
+                          "file": "/checkout/app/tests/e2e/flake-probe.spec.ts",
+                          "column": 19,
+                          "line": 26
+                        },
+                        "snippet": "  24 |     );\n  25 |     expect(baseURL).toBeTruthy();\n> 26 |     expect(1 + 1).toBe(3);\n     |                   ^\n  27 |   });\n  28 |\n  29 |   test(\"times out on every run\", async ({ baseURL }, testInfo) => {"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "/checkout/app/tests/e2e/flake-probe.spec.ts",
+                            "column": 19,
+                            "line": 26
+                          },
+                          "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m3\u001b[39m\nReceived: \u001b[31m2\u001b[39m\n\n  24 |     );\n  25 |     expect(baseURL).toBeTruthy();\n> 26 |     expect(1 + 1).toBe(3);\n     |                   ^\n  27 |   });\n  28 |\n  29 |   test(\"times out on every run\", async ({ baseURL }, testInfo) => {\n    at /checkout/app/tests/e2e/flake-probe.spec.ts:26:19"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-20T10:52:21.077Z",
+                      "annotations": [],
+                      "attachments": [],
+                      "errorLocation": {
+                        "file": "/checkout/app/tests/e2e/flake-probe.spec.ts",
+                        "column": 19,
+                        "line": 26
+                      }
+                    }
+                  ],
+                  "status": "unexpected"
+                }
+              ],
+              "id": "6da8a8282a40462416a0-ebad5009423a8ee0e257",
+              "file": "flake-probe.spec.ts",
+              "line": 21,
+              "column": 3
+            },
+            {
+              "title": "times out on every run",
+              "ok": false,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 3000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "desktop-1280x800",
+                  "projectName": "desktop-1280x800",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 2,
+                      "status": "timedOut",
+                      "duration": 3003,
+                      "error": {
+                        "message": "\u001b[31mTest timeout of 3000ms exceeded.\u001b[39m",
+                        "stack": "\u001b[31mTest timeout of 3000ms exceeded.\u001b[39m"
+                      },
+                      "errors": [
+                        {
+                          "message": "\u001b[31mTest timeout of 3000ms exceeded.\u001b[39m"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-20T10:52:21.078Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "unexpected"
+                }
+              ],
+              "id": "6da8a8282a40462416a0-1af6f54420206b18b30d",
+              "file": "flake-probe.spec.ts",
+              "line": 29,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-10-20T10:51:44.073Z",
+    "duration": 40090.312,
+    "expected": 0,
+    "skipped": 0,
+    "unexpected": 3,
+    "flaky": 0
+  }
+}

@@ -3,7 +3,11 @@
 import { renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { Tab, TerminalTab } from "./useTabs";
-import { type ShellFolders, useWorkspaceCwd } from "./useWorkspaceCwd";
+import {
+  type ShellFolders,
+  terminalTabCwd,
+  useWorkspaceCwd,
+} from "./useWorkspaceCwd";
 
 const HOME = "/Users/me";
 const PROJECT = "/Users/me/code/hylla/main";
@@ -30,6 +34,36 @@ const service = (
     t.cwd ??
     (t.remote === undefined ? null : (folders[t.remote.sessionId] ?? null)),
   latest,
+});
+
+// F7: a tab given a running shell, after a relaunch or from a phone, hears no
+// folder report until its shell's next prompt; the footer names the folder
+// the terminal service reports for that shell, never "no directory".
+describe("the folder a terminal tab's footer names", () => {
+  const restored: TerminalTab = {
+    id: 5,
+    spaceId: "s",
+    kind: "terminal",
+    title: "zsh",
+    paneTree: { kind: "leaf", id: 50, pty: 4 },
+    activeLeafId: 50,
+  };
+  const reported: ShellFolders = {
+    folderOf: (t) => (t.id === 5 ? PROJECT : null),
+    latest: null,
+  };
+
+  it("is the service's report for a shell that has not said its folder yet", () => {
+    expect(terminalTabCwd(restored, reported)).toBe(PROJECT);
+  });
+
+  it("is the pane's own report once the shell gives one", () => {
+    const told: TerminalTab = {
+      ...restored,
+      paneTree: { kind: "leaf", id: 50, pty: 4, cwd: HOME },
+    };
+    expect(terminalTabCwd(told, reported)).toBe(HOME);
+  });
 });
 
 describe("the folder the person works in, on a phone mirroring the desktop", () => {

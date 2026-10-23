@@ -23,11 +23,6 @@ export type AgentSignal =
       agent: string | null;
       /** An `attention` that is the agent's idle prompt: nothing was asked. */
       idle: boolean;
-      /**
-       * The phone that opened the terminal, null for the desktop's. Only the
-       * desktop's windows see it; the phone link takes it off.
-       */
-      opener?: number[] | null;
     }
   | {
       id: number;

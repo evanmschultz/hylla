@@ -1,13 +1,7 @@
-import {
-  type CDPSession,
-  expect,
-  type Locator,
-  type Page,
-  type TestInfo,
-  test,
-} from "@playwright/test";
+import type { CDPSession, Locator, Page, TestInfo } from "@playwright/test";
 import { collectPageErrors } from "./console-collectors";
 import { picture } from "./picture";
+import { expect, test } from "./strict-page";
 import { installTauriStub } from "./tauri-stub";
 
 /**

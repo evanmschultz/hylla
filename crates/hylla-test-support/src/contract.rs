@@ -8673,7 +8673,7 @@ where
 /// (`CasDrift`), never close the in-flight working row into the committed band.
 /// The working row is planted through the port via `advance_working` (capability
 /// probe: an adapter without the working band returns early). Discriminates the
-/// re-landed [`crate::apply`] `close_open_node_window` clobber guard.
+/// re-landed `hylla_storage_sqlite::apply` `close_open_node_window` clobber guard.
 async fn plain_apply_rejects_committed_over_working_node_through_the_port<S, F, Fut>(mk: &F)
 where
     S: Storage,

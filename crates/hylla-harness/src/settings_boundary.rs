@@ -3,7 +3,7 @@
 //!
 //! ## Ownership split
 //!
-//! - **`hylla-harness` (here) owns [`HarnessProfile`](crate::profile::HarnessProfile)**: the
+//! - **`hylla-harness` (here) owns [`HarnessProfile`]**: the
 //!   Rust type, its `#[serde(deny_unknown_fields)]` shape, and structural validation
 //!   ([`HarnessProfile::validate`](crate::profile::HarnessProfile::validate)).
 //! - **`hylla-settings` owns the table**: the `settings.db` relational schema — relational

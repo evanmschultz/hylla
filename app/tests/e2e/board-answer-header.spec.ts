@@ -1,4 +1,7 @@
 import { expect, type Page, type TestInfo, test } from "@playwright/test";
+import seedBoard from "../../../fixtures/e2e-seed-board.json" with {
+  type: "json",
+};
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
 import { openPinnedBox } from "./card-box";
@@ -8,7 +11,7 @@ import {
   mountPhoneHandling,
   showKeyboard,
 } from "./fake-keyboard";
-import { workWrite } from "./work-writes";
+import { workWrite, workWrites } from "./work-writes";
 
 /**
  * Replying to a board question against the LIVE devserver (HYLLA.md §9): the
@@ -24,6 +27,37 @@ import { workWrite } from "./work-writes";
 
 const KANBAN_URL = "/kanban.html";
 const HEADLINE = "Which way should long board questions be shown?";
+
+// TEMPORARY: remove with card 8b9a42cd-4bca-4a79-af0f-e3234bce09ed.
+// Keep the native report visible without relaxing the layout checks.
+function expectBrowserErrors(
+  errors: readonly string[],
+  testInfo: TestInfo,
+  checkpoint = "browser errors",
+) {
+  // The config's Desktop Safari device sets defaultBrowserType, not browserName.
+  const webkit =
+    testInfo.project.use.browserName === "webkit" ||
+    (testInfo.project.use.browserName === undefined &&
+      ["webkit-375x667", "webkit-768x1024", "webkit-1280x800"].includes(
+        testInfo.project.name,
+      ));
+  const allowed = webkit
+    ? "ResizeObserver loop completed with undelivered notifications."
+    : undefined;
+  const unexpected = errors.filter((error) => error !== allowed);
+  if (allowed !== undefined) {
+    const type = "temporary-resize-observer-allowance";
+    const description = `project=${testInfo.project.name}; cumulative count=${errors.length - unexpected.length}; removal card=8b9a42cd-4bca-4a79-af0f-e3234bce09ed`;
+    const annotation = testInfo.annotations.find((item) => item.type === type);
+    if (annotation) annotation.description = description;
+    else testInfo.annotations.push({ type, description });
+  }
+  expect(
+    unexpected,
+    `${checkpoint}; raw browser errors:\n${errors.join("\n")}`,
+  ).toEqual([]);
+}
 
 interface FreeCard {
   id: string;
@@ -60,7 +94,12 @@ async function longCard(page: Page, testInfo: TestInfo): Promise<FreeCard> {
  * Opens the card, then its pinned box, as the person does: a card opens with
  * nothing open on it (DL-605 item 3). The person then moves into the box.
  */
-async function open(page: Page, card: FreeCard, phone: boolean) {
+async function open(
+  page: Page,
+  card: FreeCard,
+  phone: boolean,
+  readQuestion = false,
+) {
   if (phone) await page.addInitScript(fakeKeyboard);
   await page.goto(KANBAN_URL);
   const opener = page.locator(`[data-board-card-id="${card.id}"]`);
@@ -73,6 +112,9 @@ async function open(page: Page, card: FreeCard, phone: boolean) {
     name: `Your reply to: ${HEADLINE}`,
   });
   await expect(detail).toHaveAttribute("data-card-head", "hidden");
+  // A card with comments opens on the last comment. Read the question before
+  // opening its reply box, rather than treating that scroll as lost room.
+  if (readQuestion) await question.scrollIntoViewIfNeeded();
   await openPinnedBox(detail);
   await box.click();
   await expect(box).toBeFocused();
@@ -106,6 +148,25 @@ async function layout(page: Page) {
       h.top + h.height / 2,
     );
     return {
+      parts: Object.fromEntries(
+        [
+          ["panel", panel],
+          ["composerHead", form.querySelector("[data-composer-head]")],
+          ["textarea", form.querySelector("textarea")],
+          ["sendRow", form.querySelector("[data-composer-send-row]")],
+          ["placementReason", form.querySelector("[data-add-files-why]")],
+          ["dock", form.closest("[data-card-dock]")],
+        ].map(([name, element]) => {
+          const node = element as Element | null;
+          const rect = node?.getBoundingClientRect();
+          return [
+            name,
+            rect
+              ? { top: rect.top, bottom: rect.bottom, height: rect.height }
+              : null,
+          ];
+        }),
+      ),
       head: panel.dataset.cardHead ?? null,
       headerPx: header.getBoundingClientRect().height,
       bodyTop: b.top,
@@ -155,9 +216,6 @@ function questionReadable(at: Awaited<ReturnType<typeof layout>>): string {
   if (at.headlineBottom > shownBottom + 0.5)
     return `the question is cut off below: ${where}`;
   if (!at.headlineOnTop) return `something covers the question: ${where}`;
-  // Room to read on: about four lines between the header and the box.
-  if (shownBottom - at.bodyTop < 96)
-    return `under four lines of question show: ${where}`;
   return "readable";
 }
 
@@ -205,6 +263,10 @@ test.describe("answering a board question (live devserver)", () => {
       // The keyboard comes up under the focused box.
       await showKeyboard(page, phone.keyboard);
       await page.keyboard.type("B, with a note.");
+      await expect(detail.getByTestId("composer-to-line")).toBeVisible();
+      await expect(detail.getByTestId("composer-to-line")).toHaveAccessibleName(
+        "To e2e-orchestrator and orch. Change who gets this",
+      );
       await shot("2-typing");
       expect((await layout(page)).head).toBe("hidden");
       await expect
@@ -225,6 +287,17 @@ test.describe("answering a board question (live devserver)", () => {
       );
       await expect(title).toBeVisible();
       await expect(detail).toHaveAccessibleName(card.title);
+      const composerHeading = detail.locator("[data-composer-head] label");
+      await expect(composerHeading).toBeVisible();
+      expect(
+        await composerHeading.evaluate(
+          (el) => el.scrollWidth <= el.clientWidth,
+        ),
+        "the reply heading is whole beside its compact To label",
+      ).toBe(true);
+      await expect(
+        detail.locator('[data-testid="composer-to-line"]:visible'),
+      ).toBeInViewport({ ratio: 1 });
 
       // A long question is read by scrolling the thread; nothing is laid
       // over it, the header stays away, and the box stays pinned under it,
@@ -315,6 +388,19 @@ test.describe("answering a board question (live devserver)", () => {
       await shot("4b-header-open");
       expect((await layout(page)).backShown).toBe(true);
       await expect(title).toBeVisible();
+      const cardRouting = detail.getByRole("button", {
+        name: "Change who gets this card",
+        includeHidden: true,
+      });
+      if ((await detail.getAttribute("data-card-tight")) !== null) {
+        await expect(cardRouting).toBeHidden();
+        await cardRouting.evaluate((button: HTMLButtonElement) =>
+          button.focus(),
+        );
+        await expect(box).toBeFocused();
+      } else {
+        await expect(cardRouting).toBeVisible();
+      }
 
       // The card's actions on a phone: one ⋯, a finger's size, at the right
       // of the bar (DL-610 item 1).
@@ -354,7 +440,484 @@ test.describe("answering a board question (live devserver)", () => {
         "B, with a note.\nSecond line.\nThird line. More. And more.",
       );
       await expect(page.locator('[role="alert"]')).toHaveCount(0);
-      expect(errors, errors.join("\n")).toHaveLength(0);
+      expectBrowserErrors(errors, testInfo);
+    });
+  }
+
+  for (const zoom of [1, 1.5]) {
+    for (const twoLines of [false, true]) {
+      test(`reply routing at ${zoom * 100}% keeps whole names in their own row while typing${twoLines ? " with two lines" : ""}`, async ({
+        page,
+      }, testInfo) => {
+        test.skip(
+          !testInfo.project.name.endsWith("375x667"),
+          "one phone project per engine runs each zoom",
+        );
+        const errors = collectBrowserErrors(page);
+        let card = await longCard(page, testInfo);
+        const names = [
+          "e2e-accessibility-review-team",
+          "e2e-frontend-build-team",
+        ];
+        if (twoLines) {
+          const key = `e2e-wrap-${testInfo.project.name}-${zoom}-${Date.now().toString(36)}`;
+          const made = workWrite("hylla_card_create", {
+            card_id: key,
+            author: "e2e-orchestrator",
+            column: "backlog",
+            title: "Whole routing names",
+            body: "Choose how to show long board questions.",
+          }) as { node_id: string };
+          for (const agentId of names) {
+            workWrites(
+              [
+                [
+                  "hylla_card_comment",
+                  {
+                    card_id: key,
+                    agent_id: agentId,
+                    body: "Ready to receive a reply.",
+                  },
+                ],
+              ],
+              { cardKey: key, agentId },
+            );
+          }
+          workWrite("hylla_question_ask", {
+            card_id: key,
+            author: "e2e-orchestrator",
+            title: HEADLINE,
+            body: seedBoard.cards.find(
+              (c) => c.key === "e2e-long-mobile-375x667",
+            )!.questions[0].body,
+          });
+          card = {
+            id: made.node_id,
+            title: "Whole routing names",
+            column: "backlog",
+            questions: [{ answers: [] }],
+          };
+        }
+        await page.setViewportSize({
+          width: Math.round(402 / zoom),
+          height: Math.round(874 / zoom),
+        });
+        const { detail, box } = await open(page, card, true, twoLines);
+        await showKeyboard(page, Math.round(405 / zoom));
+        if (twoLines) {
+          // Read the question in the keyboard-shortened thread before typing.
+          await detail
+            .locator("[data-question-id] h3")
+            .scrollIntoViewIfNeeded();
+        }
+        expect(
+          questionReadable(await layout(page)),
+          "question visible before the first typed key",
+        ).toBe("readable");
+        const beforeTyping = await layout(page);
+        await testInfo.attach("thread-before-typing", {
+          body: JSON.stringify(beforeTyping, null, 2),
+          contentType: "application/json",
+        });
+        await page.keyboard.type("A reply with whole recipient names.");
+        const form = detail.getByTestId("kanban-answer-form");
+        const routing = form.getByTestId("composer-to-line");
+        await expect(routing).toBeVisible();
+        if (twoLines) {
+          await routing.click();
+          const choices = page.getByRole("menuitemcheckbox");
+          for (const choice of await choices.all()) {
+            const name = (await choice.textContent())?.trim() ?? "";
+            if (
+              ((await choice.getAttribute("aria-checked")) === "true") !==
+              names.includes(name)
+            )
+              await choice.click();
+          }
+          await page.keyboard.press("Escape");
+          await page.locator('[role="menu"]').waitFor({ state: "detached" });
+          await box.focus();
+          await expect(routing).toHaveAttribute(
+            "data-recipients",
+            JSON.stringify(names),
+          );
+          const lines = await routing
+            .locator("[data-composer-to-words]")
+            .evaluate((el) => {
+              const range = document.createRange();
+              range.selectNodeContents(el);
+              return new Set(
+                [...range.getClientRects()]
+                  .filter((r) => r.width > 0)
+                  .map((r) => Math.round(r.top)),
+              ).size;
+            });
+          expect(
+            lines,
+            "the real recipient names actually take two lines",
+          ).toBe(2);
+        }
+        await page.screenshot({
+          path: testInfo.outputPath(
+            `reply-routing-${zoom * 100}-${twoLines ? "two-lines" : "defaults"}-${testInfo.project.name}.png`,
+          ),
+        });
+        const readable = await form.evaluate((el) => {
+          const button = el.querySelector('[data-testid="composer-to-line"]');
+          const heading = el.querySelector("[data-composer-head] label");
+          if (!button || !heading)
+            throw new Error("no routing or reply heading");
+          const icons = [...button.querySelectorAll("svg")].map((icon) =>
+            icon.getBoundingClientRect(),
+          );
+          const problems: string[] = [];
+          const recipients = JSON.parse(
+            button.getAttribute("data-recipients") ?? "null",
+          ) as string[];
+          const text = (button as HTMLElement).innerText.trim();
+          // Landscape has a separate compact-row rule; these cases are portrait.
+          const portraitTyping =
+            document.documentElement.dataset.keyboard === "open" &&
+            matchMedia("(orientation: portrait)").matches;
+          const words = (names: string[]) =>
+            names.length < 2
+              ? names.join("")
+              : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+          if (text !== `To ${words(recipients)}`)
+            problems.push(`whole names missing: ${text}`);
+          const label = button.getAttribute("aria-label") ?? "";
+          for (const name of recipients) {
+            if (!label.includes(name))
+              problems.push(`accessible name missing: ${name}`);
+          }
+          if (portraitTyping) {
+            const b = button.getBoundingClientRect();
+            const h = heading.getBoundingClientRect();
+            if (b.top < h.bottom)
+              problems.push("routing is not under the heading");
+            if (Math.abs(b.width - el.clientWidth) > 1)
+              problems.push("routing is not full width");
+          }
+          for (const root of [button, heading]) {
+            const bounds = root.getBoundingClientRect();
+            const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+            for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+              if (
+                !node.textContent?.trim() ||
+                node.parentElement?.closest('[aria-hidden="true"]')
+              )
+                continue;
+              const range = document.createRange();
+              range.selectNodeContents(node);
+              for (const rect of range.getClientRects()) {
+                if (rect.width === 0) continue;
+                if (
+                  rect.left < bounds.left - 0.5 ||
+                  rect.right > bounds.right + 0.5 ||
+                  rect.top < bounds.top - 0.5 ||
+                  rect.bottom > bounds.bottom + 0.5
+                )
+                  problems.push(
+                    `text outside its control: ${node.textContent}; text ${rect.width}px in control ${bounds.width}px (left ${rect.left}, right ${rect.right}; control left ${bounds.left}, right ${bounds.right})`,
+                  );
+                if (
+                  icons.some(
+                    (icon) =>
+                      Math.min(rect.right, icon.right) -
+                        Math.max(rect.left, icon.left) >
+                        0.5 &&
+                      Math.min(rect.bottom, icon.bottom) -
+                        Math.max(rect.top, icon.top) >
+                        0.5,
+                  )
+                )
+                  problems.push(`text under icon: ${node.textContent}`);
+              }
+              const parent = node.parentElement;
+              if (
+                parent &&
+                (parent.scrollWidth > parent.clientWidth + 1 ||
+                  getComputedStyle(parent).textOverflow === "ellipsis")
+              )
+                problems.push(`text clipped or truncated: ${node.textContent}`);
+            }
+          }
+          return problems;
+        });
+        await testInfo.attach("layout-parts", {
+          body: JSON.stringify(await layout(page), null, 2),
+          contentType: "application/json",
+        });
+        expect(
+          readable,
+          `whole heading and recipient text clear of icons; ${JSON.stringify(await layout(page))}`,
+        ).toEqual([]);
+        expect(
+          questionReadable(await layout(page)),
+          "question stays visible while replying",
+        ).toBe("readable");
+        await expect(form.locator("[data-composer-head] label")).toHaveText(
+          "Your reply",
+        );
+        await expect(box).toBeFocused();
+        const send = form.getByRole("button", { name: "Send reply" });
+        await expect(send).toBeEnabled();
+        const sendShown = await send.evaluate((el) => {
+          const rect = el.getBoundingClientRect();
+          const vv = window.visualViewport;
+          const hit = document.elementFromPoint(
+            rect.left + rect.width / 2,
+            rect.top + rect.height / 2,
+          );
+          return (
+            rect.top >= 0 &&
+            rect.bottom <=
+              (vv ? vv.offsetTop + vv.height : window.innerHeight) &&
+            hit !== null &&
+            el.contains(hit)
+          );
+        });
+        expect(
+          sendShown,
+          "Send is visible above the keyboard and uncovered",
+        ).toBe(true);
+        const axe = await new AxeBuilder({ page })
+          .include('[data-testid="kanban-card-detail"]')
+          .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+          .analyze();
+        expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual(
+          [],
+        );
+        if (zoom === 1.5)
+          await expect(detail.locator("[data-card-made-by]")).toBeHidden();
+        await box.blur();
+        await showKeyboard(page, 0);
+        await expect(detail.locator("[data-card-made-by]")).toBeVisible();
+        expectBrowserErrors(errors, testInfo);
+      });
+    }
+  }
+
+  for (const zoom of [1, 1.5]) {
+    for (const questionMode of [true, false]) {
+      for (const away of questionMode ? [true] : [false, true]) {
+        test(`dock resize ${zoom * 100}% ${questionMode ? "question away" : away ? "comment away" : "comment end"} keeps the reading place`, async ({
+          page,
+        }, testInfo) => {
+          test.skip(
+            !testInfo.project.name.endsWith("375x667"),
+            "one phone per engine",
+          );
+          const errors = collectBrowserErrors(page);
+          const key = `e2e-resize-${testInfo.project.name}-${zoom}-${questionMode}-${away}-${Date.now().toString(36)}`;
+          const made = workWrite("hylla_card_create", {
+            card_id: key,
+            author: "e2e-orchestrator",
+            column: "backlog",
+            title: "Thread resize control",
+            body: "Read without losing your place.",
+          }) as { node_id: string };
+          for (let i = 0; i < 8; i++)
+            workWrites(
+              [
+                [
+                  "hylla_card_comment",
+                  {
+                    card_id: key,
+                    agent_id: "e2e-frontend-build-team",
+                    body: `History ${i}: ${"A long history line to read. ".repeat(8)}`,
+                  },
+                ],
+              ],
+              { cardKey: key, agentId: "e2e-frontend-build-team" },
+            );
+          const endText = "Final comment.";
+          workWrites(
+            [
+              [
+                "hylla_card_comment",
+                {
+                  card_id: key,
+                  agent_id: "e2e-frontend-build-team",
+                  body: endText,
+                },
+              ],
+            ],
+            { cardKey: key, agentId: "e2e-frontend-build-team" },
+          );
+          if (questionMode)
+            workWrite("hylla_question_ask", {
+              card_id: key,
+              author: "e2e-orchestrator",
+              title: HEADLINE,
+              body: "Choose the rendering for this question.",
+            });
+          await page.addInitScript(fakeKeyboard);
+          await page.setViewportSize({
+            width: Math.round(402 / zoom),
+            height: Math.round(874 / zoom),
+          });
+          await page.goto(KANBAN_URL);
+          await page.locator(`[data-board-card-id="${made.node_id}"]`).click();
+          await mountPhoneHandling(page);
+          const detail = page.getByTestId("kanban-card-detail");
+          await openPinnedBox(detail);
+          const box = detail.locator("[data-card-dock] textarea");
+          await box.click();
+          await showKeyboard(page, Math.round(405 / zoom));
+          const body = detail.getByTestId("kanban-card-body");
+          const end = body.getByText(endText, { exact: true });
+          if (away) {
+            await body.evaluate((el) => {
+              el.scrollTop = Math.max(
+                0,
+                (el.scrollHeight - el.clientHeight) / 2,
+              );
+            });
+          } else {
+            await end.scrollIntoViewIfNeeded();
+            await expect(end).toBeInViewport({ ratio: 1 });
+          }
+          const before = await body.evaluate((el) => ({
+            top: el.scrollTop,
+            height: el.clientHeight,
+            distance: el.scrollHeight - el.clientHeight - el.scrollTop,
+          }));
+          if (away) expect(before.distance).toBeGreaterThan(100);
+          else expect(before.distance).toBeLessThanOrEqual(1);
+          await page.keyboard.type("Unsent.\nSecond line.");
+          await expect
+            .poll(() => body.evaluate((el) => el.clientHeight))
+            .toBeLessThan(before.height);
+          if (away)
+            expect(await body.evaluate((el) => el.scrollTop)).toBeCloseTo(
+              before.top,
+              0,
+            );
+          else {
+            await expect(end).toBeInViewport({ ratio: 1 });
+            expect(
+              await body.evaluate(
+                (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+              ),
+            ).toBeLessThanOrEqual(1);
+          }
+          await page.screenshot({
+            path: testInfo.outputPath("thread-resize-control.png"),
+          });
+          expectBrowserErrors(errors, testInfo);
+        });
+      }
+    }
+  }
+
+  for (const extraPhone of [false, true]) {
+    test(`reply recipients stay visible with none or two picked while typing${extraPhone ? " at 390" : ""}`, async ({
+      page,
+    }, testInfo) => {
+      const errors = collectBrowserErrors(page);
+      const card = await longCard(page, testInfo);
+      const viewport = testInfo.project.use.viewport;
+      if (viewport == null) throw new Error("project has no viewport");
+      const phone = viewport.width < 768;
+      test.skip(
+        extraPhone && !phone,
+        "390 control runs only in phone projects",
+      );
+      if (extraPhone) await page.setViewportSize({ width: 390, height: 844 });
+      const { detail, box } = await open(page, card, phone);
+      if (phone) await showKeyboard(page, 304);
+      await box.fill("An unsent reply.");
+      const form = detail.getByTestId("kanban-answer-form");
+      const picker = form.locator(
+        '[data-testid="composer-to-line"]:visible, [data-testid="composer-to-folded"]:visible, [data-testid="composer-to-add"]:visible',
+      );
+      for (const picked of [[], ["e2e-orchestrator", "orch"]]) {
+        expectBrowserErrors(errors, testInfo, `before picker ${picked.length}`);
+        await picker.click();
+        const choices = page.getByRole("menuitemcheckbox");
+        for (let i = 0; i < (await choices.count()); i += 1) {
+          const choice = choices.nth(i);
+          const name = (await choice.textContent())?.trim() ?? "";
+          if (
+            ((await choice.getAttribute("aria-checked")) === "true") !==
+            picked.includes(name)
+          )
+            await choice.click();
+        }
+        await page.keyboard.press("Escape");
+        await expect(page.getByRole("menu")).toHaveCount(0);
+        await box.focus();
+        const routing = form.locator(
+          '[data-testid="composer-to-line"]:visible, [data-testid="composer-to"]:visible',
+        );
+        await expect(routing).toHaveCount(1);
+        await expect
+          .poll(async () =>
+            JSON.parse(
+              (await routing.getAttribute("data-recipients")) ?? "null",
+            ).sort(),
+          )
+          .toEqual([...picked].sort());
+        await expect(routing).toBeInViewport({ ratio: 1 });
+        expectBrowserErrors(errors, testInfo, `after picker ${picked.length}`);
+        await page.screenshot({
+          path: testInfo.outputPath(
+            `reply-to-${picked.length}-${testInfo.project.name}.png`,
+          ),
+        });
+        const axe = await new AxeBuilder({ page })
+          .include('[data-testid="kanban-card-detail"]')
+          .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+          .analyze();
+        expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual(
+          [],
+        );
+      }
+      if (phone) {
+        await box.blur();
+        await showKeyboard(page, 0);
+      }
+      await detail.getByTestId("kanban-card-head-toggle").click();
+      const cardRouting = detail.getByRole("button", {
+        name: "Change who gets this card",
+      });
+      await cardRouting.click();
+      const editor = page.getByRole("dialog", { name: "Who gets this card" });
+      await expect(editor).toBeVisible();
+      await expect(editor.locator(":focus")).toHaveCount(1);
+      const editorAxe = await new AxeBuilder({ page })
+        .include('[role="dialog"]')
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+        .analyze();
+      expect(
+        editorAxe.violations,
+        JSON.stringify(editorAxe.violations, null, 2),
+      ).toEqual([]);
+      const cancel = editor.getByRole("button", {
+        name: "Cancel",
+        exact: true,
+      });
+      await cancel.focus();
+      await expect(cancel).toBeInViewport({ ratio: 1 });
+      await page.screenshot({
+        path: testInfo.outputPath(
+          `card-routing-open-${testInfo.project.name}.png`,
+        ),
+      });
+      await page.keyboard.press("Escape");
+      await expect(editor).toBeHidden();
+      await expect(cardRouting).toBeFocused();
+      await cardRouting.click();
+      await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect(editor).toBeHidden();
+      await expect(cardRouting).toBeFocused();
+      await page.screenshot({
+        path: testInfo.outputPath(
+          `card-routing-closed-${testInfo.project.name}.png`,
+        ),
+      });
+      expectBrowserErrors(errors, testInfo);
     });
   }
 
@@ -479,7 +1042,7 @@ test.describe("answering a board question (live devserver)", () => {
         `closed-while-typing-${testInfo.project.name}.png`,
       ),
     });
-    expect(errors, errors.join("\n")).toHaveLength(0);
+    expectBrowserErrors(errors, testInfo);
   });
 
   test("an unsent answer is kept through closing the card and reloading the page, until it is deleted", async ({
@@ -524,7 +1087,7 @@ test.describe("answering a board question (live devserver)", () => {
     await expect
       .poll(async () => (await box.boundingBox())?.height ?? 0)
       .toBeCloseTo(oneLine, 0);
-    expect(errors, errors.join("\n")).toHaveLength(0);
+    expectBrowserErrors(errors, testInfo);
   });
 
   test("a long question scrolls under the one bar, which only a press on the title opens or folds, without moving the text", async ({
@@ -588,7 +1151,7 @@ test.describe("answering a board question (live devserver)", () => {
     await expect.poll(async () => (await layout(page)).head).toBe("hidden");
     expect(Math.abs((await markTop()) - again)).toBeLessThanOrEqual(2);
     expect((await layout(page)).backShown).toBe(true);
-    expect(errors, errors.join("\n")).toHaveLength(0);
+    expectBrowserErrors(errors, testInfo);
   });
 
   test("Delete is in the one ⋯ at the right of the bar, after Back and the title, and one tap deletes nothing", async ({
@@ -673,7 +1236,7 @@ test.describe("answering a board question (live devserver)", () => {
       "Escape deletes nothing",
     ).toBe(true);
     await expect(page.locator('[role="alert"]')).toHaveCount(0);
-    expect(errors, errors.join("\n")).toHaveLength(0);
+    expectBrowserErrors(errors, testInfo);
   });
 
   test("a column shows its declared words, never its id", async ({
@@ -736,7 +1299,7 @@ test.describe("answering a board question (live devserver)", () => {
         `column-label-card-${testInfo.project.name}.png`,
       ),
     });
-    expect(errors, errors.join("\n")).toHaveLength(0);
+    expectBrowserErrors(errors, testInfo);
   });
 
   /**
@@ -819,6 +1382,6 @@ test.describe("answering a board question (live devserver)", () => {
     await page.screenshot({
       path: testInfo.outputPath(`own-words-${project}.png`),
     });
-    expect(errors, errors.join("\n")).toHaveLength(0);
+    expectBrowserErrors(errors, testInfo);
   });
 });

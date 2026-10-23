@@ -26,7 +26,7 @@
 //! at the storage layer (`WHERE enrichment_status = ?`) — making
 //! `hylla_model::enrichment`'s "no opaque JSON blobs for queryable state"
 //! rule TRUE rather than aspirational. `enrichment_json` stays the lossless
-//! source of truth that [`crate::reads::row_to_node`] hydrates from; the
+//! source of truth that `crate::reads::row_to_node` hydrates from; the
 //! promoted columns are a redundant filter/index surface only, written from
 //! the SAME record on every upsert so they can never drift.
 //!
@@ -638,6 +638,15 @@ CREATE INDEX IF NOT EXISTS idx_nodes_review_due
     ON nodes (scope_kind, artifact_id, branch, review_due);
 "#;
 
+/// The expression matches the high-water aggregates so retained history needs
+/// one endpoint seek per table, not a scan of every window in the scope.
+const HIGH_WATER_INDEX_SQL: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_nodes_high_water
+    ON nodes (scope_kind, artifact_id, branch, COALESCE(version_end, version_start));
+CREATE INDEX IF NOT EXISTS idx_edges_high_water
+    ON edges (scope_kind, artifact_id, branch, COALESCE(version_end, version_start));
+"#;
+
 impl SqliteStorage {
     /// Idempotently creates every table/index/trigger this adapter needs —
     /// core (`artifacts`/`nodes`/`edges`), FTS5 keyword search (`nodes_fts` +
@@ -690,6 +699,8 @@ impl SqliteStorage {
                 ensure_nodes_uuid(conn)?;
                 ensure_edge_span_check(conn)?;
                 ensure_external_facts_time(conn)?;
+                // Rebuilds replace the graph tables, so create their seek indexes after them.
+                conn.execute_batch(HIGH_WATER_INDEX_SQL)?;
                 conn.execute_batch(ENRICHMENT_INDEX_SQL)?;
                 Self::ensure_search_schema_ungated(conn)?;
                 this.ensure_vector_schema_ungated(conn)?;
@@ -1256,8 +1267,12 @@ fn ensure_enrichment_columns(conn: &Connection) -> Result<(), SqliteError> {
 mod tests {
     use super::*;
 
-    /// Each full (non-partial) index on `table`, with its columns in order.
-    async fn full_indexes(storage: &SqliteStorage, table: &str) -> Vec<(String, Vec<String>)> {
+    /// Each full index's columns in order. Unnamed expression keys stay `None`,
+    /// so the prefix check conservatively flags potentially repeated expressions.
+    async fn full_indexes(
+        storage: &SqliteStorage,
+        table: &str,
+    ) -> Vec<(String, Vec<Option<String>>)> {
         let mut names = storage
             .conn
             .query(
@@ -1279,7 +1294,7 @@ mod tests {
                 .expect("index info");
             let mut cols = Vec::new();
             while let Some(col) = columns.next().await.expect("column row") {
-                cols.push(col.get::<String>(0).expect("column"));
+                cols.push(col.get::<Option<String>>(0).expect("column"));
             }
             indexes.push((name, cols));
         }
@@ -1332,6 +1347,67 @@ mod tests {
         storage.ensure_schema().await.expect("first ensure_schema");
         // Calling it again must not error (every statement is IF NOT EXISTS).
         storage.ensure_schema().await.expect("second ensure_schema");
+    }
+
+    async fn assert_high_water_indexes(storage: &SqliteStorage) {
+        storage
+            .conn
+            .with_read(|conn| {
+                for (table, index) in [
+                    ("nodes", "idx_nodes_high_water"),
+                    ("edges", "idx_edges_high_water"),
+                ] {
+                    let ddl: String = conn.query_row(
+                        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?1 AND tbl_name = ?2",
+                        (index, table),
+                        |row| row.get(0),
+                    )?;
+                    assert_eq!(
+                        ddl,
+                        format!("CREATE INDEX {index}\n    ON {table} (scope_kind, artifact_id, branch, COALESCE(version_end, version_start))")
+                    );
+                }
+                Ok(())
+            })
+            .await
+            .expect("high-water expression indexes");
+    }
+
+    #[tokio::test]
+    async fn ensure_schema_adds_high_water_indexes_to_an_existing_database() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        storage
+            .conn
+            .execute_batch(
+                "DROP INDEX idx_nodes_high_water;
+                 DROP INDEX idx_edges_high_water;
+                 INSERT INTO nodes
+                     (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
+                 VALUES ('artifact', 'history', 'main', 'n', 'code.Function', 'n', 1, 7);",
+            )
+            .await
+            .expect("database without high-water indexes");
+        drop(storage);
+
+        let reopened = SqliteStorage::open_local(&path).await.expect("reopen");
+        reopened.ensure_schema().await.expect("upgrade");
+        assert_high_water_indexes(&reopened).await;
+        reopened
+            .conn
+            .with_read(|conn| {
+                assert_eq!(
+                    crate::reads::scope_high_water(conn, "artifact", "history", "main", None)?,
+                    hylla_model::Snapshot::new(7)
+                );
+                Ok(())
+            })
+            .await
+            .expect("retained window survives upgrade");
+        reopened.ensure_schema().await.expect("idempotent upgrade");
+        assert_high_water_indexes(&reopened).await;
     }
 
     #[tokio::test]
@@ -2296,6 +2372,7 @@ mod tests {
         );
 
         storage.ensure_schema().await.expect("upgrade");
+        assert_high_water_indexes(&storage).await;
 
         assert!(
             edges_table_sql(&storage)
@@ -2304,8 +2381,8 @@ mod tests {
         );
         assert_eq!(
             edge_index_names(&storage).await,
-            ["idx_edges_open_by_to"],
-            "the legacy table's own index survives; its redundant identity index does not"
+            ["idx_edges_high_water", "idx_edges_open_by_to"],
+            "the legacy index survives and the high-water index is added after rebuild"
         );
         let edges = hydrated_edges(&storage, &edge).await;
         assert_eq!(edges.len(), 1, "legacy edge survives the rebuild");
@@ -2692,6 +2769,7 @@ mod tests {
         let upgrade_began =
             hylla_sqlite::utc::parse_ms(&hylla_sqlite::utc::now().expect("now")).expect("ms");
         storage.ensure_schema().await.expect("upgrade");
+        assert_high_water_indexes(&storage).await;
         let upgrade_ended =
             hylla_sqlite::utc::parse_ms(&hylla_sqlite::utc::now().expect("now")).expect("ms");
 

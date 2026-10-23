@@ -495,6 +495,14 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
       detail.getByRole("button", { name: "Send reply" }),
     ).toBeEnabled();
     await typeLines(page, true);
+    await expect(detail).toHaveAttribute("data-card-tight", "");
+    const routing = detail.getByRole("button", {
+      name: "Change who gets this card",
+      includeHidden: true,
+    });
+    await expect(routing).toBeHidden();
+    await routing.evaluate((button: HTMLButtonElement) => button.focus());
+    await expect(box).toBeFocused();
     await page.screenshot({
       path: testInfo.outputPath(
         `phone-typing-150-title-typed-${testInfo.project.name}.png`,
@@ -509,6 +517,14 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     await expect(detail).toHaveAttribute("data-card-head", "shown");
     await expect(detail.getByText(/^In /)).toBeVisible();
     await expect.poll(titleLines).toBeGreaterThanOrEqual(1.9);
+    await expect(routing).toBeVisible();
+    await routing.focus();
+    await expect(routing).toBeFocused();
+    await page.screenshot({
+      path: testInfo.outputPath(
+        `phone-typing-150-title-restored-${testInfo.project.name}.png`,
+      ),
+    });
     const headerKeys = detail.locator('[data-slot="card-header"] button');
     expect(
       await headerKeys.evaluateAll((keys) => {
@@ -523,7 +539,12 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
           .filter((k) => k.getClientRects().length > 0)
           .map((k) => k.getAttribute("aria-label") ?? said(k).trim());
       }),
-    ).toEqual(["Back", (await title.textContent()) ?? "", "Card actions"]);
+    ).toEqual([
+      "Back",
+      (await title.textContent()) ?? "",
+      "Card actions",
+      "Change who gets this card",
+    ]);
     for (const key of await headerKeys.filter({ visible: true }).all())
       await expect(key).toBeInViewport();
     await expect(page.locator('[role="alert"]')).toHaveCount(0);
@@ -639,8 +660,8 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     await showKeyboard(page, keyboardFor(viewport));
     await typeLines(page);
 
-    // Put away, then brought back by a tap at the end of the answer. The
-    // header stays folded, as the person left it: measured once settled.
+    // A tap restores focus; the end-caret fixture below lets the last-line
+    // oracle measure reveal without assuming native textarea hit placement.
     await box.blur();
     await showKeyboard(page, 0);
     await expect(page.locator("html")).toHaveAttribute(
@@ -653,9 +674,23 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     );
     const size = await box.boundingBox();
     if (size === null) throw new Error("the answer box is not laid out");
-    // On the last line shown, past its end, clear of the rounded corner.
+    // Restore focus clear of the rounded corner; selection is set below.
     await box.click({ position: { x: size.width - 24, y: size.height - 20 } });
     await expect(box).toBeFocused();
+    await box.evaluate((element: HTMLTextAreaElement) =>
+      element.setSelectionRange(element.value.length, element.value.length),
+    );
+    expect(
+      await box.evaluate((element: HTMLTextAreaElement) => ({
+        start: element.selectionStart,
+        end: element.selectionEnd,
+        length: element.value.length,
+      })),
+    ).toEqual({
+      start: LINES.join("\n").length,
+      end: LINES.join("\n").length,
+      length: LINES.join("\n").length,
+    });
     await showKeyboard(page, keyboardFor(viewport));
     await expectLineShown(page, "the keyboard brought back by a tap");
     await shot("reopened");

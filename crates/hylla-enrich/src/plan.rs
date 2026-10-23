@@ -5,7 +5,7 @@
 //! An [`EnrichmentPlan`] is built once from the corpus's dependency graph:
 //! nodes are grouped into [`Unit`]s (an SCC-collapsed batch — usually one
 //! node, but a whole mutually-recursive cycle when [`crate::scc`] finds one)
-//! and each unit is assigned a bottom-up dep-level. [`crate::ready::ready`]
+//! and each unit is assigned a bottom-up dep-level. [`EnrichmentPlan::ready`]
 //! (the `impl EnrichmentPlan` block in [`crate::ready`]) then answers "what
 //! is dispatchable *right now*" against a live [`crate::ready::EnrichState`]
 //! snapshot — the plan's structure never changes across calls, only the

@@ -16,8 +16,6 @@ import { afterEach, describe, expect, it } from "vitest";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const harness = join(here, "self-pair.sh");
-const declareSuite = join(here, "../../../.claude/tools/lanes_declare_test.py");
-const pairSuite = join(here, "../../../.claude/tools/lanes_pair_test.py");
 const reapTool = join(here, "../../../.claude/tools/reap.py");
 
 const roots: string[] = [];
@@ -215,67 +213,6 @@ describe("self-pair.sh", () => {
   }, 30_000);
 });
 
-/**
- * Every SKIP line but the real-desktop tier's. That tier builds the desktop
- * under the machine's scratch root, which this run withholds so the suite
- * never reaches the developer's real one; the tool-suites gate requires it.
- */
-function skipsBesidesTheRealDesktop(stdout: string): string[] {
-  return stdout
-    .split("\n")
-    .filter(
-      (line) =>
-        line.includes("SKIP") &&
-        !line.startsWith("SKIP the real-desktop tier ("),
-    );
-}
-
-/**
- * The suites' environment, without what would lead them to a real root or
- * build, or require the real tier this run withholds.
- */
-function suiteEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env };
-  for (const key of [
-    "CASCADE_SCRATCH_ROOT",
-    "CARGO_TARGET_DIR",
-    "XTASK_TOOL_SUITES_REQUIRE_REAL",
-  ])
-    delete env[key];
-  return env;
-}
-
-// `lanes.py declare` is the one implementation self-pair.sh calls. Its cases
-// live in a Python suite beside it; this runs that suite, so the gate that ran
-// the old declare.sh cases keeps running every refusal.
-describe("lanes.py declare", () => {
-  it("passes its suite against the real lsof", () => {
-    const run = spawnSync("python3", ["-B", declareSuite], {
-      encoding: "utf8",
-      env: suiteEnv(),
-    });
-    expect({ status: run.status, out: run.stdout + run.stderr }).toEqual({
-      status: 0,
-      out: expect.stringMatching(
-        /lanes_declare: \d+ case\(s\), 0 failure\(s\)/,
-      ),
-    });
-    expect(skipsBesidesTheRealDesktop(run.stdout)).toEqual([]);
-  }, 300_000);
-});
-
-// `lanes.py pair` is the pairing self-pair.sh calls; its suite drives it
-// against the real lsof and stand-in idb and xcrun.
-describe("lanes.py pair", () => {
-  it("passes its suite against stand-in device tools", () => {
-    const run = spawnSync("python3", ["-B", pairSuite], {
-      encoding: "utf8",
-      env: suiteEnv(),
-    });
-    expect({ status: run.status, out: run.stdout + run.stderr }).toEqual({
-      status: 0,
-      out: expect.stringMatching(/lanes_pair: \d+ case\(s\), 0 failure\(s\)/),
-    });
-    expect(skipsBesidesTheRealDesktop(run.stdout)).toEqual([]);
-  }, 300_000);
-});
+// `lanes.py declare` and `pair`, which self-pair.sh calls, have Python suites
+// of their own: `cargo xtask tool-suites` runs them locally with their real
+// tier, and hosted CI's frontend-unit job runs them after vitest.

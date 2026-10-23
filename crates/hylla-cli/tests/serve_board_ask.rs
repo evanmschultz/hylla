@@ -481,6 +481,30 @@ fn titles_that_are_not_one_plain_line_are_refused_on_cards_and_questions() {
     assert_eq!(cards[0]["questions"], json!([]), "{board}");
 }
 
+#[test]
+fn inherited_limits_do_not_override_fixture_declarations() {
+    const TARGET: &str = "sizes_over_the_declared_limits_and_empty_bodies_are_refused";
+    // The limit must be inherited by the fixture, not applied as a caller override.
+    let output = settings_rows::fixture_command(std::env::current_exe().expect("test binary"))
+        .args(["--exact", TARGET, "--nocapture"])
+        .env("HYLLA_WORK__LIMITS__BODY_MAX_CHARS", "50000")
+        .output()
+        .expect("run limits test with inherited hostile limit");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "nested limits test failed: {stdout}\n{stderr}"
+    );
+    assert!(
+        stdout.lines().any(|line| line == "running 1 test")
+            && stdout.lines().any(|line| {
+                line.starts_with("test result: ok. 1 passed; 0 failed; 0 ignored;")
+            }),
+        "nested limits test must execute and pass exactly one test: {stdout}\n{stderr}"
+    );
+}
+
 /// The limits come from the declaration: an operator's smaller title limit is
 /// the one that refuses, and it is named.
 #[test]
