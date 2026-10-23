@@ -35,6 +35,10 @@ pub enum RunDirError {
     /// guarantee the run dir promises.
     #[error("run dir already exists at {path}: refusing to reuse a dirty run tree")]
     RunDirExists { path: Utf8PathBuf },
+    /// [`RunDir::reopen`] found no seeded tree: the root or one of its layout dirs is
+    /// not a directory.
+    #[error("no seeded run dir at {path} to reopen")]
+    RunDirMissing { path: Utf8PathBuf },
     #[error("create transcript file {path}: {source}")]
     CreateTranscript {
         path: Utf8PathBuf,
@@ -188,6 +192,25 @@ impl RunDir {
         Ok(SeededRunDir {
             inner: self,
             keep: false,
+        })
+    }
+
+    /// Re-opens a tree an earlier [`Self::seed`] left, so what it holds can be rewritten.
+    ///
+    /// The tree survives the returned handle's drop: this handle did not make it, so a
+    /// failure here must never collect a tree a live session still reads from.
+    ///
+    /// # Errors
+    /// [`RunDirError::RunDirMissing`] when the root or a layout dir is not a directory.
+    pub fn reopen(self) -> Result<SeededRunDir, RunDirError> {
+        for dir in std::iter::once(self.root.clone()).chain(self.dirs()) {
+            if !dir.is_dir() {
+                return Err(RunDirError::RunDirMissing { path: dir });
+            }
+        }
+        Ok(SeededRunDir {
+            inner: self,
+            keep: true,
         })
     }
 }
@@ -655,6 +678,61 @@ mod tests {
             .await
             .expect("original transcript survives");
         assert_eq!(bytes, b"prior\n");
+    }
+
+    /// A reopened tree is the earlier seed's, and its handle never collects it, even when it
+    /// drops without reaching `into_kept`.
+    #[tokio::test]
+    async fn a_reopened_tree_survives_its_handle() {
+        let (_tmp, base) = base();
+        let first = RunDir::new(&base, "run-h2-reopen")
+            .seed()
+            .await
+            .expect("seed")
+            .into_kept();
+        tokio::fs::write(first.transcript().as_std_path(), b"prior\n")
+            .await
+            .expect("write prior transcript");
+        {
+            let reopened = RunDir::new(&base, "run-h2-reopen")
+                .reopen()
+                .expect("reopen the seeded tree");
+            assert_eq!(reopened.root(), first.root());
+            // Drops here without `into_kept`.
+        }
+        let bytes = tokio::fs::read(first.transcript().as_std_path())
+            .await
+            .expect("the tree survives the reopened handle");
+        assert_eq!(bytes, b"prior\n");
+    }
+
+    /// Nothing to reopen, or a tree missing a layout dir, is a typed refusal naming the path.
+    #[tokio::test]
+    async fn reopening_no_seeded_tree_is_a_typed_error() {
+        let (_tmp, base) = base();
+        let err = RunDir::new(&base, "run-h2-none")
+            .reopen()
+            .expect_err("nothing was seeded");
+        assert!(
+            matches!(&err, RunDirError::RunDirMissing { path } if path.ends_with("run-h2-none")),
+            "{err:?}"
+        );
+
+        let kept = RunDir::new(&base, "run-h2-partial")
+            .seed()
+            .await
+            .expect("seed")
+            .into_kept();
+        tokio::fs::remove_dir(kept.lagom().as_std_path())
+            .await
+            .expect("remove the lagom dir");
+        let err = RunDir::new(&base, "run-h2-partial")
+            .reopen()
+            .expect_err("a layout dir is missing");
+        assert!(
+            matches!(&err, RunDirError::RunDirMissing { path } if *path == kept.lagom()),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]

@@ -1,0 +1,56 @@
+# lagom projection: "board-agent" — a hand-launched session that works on the board only:
+# cards, the board and questions. It keeps no corpus tool, so it is minted with no
+# artifact, branch or version.
+#
+# Mint it, never wire it directly:
+#   hylla policy mint --ceiling board-agent --board-channel <name> --card-scope free \
+#     --serve unbound --session <name> --replace
+# `--board-channel` binds the name: the serve's channel, and the pinned `author` of every
+# write below. `--card-scope free` lets the card tools name their card.
+#
+# The shipped definition is the `board-agent` row in hylla-settings' seed; edit the stored
+# row with `hylla settings set lagom.policy.board-agent`, and go back to the shipped one
+# with `hylla settings reset lagom.policy.board-agent`.
+default-presence = "drop"
+
+[tools.hylla_board_columns]
+presence = "keep"
+
+[tools.hylla_board_entry_get]
+presence = "keep"
+
+[tools.hylla_board_get]
+presence = "keep"
+
+[tools.hylla_board_search]
+presence = "keep"
+
+[tools.hylla_card_ack]
+presence = "keep"
+
+[tools.hylla_card_attach]
+presence = "keep"
+
+[tools.hylla_card_children]
+presence = "keep"
+
+[tools.hylla_card_comment]
+presence = "keep"
+
+[tools.hylla_card_create]
+presence = "keep"
+
+[tools.hylla_card_get]
+presence = "keep"
+
+[tools.hylla_card_history]
+presence = "keep"
+
+[tools.hylla_card_move]
+presence = "keep"
+
+[tools.hylla_question_answer]
+presence = "keep"
+
+[tools.hylla_question_ask]
+presence = "keep"

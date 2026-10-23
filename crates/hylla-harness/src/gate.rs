@@ -139,6 +139,33 @@ pub enum GateError {
         tool: String,
     },
 
+    /// A kept tool reads or writes the corpus (it declares the authority triple, the
+    /// artifact and branch pair, a version window, or an `edge_version` band), and the
+    /// [`SessionScope`] binds no corpus. Minting it unpinned would let the agent name any
+    /// artifact, branch or version.
+    #[error(
+        "kept tool `{tool}` reads or writes the corpus, but the scope binds no corpus \
+         (artifact, branch and version)"
+    )]
+    UnboundCorpusTool {
+        /// The kept corpus-shaped tool.
+        tool: String,
+    },
+
+    /// The [`SessionScope`] binds a corpus, but the ceiling keeps no tool that reads or
+    /// writes it. The pins would bind nothing, so a session minted that way would carry a
+    /// scope nobody applied.
+    #[error(
+        "the scope binds corpus {artifact_id}@{branch}, but the ceiling keeps no tool that \
+         reads or writes the corpus"
+    )]
+    UnusedCorpusScope {
+        /// The artifact the scope names.
+        artifact_id: String,
+        /// The branch the scope names.
+        branch: String,
+    },
+
     /// A kept tool takes the spawn's route, and the [`SpawnScope`] binds no
     /// route or a blank one. Minting it unpinned would let the agent name any
     /// route, and so any model's threshold.
@@ -551,17 +578,48 @@ pub async fn persist_mint(
     reject_free_form_values(record, admitted)?;
     let path = run.lagom().join(MINT_FILE);
     let bytes = serde_json::to_vec_pretty(record).map_err(GateError::Serialize)?;
-    let persist_err = |source: std::io::Error| GateError::Persist {
-        path: path.clone(),
+    // Written beside the record and renamed over it, so a gate starting while a session
+    // is re-minted reads the old record or the new one, never half of either.
+    let staged = run
+        .lagom()
+        .join(format!(".{MINT_FILE}.{}.tmp", std::process::id()));
+    let staged_err = |source: std::io::Error| GateError::Persist {
+        path: staged.clone(),
         source,
     };
-    let mut file = tokio::fs::File::create(path.as_std_path())
+    let written = async {
+        let mut file = tokio::fs::File::create(staged.as_std_path())
+            .await
+            .map_err(staged_err)?;
+        file.write_all(&bytes).await.map_err(staged_err)?;
+        // fsync: the seeded `.mcp.json` will point the gate at this record, so
+        // it must be durable before the spawn that reads it can run.
+        file.sync_all().await.map_err(staged_err)?;
+        tokio::fs::rename(staged.as_std_path(), path.as_std_path())
+            .await
+            .map_err(|source| GateError::Persist {
+                path: path.clone(),
+                source,
+            })
+    }
+    .await;
+    if let Err(err) = written {
+        // The write already failed and that error is what the caller needs; a staged
+        // file left behind holds no state anything reads.
+        let _ = tokio::fs::remove_file(staged.as_std_path()).await;
+        return Err(err);
+    }
+    // The rename is durable only once the directory holding it is.
+    let dir = tokio::fs::File::open(run.lagom().as_std_path())
         .await
-        .map_err(persist_err)?;
-    file.write_all(&bytes).await.map_err(persist_err)?;
-    // fsync: the seeded `.mcp.json` will point the gate at this record, so
-    // it must be durable before the spawn that reads it can run.
-    file.sync_all().await.map_err(persist_err)?;
+        .map_err(|source| GateError::Persist {
+            path: run.lagom(),
+            source,
+        })?;
+    dir.sync_all().await.map_err(|source| GateError::Persist {
+        path: run.lagom(),
+        source,
+    })?;
     Ok(path)
 }
 
@@ -708,6 +766,10 @@ const ARG_AGENT_ID: &str = "agent_id";
 /// The card pair. Unlike the triple, each is pinned wherever a kept tool declares it:
 /// `hylla_card_get` carries the card and no author, and that is the whole read shape.
 const CARD_ARGS: [&str; 2] = [ARG_CARD_ID, ARG_AGENT_ID];
+/// Wire arg name of the writer every orchestrator-shaped board write names.
+const ARG_AUTHOR: &str = "author";
+/// Wire arg name of the card a board write names when no card pin binds it.
+const ARG_CARD_KEY: &str = "card_key";
 /// The one item argument a node-bound mint can pin. The secret screen admits only
 /// the fixed [`SCOPE_PINNED`] set, so a fan-out binding any other name is refused
 /// by its driver rather than minted unpinned.
@@ -731,7 +793,7 @@ const ARG_SPAWN_MODEL: &str = "spawn_model";
 const ROUTE_ARGS: [&str; 2] = [ARG_SPAWN_AGENT_TYPE, ARG_SPAWN_MODEL];
 /// Every arg a mint pins from the [`SpawnScope`] — the exact set
 /// [`AuthorityAdmission`] admits and [`verify_authority_pins`] re-checks.
-const SCOPE_PINNED: [&str; 10] = [
+const SCOPE_PINNED: [&str; 11] = [
     ARG_ARTIFACT_ID,
     ARG_BRANCH,
     ARG_VERSION_PIN,
@@ -742,6 +804,7 @@ const SCOPE_PINNED: [&str; 10] = [
     ARG_EDGE_VERSION,
     ARG_SPAWN_AGENT_TYPE,
     ARG_SPAWN_MODEL,
+    ARG_AUTHOR,
 ];
 
 /// `hylla serve --artifact-id` (the CLI spelling of [`ARG_ARTIFACT_ID`]).
@@ -849,6 +912,129 @@ pub struct CardScope {
     pub card_id: String,
     /// The author every card write is recorded as (non-empty).
     pub agent_id: String,
+}
+
+/// The corpus half of a [`SessionScope`]: one artifact, one branch, one concrete snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CorpusScope {
+    /// The single artifact id the session may read (non-empty).
+    pub artifact_id: String,
+    /// The single branch the session may read (non-empty).
+    pub branch: String,
+    /// The concrete snapshot — [`SnapshotPin::Latest`] is rejected.
+    pub snapshot: SnapshotPin,
+}
+
+/// How a [`SessionScope`] reaches cards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardReach {
+    /// No card is bound, so a kept tool taking a card pin is refused
+    /// ([`GateError::UnboundCardTool`]).
+    Unbound,
+    /// Kept card tools name their card freely, and the serve's own reach check is the
+    /// only card boundary. The mint records it: each card argument left open is an
+    /// explicit passthrough, and one a write takes only from a pinned agent is forbidden.
+    Free,
+}
+
+/// The scope of a session launched by hand rather than spawned: a board session needs
+/// no corpus, so the corpus is optional here and its pins are minted only when a kept
+/// tool takes them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionScope {
+    /// The session name (mint identity, non-empty).
+    pub session: String,
+    /// The corpus the session may read. `None` refuses every kept corpus tool
+    /// ([`GateError::UnboundCorpusTool`]); `Some` with no kept corpus tool is refused
+    /// too ([`GateError::UnusedCorpusScope`]).
+    pub corpus: Option<CorpusScope>,
+    /// How kept card tools reach cards.
+    pub card: CardReach,
+    /// The board name the session writes as. `Some` pins `author` on every kept tool
+    /// declaring it, and a free-reach `agent_id` that is the writer, so the session
+    /// cannot write as anyone else. `None` leaves them the agent's to name.
+    pub author: Option<String>,
+}
+
+impl SessionScope {
+    /// The spawn scope a bound serve's argv is materialized from: the corpus, and no
+    /// card, node or route. `None` when the session binds no corpus.
+    #[must_use]
+    pub fn spawn_scope(&self) -> Option<SpawnScope> {
+        self.corpus.as_ref().map(|corpus| SpawnScope {
+            workflow_id: self.session.clone(),
+            artifact_id: corpus.artifact_id.clone(),
+            branch: corpus.branch.clone(),
+            snapshot: corpus.snapshot,
+            card: None,
+            node: None,
+            route: None,
+        })
+    }
+}
+
+/// How a scope reaches cards, as the compiler reads it.
+enum CardView<'a> {
+    Bound(&'a CardScope),
+    Unbound,
+    Free,
+}
+
+/// One view over a [`SpawnScope`] or a [`SessionScope`], so both compile and verify
+/// through the same code.
+struct Reach<'a> {
+    workflow_id: &'a str,
+    corpus: Option<(&'a str, &'a str, SnapshotPin)>,
+    card: CardView<'a>,
+    node: Option<&'a NodeScope>,
+    route: Option<&'a RouteScope>,
+    author: Option<&'a str>,
+    /// A session's corpus is optional, so one that binds nothing is refused; a spawn
+    /// always carries one and is not held to it.
+    refuse_unused_corpus: bool,
+}
+
+impl<'a> Reach<'a> {
+    fn of_spawn(scope: &'a SpawnScope) -> Self {
+        Self {
+            workflow_id: &scope.workflow_id,
+            corpus: Some((&scope.artifact_id, &scope.branch, scope.snapshot)),
+            card: scope
+                .card
+                .as_ref()
+                .map_or(CardView::Unbound, CardView::Bound),
+            node: scope.node.as_ref(),
+            route: scope.route.as_ref(),
+            author: None,
+            refuse_unused_corpus: false,
+        }
+    }
+
+    fn of_session(scope: &'a SessionScope) -> Self {
+        Self {
+            workflow_id: &scope.session,
+            corpus: scope
+                .corpus
+                .as_ref()
+                .map(|c| (c.artifact_id.as_str(), c.branch.as_str(), c.snapshot)),
+            card: match scope.card {
+                CardReach::Unbound => CardView::Unbound,
+                CardReach::Free => CardView::Free,
+            },
+            node: None,
+            route: None,
+            author: scope.author.as_deref(),
+            refuse_unused_corpus: true,
+        }
+    }
+}
+
+/// A validated corpus binding: its identity and the concrete `version_pin` spelling.
+struct BoundCorpus<'a> {
+    artifact_id: &'a str,
+    branch: &'a str,
+    snapshot: i64,
+    version_pin: String,
 }
 
 /// The compiled per-spawn authority overlay.
@@ -1021,7 +1207,33 @@ pub fn compile_authority_overlay(
     base: &Policy,
     upstream: &[ToolDef],
 ) -> Result<CompiledOverlay, GateError> {
-    let version_pin = scope_version_pin(scope)?;
+    compile_reach(&Reach::of_spawn(scope), base, upstream)
+}
+
+/// Compile a [`SessionScope`] into a narrowing lagom overlay: the corpus pins of
+/// [`compile_authority_overlay`] when the session binds a corpus, the card reach it
+/// declares, and its board name pinned as the writer.
+///
+/// # Errors
+/// Every [`compile_authority_overlay`] error, and:
+/// - [`GateError::UnboundCorpusTool`] — a kept tool reads or writes the corpus and the
+///   session binds none.
+/// - [`GateError::UnusedCorpusScope`] — the session binds a corpus no kept tool uses.
+/// - [`GateError::EmptyScopeField`] — a blank session name or author.
+pub fn compile_session_overlay(
+    scope: &SessionScope,
+    base: &Policy,
+    upstream: &[ToolDef],
+) -> Result<CompiledOverlay, GateError> {
+    compile_reach(&Reach::of_session(scope), base, upstream)
+}
+
+fn compile_reach(
+    reach: &Reach<'_>,
+    base: &Policy,
+    upstream: &[ToolDef],
+) -> Result<CompiledOverlay, GateError> {
+    let corpus = validate_reach(reach)?;
 
     // Only tools the sealed ceiling actually exposes get pinned; dropped tools stay dropped.
     let kept = kept_tools(upstream, base);
@@ -1031,25 +1243,33 @@ pub fn compile_authority_overlay(
         tools: BTreeMap::new(),
     };
 
+    let mut corpus_kept = false;
     for tool in upstream {
         if !kept.contains(&tool.name) {
             continue;
         }
-        let version_pin = match classify_authority(&tool.input_schema) {
-            AuthorityShape::None => continue,
-            AuthorityShape::Partial { present, missing } => {
+        let shape = classify_authority(&tool.input_schema);
+        let (bound, version_pin) = match (shape, &corpus) {
+            (AuthorityShape::None, _) => continue,
+            (AuthorityShape::Partial { present, missing }, _) => {
                 return Err(GateError::PartialAuthorityTool {
                     tool: tool.name.clone(),
                     present,
                     missing,
                 });
             }
-            AuthorityShape::Pair => None,
-            AuthorityShape::Full => Some(version_pin.as_str()),
+            (AuthorityShape::Pair | AuthorityShape::Full, None) => {
+                return Err(GateError::UnboundCorpusTool {
+                    tool: tool.name.clone(),
+                });
+            }
+            (AuthorityShape::Pair, Some(bound)) => (bound, None),
+            (AuthorityShape::Full, Some(bound)) => (bound, Some(bound.version_pin.as_str())),
         };
+        corpus_kept = true;
         overlay.tools.insert(
             tool.name.clone(),
-            pinned_tool_policy(&scope.artifact_id, &scope.branch, version_pin),
+            pinned_tool_policy(bound.artifact_id, bound.branch, version_pin),
         );
     }
 
@@ -1057,10 +1277,21 @@ pub fn compile_authority_overlay(
     // proves every pin references a real, correctly-typed arg on the live surface
     // (AC2 "via lagom validate"). A hand-built overlay could otherwise smuggle a
     // pin onto a vanished arg — caught loud here, never forwarded.
-    pin_card_tools(scope, upstream, &kept, &mut overlay)?;
-    pin_node_tools(scope, upstream, &kept, &mut overlay)?;
-    pin_edge_version(scope, upstream, &kept, &mut overlay)?;
-    pin_route_tools(scope, upstream, &kept, &mut overlay)?;
+    pin_card_tools(reach, upstream, &kept, &mut overlay)?;
+    pin_node_tools(reach.node, upstream, &kept, &mut overlay)?;
+    corpus_kept |= pin_edge_version(corpus.as_ref(), upstream, &kept, &mut overlay)?;
+    pin_route_tools(reach.route, upstream, &kept, &mut overlay)?;
+    pin_author(reach.author, upstream, &kept, &mut overlay);
+
+    if reach.refuse_unused_corpus
+        && !corpus_kept
+        && let Some(bound) = &corpus
+    {
+        return Err(GateError::UnusedCorpusScope {
+            artifact_id: bound.artifact_id.to_owned(),
+            branch: bound.branch.to_owned(),
+        });
+    }
 
     let merged = merge(base, &overlay)?;
     validate(&merged, upstream).map_err(|errs| GateError::SchemaDrift(join_drift(&errs)))?;
@@ -1068,43 +1299,100 @@ pub fn compile_authority_overlay(
     Ok(CompiledOverlay { overlay })
 }
 
+/// Whether a tool's JSON-Schema lists `arg` in its top-level `required` array.
+fn schema_requires(schema: &Value, arg: &str) -> bool {
+    schema
+        .get("required")
+        .and_then(Value::as_array)
+        .is_some_and(|required| required.iter().any(|v| v.as_str() == Some(arg)))
+}
+
 /// Pin the scope's card on every KEPT tool declaring [`ARG_CARD_ID`] or
 /// [`ARG_AGENT_ID`], each arg the tool declares, merged into whatever authority
 /// pins that tool already carries.
 ///
+/// With [`CardReach::Free`] no card is pinned. A card argument the tool also names
+/// another way (`card_id` beside `card_key`, `agent_id` beside `author`) is the pinned
+/// agent's spelling, which an unpinned serve refuses, so it is forbidden when optional.
+/// Otherwise `agent_id` is the writer and is pinned to the scope's author when there is
+/// one; every other card argument stays an explicit passthrough, so the record says the
+/// reach was free.
+///
 /// # Errors
 /// [`GateError::UnboundCardTool`] when such a tool is kept and the scope binds no
-/// card.
+/// card and no free reach.
 fn pin_card_tools(
-    scope: &SpawnScope,
+    reach: &Reach<'_>,
     upstream: &[ToolDef],
     kept: &BTreeSet<String>,
     overlay: &mut Policy,
 ) -> Result<(), GateError> {
     for tool in upstream.iter().filter(|tool| kept.contains(&tool.name)) {
+        let schema = &tool.input_schema;
         let declared: Vec<&'static str> = CARD_ARGS
             .into_iter()
-            .filter(|arg| schema_has_arg(&tool.input_schema, arg))
+            .filter(|arg| schema_has_arg(schema, arg))
             .collect();
         if declared.is_empty() {
             continue;
         }
-        let Some(card) = &scope.card else {
-            return Err(GateError::UnboundCardTool {
-                tool: tool.name.clone(),
-            });
+        let args = match reach.card {
+            CardView::Unbound => {
+                return Err(GateError::UnboundCardTool {
+                    tool: tool.name.clone(),
+                });
+            }
+            CardView::Bound(_) | CardView::Free => {
+                &mut overlay.tools.entry(tool.name.clone()).or_default().args
+            }
         };
-        let args = &mut overlay.tools.entry(tool.name.clone()).or_default().args;
         for arg in declared {
-            let value = if arg == ARG_CARD_ID {
-                &card.card_id
-            } else {
-                &card.agent_id
+            let policy = match reach.card {
+                CardView::Bound(card) if arg == ARG_CARD_ID => ArgPolicy::Pin(json!(card.card_id)),
+                CardView::Bound(card) => ArgPolicy::Pin(json!(card.agent_id)),
+                CardView::Free => {
+                    let other = if arg == ARG_CARD_ID {
+                        ARG_CARD_KEY
+                    } else {
+                        ARG_AUTHOR
+                    };
+                    match reach.author {
+                        _ if schema_has_arg(schema, other) && !schema_requires(schema, arg) => {
+                            ArgPolicy::Forbid
+                        }
+                        Some(author) if arg == ARG_AGENT_ID => ArgPolicy::Pin(json!(author)),
+                        _ => ArgPolicy::Passthrough,
+                    }
+                }
+                CardView::Unbound => continue,
             };
-            args.insert(arg.to_string(), ArgPolicy::Pin(json!(value)));
+            args.insert(arg.to_string(), policy);
         }
     }
     Ok(())
+}
+
+/// Pin `author` on every KEPT tool declaring it, so a session bound to a board name
+/// writes only as that name.
+fn pin_author(
+    author: Option<&str>,
+    upstream: &[ToolDef],
+    kept: &BTreeSet<String>,
+    overlay: &mut Policy,
+) {
+    let Some(author) = author else {
+        return;
+    };
+    for tool in upstream.iter().filter(|tool| kept.contains(&tool.name)) {
+        if schema_has_arg(&tool.input_schema, ARG_AUTHOR) {
+            overlay
+                .tools
+                .entry(tool.name.clone())
+                .or_default()
+                .args
+                .insert(ARG_AUTHOR.to_string(), ArgPolicy::Pin(json!(author)));
+        }
+    }
 }
 
 /// Pin the scope's node on every KEPT tool declaring a top-level [`ARG_NODE_ID`] or
@@ -1118,12 +1406,12 @@ fn pin_card_tools(
 /// [`GateError::UnpinnableNodeScope`] when the scope binds a node and no kept tool
 /// declares `node_id`.
 fn pin_node_tools(
-    scope: &SpawnScope,
+    node: Option<&NodeScope>,
     upstream: &[ToolDef],
     kept: &BTreeSet<String>,
     overlay: &mut Policy,
 ) -> Result<(), GateError> {
-    let Some(node) = &scope.node else {
+    let Some(node) = node else {
         return Ok(());
     };
     let mut pinned_node = false;
@@ -1160,7 +1448,7 @@ fn pin_node_tools(
 /// [`GateError::UnboundRouteTool`] when such a tool is kept and the scope binds
 /// no route, or a blank one.
 fn pin_route_tools(
-    scope: &SpawnScope,
+    route: Option<&RouteScope>,
     upstream: &[ToolDef],
     kept: &BTreeSet<String>,
     overlay: &mut Policy,
@@ -1173,9 +1461,7 @@ fn pin_route_tools(
         if declared.is_empty() {
             continue;
         }
-        let route = scope
-            .route
-            .as_ref()
+        let route = route
             .filter(|r| !r.agent_type.trim().is_empty() && !r.model.trim().is_empty())
             .ok_or_else(|| GateError::UnboundRouteTool {
                 tool: tool.name.clone(),
@@ -1197,22 +1483,30 @@ fn pin_route_tools(
 /// [`ARG_EDGE_VERSION`], so a concept write lands at the version the spawn is bound
 /// to rather than one the agent picks.
 ///
+/// Answers whether any kept tool took the pin.
+///
 /// # Errors
 /// [`GateError::UncommittedEdgeBand`] when such a tool is kept and the scope's
 /// snapshot is not a committed band boundary: no band is then the spawn's own.
+/// [`GateError::UnboundCorpusTool`] when such a tool is kept and no corpus is bound.
 fn pin_edge_version(
-    scope: &SpawnScope,
+    corpus: Option<&BoundCorpus<'_>>,
     upstream: &[ToolDef],
     kept: &BTreeSet<String>,
     overlay: &mut Policy,
-) -> Result<(), GateError> {
-    let SnapshotPin::Concrete(snapshot) = scope.snapshot else {
-        return Err(GateError::UnresolvedLatest);
-    };
+) -> Result<bool, GateError> {
+    let mut pinned = false;
     for tool in upstream.iter().filter(|tool| kept.contains(&tool.name)) {
         if !schema_has_arg(&tool.input_schema, ARG_EDGE_VERSION) {
             continue;
         }
+        let Some(corpus) = corpus else {
+            return Err(GateError::UnboundCorpusTool {
+                tool: tool.name.clone(),
+            });
+        };
+        let snapshot = corpus.snapshot;
+        pinned = true;
         let bound = hylla_model::Snapshot::new(snapshot);
         if snapshot < 0 || !bound.is_committed() {
             return Err(GateError::UncommittedEdgeBand {
@@ -1230,7 +1524,7 @@ fn pin_edge_version(
                 ArgPolicy::Pin(json!(bound.band())),
             );
     }
-    Ok(())
+    Ok(pinned)
 }
 
 /// Verify a persisted [`MintRecord`]'s authority pins MATCH the pins the compiler
@@ -1258,7 +1552,30 @@ pub fn verify_authority_pins(
     upstream: &[ToolDef],
     record: &MintRecord,
 ) -> Result<(), GateError> {
-    let intended = compile_authority_overlay(scope, base, upstream)?;
+    verify_reach(&Reach::of_spawn(scope), base, upstream, record)
+}
+
+/// [`verify_authority_pins`] for a [`SessionScope`]: every pin and forbid
+/// [`compile_session_overlay`] intends, the author pin included, is in the record.
+///
+/// # Errors
+/// [`GateError::AuthorityDrift`], or any [`compile_session_overlay`] error.
+pub fn verify_session_pins(
+    scope: &SessionScope,
+    base: &Policy,
+    upstream: &[ToolDef],
+    record: &MintRecord,
+) -> Result<(), GateError> {
+    verify_reach(&Reach::of_session(scope), base, upstream, record)
+}
+
+fn verify_reach(
+    reach: &Reach<'_>,
+    base: &Policy,
+    upstream: &[ToolDef],
+    record: &MintRecord,
+) -> Result<(), GateError> {
+    let intended = compile_reach(reach, base, upstream)?;
     let expected = merge(base, &intended.overlay)?;
     for (tool, tp) in &expected.tools {
         let found = |arg: &str| {
@@ -1285,7 +1602,7 @@ pub fn verify_authority_pins(
                 }
             }
         }
-        for arg in PAIR_FORBIDDEN {
+        for arg in PAIR_FORBIDDEN.into_iter().chain(CARD_ARGS) {
             if !matches!(tp.args.get(arg), Some(ArgPolicy::Forbid)) {
                 continue;
             }
@@ -1313,21 +1630,47 @@ pub fn verify_authority_pins(
 /// [`GateError::EmptyScopeField`] on an empty identity field;
 /// [`GateError::UnresolvedLatest`] on a [`SnapshotPin::Latest`].
 fn scope_version_pin(scope: &SpawnScope) -> Result<String, GateError> {
-    require_non_empty("workflow_id", &scope.workflow_id)?;
-    require_non_empty("artifact_id", &scope.artifact_id)?;
-    require_non_empty("branch", &scope.branch)?;
-    if let Some(card) = &scope.card {
+    validate_reach(&Reach::of_spawn(scope))?
+        .map(|bound| bound.version_pin)
+        .ok_or(GateError::EmptyScopeField {
+            field: "artifact_id",
+        })
+}
+
+/// Validate a scope view and bind its corpus, when it names one.
+///
+/// # Errors
+/// [`GateError::EmptyScopeField`] on an empty identity field;
+/// [`GateError::UnresolvedLatest`] on a [`SnapshotPin::Latest`].
+fn validate_reach<'a>(reach: &Reach<'a>) -> Result<Option<BoundCorpus<'a>>, GateError> {
+    require_non_empty("workflow_id", reach.workflow_id)?;
+    if let Some((artifact_id, branch, _)) = reach.corpus {
+        require_non_empty("artifact_id", artifact_id)?;
+        require_non_empty("branch", branch)?;
+    }
+    if let CardView::Bound(card) = reach.card {
         // `hylla serve` refuses a blank card pin at startup; refusing here keeps a
         // blank from reaching the lagom pins it would otherwise be minted into.
         require_non_blank("card_id", &card.card_id)?;
         require_non_blank("agent_id", &card.agent_id)?;
     }
-    if let Some(node) = &scope.node {
+    if let Some(node) = reach.node {
         require_non_blank("node_id", &node.node_id)?;
         require_non_blank("caller_id", &node.caller_id)?;
     }
-    match scope.snapshot {
-        SnapshotPin::Concrete(n) => Ok(format!("snapshot:{n}")),
+    if let Some(author) = reach.author {
+        require_non_blank("author", author)?;
+    }
+    let Some((artifact_id, branch, snapshot)) = reach.corpus else {
+        return Ok(None);
+    };
+    match snapshot {
+        SnapshotPin::Concrete(n) => Ok(Some(BoundCorpus {
+            artifact_id,
+            branch,
+            snapshot: n,
+            version_pin: format!("snapshot:{n}"),
+        })),
         SnapshotPin::Latest => Err(GateError::UnresolvedLatest),
     }
 }
@@ -2838,6 +3181,327 @@ mod tests {
         let loaded = load_mint(&gate.record_path).await.unwrap();
         verify_authority_pins(&card_scope(), &card_base(), &card_upstream(), &loaded)
             .expect("the persisted card pins match the scope");
+    }
+
+    // --- hand-launched sessions -------------------------------------------
+
+    /// A board ceiling keeping a card read, two card writes and a board write.
+    fn board_base() -> Policy {
+        serde_json::from_value(json!({
+            "default_presence": "drop",
+            "tools": {
+                "hylla_card_get": { "presence": "keep" },
+                "hylla_card_comment": { "presence": "keep" },
+                "hylla_card_ask": { "presence": "keep" },
+                "hylla_card_move": { "presence": "keep" },
+                "hylla_card_create": { "presence": "keep" },
+                "hylla_card_rekey": { "presence": "keep" }
+            }
+        }))
+        .unwrap()
+    }
+
+    /// The board tools in the shape `hylla serve` lists them: the comment takes the pinned
+    /// agent's pair and the orchestrator's pair, the ask only the pinned pair, the move only
+    /// the orchestrator's, and the create an optional `card_id` beside an `author`. The rekey
+    /// is no served tool: it names its card both ways and requires `card_id`.
+    fn board_upstream() -> Vec<ToolDef> {
+        vec![
+            ToolDef::new(
+                "hylla_card_get",
+                None,
+                json!({
+                    "type": "object",
+                    "properties": {"card_id": {"type": "string"}},
+                    "required": ["card_id"]
+                }),
+            ),
+            ToolDef::new(
+                "hylla_card_comment",
+                None,
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "card_id": {"type": ["string", "null"]},
+                        "agent_id": {"type": ["string", "null"]},
+                        "card_key": {"type": ["string", "null"]},
+                        "author": {"type": ["string", "null"]},
+                        "body": {"type": "string"}
+                    },
+                    "required": ["body"]
+                }),
+            ),
+            ToolDef::new(
+                "hylla_card_ask",
+                None,
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "card_id": {"type": "string"},
+                        "agent_id": {"type": "string"},
+                        "body": {"type": "string"}
+                    },
+                    "required": ["card_id", "agent_id", "body"]
+                }),
+            ),
+            ToolDef::new(
+                "hylla_card_move",
+                None,
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "card_key": {"type": "string"},
+                        "author": {"type": "string"},
+                        "column": {"type": "string"}
+                    },
+                    "required": ["card_key", "author", "column"]
+                }),
+            ),
+            ToolDef::new(
+                "hylla_card_create",
+                None,
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "card_id": {"type": ["string", "null"]},
+                        "author": {"type": "string"},
+                        "title": {"type": "string"}
+                    },
+                    "required": ["author", "title"]
+                }),
+            ),
+            ToolDef::new(
+                "hylla_card_rekey",
+                None,
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "card_id": {"type": "string"},
+                        "card_key": {"type": ["string", "null"]}
+                    },
+                    "required": ["card_id"]
+                }),
+            ),
+        ]
+    }
+
+    fn board_session() -> SessionScope {
+        SessionScope {
+            session: "builder-a".into(),
+            corpus: None,
+            card: CardReach::Free,
+            author: Some("builder-a".into()),
+        }
+    }
+
+    /// Free reach leaves each card argument open and says so, forbids the pinned agent's
+    /// spelling where the tool names its writer another way, and pins the writer to the
+    /// session's name wherever a kept tool takes one.
+    #[tokio::test]
+    async fn a_free_board_session_pins_its_writer_and_records_its_reach() {
+        let c = compile_session_overlay(&board_session(), &board_base(), &board_upstream())
+            .expect("a board session compiles with no corpus");
+        let args = |tool: &str| c.overlay.tools[tool].args.clone();
+        assert_eq!(args("hylla_card_get")["card_id"], ArgPolicy::Passthrough);
+        let comment = args("hylla_card_comment");
+        assert_eq!(comment["card_id"], ArgPolicy::Forbid);
+        assert_eq!(comment["agent_id"], ArgPolicy::Forbid);
+        assert_eq!(comment["author"], ArgPolicy::Pin(json!("builder-a")));
+        assert!(!comment.contains_key("card_key"), "{comment:?}");
+        let ask = args("hylla_card_ask");
+        assert_eq!(ask["card_id"], ArgPolicy::Passthrough);
+        assert_eq!(ask["agent_id"], ArgPolicy::Pin(json!("builder-a")));
+        assert_eq!(
+            args("hylla_card_move")["author"],
+            ArgPolicy::Pin(json!("builder-a"))
+        );
+        // An optional `card_id` with no `card_key` beside it is the card's own name, not the
+        // pinned agent's spelling; a required one is never forbidden.
+        let create = args("hylla_card_create");
+        assert_eq!(create["card_id"], ArgPolicy::Passthrough);
+        assert_eq!(create["author"], ArgPolicy::Pin(json!("builder-a")));
+        assert_eq!(args("hylla_card_rekey")["card_id"], ArgPolicy::Passthrough);
+
+        let (_tmp, run) = seeded().await;
+        let gate = mint_and_seed(
+            &run,
+            "board-mint",
+            &board_base(),
+            Some(&c.overlay),
+            upstream(),
+            "hylla",
+            &program(),
+        )
+        .await
+        .expect("the author pins are admitted scope identity");
+        let loaded = load_mint(&gate.record_path).await.unwrap();
+        verify_session_pins(&board_session(), &board_base(), &board_upstream(), &loaded)
+            .expect("the persisted pins match the session");
+
+        // A record that lost the author pin, or the forbid on the pinned agent's spelling,
+        // is drift.
+        for (tool, arg, replaced) in [
+            ("hylla_card_move", "author", ArgPolicy::Passthrough),
+            ("hylla_card_comment", "agent_id", ArgPolicy::Passthrough),
+            ("hylla_card_comment", "card_id", ArgPolicy::Passthrough),
+            ("hylla_card_ask", "agent_id", ArgPolicy::Pin(json!("orch"))),
+        ] {
+            let mut tampered = loaded.clone();
+            tampered
+                .resolved
+                .policy
+                .tools
+                .get_mut(tool)
+                .expect("tool in record")
+                .args
+                .insert(arg.to_owned(), replaced);
+            let err = verify_session_pins(
+                &board_session(),
+                &board_base(),
+                &board_upstream(),
+                &tampered,
+            )
+            .expect_err("tampered record verified");
+            assert!(
+                matches!(&err, GateError::AuthorityDrift { tool: t, arg: a, .. } if t == tool && *a == arg),
+                "{tool}.{arg}: {err:?}"
+            );
+        }
+    }
+
+    /// With no board name the writer stays the agent's to name, as for the orchestrator.
+    #[test]
+    fn a_session_with_no_board_name_pins_no_writer() {
+        let scope = SessionScope {
+            author: None,
+            ..board_session()
+        };
+        let c = compile_session_overlay(&scope, &board_base(), &board_upstream()).unwrap();
+        assert!(
+            !c.overlay
+                .tools
+                .get("hylla_card_move")
+                .is_some_and(|t| t.args.contains_key("author")),
+            "{:?}",
+            c.overlay.tools.get("hylla_card_move")
+        );
+        assert_eq!(
+            c.overlay.tools["hylla_card_ask"].args["agent_id"],
+            ArgPolicy::Passthrough
+        );
+    }
+
+    /// Without free reach a kept card tool still needs a card, and a blank name is refused.
+    #[test]
+    fn a_session_without_free_reach_or_with_a_blank_name_is_refused() {
+        let err = compile_session_overlay(
+            &SessionScope {
+                card: CardReach::Unbound,
+                ..board_session()
+            },
+            &board_base(),
+            &board_upstream(),
+        )
+        .expect_err("card tools with no card");
+        assert!(matches!(err, GateError::UnboundCardTool { .. }), "{err:?}");
+        let err = compile_session_overlay(
+            &SessionScope {
+                author: Some(" ".into()),
+                ..board_session()
+            },
+            &board_base(),
+            &board_upstream(),
+        )
+        .expect_err("blank author");
+        assert!(
+            matches!(err, GateError::EmptyScopeField { field: "author" }),
+            "{err:?}"
+        );
+    }
+
+    fn corpus() -> CorpusScope {
+        CorpusScope {
+            artifact_id: "github.com/me/foo".into(),
+            branch: "main".into(),
+            snapshot: SnapshotPin::Concrete(3),
+        }
+    }
+
+    /// A kept corpus tool needs a corpus: the triple shape, and a band-taking tool, each
+    /// refuse a session that binds none, naming the tool.
+    #[test]
+    fn a_session_keeping_a_corpus_tool_needs_a_corpus() {
+        let band_base: Policy = serde_json::from_value(json!({
+            "default_presence": "drop",
+            "tools": { "hylla_band_write": { "presence": "keep" } }
+        }))
+        .unwrap();
+        let band_upstream = vec![ToolDef::new(
+            "hylla_band_write",
+            None,
+            json!({"type": "object", "properties": {"edge_version": {"type": "integer"}}}),
+        )];
+        for (base, upstream, tool) in [
+            (authority_base(), authority_upstream(), "hylla_search"),
+            (band_base, band_upstream, "hylla_band_write"),
+        ] {
+            let err = compile_session_overlay(&board_session(), &base, &upstream)
+                .expect_err("a corpus tool with no corpus");
+            assert!(
+                matches!(&err, GateError::UnboundCorpusTool { tool: t } if t == tool),
+                "{err:?}"
+            );
+        }
+    }
+
+    /// A corpus no kept tool uses is refused for a session, and a session that names one its
+    /// ceiling uses compiles to exactly the spawn's pins.
+    #[test]
+    fn a_session_corpus_is_refused_unused_and_pinned_like_a_spawn_when_used() {
+        let err = compile_session_overlay(
+            &SessionScope {
+                corpus: Some(corpus()),
+                ..board_session()
+            },
+            &board_base(),
+            &board_upstream(),
+        )
+        .expect_err("a corpus no kept tool uses");
+        assert!(
+            matches!(&err, GateError::UnusedCorpusScope { artifact_id, branch }
+                if artifact_id == "github.com/me/foo" && branch == "main"),
+            "{err:?}"
+        );
+
+        let session = SessionScope {
+            session: "wf-1".into(),
+            corpus: Some(corpus()),
+            card: CardReach::Unbound,
+            author: None,
+        };
+        let from_session =
+            compile_session_overlay(&session, &authority_base(), &authority_upstream()).unwrap();
+        let from_spawn =
+            compile_authority_overlay(&scope_snap(3), &authority_base(), &authority_upstream())
+                .unwrap();
+        assert_eq!(from_session, from_spawn);
+        assert_eq!(session.spawn_scope(), Some(scope_snap(3)));
+    }
+
+    /// A re-persist replaces the record in one rename and leaves no staged file behind.
+    #[tokio::test]
+    async fn persist_replaces_the_record_and_leaves_no_staged_file() {
+        let (_tmp, run) = seeded().await;
+        let first = mint_gate("r1", &sealed_base(), None, upstream()).unwrap();
+        let second = mint_gate("r2", &sealed_base(), None, upstream()).unwrap();
+        persist_mint(&run, &first, &no_admission()).await.unwrap();
+        let path = persist_mint(&run, &second, &no_admission()).await.unwrap();
+        assert_eq!(load_mint(&path).await.unwrap().run_id, "r2");
+        let names: Vec<String> = std::fs::read_dir(run.lagom().as_std_path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, [MINT_FILE]);
     }
 
     /// The one-node summary ceiling: only the submit tool, in the shape `hylla

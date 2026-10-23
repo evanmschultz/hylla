@@ -1,5 +1,51 @@
 [
   {
+    "name": "board-agent",
+    "note": "A hand-launched board session: cards, the board and questions, no corpus. Mint it with --board-channel and --card-scope free.",
+    "policy": {
+      "lagom_policy": 1,
+      "default_presence": "drop",
+      "tools": {
+        "hylla_board_columns": { "presence": "keep" },
+        "hylla_board_entry_get": { "presence": "keep" },
+        "hylla_board_get": { "presence": "keep" },
+        "hylla_board_search": { "presence": "keep" },
+        "hylla_card_ack": { "presence": "keep" },
+        "hylla_card_attach": { "presence": "keep" },
+        "hylla_card_children": { "presence": "keep" },
+        "hylla_card_comment": { "presence": "keep" },
+        "hylla_card_create": { "presence": "keep" },
+        "hylla_card_get": { "presence": "keep" },
+        "hylla_card_history": { "presence": "keep" },
+        "hylla_card_move": { "presence": "keep" },
+        "hylla_question_answer": { "presence": "keep" },
+        "hylla_question_ask": { "presence": "keep" }
+      }
+    }
+  },
+  {
+    "name": "builder",
+    "note": "A hand-launched builder session: reads cards and the board, comments, creates, moves and attaches, no corpus. Mint it with --board-channel and --card-scope free.",
+    "policy": {
+      "lagom_policy": 1,
+      "default_presence": "drop",
+      "tools": {
+        "hylla_board_columns": { "presence": "keep" },
+        "hylla_board_entry_get": { "presence": "keep" },
+        "hylla_board_get": { "presence": "keep" },
+        "hylla_board_search": { "presence": "keep" },
+        "hylla_card_ack": { "presence": "keep" },
+        "hylla_card_attach": { "presence": "keep" },
+        "hylla_card_children": { "presence": "keep" },
+        "hylla_card_comment": { "presence": "keep" },
+        "hylla_card_create": { "presence": "keep" },
+        "hylla_card_get": { "presence": "keep" },
+        "hylla_card_history": { "presence": "keep" },
+        "hylla_card_move": { "presence": "keep" }
+      }
+    }
+  },
+  {
     "name": "concept",
     "note": "One concept agent. Keeps only hylla_submit_concepts; the mint pins its artifact and branch.",
     "policy": {
@@ -317,6 +363,31 @@
           "presence": "drop",
           "description": "passthrough"
         }
+      }
+    }
+  },
+  {
+    "name": "planner",
+    "note": "A hand-launched planner session: the board-agent set plus card edits, no corpus. Mint it with --board-channel and --card-scope free.",
+    "policy": {
+      "lagom_policy": 1,
+      "default_presence": "drop",
+      "tools": {
+        "hylla_board_columns": { "presence": "keep" },
+        "hylla_board_entry_get": { "presence": "keep" },
+        "hylla_board_get": { "presence": "keep" },
+        "hylla_board_search": { "presence": "keep" },
+        "hylla_card_ack": { "presence": "keep" },
+        "hylla_card_attach": { "presence": "keep" },
+        "hylla_card_children": { "presence": "keep" },
+        "hylla_card_comment": { "presence": "keep" },
+        "hylla_card_create": { "presence": "keep" },
+        "hylla_card_edit": { "presence": "keep" },
+        "hylla_card_get": { "presence": "keep" },
+        "hylla_card_history": { "presence": "keep" },
+        "hylla_card_move": { "presence": "keep" },
+        "hylla_question_answer": { "presence": "keep" },
+        "hylla_question_ask": { "presence": "keep" }
       }
     }
   },
