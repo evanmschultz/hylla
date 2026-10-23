@@ -13,6 +13,11 @@ export type PtySession = {
   write: (data: string) => Promise<void>;
   resize: (cols: number, rows: number) => Promise<void>;
   close: () => Promise<void>;
+  /**
+   * Stops hearing the shell without ending it, for a pane about to bind the
+   * same shell afresh: `close` would end the shell it is taking back.
+   */
+  release?: () => void;
 };
 
 /** How much of a live shell's past came back with it after a reload. */
@@ -36,7 +41,16 @@ export type Reattached = {
    * service stopped. Shown in place of an exit code.
    */
   lost: string | null;
+  /**
+   * The size each part of the replay was drawn at, `at` counted in its
+   * bytes. A part read at another width loses the rows its shell wrapped.
+   * Absent or empty: the replay is read at `cols` x `rows`.
+   */
+  sizes?: SizeAt[];
 };
+
+/** The terminal's size from byte `at` of some output on. */
+export type SizeAt = { at: number; cols: number; rows: number };
 
 /** What `pty_reattach` answers. */
 export type ReattachReply = Omit<Reattached, "session">;
@@ -80,6 +94,10 @@ function session(id: number, release: () => void): PtySession {
         release();
       }
     },
+    release: () => {
+      closed = true;
+      release();
+    },
   };
 }
 
@@ -91,6 +109,8 @@ export async function openPty(
   blocks: boolean | undefined,
   shell: string | undefined,
   replayRingBytes: number,
+  /** The kept tab's terminal this shell takes the place of, if any. */
+  replaces?: number,
 ): Promise<PtySession> {
   const { onData, onExit, release } = channels(handlers);
   const id = await invoke<number>("pty_open", {
@@ -103,6 +123,7 @@ export async function openPty(
     replayRingBytes,
     onData,
     onExit,
+    ...(replaces !== undefined && { replaces }),
   });
   return session(id, release);
 }
@@ -117,21 +138,6 @@ export function reattachPty(
 ): Promise<Reattached> {
   return bind(id, handlers, (onData, onExit) =>
     invoke<ReattachReply>("pty_reattach", { id, onData, onExit }),
-  );
-}
-
-/**
- * Takes a terminal this phone opened back onto the link that is up now. The
- * old link's channels ended with it, so the shell kept taking typing while
- * its output reached nobody. The replay arrives through `onData` first, as
- * after a reload. The desktop refuses any terminal this phone did not open.
- */
-export function reattachOwnPty(
-  id: number,
-  handlers: PtyHandlers,
-): Promise<Reattached> {
-  return bind(id, handlers, (onData, onExit) =>
-    invoke<ReattachReply>("remote_pty_reattach", { id, onData, onExit }),
   );
 }
 

@@ -1,0 +1,189 @@
+//! The one access check every link passes (DL-691 item 3): what the picker
+//! offers, what a write resolves, and what a read shows of a link's target
+//! are each decided here, keyed on who reads, before the target is read.
+//!
+//! The board has one level today. The person sees every card; an agent sees
+//! every card outside the person's private columns (DL-574 item 3). When
+//! levels come, they change [`Sight::sees_place`] and nothing else: no
+//! picker, resolver or render path holds a visibility rule of its own.
+
+use std::collections::BTreeSet;
+
+use hylla_model::NodeId;
+use hylla_storage::StorageError;
+
+use crate::board::BoardColumns;
+use crate::head::WorkHead;
+use crate::settings_request::DecisionsAhead;
+use crate::{WorkEdgeKind, WorkError, WorkNodeKind};
+
+/// Who reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reader {
+    /// The board's person.
+    Person,
+    /// An agent: the orchestrator or a session on a card.
+    Agent,
+}
+
+/// Where a link's target lives, as far as seeing it goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place<'a> {
+    /// On a card in `column`, or on no column: the card itself, an entry in
+    /// its thread, or a file attached to either.
+    Card {
+        /// The card's column, as the read sees it.
+        column: Option<&'a str>,
+    },
+    /// A person or agent, by board identity.
+    Person,
+    /// A file in the open project, before it is attached: once linked it is
+    /// a file on the card the link is written on. A file in an attachments
+    /// folder is a project file like any other.
+    ProjectFile,
+}
+
+/// A link's target, by id where it has one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Subject<'a> {
+    /// A card.
+    Card(&'a NodeId),
+    /// A comment, question, answer or outcome.
+    Entry(&'a NodeId),
+    /// A file attached to a card or an entry.
+    Attachment(&'a NodeId),
+    /// A person or agent.
+    Person,
+    /// A file in the open project, as in [`Place::ProjectFile`].
+    ProjectFile,
+}
+
+/// What one reader may see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sight {
+    reader: Reader,
+    private: BTreeSet<String>,
+}
+
+impl Sight {
+    /// What `reader` sees, given the columns whose cards are the person's
+    /// alone.
+    #[must_use]
+    pub fn new(reader: Reader, private: BTreeSet<String>) -> Self {
+        Self { reader, private }
+    }
+
+    /// What the board's person sees, for a read that is theirs. The person
+    /// sees every card whatever its column, so no columns are asked for.
+    #[must_use]
+    pub fn person() -> Self {
+        Self::new(Reader::Person, BTreeSet::new())
+    }
+
+    /// What `reader` sees on a board declaring `columns`.
+    #[must_use]
+    pub fn of(reader: Reader, columns: &BoardColumns) -> Self {
+        Self::new(reader, columns.private())
+    }
+
+    /// What every reader of text written on a card in `column` sees: the
+    /// least any of them sees. A private card's text is the person's alone;
+    /// any other is read by agents too, so a link in it offers only what an
+    /// agent sees, and no private title lands where an agent reads it.
+    #[must_use]
+    pub fn of_text_in(column: Option<&str>, columns: &BoardColumns) -> Self {
+        let reader = if column.is_some_and(|c| columns.is_private(c)) {
+            Reader::Person
+        } else {
+            Reader::Agent
+        };
+        Self::of(reader, columns)
+    }
+
+    /// Who reads.
+    #[must_use]
+    pub fn reader(&self) -> Reader {
+        self.reader
+    }
+
+    /// Whether the reader sees what lives at `place`. Every other answer
+    /// here comes from this one.
+    #[must_use]
+    pub fn sees_place(&self, place: Place<'_>) -> bool {
+        match (self.reader, place) {
+            (Reader::Person, _) | (Reader::Agent, Place::Person | Place::ProjectFile) => true,
+            (Reader::Agent, Place::Card { column }) => {
+                !column.is_some_and(|c| self.private.contains(c))
+            }
+        }
+    }
+
+    /// Whether the reader sees `subject` in `head`, its card's column as
+    /// `ahead`'s pending decisions leave it. Only where the target lives is
+    /// read: its card and that card's column. A card no longer on the board
+    /// holds nothing private.
+    ///
+    /// # Errors
+    /// A malformed row, or an edge of a kind the work graph does not write.
+    pub fn sees(
+        &self,
+        head: &WorkHead,
+        ahead: Option<&DecisionsAhead>,
+        subject: Subject<'_>,
+    ) -> Result<bool, WorkError> {
+        let card = match subject {
+            Subject::Person => return Ok(self.sees_place(Place::Person)),
+            Subject::ProjectFile => return Ok(self.sees_place(Place::ProjectFile)),
+            Subject::Card(id) => Some(id.clone()),
+            Subject::Entry(id) => card_of_entry(head, id)?,
+            Subject::Attachment(id) => card_of_attachment(head, id)?,
+        };
+        let Some(card) = card else {
+            return Ok(self.sees_place(Place::Card { column: None }));
+        };
+        let column = match head.column_of(&card) {
+            Ok(column) => column,
+            Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => None,
+            Err(other) => return Err(other),
+        };
+        let column = match ahead {
+            Some(ahead) => ahead.column_of(&card, column.as_deref()).map(str::to_owned),
+            None => column,
+        };
+        Ok(self.sees_place(Place::Card {
+            column: column.as_deref(),
+        }))
+    }
+}
+
+/// The node `id` points at through its edge of `kind`, if it has one.
+fn edge_to(head: &WorkHead, id: &NodeId, kind: WorkEdgeKind) -> Result<Option<NodeId>, WorkError> {
+    match head.edges_from(id) {
+        Ok(edges) => Ok(edges.into_iter().find(|e| e.kind == kind).map(|e| e.to)),
+        Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => Ok(None),
+        Err(other) => Err(other),
+    }
+}
+
+/// The card the entry `id` is on: through its `on` edge, or for an answer
+/// through the question it answers.
+fn card_of_entry(head: &WorkHead, id: &NodeId) -> Result<Option<NodeId>, WorkError> {
+    match edge_to(head, id, WorkEdgeKind::Answers)? {
+        Some(question) => edge_to(head, &question, WorkEdgeKind::On),
+        None => edge_to(head, id, WorkEdgeKind::On),
+    }
+}
+
+/// The card the attachment `id` is on: the card it is attached to, or the
+/// card of the entry it is attached to.
+fn card_of_attachment(head: &WorkHead, id: &NodeId) -> Result<Option<NodeId>, WorkError> {
+    let Some(on) = edge_to(head, id, WorkEdgeKind::AttachedTo)? else {
+        return Ok(None);
+    };
+    match head.node(&on) {
+        Ok(node) if node.kind == WorkNodeKind::Card => Ok(Some(on)),
+        Ok(_) => card_of_entry(head, &on),
+        Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => Ok(None),
+        Err(other) => Err(other),
+    }
+}

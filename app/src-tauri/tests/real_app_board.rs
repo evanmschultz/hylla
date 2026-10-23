@@ -112,7 +112,7 @@ async fn real_app_deletes_a_board_card_from_its_panel() {
             &card,
             "const panel = document.querySelector('[data-testid=\"kanban-card-detail\"]');
              if (!panel) { document.querySelector(sel).click(); done({ ok: false }); }
-             else { done({ ok: !!byText(panel, 'Delete card') }); }",
+             else { done({ ok: !!panel.querySelector('[data-testid=kanban-card-actions-open]') }); }",
         ),
     )
     .await;
@@ -128,8 +128,16 @@ async fn real_app_deletes_a_board_card_from_its_panel() {
                 &card,
                 "const ask = document.querySelector('[role=\"alertdialog\"]');
                  if (!ask) {
-                   byText(document.querySelector('[data-testid=\"kanban-card-detail\"]'),
-                     'Delete card').click();
+                   const menu = document.querySelector('[role=menu]');
+                   if (menu) {
+                     [...menu.querySelectorAll('[role=menuitem]')]
+                       .find((item) => item.textContent.trim() === 'Delete…')?.click();
+                   } else {
+                     document.querySelector('[data-testid=kanban-card-actions-open]')
+                       ?.dispatchEvent(new PointerEvent('pointerdown', {
+                         bubbles: true, cancelable: true, button: 0, pointerType: 'mouse'
+                       }));
+                   }
                    done({ ok: false });
                  } else {
                    done({ ok: document.activeElement?.textContent.trim() === 'Cancel',
@@ -141,7 +149,7 @@ async fn real_app_deletes_a_board_card_from_its_panel() {
     let asked = ask["text"].as_str().unwrap_or_default();
     assert!(asked.contains(&format!("Delete “{TITLE}”?")), "{asked}");
     assert!(asked.contains("This can't be undone."), "{asked}");
-    assert!(asked.contains("Nothing else is attached to it."), "{asked}");
+    assert!(asked.contains("On it now: none of these."), "{asked}");
     if let Some(dir) = &shots {
         app.screenshot(&dir.join("real-app-board-delete-ask.png"))
             .await;
@@ -153,7 +161,7 @@ async fn real_app_deletes_a_board_card_from_its_panel() {
         &page(
             &card,
             "const ask = document.querySelector('[role=\"alertdialog\"]');
-             if (ask) { byText(ask, 'Delete')?.click(); done({ ok: false }); return; }
+             if (ask) { byText(ask, 'Delete card')?.click(); done({ ok: false }); return; }
              const notice = document.querySelector('[data-testid=\"kanban-notice\"]');
              done({ ok: notice?.textContent === 'Deleted “Old spike”.'
                       && !document.querySelector(sel)

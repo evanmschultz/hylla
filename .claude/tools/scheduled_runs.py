@@ -27,7 +27,7 @@ import sys
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 STATE = os.environ.get("HYLLA_SCHEDULED_RUNS_STATE",
                        os.path.expanduser("~/.cache/hylla/scheduled-runs.json"))
-# Two daily workflows and one weekly: a week is under 20 runs, so this is never reached in use,
+# One daily workflow and four weekly: a week is about 11 runs, so this is never reached in use,
 # and reaching it refuses.
 LIMIT = 200
 TIMEOUT_S = 60

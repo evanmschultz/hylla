@@ -506,7 +506,7 @@ async fn cleanup_orphaned_reserves(
 /// INERT (`pin: None`) when this call did NOT newly bind — a `Matched`
 /// continuation (the original binder owns clearing, and its landed rows still
 /// need the pin), an UNBOUND serve, or NO trust store. Only a `Bound` first
-/// write arms it: a rival that hits [`SessionBind::Conflict`] never constructs an
+/// write arms it: a rival that hits [`SessionBind::Conflict`](hylla_settings::SessionBind::Conflict) never constructs an
 /// armed guard, so it can NEVER clear the victim's pin.
 struct SessionPinGuard {
     /// `Some((gate, artifact, band, generation))` ONLY when THIS call newly BOUND
@@ -514,7 +514,7 @@ struct SessionPinGuard {
     /// The `generation` is the owner token this bind claimed; the release clears
     /// GENERATION-CONDITIONED (finding 3) so a stale async drop-clear can never
     /// erase a same-identity successor's live pin (which re-stamped a fresh
-    /// generation via [`SettingsDb::gdd_session_bind_or_check`]'s atomic claim).
+    /// generation via [`SettingsDb::gdd_session_bind_or_check`](hylla_settings::SettingsDb::gdd_session_bind_or_check)'s atomic claim).
     pin: Option<(crate::TrustGate, ArtifactRef, i64, i64)>,
 }
 
@@ -1025,7 +1025,7 @@ pub(crate) enum GddToolError {
     },
     /// F2 (sol r3 finding 4): a write leg SUCCEEDED (its mutation LANDED durably),
     /// but promoting the in-flight reserve to the permanent durable TOFU pin
-    /// ([`TrustGate::settle_durable`]) failed with a driver error. Durability
+    /// ([`TrustGate::settle_durable`](crate::TrustGate::settle_durable)) failed with a driver error. Durability
     /// establishment is a CORRECTNESS step, never best-effort — so this surfaces
     /// LOUD instead of being swallowed behind a reported success. The mutation is
     /// NOT rolled back (it is durable), and the binding is RETAINED (the leg's
@@ -3934,7 +3934,7 @@ impl HyllaServer {
     /// path is not explicitly `Trusted`, BEFORE any coordinator/disk mutation.
     ///
     /// Order is load-bearing: `fs::canonicalize` FIRST (resolving symlinks +
-    /// `..` to the real existing path), THEN [`TrustGate::decision`]. The trust
+    /// `..` to the real existing path), THEN [`TrustGate::binding`](crate::TrustGate::binding). The trust
     /// table matches purely LEXICALLY (A4), so a raw `/trusted/link/evil.go`
     /// where `link` symlinks outside the tree would lexically resolve
     /// `Trusted`; canonicalizing first collapses that escape. A not-yet-existing
@@ -4113,7 +4113,7 @@ impl HyllaServer {
 
     /// S1/F2 — executes a planned first-write RESERVE immediately BEFORE a leg's
     /// write. A [`TofuPlan::Reservable`] root is CAS-acquired
-    /// ([`TrustGate::acquire_first_write`]): binding a still-unbound root OR
+    /// ([`TrustGate::acquire_first_write`](crate::TrustGate::acquire_first_write)): binding a still-unbound root OR
     /// bumping the refcount for a same-artifact co-holder both yield
     /// [`TofuReservation::Held`] (settled on the leg's completion). A RIVAL
     /// lockout (root pinned to a different artifact) rejects LOUD PRE-mutation
@@ -4346,7 +4346,7 @@ impl HyllaServer {
 
     /// F2 — RELEASES a HELD in-flight reserve after a PRE-durable-mutation failure
     /// (best-effort): decrements the root's refcount for OUR artifact
-    /// ([`TrustGate::release_write`]), unbinding ONLY when the count hits 0 on a
+    /// ([`TrustGate::release_write`](crate::TrustGate::release_write)), unbinding ONLY when the count hits 0 on a
     /// non-durable root — a co-holder keeps the binding alive. A
     /// [`TofuReservation::Nothing`] is a no-op. Best-effort by design: any driver
     /// error (incl. a fail-loud `TrustReleaseNotHeld` on a double-release) is
@@ -4368,7 +4368,7 @@ impl HyllaServer {
 
     /// F2 — PROMOTES a HELD reserve to the PERMANENT TOFU pin after a leg
     /// DURABLY mutated (or SUCCEEDED) under the root: marks the binding durable +
-    /// consumes this leg's in-flight ref ([`TrustGate::settle_durable`]), so the
+    /// consumes this leg's in-flight ref ([`TrustGate::settle_durable`](crate::TrustGate::settle_durable)), so the
     /// refcount returns cleanly to 0 while the binding stays permanent. A
     /// [`TofuReservation::Nothing`] (or a wired-gate-less server) is a no-op `Ok`.
     ///
@@ -4380,7 +4380,7 @@ impl HyllaServer {
     /// blocks the unbind guard; no boot auto-reap).
     ///
     /// # Errors
-    /// The [`TrustGate::settle_durable`] driver failure (incl. a fail-loud
+    /// The [`TrustGate::settle_durable`](crate::TrustGate::settle_durable) driver failure (incl. a fail-loud
     /// `TrustReleaseNotHeld` on a double-settle).
     async fn settle_durable_reservation(
         &self,
@@ -5625,7 +5625,7 @@ struct GitCommitOutcome {
 /// unmapped while RECORDED git hashes exist (orphan/external commit), fail LOUD
 /// rather than burying it — hoisted BEFORE the index refresh so a reject leaves
 /// the index unmutated; (4) otherwise `commit_as` with the EXPLICIT
-/// [`CommitIdentity`] signature (NEVER `commit()`, which reads user gitconfig)
+/// [`CommitIdentity`](crate::CommitIdentity) signature (NEVER `commit()`, which reads user gitconfig)
 /// onto HEAD; (5) refresh the worktree index to the new tree so `git status`
 /// reads clean.
 ///
@@ -6512,6 +6512,12 @@ mod tests {
         // its working successor (DL-71 first-edit leg).
         let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
         let server = server_with(n, scope.clone(), ScopeBinding::unrestricted()).await;
+        let wal = server
+            .ephemeral_wal
+            .as_ref()
+            .expect("owned WAL")
+            .path()
+            .to_path_buf();
 
         let out = server
             .run_graph_edit(GraphEditParams {
@@ -6547,6 +6553,9 @@ mod tests {
             Snapshot::working(1, 1).unwrap()
         );
         assert!(updated.version.version_start.is_working());
+        assert!(wal.is_dir(), "the live server owns its WAL");
+        drop(server);
+        assert!(!wal.exists(), "leaked WAL: {}", wal.display());
     }
 
     /// Seeds ONE node carrying a ROOT-RELATIVE locator plus the `artifact_roots`

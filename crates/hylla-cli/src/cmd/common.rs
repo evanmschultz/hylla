@@ -360,7 +360,7 @@ pub fn resolve_commit_identity(cascade: &Cascade) -> anyhow::Result<Option<Commi
 ///
 /// Single-sourced so `hylla serve` can open the db ONCE and wire BOTH the
 /// trust store ([`open_trust_gate`] → [`TrustGate`]) and the orch-only
-/// settings-admin family ([`HyllaServer::with_settings`]) off the same handle —
+/// settings-admin family ([`HyllaServer::with_settings`](hylla_mcp::HyllaServer::with_settings)) off the same handle —
 /// two handles onto two independently-opened connections to the same file would
 /// drift under WAL and waste an fd. Every caller routes through this so the
 /// parent-create + resolved-location logic can never fork.
@@ -1925,7 +1925,8 @@ mod tests {
             }
         }
 
-        let src_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let src_root =
+            std::path::Path::new(hylla_config::source_root::test_package_dir_str()).join("src");
         let mut sources = Vec::new();
         walk(&src_root, &mut sources);
         assert!(sources.len() > 1, "the source walk found real files");

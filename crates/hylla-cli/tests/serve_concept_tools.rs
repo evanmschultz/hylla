@@ -14,7 +14,7 @@
 
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use hylla_model::{
     ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder, Scope,
@@ -74,7 +74,8 @@ fn concept_node(slug: &str) -> Node {
             kind: CONCEPT_NODE_KIND.into(),
             name: slug.into(),
             locator: None,
-            content: None,
+            // Mint always writes a grounded summary here; a seeded concept carries one too.
+            content: Some(format!("what the nodes expressing {slug} share")),
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
@@ -166,7 +167,7 @@ impl Drop for Session {
 
 impl Session {
     fn start(data_dir: &Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        let mut child = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
             .env("HYLLA_DATA_DIR", data_dir)
             .arg("serve")
             .stdin(Stdio::piped())
@@ -366,10 +367,13 @@ fn submit_and_list_return_the_result_shape_a_client_reads() {
         json!(sense_id),
         "the listing must key on the id submit returned: {group}"
     );
-    // The graph model carries no summary predicate on a node, so the projection
-    // labels a group with its slug — asserted so a fabricated summary would be
-    // caught rather than welcomed.
-    assert_eq!(group["summary"], json!("binary-search"), "{group}");
+    // The group's summary is the grounded summary the submit minted, read back from the
+    // concept node, and never the slug beside it.
+    assert_eq!(
+        group["summary"],
+        json!("halves a sorted range each step until the key is found"),
+        "{group}"
+    );
     assert_eq!(
         members_of(group),
         vec![node_id("a.rs"), node_id("b.rs")],

@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Tab } from "./lib/useTabs";
 import { TabBar } from "./TabBar";
@@ -170,6 +176,50 @@ describe("TabBar tabs follow the window's text size", () => {
   });
 });
 
+describe("TabBar close buttons", () => {
+  // A close that shows only under a pointer is invisible to a keyboard and
+  // to anyone reading the strip: the active tab always shows its own, and
+  // any tab shows it while focus is inside it.
+  it("the active tab shows its close, and another shows it on focus", () => {
+    const two: Tab[] = [
+      ...tabs(),
+      {
+        id: 5,
+        kind: "terminal",
+        spaceId: "default",
+        title: "second",
+        paneTree: { kind: "leaf", id: 6 },
+        activeLeafId: 6,
+      },
+    ];
+    render(
+      <TabBar
+        tabs={two}
+        activeId={1}
+        onSelect={noop}
+        onNew={noop}
+        onNewBlock={noop}
+        onNewPrivate={noop}
+        onNewPreview={noop}
+        onNewEditor={noop}
+        onNewGitGraph={noop}
+        onClose={noop}
+        onPin={noop}
+        onRename={noop}
+        onReorder={noop}
+      />,
+    );
+    const [active, other] = screen
+      .getAllByRole("button", { name: "Close tab" })
+      .map((b) => (b.getAttribute("class") ?? "").split(/\s+/));
+    expect({
+      activeHidden: active.includes("opacity-0"),
+      otherHidden: other.includes("opacity-0"),
+      otherOnFocus: other.includes("group-focus-within:opacity-100"),
+    }).toEqual({ activeHidden: false, otherHidden: true, otherOnFocus: true });
+  });
+});
+
 describe("TabBar new-tab button", () => {
   it("desktop_build_narrow_header_keeps_the_button_after_the_tabs", () => {
     bar(true);
@@ -199,6 +249,31 @@ describe("TabBar new-tab button", () => {
       expect(plus.getAttribute("aria-haspopup")).toBe("menu");
       cleanup();
     }
+  });
+
+  // A click that comes with no pointer press, as WebDriver and a screen
+  // reader's press send it, opens the menu too; a pointer's press then its
+  // click open it once, never open and shut.
+  it("new_tab_menu_opens_on_a_click_alone_and_once_on_a_press_and_click", async () => {
+    const opened = async (press: boolean) => {
+      bar(false);
+      const plus = screen.getByRole("button", { name: "New tab" });
+      if (press) {
+        fireEvent.pointerDown(plus, { button: 0, ctrlKey: false });
+        fireEvent.mouseDown(plus, { button: 0 });
+        fireEvent.pointerUp(plus, { button: 0 });
+        fireEvent.mouseUp(plus, { button: 0 });
+      }
+      fireEvent.click(plus);
+      await act(async () => {});
+      const open = screen.queryByRole("menu") !== null;
+      cleanup();
+      return open;
+    };
+    expect({
+      clickAlone: await opened(false),
+      pressed: await opened(true),
+    }).toEqual({ clickAlone: true, pressed: true });
   });
 
   it("desktop_new_tab_button_keeps_its_place_after_the_tabs", () => {

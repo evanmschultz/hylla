@@ -1502,6 +1502,107 @@ mod tests {
         }
     }
 
+    /// A language whose file embeds its own bytes declares no other unit: every
+    /// unit sits inside the file, so its bytes would be embedded a second time.
+    #[test]
+    fn no_shipped_language_embeds_its_file_and_a_unit_inside_it() {
+        let file = hylla_model::node::SOURCE_FILE_KIND;
+        let mut doubled = Vec::new();
+        for declared in seed_rules().expect("seed parses") {
+            let rules = &declared.rules;
+            if rules.classify(file) != Ok(UnitClass::Unit) {
+                continue;
+            }
+            doubled.extend(
+                rules
+                    .iter()
+                    .filter(|(kind, class)| *kind != file && *class == UnitClass::Unit)
+                    .map(|(kind, _)| format!("{}/{kind}", rules.language())),
+            );
+        }
+        assert!(
+            doubled.is_empty(),
+            "these units sit inside a file that embeds its own bytes: {doubled:?}"
+        );
+    }
+
+    /// TOML tables, CSS rule sets and shell functions keep a summary but never
+    /// their content, because their file embeds every byte; every other
+    /// language's function-level kind still embeds its own content.
+    #[test]
+    fn only_tables_rule_sets_and_shell_functions_lose_their_content_vector() {
+        let seed: BTreeMap<String, UnitRules> = seed_rules()
+            .expect("seed parses")
+            .into_iter()
+            .map(|declared| (declared.rules.language().to_string(), declared.rules))
+            .collect();
+        let class = |language: &str, kind: &str| {
+            seed.get(language)
+                .unwrap_or_else(|| panic!("seed declares {language}"))
+                .classify(kind)
+                .unwrap_or_else(|e| panic!("{language}/{kind}: {e}"))
+        };
+        let file = hylla_model::node::SOURCE_FILE_KIND;
+        let mut wrong = Vec::new();
+        for (language, kind) in [
+            ("toml", "table"),
+            ("css", "rule_set"),
+            ("bash", "function_definition"),
+        ] {
+            if class(language, file) != UnitClass::Unit {
+                wrong.push(format!("{language}/{file} must embed its content"));
+            }
+            if class(language, kind) != UnitClass::Container {
+                wrong.push(format!("{language}/{kind} must keep only a summary"));
+            }
+        }
+        for (language, kind) in [
+            ("rust", "function_item"),
+            ("python", "function_definition"),
+            ("go", "function_declaration"),
+            ("go", "method_declaration"),
+            ("javascript", "function_declaration"),
+            ("javascript", "method_definition"),
+            ("typescript", "function_declaration"),
+            ("typescript", "method_definition"),
+            ("tsx", "function_declaration"),
+            ("tsx", "method_definition"),
+        ] {
+            if class(language, kind) != UnitClass::Unit {
+                wrong.push(format!("{language}/{kind} must still embed its content"));
+            }
+        }
+        // Arrow functions, function expressions, generators, signatures and
+        // interface methods are function-level units too.
+        for (language, kind) in [
+            ("rust", "function_signature_item"),
+            ("go", "method_elem"),
+            ("javascript", "arrow_function"),
+            ("javascript", "function_expression"),
+            ("javascript", "generator_function"),
+            ("javascript", "generator_function_declaration"),
+            ("typescript", "arrow_function"),
+            ("typescript", "function_expression"),
+            ("typescript", "generator_function"),
+            ("typescript", "generator_function_declaration"),
+            ("typescript", "function_signature"),
+            ("typescript", "method_signature"),
+            ("typescript", "abstract_method_signature"),
+            ("tsx", "arrow_function"),
+            ("tsx", "function_expression"),
+            ("tsx", "generator_function"),
+            ("tsx", "generator_function_declaration"),
+            ("tsx", "function_signature"),
+            ("tsx", "method_signature"),
+            ("tsx", "abstract_method_signature"),
+        ] {
+            if class(language, kind) != UnitClass::Unit {
+                wrong.push(format!("{language}/{kind} must still embed its content"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     /// The grammar-free fallback language is declared, so a repo's non-code
     /// files classify instead of failing the whole frontier.
     #[tokio::test]

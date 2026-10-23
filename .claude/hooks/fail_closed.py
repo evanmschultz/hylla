@@ -34,14 +34,29 @@ newest `python3.N` on PATH that is new enough; with none, the call is denied, na
 This file must itself parse on any Python 3 a PATH lookup can find, since a crash here is the
 failure it exists to prevent: no annotations, no match, no walrus, no f-strings. The settings line
 adds `|| exit 2` for the case no Python code can catch, an interpreter that does not start.
+
+A timeout deny says where the timer landed: the innermost line, and the guard's own line it was
+reached from, since the guard named is only the one running, never proof of what was slow. Every
+run appends one JSON line to TIMES_LOG in the declared scratch root (CASCADE_SCRATCH_ROOT, with its
+marker): the wall time of the whole run and of each guard, the verdict, load1, and where a timeout
+landed. Never the command, which may hold a secret. A lockout under load is then read from the
+log, not guessed. The log rolls to one `.1` past TIMES_LOG_MAX_BYTES; a log that cannot be written
+changes no verdict and says so on stderr.
 """
 
 import os
 import sys
+import time
 
+STARTED = time.time()
 ALLOW, DENY = 0, 2
 GUARD_PYTHON = (3, 11)
 TIMEOUT_S = 10
+SCRATCH_VAR = "CASCADE_SCRATCH_ROOT"
+SCRATCH_MARKER = ".hylla-scratch-root"
+TIMES_LOG = "hylla-hook-times.jsonl"
+# About 5,000 runs: hours of a busy session, enough to see a lockout and what came before it.
+TIMES_LOG_MAX_BYTES = 1 << 20
 # Set on the re-executed process, so an interpreter that still reports too old denies instead of
 # re-executing forever.
 REEXEC_VAR = "FAIL_CLOSED_REEXEC"
@@ -126,6 +141,61 @@ def _rewritten_input(text):
     return updated if isinstance(updated, dict) else None
 
 
+def landed_at(frame, guard_path):
+    """Where a timer landed: the innermost line, and the guard file's own line it came from."""
+    def place(f):
+        return "{0}:{1} in {2}".format(f.f_code.co_filename, f.f_lineno, f.f_code.co_name)
+    if frame is None:
+        return "no Python frame"
+    here = place(frame)
+    outer = frame
+    while outer is not None and os.path.abspath(outer.f_code.co_filename) != guard_path:
+        outer = outer.f_back
+    if outer is None or outer is frame:
+        return here
+    return "{0}, reached from {1}".format(here, place(outer))
+
+
+def times_log():
+    """The timing log's path in the declared scratch root, or None when no root is declared."""
+    root = os.environ.get(SCRATCH_VAR, "")
+    if not root or not os.path.isfile(os.path.join(root, SCRATCH_MARKER)):
+        return None
+    return os.path.join(root, TIMES_LOG)
+
+
+def log_times(raw, verdict, timings, landed):
+    """Append this run's line to the timing log, rolling it past TIMES_LOG_MAX_BYTES."""
+    import json
+    path = times_log()
+    if path is None:
+        return
+    try:
+        tool = json.loads(raw.decode("utf-8")).get("tool_name")
+    except (ValueError, AttributeError):
+        tool = None
+    try:
+        # Inside the try: `getloadavg` raises OSError when the kernel will not say, and this runs
+        # in the runner's `finally`, where an escape would deny the call.
+        record = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(STARTED)),
+                  "s": round(time.time() - STARTED, 3), "verdict": verdict, "tool": tool,
+                  "load1": round(os.getloadavg()[0], 2), "pid": os.getpid(),
+                  "guards": [[g, round(s, 3)] for g, s in timings], "timeout": landed}
+        try:
+            if os.path.getsize(path) >= TIMES_LOG_MAX_BYTES:
+                os.replace(path, path + ".1")
+        except OSError:
+            pass  # no log yet: nothing to roll
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        try:
+            os.write(fd, (json.dumps(record) + "\n").encode("utf-8"))
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        sys.__stderr__.write("fail_closed: the timing log {0} was not written: {1}\n".format(
+            path, exc))
+
+
 def run_guard(path, raw):
     """(exit status, stdout, stderr) of one guard's `main()` given `raw` on stdin. Raises what the
     guard raises."""
@@ -179,43 +249,65 @@ def run(argv):
     current = [guards[0]]
     # Set before the raise, so a guard that catches the Timeout and returns an allow still denies.
     fired = [False]
+    # Where the timer landed; each guard's (name, seconds); what the run decided.
+    landed = [None]
+    timings = []
+    said = ["allow"]
 
     def on_alarm(signum, frame):
         fired[0] = True
+        landed[0] = landed_at(frame, os.path.abspath(os.path.join(HERE, current[0])))
         raise Timeout()
 
-    def judge(payload):
+    def refuse(guard, why):
+        said[0] = "deny"
+        return _deny(guard, why)
+
+    def too_slow(guard):
+        said[0] = "timeout"
+        return _deny(guard, "It did not decide within {0}s; the timer landed at {1}.".format(
+            TIMEOUT_S, landed[0]))
+
+    def judge(payload, tag=""):
         """(exit status to return now, or None for every guard allowing; the one rewrite)."""
         rewrite = None
         for guard in guards:
             current[0] = guard
             path = os.path.join(HERE, guard)
+            began = time.time()
             try:
                 code, out, err = run_guard(path, payload)
             except Timeout:
-                return _deny(guard, "It did not decide within {0}s.".format(TIMEOUT_S)), None
+                timings.append((guard + tag, time.time() - began))
+                return too_slow(guard), None
             except BaseException as exc:  # noqa: BLE001 - every failure of a guard denies
+                timings.append((guard + tag, time.time() - began))
+                said[0] = "crash"
                 detail = traceback.format_exception_only(type(exc), exc)
                 return _deny(guard, "It raised {0}".format(_last_line("".join(detail)))), None
+            timings.append((guard + tag, time.time() - began))
             if fired[0]:
-                return _deny(guard, "It did not decide within {0}s.".format(TIMEOUT_S)), None
+                return too_slow(guard), None
             if err:
                 sys.__stderr__.write(err)
             if code == DENY:
+                said[0] = "deny"
                 return DENY, None
             if code != ALLOW:
+                said[0] = "crash"
                 return _deny(guard, "It exited {0}: {1}".format(code, _last_line(err))), None
             if out.strip():
                 if _is_deny(out):
+                    said[0] = "deny"
                     sys.__stdout__.write(out)
                     return ALLOW, None
                 updated = _rewritten_input(out)
                 if updated is None:
-                    return _deny(guard, "It printed output that is neither a deny decision nor "
+                    return refuse(guard, "It printed output that is neither a deny decision nor "
                                  "a rewrite: {0!r}".format(out.strip()[:200])), None
                 # Two rewrites of one call would each be judged without the other.
                 if rewrite is not None:
-                    return _deny(guard, "A second guard rewrote the call ({0} did first); one "
+                    return refuse(guard, "A second guard rewrote the call ({0} did first); one "
                                  "rewrite per call.".format(rewrite[0])), None
                 rewrite = (guard, updated, out)
         return None, rewrite
@@ -235,22 +327,25 @@ def run(argv):
         try:
             event = json.loads(raw.decode("utf-8"))
         except ValueError:
-            return _deny(rewrite[0], "It rewrote a call whose input is not JSON.")
+            return refuse(rewrite[0], "It rewrote a call whose input is not JSON.")
         if not isinstance(event, dict):
-            return _deny(rewrite[0], "It rewrote a call whose input is not an object.")
+            return refuse(rewrite[0], "It rewrote a call whose input is not an object.")
         event["tool_input"] = rewrite[1]
-        verdict, again = judge(json.dumps(event).encode("utf-8"))
+        verdict, again = judge(json.dumps(event).encode("utf-8"), " (rewrite)")
         if verdict is not None:
             return verdict
         if again is not None:
-            return _deny(again[0], "It rewrote its own rewrite again; a rewrite must be final.")
+            return refuse(again[0], "It rewrote its own rewrite again; a rewrite must be final.")
+        said[0] = "rewrite"
         sys.__stdout__.write(rewrite[2])
         return ALLOW
     except Timeout:
-        return _deny(current[0], "It did not decide within {0}s.".format(TIMEOUT_S))
+        return too_slow(current[0])
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         faulthandler.cancel_dump_traceback_later()
+        # After the timer, so a slow disk can never turn into a timeout deny.
+        log_times(raw, said[0], timings, landed[0])
 
 
 def main():

@@ -42,7 +42,8 @@ fn a_cwd_outside_any_workspace_fails_loud_naming_it() {
 /// workspace, must not raise it.
 #[test]
 fn a_cwd_inside_the_workspace_resolves_the_root() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let package = std::env::var("CARGO_MANIFEST_DIR").expect("runtime test package");
+    let src = Path::new(&package).join("src");
     let out = xtask(&src);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!err.contains(NO_ROOT), "{err}");

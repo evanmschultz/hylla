@@ -3102,7 +3102,7 @@ mod tests {
     /// there — this is what turns the list red the day one is fixed.
     #[test]
     fn every_exemption_names_a_live_entry_in_this_repository() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let root = Path::new(crate::test_package_dir()).parent().unwrap();
         let raw = sweep(root);
         for ex in EXEMPT {
             assert!(
@@ -3121,7 +3121,7 @@ mod tests {
     /// that saw no entries would also report it clean.
     #[test]
     fn reads_this_repositorys_workspace_overrides() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let root = Path::new(crate::test_package_dir()).parent().unwrap();
         let src = std::fs::read_to_string(root.join("app").join(PNPM_WORKSPACE)).unwrap();
         let Ok(ws) = pnpm_ws::parse(&src) else {
             panic!("app/{PNPM_WORKSPACE} must be readable");
@@ -3142,7 +3142,7 @@ mod tests {
     /// what a later caret has to turn red.
     #[test]
     fn this_repository_is_exactly_pinned() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let root = Path::new(crate::test_package_dir()).parent().unwrap();
         check(root).unwrap();
     }
 

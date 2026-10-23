@@ -15,6 +15,10 @@ type CloseControl = React.ComponentType<
 export function CloseOnBack({ as: Close }: { as: CloseControl }) {
   const ref = React.useRef<HTMLButtonElement>(null);
   useBack(() => ref.current?.click());
+  // Hidden from sight, Tab and screen readers because the overlay's visible
+  // close already serves them; this copy exists only for the phone's back
+  // gesture. It still carries a name so no audit reads it as a nameless
+  // control, and so it says what it does if it is ever exposed.
   return (
     <Close
       ref={ref}
@@ -22,6 +26,7 @@ export function CloseOnBack({ as: Close }: { as: CloseControl }) {
       hidden
       tabIndex={-1}
       aria-hidden
+      aria-label="Close"
       data-slot="close-on-back"
     />
   );

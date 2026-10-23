@@ -11,7 +11,7 @@
 //! dispatches concurrently, so pipelined writes let a read race its own write.
 
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
 use serde_json::{Value, json};
 
@@ -60,7 +60,7 @@ impl Serve {
             settings_rows::UNREACHABLE_EMBED_BASE_URL,
         );
 
-        let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        let mut child = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
             .env("HYLLA_DATA_DIR", &data_dir)
             .arg("serve")
             .stdin(Stdio::piped())
@@ -814,6 +814,7 @@ fn serve_admin_routes_set_refuses_a_pasted_env_value() {
     );
     // Synthetic paste, credential-SHAPED and credential-free.
     let pasted = "SK7QP2ZM9X4TVB8CNH3GLW6RYD1EJF5AU0KOI2PS9TXQ4MZV7BND8CGH3RLW6YEJ1F5A";
+    let before = serve.ok("hylla_admin_routes_list", json!({}));
 
     let err = serve.refused(
         "hylla_admin_routes_set",
@@ -843,12 +844,10 @@ fn serve_admin_routes_set_refuses_a_pasted_env_value() {
 
     let listed = serve.ok("hylla_admin_routes_list", json!({}));
     assert!(
-        listed
-            .get("routes")
-            .and_then(Value::as_array)
-            .is_some_and(Vec::is_empty),
+        !listed.to_string().contains("probe-agent-env"),
         "a refused declaration must leave no row: {listed}"
     );
+    assert_eq!(listed, before, "a refused declaration must change no row");
 }
 
 #[test]

@@ -49,13 +49,16 @@ pub enum ChangeSetError {
 pub struct ChangeSet {
     /// The scope this batch writes into.
     pub scope: Scope,
-    /// File paths whose previously-ingested NODES should be evicted (closed
-    /// out) as part of this same atomic write — e.g. a file deleted or fully
-    /// re-parsed since the last ingest. The adapter's eviction closes NODE
-    /// windows ONLY (`apply.rs` `write_batch`); incident EDGE windows are left
-    /// open today (read-side endpoint-existence defenses hold — WG1). Whether
-    /// eviction should also close incident edges is a DEFERRED decision
-    /// (`docs/DEFERRED.md` AF7 item (e) + WG1), not current behavior.
+    /// File paths whose previously-ingested nodes this same atomic write
+    /// evicts (closes out) — e.g. a file deleted or fully re-parsed since the
+    /// last ingest. Eviction closes the open NODE windows under each path and
+    /// the open EDGE windows incident to the nodes it retires; in an evicting
+    /// batch, an ingest-owned outbound edge that a re-stated node no longer
+    /// declares closes too, while an edge another surface authored survives
+    /// (the `eviction_*` cases in `hylla-test-support`'s storage contract).
+    /// This does not make a dangling edge impossible: a batch may still add an
+    /// edge to an endpoint that never existed, so reads keep filtering edges
+    /// whose endpoint is absent at HEAD.
     pub evict_file_paths: Vec<Utf8PathBuf>,
     /// Nodes to upsert.
     pub nodes: Vec<Node>,

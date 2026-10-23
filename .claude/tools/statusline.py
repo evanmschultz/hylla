@@ -15,7 +15,8 @@ with the same input and the count is appended to it.
 
 The git reads take over a second on this tree and the line must render in well under 200 ms, so
 the line NEVER runs them: it prints the last cached count and, when that count is older than
-CACHE_SECONDS, starts a detached `--refresh` that rewrites the cache for the next render.
+CACHE_SECONDS, starts a detached `--refresh` that rewrites the cache for the next render. Its one
+git command is `git worktree list`, which names the main checkout (`REPO`).
 """
 
 import fcntl
@@ -40,12 +41,27 @@ if sys.version_info < (3, 11) and not os.environ.get("STATUSLINE_REEXEC"):
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # ONE source of truth for lane naming — see the note in land.py.
-from reap import REGISTRY_NAME, WORKTREES_LOCK, ReapError, scratch_root  # noqa: E402
-from worktrees import BRANCH_PREFIX, BUILD_DIRS, PREFIX, main_checkout  # noqa: E402
+from reap import (REGISTRY_NAME, WORKTREES_LOCK, ReapError, fseventsd_rss_bytes,  # noqa: E402
+                  fseventsd_warning, scratch_root)
+from worktrees import BRANCH_PREFIX, BUILD_DIRS, PREFIX  # noqa: E402
 import worktrees  # noqa: E402
 
-REPO = main_checkout(Path(__file__).resolve().parents[2])
-LANES = REPO.parent / "lanes"
+
+def one_line(text: str) -> str:
+    """git's stderr can run to several lines; the status line must stay one row."""
+    return " ".join(text.split())
+
+
+# The main checkout as git records it, so a lane's copy counts for main. One `git worktree list`
+# (about 30 ms, measured here), the only git a render runs. Unreadable, the line says so in place
+# of the count and keeps the developer's own part.
+try:
+    REPO = Path(worktrees.primary_checkout(Path(__file__).resolve().parents[2]))
+    LANES = Path(worktrees.lanes_root(str(REPO)))
+    REPO_ERROR = None
+except (worktrees.WorktreeError, OSError) as _e:
+    # Nothing counts lanes without a main checkout, so there is no lanes folder to name.
+    REPO, REPO_ERROR, LANES = Path(__file__).resolve().parents[2], one_line(str(_e)), None
 
 
 def build_root() -> Path | None:
@@ -87,11 +103,6 @@ PERSONAL_TIMEOUT = 1
 
 class GitError(Exception):
     pass
-
-
-def one_line(text: str) -> str:
-    """git's stderr can run to several lines; the status line must stay one row."""
-    return " ".join(text.split())
 
 
 def git(*args: str, cwd: Path = REPO) -> str:
@@ -234,17 +245,30 @@ def unlanded_lanes(repo: Path) -> list[str]:
         raise GitError(f"unlanded lanes: {e}") from e
 
 
-def collect(repo: Path, lanes: Path) -> dict[str, list[str]]:
+def fseventsd_now() -> str | None:
+    """fseventsd's warning as the hourly sweep prints it, or None under the limit."""
+    return fseventsd_warning(fseventsd_rss_bytes())
+
+
+def collect(repo: Path, lanes: Path, fseventsd=None) -> dict[str, list[str]]:
+    """Every count; `fseventsd` reads its warning, `fseventsd_now` when not given."""
+    fseventsd = fseventsd or fseventsd_now
     unpushed = [line for line in git("log", "--oneline", "origin/main..main", cwd=repo).splitlines()
                 if line.strip()]
     junk = (untracked_images(repo) + ignored_junk(repo)
             + [f"{repo.parent.name}/{n}" for n in bare_junk(repo.parent, bare_layout(repo, lanes))])
+    # Read, never acted on: the fix needs sudo and is his. Unreadable is said, never read as small.
+    try:
+        warning = fseventsd()
+    except (ReapError, OSError, subprocess.TimeoutExpired) as e:
+        warning = f"fseventsd unreadable: {one_line(str(e))}"
     return {
         "unpushed": unpushed,
         "unlanded": unlanded_lanes(repo),
         "parked": lanes_with_uncommitted(lanes),
         "to_reap": spent_lanes_still_present(repo, lanes),
         "junk": junk,
+        "warnings": [warning] if warning else [],
     }
 
 
@@ -255,11 +279,13 @@ LABELS = (("unpushed", "unpushed"), ("unlanded", "unlanded"), ("parked", "parked
 
 def summary(found: dict[str, list[str]]) -> str:
     parts = [f"{len(found[k])} {label}" for k, label in LABELS if found.get(k)]
+    # A warning is one sentence that names its fix, so it is shown whole, not counted.
+    parts += found.get("warnings") or []
     return "hygiene: " + " · ".join(parts) if parts else ""
 
 
 def details(found: dict[str, list[str]]) -> str:
-    lines = []
+    lines = list(found.get("warnings") or [])
     for key, label in LABELS:
         items = found.get(key, [])
         if not items:
@@ -371,12 +397,17 @@ def personal_line(script: Path, stdin: bytes) -> str:
 
 
 def render(stdin: bytes, now: float, spawn=None) -> str:
-    parts = (personal_line(PERSONAL_LINE, stdin), hygiene(REPO, LANES, CACHE, now, spawn))
+    count = (f"hygiene unknown: main checkout: {REPO_ERROR}" if REPO_ERROR
+             else hygiene(REPO, LANES, CACHE, now, spawn))
+    parts = (personal_line(PERSONAL_LINE, stdin), count)
     return "  ".join(p for p in parts if p)
 
 
 def main(argv: list[str], stdin: bytes) -> int:
     if argv[1:] == ["--details"]:
+        if REPO_ERROR:
+            print(f"hygiene unknown: main checkout: {REPO_ERROR}")
+            return 1
         try:
             print(details(collect(REPO, LANES)))
         except GitError as e:

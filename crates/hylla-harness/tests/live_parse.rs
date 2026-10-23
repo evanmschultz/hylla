@@ -14,7 +14,10 @@ use tokio_util::sync::CancellationToken;
 
 /// Absolute path to a committed fixture.
 fn fixture(name: &str) -> String {
-    format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))
+    format!(
+        "{}/tests/fixtures/{name}",
+        hylla_test_support::test_package_dir_str()
+    )
 }
 
 /// `cat <fixture>` through a fresh seeded run dir + the mode's parser.

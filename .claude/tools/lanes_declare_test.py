@@ -362,11 +362,13 @@ def real_desktops(extras=()):
     with _real_state():
         os.makedirs(tauri, exist_ok=True)
     target = lanes.desktops_target(tauri)
-    with lanes._dir_lock(target, exclusive=True):
+    with lanes._dir_lock(target, exclusive=True), contextlib.ExitStack() as taken:
         built = None
         _DESKTOPS = target
         try:
             with _real_state():
+                # Before the notes are read: from here to the release, no sweep takes the dir.
+                taken.enter_context(_holder_taken(REAL_ROOT))
                 for line in reclaim_killed_runs():
                     print(line)
                 ident, product, _ = lanes.desktop_identity(holder, REAL_ROOT)
@@ -383,6 +385,8 @@ def real_desktops(extras=()):
             yield built
         finally:
             _DESKTOPS = None
+            # Let go first: the run's own release keeps a held dir, as the sweep does.
+            taken.close()
             with _real_state():
                 report = lanetest.release(holder, REAL_ROOT, sims=False)
             if report["failed"] or report["kept"]:
@@ -508,6 +512,21 @@ CASES_VAR = "LANES_DECLARE_TEST_CASES"
 
 def _launches_path():
     return os.path.join(lanetest.testdir(holder_job(), REAL_ROOT), LAUNCHES)
+
+
+# The sweep releases a lane test dir no registered lane worktree owns, and the holder's job is no
+# lane's, so a sweep during a run took the dir and the notes in it. The run keeps this file open
+# in the dir while it uses it: the sweep keeps a dir a process holds. A killed run's closes with it.
+HELD = "real-tier-run.held"
+
+
+@contextlib.contextmanager
+def _holder_taken(root):
+    """The holder's test dir under `root`, minted, and held open for as long as the run uses it.
+    Yields it."""
+    path, _ = lanetest.ensure(holder_job(), root)
+    with open(os.path.join(path, HELD), "a", encoding="utf-8"):
+        yield path
 
 
 def _read_launches():
@@ -839,6 +858,48 @@ def the_next_run_under_any_build_dir_ends_a_killed_runs_launch():
         got = _failures_since(before)
         if said or got:
             fail(f"an ended launch was noted still: {said} {got}")
+
+
+@contextlib.contextmanager
+def _no_simulators():
+    """lanetest's simctl replaced by a recorder that lists no device, so a release this suite
+    reaches never drives the real simctl, and a runner with no simctl at all (Linux CI) does not
+    fail it. Yields the calls it saw."""
+    calls = []
+
+    def runner(argv):
+        calls.append(list(argv))
+        if argv[:4] == ["xcrun", "simctl", "list", "devices"]:
+            return (0, json.dumps({"devices": {}}), "")
+        return (1, "", f"this suite lists simulators only, not {argv}")
+    saved = lanetest.SIM_RUNNER
+    lanetest.SIM_RUNNER = runner
+    try:
+        yield calls
+    finally:
+        lanetest.SIM_RUNNER = saved
+
+
+@case
+def a_sweep_while_a_run_holds_the_holders_dir_keeps_it():
+    """The sweep releases a lane test dir no registered lane worktree owns (`reap`'s testdir
+    arm), and the holder's job is no lane's. While a run has the holder's dir (`_holder_taken`),
+    the sweep keeps it and its notes; once the run lets it go, the sweep takes it."""
+    def sweep(root):
+        report = {"kept": [], "failed": [], "deleted": [], "notes": []}
+        reap._sweep_testdir(os.path.basename(lanetest.testdir(holder_job(), root)), root,
+                            reap.REPO, [], None, lambda _: 0, False, report, idle_s=0)
+        return report
+    with _no_simulators(), scratch_root() as root:
+        with _holder_taken(root) as path:
+            with open(os.path.join(path, LAUNCHES), "w", encoding="utf-8") as fh:
+                fh.write("{}")
+            report = sweep(root)
+            if not os.path.isfile(os.path.join(path, LAUNCHES)):
+                fail(f"a sweep during a run deleted the holder's dir {path}: {report}")
+        report = sweep(root)
+        if os.path.lexists(path):
+            fail(f"control: a sweep once the run let the holder's dir go kept it: {report}")
 
 
 @case

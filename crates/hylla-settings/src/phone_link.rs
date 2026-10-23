@@ -62,23 +62,25 @@ pub struct RouteClaim {
 }
 
 /// What a paired phone may always do, whatever `commands` holds: list the
-/// desktop's own terminals, watch them, type into them, and paint them in the
-/// desktop's theme; and take back the output of a terminal it opened itself
-/// once a dropped link comes back. None of these starts a process — a PTY the
-/// phone did not open is written only by attaching, and an attached PTY's size
-/// stays the desktop's — so an empty `commands` is a phone with no shell of its
-/// own. The theme is read only; changing it stays a declared command.
+/// desktop's terminals, watch them, type into them, paint them in the
+/// desktop's theme, and name the computer as it names itself. None of these
+/// starts a process — a terminal is written only by attaching it, and an
+/// attached terminal's size stays the desktop's until the phone takes it — so
+/// an empty `commands` is a phone that starts no terminal. The theme is read
+/// only; changing it stays a declared command. The name is read from the first
+/// screen after pairing, so the phone never calls its computer a second way
+/// (DL-686 item 3).
 pub const VIEW_AND_TYPE: [&str; 10] = [
     "remote_sessions",
     "theme_authority_snapshot",
     "remote_pty_attach",
-    "remote_pty_reattach",
     "terminal_owner",
     "terminal_take",
     "pty_write",
     "pty_resize",
     "plugin:event|listen",
     "plugin:event|unlisten",
+    "desktop_name",
 ];
 
 /// Whether the phone link runs, where it listens, what the phone may start,

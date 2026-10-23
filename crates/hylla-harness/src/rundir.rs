@@ -949,8 +949,10 @@ mod tests {
     /// down, so neither edge exists. A manifest read (not a link probe) locks the boundary.
     #[test]
     fn manifest_has_no_mcp_or_settings_dependency() {
-        let manifest = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))
-            .expect("read hylla-harness Cargo.toml");
+        let manifest = std::fs::read_to_string(
+            std::path::Path::new(hylla_test_support::test_package_dir_str()).join("Cargo.toml"),
+        )
+        .expect("read hylla-harness Cargo.toml");
         // Match the actual path-DEPENDENCY reference (`{ path = "../hylla-mcp" }`), NOT a bare
         // crate-name substring — the manifest's own doc comment legitimately NAMES both crates
         // ("no hylla-settings dep …"), so a substring check would false-positive on the comment.

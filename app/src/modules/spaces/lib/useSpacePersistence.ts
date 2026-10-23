@@ -85,6 +85,25 @@ export function useSpacePersistence({
     return Promise.all(writes);
   }, []);
 
+  // The view the reader moves to is written at once (DL-660 item 3): iOS ends
+  // a backgrounded app with no word to the page, so a kill inside the wait
+  // would reopen the phone on whatever was saved before.
+  const shown = useRef<string | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    const now = `${activeSpaceId}:${activeId}`;
+    const first = shown.current === null;
+    if (shown.current === now) return;
+    shown.current = now;
+    // Boot hands the view it restored, which the file already holds.
+    if (first) return;
+    void flush(latest.current)
+      .then(saveSpacesNow)
+      .catch((e: unknown) => {
+        console.error("[hylla] the view on screen was not saved:", e);
+      });
+  }, [activeId, activeSpaceId, enabled, flush]);
+
   // A leaf binding a shell changes no tab, yet a reload needs it saved.
   const [bindings, setBindings] = useState(0);
   useEffect(() => subscribeAnyPtyId(() => setBindings((n) => n + 1)), []);

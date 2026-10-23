@@ -24,7 +24,9 @@ pub const LIBRARY_NAME: &str = if cfg!(target_os = "macos") {
 /// This checkout's own copy, where a developer extracts the library.
 #[must_use]
 pub fn vendored_lib_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/pdfium/lib")
+    hylla_config::source_root::active_workspace_root()
+        .expect("vendored pdfium requires an active Hylla workspace")
+        .join("vendor/pdfium/lib")
 }
 
 /// The directory holding the native pdfium library, or `None` after printing
@@ -35,12 +37,15 @@ pub fn vendored_lib_dir() -> PathBuf {
 /// when [`PDFIUM_TEST_REQUIRED_VAR`] is set and no library is found.
 #[must_use]
 pub fn pdfium_lib_dir_or_skip(test: &str) -> Option<PathBuf> {
-    lib_dir_or_skip_with_fallback(test, &vendored_lib_dir())
+    lib_dir_or_skip_with_fallback(test, vendored_lib_dir)
 }
 
 /// [`pdfium_lib_dir_or_skip`] with the checkout's own copy at `vendored`, so a test can drive
 /// the real environment reads against a fallback it controls.
-fn lib_dir_or_skip_with_fallback(test: &str, vendored: &Path) -> Option<PathBuf> {
+fn lib_dir_or_skip_with_fallback(
+    test: &str,
+    vendored: impl FnOnce() -> PathBuf,
+) -> Option<PathBuf> {
     decide(
         test,
         hylla_config::pdfium_test_env::pdfium_test_lib_dir(),
@@ -57,7 +62,7 @@ fn decide(
     test: &str,
     declared: Option<OsString>,
     required: bool,
-    vendored: &Path,
+    vendored: impl FnOnce() -> PathBuf,
 ) -> Option<PathBuf> {
     if let Some(declared) = declared {
         let dir = PathBuf::from(declared);
@@ -68,8 +73,9 @@ fn decide(
         );
         return Some(dir);
     }
-    if holds_library(vendored) {
-        return Some(vendored.to_path_buf());
+    let vendored = vendored();
+    if holds_library(&vendored) {
+        return Some(vendored);
     }
     let reason = format!(
         "no {LIBRARY_NAME}: {PDFIUM_TEST_LIB_DIR_VAR} unset and none at {} \
@@ -102,7 +108,7 @@ mod tests {
             "t",
             Some(declared.path().as_os_str().to_owned()),
             true,
-            vendored.path(),
+            || vendored.path().to_path_buf(),
         );
         assert_eq!(found.as_deref(), Some(declared.path()));
     }
@@ -116,28 +122,79 @@ mod tests {
             "t",
             Some(empty.path().as_os_str().to_owned()),
             false,
-            vendored.path(),
+            || vendored.path().to_path_buf(),
         );
     }
 
     #[test]
     fn the_vendored_directory_serves_when_none_is_declared() {
         let vendored = dir_holding_library();
-        let found = decide("t", None, true, vendored.path());
+        let found = decide("t", None, true, || vendored.path().to_path_buf());
         assert_eq!(found.as_deref(), Some(vendored.path()));
     }
 
     #[test]
     fn an_absent_library_skips_when_not_required() {
         let empty = tempfile::tempdir().expect("tempdir");
-        assert_eq!(decide("t", None, false, empty.path()), None);
+        assert_eq!(
+            decide("t", None, false, || empty.path().to_path_buf()),
+            None
+        );
     }
 
     #[test]
     #[should_panic(expected = "PDFIUM_TEST_REQUIRED is set")]
     fn an_absent_library_fails_when_required() {
         let empty = tempfile::tempdir().expect("tempdir");
-        decide("t", None, true, empty.path());
+        decide("t", None, true, || empty.path().to_path_buf());
+    }
+
+    #[test]
+    fn the_public_finder_honors_an_explicit_directory_outside_a_checkout() {
+        const CHILD: &str = "HYLLA_TEST_PDFIUM_PUBLIC_FINDER_CHILD";
+        const NAME: &str =
+            "pdfium::tests::the_public_finder_honors_an_explicit_directory_outside_a_checkout";
+        const FOUND: &str = "child-public-finder-found";
+        if std::env::var_os(CHILD).is_some() {
+            let expected = hylla_config::pdfium_test_env::pdfium_test_lib_dir().map(PathBuf::from);
+            assert_eq!(pdfium_lib_dir_or_skip("child-public"), expected);
+            println!("{FOUND}");
+            return;
+        }
+        let cwd = tempfile::tempdir().expect("isolated cwd");
+        let declared = dir_holding_library();
+        let empty = tempfile::tempdir().expect("empty library directory");
+        for (dir, failure) in [
+            (Some(declared.path()), None),
+            (Some(empty.path()), Some("holds no")),
+            (
+                None,
+                Some("vendored pdfium requires an active Hylla workspace"),
+            ),
+        ] {
+            let mut cmd = std::process::Command::new(std::env::current_exe().expect("test binary"));
+            cmd.args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+                .current_dir(cwd.path())
+                .env(CHILD, "1")
+                .env_remove("CARGO_MANIFEST_DIR")
+                .env_remove(PDFIUM_TEST_LIB_DIR_VAR)
+                .env_remove(PDFIUM_TEST_REQUIRED_VAR);
+            if let Some(dir) = dir {
+                cmd.env(PDFIUM_TEST_LIB_DIR_VAR, dir);
+            }
+            let out = cmd.output().expect("child runs");
+            let said = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            if let Some(failure) = failure {
+                assert!(!out.status.success(), "expected {failure}: {said}");
+                assert!(said.contains(failure) && !said.contains(FOUND), "{said}");
+            } else {
+                assert!(out.status.success() && said.contains(FOUND), "{said}");
+            }
+        }
     }
 
     /// The finder's own environment reads, not `decide` alone: a wiring that dropped the
@@ -151,7 +208,10 @@ mod tests {
         const SKIPPED: &str = "child-finder-skipped";
         if std::env::var_os(CHILD).is_some() {
             let empty = tempfile::tempdir().expect("tempdir");
-            assert_eq!(lib_dir_or_skip_with_fallback("child", empty.path()), None);
+            assert_eq!(
+                lib_dir_or_skip_with_fallback("child", || empty.path().to_path_buf()),
+                None
+            );
             println!("{SKIPPED}");
             return;
         }

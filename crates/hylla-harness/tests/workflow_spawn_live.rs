@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use serde_json::json;
-use tokio::process::Command;
+use std::time::{Duration, Instant};
 
 use hylla_harness::{
     AgentRoute, ApiConfig, AuthMode, ConfigSeed, HarnessKind, OutputMode, SpawnCredentials,
@@ -296,6 +296,18 @@ async fn harness(
     AuditDb,
     WorkflowAgentSpawner,
 ) {
+    harness_with_engine(routes, SpawnEngine::new(max_concurrency)).await
+}
+
+async fn harness_with_engine(
+    routes: HashMap<String, AgentRoute>,
+    engine: SpawnEngine,
+) -> (
+    tempfile::TempDir,
+    Utf8PathBuf,
+    AuditDb,
+    WorkflowAgentSpawner,
+) {
     let tmp = tempfile::tempdir().expect("tempdir");
     let base = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).expect("utf8");
     let audit = AuditDb::open(
@@ -304,7 +316,6 @@ async fn harness(
     )
     .await
     .expect("open audit.db");
-    let engine = SpawnEngine::new(max_concurrency);
     let spawner = WorkflowAgentSpawner::new(
         routes,
         engine,
@@ -320,19 +331,125 @@ async fn harness(
 /// binary need exist here.
 const GATE_PROGRAM: &str = "/opt/hylla/bin/hylla";
 
-/// Live count of processes whose full command line matches `marker` (exact-pid
-/// discipline: never `pkill -f`).
-async fn pgrep_count(marker: &str) -> usize {
-    let out = Command::new("pgrep")
-        .arg("-f")
-        .arg(marker)
-        .output()
-        .await
-        .expect("pgrep");
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .count()
+const RENDEZVOUS_DEADLINE: Duration = Duration::from_secs(60);
+
+async fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !ready() {
+        assert!(
+            start.elapsed() < RENDEZVOUS_DEADLINE,
+            "rendezvous never reached: {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+fn pid_alive(pid: i32) -> bool {
+    assert!(pid > 0, "pid must be positive");
+    // SAFETY: signal zero probes existence without delivering a signal.
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        return true;
+    }
+    let err = std::io::Error::last_os_error();
+    match err.raw_os_error() {
+        Some(libc::ESRCH) => false,
+        Some(libc::EPERM) => true,
+        _ => panic!("kill({pid}, 0): {err}"),
+    }
+}
+
+// A private FIFO releases only this fixture. Cleanup never signals a possibly reused PID.
+struct OwnedChild {
+    dir: tempfile::TempDir,
+    release: std::fs::File,
+    cancel: CancelToken,
+}
+
+impl OwnedChild {
+    fn new() -> Self {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let dir = tempfile::tempdir().expect("child rendezvous directory");
+        let fifo = dir.path().join("release");
+        let path = std::ffi::CString::new(fifo.to_str().expect("utf8")).unwrap();
+        // SAFETY: path is a valid NUL-terminated string; the directory is fixture-owned.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        let release = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(fifo)
+            .expect("open release FIFO");
+        Self {
+            dir,
+            release,
+            cancel: CancelToken::new(),
+        }
+    }
+
+    fn script(&self, lines: &[&str]) -> String {
+        let path = |name| sh_quote(self.dir.path().join(name).to_str().expect("utf8"));
+        // The descendant publishes from inside its final exec'd shell, after opening its FIFO.
+        let child = format!(
+            "exec 3<> {} && exec 4< {} && exec 3>&- && printf '%s' $$ > {} && mv {} {} && read -r stop <&4",
+            path("release"),
+            path("release"),
+            path("child.tmp"),
+            path("child.tmp"),
+            path("child")
+        );
+        format!(
+            "{}; sh -c {} & printf '%s' $$ > {} && mv {} {}; wait",
+            emit_script(lines, None),
+            sh_quote(&child),
+            path("leader.tmp"),
+            path("leader.tmp"),
+            path("leader")
+        )
+    }
+
+    fn started(&self) -> bool {
+        self.dir.path().join("leader").exists() || self.dir.path().join("child").exists()
+    }
+
+    async fn ready(&self) -> [i32; 2] {
+        let mut pids = [0; 2];
+        for (pid, name) in pids.iter_mut().zip(["leader", "child"]) {
+            let file = self.dir.path().join(name);
+            wait_until("fixture PID published", || file.exists()).await;
+            *pid = std::fs::read_to_string(file)
+                .expect("pid file")
+                .parse()
+                .expect("pid");
+            assert!(
+                pid_alive(*pid),
+                "fixture {name} must be alive before cancellation"
+            );
+        }
+        assert!(
+            pids.into_iter().all(pid_alive),
+            "both fixture processes are ready"
+        );
+        pids
+    }
+
+    async fn gone(&self, pids: [i32; 2]) {
+        for pid in pids {
+            wait_until(&format!("fixture pid {pid} gone"), || !pid_alive(pid)).await;
+        }
+    }
+}
+
+impl Drop for OwnedChild {
+    fn drop(&mut self) {
+        use std::io::Write;
+
+        self.cancel.cancel();
+        // One small nonblocking write also releases descendants when tree-kill is broken.
+        if let Err(err) = self.release.write_all(b"stop\n") {
+            eprintln!("fixture release failed: {err}");
+        }
+    }
 }
 
 const INIT_LINE: &str =
@@ -558,8 +675,8 @@ async fn audit_row_records_an_empty_deny_set_as_empty_not_absent() {
 /// rundir, and leaves ZERO surviving process tree.
 #[tokio::test]
 async fn inflight_cancel_treekills_promotes_and_returns_failed_audited() {
-    let dur = 97131u32;
-    let script = emit_script(&[INIT_LINE, TOOL_T1], Some(dur));
+    let child = OwnedChild::new();
+    let script = child.script(&[INIT_LINE, TOOL_T1]);
     let mut routes = HashMap::new();
     routes.insert(
         "hang".to_string(),
@@ -567,21 +684,18 @@ async fn inflight_cancel_treekills_promotes_and_returns_failed_audited() {
     );
     let (_tmp, base, audit, spawner) = harness(routes, 4).await;
 
-    assert_eq!(
-        pgrep_count(&format!("sleep {dur}")).await,
-        0,
-        "no straggler pre-run"
-    );
-
-    let cancel = CancelToken::new();
+    assert!(!child.started());
+    let cancel = child.cancel.clone();
     let sp = spawner.clone();
     let c = cancel.clone();
     let handle = tokio::spawn(async move { sp.spawn(req("hang", "root/hang"), c).await });
-    // Let the process actually start (emit its lines + enter sleep), then cancel.
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let pids = child.ready().await;
     cancel.cancel();
 
-    let res = handle.await.expect("join");
+    let res = tokio::time::timeout(RENDEZVOUS_DEADLINE, handle)
+        .await
+        .expect("cancelled run returns")
+        .expect("join");
     let audit_id = match res {
         Err(AgentSpawnError::FailedAudited { audit_run_id, .. }) => audit_run_id,
         other => panic!("expected FailedAudited, got {other:?}"),
@@ -593,12 +707,7 @@ async fn inflight_cancel_treekills_promotes_and_returns_failed_audited() {
         !base.join("runs").join(&audit_id).exists(),
         "cancelled run's rundir GC'd after promotion"
     );
-    // Zero surviving process tree (the descendant sleep was tree-killed).
-    assert_eq!(
-        pgrep_count(&format!("sleep {dur}")).await,
-        0,
-        "no surviving process after tree-kill"
-    );
+    child.gone(pids).await;
 }
 
 /// A card-pinned agent's server keys its audit run to the agent. The tree-kill takes that server
@@ -606,8 +715,8 @@ async fn inflight_cancel_treekills_promotes_and_returns_failed_audited() {
 /// ending as an orphan. Another agent's open run is left alone.
 #[tokio::test]
 async fn a_tree_killed_agents_server_run_is_closed_as_killed() {
-    let dur = 97171u32;
-    let script = emit_script(&[INIT_LINE, TOOL_T1], Some(dur));
+    let child = OwnedChild::new();
+    let script = child.script(&[INIT_LINE, TOOL_T1]);
     let mut pinned = route(claude_wrapper_profile(&script, 60_000), authority_base());
     pinned.card_id = Some("card-k".to_owned());
     let mut routes = HashMap::new();
@@ -642,16 +751,22 @@ async fn a_tree_killed_agents_server_run_is_closed_as_killed() {
         .await
         .expect("an unanswered call");
 
-    let cancel = CancelToken::new();
+    let cancel = child.cancel.clone();
     let sp = spawner.clone();
     let c = cancel.clone();
     let handle = tokio::spawn(async move { sp.spawn(req("hang", "root/hang"), c).await });
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let pids = child.ready().await;
     cancel.cancel();
-    match handle.await.expect("join") {
-        Err(AgentSpawnError::FailedAudited { .. }) => {}
+    let audit_id = match tokio::time::timeout(RENDEZVOUS_DEADLINE, handle)
+        .await
+        .expect("cancelled run returns")
+        .expect("join")
+    {
+        Err(AgentSpawnError::FailedAudited { audit_run_id, .. }) => audit_run_id,
         other => panic!("expected FailedAudited, got {other:?}"),
-    }
+    };
+    let run = audit.run(&audit_id).await.unwrap().expect("promoted");
+    assert_eq!(run.outcome, "cancelled");
 
     let closed = audit.run("agent-serve").await.unwrap().expect("row");
     assert_eq!(closed.outcome, "killed", "{closed:?}");
@@ -666,7 +781,7 @@ async fn a_tree_killed_agents_server_run_is_closed_as_killed() {
     );
     let other = audit.run("other-serve").await.unwrap().expect("row");
     assert_eq!(other.outcome, "running", "{other:?}");
-    assert_eq!(pgrep_count(&format!("sleep {dur}")).await, 0);
+    child.gone(pids).await;
 }
 
 /// AC6/AC7: a run cancelled WHILE QUEUED on the concurrency permit never starts a
@@ -674,10 +789,10 @@ async fn a_tree_killed_agents_server_run_is_closed_as_killed() {
 /// tool calls) and returned as `FailedAudited`.
 #[tokio::test]
 async fn queued_cancel_never_starts_process_but_still_promotes() {
-    let blocker_dur = 97231u32;
-    let queued_dur = 97331u32;
-    let blocker_script = emit_script(&[INIT_LINE], Some(blocker_dur));
-    let queued_script = emit_script(&[INIT_LINE], Some(queued_dur));
+    let blocker_child = OwnedChild::new();
+    let queued_child = OwnedChild::new();
+    let blocker_script = blocker_child.script(&[INIT_LINE]);
+    let queued_script = queued_child.script(&[INIT_LINE]);
     let mut routes = HashMap::new();
     routes.insert(
         "blocker".to_string(),
@@ -694,27 +809,33 @@ async fn queued_cancel_never_starts_process_but_still_promotes() {
         ),
     );
     // ONE permit ⇒ the blocker holds it while the queued run waits.
-    let (_tmp, _base, audit, spawner) = harness(routes, 1).await;
+    let engine = SpawnEngine::new(1);
+    let (_tmp, _base, audit, spawner) = harness_with_engine(routes, engine.clone()).await;
 
-    let blocker_cancel = CancelToken::new();
+    let blocker_cancel = blocker_child.cancel.clone();
     let (sp0, c0) = (spawner.clone(), blocker_cancel.clone());
     let blocker = tokio::spawn(async move { sp0.spawn(req("blocker", "root/b"), c0).await });
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await; // take the permit
+    let blocker_pids = blocker_child.ready().await;
 
-    let queued_cancel = CancelToken::new();
+    let queued_cancel = queued_child.cancel.clone();
     let (sp1, c1) = (spawner.clone(), queued_cancel.clone());
     let queued = tokio::spawn(async move { sp1.spawn(req("queued", "root/q"), c1).await });
-    tokio::time::sleep(std::time::Duration::from_millis(400)).await; // ensure queued
-
-    // The queued run must not have spawned a process while blocked.
-    assert_eq!(
-        pgrep_count(&format!("sleep {queued_dur}")).await,
-        0,
-        "queued run must not spawn while blocked on the permit"
+    wait_until("second run queued", || engine.queued() == 1).await;
+    assert!(
+        blocker_pids.into_iter().all(pid_alive),
+        "blocker holds permit"
     );
+    assert!(!queued_child.started(), "queued run must not start");
     queued_cancel.cancel();
 
-    let res = queued.await.expect("join queued");
+    let res = tokio::time::timeout(RENDEZVOUS_DEADLINE, queued)
+        .await
+        .expect("queued cancellation returns while blocker holds permit")
+        .expect("join queued");
+    assert!(
+        blocker_pids.into_iter().all(pid_alive),
+        "blocker still holds permit"
+    );
     let audit_id = match res {
         Err(AgentSpawnError::FailedAudited { audit_run_id, .. }) => audit_run_id,
         other => panic!("expected FailedAudited for queued cancel, got {other:?}"),
@@ -728,15 +849,32 @@ async fn queued_cancel_never_starts_process_but_still_promotes() {
         0,
         "queued cancel promotes zero tool calls"
     );
-    assert_eq!(
-        pgrep_count(&format!("sleep {queued_dur}")).await,
-        0,
-        "queued cancelled run never started a process"
+    assert!(
+        !queued_child.started(),
+        "queued cancelled run never started"
     );
+    assert_eq!(engine.queued(), 0);
 
-    // Release the blocker.
     blocker_cancel.cancel();
-    let _ = blocker.await.expect("join blocker");
+    let blocker_audit_id = match tokio::time::timeout(RENDEZVOUS_DEADLINE, blocker)
+        .await
+        .expect("blocker cancellation returns")
+        .expect("join blocker")
+    {
+        Err(AgentSpawnError::FailedAudited { audit_run_id, .. }) => audit_run_id,
+        other => panic!("expected FailedAudited for blocker cancel, got {other:?}"),
+    };
+    let run = audit
+        .run(&blocker_audit_id)
+        .await
+        .unwrap()
+        .expect("promoted");
+    assert_eq!(run.outcome, "cancelled");
+    blocker_child.gone(blocker_pids).await;
+    assert!(
+        !queued_child.started(),
+        "releasing the permit must not start cancelled work"
+    );
 }
 
 /// AC3: a WIDENING authority mint is refused fail-loud BEFORE any process — the

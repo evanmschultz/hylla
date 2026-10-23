@@ -101,8 +101,9 @@ import lanegraph  # noqa: E402
 import lanetest  # noqa: E402
 import worktrees  # noqa: E402
 
-REPO = worktrees.main_checkout(Path(__file__).resolve().parents[2])
-LANES = REPO.parent / "lanes"
+# The main checkout as git records it, so a lane's copy of this tool lands through main.
+REPO = Path(worktrees.primary_checkout(Path(__file__).resolve().parents[2]))
+LANES = Path(worktrees.lanes_root(str(REPO)))
 SUBJECT_MAX = 72
 TYPES = ("feat", "fix", "refactor", "chore", "docs", "test", "ci", "style", "perf")
 
@@ -609,6 +610,8 @@ def reap(lane: Path, branch: str, prefix: str | None = None, tip: str | None = N
     job = lane.name[len(PREFIX):]
     if rc := forget_disposition(job):
         return rc
+    if rc := reap_derived_data():
+        return rc
     root = scratch_root()
     if root is None:
         return 1
@@ -617,6 +620,19 @@ def reap(lane: Path, branch: str, prefix: str | None = None, tip: str | None = N
         # Hylla lane's.
         return clean_build_dirs(job, root, prefix)
     return clean_build_dirs(job, root) or release_test_runtime(job, root)
+
+
+def reap_derived_data() -> int:
+    """Xcode's DerivedData of every lane that is gone, this one included: a lane's iOS build leaves
+    one there, outside every build dir this reap cleans."""
+    try:
+        report = reaptool.reap_derived_data(str(LANES))
+    except (reaptool.ReapError, OSError) as e:
+        print(f"FAILED at reap DerivedData: {e}", file=sys.stderr)
+        return 1
+    for path, why in report["deleted"]:
+        print(f"ok removed DerivedData {path}: {why}")
+    return 0
 
 
 ARCHIVE_PREFIX = "archive/"
@@ -784,11 +800,11 @@ def step(name: str, cmd: list[str], cwd: Path, env: dict | None = None,
 
 
 def gate_pass_refusal(sha: str) -> str | None:
-    """Why `sha` may not be sent, or None when the §2.1 gate recorded a PASS on exactly it.
+    """Refuse unless the exact commit has a gate PASS that includes full local e2e evidence.
 
-    The gate records each PASS against the clean tree it ran on, naming the commit (DL-676 item 4,
-    xtask/src/gate_stamp.rs). A PASS on another commit with the same tree is not this commit's:
-    DL-675 item 4 asks for the gate on what is sent."""
+    A matching tree alone cannot prove that the commit being sent passed the local matrix.
+    Legacy records lack the scope needed to trust their tier names.
+    """
     tree = run(["git", "rev-parse", f"{sha}^{{tree}}"], REPO)
     common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], REPO)
     if tree.returncode or common.returncode:
@@ -804,13 +820,58 @@ def gate_pass_refusal(sha: str) -> str | None:
     except (OSError, ValueError) as e:
         return f"the gate record {path} cannot be read ({e}); {how}"
     passes = doc.get("passes") if isinstance(doc, dict) else None
-    if doc.get("tree") != tree.stdout.strip() or not isinstance(passes, list):
+    if not isinstance(doc, dict) or doc.get("schema") != 2 or \
+            doc.get("tree") != tree.stdout.strip() or not isinstance(passes, list):
         return f"the gate record {path} is not a record of tree {tree.stdout.strip()}; {how}"
     heads = [p.get("head") for p in passes if isinstance(p, dict)]
     if sha not in heads:
         seen = ", ".join(sorted({str(h)[:12] for h in heads})) or "none"
         return (f"the gate passed this tree on {seen}, never on {sha[:12]} itself; {how}")
+    if not any(isinstance(p, dict) and p.get("head") == sha
+               and isinstance(p.get("tiers"), list) and "e2e-full" in p["tiers"]
+               for p in passes):
+        return (f"no e2e-full PASS is recorded on {sha[:12]}; run the full local gate with "
+                f"GATE_HEAVY=e2e until GATE_RESULT: PASS before opening a pull request")
     return None
+
+
+def gate_flakes(sha: str) -> list[str]:
+    """The load flakes the gate re-ran alone and passed on exactly `sha` (DL-600), in order.
+
+    Read from the same record `gate_pass_refusal` accepted. A record that names a flake list it
+    cannot read raises, so a pull request never claims "no flakes" over a list it could not see."""
+    tree = run(["git", "rev-parse", f"{sha}^{{tree}}"], REPO)
+    common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], REPO)
+    if tree.returncode or common.returncode:
+        raise StepFailed(f"FAILED at read the gate's flakes: cannot read {sha[:12]}'s tree")
+    path = Path(common.stdout.strip()) / GATE_STAMP_DIR / f"{tree.stdout.strip()}.json"
+    try:
+        doc = json.loads(path.read_text())
+    except (OSError, ValueError) as e:
+        raise StepFailed(f"FAILED at read the gate's flakes: {path} cannot be read ({e})") from e
+    if not isinstance(doc, dict):
+        raise StepFailed(f"FAILED at read the gate's flakes: {path} is not a gate record")
+    out: list[str] = []
+    for p in doc.get("passes", []):
+        if not isinstance(p, dict) or p.get("head") != sha:
+            continue
+        flakes = p.get("flakes", [])
+        if not isinstance(flakes, list) or not all(isinstance(f, str) for f in flakes):
+            raise StepFailed(f"FAILED at read the gate's flakes: {path} holds a `flakes` that is "
+                             f"not a list of test ids: {flakes!r}")
+        out.extend(f for f in flakes if f not in out)
+    return out
+
+
+def pr_body(subjects: list[str], flakes: list[str]) -> str:
+    """The pull request's body: the landings, then every load flake the gate re-ran (DL-600)."""
+    body = "Landed on local main and checked by the local gate:\n\n" + "\n".join(
+        f"- {s}" for s in subjects)
+    if flakes:
+        body += (f"\n\nThe gate re-ran {len(flakes)} load flake(s) alone, twice each, and both "
+                 "re-runs passed (DL-600). Each needs a card and a fix, never a raised timeout:"
+                 "\n\n" + "\n".join(f"- `{f}`" for f in flakes))
+    return body
 
 
 def _gh_json(name: str, cmd: list[str], deadline: float, ok: tuple[int, ...] = (0,)):
@@ -1005,7 +1066,9 @@ def _pr_land(remote: str, base: str, timeout: float, interval: int) -> int:
     if why := gate_pass_refusal(sha):
         print(f"REFUSE: {why}", file=sys.stderr)
         return 1
-    print(f"ok the gate passed {sha[:12]}")
+    flakes = gate_flakes(sha)
+    print(f"ok the gate passed {sha[:12]}"
+          + (f" ({len(flakes)} flakes re-run: {', '.join(flakes)})" if flakes else ""))
     subjects = step("list the batch", ["git", "log", "--first-parent", "--format=%s",
                                        f"{upstream}..{sha}"], REPO).stdout.splitlines()
     batch = f"{PR_BRANCH_PREFIX}{sha[:12]}"
@@ -1029,8 +1092,7 @@ def _pr_land(remote: str, base: str, timeout: float, interval: int) -> int:
     else:
         title = (subjects[0] if len(subjects) == 1
                  else f"land: {len(subjects)} landings up to {sha[:12]}")
-        body = "Landed on local main and checked by the local gate:\n\n" + "\n".join(
-            f"- {s}" for s in subjects)
+        body = pr_body(subjects, flakes)
         created = step("open the pull request",
                        ["gh", "pr", "create", "--base", base, "--head", batch, "--title", title,
                         "--body", body], REPO).stdout.split()

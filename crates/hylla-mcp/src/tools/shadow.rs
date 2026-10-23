@@ -18,7 +18,7 @@
 //! `NodeId`/`Edge` identities are branch-qualified strings
 //! (`<artifact_id>@<branch>/...`, see `hylla_model::ids`), so copying a
 //! node into a shadow branch means rewriting its id's `@<branch>` component
-//! — [`rebranch_id`] does that by string surgery against the KNOWN source
+//! — `rebranch_id` does that by string surgery against the KNOWN source
 //! prefix (never a generic `@`-scan, which would misparse an `artifact_id`
 //! that itself contains `@`).
 
@@ -222,7 +222,7 @@ fn rebranch_id(id: &NodeId, artifact_id: &str, old_branch: &str, new_branch: &st
 }
 
 /// Strips `<artifact_id>@<branch>` off `id`, leaving just the path-segment
-/// suffix — the branch-independent identity [`run_shadow_diff`] compares
+/// suffix — the branch-independent identity [`run_shadow_diff`](HyllaServer::run_shadow_diff) compares
 /// live vs. shadow nodes by.
 fn suffix(id: &NodeId, artifact_id: &str, branch: &str) -> String {
     let prefix = format!("{artifact_id}@{branch}");
@@ -586,7 +586,7 @@ impl HyllaServer {
     }
 
     /// Streams every node in `scope`, keyed by its branch-independent
-    /// [`suffix`] — the shared read [`run_shadow_diff`] runs twice (once per
+    /// [`suffix`] — the shared read [`run_shadow_diff`](Self::run_shadow_diff) runs twice (once per
     /// side of the diff).
     async fn collect_by_suffix(
         &self,

@@ -23,6 +23,8 @@
 //!   [`push_snapshot_predicate`].
 
 use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures::stream::{BoxStream, try_unfold};
 use hylla_model::{
@@ -114,6 +116,18 @@ const EDGE_COLUMNS: &str = "scope_kind, artifact_id, branch, from_id, to_id, edg
      veracity, span_ordinal, span_start, span_end";
 
 impl SqliteStorage {
+    /// A change token comparable only across samples on this handle or its clones.
+    ///
+    /// The persistent query-only reader sees commits from this handle's writer
+    /// and from other connections. Memory and unsplit stores return `None`;
+    /// callers must keep their ordinary read path in that case.
+    ///
+    /// # Errors
+    /// SQLite or declared contention failure while sampling the reader.
+    pub async fn data_version(&self) -> Result<Option<i64>, SqliteError> {
+        self.conn.data_version().await
+    }
+
     /// Reads one node by `id` within `scope`, at HEAD (the currently-open
     /// window) — mirrors [`hylla_storage::Storage::get_node`], which takes
     /// no snapshot predicate (time-travel reads go through `nodes`/
@@ -367,10 +381,11 @@ impl SqliteStorage {
     /// [`SqliteError::Backend`] on a driver/transport failure.
     pub async fn high_water(&self, scope: &Scope) -> Result<Snapshot, SqliteError> {
         let scope = scope.clone();
+        let counter = Arc::clone(&self.reader_high_water_queries);
         self.conn
             .with_read(move |conn| {
                 let (scope_kind, artifact_id, branch) = scope_columns(&scope);
-                scope_high_water(conn, scope_kind, artifact_id, branch)
+                scope_high_water(conn, scope_kind, artifact_id, branch, Some(&counter))
             })
             .await
     }
@@ -549,6 +564,13 @@ impl SqliteStorage {
     }
 }
 
+pub(crate) const HIGH_WATER_SQL: [&str; 2] = [
+    "SELECT COALESCE(MAX(COALESCE(version_end, version_start)), 0) FROM nodes
+     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3",
+    "SELECT COALESCE(MAX(COALESCE(version_end, version_start)), 0) FROM edges
+     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3",
+];
+
 /// The greatest snapshot any node or edge row of one scope opened or closed
 /// at, closed history included. Takes a connection so a write transaction
 /// reads it under its own lock, where no other writer can move it.
@@ -560,15 +582,16 @@ pub(crate) fn scope_high_water(
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
+    reader_queries: Option<&AtomicU64>,
 ) -> Result<Snapshot, SqliteError> {
     let mut high = 0_i64;
-    for sql in [
-        "SELECT COALESCE(MAX(COALESCE(version_end, version_start)), 0) FROM nodes
-         WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3",
-        "SELECT COALESCE(MAX(COALESCE(version_end, version_start)), 0) FROM edges
-         WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3",
-    ] {
-        let mut stmt = conn.prepare(sql)?;
+    for sql in HIGH_WATER_SQL {
+        let mut stmt = conn.prepare_cached(sql)?;
+        if let Some(counter) = reader_queries {
+            let _previous = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                Some(n.saturating_add(1))
+            });
+        }
         let mut rows = stmt.query((scope_kind, artifact_id, branch))?;
         let row = rows.next()?.ok_or_else(|| {
             SqliteError::CorruptRow("high-water aggregate returned no row".to_string())
@@ -1460,6 +1483,118 @@ mod tests {
             span: None,
             version: SnapshotWindow::open(Snapshot::new(version)),
         }
+    }
+
+    /// Snapshot dates can outlive endpoints; only retained windows define high water.
+    #[tokio::test]
+    async fn high_water_tracks_retained_closed_window_endpoints() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let start = Snapshot::committed(1).expect("start");
+        let old_end = Snapshot::committed(3).expect("old end");
+        let new_end = Snapshot::committed(2).expect("new end");
+        for end in [old_end, new_end] {
+            let mut node = make_node(&artifact, "closed", start.value());
+            node.version = SnapshotWindow::open(start).close(end).expect("close");
+            storage
+                .apply(make_changeset(scope.clone(), vec![node]))
+                .await
+                .expect("write the same closed-window identity");
+            assert_eq!(storage.high_water(&scope).await.expect("high water"), end);
+        }
+        let snapshot_max = storage
+            .conn
+            .with_read(move |conn| {
+                let (kind, id, branch) = scope_columns(&scope);
+                Ok(conn.query_row(
+                    "SELECT COALESCE(MAX(snapshot), 0) FROM snapshots
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3",
+                    (kind, id, branch),
+                    |row| row.get::<_, i64>(0),
+                )?)
+            })
+            .await
+            .expect("candidate snapshot seek");
+        assert_eq!(
+            snapshot_max,
+            old_end.value(),
+            "snapshot dates retain endpoints that no longer define high water"
+        );
+    }
+
+    #[tokio::test]
+    async fn high_water_tracks_retained_closed_edge_endpoints() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        for end in [3, 2] {
+            let mut edge = edge_between(&artifact, "a", "b", 1);
+            edge.version = edge.version.close(Snapshot::new(end)).expect("close");
+            storage
+                .apply(ChangeSet {
+                    edges: vec![edge],
+                    ..make_changeset(scope.clone(), vec![])
+                })
+                .await
+                .expect("rewrite closed edge");
+            assert_eq!(
+                storage.high_water(&scope).await.expect("high water"),
+                Snapshot::new(end)
+            );
+        }
+    }
+
+    /// Execute the production aggregates, not an equivalent benchmark query.
+    #[tokio::test]
+    async fn high_water_statement_work_is_flat_across_retained_history() {
+        let storage = store().await;
+        storage.conn.with_conn(|conn| {
+            fn measure(conn: &Connection) -> Result<Vec<(i64, i32, i32)>, SqliteError> {
+                HIGH_WATER_SQL.iter().map(|sql| {
+                    let mut statement = conn.prepare(sql)?;
+                    let high = statement.query_row(("artifact", "history", "main"), |row| row.get(0))?;
+                    Ok((high,
+                        statement.get_status(rusqlite::StatementStatus::VmStep),
+                        statement.get_status(rusqlite::StatementStatus::FullscanStep)))
+                }).collect()
+            }
+            let mut costs = Vec::new();
+            for count in [16, 256, 4096] {
+                conn.execute_batch(&format!(
+                    "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < {count})
+                     INSERT OR IGNORE INTO nodes
+                     (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
+                     SELECT 'artifact', 'history', 'main', 'n', 'code.Function', 'n', n, 10000+n FROM seq;
+                     WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < {count})
+                     INSERT OR IGNORE INTO edges
+                     (scope_kind, artifact_id, branch, from_id, to_id, edge_family, algo_provenance,
+                      confidence, confidence_tier, version_start, version_end)
+                     SELECT 'artifact', 'history', 'main', 'a', 'b', 'depends_on', 'test', 1, 'extracted', n, 20000+n FROM seq;"
+                ))?;
+                let measured = measure(conn)?;
+                assert_eq!(measured[0].0, 10000 + count);
+                assert_eq!(measured[1].0, 20000 + count);
+                eprintln!("high_water history={count} (endpoint,VmStep,FullscanStep)={measured:?}");
+                costs.push(measured);
+            }
+            for (small, large) in costs[0].iter().zip(&costs[2]) {
+                assert_eq!(small.1, large.1,
+                    "production aggregate VM work must not grow with retained history");
+                assert_eq!(large.2, 0, "no full table scan");
+            }
+            for (sql, index) in HIGH_WATER_SQL.iter().zip(["idx_nodes_high_water", "idx_edges_high_water"]) {
+                let mut statement = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                let plan = statement.query_map(("artifact", "history", "main"), |row| row.get::<_, String>(3))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                eprintln!("high_water plan={plan:?}");
+                assert!(plan.iter().any(|detail| detail.contains(index)), "{plan:?}");
+            }
+            for (kind, id, branch) in [("artifact", "missing", "main"), ("artifact", "history", "other"), ("corpus", "history", "main")] {
+                assert_eq!(scope_high_water(conn, kind, id, branch, None)?, Snapshot::new(0));
+            }
+            Ok(())
+        }).await.expect("measure production SQL");
     }
 
     /// The id read's statement differs from the row read's in the SELECT LIST

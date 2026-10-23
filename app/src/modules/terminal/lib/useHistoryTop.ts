@@ -10,9 +10,11 @@ export type HistoryView = {
   top: boolean;
   /** Above the live bottom, reading back. */
   back: boolean;
+  /** The grid shows the oldest row it holds: nothing above it to scroll to. */
+  oldest: boolean;
 };
 
-const AT_BOTTOM: HistoryView = { top: false, back: false };
+const AT_BOTTOM: HistoryView = { top: false, back: false, oldest: false };
 
 /** Whether the view is above the newest rows of the normal screen. */
 export function readingBack(term: Terminal): boolean {
@@ -52,8 +54,11 @@ export function useHistoryView(
       }
       const top = term !== null && atHistoryTop(term, leafReplayCut(leafId));
       const back = term !== null && readingBack(term);
+      const oldest = term !== null && term.buffer.active.viewportY === 0;
       setView((was) =>
-        was.top === top && was.back === back ? was : { top, back },
+        was.top === top && was.back === back && was.oldest === oldest
+          ? was
+          : { top, back, oldest },
       );
     };
     const schedule = () => {

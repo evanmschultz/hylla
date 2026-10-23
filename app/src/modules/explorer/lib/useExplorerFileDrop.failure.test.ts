@@ -102,12 +102,23 @@ describe("an OS drop on the explorer that cannot be copied", () => {
     expect(toasts.errors).toEqual(["The dropped file was deleted."]);
   });
 
-  it("toasts when Hylla cannot listen for drops", async () => {
-    drag.listenError = "drag-drop permission denied";
-    await render();
-    expect(toasts.errors).toHaveLength(1);
-    expect(toasts.errors[0]).toMatch(/drag-drop permission denied/);
-    expect(clipboardFailure()).toBeNull();
+  it("names a listener failure and logs its native detail", async () => {
+    const detail = "drag-drop permission denied";
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      drag.listenError = detail;
+      await render();
+      expect(toasts.errors).toEqual([
+        "Dropped files cannot be received. Try opening the folder again.",
+      ]);
+      expect(logged).toHaveBeenCalledExactlyOnceWith(
+        "filesystem drop listener failed:",
+        detail,
+      );
+      expect(clipboardFailure()).toBeNull();
+    } finally {
+      logged.mockRestore();
+    }
   });
 });
 

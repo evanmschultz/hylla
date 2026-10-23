@@ -29,7 +29,7 @@ const EXCLUDED: &[&str] = &[
 const INCLUDED_RUST: &[&str] = &["app/src-tauri/", "mobile/src-tauri/"];
 
 fn repo_root() -> Utf8PathBuf {
-    Utf8Path::new(env!("CARGO_MANIFEST_DIR"))
+    Utf8Path::new(hylla_config::source_root::test_package_dir_str())
         .join("../..")
         .canonicalize_utf8()
         .expect("repository root")

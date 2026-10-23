@@ -8,7 +8,7 @@
 # that covers a version in our lockfiles. A failed scheduled run opens an issue
 # through scheduled-failure.yml.
 #
-# Weekly, Monday 05:00 UTC, clear of the nightly coverage and daily security
+# Weekly, Monday 05:00 UTC, clear of the weekly coverage and daily security
 # runs. Pins: see ci.yml's header.
 
 name: upstream-advisories
@@ -54,7 +54,7 @@ jobs:
             - name: Install Python
               uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
               with:
-                  python-version: 3.14.8
+                  python-version: 3.14.9
 
             # gh reads the API with the job's read-only token.
             - name: Checks

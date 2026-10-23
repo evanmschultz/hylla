@@ -8,13 +8,13 @@
 //! mirroring the HTTP shims in `hylla-fe-api`'s devserver so the Tauri app and
 //! the Playwright devserver expose ONE settings vocabulary. `OutputMode` /
 //! `ApiAuthMode` carry no serde, so the wire uses lowercase string tokens
-//! ([`output_mode_str`]/[`parse_output_mode`], …); an unknown token is a typed
+//! (`as_str` out, [`parse_output_mode`]/[`parse_auth_mode`] in); an unknown token is a typed
 //! IPC `Err`, never a silent default-coerce (HYLLA.md §3 fail-loud).
 //!
 //! SECURITY (HYLLA.md §12, acceptance-2): the wire harness type
 //! ([`HarnessProfileWire`]) carries the API-key env-var NAME
 //! ([`HarnessProfileWire::api_key_env_var`]) and NEVER a secret value — proven
-//! at compile time by [`tests::wire_has_no_secret_value_field`] (a total
+//! at compile time by the test `wire_has_no_secret_value_field` (a total
 //! destructure that a future value field would break). The library mirrors this
 //! at the type + schema level (`hylla_settings::harness::no_secret_value_field`).
 //!
@@ -43,9 +43,9 @@ use hylla_fe_api::work_board::{
 };
 use hylla_fe_api::{
     ArchivedLaneRequest, Author, BoardColumnRequest, BoardTagRequest, CardArchiveRequest,
-    CardChangeOutcome, CardDeleteOutcome, CardDeleteRequest, CardEditRequest, CardMoveRequest,
-    CardPinRequest, CardStyleRequest, KanbanBoard, KanbanBoardMark, KanbanCardRead,
-    KanbanCardVersion, KanbanColumn, WorkflowEvent, WorkflowEventPage,
+    CardChangeOutcome, CardDeleteOutcome, CardDeleteRequest, CardEditRequest, CardMoveOutcome,
+    CardMoveRequest, CardPinRequest, CardStyleRequest, KanbanBoard, KanbanBoardMark,
+    KanbanCardRead, KanbanCardVersion, KanbanColumn, WorkflowEvent, WorkflowEventPage,
 };
 use hylla_settings::{
     model_setting_key, provider_setting_key, strip_model_setting_prefix,
@@ -63,7 +63,7 @@ use crate::hylla::HyllaState;
 ///
 /// There is deliberately NO api-key VALUE field: `api_key_env_var` is the NAME
 /// of the env var a run reads its key from (HYLLA.md §12). Adding a value field
-/// would break [`tests::wire_has_no_secret_value_field`]'s total destructure.
+/// would break the test `wire_has_no_secret_value_field`'s total destructure.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct HarnessProfileWire {
     /// Primary key: profile name (`claude`, `codex`, `omp`, …).
@@ -124,48 +124,20 @@ pub struct PromptTemplateWire {
     pub updated_at: i64,
 }
 
-/// [`OutputMode`] → wire token.
-fn output_mode_str(m: OutputMode) -> &'static str {
-    match m {
-        OutputMode::Json => "json",
-        OutputMode::Jsonl => "jsonl",
-        OutputMode::Text => "text",
-    }
-}
-
-/// Wire token → [`OutputMode`]; an unknown token is a typed IPC error
-/// (fail-loud — never default-coerced).
+/// Wire token → [`OutputMode`], read with the crate's own declared vocabulary so the desktop
+/// and the stored row cannot disagree. An unknown token is the caller's input error, worded as
+/// one, never the stored-row corruption the crate's parser reports.
 fn parse_output_mode(s: &str) -> Result<OutputMode, String> {
-    match s {
-        "json" => Ok(OutputMode::Json),
-        "jsonl" => Ok(OutputMode::Jsonl),
-        "text" => Ok(OutputMode::Text),
-        other => Err(format!(
-            "unknown output_mode {other:?} (expected \"json\", \"jsonl\", or \"text\")"
-        )),
-    }
+    OutputMode::declared(s).ok_or_else(|| {
+        format!("unknown output_mode {s:?} (expected \"json\", \"jsonl\", or \"text\")")
+    })
 }
 
-/// [`ApiAuthMode`] → wire token.
-fn auth_mode_str(m: ApiAuthMode) -> &'static str {
-    match m {
-        ApiAuthMode::Subscription => "subscription",
-        ApiAuthMode::ApiKey => "api_key",
-        ApiAuthMode::None => "none",
-    }
-}
-
-/// Wire token → [`ApiAuthMode`]; an unknown token is a typed IPC error
-/// (fail-loud — never default-coerced).
+/// Wire token → [`ApiAuthMode`], on [`parse_output_mode`]'s contract.
 fn parse_auth_mode(s: &str) -> Result<ApiAuthMode, String> {
-    match s {
-        "subscription" => Ok(ApiAuthMode::Subscription),
-        "api_key" => Ok(ApiAuthMode::ApiKey),
-        "none" => Ok(ApiAuthMode::None),
-        other => Err(format!(
-            "unknown api_auth_mode {other:?} (expected \"subscription\", \"api_key\", or \"none\")"
-        )),
-    }
+    ApiAuthMode::declared(s).ok_or_else(|| {
+        format!("unknown api_auth_mode {s:?} (expected \"subscription\", \"api_key\", or \"none\")")
+    })
 }
 
 /// Projects a stored [`HarnessProfile`] to its wire form (enums stringified,
@@ -179,9 +151,9 @@ fn to_wire_profile(p: HarnessProfile) -> HarnessProfileWire {
         cwd: p.cwd.map(Utf8PathBuf::into_string),
         config_dir: p.config_dir.into_string(),
         mcp_seed: p.mcp_seed,
-        output_mode: output_mode_str(p.output_mode).into(),
+        output_mode: p.output_mode.as_str().into(),
         timeout_ms: p.timeout_ms,
-        api_auth_mode: auth_mode_str(p.api_auth_mode).into(),
+        api_auth_mode: p.api_auth_mode.as_str().into(),
         api_key_env_var: p.api_key_env_var,
         api_base_url: p.api_base_url,
         updated_at: p.updated_at.unix_timestamp(),
@@ -636,7 +608,7 @@ fn board_person() -> Result<Author, String> {
 pub async fn hylla_card_move(
     state: State<'_, HyllaState>,
     request: CardMoveRequest,
-) -> Result<CardChangeOutcome, String> {
+) -> Result<CardMoveOutcome, String> {
     kanban_card_move(
         state.work(),
         state.settings(),
@@ -732,6 +704,10 @@ pub(crate) async fn card_edit_impl(
         // A refused link in the person's words: nothing was changed.
         hylla_fe_api::work_board::CardChangeError::Link(inner) => {
             hylla_fe_api::card_write::card_write_refusal(&inner).error
+        }
+        // A refused recipient, in the person's words, as a write says it.
+        hylla_fe_api::work_board::CardChangeError::Recipients(inner) => {
+            hylla_fe_api::card_write::recipient_refusal(&inner).error
         }
         other => other.to_string(),
     })
@@ -1857,6 +1833,33 @@ mod tests {
                 .iter()
                 .any(|p| p.name == "bm" || p.name == "ba"),
             "no bad-token row leaked"
+        );
+    }
+
+    /// Every token the settings crate writes reads back to the same variant through the wire, and
+    /// an unknown one is refused as the caller's input, naming the field and what it accepts.
+    #[test]
+    fn every_stored_token_reads_back_and_an_unknown_one_names_its_field() {
+        for mode in [OutputMode::Json, OutputMode::Jsonl, OutputMode::Text] {
+            assert_eq!(parse_output_mode(mode.as_str()), Ok(mode));
+        }
+        for mode in [
+            ApiAuthMode::Subscription,
+            ApiAuthMode::ApiKey,
+            ApiAuthMode::None,
+        ] {
+            assert_eq!(parse_auth_mode(mode.as_str()), Ok(mode));
+        }
+        assert_eq!(
+            parse_output_mode("yaml"),
+            Err("unknown output_mode \"yaml\" (expected \"json\", \"jsonl\", or \"text\")".into())
+        );
+        assert_eq!(
+            parse_auth_mode("oauth2"),
+            Err(
+                "unknown api_auth_mode \"oauth2\" (expected \"subscription\", \"api_key\", or \"none\")"
+                    .into()
+            )
         );
     }
 

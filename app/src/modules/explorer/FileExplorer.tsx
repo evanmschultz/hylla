@@ -1238,7 +1238,7 @@ export const FileExplorer = memo(
             // The panel's title bar names the folder: a panel title, the size
             // of every panel's.
             <span
-              className="flex min-w-0 flex-1 items-center text-panel text-foreground/80"
+              className="flex min-w-0 flex-1 items-center text-panel text-foreground"
               data-panel-title=""
               data-testid="explorer-folder-name"
             >
@@ -1347,6 +1347,12 @@ export const FileExplorer = memo(
           />
         ) : null}
 
+        {!isSearchActive && shown?.status === "error" && (
+          <div role="alert" className="px-3 py-2 text-small text-destructive">
+            {shown.message}
+          </div>
+        )}
+
         {!isSearchActive ? (
           <ContextMenu
             onOpenChange={(open) => {
@@ -1450,14 +1456,6 @@ export const FileExplorer = memo(
                     className="px-3 py-2 text-small text-muted-foreground"
                   >
                     Loading…
-                  </div>
-                )}
-                {shown?.status === "error" && (
-                  <div
-                    role="alert"
-                    className="px-3 py-2 text-small text-destructive"
-                  >
-                    {shown.message}
                   </div>
                 )}
                 {(drill || browseOnly) &&

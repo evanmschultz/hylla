@@ -2,8 +2,12 @@
 //! `app/tests/real-app/board.test.ts` (the bell, a card in the board's place,
 //! Markdown, the finder, moves and archives, files from a card, a narrow
 //! window), `board-send.test.ts` (who a comment and a reply go to),
-//! `compose.test.ts` (a new card and a comment, each with a file) and
-//! `links.test.ts` (links in card text, in the production bundle). An
+//! `compose.test.ts` (a new card and a comment, each with a file),
+//! `links.test.ts` (links in card text, in the production bundle) and
+//! `atpicker.test.ts` ("@" picks who a text goes to, `[[` one kind at a time,
+//! a card's own recipients changed after it is made) and `board-control.test.ts`
+//! (moves by key and by AppKit's mouse, pins, archives, the card's menu opened
+//! on the press). An
 //! orchestrator changes the board beside the person through `hylla serve` on
 //! the app's own data dir, with the app binary as the CLI.
 //!
@@ -24,12 +28,36 @@ use std::path::Path;
 use real_app::Writer;
 
 /// Each spec, and who besides the person writes on the board it reads.
-const SPECS: [(&str, Writer); 4] = [
+const SPECS: [(&str, Writer); 6] = [
     ("tests/real-app/board.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-send.test.ts", Writer::Orchestrator),
     ("tests/real-app/compose.test.ts", Writer::None),
     ("tests/real-app/links.test.ts", Writer::Orchestrator),
+    ("tests/real-app/atpicker.test.ts", Writer::Orchestrator),
+    ("tests/real-app/board-control.test.ts", Writer::Orchestrator),
 ];
+
+/// Specs never start on a page WebKit counts as hidden: they would fail one
+/// after another on popovers that never leave, and say nothing of why.
+#[test]
+fn a_page_that_is_not_visible_is_refused_before_any_spec() {
+    for state in [
+        serde_json::json!("hidden"),
+        serde_json::json!("prerender"),
+        serde_json::Value::Null,
+    ] {
+        let refusal = real_app::hidden_page_refusal("t", &state).expect("refused");
+        assert!(
+            refusal.starts_with("t: NOT RUN: the test app's page is not visible"),
+            "{refusal}"
+        );
+        assert!(refusal.contains(&state.to_string()), "{refusal}");
+    }
+    assert_eq!(
+        real_app::hidden_page_refusal("t", &serde_json::json!("visible")),
+        None
+    );
+}
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
@@ -42,6 +70,43 @@ async fn real_app_board_specs_pass_against_the_real_desktop() {
         )
         .await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_board_column_readiness_passes_against_the_real_desktop() {
+    real_app::run_case_as(
+        "real_app_board_column_readiness_passes_against_the_real_desktop",
+        "tests/real-app/board-control.test.ts",
+        "board control on the real desktop app new cards start on top, newest first",
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+/// A links regression can run alone without narrowing the gate's board coverage.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_links_pass_against_the_real_desktop() {
+    real_app::run_specs_as(
+        "real_app_links_pass_against_the_real_desktop",
+        &["tests/real-app/links.test.ts"],
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+/// Isolates pagination without accepting a filtered run as full-suite proof.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_links_show_more_passes_against_the_real_desktop() {
+    real_app::run_case_as(
+        "real_app_links_show_more_passes_against_the_real_desktop",
+        "tests/real-app/links.test.ts",
+        "links in card text on the real desktop app Show N more loads the next rows and adds them under the first",
+        Writer::Orchestrator,
+    )
+    .await;
 }
 
 /// A comment's draft with a picked link survives an app relaunch (DL-576):

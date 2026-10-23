@@ -608,8 +608,18 @@ async fn card_change(
             author: by,
         } => {
             let read = card(&s.work, &key).await?;
-            let after = board.place(&read, &author(&by)?, &column, position).await?;
-            done("card move", &key, format!("{key} is in {column}"), &after)
+            let outcome = board
+                .place_outcome(&read, &author(&by)?, &column, position)
+                .await?;
+            let mut result = card_json(&key, &outcome.card);
+            result["actor"] = json!(outcome.actor.as_str());
+            result["changed"] = json!(outcome.changed);
+            let line = if outcome.changed {
+                format!("{key} is in {column}")
+            } else {
+                format!("{key} is unchanged in {column}")
+            };
+            BoardReport::new("card move", line, result)
         }
         CardAction::Pin {
             card: key,

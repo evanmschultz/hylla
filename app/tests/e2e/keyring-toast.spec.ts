@@ -1,5 +1,5 @@
-import { expect, test } from "@playwright/test";
 import { collectConsoleErrors } from "./console-collectors";
+import { expect, test } from "./strict-page";
 import {
   installTauriShellBridge,
   SHIPPED_DEFAULTS_ROUTES,

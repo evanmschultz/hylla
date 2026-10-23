@@ -359,6 +359,28 @@ export const CHROMIUM_VIEWPORTS = [
  */
 export const QUIET_BOARD_SPECS = /board-poll\.spec\.ts$/;
 
+// This case needs a stale list, not a board updated by the next poll.
+export const STALE_BOARD_CASE = /the session list survives careless use:/;
+
+/**
+ * The worker count: PLAYWRIGHT_WORKERS when set, else Playwright's own default
+ * (half the cores). Playwright reads no env var for it, so this config does:
+ * `lanes.py run` sets it to the run's share of the cores, so six queued runs do
+ * not each start half the machine's workers. Anything but a whole number of 1
+ * or more fails here, before a worker starts. `--workers` outranks it.
+ */
+function declaredWorkers(
+  raw = process.env.PLAYWRIGHT_WORKERS,
+): number | undefined {
+  if (raw === undefined || raw === "") return undefined;
+  if (!/^[1-9][0-9]*$/.test(raw)) {
+    throw new Error(
+      `PLAYWRIGHT_WORKERS=${JSON.stringify(raw)} is not a whole number of 1 or more`,
+    );
+  }
+  return Number(raw);
+}
+
 /**
  * Playwright e2e harness (FE0e). Starts its own embeddings fixture, Rust
  * devserver (:4952) and Vite dev server (:1420, strictPort per
@@ -380,7 +402,9 @@ export default defineConfig({
   // up, so it seeds and projects into the dbs that server already serves.
   globalSetup: "./tests/global-setup.ts",
   fullyParallel: true,
-  forbidOnly: !!process.env.CI,
+  workers: declaredWorkers(),
+  grepInvert: STALE_BOARD_CASE,
+  forbidOnly: true,
   retries: process.env.CI ? 1 : 0,
   repeatEach: isFe3bCanonicalRun ? 3 : 1,
   reporter: "list",
@@ -453,6 +477,7 @@ export default defineConfig({
     },
     {
       command: `pnpm dev --port ${VITE_PORT} --strictPort`,
+      stdout: "pipe",
       url: `http://localhost:${VITE_PORT}`,
       // The browser's backend URL is baked at dev-server start, so it is
       // declared HERE rather than left to the compiled default — otherwise an
@@ -484,7 +509,7 @@ export default defineConfig({
     ].map(([width, height]) => ({
       name: `webkit-${width}x${height}`,
       testMatch:
-        /(board-answer-header|board-nesting|board-link-view|board-finder-narrow|board-search-dock|board-settings-request|board-columns-focus|board-way-back|resize-loop|board-card-actions|board-card-load-error|board-fold-keys|board-card-in-place|board-send-once|board-card-markdown|board-new-attachment|board-sort-filter|board-typed-line|console-errors|board-long-question|phone-compose|phone-files|phone-keyboard-bar|phone-keyboard-typing|phone-link-picker|phone-nav|phone-select-copy|phone-board-hold|phone-status-strip|phone-terminal-cover|phone-terminal-drag|phone-terminal-edit|phone-terminal-keys|phone-terminal-select|phone-terminal-typing|settings-search|status-bar-path|zoom)\.spec\.ts$/,
+        /(board-answer-header|board-nesting|board-link-view|board-finder-narrow|board-search-dock|board-settings-request|board-columns-focus|board-way-back|resize-loop|board-card-actions|board-card-load-error|board-fold-keys|board-card-in-place|board-send-once|board-card-markdown|board-new-attachment|board-sort-filter|board-typed-line|console-errors|listen-refused|board-long-question|phone-compose|phone-files|phone-keyboard-bar|phone-keyboard-typing|phone-link-picker|phone-nav|phone-select-copy|phone-board-hold|phone-status-strip|phone-terminal-cover|phone-terminal-drag|phone-terminal-edit|phone-terminal-keys|phone-terminal-select|phone-terminal-typing|settings-search|status-bar-path|zoom)\.spec\.ts$/,
       use: {
         ...devices["Desktop Safari"],
         viewport: { width, height },

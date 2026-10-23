@@ -26,9 +26,9 @@
 //! A concept group is the opposite: its members may share no edges with one
 //! another at all. Two different objects wearing one name, hence the rename.
 //! Nothing here DETECTS anything — it reads back already-minted `expresses`
-//! edges. The vacated name stays RESERVED for genuine topological detection,
-//! which this workspace does not implement (no Louvain/Leiden/modularity/
-//! Infomap/SBM code exists).
+//! edges. Topological detection lives in [`communities`](mod@super::communities) (the
+//! hierarchical map equation over the corpus graph), a separate read that
+//! shares nothing with this one.
 
 use futures::StreamExt;
 use hylla_model::{EdgeQuery, NodeId, NodeQuery, Scope, SnapshotPredicate};
@@ -53,15 +53,9 @@ pub struct ConceptGroup {
     /// The concept's stable slug (= its `NodeCore::name`, per
     /// `hylla-concept`'s submission handler).
     pub slug: String,
-    /// A human-readable group label.
-    ///
-    /// The current graph model (`hylla-model::Node`) carries no free-text
-    /// summary predicate on a node — `hylla_concept::Concept::summary` exists
-    /// as a domain value but is not yet written to the graph itself (see
-    /// `hylla-concept/src/handlers/submit.rs`, which only persists
-    /// `id`/`scope`/`kind`/`name`). Until a summary predicate lands on the
-    /// node, this is the concept's slug — the best available label, not a
-    /// fabricated grounded summary.
+    /// The concept's grounded summary: the sense node's `content`, which `hylla-concept`'s mint
+    /// writes and refuses to leave blank. Never the slug, never empty: a sense node without one
+    /// fails the read with [`SearchError::ConceptWithoutSummary`].
     pub summary: String,
     /// Every node with an `expresses` edge pointing at this concept.
     pub members: Vec<NodeId>,
@@ -75,7 +69,7 @@ pub struct ConceptGroup {
 /// artifact+branch+snapshot.
 ///
 /// # Errors
-/// Propagates any [`hylla_storage::StorageError`] from either stream.
+/// As [`get_concept_group_bounded`].
 pub async fn get_concept_group(storage: &dyn Storage) -> Result<Vec<ConceptGroup>, SearchError> {
     get_concept_group_bounded(storage, None, None).await
 }
@@ -113,7 +107,8 @@ pub async fn get_concept_group(storage: &dyn Storage) -> Result<Vec<ConceptGroup
 /// concept with a thousand members is never silently cut short.
 ///
 /// # Errors
-/// Propagates any [`hylla_storage::StorageError`] from any stream.
+/// Propagates any [`hylla_storage::StorageError`] from any stream, and refuses the whole read
+/// with [`SearchError::ConceptWithoutSummary`] at the first sense node with no grounded summary.
 pub async fn get_concept_group_bounded(
     storage: &dyn Storage,
     member_scope: Option<Scope>,
@@ -131,6 +126,17 @@ pub async fn get_concept_group_bounded(
     while let Some(concept) = concepts.next().await {
         let concept = concept?;
         let slug = concept.core.name.to_string();
+        // Only sense nodes are read here: an alias's `content` is its canonical target's id.
+        let Some(summary) = concept
+            .core
+            .content
+            .clone()
+            .filter(|content| !content.trim().is_empty())
+        else {
+            return Err(SearchError::ConceptWithoutSummary {
+                concept_id: concept.core.id,
+            });
+        };
 
         let mut members = Vec::new();
         let mut member_edges = storage.edges(EdgeQuery {
@@ -150,8 +156,8 @@ pub async fn get_concept_group_bounded(
 
         groups.push(ConceptGroup {
             concept_id: concept.core.id,
-            slug: slug.clone(),
-            summary: slug,
+            slug,
+            summary,
             members,
         });
     }
@@ -184,6 +190,11 @@ mod tests {
         hylla_concept::handlers::corpus_concept_namespace()
     }
 
+    /// The grounded summary a fixture concept carries, as mint writes it into `content`.
+    fn grounded(slug: &str) -> String {
+        format!("what every node expressing {slug} has in common")
+    }
+
     fn concept_node(slug: &str) -> Node {
         Node {
             core: NodeCore {
@@ -194,7 +205,7 @@ mod tests {
                 kind: CONCEPT_NODE_KIND.into(),
                 name: slug.into(),
                 locator: None,
-                content: None,
+                content: Some(grounded(slug)),
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
@@ -292,6 +303,106 @@ mod tests {
         let mut expected = vec![member_a.core.id, member_b.core.id];
         expected.sort();
         assert_eq!(members, expected);
+    }
+
+    /// `summary` is the sense node's grounded summary, which mint writes into `content`, and never
+    /// the slug that sits beside it.
+    #[tokio::test]
+    async fn a_group_carries_its_concept_sense_nodes_grounded_summary() {
+        let storage = store().await;
+        let concept = concept_node("binary-search");
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![concept.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+
+        let groups = get_concept_group(&storage)
+            .await
+            .expect("get_concept_group");
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].slug, "binary-search");
+        assert_eq!(groups[0].summary, grounded("binary-search"));
+        assert_ne!(groups[0].summary, groups[0].slug);
+    }
+
+    /// Mint never writes a blank summary, so a sense node without one is bad data: the read
+    /// refuses it by its id rather than showing the slug, an empty string or nothing.
+    #[tokio::test]
+    async fn a_concept_with_no_grounded_summary_is_refused_naming_it() {
+        for content in [None, Some(String::new()), Some(" \n\t ".to_owned())] {
+            let storage = store().await;
+            let mut concept = concept_node("ungrounded");
+            concept.core.content = content.clone();
+            storage
+                .apply(ChangeSet {
+                    scope: Scope::Corpus,
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![concept.clone()],
+                    edges: Vec::new(),
+                })
+                .await
+                .expect("apply");
+
+            let err = get_concept_group(&storage)
+                .await
+                .expect_err("a concept with no grounded summary must be refused");
+            match err {
+                SearchError::ConceptWithoutSummary { concept_id } => {
+                    assert_eq!(concept_id, concept.core.id, "content {content:?}");
+                }
+                other => panic!("content {content:?}: wrong refusal {other:?}"),
+            }
+        }
+    }
+
+    /// An alias node's `content` is the canonical sense's id, not a summary. The group lists the
+    /// sense once, with the sense's own summary, and the alias is no group's source.
+    #[tokio::test]
+    async fn an_alias_node_is_never_a_group_or_its_summary() {
+        let storage = store().await;
+        let sense = concept_node("binary-search");
+        let alias = Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(&concept_artifact())
+                    .segment("bisection")
+                    .build(),
+                kind: "concept.ConceptAlias".into(),
+                name: "bisection".into(),
+                content: Some(sense.core.id.to_string()),
+                ..sense.core.clone()
+            },
+            ..sense.clone()
+        };
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![sense.clone(), alias.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+
+        let groups = get_concept_group(&storage)
+            .await
+            .expect("get_concept_group");
+        assert_eq!(
+            groups.iter().map(|g| &g.concept_id).collect::<Vec<_>>(),
+            vec![&sense.core.id],
+            "only the sense is a group"
+        );
+        assert_eq!(groups[0].summary, grounded("binary-search"));
+        assert!(
+            groups
+                .iter()
+                .all(|g| g.summary != sense.core.id.to_string()),
+            "no group shows an alias's redirect as its summary"
+        );
     }
 
     #[tokio::test]

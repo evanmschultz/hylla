@@ -81,7 +81,7 @@ pub struct DepGraphReport {
 
 /// The within-corpus dependency graph one lockfile encodes: `deps.Package.<Eco>`
 /// nodes + `depends_on` edges + a truthful [`DepGraphReport`], shaped to fold
-/// straight into an ingest [`ChangeSet`] (the atomic-apply seam).
+/// straight into an ingest [`hylla_model::ChangeSet`] (the atomic-apply seam).
 #[derive(Debug, Clone, Default)]
 pub struct DependencyGraph {
     /// One `deps.Package.<Ecosystem>` node per locked package.

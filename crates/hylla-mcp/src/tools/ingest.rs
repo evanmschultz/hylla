@@ -6,13 +6,13 @@
 //! primitive — unchanged from `hylla-cli`'s own `cmd::ingest::run` (see that
 //! module for the sibling CLI wiring this mirrors). Like the CLI, this tool
 //! resolves `doc.pdfium_lib_path` from the `doc` settings row and binds
-//! [`PdfiumDocLoader`] at that path when set. When the key is unset,
+//! [`PdfiumDocLoader`](hylla_doc::PdfiumDocLoader) at that path when set. When the key is unset,
 //! `doc_loader` stays `None` and a PDF the walk finds refuses the whole
 //! ingest before any write, naming the setting and the ignore fix.
 //!
-//! [`StorageAdapter`] exists because [`hylla_ingest::IngestPipeline`] is
+//! `StorageAdapter` exists because [`hylla_ingest::IngestPipeline`] is
 //! generic over an OWNED `S: Storage` (it stores the value directly, not
-//! behind a `dyn`), while [`HyllaServer::storage`] only ever hands out a
+//! behind a `dyn`), while [`HyllaServer::storage`](crate::HyllaServer::storage) only ever hands out a
 //! borrowed `&dyn hylla_storage::Storage`. A thin borrowing newtype closes
 //! that gap the same way `tools::enrich::StorageAdapter` and
 //! `tools::skill::StorageSource` already do for their own generic ports —
