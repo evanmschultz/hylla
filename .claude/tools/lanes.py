@@ -2317,6 +2317,10 @@ def gate_tier(repo, checkout, tier, root=None, base="main", filter_expr=None, ou
                     "--workspace-remap", crate, "--extract-to", extracted,
                     "--run-ignored", "only", "--no-fail-fast"]
             if command:
+                # The runner runs this once, then once per re-run, on the one archive: each run
+                # after the first extracts over the first's files, which nextest refuses unasked.
+                argv.insert(argv.index("--extract-to") + 2, "--extract-overwrite")
+            if command:
                 argv = [*command, "--filter", filter_expr, "--junit",
                         realapp_junit(crate), "--", *argv]
             else:

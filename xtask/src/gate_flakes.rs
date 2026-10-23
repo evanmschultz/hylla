@@ -8,7 +8,8 @@
 //! group is re-run whole, because its tests after a failure never ran.
 //!
 //! `cargo xtask gate-flakes <vitest-app|vitest-mobile|e2e> --run <dir> --keep-in <dir> [-- <args>]`
-//! runs one §2.1 recipe step this way. Each confirmed flake goes in `<run>/ledger.tsv`, with the
+//! runs one §2.1 recipe step this way, and `gate-flakes real-app ... --filter <set> --junit <path>
+//! -- <nextest command>` the real-app tier, reading nextest's JUnit report. Each confirmed flake goes in `<run>/ledger.tsv`, with the
 //! load at its first failure and at each re-run; `gate-flakes note --run <dir>` turns the ledger
 //! into the verdict's suffix, and `gate-plan --record --flakes` writes it into the stamp, so
 //! `land.py pr` can name every flake in the pull request. `gate-flakes load <label>` prints the

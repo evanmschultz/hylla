@@ -67,6 +67,7 @@
 //!              gate ran on the same clean tree (`--no-stamps` runs it), and `--record` is how
 //!              the recipe records such a pass (gate_stamp.rs, DL-676 item 4)
 //!   gate-flakes <vitest-app|vitest-mobile|e2e> --run <dir> --keep-in <dir> [-- <vitest args>]
+//!              | real-app --run <dir> --keep-in <dir> --filter <set> --junit <path> -- <nextest>
 //!              | note --run <dir> | load <label>: one recipe step under DL-600's load-flake
 //!              rule — failed tests from the tool's reports, each timeout (or its whole serial
 //!              group) re-run alone twice, anything else real; `note` prints the verdict's
@@ -209,7 +210,8 @@ fn main() -> Result<()> {
                  |doctor|gate-plan [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] \
                  | --github-output [--event <e>]] | --backend [--path <p>...]\
                  |gate-flakes <vitest-app|vitest-mobile|e2e|note> --run <dir> [--keep-in <dir>] [-- <args>] \
-                 | gate-flakes load <label>|constitution <check|seal|install|hook> [--root <dir>]>",
+                 | gate-flakes real-app --run <dir> --keep-in <dir> --filter <set> --junit <path> \
+                 -- <nextest command> | gate-flakes load <label>|constitution <check|seal|install|hook> [--root <dir>]>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);

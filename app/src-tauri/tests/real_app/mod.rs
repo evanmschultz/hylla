@@ -223,7 +223,7 @@ impl RealApp {
     }
 
     /// Re-runs `script` until its answer carries `"ok": true`, or panics with
-    /// the last answer once `within` has passed.
+    /// the last answer once `within` has passed ([`until_ok_expired`]).
     pub async fn until_ok(&self, what: &str, within: Duration, script: &str) -> serde_json::Value {
         let deadline = Instant::now() + within;
         loop {
@@ -232,9 +232,7 @@ impl RealApp {
                 return value;
             }
             if Instant::now() >= deadline {
-                bound_expired(&format!(
-                    "{what}: not within {within:?}; last answer {value}"
-                ));
+                until_ok_expired(&format!("{what}: not within {within:?}"), &value);
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
@@ -322,8 +320,50 @@ impl RealApp {
             ),
         )
         .await;
-        // Its offer answered by now; no repository, so not opened.
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        // Wait for the folder's offer to be answered, and refused: an offer
+        // still on its way when `.git` appears would open it, with no moment
+        // offering it again. The launch offer may have gone before this can
+        // watch it, so the page is told its window came back until an offer
+        // it watched comes back refused; the page offers the folder again
+        // only once its last offer was refused, so none is then on its way.
+        // Offers are watched on `fetch`, which Tauri's IPC calls by name for
+        // each command (`ipc://localhost/<command>`): its `invoke` is a
+        // property that cannot be replaced.
+        self.until_ok(
+            "the folder was offered and refused",
+            Duration::from_secs(30),
+            &format!(
+                "const done = arguments[arguments.length - 1];
+                 const want = {};
+                 const w = window;
+                 if (!w.__realappOffers) {{
+                   const inner = w.fetch.bind(w);
+                   w.__realappOffers = [];
+                   w.fetch = (url, init) => {{
+                     const sent = inner(url, init);
+                     if (String(url).endsWith('/hylla_open_project_set')) {{
+                       let dir = null;
+                       try {{ dir = JSON.parse(init?.body ?? 'null')?.dir ?? null; }} catch {{}}
+                       const offer = {{ dir, state: 'on its way' }};
+                       w.__realappOffers.push(offer);
+                       sent.then((r) => r.clone().json().then((body) => {{
+                         offer.state = r.headers.get('Tauri-Response') === 'ok' ? 'opened'
+                           : body?.choose_project === true ? 'refused' : 'failed: ' + JSON.stringify(body);
+                       }}), (e) => {{ offer.state = 'failed: ' + String(e); }});
+                     }}
+                     return sent;
+                   }};
+                 }}
+                 const offers = w.__realappOffers.filter((o) => o.dir === want);
+                 const failed = offers.find((o) => o.state !== 'refused' && o.state !== 'on its way');
+                 if (failed) {{ done({{ ok: false, error: failed.state, offers }}); return; }}
+                 if (offers.some((o) => o.state === 'refused')) {{ done({{ ok: true, offers }}); return; }}
+                 if (!offers.some((o) => o.state === 'on its way')) w.dispatchEvent(new Event('focus'));
+                 done({{ ok: false, offers }});",
+                serde_json::to_string(&want).expect("json")
+            ),
+        )
+        .await;
         let before = self.opened_project().await;
         assert_ne!(
             before.as_deref(),
@@ -354,16 +394,20 @@ impl RealApp {
     /// `after` says what should have opened it.
     pub async fn until_project(&self, dir: &Path, after: &str) {
         let want = dir.display().to_string();
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let within = Duration::from_secs(20);
+        let deadline = Instant::now() + within;
+        let first = self.opened_project().await;
         loop {
             let open = self.opened_project().await;
             if open.as_deref() == Some(want.as_str()) {
                 return;
             }
             if Instant::now() >= deadline {
-                bound_expired(&format!(
-                    "{after} and {want} is not the project within 20s: {open:?}"
-                ));
+                project_wait_expired(
+                    &format!("{after} and {want} is not the project within {within:?}"),
+                    first.as_deref(),
+                    open.as_deref(),
+                );
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
@@ -811,18 +855,25 @@ impl Ran {
 }
 
 async fn wait_for_status(client: &reqwest::Client, base: &str, app: &mut Reaped) {
-    let deadline = Instant::now() + Duration::from_secs(90);
+    let within = Duration::from_secs(90);
+    let deadline = Instant::now() + within;
     loop {
         if !app.alive() {
             panic!("before serving WebDriver, {}", app.exit_report());
         }
-        if let Ok(resp) = client.get(format!("{base}/status")).send().await {
-            if resp.status().is_success() {
-                return;
-            }
-        }
+        // What the app answered this time, if it answered: an error status
+        // from a live app is its own failure, and only no answer is the clock's.
+        let answered = match client.get(format!("{base}/status")).send().await {
+            Ok(resp) if resp.status().is_success() => return,
+            Ok(resp) => Some(resp.status()),
+            Err(_) => None,
+        };
         if Instant::now() >= deadline {
-            bound_expired(&format!("no WebDriver /status at {base} within 90s"));
+            let what = format!("no WebDriver /status at {base} within {within:?}");
+            match answered {
+                Some(status) => panic!("{what}: it answered {status}"),
+                None => bound_expired(&what),
+            }
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
@@ -844,6 +895,29 @@ async fn post_json(
         .await
         .unwrap_or_else(|e| request_failed(&format!("POST {url} body"), &e));
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("POST {url} -> {text}: {e}"))
+}
+
+/// Panics for an [`RealApp::until_ok`] wait whose last answer was `last`: as
+/// a bound expiry only when that answer was a plain not-yet, `"ok": false`
+/// with no error. A rejected invoke or a script error answered something
+/// else, and that is a failure of its own, never the clock's.
+pub fn until_ok_expired(what: &str, last: &serde_json::Value) -> ! {
+    let not_yet =
+        last.get("ok") == Some(&serde_json::Value::Bool(false)) && last.get("error").is_none();
+    if not_yet {
+        bound_expired(&format!("{what}; last answer {last}"));
+    }
+    panic!("{what}; last answer {last}")
+}
+
+/// Panics for a wait on a project that did not open: as a bound expiry only
+/// while nothing is open or nothing changed since the wait began (`first`).
+/// Another project open is a wrong value, never the clock's.
+pub fn project_wait_expired(what: &str, first: Option<&str>, open: Option<&str>) -> ! {
+    if open.is_none() || open == first {
+        bound_expired(&format!("{what}: {open:?}"));
+    }
+    panic!("{what}: another project is open: {open:?}")
 }
 
 /// Panics for a WebDriver request that failed: as a bound expiry only when

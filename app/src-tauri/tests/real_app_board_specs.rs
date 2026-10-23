@@ -82,6 +82,34 @@ fn an_owned_deadline_panics_as_a_bound_expiry() {
     );
 }
 
+/// A wait is the clock's only when its last answer was a plain not-yet: an
+/// answer carrying an error, or none of the wait's shape, is a failure of its
+/// own; and a project wait is the clock's only while nothing changed.
+#[test]
+fn only_a_plain_not_yet_runs_out_as_a_bound_expiry() {
+    let marker = "HYLLA_FIXTURE_BOUND_EXPIRED: ";
+    let not_yet = panic_text(|| {
+        real_app::until_ok_expired("w", &serde_json::json!({ "ok": false, "cwd": null }))
+    });
+    assert!(not_yet.starts_with(marker), "{not_yet}");
+    for real in [
+        serde_json::json!({ "ok": false, "error": "invoke rejected" }),
+        serde_json::json!({ "error": "javascript error", "message": "x is undefined" }),
+        serde_json::Value::Null,
+    ] {
+        let text = panic_text(|| real_app::until_ok_expired("w", &real));
+        assert!(!text.contains(marker), "{real}: {text}");
+    }
+    let unchanged = panic_text(|| real_app::project_wait_expired("p", Some("/a"), Some("/a")));
+    let nothing = panic_text(|| real_app::project_wait_expired("p", Some("/a"), None));
+    let other = panic_text(|| real_app::project_wait_expired("p", Some("/a"), Some("/b")));
+    assert!(
+        unchanged.starts_with(marker) && nothing.starts_with(marker),
+        "{unchanged} {nothing}"
+    );
+    assert!(!other.contains(marker), "{other}");
+}
+
 /// Only the client's own timeout is a bound expiry; a refused connection,
 /// what a dead app gives, is a plain failure.
 #[tokio::test(flavor = "multi_thread")]
