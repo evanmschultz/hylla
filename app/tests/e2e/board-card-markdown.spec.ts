@@ -34,11 +34,64 @@ const BODY = [
 /** Starts below `#`, as agents often write: placed by its own top heading. */
 const SECOND_BODY =
   "## Why\n\nThe strip needs **room**.\n\n### Detail\n\nOne column.";
+const MATH = "$$\n\\frac{a^2}{b} = \\sqrt{c}\n$$";
 const QUESTION = "Pad by **12px** or `16px`?";
 const COMMENT = "_Measured_ on an **iPhone 17**.";
 const ANSWER = "**16px**, to match the cards.";
 
 test.describe("card text as Markdown (live devserver)", () => {
+  test("math renders in cards and comments in both palettes without page overflow", async ({
+    page,
+  }, testInfo) => {
+    const key = `e2e-math-${testInfo.project.name}-${Date.now().toString(36)}`;
+    const card = workWrite("hylla_card_create", {
+      card_id: key,
+      author: ORCH,
+      column: "backlog",
+      title: "Math proof",
+      body: `A formula.\n\n${MATH}\n\nPay $5 or $10.`,
+    }) as { node_id: string };
+    workWrites(
+      [
+        [
+          "hylla_card_comment",
+          { card_id: key, agent_id: "builder", body: MATH },
+        ],
+      ],
+      { cardKey: key, agentId: "builder" },
+    );
+    for (const scheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.goto(KANBAN_URL);
+      const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+      await opener.scrollIntoViewIfNeeded();
+      await opener.click();
+      const detail = page.getByTestId("kanban-card-detail");
+      await openCardHeader(detail);
+      await detail.getByRole("button", { name: "Show details" }).click();
+      await expect(detail.locator(".katex")).toHaveCount(2);
+      await expect(detail.locator("math mfrac")).toHaveCount(2);
+      await expect(detail).toContainText("Pay $5 or $10.");
+      await expect(detail.locator("img, a[href*='evil.example']")).toHaveCount(
+        0,
+      );
+      const overflow = await detail.evaluate(
+        (el) => el.scrollWidth - el.clientWidth,
+      );
+      expect(overflow).toBeLessThanOrEqual(0);
+      const axe = await new AxeBuilder({ page })
+        .include('[data-testid="kanban-card-detail"]')
+        .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
+        .analyze();
+      expect(axe.violations).toEqual([]);
+      await page.screenshot({
+        path: testInfo.outputPath(
+          `math-${scheme}-${testInfo.project.name}.png`,
+        ),
+        fullPage: true,
+      });
+    }
+  });
   test("every piece is rendered, fetches nothing, and switches to raw and back", async ({
     page,
   }, testInfo) => {

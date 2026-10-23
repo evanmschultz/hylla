@@ -6,41 +6,86 @@ import { MarkdownText } from "./MarkdownText";
 
 afterEach(cleanup);
 
-/**
- * katex reaches the lock only through mermaid, which Streamdown lists as a
- * dependency. Streamdown draws math and diagrams only through its separate
- * math and mermaid plugins, which the app does not install, and the app's
- * own `code` component takes every fence. So a math block and a mermaid
- * block both show as their source, and whatever katex version the lock
- * holds is never loaded. If a plugin is ever added, these assertions break
- * and the katex override must be proven against real rendering.
- */
-describe("MarkdownText with math and a mermaid diagram", () => {
-  it("shows both as source, with no error and no katex or mermaid output", async () => {
+describe("MarkdownText math", () => {
+  it.each([
+    undefined,
+    2,
+  ] as const)("renders real KaTeX and accessible MathML under heading %s", (headingUnder) => {
+    const { container } = render(
+      <MarkdownText
+        headingUnder={headingUnder}
+        text={"$$\n\\frac{a^2}{b} = \\sqrt{c}\n$$"}
+      />,
+    );
+    expect(container.querySelectorAll(".katex")).toHaveLength(1);
+    expect(container.querySelector("math")?.getAttribute("display")).toBe(
+      "block",
+    );
+    expect(container.querySelector("mfrac")).not.toBeNull();
+    expect(container.querySelector("msqrt")).not.toBeNull();
+    expect(container.querySelector("annotation")?.textContent).toBe(
+      "\\frac{a^2}{b} = \\sqrt{c}",
+    );
+    expect(
+      container.querySelector(".katex-html")?.getAttribute("aria-hidden"),
+    ).toBe("true");
+  });
+
+  it("leaves currency, single-dollar expressions, and pasted bare LaTeX unchanged", () => {
+    const text = String.raw`Pay $5 or $10. Inline $a^2 + b^2 = c^2$. Bare \frac{a}{b}.`;
+    const { container } = render(<MarkdownText text={text} />);
+    expect(container.textContent).toBe(text);
+    expect(container.querySelector(".katex, math")).toBeNull();
+  });
+
+  it("keeps inline and fenced math source as code and Mermaid as code", async () => {
     const { container } = render(
       <MarkdownText
         text={[
-          "Before.",
-          "$$\nE = mc^2\n$$",
-          "Inline $a^2 + b^2 = c^2$ math.",
+          "`$$x^2$$`",
+          "```latex\n$$\nE = mc^2\n$$\n```",
+          "```math\nx^2\n```",
           "```mermaid\ngraph TD\n  A[Start] --> B[End]\n```",
           "After.",
         ].join("\n\n")}
       />,
     );
-    // The last block, so every one before it has mounted.
     await screen.findByText("After.");
     await waitFor(() =>
       expect(container.textContent).toContain("A[Start] --> B[End]"),
     );
+    expect(container.querySelectorAll("pre")).toHaveLength(3);
+    expect(container.querySelector("code")?.textContent).toBe("$$x^2$$");
     expect(container.textContent).toContain("E = mc^2");
-    expect(container.textContent).toContain("$a^2 + b^2 = c^2$");
-    expect(container.querySelector(".katex, math")).toBeNull();
-    expect(container.querySelector('[data-streamdown="mermaid"]')).toBeNull();
-    expect(container.querySelector("svg[id^='mermaid-']")).toBeNull();
-    expect(container.textContent).not.toMatch(/plugin not available/i);
     expect(
-      container.querySelector('[role="alert"], [data-tone="error"]'),
+      container.querySelector('.katex, math, [data-streamdown="mermaid"]'),
     ).toBeNull();
+  });
+
+  it.each([
+    String.raw`\href{https://evil.example}{open}`,
+    String.raw`\includegraphics{https://evil.example/pixel.png}`,
+    String.raw`\htmlStyle{background:url(https://evil.example/pixel.png)}{x}`,
+  ])("refuses trusted commands in untrusted math: %s", (command) => {
+    const { container } = render(
+      <MarkdownText untrusted text={`$$\n${command}\n$$`} />,
+    );
+    expect(container.querySelector(".katex")).not.toBeNull();
+    expect(
+      container.querySelector('a, img, [style*="evil.example"]'),
+    ).toBeNull();
+    expect(container.textContent).toContain(command.split("{")[0]);
+  });
+
+  it("shows invalid LaTeX as readable source instead of throwing", () => {
+    const { container } = render(<MarkdownText text={"$$\n\\frac{\n$$"} />);
+    expect(container.querySelector(".katex-error")).not.toBeNull();
+    expect(container.textContent).toContain("\\frac{");
+  });
+
+  it("does not auto-close inline malformed delimiters", () => {
+    const { container } = render(<MarkdownText text="Before $$x + 1 after." />);
+    expect(container.querySelector(".katex, math")).toBeNull();
+    expect(container.textContent).toBe("Before $$x + 1 after.");
   });
 });

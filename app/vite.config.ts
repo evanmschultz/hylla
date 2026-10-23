@@ -1,5 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import path from "node:path";
 import babel from "@rolldown/plugin-babel";
 import tailwindcss from "@tailwindcss/vite";
@@ -17,6 +18,12 @@ import {
 } from "vitest/config";
 
 const require = createRequire(import.meta.url);
+// Resolve the stylesheet from the add-on that owns KaTeX, not a phantom
+// top-level dependency: pnpm keeps transitive packages private to their owner.
+const requireFromMath = createRequire(
+  fileURLToPath(import.meta.resolve("@streamdown/math")),
+);
+const katexCss = requireFromMath.resolve("katex/dist/katex.min.css");
 const requireFromCosmos = createRequire(require.resolve("@cosmos.gl/graph"));
 const glBenchEsm = requireFromCosmos.resolve(
   "gl-bench/dist/gl-bench.module.js",
@@ -305,6 +312,7 @@ export default defineConfig(
         // gl-bench's `browser` entry is a UMD global without an ESM default
         // export; Cosmos imports its documented `module` entry as default.
         "gl-bench": glBenchEsm,
+        "katex/dist/katex.min.css": katexCss,
         // Shim keeps the ~117 kB CJS protocol package out of the bundle.
         "vscode-languageserver-protocol": path.resolve(
           __dirname,

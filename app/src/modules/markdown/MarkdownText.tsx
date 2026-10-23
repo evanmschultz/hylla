@@ -1,6 +1,8 @@
 import { MarkdownCode } from "@/components/ai-elements/markdown-code";
 import type { KanbanLink } from "@/lib/hylla";
 import { cn } from "@/lib/utils";
+import { createMathPlugin } from "@streamdown/math";
+import "katex/dist/katex.min.css";
 import {
   type ComponentProps,
   createContext,
@@ -58,6 +60,26 @@ const MARKDOWN_HEADINGS: readonly HeadingTag[] = [
 
 type MdNode = { type: string; depth?: number; children?: MdNode[] };
 
+const math = createMathPlugin({ singleDollarTextMath: false });
+// The add-on exposes its rehype tuple but no trust option. Never allow math
+// to fetch images, make links, or add arbitrary HTML, even in a trusted file.
+const katex = math.rehypePlugin;
+if (!Array.isArray(katex))
+  throw new Error("The math add-on must expose KaTeX options");
+math.rehypePlugin = [katex[0], { ...katex[1], trust: false }];
+const MATH_PLUGINS = { math };
+
+/** Fences are always code here, including a fence labelled `math`. */
+function keepMathFences() {
+  return (tree: MdNode) => {
+    const visit = (node: MdNode & { lang?: string | null }): void => {
+      if (node.type === "code" && node.lang === "math") node.lang = "latex";
+      for (const child of node.children ?? []) visit(child);
+    };
+    visit(tree);
+  };
+}
+
 function collectHeadings(node: MdNode, into: MdNode[]): void {
   if (node.type === "heading") into.push(node);
   for (const child of node.children ?? []) collectHeadings(child, into);
@@ -83,10 +105,11 @@ type RemarkPlugins = NonNullable<
   ComponentProps<typeof Streamdown>["remarkPlugins"]
 >;
 /** Streamdown's own remark steps, then the lift: a set list replaces them. */
-const PLACED_REMARK: RemarkPlugins = [
+const REMARK: RemarkPlugins = [
   ...Object.values(defaultRemarkPlugins),
-  fromItsOwnTop,
+  keepMathFences,
 ];
+const PLACED_REMARK: RemarkPlugins = [...REMARK, fromItsOwnTop];
 
 /**
  * Markdown headings set below the page heading at `under`: the piece's
@@ -369,12 +392,13 @@ export function MarkdownText({
   return (
     <Streamdown
       className={cn(
-        "[&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
+        "min-w-0 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_.katex-display]:overflow-x-auto [&_.katex-display]:overflow-y-hidden",
         inline && "inline [&>*]:inline",
         className,
       )}
       components={components}
-      {...(placed ? { remarkPlugins: PLACED_REMARK } : {})}
+      plugins={MATH_PLUGINS}
+      remarkPlugins={placed ? PLACED_REMARK : REMARK}
       rehypePlugins={REHYPE}
       mode="static"
       parseIncompleteMarkdown={false}
