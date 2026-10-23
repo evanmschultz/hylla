@@ -62,7 +62,7 @@ pub trait GraphSource: Send + Sync {
     /// `at`.
     ///
     /// Load-bearing endpoint gate for [`build_graph_group`]. WHY it's needed
-    /// and [`outgoing_edges`] cannot answer it: eviction
+    /// and [`outgoing_edges`](Self::outgoing_edges) cannot answer it: eviction
     /// (`ChangeSet::evict_file_paths`) closes a NODE's window but leaves any
     /// INCIDENT edge's window OPEN — edges close only on a superseding upsert,
     /// never on endpoint eviction — so at a pin an edge can still point at a
@@ -70,7 +70,7 @@ pub trait GraphSource: Send + Sync {
     /// otherwise leak into the group). This point-read detects that.
     ///
     /// `at` threads straight into the storage read's snapshot predicate exactly
-    /// like [`outgoing_edges`]; `None` reads HEAD (current open windows).
+    /// like [`outgoing_edges`](Self::outgoing_edges); `None` reads HEAD (current open windows).
     ///
     /// Subject to [`GraphSource`]'s band-rule MUST-NOT.
     fn node_exists_at(

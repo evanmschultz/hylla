@@ -1,9 +1,9 @@
-//! Live `tools/list` probe: the only correct source of a declared upstream's [`ToolDef`]s.
+//! Live `tools/list` probe: the only correct source of a declared upstream's [`ToolDef`](crate::upstream::ToolDef)s.
 //!
 //! `SpawnInputs.pin_tools` needs real tool definitions, and a definition is only useful if it
 //! carries the tool's `input_schema` — an argument pin is a transform ON that schema. Projecting
 //! the in-process `hylla-mcp` registry cannot supply one (`ToolSpec` holds no schema), and
-//! [`ToolDef`]'s serde default silently substitutes `{}` for a missing schema, which
+//! [`ToolDef`](crate::upstream::ToolDef)'s serde default silently substitutes `{}` for a missing schema, which
 //! `compile_authority_overlay` reads as a tool with no authority argument, so it pins nothing. A
 //! dropped schema is therefore a dropped argument pin with no refusal anywhere, so the
 //! definitions must come from the server that actually advertises them.

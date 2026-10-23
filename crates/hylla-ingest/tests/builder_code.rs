@@ -675,10 +675,11 @@ async fn builder_code_real_multi_decl_file_mints_unique_ids_for_every_declaratio
     let artifact = ArtifactRef::new("github.com/me/artifact-fixture", "main").unwrap();
     let dir = TempDir::new().unwrap();
 
-    let source = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../hylla-model/src/artifact.rs"
-    ))
+    let source = std::fs::read_to_string(
+        hylla_config::source_root::test_workspace_root()
+            .expect("runtime workspace")
+            .join("crates/hylla-model/src/artifact.rs"),
+    )
     .expect("read the real artifact.rs fixture source");
     let path = write_fixture(&dir, &source);
     let parsed = FileParser::new().parse_file(&path).unwrap();

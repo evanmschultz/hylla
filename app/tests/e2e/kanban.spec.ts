@@ -22,8 +22,9 @@ import { collectBrowserErrors, collectPageErrors } from "./console-collectors";
  * seeded out-of-band and the live-update leg self-skips.
  *
  * No artifact scope applies: the work graph holds runs, not corpus artifacts,
- * and only this spec seeds runs. Runs are picked by status, and every seed mints
- * fresh run ids, so a re-seed adds runs and never rewrites one an assertion holds.
+ * and only this spec seeds runs. Every seed mints fresh run ids, so a re-seed
+ * adds runs and never rewrites one an assertion holds. Live-update selects the
+ * exact new work-graph run, independently of event-feed status.
  *
  * CORS NOTE (mirrors graph-data.spec.ts): {@link allowCors} performs the REAL
  * backend request server-side (`route.fetch`) and only ADDS the ACAO header —
@@ -81,6 +82,34 @@ async function pickRun(page: Page, status: string): Promise<void> {
   await expect(
     page.locator(`[data-slot="badge"][data-run-status="${status}"]`),
   ).toBeVisible();
+}
+
+/** Resolve the visible workflow/id label against full board ids, never recency. */
+async function pickExactRun(
+  page: Page,
+  board: BoardDto,
+  runId: string,
+): Promise<void> {
+  const run = board.runs.find((r) => r.run_id === runId);
+  if (!run) throw new Error(`run ${runId} is not in the work graph`);
+  const label = `#${runId.slice(-6)}`;
+  expect(
+    board.runs
+      .filter(
+        (r) =>
+          r.workflow === run.workflow && `#${r.run_id.slice(-6)}` === label,
+      )
+      .map((r) => r.run_id),
+    "visible workflow/id label must map to exactly the requested full run id",
+  ).toEqual([runId]);
+  await page.getByTestId("kanban-run-select").click();
+  const option = page
+    .getByRole("option")
+    .filter({ has: page.getByText(run.workflow, { exact: true }) })
+    .filter({ has: page.getByText(label, { exact: true }) });
+  await expect(option).toHaveCount(1);
+  await expect(option).not.toHaveAttribute("data-run-status", /.+/);
+  await option.click();
 }
 
 /** `column/card-id` for every card the strip shows, sorted. */
@@ -337,6 +366,7 @@ test.describe("kanban board (live devserver)", () => {
     // Two out-of-process seeder runs sit inside this test.
     test.setTimeout(180_000);
 
+    await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
     await allowCors(page);
     await page.goto(KANBAN_URL);
     await expect(page.getByTestId("kanban-run-select")).toBeVisible({
@@ -345,39 +375,117 @@ test.describe("kanban board (live devserver)", () => {
     // No debug counts on the board (B9): runs are what its selector offers.
     await expect(page.getByTestId("kanban-footer")).toHaveCount(0);
 
+    // A completed baseline makes choosing the old completed run a real control.
+    await pickRun(page, "completed");
+    await expect(
+      page.locator('[data-column="done"] [data-card-id]'),
+    ).toHaveCount(4);
+    await expectStripMatchesWorkGraph(page);
     const beforeRuns = await runCount(page);
     expect(beforeRuns).toBeGreaterThan(0);
-    const beforeCards = new Set(
-      (await fetchBoard(page)).cards.map((c) => c.id),
-    );
+    const beforeBoard = await fetchBoard(page);
+    const beforeCards = new Set(beforeBoard.cards.map((c) => c.id));
+    const beforeIds = new Set(beforeBoard.runs.map((r) => r.run_id));
 
-    // cwd = workspace root (parent of app/), the same cwd as the base seed.
-    runSeeder(
-      "kanban re-seed",
-      settingsDb,
-      workDb,
-      path.resolve(process.cwd(), ".."),
-    );
-
-    // Board-level growth: new runs reach the page through the ~1s board poll.
-    await expect
-      .poll(() => runCount(page), { timeout: 10_000 })
-      .toBeGreaterThan(beforeRuns);
-
-    // PLACEMENT: the newest completed run is a fresh one, and its projected cards
-    // sit where the work graph puts them — not merely counted.
-    await pickRun(page, "completed");
-    const done = page.locator('[data-column="done"] [data-card-id]');
-    await expect(done).toHaveCount(4);
-    const fresh = await done.evaluateAll((cards) =>
-      cards.map((c) => c.getAttribute("data-card-id") ?? ""),
-    );
-    for (const id of fresh) {
-      expect(id, "card button carries no data-card-id").not.toBe("");
-      expect(beforeCards.has(id), `card ${id} predates the re-seed`).toBe(
-        false,
+    let releaseEvents!: () => void;
+    const released = new Promise<void>((resolve) => {
+      releaseEvents = resolve;
+    });
+    let held = false;
+    let gateOpen = false;
+    const heldRequests: string[] = [];
+    const openGate = () => {
+      gateOpen = true;
+      releaseEvents();
+    };
+    try {
+      // Only the real event response waits; board polling stays live.
+      await page.route(
+        backendRoute("/workflow_events(?:\\?|$)"),
+        async (route) => {
+          const response = await route.fetch();
+          expect(response.ok(), `event feed → ${response.status()}`).toBe(true);
+          if (!gateOpen) {
+            heldRequests.push(route.request().url());
+            held = true;
+            await released;
+          }
+          await route.fulfill({
+            response,
+            headers: {
+              ...response.headers(),
+              "access-control-allow-origin": "*",
+            },
+          });
+        },
       );
+      // An installed route alone does not rule out an earlier escaped poll.
+      await page.clock.pauseAt(new Date("2026-01-02T00:00:00Z"));
+      await expect.poll(() => held).toBe(true);
+      await expect(page.getByTestId("kanban-feed-error")).toHaveCount(0);
+
+      // cwd = workspace root (parent of app/), the same cwd as the base seed.
+      runSeeder(
+        "kanban re-seed",
+        settingsDb,
+        workDb,
+        path.resolve(process.cwd(), ".."),
+      );
+
+      // Backend work does not spend the held feed's browser-side deadline.
+      await page.clock.fastForward(1000);
+      // Board-level growth: new runs reach the page through the ~1s board poll.
+      await expect
+        .poll(() => runCount(page), { timeout: 10_000 })
+        .toBeGreaterThan(beforeRuns);
+
+      const afterBoard = await fetchBoard(page);
+      const newRuns = afterBoard.runs.filter((r) => !beforeIds.has(r.run_id));
+      const completed = newRuns.filter((r) => r.workflow === "wf-complete");
+      expect(completed).toHaveLength(1);
+      const newRunId = completed[0].run_id;
+      const newCards = afterBoard.cards.filter((c) => c.run_id === newRunId);
+      expect(newCards).toHaveLength(4);
+      expect(newCards.every((c) => c.column === "done")).toBe(true);
+      await testInfo.attach("kanban-event-boundary", {
+        contentType: "application/json",
+        body: JSON.stringify({
+          heldRequests,
+          beforeRunIds: [...beforeIds],
+          newRuns,
+          oldCardIds: [...beforeCards],
+          newCards,
+        }),
+      });
+
+      await expect(page.getByTestId("kanban-feed-error")).toHaveCount(0);
+      // The board's exact new run must be selectable without event metadata.
+      await pickExactRun(page, afterBoard, newRunId);
+      const done = page.locator('[data-column="done"] [data-card-id]');
+      await expect(done).toHaveCount(4);
+      const fresh = await done.evaluateAll((cards) =>
+        cards.map((c) => c.getAttribute("data-card-id") ?? ""),
+      );
+      // Selection and exact shown ids are observed before the delayed feed is
+      // released. A red below is freshness, never an unreleased-route timeout.
+      openGate();
+      await testInfo.attach("kanban-event-selection", {
+        contentType: "application/json",
+        body: JSON.stringify({ runId: newRunId, shownCardIds: fresh }),
+      });
+      for (const id of fresh) {
+        expect(id, "card button carries no data-card-id").not.toBe("");
+        expect(beforeCards.has(id), `card ${id} predates the re-seed`).toBe(
+          false,
+        );
+      }
+      expect(await shownPlacements(page)).toEqual(
+        newCards.map((c) => `${c.column}/${c.id}`).sort(),
+      );
+      expect(await expectStripMatchesWorkGraph(page)).toBe(newRunId);
+    } finally {
+      openGate();
+      await page.unrouteAll({ behavior: "wait" });
     }
-    await expectStripMatchesWorkGraph(page);
   });
 });

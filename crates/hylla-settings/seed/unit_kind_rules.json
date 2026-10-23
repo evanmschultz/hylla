@@ -3,14 +3,16 @@
     "requires_server": false,
     "server_why": "a script reaches another script by running it as a process, not by a resolvable reference a server answers; `source` is a runtime read of whatever path the expansion produces, so there is no compile-time cross-file edge to get wrong",
     "why": {
-      "unit": "a shell function is the script's function-level unit, and the script itself is mostly top-level commands no inner node holds, so the file carries them as content plus summary",
+      "unit": "a script is mostly top-level commands that only the file holds, so the file carries every byte as content plus summary; a function inside it embedding its bytes too would put them in the index twice",
+      "container": "a shell function is summarized on its own, so a search can land on it by what it does, while its bytes are already embedded once by the file",
       "graph_only": "case arms, declare/export commands, parameter expansions and the interstitial runs between them are statement-sized structure, never summarized"
     },
     "unit": [
-      "file.Source",
+      "file.Source"
+    ],
+    "container": [
       "function_definition"
     ],
-    "container": [],
     "graph_only": [
       "interstitial",
       "case_item",
@@ -21,14 +23,16 @@
   "css": {
     "requires_server": false,
     "why": {
-      "unit": "a rule set is one selector's self-contained declaration block, the stylesheet's function-level unit, and the stylesheet itself reads as one text a summary describes",
+      "unit": "at-rules, imports and comments sit outside every rule set and only the file holds them, so the file carries every byte as content plus summary; a rule set embedding its bytes too would put them in the index twice",
+      "container": "a rule set is one selector's declaration block, summarized on its own so a search can land on it, while its bytes are already embedded once by the file",
       "graph_only": "interstitial runs between rule sets hold bytes that reproduce the file, never summarized"
     },
     "unit": [
-      "file.Source",
+      "file.Source"
+    ],
+    "container": [
       "rule_set"
     ],
-    "container": [],
     "graph_only": [
       "interstitial"
     ]
@@ -337,14 +341,16 @@
   "toml": {
     "requires_server": false,
     "why": {
-      "unit": "a table is a named configuration section, the file's function-level unit, and the file itself reads as one configuration a summary describes",
+      "unit": "top-level keys, arrays of tables and comments sit outside every table and only the file holds them, so the file carries every byte as content plus summary; a table embedding its bytes too would put them in the index twice",
+      "container": "a table is a named configuration section, summarized on its own so a search can land on it, while its bytes are already embedded once by the file",
       "graph_only": "a top-level bare pair is one key, statement-sized, and interstitial runs between tables are bytes only"
     },
     "unit": [
-      "file.Source",
+      "file.Source"
+    ],
+    "container": [
       "table"
     ],
-    "container": [],
     "graph_only": [
       "interstitial",
       "pair"

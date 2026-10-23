@@ -16,10 +16,9 @@ spawn clauses, the effect-level compare defined below, and the independent check
 hosted CI without asking each time. The gate is what gates a push, not a permission prompt:
 §2.1 must report `GATE_RESULT: PASS` on a quiet tree first, and CI is then pinned to that exact
 SHA and watched. Work reaches main through ONE pull request per landing batch, never a direct push
-(DL-675): CI on it runs only what its changed paths need, and it merges only when green. Until that
-flow is built, the push is `git push --no-verify` to main, each one named on card da64e06f. The
-pre-push hook's container run is retired, and hosted CI is the second check (DL-436 item 2, DL-440
-item 3). **A push never goes out on
+(DL-675): CI on it runs only what its changed paths need, and it merges only when green.
+`land.py pr` pushes only the batch branch `land/<sha12>`, with `--no-verify`, because the pre-push
+hook's container run is retired (DL-436 item 2, DL-440 item 3); nothing pushes main directly. **A push never goes out on
 a red or unrun local gate.** Every other outward or destructive action still asks.
 Commit format: conventional `type(scope): message`,
 subject-line ONLY, ≤~72 chars, lowercase except proper nouns/acronyms; doesn't fit = split.
@@ -56,9 +55,14 @@ It reads a subagent's command string and refuses exactly this, nothing more:
   except list; `api` with a method other than GET, or with a body and no explicit GET.
 - A hidden verb: a git or gh verb that is not plain text (`$`, a substitution, backticks, a glob);
   git or gh fed arguments by `xargs`; a shell reading commands from stdin, `<<<`, a here-document
-  or `<( )`; a `sh -c` or `eval` payload whose command cannot be named; `env -S`.
+  or `<( )`; a `sh -c` or `eval` payload whose command cannot be named; `env -S`; `find -exec`
+  (`-execdir`, `-ok`, `-okdir`) with `{}` as the program; a `tar -I`/`--use-compress-program` or
+  `rsync -e`/`--rsh` program, judged as a `sh -c` payload.
 - A redefined verb: `git -c`/`--config-env` setting `alias.*` or `include*`, or with a value that
-  is not plain text; `git config` naming such a key; any `GIT_CONFIG*` assignment.
+  is not plain text; `git config` naming such a key; any `GIT_CONFIG*` assignment; an `export`,
+  `declare`, `typeset`, `readonly` or `local` of a name that is not plain text; `HOME` or
+  `XDG_CONFIG_HOME` set in a command that names git; `GH_CONFIG_DIR`, `XDG_CONFIG_HOME` or `HOME`
+  set in a command that names gh.
 
 An alias already in a git or gh config, a script file, or a program that runs git itself (a
 `python3 -c` calling subprocess) is invisible to it. The boundary is three things (DL-541).

@@ -101,6 +101,15 @@ Thumbs.db
 !.claude/agents/
 .claude/agents/*
 !.claude/agents/*.md
+# `cargo xtask constitution install` writes these from constitutions/hylla.json; it refuses any
+# target git does not ignore, so a skill added there needs its line here. (.claude/constitution/
+# is already ignored by `.claude/*`.)
+.claude/skills/plan/
+.claude/skills/build/
+.claude/skills/review/
+.claude/skills/test/
+.claude/skills/fe/
+.claude/skills/research-and-debate/
 # The commit hook's suites import its Python checks.
 .githooks/__pycache__/
 

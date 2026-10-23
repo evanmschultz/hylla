@@ -18,6 +18,8 @@ mod events;
 mod frames;
 mod pty;
 
+pub(crate) use pty::terminal_ended;
+
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::net::SocketAddr;
@@ -41,8 +43,7 @@ use tokio::task::JoinSet;
 use super::link::{Incoming, SealedSocket};
 use super::presence;
 use super::server::{upgrade, RemoteError, Revocation, Shared};
-use super::share::{next_connection, positive, SessionLimits};
-use crate::modules::pty::PhoneKey;
+use super::share::{self, next_connection, positive, SessionLimits};
 use frames::{DesktopFrame, FrameError, PhoneFrame};
 
 /// Bound into the handshake prologue, so a hello for one endpoint never admits
@@ -437,8 +438,6 @@ pub(super) struct Outbound {
     ending: Arc<Ending>,
     /// Names this connection wherever it holds something another may ask about.
     connection: u64,
-    /// The phone at the other end: what a terminal it opens belongs to.
-    phone: PhoneKey,
     /// That phone's enrolled id, read when the connection was admitted; `None`
     /// only for a phone unenrolled between its admission and that read.
     device: Option<String>,
@@ -467,7 +466,6 @@ impl Outbound {
         bound: usize,
         max_frame: usize,
         parts: PartLimits,
-        phone: PhoneKey,
         device: Option<String>,
     ) -> (Self, mpsc::Receiver<Vec<u8>>) {
         let (frames, queued) = mpsc::channel(bound);
@@ -478,7 +476,6 @@ impl Outbound {
                 frames,
                 ending,
                 connection,
-                phone,
                 device,
                 held: Arc::new(Held::new(parts)),
                 max_frame,
@@ -801,7 +798,6 @@ async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: R
         rpc.limits.outbound_frames,
         rpc.max_frame,
         rpc.parts,
-        revocation.phone(),
         device.as_ref().map(|(id, _)| id.clone()),
     );
     let (device_id, label) = device.unwrap_or_default();
@@ -813,6 +809,9 @@ async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: R
         device_id,
         label,
     });
+    if let Some(key) = out.device.as_deref() {
+        share::device_back(key, out.connection);
+    }
     let mut calls = JoinSet::new();
     let mut writes = WriteOrder::default();
     let last = loop {
@@ -961,6 +960,28 @@ mod tests {
     /// Long enough that a test's own pauses never move control by accident;
     /// a test about the switch declares its own.
     const HOLD_MS: &str = "5000";
+    /// For a test that is not about control yet has the desktop type into a
+    /// terminal a phone just opened: the opener's hold refuses that keystroke
+    /// (DL-686 item 1), so the hold is short and the desktop tries again.
+    const SHORT_HOLD_MS: &str = "100";
+
+    /// The desktop typing `bytes` into `pty` as a person does: refused inside
+    /// another device's opener hold, it tries again until the hold is over.
+    async fn desktop_types(pty: u32, bytes: &[u8]) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            match crate::modules::pty::test_support::desktop_write(pty, bytes) {
+                Ok(()) => return,
+                Err(held)
+                    if held.starts_with("session_held:")
+                        && tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Err(e) => panic!("the desktop could not type into pty {pty}: {e}"),
+            }
+        }
+    }
     /// The shipped part size, so the split tests measure what ships.
     const PART_BYTES: &str = "262144";
     /// Room for the largest answer the split tests send, ten frames.
@@ -972,6 +993,11 @@ mod tests {
     /// The declared frame bound, as a unit outside a served link sees it.
     pub(super) fn max_frame() -> usize {
         super::super::server::declared_max_frame(&declaration(None)).expect("a declared bound")
+    }
+
+    /// The declared session limits, as a unit outside a served link sees them.
+    pub(super) fn session_limits() -> SessionLimits {
+        SessionLimits::declared(&declaration(None)).expect("the session limits")
     }
 
     /// The declared part bounds, as a unit outside a served link sees them.
@@ -2062,7 +2088,6 @@ mod tests {
     }
 
     const ON_DATA: u32 = 41;
-    const ON_EXIT: u32 = 42;
     const PTY_COMMANDS: &str = "pty_open,pty_write,pty_resize,pty_close";
 
     /// What `pty_open` reads from the app: PTY state, a workspace registry, and
@@ -2081,7 +2106,9 @@ mod tests {
             .expect("the mock app builds")
     }
 
-    fn open_args() -> serde_json::Map<String, serde_json::Value> {
+    /// What a phone's `pty_open` sends: the terminal's size and how to start
+    /// it, and no channel, since no terminal is the phone's to hold.
+    fn phone_open_args() -> serde_json::Map<String, serde_json::Value> {
         let serde_json::Value::Object(args) = serde_json::json!({
             "cols": 80,
             "rows": 24,
@@ -2092,165 +2119,314 @@ mod tests {
             // writes nothing under the home directory.
             "shell": "/bin/sh",
             "replayRingBytes": 65_536,
-            "onData": format!("__CHANNEL__:{ON_DATA}"),
-            "onExit": format!("__CHANNEL__:{ON_EXIT}"),
+            // Who opened it: that device holds it first, from the open itself.
+            "device": "the phone",
         }) else {
             unreachable!("a json object literal")
         };
         args
     }
 
-    /// The phone's view: `onData` in arrival order, and every call's answer.
-    #[derive(Default)]
-    struct Received {
-        indices: Vec<u32>,
-        output: Vec<u8>,
-        answers: Vec<DesktopFrame>,
-        stray: Vec<Answer>,
-    }
-
-    impl Received {
-        fn answered(&self, id: u32) -> Option<&DesktopFrame> {
-            self.answers.iter().find(|f| {
-                matches!(f, DesktopFrame::OkJson { id: got, .. } | DesktopFrame::Error { id: got, .. } if *got == id)
-            })
-        }
-    }
-
-    async fn receive_until(ws: &mut Ws, got: &mut Received, done: impl Fn(&Received) -> bool) {
-        while !done(got) {
-            match next(ws).await {
-                Answer::Frame(DesktopFrame::ChRaw {
-                    channel: ON_DATA,
-                    index,
-                    bytes,
-                }) => {
-                    got.indices.push(index);
-                    got.output.extend_from_slice(&bytes);
-                }
-                Answer::Frame(
-                    answer @ (DesktopFrame::OkJson { .. } | DesktopFrame::Error { .. }),
-                ) => got.answers.push(answer),
-                stray => {
-                    got.stray.push(stray);
-                    return;
-                }
-            }
-        }
-    }
-
     fn occurrences(hay: &[u8], needle: &[u8]) -> usize {
         hay.windows(needle.len()).filter(|w| *w == needle).count()
     }
 
-    /// Whether the viewer's rendered bytes come to show `needle` twice: the
-    /// shell's echo of the command plus its output.
-    async fn fed(
-        sub: &mut crate::modules::pty::fanout::Subscriber,
-        screen: &mut Vec<u8>,
-        needle: &[u8],
-    ) -> bool {
-        use crate::modules::pty::fanout::Delivery;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        while occurrences(screen, needle) < 2 {
-            match tokio::time::timeout_at(deadline, sub.recv()).await {
-                Ok(Some(Delivery::Output(chunk))) => screen.extend_from_slice(&chunk),
-                Ok(Some(Delivery::Resync(replay))) => *screen = replay.bytes,
-                Ok(None) | Err(_) => return false,
-            }
-        }
-        true
-    }
-
+    /// A phone's Try again on a tab the desktop could not read reaches the
+    /// desktop's windows, which read their shells again as their own Try
+    /// again does (DL-661 item 3). A plain listing asks for no read.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn pty_open_over_rpc_streams_output_in_index_order_and_a_dropped_phone_leaves_the_fanout_fed(
-    ) {
+    async fn a_phone_asks_the_desktop_to_read_its_shells_again_only_when_it_says_so() {
+        use tauri::Listener;
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
+        let heard = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let into = heard.clone();
+        app.listen_any(crate::modules::pty::READ_AGAIN_EVENT, move |_| {
+            into.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        let server = testing::serve(&declaration(Some("remote_sessions")), app.handle())
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let mut ws = phone(&server).await;
+        let mut got = Viewer::default();
+        let plain_list = ask(&mut ws, &mut got, plain(1, "remote_sessions")).await;
+        // Tauri runs a Rust listener inside `emit`, before the reply is sent,
+        // so a read the plain listing asked for would already be counted.
+        let heard_after_plain = heard.load(std::sync::atomic::Ordering::SeqCst);
+        let serde_json::Value::Object(args) = serde_json::json!({ "readAgain": true }) else {
+            unreachable!("a json object literal")
+        };
+        let asked = ask(
+            &mut ws,
+            &mut got,
+            PhoneFrame::Call {
+                id: 2,
+                cmd: "remote_sessions".to_owned(),
+                args,
+            },
+        )
+        .await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while heard.load(std::sync::atomic::Ordering::SeqCst) == 0
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            matches!(plain_list, DesktopFrame::OkJson { .. })
+                && matches!(asked, DesktopFrame::OkJson { .. }),
+            "{plain_list:?} {asked:?}"
+        );
+        assert_eq!(heard_after_plain, 0, "a plain listing asked for a read");
+        assert_eq!(heard.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// A phone's "Start a new shell" on a tab the desktop keeps ended: the
+    /// computer starts it in that tab's place, and the next listing every
+    /// phone reads names the tab it filled, so a phone showing that tab
+    /// follows it instead of still saying its shell ended.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_shell_started_in_a_kept_tabs_place_is_listed_as_filling_it() {
+        use crate::modules::pty::{KeptTab, KeptWhy};
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        // A number no terminal of this process holds, so only the kept tab
+        // carries it.
+        let kept_id = 4_000_007;
+        crate::modules::pty::test_support::keep(vec![KeptTab {
+            id: kept_id,
+            name: "build".to_owned(),
+            why: KeptWhy::Restart,
+        }])
+        .expect("the window hands its kept tab over");
+        let server = testing::serve(
+            &declaration(Some(&format!("{PTY_COMMANDS},remote_sessions"))),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut ws = phone(&server).await;
+        let mut got = Viewer::default();
+        let before = ask(&mut ws, &mut got, plain(1, "remote_sessions")).await;
+        let mut args = phone_open_args();
+        args.insert("replaces".to_owned(), serde_json::json!(kept_id));
+        let opened = ask(
+            &mut ws,
+            &mut got,
+            PhoneFrame::Call {
+                id: 2,
+                cmd: "pty_open".to_owned(),
+                args,
+            },
+        )
+        .await;
+        let pty = match &opened {
+            DesktopFrame::OkJson { value, .. } => value["id"].as_u64(),
+            _ => None,
+        };
+        let Some(pty) = pty else {
+            panic!("pty_open answered {opened:?}, not a terminal");
+        };
+        let after = ask(&mut ws, &mut got, plain(3, "remote_sessions")).await;
+        let entries = |frame: &DesktopFrame| match frame {
+            DesktopFrame::OkJson { value, .. } => value.as_array().cloned().unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let kept_ended = |frame: &DesktopFrame| {
+            entries(frame)
+                .iter()
+                .any(|e| e["id"] == kept_id && e.get("kept").is_some())
+        };
+        let filling = entries(&after)
+            .iter()
+            .find(|e| e["id"] == pty)
+            .map(|e| e["replaces"].clone());
+        let why = format!("before {before:?}\nopened {opened:?}\nafter {after:?}");
+        crate::modules::pty::pty_close(
+            app.handle().clone(),
+            tauri::Manager::state(&app),
+            u32::try_from(pty).expect("a terminal number"),
+        )
+        .expect("the desktop closes");
+        assert_eq!(
+            (kept_ended(&before), filling, kept_ended(&after)),
+            (true, Some(serde_json::json!(kept_id)), false),
+            "{why}"
+        );
+    }
+
+    /// The phone never owns a terminal (DL-645 item 1, DL-653 item 1): one it
+    /// starts is a desktop terminal from the moment it opens. The desktop's
+    /// windows are told at once, so a running desktop shows it as a tab; the
+    /// desktop binds it and types into it; the phone reaches it by attaching,
+    /// as it reaches every desktop terminal, and both see each other's typing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_terminal_the_phone_opens_is_a_desktop_tab_at_once() {
+        use crate::modules::pty::test_support::{desktop_reattach, desktop_tabs, desktop_write};
+        use tauri::Listener;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let into = told.clone();
+        app.listen_any(crate::modules::pty::OPENED_EVENT, move |e| {
+            if let Ok(payload) = serde_json::from_str(e.payload()) {
+                into.lock().unwrap().push(payload);
+            }
+        });
+        let server = testing::serve(
+            &declaration(Some(&format!("{PTY_COMMANDS},remote_pty_attach"))),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut ws = phone(&server).await;
+        let mut got = Viewer::default();
+        let opened = ask(
+            &mut ws,
+            &mut got,
+            PhoneFrame::Call {
+                id: 1,
+                cmd: "pty_open".to_owned(),
+                args: phone_open_args(),
+            },
+        )
+        .await;
+        let (pty, shell) = match &opened {
+            DesktopFrame::OkJson { value, .. } => (
+                value["id"].as_u64().and_then(|n| u32::try_from(n).ok()),
+                value["shellPid"]
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok()),
+            ),
+            _ => (None, None),
+        };
+        let (Some(pty), Some(shell)) = (pty, shell) else {
+            panic!("pty_open answered {opened:?}, not a terminal and its shell");
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while told.lock().unwrap().is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let tabs = desktop_tabs();
+
+        let desk = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let page_into = desk.clone();
+        let page = tauri::ipc::Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Raw(bytes) = body {
+                page_into.lock().unwrap().extend_from_slice(&bytes);
+            }
+            Ok(())
+        });
+        let bound = desktop_reattach(pty, page).map(|r| (r.exited, r.lost));
+        let attached = ask(&mut ws, &mut got, attach_to(2, pty, "the phone")).await;
+        watch_until(&mut ws, &mut got, |g| g.saw(&replay_end())).await;
+        let typed_in = ask(&mut ws, &mut got, typed(3, pty, b"echo ph$((2+2))one\r")).await;
+        desktop_write(pty, b"echo de$((3+3))sk\r").expect("the desktop types");
+        watch_until(&mut ws, &mut got, |g| {
+            occurrences(&g.output(), b"de6sk") >= 1 || !g.stray.is_empty()
+        })
+        .await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let desk_saw = loop {
+            let seen = desk.lock().unwrap().clone();
+            if (occurrences(&seen, b"ph4one") >= 1 && occurrences(&seen, b"de6sk") >= 1)
+                || tokio::time::Instant::now() >= deadline
+            {
+                break seen;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        let phone_saw = got.output();
+        let why = format!(
+            "told {:?}\ntabs {tabs:?}\nattach {attached:?}\ntyped {typed_in:?}\nphone {:?}\n\
+             desktop {:?}\nstray {:?}",
+            told.lock().unwrap(),
+            String::from_utf8_lossy(&phone_saw),
+            String::from_utf8_lossy(&desk_saw),
+            got.stray,
+        );
+        assert_eq!(
+            (
+                told.lock().unwrap().clone(),
+                tabs.contains(&pty),
+                bound,
+                matches!(attached, DesktopFrame::OkJson { .. }),
+                matches!(typed_in, DesktopFrame::OkJson { .. }),
+                occurrences(&phone_saw, b"ph4one") >= 1,
+                occurrences(&phone_saw, b"de6sk") >= 1,
+                occurrences(&desk_saw, b"ph4one") >= 1,
+                occurrences(&desk_saw, b"de6sk") >= 1,
+            ),
+            (
+                vec![serde_json::json!({"id": pty, "shellPid": shell})],
+                true,
+                Ok((None, None)),
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+            ),
+            "{why}"
+        );
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
+            .expect("the desktop closes");
+    }
+
+    /// The opener's hold binds every device alike, keystrokes too (DL-686 item
+    /// 1), and it stands before any window can see the terminal: a desktop
+    /// keystroke sent the moment the windows hear that a phone opened one is
+    /// refused in the opener's words, takes nothing, and reaches no shell.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_desktop_key_the_moment_a_phone_opens_a_terminal_is_held_off() {
+        use tauri::Listener;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let typed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let into = typed.clone();
+        app.listen_any(crate::modules::pty::OPENED_EVENT, move |e| {
+            let id = serde_json::from_str::<serde_json::Value>(e.payload())
+                .ok()
+                .and_then(|v| v["id"].as_u64())
+                .and_then(|n| u32::try_from(n).ok());
+            if let Some(id) = id {
+                let sent = crate::modules::pty::test_support::desktop_write(id, b"x");
+                into.lock().unwrap().push(sent);
+            }
+        });
         let server = testing::serve(&declaration(Some(PTY_COMMANDS)), app.handle())
             .await
             .expect("a whole declaration starts")
             .expect("a declared bind yields a server");
         let mut ws = phone(&server).await;
-        let mut got = Received::default();
-
-        send(
-            &mut ws,
-            PhoneFrame::Call {
-                id: 1,
-                cmd: "pty_open".to_owned(),
-                args: open_args(),
-            },
-        )
-        .await;
-        receive_until(&mut ws, &mut got, |g| g.answered(1).is_some()).await;
-        let pty = match got.answered(1) {
-            Some(DesktopFrame::OkJson { value, .. }) => value
-                .as_u64()
-                .and_then(|id| u32::try_from(id).ok())
-                .expect("pty_open answers a u32 id"),
-            other => panic!("pty_open answered {other:?}; stray {:?}", got.stray),
-        };
-        let attach = crate::modules::pty::remote_attach(pty).expect("the opened pty is shared");
-        let mut screen = attach.replay.bytes;
-        let mut sub = attach.subscriber;
-
-        send(
-            &mut ws,
-            PhoneFrame::CallRaw {
-                id: 2,
-                cmd: "pty_write".to_owned(),
-                headers: vec![("x-pty-id".to_owned(), pty.to_string())],
-                body: b"echo hi\r".to_vec(),
-            },
-        )
-        .await;
-        receive_until(&mut ws, &mut got, |g| {
-            g.answered(2).is_some() && occurrences(&g.output, b"hi") >= 2
-        })
-        .await;
-
-        drop(ws);
-        // Long enough for the serve loop to see the close and drop its queue.
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let mut after = Vec::new();
-        for i in 0..3 {
-            let mark = format!("mark{i}");
-            crate::modules::pty::test_support::desktop_write(
-                pty,
-                format!("echo {mark}\r").as_bytes(),
-            )
-            .expect("the desktop writes its input");
-            after.push(fed(&mut sub, &mut screen, mark.as_bytes()).await);
+        let pty = open_pty(&mut ws, 1).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while typed.lock().unwrap().is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let closed = crate::modules::pty::pty_close(tauri::Manager::state(&app), pty);
-
-        let in_order: Vec<u32> = (0..).take(got.indices.len()).collect();
+        let owner = crate::modules::remote::control_of(pty).map(|h| h.device);
+        let sent = typed.lock().unwrap().clone();
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
+            .expect("the desktop closes");
+        let refused_as_opened = |r: &Result<(), String>| {
+            r.as_ref().err().is_some_and(|e| {
+                e.starts_with(&format!(
+                    "session_held: pty {pty} was just opened by \"the phone\""
+                )) && e.contains("held_for=opened")
+            })
+        };
         assert_eq!(
             (
-                got.answered(2).cloned(),
-                got.indices == in_order && !in_order.is_empty(),
-                occurrences(&got.output, b"hi") >= 2,
-                after,
-                closed,
-                got.stray.len(),
+                sent.len(),
+                sent.iter().all(refused_as_opened),
+                owner.as_deref()
             ),
-            (
-                Some(DesktopFrame::OkJson {
-                    id: 2,
-                    value: serde_json::Value::Null,
-                }),
-                true,
-                true,
-                vec![true, true, true],
-                Ok(()),
-                0,
-            ),
-            "indices {:?}\nphone {:?}\nviewer {:?}\nstray {:?}",
-            got.indices,
-            String::from_utf8_lossy(&got.output),
-            String::from_utf8_lossy(&screen),
-            got.stray,
+            (1, true, Some("the phone")),
+            "the desktop's keystroke was answered {sent:?}"
         );
     }
 
@@ -2316,7 +2492,7 @@ mod tests {
         }
 
         let refused = |answer: &Answer, id: u32, cmd: &str| {
-            err_naming(answer, id, &[cmd, "belongs to the desktop"])
+            err_naming(answer, id, &[cmd, "is not attached on this link"])
         };
         assert_eq!(
             (
@@ -2349,15 +2525,15 @@ mod tests {
             PhoneFrame::Call {
                 id,
                 cmd: "pty_open".to_owned(),
-                args: open_args(),
+                args: phone_open_args(),
             },
         )
         .await;
         match answer_to(ws, id).await {
-            Some(DesktopFrame::OkJson { value, .. }) => value
+            Some(DesktopFrame::OkJson { value, .. }) => value["id"]
                 .as_u64()
                 .and_then(|pty| u32::try_from(pty).ok())
-                .expect("pty_open answers a u32 id"),
+                .expect("pty_open answers the terminal's id"),
             other => panic!("pty_open answered {other:?}"),
         }
     }
@@ -2380,78 +2556,6 @@ mod tests {
     fn refused_with(answer: Option<&DesktopFrame>, needles: &[&str]) -> bool {
         matches!(answer, Some(DesktopFrame::Error { message, .. })
             if needles.iter().all(|n| message.contains(n)))
-    }
-
-    /// A terminal a phone opened is that phone's alone: a second paired phone
-    /// that names its id can neither type into it, size it, nor close it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_phone_cannot_write_resize_or_close_another_phones_pty() {
-        let root = tempfile::tempdir().expect("a temp dir");
-        let app = pty_app(root.path());
-        let server = testing::serve(&declaration(Some(PTY_COMMANDS)), app.handle())
-            .await
-            .expect("a whole declaration starts")
-            .expect("a declared bind yields a server");
-        let mut mine = phone(&server).await;
-        let mut other = phone(&server).await;
-        let pty = open_pty(&mut mine, 1).await;
-        let attach = crate::modules::pty::remote_attach(pty).expect("the opened pty is shared");
-        let mut screen = attach.replay.bytes;
-        let mut sub = attach.subscriber;
-
-        send(&mut other, write_to(1, pty, "echo stranger\r")).await;
-        let write = answer_to(&mut other, 1).await;
-        send(
-            &mut other,
-            with_args(
-                2,
-                "pty_resize",
-                serde_json::json!({"id": pty, "cols": 10, "rows": 5}),
-            ),
-        )
-        .await;
-        let resize = answer_to(&mut other, 2).await;
-        send(
-            &mut other,
-            with_args(3, "pty_close", serde_json::json!({"id": pty})),
-        )
-        .await;
-        let close = answer_to(&mut other, 3).await;
-
-        send(&mut mine, write_to(2, pty, "echo owner\r")).await;
-        let own_write = answer_to(&mut mine, 2).await;
-        let owner_typed = fed(&mut sub, &mut screen, b"owner").await;
-        let size = crate::modules::pty::live_size(pty);
-
-        let foreign = |answer: &Option<DesktopFrame>, cmd: &str| {
-            refused_with(answer.as_ref(), &[cmd, "another phone"])
-        };
-        assert_eq!(
-            (
-                foreign(&write, "pty_write"),
-                foreign(&resize, "pty_resize"),
-                foreign(&close, "pty_close"),
-                own_write,
-                owner_typed,
-                occurrences(&screen, b"stranger"),
-                size,
-            ),
-            (
-                true,
-                true,
-                true,
-                Some(DesktopFrame::OkJson {
-                    id: 2,
-                    value: serde_json::Value::Null,
-                }),
-                true,
-                0,
-                Some((80, 24)),
-            ),
-            "write {write:?}\nresize {resize:?}\nclose {close:?}\nscreen {:?}",
-            String::from_utf8_lossy(&screen),
-        );
-        crate::modules::pty::pty_close(tauri::Manager::state(&app), pty).expect("the owner closes");
     }
 
     const SESSION_COMMANDS: &str = "pty_open,pty_write,pty_close,pty_sessions,pty_rename,\
@@ -2509,8 +2613,7 @@ mod tests {
     /// its link and against the real daemon: it lists the terminals, names
     /// one, hears every rename as it happens, the desktop's included, resets
     /// one, and ends one. A name past the declared limit is refused naming
-    /// it. Another phone is refused all three changes, by the rule
-    /// `pty_close` keeps.
+    /// it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_phone_lists_names_resets_and_ends_a_terminal_and_hears_every_rename() {
         use hylla_sessions::modes::PROMPT_RESET;
@@ -2522,8 +2625,9 @@ mod tests {
             .expect("a whole declaration starts")
             .expect("a declared bind yields a server");
         let mut mine = phone(&server).await;
-        let mut other = phone(&server).await;
         let pty = open_pty(&mut mine, 1).await;
+        let watched = crate::modules::pty::remote_attach(pty).expect("the terminal is shared");
+        let (mut screen, mut viewer) = (watched.replay.bytes, watched.subscriber);
         let mut heard = Heard::default();
         let id_only = serde_json::json!({ "id": pty });
 
@@ -2579,7 +2683,7 @@ mod tests {
         .await;
         let handle = app.handle().clone();
         tokio::task::spawn_blocking(move || {
-            crate::modules::pty::rename(&handle, pty, Some("FROM THE DESKTOP".into()), None)
+            crate::modules::pty::rename(&handle, pty, Some("FROM THE DESKTOP".into()))
         })
         .await
         .expect("the desktop's rename ran")
@@ -2604,33 +2708,9 @@ mod tests {
         })
         .await;
 
-        // Another phone changes none of it.
-        for (id, cmd, args) in [
-            (
-                1,
-                "pty_rename",
-                serde_json::json!({"id": pty, "name": "STRANGER"}),
-            ),
-            (2, "pty_reset_modes", id_only.clone()),
-            (3, "pty_end", id_only.clone()),
-        ] {
-            send(&mut other, with_args(id, cmd, args)).await;
-            let answer = answer_to(&mut other, id).await;
-            assert!(
-                refused_with(answer.as_ref(), &[cmd, "another phone"]),
-                "{cmd}: {answer:?}"
-            );
-        }
-
-        let at_reset = heard.output.len();
         send(&mut mine, with_args(7, "pty_reset_modes", id_only.clone())).await;
-        hear_until(&mut mine, &mut heard, |h| {
-            h.answered(7).is_some()
-                && h.output[at_reset..]
-                    .windows(PROMPT_RESET.len())
-                    .any(|w| w == PROMPT_RESET)
-        })
-        .await;
+        hear_until(&mut mine, &mut heard, |h| h.answered(7).is_some()).await;
+        let reset_reached_the_terminal = shown(&mut viewer, &mut screen, PROMPT_RESET).await;
         // SAFETY: signal 0 only asks whether the pid exists.
         let alive = |pid: u32| unsafe { libc::kill(pid as libc::pid_t, 0) == 0 };
         let alive_before_end = alive(shell);
@@ -2658,6 +2738,7 @@ mod tests {
                 heard.listed(5, pty).map(|t| t["name"].clone()),
                 refused_with(heard.answered(6), &["at most 120 characters"]),
                 heard.answered(7).cloned(),
+                reset_reached_the_terminal,
                 alive_before_end,
                 heard.answered(8).cloned(),
             ),
@@ -2671,25 +2752,384 @@ mod tests {
                 true,
                 null(7),
                 true,
+                true,
                 null(8),
             ),
             "too long: {:?}",
             heard.answered(6)
         );
-        crate::modules::pty::pty_close(tauri::Manager::state(&app), pty).expect("the owner closes");
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
+            .expect("the owner closes");
     }
 
-    /// `remote_pty_reattach` for `pty`, its output to `ON_DATA`.
-    fn reattach_call(id: u32, pty: u32) -> PhoneFrame {
-        with_args(
-            id,
-            "remote_pty_reattach",
-            serde_json::json!({
-                "id": pty,
-                "onData": format!("__CHANNEL__:{ON_DATA}"),
-                "onExit": format!("__CHANNEL__:{ON_EXIT}"),
-            }),
+    /// Every paired phone hears a terminal open and close the moment it does,
+    /// whoever opened or closed it, so its list never waits on a read
+    /// (DL-656).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn every_phone_hears_a_terminal_open_and_close_at_once() {
+        const TOLD: u32 = 78;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let server = testing::serve(&declaration(Some(SESSION_COMMANDS)), app.handle())
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let mut watching = phone(&server).await;
+        let mut opening = phone(&server).await;
+        let mut heard = Heard::default();
+        send(
+            &mut watching,
+            with_args(
+                1,
+                "plugin:event|listen",
+                serde_json::json!({
+                    "event": crate::modules::pty::SESSIONS_EVENT,
+                    "target": {"kind": "Any"},
+                    "handler": TOLD,
+                }),
+            ),
         )
+        .await;
+        hear_until(&mut watching, &mut heard, |h| h.answered(1).is_some()).await;
+
+        let pty = open_pty(&mut opening, 1).await;
+        let opened = tokio::time::timeout(
+            Duration::from_secs(10),
+            hear_until(&mut watching, &mut heard, |h| !h.events.is_empty()),
+        )
+        .await
+        .is_ok();
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
+            .expect("the desktop closes it");
+        let closed = tokio::time::timeout(
+            Duration::from_secs(10),
+            hear_until(&mut watching, &mut heard, |h| h.events.len() >= 2),
+        )
+        .await
+        .is_ok();
+
+        assert_eq!(
+            (opened, closed, heard.events.clone()),
+            (
+                true,
+                true,
+                vec![
+                    serde_json::json!({"id": pty}),
+                    serde_json::json!({"id": pty, "closed": true}),
+                ]
+            ),
+        );
+    }
+
+    /// A phone that starts listening to the terminal list, and a second
+    /// phone, over the real daemon.
+    async fn list_watcher(
+        app: &tauri::App<tauri::test::MockRuntime>,
+    ) -> (testing::Served, Ws, Ws, Heard) {
+        const TOLD: u32 = 79;
+        let declared = declared_holding(Some(SESSION_COMMANDS), &BOUNDS, SHORT_HOLD_MS);
+        let server = testing::serve(&declared, app.handle())
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let mut watching = phone(&server).await;
+        let opening = phone(&server).await;
+        let mut heard = Heard::default();
+        send(
+            &mut watching,
+            with_args(
+                1,
+                "plugin:event|listen",
+                serde_json::json!({
+                    "event": crate::modules::pty::SESSIONS_EVENT,
+                    "target": {"kind": "Any"},
+                    "handler": TOLD,
+                }),
+            ),
+        )
+        .await;
+        hear_until(&mut watching, &mut heard, |h| h.answered(1).is_some()).await;
+        (server, watching, opening, heard)
+    }
+
+    /// Whether `watching` hears at least `count` list events within a bound.
+    async fn told_at_least(watching: &mut Ws, heard: &mut Heard, count: usize) -> bool {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            hear_until(watching, heard, |h| h.events.len() >= count),
+        )
+        .await
+        .is_ok()
+    }
+
+    /// Terminal `pty` as the service lists it once its shell has ended.
+    async fn listed_ended(pty: u32) -> bool {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while tokio::time::Instant::now() < deadline {
+            let ended = tokio::task::spawn_blocking(crate::modules::pty::terminal_sessions)
+                .await
+                .expect("the list ran")
+                .expect("the service lists")
+                .iter()
+                .any(|t| t.id == pty && t.ended.is_some());
+            if ended {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    }
+
+    /// A shell that exits by itself reaches every phone's list at once, as a
+    /// close (DL-685 item 2), and the phone that opened it but never attached
+    /// holds nothing of it after (DL-656, DL-657).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn every_phone_hears_a_shell_that_exits_by_itself_at_once() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (_server, mut watching, mut opening, mut heard) = list_watcher(&app).await;
+        let pty = open_pty(&mut opening, 1).await;
+        let opened = told_at_least(&mut watching, &mut heard, 1).await;
+        let held_before = super::pty::opener_of(pty).is_some();
+        desktop_types(pty, b"exit 4\r").await;
+        let exited = told_at_least(&mut watching, &mut heard, 2).await;
+        let ended = listed_gone(pty).await;
+        let held_after = super::pty::opener_of(pty);
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
+            .expect("the desktop closes it");
+        assert_eq!(
+            (
+                opened,
+                held_before,
+                exited,
+                ended,
+                held_after,
+                heard.events.clone()
+            ),
+            (
+                true,
+                true,
+                true,
+                true,
+                None,
+                vec![
+                    serde_json::json!({"id": pty}),
+                    serde_json::json!({"id": pty, "closed": true}),
+                ]
+            ),
+        );
+    }
+
+    /// A shell the person ends with `exit` counts as closed (DL-685 item 2):
+    /// it leaves every list and the terminal service at once, so no tab keeps
+    /// it as ended and no launch brings it back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_shell_ended_with_exit_is_closed_everywhere_and_never_comes_back() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (_server, mut watching, mut opening, mut heard) = list_watcher(&app).await;
+        let pty = open_pty(&mut opening, 1).await;
+        told_at_least(&mut watching, &mut heard, 1).await;
+        desktop_types(pty, b"exit\r").await;
+        told_at_least(&mut watching, &mut heard, 2).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let listed = || async {
+            tokio::task::spawn_blocking(crate::modules::pty::terminal_sessions)
+                .await
+                .expect("the list ran")
+                .expect("the service lists")
+                .into_iter()
+                .find(|t| t.id == pty)
+                .map(|t| t.ended)
+        };
+        let mut still = listed().await;
+        while still.is_some() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            still = listed().await;
+        }
+        let in_service = crate::modules::pty::daemon::link()
+            .expect("the test daemon")
+            .list()
+            .expect("the service lists")
+            .into_iter()
+            .any(|l| l.session == crate::modules::pty::daemon::session_name(pty));
+        let told = heard.events.last().cloned();
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
+            .expect("the desktop closes it");
+        assert_eq!(
+            (still, in_service, told),
+            (
+                None,
+                false,
+                Some(serde_json::json!({"id": pty, "closed": true}))
+            )
+        );
+    }
+
+    /// A phone closing a terminal reaches every phone's list at once, as a
+    /// close a person made (DL-656).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn every_phone_hears_a_phone_close_a_terminal_at_once() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (_server, mut watching, mut opening, mut heard) = list_watcher(&app).await;
+        let pty = open_pty(&mut opening, 1).await;
+        let ended = told_at_least(&mut watching, &mut heard, 1).await;
+        // Whatever the open told is heard before the close.
+        let before = settle(&mut watching, &mut heard).await;
+        send(
+            &mut opening,
+            with_args(2, "pty_close", serde_json::json!({ "id": pty })),
+        )
+        .await;
+        let closed = matches!(
+            answer_to(&mut opening, 2).await,
+            Some(DesktopFrame::OkJson { .. })
+        );
+        let told = told_at_least(&mut watching, &mut heard, before + 1).await;
+        let gone = listed_gone(pty).await;
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
+            .expect("the desktop closes it");
+        assert_eq!(
+            (ended, closed, told, gone, heard.events.get(before).cloned()),
+            (
+                true,
+                true,
+                true,
+                true,
+                Some(serde_json::json!({"id": pty, "closed": true}))
+            ),
+        );
+    }
+
+    /// What `hylla_terminal_close` does to terminal `pty`: the same service
+    /// call, from outside the app, as an agent's MCP server makes it.
+    async fn agent_closes(pty: u32) -> Result<hylla_sessions::terminals::Closed, String> {
+        let socket = crate::modules::pty::daemon::link()?.service().to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            hylla_sessions::terminals::close(
+                &socket,
+                pty,
+                Duration::from_millis(500),
+                Duration::from_secs(5),
+            )
+            .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    /// Hears whatever is already on its way, so a count taken after it holds
+    /// only what comes next; the wait always times out, since nothing is
+    /// awaited but the quiet.
+    async fn settle(watching: &mut Ws, heard: &mut Heard) -> usize {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let _ = tokio::time::timeout(
+            Duration::from_millis(200),
+            hear_until(watching, heard, |_| false),
+        )
+        .await;
+        heard.events.len()
+    }
+
+    /// An agent closing a running terminal reaches every list at once, as a
+    /// phone's close does (DL-656).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn every_phone_hears_an_agent_close_a_running_terminal() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (_server, mut watching, mut opening, mut heard) = list_watcher(&app).await;
+        let pty = open_pty(&mut opening, 1).await;
+        let opened = told_at_least(&mut watching, &mut heard, 1).await;
+        let before = settle(&mut watching, &mut heard).await;
+        let closed = agent_closes(pty).await;
+        let told = told_at_least(&mut watching, &mut heard, before + 1).await;
+        let gone = listed_gone(pty).await;
+        // Only what the agent's close left behind; once it worked there is
+        // nothing to close, and the answer is no part of what is tested.
+        let _ =
+            crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty);
+        let hung_up = closed.map(|c| matches!(c, hylla_sessions::terminals::Closed::HungUp { .. }));
+        assert_eq!((opened, hung_up, told, gone), (true, Ok(true), true, true));
+    }
+
+    /// An agent closing a terminal already ended reaches every list at once,
+    /// though no shell is left to exit and say so (DL-656).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "OPEN: nothing tells the app when another process forgets an ended terminal; \
+                the way the service tells it is a ruling owed (card 8e951b6c)"]
+    async fn every_phone_hears_an_agent_close_an_ended_terminal() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (_server, mut watching, mut opening, mut heard) = list_watcher(&app).await;
+        let pty = open_pty(&mut opening, 1).await;
+        desktop_types(pty, b"exit 4\r").await;
+        let ended = listed_ended(pty).await;
+        let before = settle(&mut watching, &mut heard).await;
+        let closed = agent_closes(pty).await;
+        let told = told_at_least(&mut watching, &mut heard, before + 1).await;
+        let gone = listed_gone(pty).await;
+        // Only what the agent's close left behind; once it worked there is
+        // nothing to close, and the answer is no part of what is tested.
+        let _ =
+            crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty);
+        assert_eq!(
+            (ended, closed, told, gone),
+            (
+                true,
+                Ok(hylla_sessions::terminals::Closed::Forgotten),
+                true,
+                true
+            ),
+        );
+    }
+
+    /// Whether terminal `pty` leaves the service's list within a bound.
+    async fn listed_gone(pty: u32) -> bool {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while tokio::time::Instant::now() < deadline {
+            let gone = tokio::task::spawn_blocking(crate::modules::pty::terminal_sessions)
+                .await
+                .expect("the list ran")
+                .expect("the service lists")
+                .iter()
+                .all(|t| t.id != pty);
+            if gone {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    }
+
+    /// A terminal starting another program reaches every phone's list, so
+    /// the program each list names follows the shell (DL-656).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn every_phone_hears_a_terminal_run_another_program() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (_server, mut watching, mut opening, mut heard) = list_watcher(&app).await;
+        let pty = open_pty(&mut opening, 1).await;
+        let opened = told_at_least(&mut watching, &mut heard, 1).await;
+        // Whatever the open told is heard before the mark; the wait always
+        // times out, since nothing is awaited but the quiet.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let _ = tokio::time::timeout(
+            Duration::from_millis(200),
+            hear_until(&mut watching, &mut heard, |_| false),
+        )
+        .await;
+        let before = heard.events.len();
+        // The echo carries backslashes, never an escape, so only the printed
+        // mark is a program change.
+        desktop_types(pty, b"printf '\\033]133;C;vim notes\\007'\r").await;
+        let told = told_at_least(&mut watching, &mut heard, before + 1).await;
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
+            .expect("the desktop closes it");
+        assert_eq!(
+            (opened, told, heard.events.get(before).cloned()),
+            (true, true, Some(serde_json::json!({"id": pty}))),
+        );
     }
 
     /// Whether `sub`'s viewer comes to show `needle` at least once.
@@ -2710,23 +3150,20 @@ mod tests {
         true
     }
 
-    /// A phone's own terminal outlives its link. The output channel dies with
-    /// the old socket, so the new link takes it back, with what the shell
-    /// printed while the link was away. Nobody else may take it: not another
-    /// phone, and no phone a desktop terminal, which it reaches only by
-    /// attaching.
+    /// The phone never owns a terminal (DL-645 item 1). One it starts lives on
+    /// through a quit of the app, and the next launch brings it back as a
+    /// normal desktop tab with what it printed before the quit (DL-653 item
+    /// 1): the desktop lists it, binds it and types into it, and the phone
+    /// that started it attaches it again, as it attaches any terminal.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_phone_takes_its_own_terminals_output_back_on_a_new_link_and_no_one_elses() {
-        const DESKTOP_PTY: u32 = 9102;
+    async fn a_terminal_the_phone_opened_outlives_a_quit_and_comes_back_as_a_desktop_tab() {
+        use crate::modules::pty::test_support::{
+            desktop_reattach, desktop_tabs, desktop_write, quit_one, relaunch,
+        };
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
-        let desktop = crate::modules::pty::test_support::spawn(
-            DESKTOP_PTY,
-            portable_pty::CommandBuilder::new("/bin/cat"),
-            tauri::ipc::Channel::new(|_| Ok(())),
-        );
         let server = testing::serve(
-            &declaration(Some(&format!("{PTY_COMMANDS},remote_pty_reattach"))),
+            &declaration(Some(&format!("{PTY_COMMANDS},remote_pty_attach"))),
             app.handle(),
         )
         .await
@@ -2735,75 +3172,129 @@ mod tests {
         let mut first = phone(&server).await;
         let (key, pinned) = (first.key.clone(), first.desktop());
         let pty = open_pty(&mut first, 1).await;
-        let attach = crate::modules::pty::remote_attach(pty).expect("the opened pty is shared");
-        let mut screen = attach.replay.bytes;
-        let mut sub = attach.subscriber;
-
+        let mut before = Viewer::default();
+        ask(&mut first, &mut before, attach_to(2, pty, "the phone")).await;
+        watch_until(&mut first, &mut before, |g| g.saw(&replay_end())).await;
+        ask(
+            &mut first,
+            &mut before,
+            typed(3, pty, b"echo be$((1+1))fore\r"),
+        )
+        .await;
+        watch_until(&mut first, &mut before, |g| {
+            occurrences(&g.output(), b"be2fore") >= 1 || !g.stray.is_empty()
+        })
+        .await;
+        let shell = tokio::task::spawn_blocking(crate::modules::pty::terminal_sessions)
+            .await
+            .expect("the listing ran")
+            .expect("the daemon lists")
+            .into_iter()
+            .find(|t| t.id == pty)
+            .expect("the phone's terminal is listed")
+            .shell_pid;
         drop(first);
-        // Long enough for the serve loop to see the close and drop its queue.
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        // Printed while no link carries it; the arithmetic tells the output
-        // from the echo of the command.
-        crate::modules::pty::test_support::desktop_write(pty, b"echo away-$((6*7))\r")
-            .expect("the shell takes input");
-        let ran_away = shown(&mut sub, &mut screen, b"away-42").await;
 
+        let ended = tokio::task::spawn_blocking(move || quit_one(pty))
+            .await
+            .expect("the quit ran");
+        // SAFETY: signal 0 only asks whether the pid exists.
+        let alive = |pid: u32| unsafe { libc::kill(pid as libc::pid_t, 0) == 0 };
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let lived = alive(shell);
+        let handle = app.handle().clone();
+        let relaunched = tokio::task::spawn_blocking(move || relaunch(&handle))
+            .await
+            .expect("the relaunch ran");
+
+        // The desktop: a tab for it, bound with its screen, typed into.
+        let tabs = desktop_tabs();
+        let desk = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let into = desk.clone();
+        let page = tauri::ipc::Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Raw(bytes) = body {
+                into.lock().unwrap().extend_from_slice(&bytes);
+            }
+            Ok(())
+        });
+        let bound = desktop_reattach(pty, page).map(|r| (r.exited, r.lost));
+
+        // The phone attaches it again and types, as into any terminal.
         let mut again = Phone::try_resume(server.addr(), &pinned, key, PATH)
             .await
             .expect("the same phone comes back");
-        let mut stranger = phone(&server).await;
-        send(&mut stranger, reattach_call(1, pty)).await;
-        let foreign = answer_to(&mut stranger, 1).await;
-        send(&mut again, reattach_call(1, DESKTOP_PTY)).await;
-        let desktop_pty = answer_to(&mut again, 1).await;
-
-        let mut got = Received::default();
-        send(&mut again, reattach_call(2, pty)).await;
-        receive_until(&mut again, &mut got, |g| g.answered(2).is_some()).await;
-        send(&mut again, write_to(3, pty, "echo back-$((6*7))\r")).await;
-        receive_until(&mut again, &mut got, |g| {
-            g.answered(3).is_some() && occurrences(&g.output, b"back-42") >= 1
+        let mut got = Viewer::default();
+        let attached = ask(&mut again, &mut got, attach_to(2, pty, "the phone")).await;
+        watch_until(&mut again, &mut got, |g| g.saw(&replay_end())).await;
+        let typed = ask(&mut again, &mut got, typed(3, pty, b"echo af$((2+2))ter\r")).await;
+        // Then the desktop types, which nothing holds off.
+        desktop_write(pty, b"echo de$((3+3))sk\r").expect("the desktop types");
+        watch_until(&mut again, &mut got, |g| {
+            occurrences(&g.output(), b"de6sk") >= 1 || !g.stray.is_empty()
         })
         .await;
-        let replayed = match got.answered(2) {
-            Some(DesktopFrame::OkJson { value, .. }) => value.get("replayed").cloned(),
-            _ => None,
+        let desk_saw = {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let seen = desk.lock().unwrap().clone();
+                let both = occurrences(&seen, b"af4ter") >= 1 && occurrences(&seen, b"de6sk") >= 1;
+                if both || tokio::time::Instant::now() >= deadline {
+                    break seen;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
         };
+        let shell_after = tokio::task::spawn_blocking(crate::modules::pty::terminal_sessions)
+            .await
+            .expect("the listing ran")
+            .expect("the daemon lists")
+            .into_iter()
+            .find(|t| t.id == pty)
+            .map(|t| t.shell_pid);
+        let phone_saw = got.output();
 
-        assert_eq!(
-            (
-                ran_away,
-                refused_with(foreign.as_ref(), &["remote_pty_reattach", "another phone"]),
-                refused_with(
-                    desktop_pty.as_ref(),
-                    &["remote_pty_reattach", "belongs to the desktop"]
-                ),
-                replayed,
-                occurrences(&got.output, b"away-42") >= 1,
-                occurrences(&got.output, b"back-42") >= 1,
-                desktop.alive(),
-            ),
-            (
-                true,
-                true,
-                true,
-                Some(serde_json::json!("full")),
-                true,
-                true,
-                true,
-            ),
-            "reattach {:?}\nforeign {foreign:?}\ndesktop {desktop_pty:?}\nphone {:?}\nstray {:?}",
-            got.answered(2),
-            String::from_utf8_lossy(&got.output),
+        let why = format!(
+            "attach {attached:?}\ntyped {typed:?}\nphone {:?}\ndesktop {:?}\nstray {:?}",
+            String::from_utf8_lossy(&phone_saw),
+            String::from_utf8_lossy(&desk_saw),
             got.stray,
         );
-        crate::modules::pty::pty_close(tauri::Manager::state(&app), pty).expect("the owner closes");
+        assert_eq!(
+            (
+                ended,
+                lived,
+                relaunched,
+                shell_after,
+                tabs.contains(&pty),
+                bound,
+            ),
+            (0, true, Ok(()), Some(shell), true, Ok((None, None))),
+            "{why}"
+        );
+        assert_eq!(
+            (
+                matches!(attached, DesktopFrame::OkJson { .. }),
+                matches!(typed, DesktopFrame::OkJson { .. }),
+                occurrences(&phone_saw, b"be2fore") >= 1,
+                occurrences(&phone_saw, b"af4ter") >= 1,
+                occurrences(&phone_saw, b"de6sk") >= 1,
+                occurrences(&desk_saw, b"be2fore") >= 1,
+                occurrences(&desk_saw, b"af4ter") >= 1,
+                occurrences(&desk_saw, b"de6sk") >= 1,
+            ),
+            (true, true, true, true, true, true, true, true),
+            "{why}"
+        );
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
+            .expect("the owner closes");
     }
 
-    /// A phone tab still naming a terminal that is gone is told so, by name,
-    /// and the next terminal never takes that number over.
+    /// A phone naming a terminal that is gone is told so, by name, and the
+    /// next terminal never takes that number over. One still running that
+    /// this link has not attached is refused as such, never typed into.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_write_to_a_gone_phone_pty_fails_loudly_and_its_id_is_never_handed_out_again() {
+    async fn a_write_to_a_gone_or_unattached_pty_fails_loudly_and_an_id_is_never_handed_out_again()
+    {
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
         let server = testing::serve(&declaration(Some(PTY_COMMANDS)), app.handle())
@@ -2818,9 +3309,14 @@ mod tests {
         )
         .await;
         let closed = answer_to(&mut ws, 2).await;
+        // The desktop tab that heard it end closes its pane.
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), gone)
+            .expect("the desktop closes the ended pane");
         let next = open_pty(&mut ws, 3).await;
         send(&mut ws, write_to(4, gone, "touch strangerfile\r")).await;
         let stale = answer_to(&mut ws, 4).await;
+        send(&mut ws, write_to(5, next, "touch strangerfile\r")).await;
+        let unattached = answer_to(&mut ws, 5).await;
 
         assert_eq!(
             (
@@ -2831,6 +3327,10 @@ mod tests {
                 matches!(&stale, Some(DesktopFrame::Error { message, .. })
                     if message.starts_with("pty-gone: ")),
                 refused_with(stale.as_ref(), &["pty_write", &gone.to_string(), "gone"]),
+                refused_with(
+                    unattached.as_ref(),
+                    &["pty_write", &next.to_string(), "not attached"]
+                ),
             ),
             (
                 Some(DesktopFrame::OkJson {
@@ -2840,10 +3340,11 @@ mod tests {
                 true,
                 true,
                 true,
+                true,
             ),
-            "stale {stale:?}"
+            "stale {stale:?}\nunattached {unattached:?}"
         );
-        crate::modules::pty::pty_close(tauri::Manager::state(&app), next)
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), next)
             .expect("the owner closes");
     }
 
@@ -3054,18 +3555,22 @@ mod tests {
             blocks: Some(false),
             shell: Some("/bin/sh".to_owned()),
             replay_ring_bytes: Some(65_536),
-            on_data: tauri::ipc::Channel::new(|_| Ok(())),
-            on_exit: tauri::ipc::Channel::new(|_| Ok(())),
+            page: Some((
+                tauri::ipc::Channel::new(|_| Ok(())),
+                tauri::ipc::Channel::new(|_| Ok(())),
+            )),
+            replaces: None,
+            hold_first: None,
         };
         crate::modules::pty::open(
             app.handle().clone(),
             &app.state::<crate::modules::pty::PtyState>(),
             &app.state::<crate::modules::workspace::WorkspaceRegistry>(),
-            crate::modules::pty::Owner::Desktop,
             request,
         )
         .await
         .expect("the desktop opens a terminal")
+        .id
     }
 
     /// The agent signals of terminal `pty` a phone has heard, in order.
@@ -3167,7 +3672,7 @@ mod tests {
             h.answered(1).is_some() && !agent_events(h, pty).is_empty()
         })
         .await;
-        crate::modules::pty::pty_close(tauri::Manager::state(&app), pty)
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
             .expect("the desktop closes");
 
         assert_eq!(
@@ -3197,16 +3702,17 @@ mod tests {
         );
     }
 
-    /// An agent in a terminal one phone opened is that phone's to hear of,
-    /// as `pty_sessions` keeps the terminal itself: another phone hears none
-    /// of its signals, live or caught up, while both hear the desktop's own.
+    /// No terminal is a phone's own (DL-645 item 1): an agent in one a phone
+    /// started is heard by every paired phone, live and caught up, as the
+    /// agent in one the desktop opened is.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_phones_own_agent_is_heard_by_that_phone_alone() {
+    async fn an_agent_in_a_terminal_a_phone_started_is_heard_by_every_phone() {
         const ON_AGENT: u32 = 52;
         let agent_event = crate::modules::pty::AGENT_EVENT;
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
-        let server = testing::serve(&declaration(Some(SESSION_COMMANDS)), app.handle())
+        let declared = declared_holding(Some(SESSION_COMMANDS), &BOUNDS, SHORT_HOLD_MS);
+        let server = testing::serve(&declared, app.handle())
             .await
             .expect("a whole declaration starts")
             .expect("a declared bind yields a server");
@@ -3236,10 +3742,10 @@ mod tests {
         })
         .await;
 
-        // The phone's own agent waits; the desktop's waits after it, so the
-        // other phone hearing the desktop's wait has had every earlier signal.
-        crate::modules::pty::test_support::desktop_write(own, &agent_mark("attention"))
-            .expect("the phone's terminal is typed into");
+        // The agent in the phone's terminal waits; the desktop's waits after
+        // it, so the other phone hearing the desktop's wait has had every
+        // earlier signal.
+        desktop_types(own, &agent_mark("attention")).await;
         let mine_waited = heard_within(&mut mine, &mut mine_heard, |h| {
             agent_events(h, own).len() >= 3
         })
@@ -3264,7 +3770,7 @@ mod tests {
         })
         .await;
         for pty in [own, desk] {
-            crate::modules::pty::pty_close(tauri::Manager::state(&app), pty)
+            crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
                 .expect("the terminal closes");
         }
 
@@ -3292,8 +3798,12 @@ mod tests {
                     signal(own, "attention", None),
                     now(own, Some("claude"), Some("attention")),
                 ],
-                vec![],
-                vec![],
+                vec![
+                    now(own, None, None),
+                    signal(own, "started", Some("claude")),
+                    signal(own, "attention", None),
+                ],
+                vec![now(own, Some("claude"), Some("attention"))],
                 vec![
                     now(desk, None, None),
                     signal(desk, "started", Some("claude")),
@@ -3434,6 +3944,124 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         true
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn encrypted_attach_preserves_hundreds_of_sizes_in_a_truncated_real_pty_replay() {
+        use crate::modules::pty::{resize_live, test_support::desktop_write};
+
+        const PTY: u32 = 9257;
+        const RESIZES: u16 = 600;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (spawned, desktop) = desktop_cat(PTY);
+        // Short lines stay below the real terminal's canonical input limit.
+        // Waiting for both echo and cat output separates each sizing turn.
+        let padding = "x".repeat(255);
+        for turn in 0..RESIZES {
+            resize_live(PTY, 80 + turn, 24 + turn % 17).expect("resize the owned PTY");
+            for line in 0..7 {
+                let marker = format!("replay-size-{turn:04}-{line}\n");
+                let input = format!("{padding}{marker}");
+                desktop_write(PTY, input.as_bytes()).expect("write one bounded line to cat");
+                assert!(
+                    shows(&desktop, marker.replace('\n', "\r\n").as_bytes(), 2).await,
+                    "cat did not confirm output at sizing turn {turn}, line {line}"
+                );
+            }
+        }
+
+        let source_bytes = desktop.lock().unwrap().len();
+        let snapshot = crate::modules::pty::remote_attach(PTY).expect("the owned PTY is shared");
+        let expected = session_limits().replay(&snapshot.replay);
+        drop(snapshot);
+        assert!(
+            (2 * 1024 * 1024..3 * 1024 * 1024).contains(&source_bytes),
+            "expected near 2 MiB of real output, got {source_bytes} bytes"
+        );
+        assert!(
+            expected.truncated,
+            "real output must overflow the replay ring"
+        );
+        assert!(
+            expected.sizes.len() > 200,
+            "retain hundreds of sizing turns"
+        );
+        assert!(expected.bytes.len() > source_bytes / 3);
+        let expected_sizes: Vec<(u64, u16, u16)> = expected
+            .sizes
+            .iter()
+            .map(|size| (size.at, size.cols, size.rows))
+            .collect();
+
+        let server = testing::serve(&declaration(Some(ATTACH_COMMANDS)), app.handle())
+            .await
+            .expect("the encrypted server starts")
+            .expect("a declared bind yields a server");
+        let mut phone = phone(&server).await;
+        let mut seen = Viewer::default();
+        let attached = ask(&mut phone, &mut seen, attach_to(1, PTY, "replay-phone")).await;
+        assert!(matches!(attached, DesktopFrame::OkJson { id: 1, .. }));
+        watch_until(&mut phone, &mut seen, |view| view.saw(&replay_end())).await;
+        assert!(
+            seen.stray.is_empty(),
+            "replay transport closed: {:?}",
+            seen.stray
+        );
+        assert!(seen.saw(&serde_json::json!({"replay": "begin", "truncated": true})));
+        assert!(seen.saw(&replay_end()), "the replay must finish");
+        let delivered = seen.output();
+        let mut sizes = Vec::<(u64, u16, u16)>::new();
+        let mut sizes_messages = 0;
+        for piece in &seen.pieces {
+            if let Piece::Json(payload) = piece {
+                if payload["replay"] == "sizes" {
+                    sizes_messages += 1;
+                    sizes.extend(
+                        serde_json::from_value::<Vec<(u64, u16, u16)>>(payload["sizes"].clone())
+                            .expect("each encrypted sizes message contains complete triples"),
+                    );
+                }
+            }
+        }
+        assert_eq!(sizes, expected_sizes, "no sizing turn is lost or reordered");
+        assert!(sizes.iter().all(|size| size.0 <= delivered.len() as u64));
+        assert!(sizes.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+        assert_eq!(
+            delivered, expected.bytes,
+            "the complete sanitized replay arrives"
+        );
+
+        let live_start = delivered.len();
+        desktop_write(PTY, b"encrypted-replay-live-sentinel\n").expect("cat remains writable");
+        watch_until(&mut phone, &mut seen, |view| {
+            occurrences(
+                &view.output()[live_start..],
+                b"encrypted-replay-live-sentinel\r\n",
+            ) == 2
+        })
+        .await;
+        assert!(
+            seen.stray.is_empty(),
+            "live transport closed: {:?}",
+            seen.stray
+        );
+        assert_eq!(
+            occurrences(
+                &seen.output()[live_start..],
+                b"encrypted-replay-live-sentinel\r\n"
+            ),
+            2,
+            "both echo and cat output arrive after replay-end"
+        );
+        assert!(spawned.alive(), "the owned cat remains live");
+        eprintln!(
+            "encrypted real PTY: {RESIZES} resizes, {source_bytes} source bytes, {} replay bytes, {} complete triples in {sizes_messages} sizes messages; live sentinel received",
+            delivered.len(), sizes.len()
+        );
+        drop(phone);
+        drop(server.stop());
+        drop(spawned);
     }
 
     fn held_by(answer: &DesktopFrame, device: &str) -> bool {
@@ -4123,6 +4751,371 @@ mod tests {
         );
     }
 
+    /// The device that opens a terminal holds control first (DL-657): a phone
+    /// that opened one and attached to it must not find it blurred as the
+    /// desktop's. Another phone attaching the same terminal takes nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_phone_that_opens_a_terminal_holds_it_first() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let server = testing::serve(
+            &declaration(Some(
+                "pty_open,pty_close,remote_pty_attach,terminal_owner,plugin:event|*",
+            )),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+
+        let mut opener = phone(&server).await;
+        let pty = open_pty(&mut opener, 1).await;
+        let mut seen = Viewer::default();
+        let attached = ask(&mut opener, &mut seen, attach_to(2, pty, "iphone")).await;
+        let mine = match &attached {
+            DesktopFrame::OkJson { value, .. } => value["connection"].as_u64(),
+            _ => None,
+        };
+        let owner = || {
+            super::super::share::owner_of(pty)
+                .and_then(|o| o.owner)
+                .map(|h| (h.device, h.connection))
+        };
+        let after_open = owner();
+        // Holding is not typing: no end is told the opener types.
+        let typing = super::super::share::owner_of(pty).and_then(|o| o.holder);
+
+        let mut other = phone(&server).await;
+        let mut theirs = Viewer::default();
+        ask(&mut other, &mut theirs, attach_to(1, pty, "ipad")).await;
+        let after_other = owner();
+        ask(
+            &mut opener,
+            &mut seen,
+            with_args(3, "pty_close", serde_json::json!({"id": pty})),
+        )
+        .await;
+
+        let expected = mine.map(|c| ("iphone".to_owned(), c));
+        assert_eq!(
+            (mine.is_some(), after_open, typing, after_other),
+            (true, expected.clone(), None, expected),
+            "attach {attached:?}"
+        );
+    }
+
+    /// The desktop that opens a terminal holds it first too (DL-657 item 2),
+    /// a new shell in a kept tab's place included: a phone that follows that
+    /// tab onto the new shell attaches it and takes nothing, so both devices
+    /// say the desktop has control until the phone types or taps.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_desktop_that_opens_a_terminal_holds_it_first() {
+        use tauri::Manager as _;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        // Served first: the declared hold is what lets anyone read control.
+        let server = testing::serve(
+            &declaration(Some("pty_close,remote_pty_attach,terminal_owner")),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let request = crate::modules::pty::OpenRequest {
+            cols: 80,
+            rows: 24,
+            cwd: None,
+            workspace: None,
+            blocks: Some(false),
+            shell: Some("/bin/sh".to_owned()),
+            replay_ring_bytes: Some(65_536),
+            page: Some((
+                tauri::ipc::Channel::new(|_| Ok(())),
+                tauri::ipc::Channel::new(|_| Ok(())),
+            )),
+            // A kept tab's "Start a new shell" on the desktop.
+            replaces: Some(4_000_011),
+            hold_first: None,
+        };
+        let opened = crate::modules::pty::open(
+            app.handle().clone(),
+            &app.state::<crate::modules::pty::PtyState>(),
+            &app.state::<crate::modules::workspace::WorkspaceRegistry>(),
+            request,
+        )
+        .await
+        .expect("the desktop window opens a terminal");
+        let pty = opened.id;
+        let owner = || {
+            super::super::share::owner_of(pty)
+                .and_then(|o| o.owner)
+                .map(|h| (h.device, h.connection))
+        };
+        let after_open = owner();
+        let mut ip = phone(&server).await;
+        let mut seen = Viewer::default();
+        let attached = ask(&mut ip, &mut seen, attach_to(1, pty, "iphone")).await;
+        let after_attach = owner();
+        let asked = ask(
+            &mut ip,
+            &mut seen,
+            with_args(2, "terminal_owner", serde_json::json!({"id": pty})),
+        )
+        .await;
+        let phone_reads = match &asked {
+            DesktopFrame::OkJson { value, .. } => Some(value["owner"].clone()),
+            _ => None,
+        };
+        crate::modules::pty::pty_close(app.handle().clone(), app.state(), pty)
+            .expect("the desktop closes it");
+        let desktop = Some(("this Mac".to_owned(), 0));
+        assert_eq!(
+            (after_open, after_attach, phone_reads),
+            (
+                desktop.clone(),
+                desktop,
+                Some(serde_json::json!({"device": "this Mac", "connection": 0}))
+            ),
+            "attach {attached:?}\nasked {asked:?}"
+        );
+    }
+
+    /// Opens a terminal as a desktop window does, through the real `open`.
+    async fn desktop_opens(app: &tauri::App<tauri::test::MockRuntime>) -> u32 {
+        use tauri::Manager as _;
+        let request = crate::modules::pty::OpenRequest {
+            cols: 80,
+            rows: 24,
+            cwd: None,
+            workspace: None,
+            blocks: Some(false),
+            shell: Some("/bin/sh".to_owned()),
+            replay_ring_bytes: Some(65_536),
+            page: Some((
+                tauri::ipc::Channel::new(|_| Ok(())),
+                tauri::ipc::Channel::new(|_| Ok(())),
+            )),
+            replaces: None,
+            hold_first: None,
+        };
+        crate::modules::pty::open(
+            app.handle().clone(),
+            &app.state::<crate::modules::pty::PtyState>(),
+            &app.state::<crate::modules::workspace::WorkspaceRegistry>(),
+            request,
+        )
+        .await
+        .expect("the desktop window opens a terminal")
+        .id
+    }
+
+    fn owner_now(pty: u32) -> Option<(String, u64)> {
+        super::super::share::owner_of(pty)
+            .and_then(|o| o.owner)
+            .map(|h| (h.device, h.connection))
+    }
+
+    /// Opening is using (DL-657 item 2), so for one hold after a desktop
+    /// window opens a terminal the desktop keeps it: a phone's tap or write
+    /// in that hold is held off, never a take, and control stays the
+    /// desktop's on both ends until the hold has run out (DL-660).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_phone_tap_or_write_inside_the_openers_hold_takes_nothing() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let server = testing::serve(
+            &declaration(Some(
+                "pty_write,pty_close,remote_pty_attach,terminal_owner,terminal_take,plugin:event|*",
+            )),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let pty = desktop_opens(&app).await;
+        let mut ip = phone(&server).await;
+        let mut seen = Viewer::default();
+        ask(&mut ip, &mut seen, attach_to(1, pty, "iphone")).await;
+        // Nobody typed: the phone reads the desktop as holding it, not typing.
+        let read = ask(
+            &mut ip,
+            &mut seen,
+            with_args(4, "terminal_owner", serde_json::json!({"id": pty})),
+        )
+        .await;
+        let reads = match &read {
+            DesktopFrame::OkJson { value, .. } => {
+                Some((value["owner"].clone(), value["holder"].clone()))
+            }
+            _ => None,
+        };
+        let tapped = ask(
+            &mut ip,
+            &mut seen,
+            with_args(2, "terminal_take", serde_json::json!({"id": pty})),
+        )
+        .await;
+        let after_tap = owner_now(pty);
+        let wrote = ask(&mut ip, &mut seen, typed(3, pty, b"echo x\n")).await;
+        let after_write = owner_now(pty);
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
+            .expect("the desktop closes it");
+        let desktop = Some(("this Mac".to_owned(), 0));
+        assert_eq!(
+            (
+                reads,
+                held_by(&tapped, "this Mac"),
+                after_tap,
+                held_by(&wrote, "this Mac"),
+                after_write
+            ),
+            (
+                Some((
+                    serde_json::json!({"device": "this Mac", "connection": 0}),
+                    serde_json::Value::Null
+                )),
+                true,
+                desktop.clone(),
+                true,
+                desktop
+            ),
+            "tap {tapped:?}\nwrite {wrote:?}"
+        );
+    }
+
+    /// The opener's hold binds every device alike, keystrokes as well as clicks
+    /// (DL-685 item 1, DL-686 item 1). Inside a phone's hold on a terminal it
+    /// just opened, the desktop's keystroke through its own write path and its
+    /// click through `terminal_take` are both refused with the words a phone
+    /// gets there; the keystroke reaches no shell and neither takes control.
+    /// Past the hold, both go through.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_desktop_keystroke_or_click_inside_a_phones_opener_hold_takes_nothing() {
+        use crate::modules::pty::test_support::desktop_write;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let server = testing::serve(
+            &declared_holding(
+                Some("pty_open,pty_close,remote_pty_attach,terminal_owner,plugin:event|*"),
+                &BOUNDS,
+                "1500",
+            ),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut opener = phone(&server).await;
+        let pty = open_pty(&mut opener, 1).await;
+        let mut seen = Viewer::default();
+        let mut attached = ask(&mut opener, &mut seen, attach_to(2, pty, "iphone")).await;
+        let mine = attach_connection(&mut attached).expect("the attach names its connection");
+        let words = format!(
+            "session_held: pty {pty} was just opened by \"iphone\" (connection {mine}); \
+             held_for=opened; retry_after_ms="
+        );
+        let key_in_hold = desktop_write(pty, b"echo in$((1+1))hold\r");
+        let after_key = owner_now(pty);
+        let click_in_hold = crate::terminal_take(pty);
+        let after_click = owner_now(pty);
+
+        tokio::time::sleep(Duration::from_millis(1600)).await;
+        let key_after_hold = desktop_write(pty, b"echo af$((2+2))ter\r");
+        watch_until(&mut opener, &mut seen, |g| {
+            occurrences(&g.output(), b"af4ter") >= 1 || !g.stray.is_empty()
+        })
+        .await;
+        let ran_in_hold = occurrences(&seen.output(), b"in2hold");
+        let after_hold = owner_now(pty);
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
+            .expect("the desktop closes it");
+        let iphone = Some(("iphone".to_owned(), mine));
+        let refused_so =
+            |r: &Result<(), String>| r.as_ref().err().is_some_and(|e| e.starts_with(&words));
+        assert_eq!(
+            (
+                refused_so(&key_in_hold),
+                after_key,
+                refused_so(&click_in_hold),
+                after_click,
+                ran_in_hold,
+                key_after_hold,
+                after_hold,
+            ),
+            (
+                true,
+                iphone.clone(),
+                true,
+                iphone,
+                0,
+                Ok(()),
+                Some(("this Mac".to_owned(), 0)),
+            ),
+            "key {key_in_hold:?}\nclick {click_in_hold:?}"
+        );
+    }
+
+    /// Control is the device's, not the link's (DL-660). A phone killed and
+    /// opened again comes back on a new connection and attaches only the
+    /// terminal on its screen; every OTHER terminal it holds must be on that
+    /// new connection too, or the phone reads its own holds as someone
+    /// else's and the desktop says it is not connected while it is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_phone_opened_again_holds_every_terminal_it_held_on_its_new_connection() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let server = testing::serve(
+            &declared_holding(
+                Some("pty_close,remote_pty_attach,terminal_owner,terminal_take,plugin:event|*"),
+                &BOUNDS,
+                "1",
+            ),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let on_screen = desktop_opens(&app).await;
+        let off_screen = desktop_opens(&app).await;
+        // Past the desktop opener's 1 ms hold, so the phone's taps take both.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        let first = phone(&server).await;
+        let (key, desktop) = (first.key.clone(), first.desktop());
+        let mut first = first;
+        let mut seen = Viewer::default();
+        for (n, pty) in [(1, on_screen), (3, off_screen)] {
+            ask(&mut first, &mut seen, attach_to(n, pty, "iphone")).await;
+            let took = ask(
+                &mut first,
+                &mut seen,
+                with_args(n + 1, "terminal_take", serde_json::json!({"id": pty})),
+            )
+            .await;
+            assert!(
+                matches!(took, DesktopFrame::OkJson { .. }),
+                "the first link took {pty}: {took:?}"
+            );
+        }
+        // Killed: the link is not closed, it is simply never used again.
+        drop(first);
+
+        let mut back = Phone::try_resume(server.addr(), &desktop, key, PATH)
+            .await
+            .expect("the same phone opens again");
+        let mut again = Viewer::default();
+        let mut attached = ask(&mut back, &mut again, attach_to(1, on_screen, "iphone")).await;
+        let now = attach_connection(&mut attached);
+        let held = (owner_now(on_screen), owner_now(off_screen));
+        for pty in [on_screen, off_screen] {
+            crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
+                .expect("the desktop closes it");
+        }
+        let mine = now.map(|c| ("iphone".to_owned(), c));
+        assert!(mine.is_some(), "attach {attached:?}");
+        assert_eq!(held, (mine.clone(), mine));
+    }
+
     /// The desktop's own window has no way to learn its grid moved except the
     /// SIZE riding the ownership word, so the FIRST word after a take must
     /// already carry the size the PTY ended at. A word built before the size
@@ -4308,6 +5301,9 @@ mod tests {
                 (1, "pty_open"),
                 (2, "shell_run_command"),
                 (3, "remote_sessions"),
+                // The computer's own name, which the phone's first screen
+                // names it by (DL-686 item 3).
+                (4, "desktop_name"),
             ] {
                 let answer = call(&mut ws, plain(id, cmd)).await;
                 answers.push(err_naming(
@@ -4324,7 +5320,10 @@ mod tests {
 
         assert_eq!(
             (empty, listed),
-            (vec![true, true, false], vec![false, true, false])
+            (
+                vec![true, true, false, false],
+                vec![false, true, false, false]
+            )
         );
     }
 }

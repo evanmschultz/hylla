@@ -418,6 +418,8 @@ pub struct HyllaServer {
     scope: std::sync::Arc<ScopeBinding>,
     storage: std::sync::Arc<dyn hylla_storage::Storage>,
     gdd: std::sync::Arc<hylla_gdd::Coordinator>,
+    #[cfg(test)]
+    ephemeral_wal: Option<std::sync::Arc<tempfile::TempDir>>,
     /// The GDD/edit trust gate (DL-1/DL-10/DL-12). `None` = no trust store
     /// wired: GDD legs fail CLOSED (treated as `Unknown` → refuse), never
     /// open — a headless agent can never self-grant. Production wires a real
@@ -614,7 +616,7 @@ pub struct HyllaServer {
     ///
     /// A plain `std::sync::Mutex` (NOT `tokio`): the guard SPECULATIVELY claims
     /// adoption with a single non-`await` `insert`, then verifies off-lock — it
-    /// never holds the lock across the [`Storage::working_band_state`] read, so it
+    /// never holds the lock across the [`Storage::working_band_state`](hylla_storage::Storage::working_band_state) read, so it
     /// adds NO serialization window that would order two concurrent same-band first
     /// edits (which must still RACE their region_hash/StaleSeq CAS to one winner —
     /// the [`gdd_write_locks`] concurrency invariant). The shared `Arc` rides every
@@ -675,15 +677,31 @@ impl HyllaServer {
     /// [`with_gdd_wal`](Self::with_gdd_wal), which demands the resolved runtime.
     #[cfg(test)]
     pub fn new(scope: ScopeBinding, storage: std::sync::Arc<dyn hylla_storage::Storage>) -> Self {
-        let wal_dir = std::env::temp_dir().join(format!("hylla-gdd-wal-{}", uuid::Uuid::new_v4()));
-        Self::with_gdd_wal(
+        Self::with_ephemeral_gdd_wal(
             scope,
             storage,
-            wal_dir,
             Ok(crate::testing::content_embedding_runtime()),
         )
         .with_eligibility(crate::testing::eligibility_policy())
         .with_pairing_units(crate::testing::pairing_units())
+    }
+
+    #[cfg(test)]
+    fn with_ephemeral_gdd_wal(
+        scope: ScopeBinding,
+        storage: std::sync::Arc<dyn hylla_storage::Storage>,
+        content_embedding: Result<
+            hylla_ingest::embedding::ContentEmbeddingRuntime,
+            hylla_ingest::ContentRuntimeError,
+        >,
+    ) -> Self {
+        let wal = tempfile::Builder::new()
+            .prefix("hylla-gdd-wal-")
+            .tempdir()
+            .expect("ephemeral WAL directory");
+        let mut server = Self::with_gdd_wal(scope, storage, wal.path(), content_embedding);
+        server.ephemeral_wal = Some(std::sync::Arc::new(wal));
+        server
     }
 
     /// Builds a server whose GDD edit-session WAL lives at `wal_dir`, a
@@ -757,6 +775,8 @@ impl HyllaServer {
             scope: std::sync::Arc::new(scope),
             storage,
             gdd: std::sync::Arc::new(gdd),
+            #[cfg(test)]
+            ephemeral_wal: None,
             trust: None,
             audit: None,
             live_run: std::sync::Arc::new(tokio::sync::OnceCell::new()),
@@ -797,7 +817,7 @@ impl HyllaServer {
 
     /// Overrides the weighted-graph rerank tuning the `hylla_search` leg
     /// blends with. Builder-style so the existing
-    /// [`HyllaServer::new`]/[`HyllaServer::with_gdd_wal`] signatures stay
+    /// `HyllaServer::new`/[`HyllaServer::with_gdd_wal`] signatures stay
     /// untouched (every read-only/test server keeps the `WEIGHTS_DEFAULTS_TOML`
     /// defaults); a production serve path resolves the ONE config cascade and
     /// injects the result here so search ranks with the operator's tuning.
@@ -832,7 +852,7 @@ impl HyllaServer {
 
     /// Wires the persisted-trust gate (DL-1/DL-10/DL-12) every GDD/edit leg
     /// consults before touching disk. Builder-style so the existing
-    /// [`HyllaServer::new`]/[`HyllaServer::with_gdd_wal`] signatures — used by
+    /// `HyllaServer::new`/[`HyllaServer::with_gdd_wal`] signatures — used by
     /// read-only servers and every non-GDD tool test — stay untouched; only a
     /// server that must serve GDD attaches a [`TrustGate`]. Absent, GDD legs
     /// fail closed (refuse as `Unknown`).
@@ -1798,6 +1818,57 @@ mod tests {
         Arc::new(storage)
     }
 
+    #[tokio::test]
+    async fn ephemeral_wal_lives_until_the_last_server_clone_drops() {
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), test_storage().await);
+        let wal = server
+            .ephemeral_wal
+            .as_ref()
+            .expect("owned WAL")
+            .path()
+            .to_path_buf();
+        let clone = server.clone();
+        std::fs::write(wal.join("owned-probe"), b"probe").expect("write inside WAL");
+        drop(server);
+        assert!(wal.join("owned-probe").is_file());
+        clone.recover_gdd().expect("live coordinator");
+        drop(clone);
+        assert!(!wal.exists(), "leaked WAL: {}", wal.display());
+    }
+
+    #[tokio::test]
+    async fn ephemeral_wal_is_removed_on_error_and_unwind() {
+        let storage = test_storage().await;
+        let mut wal = std::path::PathBuf::new();
+        let failed: Result<(), &str> = (|| {
+            let server = HyllaServer::new(ScopeBinding::unrestricted(), storage.clone());
+            wal = server
+                .ephemeral_wal
+                .as_ref()
+                .expect("owned WAL")
+                .path()
+                .to_path_buf();
+            std::fs::write(wal.join("owned-probe"), b"probe").expect("write inside WAL");
+            Err("operation failed")?;
+            Ok(())
+        })();
+        assert_eq!(failed, Err("operation failed"));
+        assert!(!wal.exists(), "leaked WAL: {}", wal.display());
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let server = HyllaServer::new(ScopeBinding::unrestricted(), storage);
+            wal = server
+                .ephemeral_wal
+                .as_ref()
+                .expect("owned WAL")
+                .path()
+                .to_path_buf();
+            std::fs::write(wal.join("owned-probe"), b"probe").expect("write inside WAL");
+            panic!("operation panicked");
+        }));
+        assert!(panicked.is_err());
+        assert!(!wal.exists(), "leaked WAL: {}", wal.display());
+    }
+
     /// A session's live run is closed with how the session ended: `exited` on a clean end,
     /// `failed` on an error — and a run still holding a pending call refuses loudly rather than
     /// losing that call.
@@ -2502,7 +2573,8 @@ mod tests {
     /// The workspace lockfile as bytes, so a test can grade the parsed graph
     /// against the same text a second, independent reader tallies.
     fn lockfile_text() -> String {
-        let lock = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
+        let lock = std::path::Path::new(hylla_config::source_root::test_package_dir_str())
+            .join("../../Cargo.lock");
         std::fs::read_to_string(&lock).unwrap_or_else(|e| panic!("read {}: {e}", lock.display()))
     }
 

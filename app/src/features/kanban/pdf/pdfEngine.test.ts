@@ -4,6 +4,10 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  STANDARD14,
+  standard14Pdf,
+} from "../../../../tests/e2e/fixtures/standard14Pdf";
 
 // The real pdf.js needs a canvas and a worker, which jsdom lacks; Playwright
 // drives it for real. This stands in for the library so the test can read
@@ -64,7 +68,7 @@ describe("how Hylla opens a PDF", () => {
       useSystemFonts: true,
       enableXfa: false,
       cMapUrl: `${origin}/pdfjs/cmaps/`,
-      fonts: `${origin}/pdfjs/standard_fonts/`,
+      fonts: undefined,
       decoders: `${origin}/pdfjs/wasm/`,
       url: undefined,
     });
@@ -92,6 +96,27 @@ describe("how Hylla opens a PDF", () => {
     expect(failure).toBeInstanceOf(PdfOpenError);
     expect((failure as PdfOpenError).problem).toBe(problem);
     expect(lib.destroy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the standard-14 capture fixture", () => {
+  it("has all fourteen non-embedded fonts and a byte-correct object table", () => {
+    const bytes = standard14Pdf();
+    const pdf = new TextDecoder().decode(bytes);
+    expect(pdf).not.toMatch(/\/FontFile[23]?\b/);
+    expect(
+      [...pdf.matchAll(/\/BaseFont \/([^\s>]+)/g)].map((m) => m[1]),
+    ).toEqual(STANDARD14);
+    const start = Number(pdf.match(/startxref\n(\d+)/)?.[1]);
+    expect(pdf.slice(start, start + 4)).toBe("xref");
+    const entries = pdf.slice(start).split("\n").slice(3, 21);
+    expect(entries).toHaveLength(18);
+    entries.forEach((entry, i) => {
+      const offset = Number(entry.slice(0, 10));
+      expect(pdf.slice(offset).startsWith(`${i + 1} 0 obj\n`)).toBe(true);
+    });
+    expect(pdf).toContain("(abcW) Tj");
+    expect(pdf).toContain("(3456) Tj");
   });
 });
 

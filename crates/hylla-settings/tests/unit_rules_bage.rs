@@ -62,7 +62,8 @@ async fn every_bage_kind_in_foundation_fixture_classifies_once() {
     let db = SettingsDb::open_in_memory().await.expect("open");
     db.seed_default_unit_rules().await.expect("seed");
 
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/unit_rules");
+    let root = Path::new(hylla_config::source_root::test_package_dir_str())
+        .join("tests/fixtures/unit_rules");
     let mut files = Vec::new();
     sample_files(&root, &mut files);
 

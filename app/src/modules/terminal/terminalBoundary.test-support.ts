@@ -8,6 +8,7 @@
  *   vi.mock("@xterm/addon-webgl", () => import("<path>/terminalBoundary.test-support"));
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { connect, type RemoteConnection } from "@/lib/remote/connection";
 import {
   decodeClientFrame,
@@ -20,8 +21,60 @@ import { FakeNativeLink } from "@/lib/remote/nativeLinkFake.test-support";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
-import { vi } from "vitest";
+import { vi, it as vitestIt } from "vitest";
 import type { RemoteTarget } from "./lib/remote-bridge";
+
+/**
+ * Vitest aborts this signal on timeout but leaves async continuations alive.
+ * Keep their identity so a stale continuation cannot open a fresh terminal
+ * or replace the desktop answer used by the next test.
+ */
+const runningTest = new AsyncLocalStorage<AbortSignal>();
+
+/**
+ * Stops code whose test has ended before it touches a later test. Only code
+ * run by this module's `it` belongs to a test; any other code passes.
+ */
+export function stillItsTest(): void {
+  if (runningTest.getStore()?.aborted)
+    throw new Error("this test has ended; its code stops here");
+}
+
+/** Runs `body` as the code of a test that has ended. */
+export function asEndedTest<T>(body: () => T): T {
+  const ended = new AbortController();
+  ended.abort();
+  return asTestSignal(ended.signal, body);
+}
+
+/** Lets a boundary test abort a suspended continuation without a clock. */
+export function asTestSignal<T>(signal: AbortSignal, body: () => T): T {
+  return runningTest.run(signal, body);
+}
+
+/** A case's values as `it.each` hands them on: a list spread, else as is. */
+type CaseArgs<T> = T extends readonly unknown[] ? [...T] : [T];
+
+type Body<A extends unknown[]> = (...args: A) => void | Promise<void>;
+
+/**
+ * Vitest's `it`, each test's code run as that test's own, so the boundaries
+ * here refuse it once the test has ended.
+ */
+export const it = Object.assign(
+  (name: string, body: Body<[]>, timeout?: number) =>
+    vitestIt(name, ({ signal }) => runningTest.run(signal, body), timeout),
+  {
+    each:
+      <const T>(cases: readonly T[]) =>
+      (name: string, body: Body<CaseArgs<T>>) =>
+        vitestIt.for(cases)(name, (c, { signal }) =>
+          runningTest.run(signal, () =>
+            body(...((Array.isArray(c) ? c : [c]) as CaseArgs<T>)),
+          ),
+        ),
+  },
+);
 
 export type IpcCall = { cmd: string; args: unknown };
 export type IpcAnswer = (cmd: string, args: unknown) => unknown;
@@ -54,7 +107,15 @@ const refuse: IpcAnswer = (cmd) => {
 export class DesktopIpc {
   /** Every command the webview sent, events excluded, in order. */
   readonly calls: IpcCall[] = [];
-  answer: IpcAnswer = refuse;
+  private answering: IpcAnswer = refuse;
+  /** How the desktop answers each command; a test that ended may not change it. */
+  get answer(): IpcAnswer {
+    return this.answering;
+  }
+  set answer(next: IpcAnswer) {
+    stillItsTest();
+    this.answering = next;
+  }
   /** Why the desktop refuses a subscription to `event`; null subscribes. */
   refuseListen: (event: string) => unknown = () => null;
   private readonly heard = new Map<string, number[]>();
@@ -111,7 +172,7 @@ export class DesktopIpc {
         return null;
       }
       case "plugin:event|emit":
-        this.emit(args.event as string, args.payload);
+        this.deliver(args.event as string, args.payload);
         return null;
     }
     const call = { cmd, args: raw };
@@ -122,6 +183,12 @@ export class DesktopIpc {
 
   /** The desktop emitting `event` to this window. */
   emit(event: string, payload: unknown): void {
+    stillItsTest();
+    this.deliver(event, payload);
+  }
+
+  // The page's own emit reaches its listeners whoever's code sent it.
+  private deliver(event: string, payload: unknown): void {
     for (const id of this.heard.get(event) ?? []) {
       internals().runCallback(id, { event, id, payload });
     }
@@ -296,7 +363,6 @@ export class DesktopMirror {
 
   /** One frame of the attached session's stream, as the desktop sends it. */
   send(frame: ServerFrame): void {
-    const id = this.stream();
     const message =
       frame.kind === "output"
         ? frame.data.slice().buffer
@@ -306,8 +372,17 @@ export class DesktopMirror {
             ? { replay: "begin", truncated: frame.truncated }
             : frame.kind === "replay-end"
               ? { replay: "end" }
-              : frame;
-    internals().runCallback(id, { message, index: this.sent++ });
+              : frame.kind === "replay-sizes"
+                ? {
+                    replay: "sizes",
+                    sizes: frame.sizes.map((s) => [s.at, s.cols, s.rows]),
+                  }
+                : frame;
+    this.sendRaw(message);
+  }
+
+  sendRaw(message: unknown): void {
+    internals().runCallback(this.stream(), { message, index: this.sent++ });
   }
 
   /** The desktop ending the attached session's stream. */
@@ -325,7 +400,9 @@ export async function renderPane(props: {
   leafId: number;
   visible?: boolean;
   remote?: RemoteTarget;
+  blocks?: boolean;
 }) {
+  stillItsTest();
   const [{ createElement }, { render }, { ThemeProvider }, { TerminalPane }] =
     await Promise.all([
       import("react"),
@@ -333,13 +410,36 @@ export async function renderPane(props: {
       import("@/modules/theme"),
       import("./TerminalPane"),
     ]);
+  stillItsTest();
+  const remote = props.remote ?? (await phoneMirror());
+  stillItsTest();
   return render(
     createElement(
       ThemeProvider,
       null,
-      createElement(TerminalPane, { visible: true, ...props }),
+      createElement(TerminalPane, { visible: true, ...props, remote }),
     ),
   );
+}
+
+/**
+ * On a phone, the desktop shell a pane shows, since the phone never owns one
+ * (DL-645 item 1): a new shell of the desktop's whose shells answer now,
+ * which `output` and `typed` reach as any shell. Nothing off a phone.
+ */
+async function phoneMirror(): Promise<RemoteTarget | undefined> {
+  const { isPhoneBuild } = await import("@/modules/settings/settingsSheet");
+  if (!isPhoneBuild() || phoneDesktop === null) return undefined;
+  const [{ setLinkStatus }, { desktopSession }] = await Promise.all([
+    import("@/lib/remote/linkStatus"),
+    import("@/modules/sidebar/lib/desktopSession"),
+  ]);
+  stillItsTest();
+  setLinkStatus("live");
+  return {
+    ...desktopSession("iPhone"),
+    sessionId: phoneDesktop.startForPhone(),
+  };
 }
 
 /**
@@ -412,6 +512,24 @@ export function installTerminalHost(): void {
     addEventListener() {},
     removeEventListener() {},
   })) as unknown as typeof window.matchMedia;
+}
+
+/**
+ * Detached xterm grids can leave sheets in this document's style list.
+ * Reconnecting and removing their style owners clears those sheets without
+ * changing the detached grid's shape. Keeping them makes later style reads
+ * pay for terminals that the test already closed.
+ */
+export function dropOrphanedStyleSheets(): void {
+  for (const sheet of [...document.styleSheets]) {
+    const style = sheet.ownerNode;
+    if (!(style instanceof HTMLStyleElement) || style.isConnected) continue;
+    const parent = style.parentNode;
+    const next = style.nextSibling;
+    document.head.append(style);
+    style.remove();
+    parent?.insertBefore(style, next);
+  }
 }
 
 /**
@@ -661,6 +779,9 @@ export function bufferText(term: Terminal): string {
 /** A channel the webview handed the desktop, and how many messages it carried. */
 type Wire = { id: number; sent: number };
 
+/** The desktop whose shells answer now, for a phone's pane to mirror one. */
+let phoneDesktop: DesktopShells | null = null;
+
 /**
  * The desktop's terminal service as the webview reaches it: `pty_open` starts
  * a shell, numbered from `first` on, whose output and exit ride the channels
@@ -679,6 +800,8 @@ export class DesktopShells {
   reattachReply: Record<string, unknown> | null = null;
   private next: number;
   private readonly shells = new Map<number, { data: Wire; exit: Wire }>();
+  /** Shells a phone mirrors, by id: the stream each attach handed over. */
+  private readonly mirrors = new Map<number, Wire>();
 
   constructor(
     private readonly ipc: DesktopIpc,
@@ -687,8 +810,18 @@ export class DesktopShells {
     this.next = first;
   }
 
+  /**
+   * A new shell on the desktop for a phone to mirror: the phone never owns
+   * one (DL-645 item 1), so a phone's pane shows a desktop shell. Its output
+   * and typing go through `output` and `typed` as any shell's do.
+   */
+  startForPhone(): number {
+    return this.next++;
+  }
+
   /** The desktop's answer to every command, its shells' first. */
   answering(other: IpcAnswer = refuse): IpcAnswer {
+    phoneDesktop = this;
     return (cmd, args) => {
       switch (cmd) {
         case "pty_open": {
@@ -696,6 +829,14 @@ export class DesktopShells {
           const id = this.next++;
           this.wire(id, args);
           return id;
+        }
+        case "remote_pty_attach": {
+          const a = args as { id: number; onData: string };
+          this.mirrors.set(a.id, {
+            id: Number(a.onData.slice(CHANNEL_PREFIX.length)),
+            sent: 0,
+          });
+          return { ...ATTACH_REPLY, connection: 1 };
         }
         case "pty_reattach": {
           if (this.reattachReply === null) {
@@ -733,8 +874,16 @@ export class DesktopShells {
     return s;
   }
 
-  /** Shell `pty` printing `text`. */
+  /** Shell `pty` printing `text`, to the page or the phone showing it. */
   output(pty: number, text: string): void {
+    const mirror = this.mirrors.get(pty);
+    if (mirror !== undefined) {
+      internals().runCallback(mirror.id, {
+        message: new TextEncoder().encode(text).buffer,
+        index: mirror.sent++,
+      });
+      return;
+    }
     const wire = this.shell(pty).data;
     internals().runCallback(wire.id, {
       message: new TextEncoder().encode(text).buffer,
@@ -799,11 +948,21 @@ export async function mountSession(
     shell?: boolean;
   } = {},
 ) {
-  const [{ renderHook }, session, pool] = await Promise.all([
+  stillItsTest();
+  const [{ renderHook }, session, pool, { isPhoneBuild }] = await Promise.all([
     import("@testing-library/react"),
     import("./lib/useTerminalSession"),
     import("./lib/rendererPool"),
+    import("@/modules/settings/settingsSheet"),
   ]);
+  // A phone's pane always shows a desktop shell (DL-645 item 1): with a
+  // shell asked for and none named, it mirrors a new one of the desktop's.
+  stillItsTest();
+  const named = remote;
+  if (remote === undefined && shell && isPhoneBuild()) {
+    remote = await phoneMirror();
+  }
+  stillItsTest();
   const ref = { current: container };
   const hook = renderHook(
     (p: { visible: boolean; focused: boolean }) =>
@@ -822,7 +981,7 @@ export async function mountSession(
       Boolean(pool.getSlotForLeaf(leafId)),
     );
   }
-  if (shell && !remote) {
+  if (shell && named === undefined) {
     await until(
       `leaf ${leafId} has no shell yet`,
       () => session.ptyIdForLeaf(leafId) !== null,

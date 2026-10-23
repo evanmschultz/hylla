@@ -138,6 +138,8 @@ pub use harness::{
     SEED_HARNESS_PROFILES, shipped_harness_profiles,
 };
 pub use hylla_sqlite::LockPolicy;
+use hylla_sqlite::contention::RetryCounters;
+pub use hylla_sqlite::contention::RetrySnapshot;
 pub use labels::{
     ATTACHMENT_LIMIT_NAME, ChangeWords, FieldLabel, SETTING_LABELS, SettingLabel, SettingsTab,
     ValueWords, app_json as setting_labels_app_json, bytes_words, days_words, setting_words,
@@ -286,9 +288,57 @@ pub struct SettingsDb {
     /// a read that must outlast a rival's lock rather than report it as a
     /// fault. `None` for a handle opened without a declaration.
     lock_budget: Option<OpenLockBudget>,
+    /// Enrichment claim, release, holder and policy-query observations only.
+    enrichment_claim_retry_counters: RetryCounters,
+}
+
+/// A change token comparable only on one settings handle or its clones.
+///
+/// File commits from other connections and writes through this handle each
+/// invalidate it, including a write that restores the previous value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettingsChangeToken {
+    data_version: i64,
+    total_changes: u64,
 }
 
 impl SettingsDb {
+    /// Samples external commits and this handle's writes in one connection turn.
+    /// Callers sample before their reads and keep the token only after success,
+    /// so a write that races a read remains visible on the next sample.
+    ///
+    /// # Errors
+    /// [`SettingsError::LockRetryExhausted`] when a rival's lock outlasts the
+    /// shared retry budget; other SQLite failures surface without retry.
+    pub async fn change_token(&self) -> Result<SettingsChangeToken, SettingsError> {
+        self.change_token_observed(|_| ()).await
+    }
+
+    async fn change_token_observed<OnRetry>(
+        &self,
+        on_retry: OnRetry,
+    ) -> Result<SettingsChangeToken, SettingsError>
+    where
+        OnRetry: FnMut(u32) + Send + 'static,
+    {
+        self.conn
+            .with_conn(move |conn| {
+                // Both counters belong to one turn, including a fresh sample
+                // after a refusal. No partial token can leave the retry budget.
+                retry::run_in_turn_with_lock_retry(
+                    || {
+                        Ok(SettingsChangeToken {
+                            data_version: conn
+                                .pragma_query_value(None, "data_version", |row| row.get(0))?,
+                            total_changes: conn.total_changes(),
+                        })
+                    },
+                    on_retry,
+                )
+            })
+            .await
+    }
+
     /// Opens (creating if absent) the `settings.db` at `path` and migrates it
     /// up to [`SCHEMA_VERSION`]. Idempotent across re-opens: an already-current
     /// file is left untouched; a file newer than this build fails loudly
@@ -303,6 +353,7 @@ impl SettingsDb {
         Ok(Self {
             conn,
             lock_budget: None,
+            enrichment_claim_retry_counters: RetryCounters::default(),
         })
     }
 
@@ -340,6 +391,7 @@ impl SettingsDb {
         Ok(Self {
             conn,
             lock_budget: Some(budget),
+            enrichment_claim_retry_counters: RetryCounters::default(),
         })
     }
 
@@ -354,6 +406,7 @@ impl SettingsDb {
         Ok(Self {
             conn,
             lock_budget: None,
+            enrichment_claim_retry_counters: RetryCounters::default(),
         })
     }
 
@@ -362,7 +415,27 @@ impl SettingsDb {
         Self {
             conn,
             lock_budget: None,
+            enrichment_claim_retry_counters: RetryCounters::default(),
         }
+    }
+
+    /// Cumulative enrichment claim, release, holder and policy-query retries.
+    ///
+    /// This is not a database-wide count: opens, migrations and other settings
+    /// operations are excluded, as are SQLite's internal busy waits. Clones share
+    /// counts; independently opened handles do not. Concurrent snapshots are not
+    /// one atomic sample.
+    #[must_use]
+    pub fn lock_retry_snapshot(&self) -> RetrySnapshot {
+        self.enrichment_claim_retry_counters.snapshot()
+    }
+
+    /// Cumulative dispatches through the settings connection's `query` route.
+    /// Excludes raw `with_conn` SQL, writes and change-token probes. Clones share
+    /// counts; independent opens do not. Saturates at `u64::MAX`.
+    #[must_use]
+    pub fn connection_query_count(&self) -> u64 {
+        self.conn.query_count()
     }
 
     /// Borrows the underlying connection (crate-internal repo modules only).
@@ -378,6 +451,59 @@ impl SettingsDb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn change_token_retries_after_an_actual_refusal_and_samples_the_released_commit() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let db = SettingsDb::open(&path).await.expect("open settings");
+        db.conn()
+            .busy_timeout(std::time::Duration::ZERO)
+            .await
+            .expect("no driver lock wait");
+        let holder = rusqlite::Connection::open(path.as_std_path()).expect("independent holder");
+        holder
+            .busy_timeout(std::time::Duration::ZERO)
+            .expect("no holder lock wait");
+        let mode: String = holder
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .expect("journal mode");
+        assert_eq!(mode, "delete", "the probe requires rollback journaling");
+        holder
+            .execute_batch("CREATE TABLE token_retry_control (value INTEGER NOT NULL)")
+            .expect("prepare committed-write control");
+        let before = db.change_token().await.expect("unlocked token");
+        let counts_before = db.lock_retry_snapshot();
+        let queries_before = db.connection_query_count();
+        holder
+            .execute_batch("BEGIN EXCLUSIVE; INSERT INTO token_retry_control VALUES (1)")
+            .expect("hold an exclusive write until the token read is refused");
+
+        let refusals = Arc::new(AtomicU32::new(0));
+        let observed = Arc::clone(&refusals);
+        let after = db
+            .change_token_observed(move |attempt| {
+                assert_eq!(attempt, 1, "release follows the first actual lock refusal");
+                observed.fetch_add(1, Ordering::Relaxed);
+                holder.execute_batch("COMMIT").expect("release and commit");
+            })
+            .await
+            .expect("the fresh sample succeeds after the rival commits");
+
+        assert_eq!(refusals.load(Ordering::Relaxed), 1);
+        assert_ne!(after, before, "the retried sample sees the external commit");
+        assert_eq!(db.change_token().await.expect("stable token"), after);
+        assert_eq!(db.lock_retry_snapshot(), counts_before);
+        assert_eq!(db.connection_query_count(), queries_before);
+        db.setting_set("token-local-control", &serde_json::json!(1))
+            .await
+            .expect("write through the sampled handle");
+        assert_ne!(db.change_token().await.expect("local write token"), after);
+    }
 
     /// A fresh open migrates through every step to
     /// `user_version = SCHEMA_VERSION`, creating all base + trust + event-log +

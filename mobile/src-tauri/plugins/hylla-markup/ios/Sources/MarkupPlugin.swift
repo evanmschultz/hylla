@@ -5,6 +5,7 @@ import PencilKit
 import Tauri
 import UIKit
 import UniformTypeIdentifiers
+import WebKit
 
 struct OpenArgs: Decodable {
   let path: String
@@ -28,6 +29,12 @@ class MarkupPlugin: Plugin {
   private var pending: Invoke?
   private var saved = 0
   private var failures: [String] = []
+
+  /// The one native plugin the phone app registers, so it is the one told when the webview is
+  /// made: the launch colour is held there, before the first page paints (`LaunchColour.swift`).
+  override func load(webview: WKWebView) {
+    holdLaunchColour(on: webview)
+  }
 
   @objc public func open(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(OpenArgs.self)

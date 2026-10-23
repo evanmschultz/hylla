@@ -164,7 +164,7 @@ pub struct MintedEdges {
     pub canonical: Edge,
     /// When a human-curated edge already existed and the candidate lost,
     /// the candidate is not discarded outright — it is retained here as a
-    /// lower-confidence secondary record (SPEC §7: "the LLM result [is]
+    /// lower-confidence secondary record (SPEC §7: "the LLM result \[is\]
     /// stored as a lower-confidence candidate", never silently dropped).
     pub demoted_candidate: Option<Edge>,
 }

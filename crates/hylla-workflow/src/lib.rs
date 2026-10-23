@@ -3,7 +3,7 @@
 //! Foundation — the parts everything downstream contracts against:
 //! - [`def`] — the serde-JSON DAG types ([`WorkflowDefinition`]/[`Graph`]/[`Node`])
 //!   + byte-stable round-trip + canonical-JSON `input_hash`/`content_hash`.
-//! - [`validate`] — the static per-delta validator (typed `{code,path,message}`).
+//! - [`mod@validate`] — the static per-delta validator (typed `{code,path,message}`).
 //! - [`selector`] — lexically-scoped step [`Selector`]s + `step_key` instancing.
 //!
 //! Runtime observation:
@@ -46,7 +46,7 @@
 //!
 //! Persistence deliberately RIDES the existing `hylla-settings` repos (the
 //! `workflow_defs` JSON envelope + the `workflow_events` append-only log), so no
-//! schema is duplicated. [`WorkflowDefinition::persist`]/[`load`] serialize the
+//! schema is duplicated. [`WorkflowDefinition::persist`]/[`load`](WorkflowDefinition::load) serialize the
 //! typed DAG; [`EventEmitter`] appends/streams events through that log.
 
 pub mod audit_agent;
@@ -117,7 +117,7 @@ pub enum WorkflowPersistError {
     /// version skew or corruption, surfaced loudly rather than coerced.
     #[error("workflow definition (de)serialization failed: {0}")]
     Json(#[from] serde_json::Error),
-    /// The def failed static [`validate`] — persist refuses to write it; load
+    /// The def failed static [`fn@validate`] — persist refuses to write it; load
     /// refuses to hand back an invalid stored def. Carries every typed
     /// [`ValidationError`] so the FE/MCP editor pins each to its `path`.
     #[error("workflow definition failed validation ({} violations)", .0.len())]
@@ -188,7 +188,7 @@ impl WorkflowDefinition {
     /// Upserts this definition into `settings.db` (via the `workflow_defs` repo)
     /// AFTER passing the two write gates — nothing is written on reject.
     ///
-    /// Gates (fail-loud, in order): (1) static [`validate`] → [`Invalid`] on any
+    /// Gates (fail-loud, in order): (1) static [`fn@validate`] → [`Invalid`] on any
     /// violation; (2) `schema_version` must equal [`DEFINITION_SCHEMA_VERSION`] →
     /// [`SchemaVersionMismatch`] otherwise. Only then does the typed DAG
     /// serialize to the repo's JSON `definition` column.
@@ -220,7 +220,7 @@ impl WorkflowDefinition {
     /// row's indexed columns are discarded by the naive path, so a tampered
     /// envelope would slip through) → `schema_version` ==
     /// [`DEFINITION_SCHEMA_VERSION`] ([`SchemaVersionMismatch`]) → static
-    /// [`validate`] ([`Invalid`]). A stored def that no longer parses/validates
+    /// [`fn@validate`] ([`Invalid`]). A stored def that no longer parses/validates
     /// is surfaced, never coerced.
     ///
     /// [`Json`]: WorkflowPersistError::Json
@@ -248,7 +248,7 @@ impl WorkflowDefinition {
     /// user wrote in terms of composites (`judge`, `fusion`, their own).
     ///
     /// Resolution is the ONLY difference from [`Self::load`]: the same envelope /
-    /// schema-version / [`validate`] gates then run over the LOWERED graph, so a
+    /// schema-version / [`fn@validate`] gates then run over the LOWERED graph, so a
     /// composite cannot smuggle past a check the executable form must pass. An
     /// unresolvable reference is [`WorkflowPersistError::Composite`] — nothing is
     /// returned, so nothing spawns.
@@ -349,7 +349,7 @@ impl WorkflowDefinition {
     }
 
     /// The shared read gates: envelope-vs-body agreement → schema version →
-    /// static [`validate`]. Single-sourced so the declaration path cannot drift
+    /// static [`fn@validate`]. Single-sourced so the declaration path cannot drift
     /// into a weaker check than the executable path.
     fn gate(env_id: String, env_schema: i64, def: Self) -> Result<Self, WorkflowPersistError> {
         if env_id != def.id {

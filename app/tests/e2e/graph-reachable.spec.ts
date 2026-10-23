@@ -1,7 +1,7 @@
-import { expect, type Page, test } from "@playwright/test";
-
+import type { Page } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
 import { openCommandPalette } from "./palette";
+import { expect, test } from "./strict-page";
 import {
   GRAPH_ROUTES,
   installTauriShellBridge,
@@ -46,9 +46,6 @@ test.describe("the graph is reachable from the app's first screen", () => {
     test.setTimeout(180_000);
     await installTauriShellBridge(page, BACKEND, {});
 
-    // No console-error assertion here, unlike the sibling below: this test owns
-    // the graph button, and `keyring-toast.spec.ts` owns a quiet first-screen
-    // console. Asserting it twice would put the same failure on two tests.
     await page.goto(FIRST_SCREEN);
 
     // The identity and the next action, both in the welcome pane. The sidebar's

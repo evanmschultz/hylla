@@ -5,11 +5,11 @@
 //!
 //! This crate is the sole reader of persisted declarations (`Cargo.toml:21-22`). `hylla-harness`
 //! may not read `hylla-settings`, so the body a user wrote through the prompt-admin surface can
-//! only reach [`SpawnInputs::task_text`] through a caller sitting above both — this module.
+//! only reach [`SpawnInputs::task_text`](crate::routes::SpawnInputs::task_text) through a caller sitting above both — this module.
 //!
 //! # Why the body is delivered VERBATIM
 //!
-//! [`SpawnInputs::task_text`] is TRUSTED instruction text by contract (`routes.rs` field docs),
+//! [`SpawnInputs::task_text`](crate::routes::SpawnInputs::task_text) is TRUSTED instruction text by contract (`routes.rs` field docs),
 //! and the ⟪HYLLA_DATA⟫ fence that wraps UNTRUSTED upstream data is applied downstream, at
 //! `hylla_harness::workflow`'s prompt composition, from the canonical `hylla_llm` definition.
 //! Substituting or re-fencing here would fork that contract into a second site.

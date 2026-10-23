@@ -111,3 +111,6 @@ paragraph.
   fully-planned spec'd features get their designed structure completely; traits-as-ports ONLY at
   real seams (≥2 impls existing or SPEC-planned: storage, LLM, parser); fail-loud ALWAYS (no
   silent precedence/shadowing/default-coercion); always lean clean + consistent end-states.
+- **A THROWAWAY CLAUDE CODE SESSION STARTED TO TEST HYLLA IS ENDED, AND ITS TRANSCRIPT DELETED,
+  WHEN THE TEST ENDS.** Such sessions show in the developer's claude.ai and can hold secrets.
+  *Broken if: a test session or its transcript is left behind after its test.*

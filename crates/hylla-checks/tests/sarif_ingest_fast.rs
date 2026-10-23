@@ -28,7 +28,7 @@ fn artifact() -> ArtifactRef {
 fn load_findings(fixture_name: &str) -> Vec<hylla_findings::Finding> {
     let path = format!(
         "{}/../hylla-findings/tests/fixtures/{fixture_name}",
-        env!("CARGO_MANIFEST_DIR")
+        std::env::var("CARGO_MANIFEST_DIR").expect("runtime test package")
     );
     let bytes = std::fs::read_to_string(&path)
         .unwrap_or_else(|err| panic!("fixture {path} must be readable: {err}"));

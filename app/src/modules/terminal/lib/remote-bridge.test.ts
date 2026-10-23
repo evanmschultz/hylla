@@ -32,6 +32,7 @@ function handlers(): RemoteHandlers & { order: string[] } {
     ),
     onSize: vi.fn((c: number, r: number) => order.push(`size:${c}x${r}`)),
     onReplayBegin: vi.fn((t: boolean) => order.push(`replay-begin:${t}`)),
+    onReplaySizes: vi.fn(() => order.push("replay-sizes")),
     onReplayEnd: vi.fn(() => order.push("replay-end")),
     onClose: vi.fn(),
   };

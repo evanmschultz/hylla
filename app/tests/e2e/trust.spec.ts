@@ -1,5 +1,6 @@
-import { expect, type Page, type TestInfo, test } from "@playwright/test";
+import type { Page, TestInfo } from "@playwright/test";
 import { BACKEND_ADDR, backendRoute } from "./backend";
+import { expect, test } from "./strict-page";
 import { installTauriShellBridge, TRUST_ROUTES } from "./tauri-shell-bridge";
 
 /**

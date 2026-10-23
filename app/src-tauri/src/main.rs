@@ -3,14 +3,12 @@
 
 fn main() -> std::process::ExitCode {
     let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
-    // The app started itself as the terminal-session daemon, which must never
-    // open a window or read the app's state: it only serves its socket.
+    // An older build's terminal-session daemon restarting this executable to
+    // hand its terminals over; it must never open a window or read the app's
+    // state. The daemon itself runs as its own program, `hylla-sessions`.
     #[cfg(unix)]
-    if argv
-        .get(1)
-        .is_some_and(|a| a == hylla_sessions::serve::APP_ARG)
-    {
-        return hylla_sessions::serve::main_from(argv.into_iter().skip(1));
+    if let Some(code) = hylla_sessions::serve::app_entry(&argv) {
+        return code;
     }
     // First, before any window: an agent this app spawned launched it as its lagom gate or as the
     // MCP server behind that gate, and stdout is that agent's JSON-RPC channel from the first byte.

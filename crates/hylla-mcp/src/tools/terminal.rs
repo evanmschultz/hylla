@@ -105,9 +105,9 @@ pub struct TerminalListOutput {
     /// The terminal service: its socket, one per data root, so two Hylla apps
     /// on one machine never list each other's terminals.
     pub service: String,
-    /// False when no service is running on that socket: the desktop app on
-    /// this data root has opened no terminal since the machine started, so
-    /// there are none.
+    /// False when no service is running on that socket, so there are no
+    /// terminals: none ever ran, or the one that ran stopped and its
+    /// terminals ended with it.
     pub service_running: bool,
     pub terminals: Vec<TerminalDto>,
     pub other_sessions: Vec<OtherSessionDto>,

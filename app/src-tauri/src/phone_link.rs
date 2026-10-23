@@ -702,20 +702,6 @@ mod tests {
         }
     }
 
-    /// A phone's own terminal goes deaf when its link drops, and taking its
-    /// output back starts nothing, so no command list may withhold it.
-    #[test]
-    fn an_empty_command_list_still_lets_a_phone_take_its_own_terminals_output_back() {
-        let cascade = cascade(&on("127.0.0.1:4960"), root()).expect("valid");
-        assert!(
-            commands(&cascade)
-                .split(',')
-                .any(|c| c == "remote_pty_reattach"),
-            "{}",
-            commands(&cascade)
-        );
-    }
-
     /// A fresh phone paints the desktop's terminals in the desktop's theme,
     /// so reading it needs no declaration; changing it still does.
     #[test]
@@ -729,6 +715,19 @@ mod tests {
                 has("theme_authority_mutate")
             ),
             (true, false)
+        );
+    }
+
+    /// A phone names its computer from the first screen after pairing (DL-686
+    /// item 3), whatever the list holds: refused the name, it would call the
+    /// computer a second way until a list that grants it.
+    #[test]
+    fn an_empty_command_list_lets_the_phone_name_the_computer() {
+        let cascade = cascade(&on("127.0.0.1:4960"), root()).expect("valid");
+        assert!(
+            commands(&cascade).split(',').any(|c| c == "desktop_name"),
+            "{}",
+            commands(&cascade)
         );
     }
 
@@ -749,6 +748,7 @@ mod tests {
             "secrets_get",
             "secrets_get_all",
             "pty_detach_all",
+            "pty_shells_read",
             "pty_reap_unclaimed",
             "pty_reattach",
             "open_settings_window",

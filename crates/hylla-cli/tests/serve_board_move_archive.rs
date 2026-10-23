@@ -159,6 +159,173 @@ fn create(data_dir: &Path, key: &str, parent: Option<&str>) -> Value {
     ok(data_dir, "hylla_card_create", args)
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn move_replies_distinguish_the_actor_from_the_card_version_writer() {
+    for (writer, mover) in [(ORCH, "planner"), ("planner", ORCH)] {
+        let env = env();
+        for key in ["target", "peer"] {
+            ok(
+                &env.data_dir,
+                "hylla_card_create",
+                json!({
+                    "card_id": key, "author": writer, "column": "backlog",
+                    "title": key, "body": "b"
+                }),
+            );
+        }
+        let mut cascade = hylla_config::Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+                .expect("defaults"),
+        );
+        cascade.push(hylla_config::Layer::from_pairs(std::iter::once((
+            "HYLLA_DATA_DIR".to_owned(),
+            env.data_dir.to_str().expect("utf8").to_owned(),
+        ))));
+        let dirs = hylla_config::resolve_data_dirs(&cascade, None).expect("dirs");
+        let work = hylla_work::WorkGraph::open(&dirs, &cascade)
+            .await
+            .expect("work.db");
+        let id = work
+            .id_for(hylla_work::WorkNodeKind::Card, "target")
+            .expect("id");
+        let mut version = work.node(&id).await.expect("card").uuid;
+        let mut version_writer = writer;
+        for (column, position, changed, versions) in [
+            ("backlog", Some(0), true, false),
+            ("backlog", Some(0), false, false),
+            ("ready", None, true, true),
+            ("backlog", Some(1), true, true),
+            ("backlog", Some(0), true, false),
+            ("backlog", Some(0), false, false),
+            ("backlog", None, false, false),
+        ] {
+            let before = work.head().await.expect("before");
+            let out = ok(
+                &env.data_dir,
+                "hylla_card_move",
+                json!({
+                    "card_key": "target", "author": mover, "column": column, "position": position
+                }),
+            );
+            assert_eq!(out["actor"], json!(mover), "{out}");
+            assert_eq!(out["changed"], json!(changed), "{out}");
+            let head = work.head().await.expect("after");
+            let card = head.node(&id).expect("card");
+            assert_eq!(out["author"], json!(card.author.as_str()), "{out}");
+            assert_eq!(out["version"], json!(card.uuid.to_string()), "{out}");
+            if versions {
+                version_writer = mover;
+            }
+            assert_eq!(card.author.as_str(), version_writer);
+            assert_eq!(
+                card.uuid != version,
+                versions,
+                "only a column change versions the card"
+            );
+            version = card.uuid;
+            if !changed {
+                assert_eq!(before.at(), head.at(), "a true no-op writes no work rows");
+            }
+            let settings = hylla_settings::SettingsDb::open(&dirs.settings_db.path)
+                .await
+                .expect("settings.db");
+            let names = settings.board_names().await.expect("names");
+            let mover = names.current(mover);
+            let stored_writer = names.current(version_writer);
+            let mover_id = match settings.board_identity(mover).await.expect("identity") {
+                Some(identity) => identity.uuid,
+                None => settings
+                    .setting_get(&format!(
+                        "{}{mover}",
+                        hylla_settings::BOARD_AUTHOR_KEY_PREFIX
+                    ))
+                    .await
+                    .expect("read mover")
+                    .expect("registered mover")
+                    .value["uuid"]
+                    .as_str()
+                    .expect("mover uuid")
+                    .to_owned(),
+            };
+            let author_id = mover_id.as_str();
+            let writer_id = match settings
+                .board_identity(stored_writer)
+                .await
+                .expect("identity")
+            {
+                Some(identity) => identity.uuid,
+                None => settings
+                    .setting_get(&format!(
+                        "{}{stored_writer}",
+                        hylla_settings::BOARD_AUTHOR_KEY_PREFIX
+                    ))
+                    .await
+                    .expect("read writer")
+                    .expect("registered writer")
+                    .value["uuid"]
+                    .as_str()
+                    .expect("writer uuid")
+                    .to_owned(),
+            };
+            assert_eq!(card.author.id(), Some(writer_id.as_str()));
+            let lines: Vec<_> = head
+                .sources_into(&id, hylla_work::WorkEdgeKind::On)
+                .into_iter()
+                .map(|id| head.node(&id).expect("entry"))
+                .filter(|n| n.change.is_some())
+                .collect();
+            for line in lines {
+                assert_eq!(
+                    (names.current(line.author.as_str()), line.author.id()),
+                    (mover, Some(author_id))
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn archived_same_column_moves_ignore_positions_without_writes() {
+    let env = env();
+    create(&env.data_dir, "archived", None);
+    create(&env.data_dir, "peer", None);
+    let archived = ok(
+        &env.data_dir,
+        "hylla_card_archive",
+        json!({"card_key": "archived", "author": ORCH}),
+    );
+    let mut cascade = hylla_config::Cascade::new();
+    cascade.push(
+        hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML).expect("defaults"),
+    );
+    cascade.push(hylla_config::Layer::from_pairs(std::iter::once((
+        "HYLLA_DATA_DIR".to_owned(),
+        env.data_dir.to_str().expect("utf8").to_owned(),
+    ))));
+    let dirs = hylla_config::resolve_data_dirs(&cascade, None).expect("dirs");
+    let work = hylla_work::WorkGraph::open(&dirs, &cascade)
+        .await
+        .expect("work.db");
+    let before = work.high_water().await.expect("before");
+    let stored = board(&env.data_dir, true);
+    for position in [None, Some(0), Some(1), Some(999)] {
+        let out = ok(
+            &env.data_dir,
+            "hylla_card_move",
+            json!({"card_key": "archived", "author": "planner",
+                "column": "backlog", "position": position}),
+        );
+        assert_eq!(out["actor"], json!("planner"), "{out}");
+        assert_eq!(out["changed"], json!(false), "{out}");
+        assert_eq!(out["author"], archived["author"], "{out}");
+        assert_eq!(out["version"], archived["version"], "{out}");
+        assert_eq!(out["archived"], json!(true), "{out}");
+        assert_eq!(work.high_water().await.expect("after"), before);
+        assert_eq!(board(&env.data_dir, true), stored);
+    }
+}
+
 /// `tool`'s listed description is its generated doc; a tool that takes a
 /// column adds the person's columns as they are now (DL-574 item 5), and
 /// nothing else.
@@ -190,6 +357,20 @@ fn the_board_writes_are_listed_with_their_generated_docs() {
             .find(|t| t["name"] == json!(name))
             .unwrap_or_else(|| panic!("{name} not listed"));
         assert_generated_doc(name, tool);
+        if name == "hylla_card_move" {
+            let schema = &tool["outputSchema"];
+            for field in ["actor", "changed", "author", "version"] {
+                assert!(
+                    schema["required"]
+                        .as_array()
+                        .expect("required")
+                        .contains(&json!(field)),
+                    "{schema}"
+                );
+            }
+            assert_eq!(schema["properties"]["actor"]["type"], json!("string"));
+            assert_eq!(schema["properties"]["changed"]["type"], json!("boolean"));
+        }
         let props = tool["inputSchema"]["properties"]
             .as_object()
             .expect("props");
@@ -202,6 +383,80 @@ fn the_board_writes_are_listed_with_their_generated_docs() {
             props.contains_key("card_key") || name == "hylla_board_column_change",
             "{name} names its card card_key"
         );
+    }
+}
+
+#[test]
+fn generated_batch_schema_requires_move_metadata_but_keeps_archive_compatible() {
+    let env = env();
+    create(&env.data_dir, "schema-card", None);
+    let listed = serve(&env.data_dir, &[], &[("tools/list", json!({}))]).remove(0);
+    let tool = listed["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .find(|tool| tool["name"] == json!("hylla_board_batch"))
+        .expect("batch listed");
+    let schema = &tool["outputSchema"];
+    let resolve = |node: &Value| {
+        if let Some(reference) = node["$ref"].as_str() {
+            schema
+                .pointer(reference.strip_prefix('#').expect("local ref"))
+                .expect("schema reference")
+                .clone()
+        } else {
+            node.clone()
+        }
+    };
+    let outcome = resolve(&schema["properties"]["items"]["items"]);
+    let result = resolve(&outcome["properties"]["result"]);
+    let arms: Vec<Value> = result["anyOf"]
+        .as_array()
+        .expect("untagged result alternatives")
+        .iter()
+        .map(resolve)
+        .flat_map(|arm| {
+            if let Some(nested) = arm["anyOf"].as_array() {
+                nested.iter().map(resolve).collect::<Vec<_>>()
+            } else {
+                vec![arm]
+            }
+        })
+        .collect();
+    let move_arm = arms
+        .iter()
+        .find(|arm| arm["properties"].get("actor").is_some())
+        .unwrap_or_else(|| panic!("move result arm: {arms:?}"));
+    for field in ["actor", "changed", "author", "version"] {
+        assert!(
+            move_arm["required"]
+                .as_array()
+                .expect("required")
+                .contains(&json!(field)),
+            "{move_arm}"
+        );
+    }
+    assert_eq!(move_arm["properties"]["actor"]["type"], json!("string"));
+    assert_eq!(move_arm["properties"]["changed"]["type"], json!("boolean"));
+    let archive_arm = arms
+        .iter()
+        .find(|arm| {
+            arm["properties"].get("archived").is_some() && arm["properties"].get("actor").is_none()
+        })
+        .expect("archive retains its state result arm");
+    let out = ok(
+        &env.data_dir,
+        "hylla_board_batch",
+        json!({"author": ORCH, "items": [{"op": "archive", "card_key": "schema-card"}]}),
+    );
+    let archived = &out["items"][0]["result"];
+    assert_eq!(out["items"][0]["status"], json!("landed"));
+    assert_eq!(archived["archived"], json!(true));
+    assert!(archived.get("actor").is_none());
+    assert!(archived.get("changed").is_none());
+    for field in archive_arm["required"].as_array().expect("required") {
+        let field = field.as_str().expect("field name");
+        assert!(archived.get(field).is_some(), "missing {field}: {out}");
     }
 }
 

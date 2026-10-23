@@ -1843,3 +1843,67 @@ async fn every_upstream_the_run_starts_runs_under_the_data_dir_not_the_cwd() {
         "the run wrote into its start dir: {left:?}"
     );
 }
+
+/// GUARD. A run that is DRIVEN to its end but whose audit report cannot be recorded is refused,
+/// and the refusal names the run and the disposition it reached: told only "failed", an operator
+/// would run finished work again. audit.db refuses a second report for one run, so a row placed
+/// before the command makes the finished drive's audit fail. The report already there is left
+/// as it was.
+///
+/// The event log is the half that says the run was driven, so the refusal is graded on a run
+/// that really happened, not on one refused before it started.
+#[tokio::test]
+async fn a_driven_run_whose_audit_fails_is_refused_naming_the_run_and_its_disposition() {
+    let sandbox = Sandbox::new();
+    let settings = sandbox.settings().await;
+    declared()
+        .persist(&settings)
+        .await
+        .expect("declare the workflow");
+    declare_prompts(&settings).await;
+    declare_stub_route(&sandbox, &settings).await;
+    drop(settings);
+    let minted = mint(&sandbox).await;
+    let placed = hylla_audit::WorkflowAudit {
+        workflow_run_id: WF_ID.to_owned(),
+        workflow_id: WF_ID.to_owned(),
+        created_ms: 1,
+        report_json: r#"{"placed":"before the run"}"#.to_owned(),
+    };
+    sandbox
+        .audit()
+        .await
+        .record_workflow_audit(&placed)
+        .await
+        .expect("place the row");
+
+    let output = sandbox.run_workflow(&minted.token);
+
+    let stdout = String::from_utf8(output.stdout).expect("stdout is utf8");
+    let stderr = String::from_utf8(output.stderr).expect("stderr is utf8");
+    assert!(
+        !output.status.success(),
+        "a run whose audit was not recorded must not succeed: stdout={stdout:?}"
+    );
+    assert!(
+        !events_for(&sandbox, WF_ID).await.is_empty(),
+        "the run was refused before it was driven, so this grades nothing: {stderr:?}"
+    );
+    for needle in [WF_ID, "Completed", "audit report was not"] {
+        assert!(
+            stderr.contains(needle),
+            "the refusal does not name {needle:?}: {stderr:?}"
+        );
+    }
+    let kept = sandbox
+        .audit()
+        .await
+        .workflow_audit(WF_ID)
+        .await
+        .expect("read the run's report")
+        .expect("the placed report is still there");
+    assert_eq!(
+        kept.report_json, placed.report_json,
+        "the placed report was overwritten"
+    );
+}

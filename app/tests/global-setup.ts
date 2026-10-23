@@ -1,16 +1,16 @@
 import { execFileSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import path from "node:path";
-
 import type { FullConfig } from "@playwright/test";
-
+import { workWrites } from "./e2e/work-writes";
 import {
   type CargoBinary,
   DEVSERVER,
   KANBAN_DEMO,
   pinnedBinary,
 } from "./e2e-bins";
-import { workWrites } from "./e2e/work-writes";
+import { fixtureFailure } from "./fixture-bound";
+import { ViteWarmupOwner } from "./vite-warm-entry";
 
 /**
  * Per-stream ceiling on the seeder's captured output.
@@ -129,23 +129,56 @@ function runPinned(
  * @returns the global teardown: it removes the run's pinned binaries, which are
  * large and are no evidence of anything once the run is over.
  */
-export default function globalSetup(_config: FullConfig): () => void {
+export default async function globalSetup(
+  config: FullConfig,
+): Promise<() => void> {
   const binDir = process.env.HYLLA_E2E_BIN_DIR;
   const teardown = () => {
     if (binDir) rmSync(binDir, { recursive: true, force: true });
   };
   const settingsDb = process.env.HYLLA_SETTINGS_DB;
   const workDb = process.env.HYLLA_WORK_DB;
-  if (!settingsDb || !workDb) return teardown;
-  runSeeder(
-    "kanban seed",
-    settingsDb,
-    workDb,
-    path.resolve(process.cwd(), ".."),
-  );
-  // One `hylla serve` opened and closed here, before the workers fork: the
-  // first open of the data dir's settings.db seeds its shipped rows, and
-  // several serves doing that at once collide on the rows' unique key.
-  workWrites([]);
-  return teardown;
+  try {
+    if (settingsDb && workDb) {
+      runSeeder(
+        "kanban seed",
+        settingsDb,
+        workDb,
+        path.resolve(process.cwd(), ".."),
+      );
+      // Concurrent first opens can collide while seeding shipped settings rows.
+      workWrites([]);
+    }
+    const origins = new Set(
+      config.projects.map((project) => project.use.baseURL),
+    );
+    const warmup = new ViteWarmupOwner();
+    let failure: unknown;
+    try {
+      for (const origin of origins) {
+        if (!origin)
+          throw new Error("Vite warm-entry needs the project's baseURL");
+        await warmup.warm(origin);
+      }
+    } catch (error) {
+      failure = error;
+    }
+    try {
+      await warmup.close();
+    } catch (error) {
+      failure =
+        failure === undefined
+          ? error
+          : new AggregateError(
+              [failure, error],
+              "Vite setup and owner cleanup failed",
+            );
+    }
+    if (failure !== undefined)
+      throw fixtureFailure("Vite setup failed", failure);
+    return teardown;
+  } catch (error) {
+    teardown();
+    throw error;
+  }
 }

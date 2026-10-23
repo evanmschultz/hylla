@@ -11,6 +11,7 @@ import {
   pickCard,
   RELAUNCH_FILE,
   shot,
+  shownLinks,
 } from "./links-relaunch";
 import type { WebDriver } from "./webdriver";
 
@@ -43,9 +44,11 @@ describe.skipIf(!declaredFor("after"))(
           ),
         30_000,
       );
-      expect(kept).toBe(
-        `Kept: [Kept through a relaunch ${made.stamp}](./ref/r1)`,
-      );
+      // The box shows the kept link as its words, marked, as before the quit.
+      expect(kept).toBe(`Kept: Kept through a relaunch ${made.stamp}`);
+      expect(await shownLinks(wd)).toEqual([
+        `Kept through a relaunch ${made.stamp}`,
+      ]);
       expect(await keptLinks(wd, made.host)).toEqual([["r1", made.first]]);
       await shot(wd, "1-draft-back");
       await wd.type((await wd.find(BOX)) as string, " and ");
@@ -55,8 +58,12 @@ describe.skipIf(!declaredFor("after"))(
         BOX,
       );
       expect(both).toBe(
-        `Kept: [Kept through a relaunch ${made.stamp}](./ref/r1) and [Picked after a relaunch ${made.stamp}](./ref/r2)`,
+        `Kept: Kept through a relaunch ${made.stamp} and Picked after a relaunch ${made.stamp}`,
       );
+      expect(await shownLinks(wd)).toEqual([
+        `Kept through a relaunch ${made.stamp}`,
+        `Picked after a relaunch ${made.stamp}`,
+      ]);
       await shot(wd, "2-new-key");
       await wd.click(
         await wd
@@ -92,11 +99,15 @@ describe.skipIf(!declaredFor("after"))(
               };
             }
           ).free_card.comments.find((x) => x.body.startsWith("Kept: "));
-          return c?.links ?? null;
+          return c?.links ? { body: c.body, links: c.links } : null;
         },
         30_000,
       );
-      expect(sent).toEqual([
+      // The text sent keeps both links the box showed as words.
+      expect(sent.body).toBe(
+        `Kept: [Kept through a relaunch ${made.stamp}](./ref/r1) and [Picked after a relaunch ${made.stamp}](./ref/r2)`,
+      );
+      expect(sent.links).toEqual([
         { key: "r1", target: { kind: "card", id: made.first } },
         { key: "r2", target: { kind: "card", id: made.second } },
       ]);

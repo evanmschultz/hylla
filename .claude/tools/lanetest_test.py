@@ -11,6 +11,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -52,20 +53,32 @@ atexit.register(cleanup)
 
 
 class FakeSim:
-    """simctl with a fixed device list; records every argv."""
+    """simctl with a device list a delete shrinks, and `ps` listing only `companions`, as
+    (pid, udid) idb_companion processes; records every argv. A device's udid is `U-<name>`
+    unless `udids` names a real-looking one, which an idb_companion argv needs."""
 
-    def __init__(self, names):
+    def __init__(self, names, companions=(), udids=None):
+        udids = udids or {}
         self.devices = {"com.apple.CoreSimulator.SimRuntime.iOS-26-4": [
-            {"name": n, "udid": f"U-{n}", "state": "Booted" if n.startswith("Dev Phone") else "Shutdown",
+            {"name": n, "udid": udids.get(n, f"U-{n}"),
+             "state": "Booted" if n.startswith("Dev Phone") else "Shutdown",
              "isAvailable": True} for n in names]}
+        self.companions = list(companions)
         self.calls = []
 
     def __call__(self, argv):
         self.calls.append(list(argv))
         if argv[:4] == ["xcrun", "simctl", "list", "devices"]:
             return (0, json.dumps({"devices": self.devices}), "")
-        if argv[:3] in (["xcrun", "simctl", "shutdown"], ["xcrun", "simctl", "delete"]):
+        if argv[:3] == ["xcrun", "simctl", "delete"]:
+            for runtime, devs in self.devices.items():
+                self.devices[runtime] = [d for d in devs if d["udid"] != argv[3]]
             return (0, "", "")
+        if argv[:3] == ["xcrun", "simctl", "shutdown"]:
+            return (0, "", "")
+        if argv[:2] == ["ps", "-Ao"]:
+            return (0, "".join(f"{pid} /usr/local/bin/idb_companion --udid {udid} --grpc-port 0\n"
+                               for pid, udid in self.companions), "")
         return (1, "", f"unexpected {argv}")
 
     def deleted(self):
@@ -117,6 +130,41 @@ def release_stops_exactly_its_own():
         fail("release deleted a prefix-sibling lane's test dir")
     if sim.deleted() != [f"U-cas-sim-probe-{DEAD}"]:
         fail(f"release deleted simulators {sim.deleted()}, not exactly the dead-owner cas-sim-probe")
+
+
+def release_stops_companions_of_deleted_sims():
+    """idb leaves one idb_companion per simulator it drove, reparented to launchd; once the
+    simulator is deleted it serves nothing. Real processes stand in for the companions, so the
+    kill is real; `ps` is faked so no real companion is ever listed."""
+    mine_udid, theirs_udid, live_udid = (f"{n:08X}-0000-4000-8000-000000000000" for n in (1, 2, 3))
+    names = [f"cas-sim-comp-{DEAD}", "Dev Phone"]
+    udids = {names[0]: mine_udid, "Dev Phone": live_udid}
+
+    def world():
+        comps = {u: sleeper("comp-x", root, role="companion")
+                 for u in (mine_udid, theirs_udid, live_udid)}
+        return comps, FakeSim(names, companions=[(p, u) for u, p in comps.items()], udids=udids)
+
+    root = new_root("comp")
+    sleeper("comp", root)
+    comps, sim = world()
+    dry = lt.release("comp", root, dry_run=True, sim_runner=sim, lsof=lsof_now)
+    time.sleep(0.2)
+    if not all(alive(p) for p in comps.values()):
+        fail(f"a dry-run release stopped an idb_companion: {dry}")
+    if not any(str(comps[mine_udid]) in k for k in dry["killed"]):
+        fail(f"a dry-run release did not say which companion it would stop: {dry['killed']}")
+    rep = lt.release("comp", root, sim_runner=sim, lsof=lsof_now)
+    time.sleep(0.2)
+    if alive(comps[mine_udid]):
+        fail(f"release left the idb_companion of the simulator it deleted running: {rep}")
+    # An older orphan is not this release's to judge; `devices.py sweep` stops it.
+    if not alive(comps[theirs_udid]):
+        fail("release stopped a companion of a simulator it did not delete")
+    if not alive(comps[live_udid]):
+        fail("release stopped the idb_companion of a simulator that still exists")
+    if not any(str(comps[mine_udid]) in k for k in rep["killed"]):
+        fail(f"release did not report the companion it stopped: {rep['killed']}")
 
 
 def reused_pid_survives():
@@ -617,11 +665,37 @@ def sweep_releases_only_dead_lanes():
         lt.SIM_RUNNER = FakeSim([])
         try:
             reap._sweep_testdir(lt.TESTDIR_PREFIX + job, os.path.realpath(root), repo, listing,
-                                lsof_now, lambda p: 0, False, rep)
+                                lsof_now, lambda p: 0, False, rep, idle_s=0)
         finally:
             lt.SIM_RUNNER = None
         if not os.path.isdir(lt.testdir(job, root)):
             fail(f"sweep released {job}'s test runtime, which only {why} said was owned")
+
+
+def sweep_keeps_an_unowned_test_dir_until_idle():
+    """No lane owning a job is not proof its test dir is dead: a tool's own job (the real tier's
+    holder) is never a lane. Under a declared idle window the sweep keeps a freshly touched
+    unowned test dir and still releases one untouched past the window."""
+    root = new_root("sweepidle")
+    repo = lane_repo()
+    fresh, _ = lt.ensure("fresh", root)
+    stale, _ = lt.ensure("stale", root)
+    backdate(stale)
+    env = dict(os.environ, **{reap.IDLE_VAR: "6"})
+    lt.SIM_RUNNER = FakeSim([])
+    try:
+        rep = reap.sweep(root=root, repo=repo, env=env, lsof=lsof_now,
+                         registry=os.path.join(root, "none.json"), session_scratch=None)
+    finally:
+        lt.SIM_RUNNER = None
+    if not os.path.isdir(fresh):
+        fail(f"sweep released an unowned test dir touched under {reap.IDLE_VAR}=6: "
+             f"{rep['deleted']}")
+    elif not any(p == fresh and reap.IDLE_VAR in why for p, why in rep["kept"]):
+        fail(f"sweep kept the fresh test dir without saying it is under the idle window: "
+             f"{rep['kept']}")
+    if os.path.lexists(stale):
+        fail(f"sweep kept an unowned test dir untouched past the window: {rep['kept']}")
 
 
 def lane_repo(*lanes):
@@ -1118,14 +1192,118 @@ def exiting_process_is_gone():
         fail(f"an exiting process (<defunct>, state E) read as a live one: {got}")
 
 
+APP_COMM = "/x/Hylla Test slot3.app/Contents/MacOS/Hylla Test slot3"
+APP_START = "Tue Oct 20 05:37:14 2026"
+
+
+def exiting_state_alone_is_gone():
+    """State `E` with the arguments already freed: `ps` prints the name in parentheses, not
+    `<defunct>`. Seen in lanes_declare_test's release of its real desktop (card 495c8c64)."""
+    answers = {"lstart=": APP_START, "comm=": "(Hylla Test slot3)", "stat=": "E"}
+
+    class Done:
+        def __init__(self, out):
+            self.returncode, self.stdout = 0, out + "\n"
+    saved = lt.subprocess.run
+    lt.subprocess.run = lambda argv, **kw: Done(answers[argv[2]])
+    try:
+        got = lt.identity(4242)
+    finally:
+        lt.subprocess.run = saved
+    if got is not None:
+        fail(f"an exiting process (state E, name in parentheses) read as a live one: {got}")
+
+
+def freed_arguments_are_the_same_process():
+    """Once a process frees its arguments on the way out, `ps` names it `(<name>)`: the same start
+    time and the recorded executable's name is the recorded process, leaving, never a reused pid
+    that keeps the dir. A different name, or a different start, is still someone else."""
+    rec = {"pid": 4242, "role": "app", "start": APP_START, "comm": APP_COMM}
+    saved = lt.identity
+    try:
+        for now, want in (((APP_START, "(Hylla Test slot3)"), "gone"),
+                          ((APP_START, "(Other App)"), "kept"),
+                          (("Tue Oct 20 06:00:00 2026", "(Hylla Test slot3)"), "kept"),
+                          ((APP_START, APP_COMM), "killed")):
+            lt.identity = lambda pid, now=now: now
+            report = {"killed": [], "gone": [], "kept": [], "failed": []}
+            lt._stop(rec, report, dry_run=True)
+            got = [k for k, v in report.items() if v]
+            if got != [want]:
+                fail(f"ps naming the app {now}: release put it in {got}, want [{want!r}]")
+    finally:
+        lt.identity = saved
+
+
+def fake_xcrun():
+    """A `bin` dir whose `xcrun` logs its argv and fails, and the log: on PATH, it proves which
+    simctl calls a CLI made, and no real simulator can be touched."""
+    work = tempfile.mkdtemp(dir=BOX, prefix="xcrun-")
+    log, exe = os.path.join(work, "calls.log"), os.path.join(work, "xcrun")
+    open(log, "w").close()
+    with open(exe, "w", encoding="utf-8") as fh:
+        fh.write(f'#!/bin/sh\necho "$*" >> {shlex.quote(log)}\nexit 1\n')
+    os.chmod(exe, 0o755)
+    return work, log
+
+
+def keep_sims_releases_the_desktop_and_keeps_the_simulator():
+    """`release <job> --keep-sims`, on both CLIs, ends what the desktop runs: its app, front end
+    and parker, and the sessions daemon it left. It keeps what the job's simulator needs: the
+    keeper that owns the device, the viewer, the owner watch that releases the whole job once its
+    agent ends, and the test dir that records them and the slot. It makes no simctl call."""
+    tools = os.path.dirname(os.path.abspath(lt.__file__))
+    bindir, log = fake_xcrun()
+    env = {**os.environ, "PATH": bindir + os.pathsep + os.environ["PATH"]}
+    for cli, job in ((os.path.join(tools, "lanetest.py"), "keep"),
+                     (os.path.join(tools, "lanes.py"), "keepl")):
+        root = new_root(job)
+        env[reap.SCRATCH_VAR] = root
+        open(log, "w").close()
+        ends = [sleeper(job, root), sleeper(job, root, role="frontend"),
+                sleeper(job, root, role="parker")]
+        keeper = lt.spawn_keeper(job, 300, root)
+        spawned.append(keeper)
+        keeps = [keeper, sleeper(job, root, role="viewer"), sleeper(job, root, role="owner")]
+        _, data = lt.ensure(job, root)
+        ends.append(daemon(lane_binary(root, job), data))
+        time.sleep(0.3)
+        name = os.path.basename(cli)
+        run = subprocess.run([sys.executable, "-B", cli, "release", job, "--keep-sims"], env=env,
+                             cwd=tools, capture_output=True, text=True, timeout=120)
+        time.sleep(0.2)
+        said = (run.stdout + run.stderr).strip()
+        if run.returncode != 0:
+            fail(f"{name} release --keep-sims exited {run.returncode}: {said}")
+        if any(alive(p) for p in ends):
+            fail(f"{name} release --keep-sims left the desktop's processes running "
+                 f"({[p for p in ends if alive(p)]} of {ends}): {said}")
+        if not all(alive(p) for p in keeps):
+            fail(f"{name} release --keep-sims ended what the simulator needs "
+                 f"({[p for p in keeps if not alive(p)]} of keeper, viewer, owner {keeps}): {said}")
+        if not os.path.isdir(lt.testdir(job, root)):
+            fail(f"{name} release --keep-sims deleted the test dir its keeper is recorded in")
+        with open(log, encoding="utf-8") as fh:
+            calls = fh.read().strip()
+        if calls:
+            fail(f"{name} release --keep-sims called xcrun: {calls}")
+        for p in keeps:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(p, 9)
+
+
 def main():
-    for case in (exiting_process_is_gone, release_from_inside_the_job,
+    for case in (keep_sims_releases_the_desktop_and_keeps_the_simulator,
+                 exiting_process_is_gone, exiting_state_alone_is_gone,
+                 freed_arguments_are_the_same_process, release_from_inside_the_job,
                  stop_role_stops_only_that_role, lane_apps_alive_follows_the_records,
                  one_watcher_per_lane,
-                 release_stops_exactly_its_own, reused_pid_survives, refuses_unminted,
+                 release_stops_exactly_its_own, release_stops_companions_of_deleted_sims,
+                 reused_pid_survives, refuses_unminted,
                  held_dir_kept, library_state_cleared, user_dir_state_cleared,
                  user_dirs_follow_only_the_real_library, keeper_needs_ttl,
-                 sweep_releases_only_dead_lanes, job_names_map_one_to_one, identifiers_are_exact,
+                 sweep_releases_only_dead_lanes, sweep_keeps_an_unowned_test_dir_until_idle,
+                 job_names_map_one_to_one, identifiers_are_exact,
                  unusable_pids_refused, truly_reused_pid_survives, library_symlinks_kept,
                  recheck_before_rmtree, ensure_refuses_existing, unrecorded_daemon_stopped,
                  shared_backend_daemon_stopped, home_only_in_a_dir_minted_with_one, sweep_unmarked_leftovers, library_orphans,

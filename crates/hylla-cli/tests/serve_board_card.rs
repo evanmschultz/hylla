@@ -7,7 +7,7 @@
 //! test asserting on `CardDto` would pass with the fields dropped on the way out.
 
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
@@ -64,7 +64,7 @@ fn serve_one_response(
     name: &str,
     args: Value,
 ) -> (Value, String) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let mut child = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", data_dir)
         .arg("serve")
         .args(pin)

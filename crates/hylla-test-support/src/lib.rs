@@ -31,6 +31,7 @@ pub mod pdfium;
 pub use contract::storage_contract_suite;
 pub use fixtures::embed_content_rows;
 pub use floor::vouching_the_stub;
+pub use hylla_config::source_root::test_package_dir_str;
 pub use lock::shipped_lock_policy;
 
 /// Build `scripted_enrichment_agent` and return its path.
@@ -76,9 +77,10 @@ fn build_bin(reference_bin: &std::path::Path, name: &str) -> std::path::PathBuf 
         .unwrap_or_else(|| panic!("{profile_dir:?} has no target directory"));
 
     let agent = profile_dir.join(name);
-    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src/bin")
-        .join(format!("{name}.rs"));
+    let package = hylla_config::source_root::active_workspace_root()
+        .expect("scripted agent requires an active Hylla workspace")
+        .join("crates/hylla-test-support");
+    let source = package.join("src/bin").join(format!("{name}.rs"));
     let modified = |path: &std::path::Path| path.metadata().and_then(|meta| meta.modified()).ok();
     if let (Some(built), Some(edited)) = (modified(&agent), modified(&source))
         && built > edited
@@ -87,14 +89,9 @@ fn build_bin(reference_bin: &std::path::Path, name: &str) -> std::path::PathBuf 
     }
 
     let mut cargo = std::process::Command::new(env!("CARGO"));
-    cargo.args([
-        "build",
-        "--manifest-path",
-        concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"),
-        "--bin",
-        name,
-        "--target-dir",
-    ]);
+    cargo.args(["build", "--manifest-path"]);
+    cargo.arg(package.join("Cargo.toml"));
+    cargo.args(["--bin", name, "--target-dir"]);
     cargo.arg(target_dir);
     if profile_dir.file_name().and_then(std::ffi::OsStr::to_str) == Some("release") {
         cargo.arg("--release");

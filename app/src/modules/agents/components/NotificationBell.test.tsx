@@ -35,6 +35,10 @@ await vi.hoisted(async () => {
 });
 
 import { pendingQuestion, settleQuestion } from "@/lib/questionLink";
+import {
+  forgetDesktopName,
+  keepDesktopName,
+} from "@/modules/terminal/lib/desktopName";
 import { useAgentStore } from "../store/agentStore";
 import { NotificationBell } from "./NotificationBell";
 
@@ -51,7 +55,116 @@ afterEach(() => {
   cleanup();
   const left = pendingQuestion();
   if (left) settleQuestion(left);
-  useAgentStore.setState({ notifications: [] });
+  useAgentStore.setState({
+    notifications: [],
+    notificationsBarred: false,
+    notificationChangesBarred: false,
+  });
+});
+
+describe("an empty bell", () => {
+  it("says why it is empty when the computer does not let this device see notifications", async () => {
+    useAgentStore.setState({ notificationsBarred: true });
+    openBell();
+
+    expect(
+      await screen.findByText(
+        "Your computer does not let this device see notifications.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "To allow it, open Hylla on your computer, then Settings > Pairing > What the phone may start.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText("No notifications.")).toBeNull();
+  });
+
+  // One computer is one name on a screen (DL-685 item 4): the bell names it as
+  // the lines above it do.
+  it("names a computer that said its name, and never calls it a second way", async () => {
+    keepDesktopName("Evan's MacBook");
+    try {
+      useAgentStore.setState({ notificationsBarred: true });
+      openBell();
+
+      expect(
+        await screen.findByText(
+          "Evan's MacBook does not let this device see notifications.",
+        ),
+      ).toBeTruthy();
+      expect(
+        screen.getByText(
+          "To allow it, open Hylla on Evan's MacBook, then Settings > Pairing > What the phone may start.",
+        ),
+      ).toBeTruthy();
+      expect(screen.queryByText(/your computer/i)).toBeNull();
+    } finally {
+      forgetDesktopName();
+    }
+  });
+
+  it("says only that there are none when the computer allows them", async () => {
+    openBell();
+
+    expect(await screen.findByText("No notifications.")).toBeTruthy();
+    expect(screen.queryByText(/does not let this device/)).toBeNull();
+  });
+});
+
+describe("a bell whose change the computer refused", () => {
+  it("says so quietly above the notices it still shows, naming the computer", async () => {
+    keepDesktopName("Evan's MacBook");
+    try {
+      useAgentStore.setState({
+        notificationChangesBarred: true,
+        notifications: [
+          {
+            id: "k1",
+            source: "terminal",
+            agent: "shell",
+            kind: "command",
+            tabId: 1,
+            leafId: 1,
+            at: Date.now(),
+            read: true,
+            title: "cargo",
+          },
+        ],
+      });
+      openBell();
+
+      expect(await screen.findByText("cargo")).toBeTruthy();
+      expect(
+        screen.getByText(
+          "Evan's MacBook does not let this device change notifications.",
+        ),
+      ).toBeTruthy();
+      expect(
+        screen.getByText(
+          "To allow it, open Hylla on Evan's MacBook, then Settings > Pairing > What the phone may start.",
+        ),
+      ).toBeTruthy();
+    } finally {
+      forgetDesktopName();
+    }
+  });
+
+  it("says nothing of a refusal above notices the computer allows", async () => {
+    useAgentStore.getState().pushNotification({
+      source: "terminal",
+      agent: "shell",
+      kind: "command",
+      tabId: 1,
+      leafId: 1,
+      title: "cargo",
+    });
+    openBell();
+
+    expect(await screen.findByText("cargo")).toBeTruthy();
+    expect(screen.queryByText(/does not let this device/)).toBeNull();
+    expect(screen.queryByText(/To allow it/)).toBeNull();
+  });
 });
 
 const Q = "hylla.work@main/question/q1";

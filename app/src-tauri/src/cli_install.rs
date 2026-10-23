@@ -210,7 +210,7 @@ pub fn install_at(link: &Path, exe: &Path, home: &Path) -> Result<(), InstallErr
             return Err(InstallError::Foreign {
                 link: shown,
                 points_at: points_at.map(|p| tilde(&p, home)),
-            })
+            });
         }
         LinkState::Missing | LinkState::Stale | LinkState::OtherHylla => {}
     }
@@ -525,7 +525,7 @@ mod tests {
     #[test]
     fn every_desktop_build_identifier_is_a_hylla_one() {
         for conf in ["tauri.conf.json", "tauri.dev.conf.json"] {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(conf);
+            let path = Path::new(hylla_config::source_root::test_package_dir_str()).join(conf);
             let v: serde_json::Value =
                 serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
             let id = v["identifier"].as_str().unwrap();

@@ -12,6 +12,7 @@ import {
   pickCard,
   RELAUNCH_FILE,
   shot,
+  shownLinks,
 } from "./links-relaunch";
 import type { WebDriver } from "./webdriver";
 
@@ -56,7 +57,11 @@ describe.skipIf(!declaredFor("before"))(
           "return document.querySelector(arguments[0]).value;",
           BOX,
         ),
-      ).toBe(`Kept: [Kept through a relaunch ${stamp}](./ref/r1)`);
+        // The box shows the link as its words; the draft keeps the link.
+      ).toBe(`Kept: Kept through a relaunch ${stamp}`);
+      expect(await shownLinks(wd)).toEqual([
+        `Kept through a relaunch ${stamp}`,
+      ]);
       await wd.until("the link kept on the device", async () =>
         (await keptLinks(wd, host.node_id)).some(
           ([k, id]) => k === "r1" && id === first.node_id,
@@ -72,12 +77,13 @@ describe.skipIf(!declaredFor("before"))(
         stamp,
       };
       writeFileSync(RELAUNCH_FILE as string, JSON.stringify(made));
-      // Quit as the app quits, so the web view keeps what it stored. The
-      // answer never comes: the app is gone.
+      // Quit as a person's answered Quit does, so the web view keeps what it
+      // stored; the page holds no process permission, so `app_quit` is its
+      // one exit. The answer never comes: the app is gone.
       await wd
         .runAsync(
           `const done = arguments[arguments.length - 1];
-           setTimeout(() => window.__TAURI_INTERNALS__.invoke("plugin:process|exit", { code: 0 }), 300);
+           setTimeout(() => window.__TAURI_INTERNALS__.invoke("app_quit"), 300);
            done(true);`,
         )
         .catch(() => null);

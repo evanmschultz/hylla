@@ -238,7 +238,7 @@ mod tests {
         // Relative, as the e2e tier names it: the test runs in the crate dir.
         assert_eq!(
             std::env::current_dir().expect("cwd"),
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            std::path::Path::new(hylla_config::source_root::test_package_dir_str())
         );
         let fixture = Utf8PathBuf::from("../../fixtures/e2e-seed-board.json");
         seed_board(&work, &settings, &fixture).await.expect("seed");

@@ -39,6 +39,7 @@ describe.skipIf(!declared)("board control on the real desktop app", () => {
   const ids: Record<string, string> = {};
   let reports = "";
   let n = 0;
+  let timingStarted = false;
 
   async function shot(name: string): Promise<void> {
     if (!SHOTS) return;
@@ -128,8 +129,7 @@ describe.skipIf(!declared)("board control on the real desktop app", () => {
         words ?? null,
       ),
     );
-    await mouse("down", at);
-    await mouse("up", at);
+    await wd.nativeClickAt(path.join(reports, `mouse-${n++}.json`), at);
   }
 
   async function notice(): Promise<string> {
@@ -169,11 +169,31 @@ describe.skipIf(!declared)("board control on the real desktop app", () => {
         : null,
     );
     await wd.scriptTimeout(30_000);
+    await wd.run(
+      `const started = performance.now();
+       const timing = { started, column: null, cards: null };
+       window.__boardControlTiming = timing;
+       const read = () => {
+         const section = document.querySelector('section[data-column="' + arguments[0] + '"]');
+         if (section && timing.column === null) timing.column = performance.now() - started;
+         if (section?.querySelectorAll('[data-board-card-id]').length === 3 && timing.cards === null)
+           timing.cards = performance.now() - started;
+       };
+       window.__boardControlObserver?.disconnect();
+       window.__boardControlObserver = new MutationObserver(read);
+       window.__boardControlObserver.observe(document.body, { childList: true, subtree: true });
+       read();`,
+      column,
+    );
+    timingStarted = true;
     // The person's own column, made as the app makes one.
     const added = await wd.invoke("hylla_board_column", {
       request: { op: "add", name: column, label },
     });
     expect("ok" in added, JSON.stringify(added)).toBe(true);
+    await wd.run(
+      `window.__boardControlTiming.columnWritten = performance.now() - window.__boardControlTiming.started;`,
+    );
     for (const k of ["a", "b", "c"]) {
       keys[k] = `realapp-${k}-${stamp}`;
       const card = workWrite("hylla_card_create", {
@@ -185,12 +205,18 @@ describe.skipIf(!declared)("board control on the real desktop app", () => {
       }) as { node_id: string };
       ids[k] = card.node_id;
     }
+    await wd.run(
+      `window.__boardControlTiming.cardsWritten = performance.now() - window.__boardControlTiming.started;`,
+    );
     const tab = await wd.hyllaTab("Board");
     const back = await wd
       .until("the board", () => wd.find("[data-board-page]"), 2_000)
       .catch(() => null);
     if (back === null) await wd.click(tab);
     await wd.until("the board in the page", () => wd.find("[data-board-page]"));
+    await wd.run(
+      `window.__boardControlTiming.boardNavigated = performance.now() - window.__boardControlTiming.started;`,
+    );
     // A menu or a card an earlier run left open is closed, as a person would.
     await wd.press("");
     for (let i = 0; i < 6; i++) {
@@ -205,7 +231,27 @@ describe.skipIf(!declared)("board control on the real desktop app", () => {
   }, 120_000);
 
   afterAll(async () => {
-    await wd?.close();
+    try {
+      if (timingStarted) {
+        const timing = await wd.run<unknown>(
+          `window.__boardControlObserver?.disconnect();
+           return { ...window.__boardControlTiming, elapsed: performance.now() - window.__boardControlTiming.started };`,
+        );
+        console.log("board-control readiness:", JSON.stringify(timing));
+        if (SHOTS) {
+          mkdirSync(SHOTS, { recursive: true });
+          writeFileSync(
+            path.join(SHOTS, "board-control-readiness.json"),
+            JSON.stringify(timing, null, 2),
+          );
+        }
+      }
+    } catch {
+      // Diagnostics must not replace the setup or readiness failure.
+      console.warn("board-control readiness capture failed");
+    } finally {
+      await wd?.close();
+    }
   });
 
   it("new cards start on top, newest first", async () => {
@@ -365,6 +411,46 @@ describe.skipIf(!declared)("board control on the real desktop app", () => {
     });
     await untilOrder("bca", "activity tops B");
     await shot("board-control-5-activity");
+  }, 60_000);
+
+  /**
+   * The menu opens on the press. WebDriver's click is the element's own
+   * `click()`, with no press, so it leaves the menu shut: the control that
+   * shows `nativeClick` is what opens it.
+   */
+  it("the card's menu stays shut on WebDriver's click and opens on AppKit's", async () => {
+    await wd.click(
+      await wd.until("card A", () =>
+        wd.find(`[data-board-card-id="${ids.a}"]`),
+      ),
+    );
+    const trigger = await wd.until("Card actions", () =>
+      wd.find(
+        '[data-testid="kanban-card-detail"] button[aria-label="Card actions"]',
+      ),
+    );
+    // Open and done fading in, so the screenshot shows the menu as it rests.
+    const menuOpen = () =>
+      wd.run<boolean>(
+        `const m = document.querySelector('[role="menu"][data-state="open"]');
+         return m !== null && m.getAnimations({ subtree: true }).every((a) => a.playState === "finished");`,
+      );
+    await wd.click(trigger);
+    // Shut for as long as a press-opened menu takes to show, and longer.
+    await new Promise((r) => setTimeout(r, 1_500));
+    expect(await menuOpen()).toBe(false);
+    await wd.nativeClick(path.join(reports, `mouse-${n++}.json`), trigger);
+    await wd.until("the menu open", async () =>
+      (await menuOpen()) ? true : null,
+    );
+    await shot("board-control-5b-menu-open-native");
+    await wd.press("");
+    await wd.until("the menu shut", async () =>
+      (await menuOpen()) ? null : true,
+    );
+    await wd.click(
+      await wd.until("Back", () => wd.find('[data-testid="kanban-card-back"]')),
+    );
   }, 60_000);
 
   it("Pin from the card's menu keeps it on top, marked", async () => {

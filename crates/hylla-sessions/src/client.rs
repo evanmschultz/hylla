@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use crate::proto::{
     self, AttachOnly, Attached, Dismiss, Exited, Handover, HandoverResult, Hello, Identity,
-    InputStalled, Listed, Mismatch, Moving, NoSession, Open, PROTOCOL, ProtoError, Refused, Rename,
-    ResetModes, Resize, Tag,
+    InputStalled, Listed, Mismatch, Moving, NoSession, Open, Own, Owner, PROTOCOL, ProtoError,
+    Refused, Rename, ResetModes, Resize, Tag,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -171,16 +171,49 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 struct Line {
     stream: UnixStream,
     timeout: Duration,
-    /// Why this connection can no longer carry input, once a move failed.
-    broken: Option<String>,
+    /// Why this connection can no longer carry input.
+    broken: Option<Broken>,
+}
+
+/// Why a connection carries no more input.
+enum Broken {
+    /// A move to a newer daemon failed.
+    Moved(String),
+    /// A write failed, perhaps part way through its frame.
+    Cut { waited: Duration, gone: bool },
+}
+
+impl Broken {
+    fn error(&self) -> ClientError {
+        match self {
+            Self::Moved(why) => ClientError::MoveFailed(why.clone()),
+            Self::Cut { gone: true, .. } => ClientError::DaemonGone,
+            Self::Cut { waited, .. } => ClientError::NoReply { waited: *waited },
+        }
+    }
 }
 
 impl Line {
     fn write(&mut self, tag: Tag, payload: &[u8]) -> Result<(), ClientError> {
         if let Some(why) = &self.broken {
-            return Err(ClientError::MoveFailed(why.clone()));
+            return Err(why.error());
         }
-        proto::write_frame(&mut self.stream, tag, payload).map_err(|e| classify(e, self.timeout))
+        proto::write_frame(&mut self.stream, tag, payload).map_err(|e| {
+            let error = classify(e, self.timeout);
+            // A frame cut part way would have the daemon read the next one
+            // from its middle, and nothing typed would reach the shell
+            // again. The connection ends instead: the reading half hears
+            // the end, and the terminal is said to be lost.
+            self.broken = Some(Broken::Cut {
+                waited: self.timeout,
+                gone: matches!(error, ClientError::DaemonGone),
+            });
+            // A socket the failed write found closed is ended already; the
+            // mark above refuses every later write either way, and the
+            // write's own error is the one that says what happened.
+            let _ = self.stream.shutdown(Shutdown::Both);
+            error
+        })
     }
 
     fn write_json<T: serde::Serialize>(&mut self, tag: Tag, value: &T) -> Result<(), ClientError> {
@@ -256,6 +289,7 @@ impl Client {
 
     fn handshake(socket: &Path, session: &str, mut conn: Conn) -> Result<Self, ClientError> {
         let (attached, replay) = attach_reply(&mut conn)?;
+        let offset = attached.offset;
         let io = |e: io::Error| ClientError::Proto(e.into());
         let read = conn.stream.try_clone().map_err(io)?;
         let line = Arc::new(Mutex::new(Line {
@@ -273,14 +307,14 @@ impl Client {
                 line: line.clone(),
                 socket: socket.to_owned(),
                 session: session.to_owned(),
-                offset: attached.offset,
+                offset,
             },
             writer: Writer { line },
         })
     }
 
     pub fn attached(&self) -> Attached {
-        self.attached
+        self.attached.clone()
     }
 
     /// What the session printed before this client attached.
@@ -395,7 +429,7 @@ impl Reader {
         match self.move_line(&mut line, deadline) {
             Ok(missed) => Ok(missed),
             Err(why) => {
-                line.broken = Some(why.clone());
+                line.broken = Some(Broken::Moved(why.clone()));
                 // Nothing more can travel on the old connection either.
                 if let Err(e) = line.stream.shutdown(Shutdown::Both)
                     && e.kind() != io::ErrorKind::NotConnected
@@ -533,6 +567,20 @@ pub fn list(socket: &Path, timeout: Duration) -> Result<Vec<Listed>, ClientError
     }
 }
 
+/// The sessions a person closed while the daemon on `socket` has run: from
+/// any device, by number or from the window attached to it.
+pub fn list_closed(socket: &Path, timeout: Duration) -> Result<Vec<String>, ClientError> {
+    let mut conn = Conn::connect(socket, timeout)?;
+    conn.write(Tag::ListClosed, &[])?;
+    match conn.frame()? {
+        (Tag::ClosedListing, body) => {
+            proto::parse(Tag::ClosedListing, &body).map_err(ClientError::Proto)
+        }
+        (Tag::Refused, body) => Err(refused(&body)),
+        (got, _) => Err(unexpected(Tag::ClosedListing, got)),
+    }
+}
+
 /// Ends `session` without attaching to it, so no client that holds it is
 /// taken over: a running shell is hung up, and whatever is still running in
 /// its session `grace` later is killed; an ended session is forgotten.
@@ -577,6 +625,27 @@ pub fn rename(
             session: session.to_owned(),
             name: name.map(str::to_owned),
             max_chars,
+        },
+    )?;
+    done(&mut conn)
+}
+
+/// Records which device has control of `session`, or that nobody has used it
+/// with `None`. False when the daemon holds no such session. An owner that is
+/// blank or holds a control character, and a daemon too old to keep one,
+/// answer [`ClientError::Refused`] saying why.
+pub fn set_owner(
+    socket: &Path,
+    session: &str,
+    owner: Option<&Owner>,
+    timeout: Duration,
+) -> Result<bool, ClientError> {
+    let mut conn = Conn::connect(socket, timeout)?;
+    conn.write_json(
+        Tag::Own,
+        &Own {
+            session: session.to_owned(),
+            owner: owner.cloned(),
         },
     )?;
     done(&mut conn)
@@ -684,6 +753,7 @@ mod tests {
             rows: 24,
             offset,
             resumed,
+            sizes: Vec::new(),
         }
     }
 
@@ -866,6 +936,61 @@ mod tests {
         assert_eq!(reader.next_event().unwrap(), Event::Output(b"jk".to_vec()));
         writer.send(b"after").unwrap();
         daemon.join().unwrap();
+    }
+
+    /// Seen with the service paused (SIGSTOP): an input timed out part way
+    /// through its frame, the next frames went out after the torn one, and
+    /// once the service resumed it read them from the torn frame's middle, so
+    /// nothing typed ever reached the shell again and the pane never said so.
+    /// A write that fails ends the connection: no later input goes out, and
+    /// the reading half hears the end, so the terminal is said to be lost.
+    #[test]
+    fn an_input_cut_part_way_ends_the_connection_and_nothing_follows_it() {
+        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (resume, paused) = std::sync::mpsc::channel::<()>();
+        let daemon = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            proto::read_frame(&mut stream).unwrap().unwrap();
+            proto::read_frame(&mut stream).unwrap().unwrap();
+            proto::write_json(&mut stream, Tag::Attached, &attached(0, 0, false)).unwrap();
+            proto::write_replay(&mut stream, b"").unwrap();
+            // Paused: reads nothing until told, as a stopped process.
+            paused.recv().unwrap();
+            let mut frames = Vec::new();
+            // To the connection's end, or the first frame it cannot read.
+            while let Ok(Some((tag, body))) = proto::read_frame(&mut stream) {
+                frames.push((tag, body.len()));
+            }
+            frames
+        });
+        let client = Client::open(&socket, &shell(), Duration::from_millis(300)).unwrap();
+        let Parts {
+            mut reader,
+            mut writer,
+            ..
+        } = client.into_parts().unwrap();
+        let (told, hear) = std::sync::mpsc::channel();
+        let reading = thread::spawn(move || told.send(reader.next_event()).unwrap());
+        // More than any socket buffer holds, so the write stops part way.
+        let flood = vec![b'x'; 8 << 20];
+        let cut = writer.send(&flood);
+        let after = writer.send(b"after");
+        let heard = hear.recv_timeout(Duration::from_secs(5));
+        // Bounded either way: a reading half still waiting is let go here.
+        writer.disconnect().unwrap();
+        resume.send(()).unwrap();
+        let frames = daemon.join().unwrap();
+        reading.join().unwrap();
+        let heard = heard.map_err(|e| format!("the reading half heard nothing: {e}"));
+        assert!(
+            matches!(cut, Err(ClientError::NoReply { .. }))
+                && after.is_err()
+                && heard.as_ref().is_ok_and(Result::is_err)
+                && !frames.iter().any(|(_, len)| *len == b"after".len()),
+            "cut {cut:?}\nafter {after:?}\nheard {heard:?}\nframes {frames:?}"
+        );
     }
 
     /// A new daemon that no longer holds the client's offset cannot resume

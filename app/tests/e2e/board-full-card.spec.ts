@@ -1,12 +1,7 @@
-import {
-  expect,
-  type Locator,
-  type Page,
-  type TestInfo,
-  test,
-} from "@playwright/test";
+import type { Locator, Page, TestInfo } from "@playwright/test";
 import { transitionsDone } from "./a11y-ipc";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, test } from "./strict-page";
 import {
   GRAPH_ROUTES,
   installTauriShellBridge,
@@ -138,89 +133,8 @@ async function open(board: Locator, id: string): Promise<Locator> {
   return card;
 }
 
-const folds = (card: Locator) =>
-  Promise.all(
-    ["kanban-card-head-toggle", "composer-fold"].map((id) =>
-      card.getByTestId(id).getAttribute("aria-expanded"),
-    ),
-  );
-
-test("the open card fills the board's place under one bar, with nothing open", async ({
-  page,
-}, info) => {
-  test.setTimeout(150_000);
-  const errors = collectBrowserErrors(page);
-  const { alpha, beta } = mint(info);
-  const board = await boardInMain(page);
-  const card = await open(board, alpha.id);
-
-  // No box, border or padding round it, and none on the page around it.
-  const frame = await card.evaluate((c) => {
-    const s = getComputedStyle(c);
-    const page = c.closest<HTMLElement>("[data-board-page]");
-    const p = page === null ? null : getComputedStyle(page);
-    return {
-      border: s.borderTopWidth,
-      radius: s.borderTopLeftRadius,
-      pagePadding: p?.paddingTop ?? null,
-      pageGap: p?.rowGap ?? null,
-    };
-  });
-  expect(frame).toEqual({
-    border: "0px",
-    radius: "0px",
-    pagePadding: "0px",
-    pageGap: "normal",
-  });
-  await expect(board.getByText("Back to board")).toHaveCount(0);
-  // One ⋯ for the card's actions, named for a screen reader only (DL-610).
-  await expect(
-    board.getByRole("button", { name: "Card actions", exact: true }),
-  ).toHaveCount(1);
-  await expect(board.getByText("Card actions")).toHaveCount(0);
-  await expect(
-    board.getByRole("heading", { name: "Board", level: 1 }),
-  ).toBeHidden();
-
-  // One bar: back, the title, the view's own controls, then the card's.
-  const bar = card.getByTestId("kanban-card-bar");
-  const order = await bar.evaluate((b) =>
-    [...b.querySelectorAll("button, h2")]
-      .filter((x) => x.getClientRects().length > 0)
-      .map((x) =>
-        x.tagName === "H2"
-          ? "title"
-          : // Its words as drawn: each action lays out its busy words too,
-            // unseen.
-            (x.getAttribute("aria-label") ??
-            (x as HTMLElement).innerText.trim()),
-      ),
-  );
-  expect(order[0]).toBe("Back");
-  expect(order[1]).toBe("title");
-  expect(order.at(-1)).toBe("Card actions");
-  for (const named of ["Move", "Archive…", "Delete…", "Actions"])
-    expect(order).not.toContain(named);
-  await expect(bar.locator("[data-fold-arrow]")).toHaveCount(0);
-  // The ⋯ at the bar's right edge, on the title's row.
-  const placed = await bar.evaluate((b) => {
-    const r = b.getBoundingClientRect();
-    const more = b.querySelector('[aria-label="Card actions"]');
-    const back = b.querySelector('[data-testid="kanban-card-back"]');
-    if (more === null || back === null) return null;
-    const m = more.getBoundingClientRect();
-    const k = back.getBoundingClientRect();
-    return {
-      gapRight: Math.round(r.right - m.right),
-      sameRow: Math.abs(m.top + m.height / 2 - (k.top + k.height / 2)) < 2,
-    };
-  });
-  expect(placed?.sameRow, "the ⋯ on the title's row").toBe(true);
-  expect(placed?.gapRight ?? 99).toBeLessThanOrEqual(1);
-
-  // Details touch the header (DL-610 item 2); Comments come below them, and
-  // every section folds (item 3); the reply box sits at the card's foot.
-  const laid = await card.evaluate((c) => {
+function layout(card: Locator) {
+  return card.evaluate((c) => {
     const head = c.querySelector('[data-slot="card-header"]');
     const details = c.querySelector('[data-testid="kanban-card-details"]');
     const comments = [...c.querySelectorAll("h3")].find((h) =>
@@ -241,74 +155,208 @@ test("the open card fills the board's place under one bar, with nothing open", a
       ),
     };
   });
-  expect(laid).toEqual({ gap: 0, commentsBelow: true, dockAtFoot: 0 });
-  const hideComments = card.getByRole("button", {
-    name: "Hide comments",
-    exact: true,
+}
+
+/** Hold only this card's real whole-thread reply, not the light board list. */
+async function holdWholeCard(page: Page, id: string) {
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
   });
-  // It opens on its last comment, the one before folded (DL-613).
-  await expect(card.getByText("Second comment.")).toBeVisible();
-  await expect(card.getByText("First comment.")).toBeHidden();
-  await hideComments.click();
-  await expect(card.getByText("Second comment.")).toBeHidden();
-  await card
-    .getByRole("button", { name: "Show comments", exact: true })
-    .click();
-  await expect(card.getByText("Second comment.")).toBeVisible();
-
-  // The title is one line, cut, until pressed.
-  const toggle = card.getByTestId("kanban-card-head-toggle");
-  // One line of text: its words' own boxes all on one line, cut with an
-  // ellipsis; pressed, as many lines as the words take.
-  const lines = () =>
-    toggle.evaluate((t) => {
-      const range = document.createRange();
-      range.selectNodeContents(t);
-      const tops = new Set(
-        [...range.getClientRects()].map((r) => Math.round(r.top)),
-      );
-      return { lines: tops.size, cut: getComputedStyle(t).textOverflow };
-    });
-  expect(await folds(card)).toEqual(["false", "false"]);
-  expect(await lines()).toEqual({ lines: 1, cut: "ellipsis" });
-  await shot(page, info, "full-1-alpha-open");
-  // Narrow enough that the long title takes more than one line once whole.
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-expanded", "true");
-  expect((await lines()).lines).toBeGreaterThan(1);
-  await shot(page, info, "full-2-alpha-title-whole");
-
-  // Comments (n) counts comments alone.
-  await expect(
-    card.getByRole("heading", { name: "Comments (2)" }),
-  ).toBeVisible();
-
-  // Opened again, after another card or straight back, all folded again.
-  await card.getByTestId("composer-fold").click();
-  await card.getByTestId("kanban-card-back").click();
-  let next = await open(board, beta.id);
-  // A card only of a question shows no Comments heading, and its question once.
-  await expect(next.getByRole("heading", { name: /^Comments/ })).toHaveCount(0);
-  await expect(next.locator("[data-question-id]")).toHaveCount(1);
-  expect(await folds(next)).toEqual(["false", "false"]);
-  await shot(page, info, "full-3-beta-question-only");
-  await next.getByTestId("kanban-card-back").click();
-  next = await open(board, alpha.id);
-  expect(await folds(next), "after another card").toEqual(["false", "false"]);
-  await next.getByTestId("composer-fold").click();
-  await next.getByTestId("kanban-card-back").click();
-  next = await open(board, alpha.id);
-  expect(await folds(next), "straight back").toEqual(["false", "false"]);
-
-  // No debug footer.
-  await next.getByTestId("kanban-card-back").click();
-  await expect(board.getByTestId("kanban-footer")).toHaveCount(0);
-  await expect(board.getByText(/events: \d/)).toHaveCount(0);
-  await moveViewToSidebar(
-    page,
-    page.locator('[data-main-view="board"]'),
-    "board",
+  let received = false;
+  await page.route(
+    (url) =>
+      url.origin === `http://${BACKEND}` &&
+      url.pathname === "/kanban_card" &&
+      url.searchParams.get("card_id") === id,
+    async (route) => {
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      received = true;
+      await released;
+      await route.fulfill({ response });
+    },
   );
-  expect(errors, errors.join("\n")).toHaveLength(0);
+  return { received: () => received, release };
+}
+
+const folds = (card: Locator) =>
+  Promise.all(
+    ["kanban-card-head-toggle", "composer-fold"].map((id) =>
+      card.getByTestId(id).getAttribute("aria-expanded"),
+    ),
+  );
+
+test("the open card fills the board's place under one bar, with nothing open", async ({
+  page,
+}, info) => {
+  test.setTimeout(150_000);
+  const errors = collectBrowserErrors(page);
+  const { alpha, beta } = mint(info);
+  const board = await boardInMain(page);
+  const held = await holdWholeCard(page, alpha.id);
+  try {
+    const card = await open(board, alpha.id);
+    await expect.poll(held.received).toBe(true);
+    await expect(card.locator('[data-slot="card-header"]')).toBeVisible();
+    await expect(card.getByTestId("kanban-card-details")).toBeAttached();
+    await expect(card.locator("[data-card-dock]")).toBeVisible();
+    await expect(card.getByTestId("kanban-thread-loading")).toBeVisible();
+    await expect(
+      card.getByRole("heading", { name: "Comments (2)", exact: true }),
+    ).toHaveCount(0);
+    expect(
+      await layout(card),
+      "the shell alone has no Comments geometry",
+    ).toBeNull();
+
+    // No box, border or padding round it, and none on the page around it.
+    const frame = await card.evaluate((c) => {
+      const s = getComputedStyle(c);
+      const page = c.closest<HTMLElement>("[data-board-page]");
+      const p = page === null ? null : getComputedStyle(page);
+      return {
+        border: s.borderTopWidth,
+        radius: s.borderTopLeftRadius,
+        pagePadding: p?.paddingTop ?? null,
+        pageGap: p?.rowGap ?? null,
+      };
+    });
+    expect(frame).toEqual({
+      border: "0px",
+      radius: "0px",
+      pagePadding: "0px",
+      pageGap: "normal",
+    });
+    await expect(board.getByText("Back to board")).toHaveCount(0);
+    // One ⋯ for the card's actions, named for a screen reader only (DL-610).
+    await expect(
+      board.getByRole("button", { name: "Card actions", exact: true }),
+    ).toHaveCount(1);
+    await expect(board.getByText("Card actions")).toHaveCount(0);
+    await expect(
+      board.getByRole("heading", { name: "Board", level: 1 }),
+    ).toBeHidden();
+
+    // One bar: back, the title, the view's own controls, then the card's.
+    const bar = card.getByTestId("kanban-card-bar");
+    const order = await bar.evaluate((b) =>
+      [...b.querySelectorAll("button, h2")]
+        .filter((x) => x.getClientRects().length > 0)
+        .map((x) =>
+          x.tagName === "H2"
+            ? "title"
+            : // Its words as drawn: each action lays out its busy words too,
+              // unseen.
+              (x.getAttribute("aria-label") ??
+              (x as HTMLElement).innerText.trim()),
+        ),
+    );
+    expect(order[0]).toBe("Back");
+    expect(order[1]).toBe("title");
+    expect(order.at(-1)).toBe("Card actions");
+    for (const named of ["Move", "Archive…", "Delete…", "Actions"])
+      expect(order).not.toContain(named);
+    await expect(bar.locator("[data-fold-arrow]")).toHaveCount(0);
+    // The ⋯ at the bar's right edge, on the title's row.
+    const placed = await bar.evaluate((b) => {
+      const r = b.getBoundingClientRect();
+      const more = b.querySelector('[aria-label="Card actions"]');
+      const back = b.querySelector('[data-testid="kanban-card-back"]');
+      if (more === null || back === null) return null;
+      const m = more.getBoundingClientRect();
+      const k = back.getBoundingClientRect();
+      return {
+        gapRight: Math.round(r.right - m.right),
+        sameRow: Math.abs(m.top + m.height / 2 - (k.top + k.height / 2)) < 2,
+      };
+    });
+    expect(placed?.sameRow, "the ⋯ on the title's row").toBe(true);
+    expect(placed?.gapRight ?? 99).toBeLessThanOrEqual(1);
+
+    // A light card has its frame, but not the thread the geometry needs.
+    const ready = expect(
+      card.getByRole("heading", { name: "Comments (2)", exact: true }),
+    ).toBeVisible();
+    held.release();
+    await ready;
+
+    // Details touch the header (DL-610 item 2); Comments come below them, and
+    // every section folds (item 3); the reply box sits at the card's foot.
+    const laid = await layout(card);
+    expect(laid).toEqual({ gap: 0, commentsBelow: true, dockAtFoot: 0 });
+    const hideComments = card.getByRole("button", {
+      name: "Hide comments",
+      exact: true,
+    });
+    // It opens on its last comment, the one before folded (DL-613).
+    await expect(card.getByText("Second comment.")).toBeVisible();
+    await expect(card.getByText("First comment.")).toBeHidden();
+    await hideComments.click();
+    await expect(card.getByText("Second comment.")).toBeHidden();
+    await card
+      .getByRole("button", { name: "Show comments", exact: true })
+      .click();
+    await expect(card.getByText("Second comment.")).toBeVisible();
+
+    // The title is one line, cut, until pressed.
+    const toggle = card.getByTestId("kanban-card-head-toggle");
+    // One line of text: its words' own boxes all on one line, cut with an
+    // ellipsis; pressed, as many lines as the words take.
+    const lines = () =>
+      toggle.evaluate((t) => {
+        const range = document.createRange();
+        range.selectNodeContents(t);
+        const tops = new Set(
+          [...range.getClientRects()].map((r) => Math.round(r.top)),
+        );
+        return { lines: tops.size, cut: getComputedStyle(t).textOverflow };
+      });
+    expect(await folds(card)).toEqual(["false", "false"]);
+    expect(await lines()).toEqual({ lines: 1, cut: "ellipsis" });
+    await shot(page, info, "full-1-alpha-open");
+    // Narrow enough that the long title takes more than one line once whole.
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect((await lines()).lines).toBeGreaterThan(1);
+    await shot(page, info, "full-2-alpha-title-whole");
+
+    // Comments (n) counts comments alone.
+    await expect(
+      card.getByRole("heading", { name: "Comments (2)" }),
+    ).toBeVisible();
+
+    // Opened again, after another card or straight back, all folded again.
+    await card.getByTestId("composer-fold").click();
+    await card.getByTestId("kanban-card-back").click();
+    let next = await open(board, beta.id);
+    // A card only of a question shows no Comments heading, and its question once.
+    await expect(next.getByRole("heading", { name: /^Comments/ })).toHaveCount(
+      0,
+    );
+    await expect(next.locator("[data-question-id]")).toHaveCount(1);
+    expect(await folds(next)).toEqual(["false", "false"]);
+    await shot(page, info, "full-3-beta-question-only");
+    await next.getByTestId("kanban-card-back").click();
+    next = await open(board, alpha.id);
+    expect(await folds(next), "after another card").toEqual(["false", "false"]);
+    await next.getByTestId("composer-fold").click();
+    await next.getByTestId("kanban-card-back").click();
+    next = await open(board, alpha.id);
+    expect(await folds(next), "straight back").toEqual(["false", "false"]);
+
+    // No debug footer.
+    await next.getByTestId("kanban-card-back").click();
+    await expect(board.getByTestId("kanban-footer")).toHaveCount(0);
+    await expect(board.getByText(/events: \d/)).toHaveCount(0);
+    await moveViewToSidebar(
+      page,
+      page.locator('[data-main-view="board"]'),
+      "board",
+    );
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  } finally {
+    held.release();
+  }
 });

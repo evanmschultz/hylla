@@ -1,5 +1,4 @@
 import type { Page } from "@playwright/test";
-
 import { SHIPPED_DEFAULTS_ROUTES } from "./tauri-shell-bridge";
 
 export const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
@@ -28,7 +27,8 @@ export const SETTINGS_ROUTES: Record<string, string> = {
  * command's `Err` crosses the IPC boundary; `{ __pending: true }` never
  * answers, holding a screen on its waiting state;
  * `{ __byArg: field, values, otherwise }` answers `values[args[field]]`, or
- * `otherwise` for a value it does not name, as a store read by key does.
+ * `otherwise` for a value it does not name, as a store read by key does; the
+ * value it picks may itself be `{ __pending: true }`, so one of many is held.
  *
  * Must be installed AFTER the bridge: init scripts run in the order added.
  */
@@ -64,9 +64,17 @@ export async function answerCommands(
           const at = String(
             (args as Record<string, unknown> | undefined)?.[by.__byArg],
           );
-          return structuredClone(
-            Object.hasOwn(by.values, at) ? by.values[at] : by.otherwise,
-          );
+          const picked = Object.hasOwn(by.values, at)
+            ? by.values[at]
+            : by.otherwise;
+          if (
+            typeof picked === "object" &&
+            picked !== null &&
+            "__pending" in picked
+          ) {
+            return new Promise(() => {});
+          }
+          return structuredClone(picked);
         }
       }
       // A copy per call, so a surface mutating its answer cannot change the next.
