@@ -2,10 +2,12 @@
 //! `app/tests/real-app/board.test.ts` (the bell, a card in the board's place,
 //! Markdown, the finder, moves and archives, files from a card, a narrow
 //! window), `board-send.test.ts` (who a comment and a reply go to),
-//! `compose.test.ts` (a new card and a comment, each with a file) and
-//! `links.test.ts` (links in card text, in the production bundle). An
-//! orchestrator changes the board beside the person through `hylla serve` on
-//! the app's own data dir, with the app binary as the CLI.
+//! `compose.test.ts` (a new card and a comment, each with a file),
+//! `links.test.ts` (links in card text, in the production bundle) and
+//! `narrow-board.test.ts` (a window narrowed just after a wider one gave a
+//! sidebar back keeps the board open). An orchestrator changes the board
+//! beside the person through `hylla serve` on the app's own data dir, with
+//! the app binary as the CLI.
 //!
 //! WHY one app per spec, one after another: vitest runs spec files in
 //! parallel, and two specs driving one app's board and windows at once leave
@@ -24,11 +26,12 @@ use std::path::Path;
 use real_app::Writer;
 
 /// Each spec, and who besides the person writes on the board it reads.
-const SPECS: [(&str, Writer); 4] = [
+const SPECS: [(&str, Writer); 5] = [
     ("tests/real-app/board.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-send.test.ts", Writer::Orchestrator),
     ("tests/real-app/compose.test.ts", Writer::None),
     ("tests/real-app/links.test.ts", Writer::Orchestrator),
+    ("tests/real-app/narrow-board.test.ts", Writer::None),
 ];
 
 #[tokio::test(flavor = "multi_thread")]
