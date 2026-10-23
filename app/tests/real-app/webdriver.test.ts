@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  FIXTURE_BOUND_PROTOCOL,
+  FixtureBoundExpired,
+  isFixtureBoundExpiry,
+} from "../fixture-bound";
 import { WebDriver, WebDriverProtocolError } from "./webdriver";
 
 const ELEMENT = "element-6066-11e4-a52e-4f735466cecf";
@@ -227,6 +232,41 @@ describe("real-app driver request failures", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it("types only its own request deadline as a bound expiry", async () => {
+    const deadline = new DOMException("fixture timeout", "TimeoutError");
+    const refused = new TypeError("fetch failed");
+    const fetch = wire();
+    fetch.mockRejectedValueOnce(deadline).mockRejectedValueOnce(refused);
+    const wd = await WebDriver.open(BASE);
+    const expired = await wd.run("return true").catch((e: unknown) => e);
+    expect(isFixtureBoundExpiry(expired)).toBe(true);
+    expect((expired as Error).message).toBe(
+      `${FIXTURE_BOUND_PROTOCOL.timeout}: POST ${SESSION}/execute/sync: WebDriver request failed`,
+    );
+    expect((expired as Error).cause).toBe(deadline);
+    // A dead app refuses the connection: that is no deadline, and stays real.
+    const gone = await wd.run("return true").catch((e: unknown) => e);
+    expect(isFixtureBoundExpiry(gone)).toBe(false);
+    expect((gone as Error).message).toBe(
+      `POST ${SESSION}/execute/sync: WebDriver request failed`,
+    );
+  });
+
+  it.each([
+    ["an abort that is no deadline", new DOMException("aborted", "AbortError")],
+    [
+      "an error only named like one",
+      Object.assign(new Error("x"), { name: "TimeoutError" }),
+    ],
+  ])("keeps %s real", async (_, failure) => {
+    const fetch = wire();
+    fetch.mockRejectedValueOnce(failure);
+    const wd = await WebDriver.open(BASE);
+    const error = await wd.run("return true").catch((e: unknown) => e);
+    expect(isFixtureBoundExpiry(error)).toBe(false);
+    expect((error as Error).cause).toBe(failure);
+  });
+
   it("retains the JSON parse cause", async () => {
     wire(new Response("not JSON", { status: 404 }));
     const wd = await WebDriver.open(BASE);
@@ -372,6 +412,22 @@ describe("navigation reacquisition", () => {
     await rejected;
   });
 
+  it("types an absence past the budget as a bound expiry", async () => {
+    vi.useFakeTimers();
+    const fetch = wire();
+    fetch.mockImplementation(async () => protocol("no such element"));
+    const wd = await WebDriver.open(BASE);
+    const error = wd
+      .findAndClick("card", () => wd.find("button"))
+      .catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(30_250);
+    const expired = await error;
+    expect(isFixtureBoundExpiry(expired)).toBe(true);
+    expect((expired as Error).message).toBe(
+      `${FIXTURE_BOUND_PROTOCOL.timeout}: card: not within 30000 ms`,
+    );
+  });
+
   it.each([
     "click",
     "type",
@@ -384,5 +440,42 @@ describe("navigation reacquisition", () => {
       code: "stale element reference",
     });
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("a poll's deadline", () => {
+  async function expiry(check: () => Promise<null>): Promise<unknown> {
+    vi.useFakeTimers();
+    wire();
+    const wd = await WebDriver.open(BASE);
+    const error = wd.until("the card", check, 1000).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(1250);
+    return error;
+  }
+
+  it("is a bound expiry when nothing but the clock failed it", async () => {
+    const expired = await expiry(async () => null);
+    expect(isFixtureBoundExpiry(expired)).toBe(true);
+    expect((expired as Error).message).toBe(
+      `${FIXTURE_BOUND_PROTOCOL.timeout}: the card: not within 1000 ms`,
+    );
+  });
+
+  it("is a bound expiry when its last error was one", async () => {
+    const stalled = new FixtureBoundExpired(
+      "POST /x: WebDriver request failed",
+    );
+    const expired = await expiry(() => Promise.reject(stalled));
+    expect(isFixtureBoundExpiry(expired)).toBe(true);
+    expect((expired as Error).cause).toBe(stalled);
+  });
+
+  it("stays real when its last error was a wrong value", async () => {
+    const wrong = new Error("expected 2 cards, saw 3");
+    const failed = await expiry(() => Promise.reject(wrong));
+    expect(isFixtureBoundExpiry(failed)).toBe(false);
+    expect((failed as Error).message).toBe(
+      "the card: not within 1000 ms (last error: Error: expected 2 cards, saw 3)",
+    );
   });
 });
