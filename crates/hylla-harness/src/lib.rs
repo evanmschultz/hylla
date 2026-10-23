@@ -57,7 +57,9 @@ pub use profile::{
 pub use promote::{
     PromoteError, RecoveryReport, promote_on_completion, recover_pending_promotions,
 };
-pub use rundir::{ExtraSeedError, ExtraSeedFile, RunDir, RunDirError, SeededRunDir, SpawnSpec};
+pub use rundir::{
+    ExtraSeedError, ExtraSeedFile, RunDir, RunDirError, SeededRunDir, SpawnSpec, fresh_run_id,
+};
 pub use seed::{SensitiveCopy, SensitiveCopyError, SpawnCredentials};
 pub use settings_boundary::{from_settings_json, to_settings_json};
 pub use spawn::{LineParser, RawLineParser, SpawnEngine, SpawnError, SpawnRequest};

@@ -4,7 +4,7 @@
 #
 # Mint it, never wire it directly:
 #   hylla policy mint --ceiling board-agent --board-channel <name> --card-scope free \
-#     --serve unbound --session <name> --replace
+#     --serve unbound
 # `--board-channel` binds the name: the serve's channel, and the pinned `author` of every
 # write below. `--card-scope free` lets the card tools name their card.
 #
@@ -28,6 +28,10 @@ presence = "keep"
 [tools.hylla_card_ack]
 presence = "keep"
 
+[tools.hylla_card_archive]
+presence = "keep"
+args.archive_reach = { pin = "own" }
+
 [tools.hylla_card_attach]
 presence = "keep"
 
@@ -36,6 +40,7 @@ presence = "keep"
 
 [tools.hylla_card_comment]
 presence = "keep"
+args.escalate = "forbid"
 
 [tools.hylla_card_create]
 presence = "keep"

@@ -40,6 +40,33 @@ pub use lagom_core::{MintRecord, Policy, ResolvedPolicy, ToolDef, UpstreamComman
 
 use crate::lagom_gate::{GateProgram, gate_args};
 
+/// Refuse nested write surfaces that cannot inherit a declared archive ownership pin.
+///
+/// # Errors
+/// [`GateError::ArchiveReachBatch`] names the unguarded batch tool.
+pub fn verify_archive_reach(policy: &Policy) -> Result<(), GateError> {
+    let own = ["hylla_card_archive", "hylla_card_unarchive"]
+        .iter()
+        .any(|tool| {
+            policy.tools.get(*tool).is_some_and(|entry| {
+            matches!(entry.args.get("archive_reach"), Some(ArgPolicy::Pin(value)) if value == "own")
+        })
+        });
+    if own {
+        for tool in ["hylla_board_batch", "hylla_card_batch"] {
+            let presence = policy
+                .tools
+                .get(tool)
+                .and_then(|entry| entry.presence)
+                .unwrap_or(policy.default_presence);
+            if presence == lagom_core::Presence::Keep {
+                return Err(GateError::ArchiveReachBatch { tool });
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Filename of the persisted mint record inside `<rundir>/lagom/`.
 const MINT_FILE: &str = "mint.json";
 
@@ -48,6 +75,9 @@ const MINT_FILE: &str = "mint.json";
 /// branch on the kind (HYLLA.md §8).
 #[derive(Debug, Error)]
 pub enum GateError {
+    /// Nested batch arguments cannot carry a top-level ownership pin.
+    #[error("archive_reach own cannot be enforced inside {tool}; drop that batch tool")]
+    ArchiveReachBatch { tool: &'static str },
     /// The overlay attempted to *widen* the sealed base (re-keep a dropped tool,
     /// loosen a constraint, unpin an arg). This IS the sandbox enforcement —
     /// widening is rejected at mint time (SPEC §5.2). Wraps lagom's
@@ -466,7 +496,11 @@ fn free_form_text_sites(
         for (arg, arg_policy) in args {
             let offends = match arg_policy {
                 ArgPolicy::Pin(value) | ArgPolicy::Default(value) => {
-                    !admitted.admits(tool, arg, arg_policy) && carries_text(value)
+                    !admitted.admits(tool, arg, arg_policy)
+                        && !(matches!(tool.as_str(), "hylla_card_archive" | "hylla_card_unarchive")
+                            && arg == "archive_reach"
+                            && matches!(arg_policy, ArgPolicy::Pin(value) if value == "own"))
+                        && carries_text(value)
                 }
                 ArgPolicy::Constrain(Constraint::Enum(values)) => values.iter().any(carries_text),
                 ArgPolicy::Constrain(Constraint::Range { .. } | Constraint::Pattern(_)) => false,
@@ -578,8 +612,7 @@ pub async fn persist_mint(
     reject_free_form_values(record, admitted)?;
     let path = run.lagom().join(MINT_FILE);
     let bytes = serde_json::to_vec_pretty(record).map_err(GateError::Serialize)?;
-    // Written beside the record and renamed over it, so a gate starting while a session
-    // is re-minted reads the old record or the new one, never half of either.
+    // Publish only complete JSON so a gate never reads a partially written record.
     let staged = run
         .lagom()
         .join(format!(".{MINT_FILE}.{}.tmp", std::process::id()));
@@ -1566,6 +1599,7 @@ pub fn verify_session_pins(
     upstream: &[ToolDef],
     record: &MintRecord,
 ) -> Result<(), GateError> {
+    verify_archive_reach(&record.resolved.policy)?;
     verify_reach(&Reach::of_session(scope), base, upstream, record)
 }
 
@@ -1586,7 +1620,7 @@ fn verify_reach(
                 .get(tool)
                 .and_then(|t| t.args.get(arg))
         };
-        for arg in SCOPE_PINNED {
+        for arg in SCOPE_PINNED.into_iter().chain(["archive_reach"]) {
             let Some(ArgPolicy::Pin(want)) = tp.args.get(arg) else {
                 continue;
             };
@@ -1843,6 +1877,42 @@ mod tests {
     use pretty_assertions::assert_eq;
     use serde_json::json;
 
+    #[test]
+    fn contributor_packaging_matches_seed_policies() {
+        let rows: Value = serde_json::from_str(include_str!(
+            "../../hylla-settings/seed/lagom_policies.json"
+        ))
+        .unwrap();
+        for (name, text) in [
+            (
+                "builder",
+                include_str!("../../../packaging/lagom/builder.toml"),
+            ),
+            (
+                "board-agent",
+                include_str!("../../../packaging/lagom/board-agent.toml"),
+            ),
+            (
+                "planner",
+                include_str!("../../../packaging/lagom/planner.toml"),
+            ),
+        ] {
+            let mut packaged: toml::Value = toml::from_str(text).unwrap();
+            let table = packaged.as_table_mut().unwrap();
+            let presence = table.remove("default-presence").unwrap();
+            table.insert("default_presence".into(), presence);
+            let packaged: Policy = packaged.try_into().unwrap();
+            let row = rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["name"] == name)
+                .unwrap();
+            let seeded = lagom_core::document::parse(&row["policy"].to_string()).unwrap();
+            assert_eq!(packaged, seeded, "{name}");
+        }
+    }
+
     /// Sealed base keeping only `search` (`hylla_search` stand-in); everything
     /// else dropped — the researcher-role ceiling shape.
     fn sealed_base() -> Policy {
@@ -2055,6 +2125,36 @@ mod tests {
                 !rendered.contains(FAKE_ENV_VALUE),
                 "refusal must never carry a value"
             );
+        }
+    }
+
+    #[test]
+    fn archive_reach_text_admission_is_only_the_own_pin_on_archive_tools() {
+        for tool in ["hylla_card_archive", "hylla_card_unarchive", "hylla_search"] {
+            for arg in ["archive_reach", "other"] {
+                for rule in [
+                    ArgPolicy::Pin(json!("own")),
+                    ArgPolicy::Pin(json!("unknown")),
+                    ArgPolicy::Default(json!("own")),
+                    ArgPolicy::Pin(json!(["own"])),
+                ] {
+                    let admitted = matches!(tool, "hylla_card_archive" | "hylla_card_unarchive")
+                        && arg == "archive_reach"
+                        && rule == ArgPolicy::Pin(json!("own"));
+                    let mut record = mint_gate("reach", &sealed_base(), None, upstream()).unwrap();
+                    let mut policy = record.resolved.policy.tools["search"].clone();
+                    policy.args.clear();
+                    policy.args.insert(arg.into(), rule);
+                    record.resolved.policy.tools.clear();
+                    record.resolved.policy.tools.insert(tool.into(), policy);
+                    assert_eq!(
+                        reject_free_form_values(&record, &no_admission()).is_ok(),
+                        admitted,
+                        "{tool}.{arg}: {:?}",
+                        record.resolved.policy
+                    );
+                }
+            }
         }
     }
 

@@ -30,12 +30,13 @@ const CHANNEL_METHOD: &str = "notifications/claude/channel";
 const LAGOM_REFUSAL: i64 = -32001;
 
 /// Every tool the shipped `builder` ceiling keeps.
-const BUILDER: [&str; 12] = [
+const BUILDER: [&str; 13] = [
     "hylla_board_columns",
     "hylla_board_entry_get",
     "hylla_board_get",
     "hylla_board_search",
     "hylla_card_ack",
+    "hylla_card_archive",
     "hylla_card_attach",
     "hylla_card_children",
     "hylla_card_comment",
@@ -148,6 +149,313 @@ impl Fixture {
     /// The builder ceiling for `name`, on session `session`, as the launch kit mints it.
     fn mint_builder(&self, session: &str, name: &str) -> std::process::Output {
         self.mint(&builder_args(session, name))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plain_channel_serve_can_archive_another_authors_card() {
+    let fixture = Fixture::new().await;
+    fixture
+        .work()
+        .await
+        .create_card(
+            hylla_work::NewCard {
+                key: "developer-owned".into(),
+                author: Author::new(hylla_work::DEVELOPER).unwrap(),
+                title: "Keep orchestrator reach".into(),
+                column: "running".into(),
+                body: "body".into(),
+                to: Vec::new(),
+            },
+            &hylla_work::DeclaredColumns::new(["running"]).unwrap(),
+        )
+        .await
+        .unwrap();
+    let entry = json!({
+        "command": env!("CARGO_BIN_EXE_hylla"),
+        "args": ["serve", "--board-channel", "orch"],
+        "env": {"HYLLA_DATA_DIR": fixture.data_dir().to_str().unwrap()},
+    });
+    let mut serve = Gated::spawn(&entry);
+    serve.initialize();
+    let invalid = serve.call(
+        "hylla_card_archive",
+        json!({"card_key": "developer-owned", "author": "orch", "archive_reach": "anything"}),
+    );
+    assert_eq!(invalid["result"]["isError"], true, "{invalid}");
+    assert!(
+        invalid["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("unknown variant `anything`, expected `own`"),
+        "{invalid}"
+    );
+    let archived = serve.call(
+        "hylla_card_archive",
+        json!({"card_key": "developer-owned", "author": "orch"}),
+    );
+    assert!(archived.get("error").is_none(), "{archived}");
+    assert_ne!(archived["result"]["isError"], json!(true), "{archived}");
+    let read = serve.call("hylla_card_get", json!({"card_id": "developer-owned"}));
+    assert_eq!(
+        read["result"]["structuredContent"]["archived"], true,
+        "{read}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_minted_channel_refuses_a_same_name_card_with_another_stored_id() {
+    let fixture = Fixture::new().await;
+    let entry = entry_of(&fixture.mint_builder("identity-run", "builder-identity"));
+    fixture
+        .work()
+        .await
+        .create_card(
+            hylla_work::NewCard {
+                key: "another-identity".into(),
+                author: Author::new("builder-identity")
+                    .unwrap()
+                    .with_id("another-id"),
+                title: "Same name, another identity".into(),
+                column: "running".into(),
+                body: "body".into(),
+                to: Vec::new(),
+            },
+            &hylla_work::DeclaredColumns::new(["running"]).unwrap(),
+        )
+        .await
+        .unwrap();
+    let mut serve = Gated::spawn(&entry);
+    serve.initialize();
+    let archived = serve.call(
+        "hylla_card_archive",
+        json!({"card_key": "another-identity"}),
+    );
+    assert_eq!(
+        archived["error"]["data"]["hylla_error"], "archive-not-owned",
+        "stored identity must win over a matching name: {archived}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn moving_a_foreign_card_does_not_transfer_archive_ownership() {
+    let fixture = Fixture::new().await;
+    let entry = entry_of(&fixture.mint_builder("creator-run", "builder-creator"));
+    fixture
+        .work()
+        .await
+        .create_card(
+            hylla_work::NewCard {
+                key: "developer-created".into(),
+                author: Author::new(hylla_work::DEVELOPER).unwrap(),
+                title: "Creator keeps ownership".into(),
+                column: "ready".into(),
+                body: "body".into(),
+                to: Vec::new(),
+            },
+            &hylla_work::DeclaredColumns::new(["ready", "running"]).unwrap(),
+        )
+        .await
+        .unwrap();
+    let mut serve = Gated::spawn(&entry);
+    serve.initialize();
+    let moved = serve.call(
+        "hylla_card_move",
+        json!({"card_key": "developer-created", "column": "running"}),
+    );
+    assert!(moved.get("error").is_none(), "{moved}");
+    assert_ne!(moved["result"]["isError"], json!(true), "{moved}");
+    assert_eq!(
+        moved["result"]["structuredContent"]["author"], "builder-creator",
+        "{moved}"
+    );
+    let archived = serve.call(
+        "hylla_card_archive",
+        json!({"card_key": "developer-created"}),
+    );
+    assert_eq!(
+        archived["error"]["data"]["hylla_error"], "archive-not-owned",
+        "moving another creator's card must not grant archive reach: {archived}"
+    );
+    let read = serve.call("hylla_card_get", json!({"card_id": "developer-created"}));
+    assert_eq!(
+        read["result"]["structuredContent"]["column"], "running",
+        "{read}"
+    );
+    assert_eq!(
+        read["result"]["structuredContent"]["archived"], false,
+        "{read}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn declared_own_reach_also_refuses_foreign_unarchive() {
+    let fixture = Fixture::new().await;
+    let work = fixture.work().await;
+    let card = work
+        .create_card(
+            hylla_work::NewCard {
+                key: "foreign-archived".into(),
+                author: Author::new(hylla_work::DEVELOPER).unwrap(),
+                title: "Foreign archived card".into(),
+                column: "running".into(),
+                body: "body".into(),
+                to: Vec::new(),
+            },
+            &hylla_work::DeclaredColumns::new(["running"]).unwrap(),
+        )
+        .await
+        .unwrap();
+    work.archive_card(&card, Author::new(hylla_work::DEVELOPER).unwrap())
+        .await
+        .unwrap();
+    settings_rows::settings_set(
+        &fixture.data_dir(),
+        "lagom.policy.restore-own",
+        r#"{"lagom_policy":1,"default_presence":"drop","tools":{"hylla_card_unarchive":{"presence":"keep","args":{"archive_reach":{"pin":"own"}}}}}"#,
+    );
+    let entry = entry_of(&fixture.mint(&[
+        "--ceiling",
+        "restore-own",
+        "--board-channel",
+        "builder-restore",
+        "--card-scope",
+        "free",
+        "--serve",
+        "unbound",
+    ]));
+    let mut serve = Gated::spawn(&entry);
+    serve.initialize();
+    let restored = serve.call(
+        "hylla_card_unarchive",
+        json!({"card_key": "foreign-archived"}),
+    );
+    assert_eq!(
+        restored["error"]["data"]["hylla_error"], "archive-not-owned",
+        "{restored}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contributor_restores_its_own_card_after_orch_moves_it() {
+    let fixture = Fixture::new().await;
+    settings_rows::settings_set(
+        &fixture.data_dir(),
+        "lagom.policy.restore-own",
+        r#"{"lagom_policy":1,"default_presence":"drop","tools":{"hylla_card_unarchive":{"presence":"keep","args":{"archive_reach":{"pin":"own"}}}}}"#,
+    );
+    let entry = entry_of(&fixture.mint(&[
+        "--ceiling",
+        "restore-own",
+        "--board-channel",
+        "builder-restore-own",
+        "--card-scope",
+        "free",
+        "--serve",
+        "unbound",
+    ]));
+    let work = fixture.work().await;
+    let settings = hylla_settings::SettingsDb::open(
+        Utf8PathBuf::from_path_buf(fixture.data_dir().join("settings.db")).unwrap(),
+    )
+    .await
+    .unwrap();
+    let names = settings.board_names().await.unwrap();
+    work.create_card(
+        hylla_work::NewCard {
+            key: "restore-created".into(),
+            author: Author::new("builder-restore-own")
+                .unwrap()
+                .with_id(names.id_of("builder-restore-own").expect("minted identity")),
+            title: "Restore creator reach".into(),
+            column: "running".into(),
+            body: "body".into(),
+            to: Vec::new(),
+        },
+        &hylla_work::DeclaredColumns::new(["running"]).unwrap(),
+    )
+    .await
+    .unwrap();
+    let orch_entry = json!({
+        "command": env!("CARGO_BIN_EXE_hylla"),
+        "args": ["serve", "--board-channel", "orch"],
+        "env": {"HYLLA_DATA_DIR": fixture.data_dir().to_str().unwrap()},
+    });
+    {
+        let mut orch = Gated::spawn(&orch_entry);
+        orch.initialize();
+        for (tool, args) in [
+            (
+                "hylla_card_move",
+                json!({"card_key": "restore-created", "author": "orch", "column": "ready"}),
+            ),
+            (
+                "hylla_card_archive",
+                json!({"card_key": "restore-created", "author": "orch"}),
+            ),
+        ] {
+            let result = orch.call(tool, args);
+            assert!(result.get("error").is_none(), "{result}");
+            assert_ne!(result["result"]["isError"], json!(true), "{result}");
+            assert_eq!(
+                result["result"]["structuredContent"]["author"], "orch",
+                "{result}"
+            );
+        }
+    }
+    let mut contributor = Gated::spawn(&entry);
+    contributor.initialize();
+    let restored = contributor.call(
+        "hylla_card_unarchive",
+        json!({"card_key": "restore-created"}),
+    );
+    assert!(restored.get("error").is_none(), "{restored}");
+    assert_ne!(restored["result"]["isError"], json!(true), "{restored}");
+    assert_eq!(
+        restored["result"]["structuredContent"]["archived"], false,
+        "{restored}"
+    );
+    assert_eq!(
+        restored["result"]["structuredContent"]["column"], "ready",
+        "{restored}"
+    );
+    assert_eq!(
+        restored["result"]["structuredContent"]["author"], "builder-restore-own",
+        "{restored}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn own_archive_reach_refuses_nested_batch_ceilings() {
+    let fixture = Fixture::new().await;
+    for batch in ["hylla_board_batch", "hylla_card_batch"] {
+        let document = json!({
+            "lagom_policy": 1,
+            "default_presence": "drop",
+            "tools": {
+                "hylla_card_archive": {"presence": "keep", "args": {"archive_reach": {"pin": "own"}}},
+                batch: {"presence": "keep"},
+            },
+        });
+        settings_rows::settings_set(
+            &fixture.data_dir(),
+            "lagom.policy.batch-own",
+            &document.to_string(),
+        );
+        let stderr = refused(&fixture.mint(&[
+            "--ceiling",
+            "batch-own",
+            "--board-channel",
+            "builder-batch",
+            "--card-scope",
+            "free",
+            "--serve",
+            "unbound",
+        ]));
+        assert!(
+            stderr.contains(batch) && stderr.contains("archive_reach own"),
+            "{stderr}"
+        );
     }
 }
 
@@ -335,6 +643,7 @@ async fn a_builder_session_sees_its_set_and_writes_as_its_bound_name() {
     let tools = &record["resolved"]["policy"]["tools"];
     assert_eq!(tools["hylla_card_comment"]["args"]["author"]["pin"], NAME);
     assert_eq!(tools["hylla_card_move"]["args"]["author"]["pin"], NAME);
+    assert_eq!(tools["hylla_card_archive"]["args"]["author"]["pin"], NAME);
     assert_eq!(
         tools["hylla_card_get"]["args"]["card_id"], "passthrough",
         "free card reach is recorded on the card read: {}",
@@ -359,12 +668,31 @@ async fn a_builder_session_sees_its_set_and_writes_as_its_bound_name() {
     let props = comment["inputSchema"]["properties"]
         .as_object()
         .expect("properties");
+    for denied in [
+        "hylla_card_unarchive",
+        "hylla_card_delete",
+        "hylla_board_batch",
+        "hylla_card_batch",
+    ] {
+        assert!(!names.contains(&denied), "{denied} must stay dropped");
+    }
     for hidden in ["author", "agent_id", "card_id"] {
         assert!(
             !props.contains_key(hidden),
             "hylla_card_comment advertises {hidden}"
         );
     }
+
+    assert!(
+        !props.contains_key("escalate"),
+        "contributors cannot escalate"
+    );
+    assert!(props.contains_key("to"), "contributors must address orch");
+    let escalation = session.call(
+        "hylla_card_comment",
+        json!({"card_key": CARD, "body": "forbidden escalation", "escalate": true, "to": ["orch"]}),
+    );
+    assert!(is_lagom_refusal(&escalation, "escalate"), "{escalation}");
 
     let dropped = session.call(
         "hylla_card_delete",
@@ -385,7 +713,7 @@ async fn a_builder_session_sees_its_set_and_writes_as_its_bound_name() {
 
     let wrote = session.call(
         "hylla_card_comment",
-        json!({"card_key": CARD, "author": "orch", "body": "as builder", "notify": false}),
+        json!({"card_key": CARD, "author": "orch", "body": "as builder", "to": ["orch"]}),
     );
     assert!(wrote.get("error").is_none(), "{wrote}");
     assert_ne!(wrote["result"]["isError"], json!(true), "{wrote}");
@@ -407,6 +735,173 @@ async fn a_builder_session_sees_its_set_and_writes_as_its_bound_name() {
     assert!(
         !comments.iter().any(|c| c["body"] == "forged"),
         "the forged call never landed: {comments:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_builder_reads_and_archives_its_own_handoff() {
+    const NAME: &str = "builder-handoff";
+    const HANDOFF: &str = "own-handoff";
+    let fixture = Fixture::new().await;
+    let work = fixture.work().await;
+    work.create_card(
+        hylla_work::NewCard {
+            key: "developer-owned".to_owned(),
+            author: Author::new("developer").expect("author"),
+            title: "Developer card".to_owned(),
+            column: "running".to_owned(),
+            body: "Keep this card".to_owned(),
+            to: Vec::new(),
+        },
+        &hylla_work::DeclaredColumns::new(["running"]).expect("columns"),
+    )
+    .await
+    .expect("developer board card");
+    let entry = entry_of(&fixture.mint_builder("handoff-run", NAME));
+    {
+        let mut session = Gated::spawn(&entry);
+        session.initialize();
+        let wrote = session.call(
+            "hylla_card_create",
+            json!({
+                "card_id": HANDOFF, "author": "orch", "column": "running",
+                "title": "HANDOFF: resume proof", "body": "Read then archive this owned handoff."
+            }),
+        );
+        assert_ne!(wrote["result"]["isError"], json!(true), "{wrote}");
+        assert!(wrote.get("error").is_none(), "{wrote}");
+    }
+    {
+        let orch_entry = json!({
+            "command": env!("CARGO_BIN_EXE_hylla"),
+            "args": ["serve", "--board-channel", "orch"],
+            "env": {"HYLLA_DATA_DIR": fixture.data_dir().to_str().unwrap()},
+        });
+        let mut orch = Gated::spawn(&orch_entry);
+        orch.initialize();
+        let moved = orch.call(
+            "hylla_card_move",
+            json!({"card_key": HANDOFF, "author": "orch", "column": "ready"}),
+        );
+        assert!(moved.get("error").is_none(), "{moved}");
+        assert_ne!(moved["result"]["isError"], json!(true), "{moved}");
+        assert_eq!(
+            moved["result"]["structuredContent"]["author"], "orch",
+            "{moved}"
+        );
+    }
+    let mut resumed = Gated::spawn(&entry);
+    resumed.initialize();
+    let foreign = resumed.call(
+        "hylla_card_archive",
+        json!({"card_key": "developer-owned", "author": "developer"}),
+    );
+    assert_eq!(
+        foreign["error"]["data"]["hylla_error"], "archive-not-owned",
+        "developer card must be refused: {foreign}"
+    );
+    let foreign_read = resumed.call("hylla_card_get", json!({"card_id": "developer-owned"}));
+    assert_eq!(
+        foreign_read["result"]["structuredContent"]["author"], "developer",
+        "{foreign_read}"
+    );
+    assert_eq!(
+        foreign_read["result"]["structuredContent"]["archived"], false,
+        "{foreign_read}"
+    );
+    let read = resumed.call("hylla_card_get", json!({"card_id": HANDOFF}));
+    assert_eq!(
+        read["result"]["structuredContent"]["author"], "orch",
+        "{read}"
+    );
+    assert_eq!(
+        read["result"]["structuredContent"]["archived"], false,
+        "{read}"
+    );
+    let archived = resumed.call(
+        "hylla_card_archive",
+        json!({"card_key": HANDOFF, "author": "orch"}),
+    );
+    assert!(archived.get("error").is_none(), "{archived}");
+    assert_ne!(archived["result"]["isError"], json!(true), "{archived}");
+    assert_eq!(
+        archived["result"]["structuredContent"]["author"], NAME,
+        "{archived}"
+    );
+    let read = resumed.call("hylla_card_get", json!({"card_id": HANDOFF}));
+    assert_eq!(
+        read["result"]["structuredContent"]["archived"], true,
+        "{read}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires HYLLA_POLICY_APP_BIN naming the lane-built app"]
+async fn the_app_host_serves_the_board_gate_and_channel() {
+    const NAME: &str = "builder-app-host";
+    let app = std::env::var_os("HYLLA_POLICY_APP_BIN").expect("HYLLA_POLICY_APP_BIN is required");
+    let app = std::fs::canonicalize(app).expect("lane app binary");
+    let fixture = Fixture::new().await;
+    let link = fixture.dir.path().join("hylla");
+    std::os::unix::fs::symlink(&app, &link).expect("app CLI link");
+    let entry = entry_of(&fixture.mint_as(&link, &builder_args("app-host", NAME)));
+    assert_eq!(entry["command"], app.to_str().expect("utf8"));
+    let mut session = Gated::spawn(&entry);
+    let init = session.initialize();
+    assert_eq!(
+        init["capabilities"]["experimental"]["claude/channel"],
+        json!({})
+    );
+    let list = session.request("tools/list", json!({}));
+    let mut names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .map(|tool| tool["name"].as_str().expect("name"))
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, BUILDER);
+    let wrote = session.call(
+        "hylla_card_comment",
+        json!({"card_key": CARD, "body": "app-host write", "author": "orch", "notify": false}),
+    );
+    assert!(wrote.get("error").is_none(), "{wrote}");
+    let read = session.call("hylla_card_get", json!({"card_id": CARD}));
+    let comments = read["result"]["structuredContent"]["comments"]
+        .as_array()
+        .expect("comments");
+    assert!(
+        comments
+            .iter()
+            .any(|comment| comment["body"] == "app-host write" && comment["author"] == NAME),
+        "{read}"
+    );
+    let work = fixture.work().await;
+    let card = work.id_for(WorkNodeKind::Card, CARD).expect("card");
+    let item = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "app-host-event".to_owned(),
+                author: Author::new("developer").expect("author"),
+                body: "app host channel".to_owned(),
+                to: vec![NAME.to_owned()],
+            },
+            &[(WorkEdgeKind::On, card)],
+        )
+        .await
+        .expect("event");
+    let event = session.next_event();
+    assert_eq!(event["meta"]["item_id"], item.id.to_string());
+    let ack = session.call(
+        "hylla_card_ack",
+        json!({"card_key": CARD, "item_id": item.id.to_string()}),
+    );
+    assert_eq!(ack["result"]["structuredContent"]["written"], true, "{ack}");
+    assert_eq!(
+        ack["result"]["structuredContent"]["recipient"], NAME,
+        "{ack}"
     );
 }
 
@@ -455,6 +950,69 @@ async fn a_minted_board_session_hears_its_channel_through_the_gate() {
     let ack = &acked["result"]["structuredContent"];
     assert_eq!(ack["written"], json!(true), "{acked}");
     assert_eq!(ack["recipient"], json!(NAME), "{acked}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unsafe_explicit_run_ids_fail_at_the_session_boundary() {
+    let fixture = Fixture::new().await;
+    for name in [".", "..", "nested/run", "has space", "$(id)"] {
+        let stderr = refused(&fixture.mint_builder(name, "builder-run-check"));
+        assert!(
+            stderr.contains("must be one path segment"),
+            "{name:?}: {stderr}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_mint_registers_no_board_identity() {
+    let fixture = Fixture::new().await;
+    let mut cascade = Cascade::new();
+    cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("defaults"));
+    let declared = hylla_config::resolve_storage_write_contention(&cascade).expect("contention");
+    let settings = hylla_settings::SettingsDb::open_with_lock_budget(
+        Utf8PathBuf::from_path_buf(fixture.data_dir().join("settings.db")).expect("utf8"),
+        hylla_settings::OpenLockBudget::from_declared(&declared).expect("budget"),
+    )
+    .await
+    .expect("settings");
+    let before = settings
+        .board_identity("builder-refused")
+        .await
+        .expect("identity");
+    assert!(before.is_none());
+    let args = builder_args("refused-name", "builder-refused");
+    let args: Vec<&str> = args
+        .into_iter()
+        .filter(|arg| !["--card-scope", "free"].contains(arg))
+        .collect();
+    refused(&fixture.mint(&args));
+    assert!(
+        settings
+            .board_identity("builder-refused")
+            .await
+            .expect("identity")
+            .is_none(),
+        "a refused mint must leave no registered name"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_live_board_name_cannot_be_minted_again() {
+    let fixture = Fixture::new().await;
+    let entry = entry_of(&fixture.mint_builder("live-first", "builder-live"));
+    let mut session = Gated::spawn(&entry);
+    session.initialize();
+    let out = fixture.mint_builder("live-second", "builder-live");
+    let stderr = refused(&out);
+    assert!(stderr.contains("builder-live"), "{stderr}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_person_cannot_be_a_minted_board_session() {
+    let fixture = Fixture::new().await;
+    let stderr = refused(&fixture.mint_builder("person-name", "developer"));
+    assert!(stderr.contains("developer"), "{stderr}");
 }
 
 /// A name the board cannot hold is refused before anything is claimed; an older name resolves to
@@ -563,40 +1121,64 @@ async fn a_changed_name_at_launch_is_refused_by_the_gate() {
     );
 }
 
-/// A session name re-mints only with `--replace`, which rewrites that session's record in place.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_session_re_mints_only_with_replace() {
+async fn the_same_mint_command_restarts_the_board_name_with_a_fresh_run() {
+    let fixture = Fixture::new().await;
+    let args = [
+        "--ceiling",
+        "builder",
+        "--board-channel",
+        "builder-restart",
+        "--card-scope",
+        "free",
+        "--serve",
+        "unbound",
+    ];
+    let first = entry_of(&fixture.mint(&args));
+    {
+        let mut session = Gated::spawn(&first);
+        session.initialize();
+        let read = session.call("hylla_card_get", json!({"card_id": CARD}));
+        assert!(read.get("error").is_none(), "{read}");
+        assert_ne!(read["result"]["isError"], json!(true), "{read}");
+    }
+    let second = entry_of(&fixture.mint(&args));
+    assert_ne!(record_path(&first), record_path(&second));
+    let mut session = Gated::spawn(&second);
+    session.initialize();
+    let read = session.call("hylla_card_get", json!({"card_id": CARD}));
+    assert!(read.get("error").is_none(), "{read}");
+    assert_ne!(read["result"]["isError"], json!(true), "{read}");
+    assert_eq!(
+        strings(&read_record(&first)["resolved"]["upstream"]["args"]),
+        strings(&read_record(&second)["resolved"]["upstream"]["args"])
+    );
+}
+
+/// Explicit run ids stay exclusive even after a gate ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_explicit_session_id_cannot_be_replaced() {
     const SESSION: &str = "kh-builder";
     let fixture = Fixture::new().await;
     let first = entry_of(&fixture.mint_builder(SESSION, "builder-kh"));
 
     let stderr = refused(&fixture.mint_builder(SESSION, "builder-kh"));
     assert!(
-        stderr.contains(&format!("session-{SESSION}")) && stderr.contains("--replace"),
+        stderr.contains(&format!("session-{SESSION}")) && stderr.contains("omit --session"),
         "the refusal names the run dir and the fix: {stderr}"
     );
 
+    assert_eq!(
+        strings(&read_record(&first)["resolved"]["upstream"]["args"]),
+        ["serve", "--board-channel", "builder-kh"]
+    );
     let mut args = builder_args(SESSION, "builder-kh2");
     args.push("--replace");
-    let second = entry_of(&fixture.mint(&args));
-    assert_eq!(
-        record_path(&first),
-        record_path(&second),
-        "the same session record is rewritten"
+    let stderr = refused(&fixture.mint(&args));
+    assert!(
+        stderr.contains("unexpected argument '--replace'"),
+        "replacement is refused by the removed flag, not another error: {stderr}"
     );
-    assert_eq!(
-        strings(&read_record(&second)["resolved"]["upstream"]["args"]),
-        ["serve", "--board-channel", "builder-kh2"],
-    );
-    let lagom = record_path(&second)
-        .parent()
-        .expect("lagom dir")
-        .to_path_buf();
-    let names: Vec<String> = std::fs::read_dir(&lagom)
-        .expect("read lagom dir")
-        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(names, ["mint.json"], "no temp file is left behind");
 }
 
 /// The planner and board-agent ceilings mint through the same session path as the builder: each
@@ -637,6 +1219,28 @@ async fn the_planner_and_board_agent_sessions_see_their_sets_and_ask_as_their_na
             .collect();
         names.sort_unstable();
         assert_eq!(names, expected, "{ceiling} sees exactly its ceiling");
+        let comment = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "hylla_card_comment")
+            .expect("comment");
+        let props = comment["inputSchema"]["properties"]
+            .as_object()
+            .expect("properties");
+        assert!(!props.contains_key("escalate"), "{ceiling} cannot escalate");
+        assert!(props.contains_key("to"), "{ceiling} must address orch");
+        let escalation = gated.call(
+            "hylla_card_comment",
+            json!({"card_key": CARD, "body": "forbidden", "escalate": true, "to": ["orch"]}),
+        );
+        assert!(is_lagom_refusal(&escalation, "escalate"), "{escalation}");
+        let addressed = gated.call(
+            "hylla_card_comment",
+            json!({"card_key": CARD, "body": "addressed to orch", "to": ["orch"]}),
+        );
+        assert!(addressed.get("error").is_none(), "{addressed}");
+        assert_ne!(addressed["result"]["isError"], json!(true), "{addressed}");
 
         // A question hangs on a board card, so the session makes one first.
         let card = format!("kj-{ceiling}-card");

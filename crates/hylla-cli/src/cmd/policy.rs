@@ -77,10 +77,10 @@ pub struct PolicyMintArgs {
     /// `bound` or `unbound` — see the values' help. No default: it decides what refuses.
     #[arg(long, value_enum)]
     pub serve: ServeBinding,
-    /// Session name. Keys the kept run dir holding `mint.json`; reuse is refused unless
-    /// `--replace` is given.
+    /// Unique run id for the kept mint. Omit to generate a fresh id on each launch.
+    /// An explicit id cannot be reused; the board name is set by `--board-channel`.
     #[arg(long, value_parser = NonEmptyStringValueParser::new())]
-    pub session: String,
+    pub session: Option<String>,
     /// The board name the session is addressed as and writes as: its serve runs with
     /// `--board-channel <name>`, and every kept tool's `author` is pinned to it. An older
     /// name resolves to the name it means.
@@ -90,10 +90,6 @@ pub struct PolicyMintArgs {
     /// is refused, since this mint binds no card.
     #[arg(long, value_enum)]
     pub card_scope: Option<CardScopeArg>,
-    /// Rewrite this session's record in place. A gate already running keeps the record it
-    /// read until it restarts.
-    #[arg(long)]
-    pub replace: bool,
     /// Key of the printed `mcpServers` entry.
     #[arg(long, default_value = "hylla", value_parser = NonEmptyStringValueParser::new())]
     pub server_name: String,
@@ -187,9 +183,8 @@ async fn resolve_corpus(
     }))
 }
 
-/// The board name a session started as `name` is bound to, checked and recorded exactly as
-/// `hylla serve --board-channel` checks and records it: a name the board cannot hold is
-/// refused, and an older name resolves to the name it means, both named.
+/// Resolve aliases before compiling the channel pin, without registering a mint that
+/// may still be refused.
 async fn bind_board_channel(env: &common::HostEnv, name: &str) -> anyhow::Result<String> {
     hylla_config::validate_board_channel_author(name).context("bind --board-channel")?;
     let settings = common::open_settings_db(env).await?;
@@ -205,30 +200,23 @@ async fn bind_board_channel(env: &common::HostEnv, name: &str) -> anyhow::Result
             current = bound.author.as_str()
         );
     }
-    hylla_mcp::board_channel::bind_board_name(&settings, &bound.author)
-        .await
-        .with_context(|| format!("bind --board-channel {}", bound.author.as_str()))?;
+    if bound.author.as_str() == hylla_work::DEVELOPER {
+        bail!("--board-channel developer is the person, not a session");
+    }
     Ok(bound.author.as_str().to_owned())
 }
 
-/// The session's run dir: claimed fresh, or with `--replace` the one an earlier mint of this
-/// session left, which is then kept whatever this mint does.
+/// A mint claims its own tree so a failed launch cannot remove another run's record.
 async fn claim_run_dir(
     runs: &camino::Utf8Path,
     session: &str,
-    replace: bool,
 ) -> anyhow::Result<hylla_harness::SeededRunDir> {
     let run = RunDir::new(runs, format!("session-{session}"));
-    if replace && run.root().is_dir() {
-        return run
-            .reopen()
-            .context("reopen the session run dir to replace it");
-    }
     match run.seed().await {
         Ok(seeded) => Ok(seeded),
         Err(err @ hylla_harness::RunDirError::RunDirExists { .. }) => Err(anyhow::Error::new(err)
             .context(format!(
-                "session `{session}` was minted before; pass --replace to re-mint it"
+                "session `{session}` was minted before; omit --session to mint a fresh run"
             ))),
         Err(err) => Err(anyhow::Error::new(err).context("claim the session run dir")),
     }
@@ -294,6 +282,26 @@ fn static_upstream(board_channel: Option<&str>) -> anyhow::Result<UpstreamComman
     })
 }
 
+async fn verify_and_register(
+    env: &common::HostEnv,
+    scope: &SessionScope,
+    base: &hylla_harness::Policy,
+    tools: &[hylla_harness::ToolDef],
+    persisted: &hylla_harness::MintRecord,
+    board_channel: Option<&str>,
+) -> anyhow::Result<()> {
+    verify_narrows(tools, base, &persisted.resolved.policy)?;
+    verify_session_pins(scope, base, tools, persisted)?;
+    if let Some(name) = board_channel {
+        let settings = common::open_settings_db(env).await?;
+        let author = hylla_work::Author::named(name.to_owned())?;
+        hylla_mcp::board_channel::bind_board_name(&settings, &author)
+            .await
+            .context("register the verified mint's board name")?;
+    }
+    Ok(())
+}
+
 /// Mints, persists and verifies the pinned projection, prints the `mcpServers` entry on
 /// stdout, and returns it.
 ///
@@ -302,10 +310,15 @@ fn static_upstream(board_channel: Option<&str>) -> anyhow::Result<UpstreamComman
 /// name the board cannot hold, a bound serve over a ceiling keeping orchestrator-only tools
 /// or binding no corpus, a failed probe, any gate refusal (partial authority tool, corpus
 /// tool with no corpus, corpus pins no kept tool uses, card tool with no card and no free
-/// reach, drift), or a reused session name without `--replace`.
+/// reach, drift), or a reused explicit run id.
 pub async fn run(env: &common::HostEnv, args: PolicyMintArgs) -> anyhow::Result<Value> {
-    check_session(&args.session)?;
+    let session = args
+        .session
+        .clone()
+        .unwrap_or_else(hylla_harness::fresh_run_id);
+    check_session(&session)?;
     let base = resolve_ceiling(env, &args.ceiling).await?;
+    hylla_harness::gate::verify_archive_reach(&base)?;
     let corpus = resolve_corpus(env, &args).await?;
     if args.serve == ServeBinding::Bound && corpus.is_none() {
         bail!(
@@ -320,11 +333,18 @@ pub async fn run(env: &common::HostEnv, args: PolicyMintArgs) -> anyhow::Result<
     };
 
     let dirs = common::resolve_dirs(env).await?;
+    let _board_claim = board_channel
+        .as_deref()
+        .map(|name| {
+            hylla_settings::claim_board_name(dirs.board_sessions().path.as_std_path(), name)
+        })
+        .transpose()?;
     // The root this mint resolved, which the session's server must open: it reads its settings
     // from the rows under that root, and the server starts from an environment of its own.
     let root = dirs.root.path.to_string();
     let upstream = static_upstream(board_channel.as_deref())?;
-    let mut probed = upstream.clone();
+    // Tool discovery must not start the contributor channel or register its name.
+    let mut probed = static_upstream(None)?;
     probed
         .env
         .push((hylla_config::DATA_DIR_VAR.to_owned(), root.clone()));
@@ -335,7 +355,7 @@ pub async fn run(env: &common::HostEnv, args: PolicyMintArgs) -> anyhow::Result<
     }
     // Claimed before the probe, so the probed server runs in the session's own workspace rather
     // than wherever this command was typed.
-    let run = claim_run_dir(&dirs.agent_runs().path, &args.session, args.replace).await?;
+    let run = claim_run_dir(&dirs.agent_runs().path, &session).await?;
     let tools = hylla_runtime::upstream::probe_upstream_tools(
         &probed,
         run.workspace().as_std_path(),
@@ -343,7 +363,7 @@ pub async fn run(env: &common::HostEnv, args: PolicyMintArgs) -> anyhow::Result<
     )?;
 
     let scope = SessionScope {
-        session: args.session.clone(),
+        session: session.clone(),
         corpus,
         card: match args.card_scope {
             Some(CardScopeArg::Free) => CardReach::Free,
@@ -376,7 +396,7 @@ pub async fn run(env: &common::HostEnv, args: PolicyMintArgs) -> anyhow::Result<
 
     let gate = mint_and_seed(
         &run,
-        args.session.clone(),
+        session.clone(),
         &base,
         Some(&compiled.overlay),
         served,
@@ -386,11 +406,18 @@ pub async fn run(env: &common::HostEnv, args: PolicyMintArgs) -> anyhow::Result<
     .await?;
     // Checked against the bytes on disk, which are what the gate will read.
     let persisted = load_mint(&gate.record_path).await?;
-    verify_narrows(&tools, &base, &persisted.resolved.policy)?;
-    verify_session_pins(&scope, &base, &tools, &persisted)?;
     if let (ServeBinding::Bound, Some(bound)) = (args.serve, &spawn_scope) {
         verify_upstream_authority(bound, &upstream, None, &persisted)?;
     }
+    verify_and_register(
+        env,
+        &scope,
+        &base,
+        &tools,
+        &persisted,
+        board_channel.as_deref(),
+    )
+    .await?;
     let kept = run.into_kept();
 
     let mut entry = gate.mcp_seed;
@@ -418,7 +445,7 @@ pub async fn run(env: &common::HostEnv, args: PolicyMintArgs) -> anyhow::Result<
         .map_or_else(String::new, |name| format!(" as {name}"));
     eprintln!(
         "hylla: minted {}{name} {reach}, serve {:?}; record {}; run dir {}",
-        args.session,
+        session,
         args.serve,
         gate.record_path,
         kept.root(),
@@ -479,7 +506,6 @@ mod tests {
             "--branch",
             "--version-pin",
             "--serve",
-            "--session",
         ] {
             let err = Harness::try_parse_from(without(flag)).expect_err(flag);
             assert_eq!(
@@ -505,8 +531,94 @@ mod tests {
             .collect();
         let parsed = Harness::try_parse_from(no_corpus).expect("a mint with no corpus parses");
         assert_eq!(parsed.args.artifact_id, None);
-        assert!(!parsed.args.replace);
+        assert_eq!(parsed.args.session.as_deref(), Some("s1"));
+        assert!(
+            Harness::try_parse_from(without("--session"))
+                .expect("generated id")
+                .args
+                .session
+                .is_none()
+        );
         assert_eq!(parsed.args.card_scope, None);
+    }
+
+    #[tokio::test]
+    async fn a_post_seed_verification_refusal_registers_no_board_identity() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = Utf8PathBuf::from_path_buf(temp.path().to_owned()).unwrap();
+        let env = common::HostEnv::with_data_dir(&root);
+        let scope = SessionScope {
+            session: "verify-refusal".into(),
+            corpus: None,
+            card: CardReach::Free,
+            author: Some("builder-verify".into()),
+        };
+        let base: hylla_harness::Policy = serde_json::from_value(json!({
+            "default_presence": "drop", "tools": {"hylla_card_archive": {"presence": "keep"}}
+        }))
+        .unwrap();
+        let tools = vec![hylla_harness::ToolDef::new(
+            "hylla_card_archive",
+            None,
+            json!({"type":"object","properties":{"card_key":{"type":"string"},"author":{"type":"string"}}}),
+        )];
+        let compiled = compile_session_overlay(&scope, &base, &tools).unwrap();
+        let run = RunDir::new(root.join("runs"), "verify-refusal")
+            .seed()
+            .await
+            .unwrap();
+        let gate = mint_and_seed(
+            &run,
+            scope.session.clone(),
+            &base,
+            Some(&compiled.overlay),
+            UpstreamCommand {
+                command: "/fixture/hylla".into(),
+                args: vec!["serve".into()],
+                env: vec![],
+            },
+            "hylla",
+            &common::own_gate().unwrap(),
+        )
+        .await
+        .unwrap();
+        let mut persisted = load_mint(&gate.record_path).await.unwrap();
+        persisted
+            .resolved
+            .policy
+            .tools
+            .get_mut("hylla_card_archive")
+            .unwrap()
+            .args
+            .insert(
+                "author".into(),
+                serde_json::from_value(json!("passthrough")).unwrap(),
+            );
+        let err = verify_and_register(
+            &env,
+            &scope,
+            &base,
+            &tools,
+            &persisted,
+            Some("builder-verify"),
+        )
+        .await
+        .expect_err("authority drift after seed must refuse");
+        assert!(
+            matches!(
+                err.downcast_ref::<hylla_harness::GateError>(),
+                Some(hylla_harness::GateError::AuthorityDrift { .. })
+            ),
+            "{err:?}"
+        );
+        let settings = common::open_settings_db(&env).await.unwrap();
+        assert!(
+            settings
+                .board_identity("builder-verify")
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// The minted upstream is this binary serving, and nothing more: no

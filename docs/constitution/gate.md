@@ -630,6 +630,10 @@ if runs real-app; then
       HYLLA_REALAPP_BIN="$GATE_TAURI/debug/hylla-app" cargo nextest run \
       --manifest-path app/src-tauri/Cargo.toml --features wdio,tauri/custom-protocol \
       --run-ignored only -E "$GATE_REALAPP_FILTER" --no-fail-fast
+    step real-app-policy env CARGO_TARGET_DIR="$GATE_TARGET" \
+      HYLLA_POLICY_APP_BIN="$GATE_TAURI/debug/hylla-app" cargo nextest run --locked \
+      -p hylla-cli --test policy_mint_board --run-ignored only \
+      -E 'test(=the_app_host_serves_the_board_gate_and_channel)' --no-fail-fast
   fi
 fi
 # `test:e2e` type-checks only the e2e project; the src project is `frontend-static`'s, above. Its
