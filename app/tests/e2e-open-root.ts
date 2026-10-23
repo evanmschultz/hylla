@@ -9,7 +9,7 @@
  * own checkout's runs, never a folder another lane's live run is still using.
  */
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 
 /**
@@ -46,11 +46,35 @@ export function openRootFor(
  * Deletes all but the newest `retain` run directories directly under `root`,
  * by name, which sorts by the ISO stamp in it. Returns what it removed.
  */
-export function sweepRuns(root: string, retain: number): string[] {
+export function sweepRuns(
+  root: string,
+  retain: number,
+  preserveFailures = false,
+): string[] {
   const stale = readdirSync(root)
     .filter((entry) => entry.startsWith(RUN_PREFIX))
+    .filter((entry) => {
+      if (!preserveFailures) return true;
+      try {
+        const result = JSON.parse(
+          readFileSync(path.join(root, entry, ".last-run.json"), "utf8"),
+        );
+        if (
+          result?.status === "passed" &&
+          Array.isArray(result.failedTests) &&
+          result.failedTests.length === 0
+        )
+          return true;
+      } catch {
+        // An incomplete or unreadable run is not proven safe to remove.
+      }
+      console.info(
+        `[hylla-e2e] retained failure or unfinished evidence: ${path.join(root, entry)}`,
+      );
+      return false;
+    })
     .sort()
-    .slice(0, -retain);
+    .slice(0, retain === 0 ? undefined : -retain);
   for (const entry of stale) {
     rmSync(path.join(root, entry), { recursive: true, force: true });
   }

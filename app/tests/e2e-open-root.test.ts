@@ -1,7 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   OPEN_ROOTS_DIR,
   openRootFor,
@@ -32,6 +38,65 @@ function runId(minute: number): string {
 const RETAIN = 5;
 
 describe("e2e open folder", () => {
+  it.each([
+    ["missing", undefined],
+    ["malformed", "{bad"],
+    ["null", "null"],
+    ["incomplete", JSON.stringify({ status: "interrupted", failedTests: [] })],
+    ["missing test list", JSON.stringify({ status: "passed" })],
+    [
+      "failed tests",
+      JSON.stringify({ status: "passed", failedTests: ["case"] }),
+    ],
+  ])("preserves %s result state and reports its evidence path", (_name, state) => {
+    const root = scratch();
+    const run = join(root, runId(0));
+    mkdirSync(run);
+    if (state !== undefined) writeFileSync(join(run, ".last-run.json"), state);
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      expect(sweepRuns(root, 0, true)).toEqual([]);
+      expect(existsSync(run)).toBe(true);
+      expect(log).toHaveBeenCalledWith(
+        `[hylla-e2e] retained failure or unfinished evidence: ${run}`,
+      );
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("removes completed green output when none is retained", () => {
+    const root = scratch();
+    const run = join(root, runId(0));
+    mkdirSync(run);
+    writeFileSync(
+      join(run, ".last-run.json"),
+      JSON.stringify({ status: "passed", failedTests: [] }),
+    );
+    expect(sweepRuns(root, 0, true)).toEqual([runId(0)]);
+    expect(existsSync(run)).toBe(false);
+  });
+
+  it("keeps failed output after six newer runs while bounding green output", () => {
+    const root = scratch();
+    for (let minute = 0; minute <= 6; minute += 1) {
+      const run = join(root, runId(minute));
+      mkdirSync(run);
+      writeFileSync(
+        join(run, ".last-run.json"),
+        JSON.stringify({
+          status: minute === 0 ? "failed" : "passed",
+          failedTests: minute === 0 ? ["failed-case"] : [],
+        }),
+      );
+    }
+    sweepRuns(root, RETAIN, true);
+    expect(existsSync(join(root, runId(0)))).toBe(true);
+    expect(existsSync(join(root, runId(1)))).toBe(false);
+    for (let minute = 2; minute <= 6; minute += 1) {
+      expect(existsSync(join(root, runId(minute)))).toBe(true);
+    }
+  });
   it("another checkout's sweep never deletes a run's open folder", () => {
     const tmp = scratch();
     const laneA = "/repo/lanes/wt-a";

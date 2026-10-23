@@ -236,7 +236,8 @@ if (mintedRunId) {
   // Ahead of `webServer`, which writes the settings db below into it.
   mkdirSync(runDir, { recursive: true });
   mkdirSync(pinnedBinsRoot, { recursive: true });
-  for (const root of [runsRoot, pinnedBinsRoot]) sweepRuns(root, RETAINED_RUNS);
+  sweepRuns(runsRoot, RETAINED_RUNS, true);
+  sweepRuns(pinnedBinsRoot, RETAINED_RUNS);
   const prepared = prepareOpenRoot({
     toplevel: checkout.toplevel,
     tmp: tmpdir(),
