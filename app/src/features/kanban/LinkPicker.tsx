@@ -301,7 +301,9 @@ function LineChooser({
       live = false;
     };
   }, [client, file.path]);
-  useEffect(() => {
+  // In the commit that draws the fields: until it moves, focus is in the
+  // search box, hidden behind them, and a key pressed meanwhile goes there.
+  useLayoutEffect(() => {
     if (probed.kind === "read") firstField.current?.focus();
     else if (probed.kind === "refused") back.current?.focus();
   }, [probed.kind]);
