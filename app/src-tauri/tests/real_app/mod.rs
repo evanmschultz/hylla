@@ -26,6 +26,21 @@ pub fn manifest_dir() -> std::path::PathBuf {
 /// Path to a binary built with `--features wdio`.
 pub const BIN_ENV: &str = "HYLLA_REALAPP_BIN";
 
+/// Panics as an owned deadline that ran out, led by the shared marker
+/// (`app/tests/fixture-bound-protocol.json`). It is the only panic the gate's
+/// load-flake step reads as a timeout (`xtask/src/gate_flakes.rs`), so only a
+/// deadline this harness owns may raise it, never a wrong value.
+pub fn bound_expired(detail: &str) -> ! {
+    let protocol: serde_json::Value =
+        serde_json::from_str(include_str!("../../../tests/fixture-bound-protocol.json"))
+            .expect("the fixture bound wire declaration");
+    let marker = protocol["timeout"].as_str().expect("its timeout marker");
+    panic!(
+        "{marker}: {}",
+        detail.replace(marker, "fixture bound expiry")
+    )
+}
+
 /// The wdio binary. An opt-in test is `#[ignore]`d, so a default run reports it
 /// SKIPPED; one asked for with `--run-ignored` must run, so a missing binary
 /// fails it as NOT RUN rather than passing it.
@@ -216,7 +231,11 @@ impl RealApp {
             if value["ok"] == serde_json::Value::Bool(true) {
                 return value;
             }
-            assert!(Instant::now() < deadline, "{what}: last answer {value}");
+            if Instant::now() >= deadline {
+                bound_expired(&format!(
+                    "{what}: not within {within:?}; last answer {value}"
+                ));
+            }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
     }
@@ -341,10 +360,11 @@ impl RealApp {
             if open.as_deref() == Some(want.as_str()) {
                 return;
             }
-            assert!(
-                Instant::now() < deadline,
-                "{after} and {want} is not the project: {open:?}"
-            );
+            if Instant::now() >= deadline {
+                bound_expired(&format!(
+                    "{after} and {want} is not the project within 20s: {open:?}"
+                ));
+            }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
     }
@@ -654,6 +674,15 @@ async fn spawn_vitest(
         .env_remove("HYLLA_REALAPP_SHOTS")
         .env_remove("HYLLA_REALAPP_PICTURES");
     command.args(diagnostic::case_args(case));
+    // Under the gate's load-flake step, the gate's own second report too: vitest's JSON report
+    // cannot show an error outside a test, and beside a timeout that would read as the timeout.
+    if std::env::var_os(REPORT_DIR_ENV).is_some() {
+        let reporter = std::env::var(GATE_REPORTER_ENV)
+            .unwrap_or_else(|_| panic!("{REPORT_DIR_ENV} is set and {GATE_REPORTER_ENV} is not"));
+        command
+            .arg(format!("--reporter={reporter}"))
+            .env("GATE_FLAKES_VITEST_REPORT", gate_report(&report));
+    }
     if let Some(cli) = cli {
         command
             .env("HYLLA_REALAPP_DATA_DIR", data)
@@ -667,6 +696,7 @@ async fn spawn_vitest(
     }
     // A report left by an earlier run on this data dir would be read as this one's.
     let _ = std::fs::remove_file(&report);
+    let _ = std::fs::remove_file(gate_report(&report));
     let mut child = command.spawn().expect("start vitest");
     let deadline = Instant::now() + SPEC_RUN_LIMIT;
     loop {
@@ -686,8 +716,55 @@ async fn spawn_vitest(
 #[path = "diagnostic.rs"]
 mod diagnostic;
 
+/// Where, when set, each test keeps the vitest report it is judged on, as
+/// `<test>.json`, replaced by each later check. The gate's load-flake step
+/// reads it (`xtask/src/gate_flakes.rs`): the report itself sits in the
+/// test's data dir, which goes when the test ends. A tooling knob, so it
+/// stays out of the `HYLLA_` names the app reads as configuration.
+pub const REPORT_DIR_ENV: &str = "XTASK_REALAPP_REPORT_DIR";
+
+/// The gate's second vitest reporter (`xtask/src/gate_flakes_vitest_reporter.mjs`), which the
+/// step writes out and names here whenever it sets [`REPORT_DIR_ENV`].
+pub const GATE_REPORTER_ENV: &str = "XTASK_REALAPP_GATE_REPORTER";
+
+/// Where the gate's second report of the run reporting to `report` goes.
+fn gate_report(report: &Path) -> std::path::PathBuf {
+    report.with_extension("gate.json")
+}
+
 impl Ran {
+    /// Keeps both reports in [`REPORT_DIR_ENV`] before they are judged, as `<test>.json` and
+    /// `<test>.gate.json`.
+    fn keep(&self) {
+        // With no report, the check fails on its own words, and nothing is kept.
+        let Ok(dir) = std::env::var(REPORT_DIR_ENV) else {
+            return;
+        };
+        if !self.report.exists() {
+            return;
+        }
+        let dir = Path::new(&dir);
+        for (from, to) in [
+            (self.report.clone(), format!("{}.json", self.test)),
+            (
+                gate_report(&self.report),
+                format!("{}.gate.json", self.test),
+            ),
+        ] {
+            let to = dir.join(to);
+            // A second report that is missing is kept missing: the gate reads that as real.
+            if !from.exists() {
+                let _ = std::fs::remove_file(&to);
+                continue;
+            }
+            std::fs::create_dir_all(dir)
+                .and_then(|()| std::fs::copy(&from, &to).map(drop))
+                .unwrap_or_else(|e| panic!("keep {} as {}: {e}", from.display(), to.display()));
+        }
+    }
+
     fn check_case(self, spec: &str, case: &str) {
+        self.keep();
         let text = std::fs::read_to_string(&self.report)
             .unwrap_or_else(|e| panic!("no vitest report at {}: {e}", self.report.display()));
         diagnostic::validate(self.status.success(), &text, spec, case)
@@ -698,6 +775,7 @@ impl Ran {
     /// Panics unless every spec ran and every test in them passed: a spec's
     /// own SKIP is a spec that saw no app, and proved nothing.
     pub fn check(self) {
+        self.keep();
         let Self {
             test,
             specs,
@@ -743,10 +821,9 @@ async fn wait_for_status(client: &reqwest::Client, base: &str, app: &mut Reaped)
                 return;
             }
         }
-        assert!(
-            Instant::now() < deadline,
-            "no WebDriver /status at {base} within 90s"
-        );
+        if Instant::now() >= deadline {
+            bound_expired(&format!("no WebDriver /status at {base} within 90s"));
+        }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
@@ -762,11 +839,21 @@ async fn post_json(
         .body(body.to_string())
         .send()
         .await
-        .unwrap_or_else(|e| panic!("POST {url}: {e}"))
+        .unwrap_or_else(|e| request_failed(&format!("POST {url}"), &e))
         .text()
         .await
-        .unwrap_or_else(|e| panic!("POST {url} body: {e}"));
+        .unwrap_or_else(|e| request_failed(&format!("POST {url} body"), &e));
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("POST {url} -> {text}: {e}"))
+}
+
+/// Panics for a WebDriver request that failed: as a bound expiry only when
+/// the client's own timeout ran out. A refused connection is what a dead app
+/// gives, so it stays a plain failure.
+pub fn request_failed(what: &str, e: &reqwest::Error) -> ! {
+    if e.is_timeout() {
+        bound_expired(&format!("{what}: {e}"));
+    }
+    panic!("{what}: {e}")
 }
 
 /// Standard base64 with no dependency: the screenshot is the only decoder this

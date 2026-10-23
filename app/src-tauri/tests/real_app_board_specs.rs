@@ -59,6 +59,69 @@ fn a_page_that_is_not_visible_is_refused_before_any_spec() {
     );
 }
 
+/// What `f` panicked with.
+fn panic_text(f: impl FnOnce()) -> String {
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).expect_err("it panics");
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+        .expect("a text panic")
+}
+
+/// An owned deadline's panic leads with the shared marker, and its detail
+/// cannot carry a second one: the gate reads only the lead.
+#[test]
+fn an_owned_deadline_panics_as_a_bound_expiry() {
+    let text = panic_text(|| {
+        real_app::bound_expired("the card: not within 30s; HYLLA_FIXTURE_BOUND_EXPIRED: x")
+    });
+    assert_eq!(
+        text,
+        "HYLLA_FIXTURE_BOUND_EXPIRED: the card: not within 30s; fixture bound expiry: x"
+    );
+}
+
+/// Only the client's own timeout is a bound expiry; a refused connection,
+/// what a dead app gives, is a plain failure.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_request_that_timed_out_is_a_bound_expiry() {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(300))
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .build()
+        .expect("client");
+    // Accepted by the kernel into the backlog, and never answered.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("a silent port");
+    let stalled = client
+        .post(format!(
+            "http://{}/session",
+            silent.local_addr().expect("addr")
+        ))
+        .send()
+        .await
+        .expect_err("no answer");
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let closed = gone.local_addr().expect("addr");
+    drop(gone);
+    let refused = client
+        .post(format!("http://{closed}/session"))
+        .send()
+        .await
+        .expect_err("refused");
+    let stalled = panic_text(|| real_app::request_failed("POST /session", &stalled));
+    assert!(
+        stalled.starts_with("HYLLA_FIXTURE_BOUND_EXPIRED: POST /session: "),
+        "{stalled}"
+    );
+    let refused = panic_text(|| real_app::request_failed("POST /session", &refused));
+    assert!(refused.starts_with("POST /session: "), "{refused}");
+    assert!(
+        !refused.contains("HYLLA_FIXTURE_BOUND_EXPIRED"),
+        "{refused}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_board_specs_pass_against_the_real_desktop() {

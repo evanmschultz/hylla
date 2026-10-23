@@ -2272,17 +2272,24 @@ def _serve_front_end(app_dir, log):
 E2E_ARGV = ["pnpm", "test:e2e"]
 
 
+def realapp_junit(crate):
+    """Where nextest writes the `gate-flakes` profile's JUnit report for a run of the real-app
+    archive remapped onto `crate`: its store, `target/nextest` under the workspace root, which is
+    the remapped crate whatever the target dir (measured on nextest 0.9.146)."""
+    return os.path.join(crate, "target", "nextest", "gate-flakes", "junit.xml")
+
+
 def gate_tier(repo, checkout, tier, root=None, base="main", filter_expr=None, out=None,
               command=None):
     """Run the gate's `real-app` or `e2e` tier for `checkout` on `base`'s shared prebuilt binaries,
     compiling no Rust. Refuses a checkout whose Rust differs from `base`'s tip. Returns the tier's
     exit code; each run works on its own clones of the shared outputs, so a rebuild for a newer
-    commit never changes a binary under it. `command` replaces the e2e tier's `pnpm test:e2e`:
-    the recipe's load-flake runner, which must re-run a test on the same binaries."""
+    commit never changes a binary under it. `command` is the recipe's load-flake runner, which
+    must re-run a test on the same binaries: for e2e it replaces `pnpm test:e2e`; for real-app it
+    is given the filter, where the archive run's JUnit report lands, and the nextest command, and
+    runs that command itself."""
     root = reap._root(root)
     checkout = os.path.realpath(checkout)
-    if command and tier != "e2e":
-        raise LaneError(f"gate-tier {tier} takes no command; only e2e runs one in its place")
     backend, why = gate_backend(checkout, base)
     if backend != "shared":
         raise LaneError(f"{why}: only a front-end-only change runs on {base}'s prebuilt binaries; "
@@ -2308,7 +2315,12 @@ def gate_tier(repo, checkout, tier, root=None, base="main", filter_expr=None, ou
             os.mkdir(extracted)
             argv = ["cargo", "nextest", "run", "--archive-file", os.path.join(run, REALAPP_ARCHIVE),
                     "--workspace-remap", crate, "--extract-to", extracted,
-                    "--run-ignored", "only", "-E", filter_expr, "--no-fail-fast"]
+                    "--run-ignored", "only", "--no-fail-fast"]
+            if command:
+                argv = [*command, "--filter", filter_expr, "--junit",
+                        realapp_junit(crate), "--", *argv]
+            else:
+                argv = [*argv, "-E", filter_expr]
             env = cargo_env(run, {"HYLLA_REALAPP_BIN": os.path.join(run, name), DEV_URL_VAR: url})
             _say(f"real-app on {base}'s prebuilt wdio build and tests ({why}); front end at {url}")
             return subprocess.run(argv, cwd=crate, env=env, stdout=out,
@@ -4957,8 +4969,9 @@ def main(argv):
     gt.add_argument("--checkout", required=True)
     gt.add_argument("--base", default="main")
     gt.add_argument("--filter", help="real-app: the nextest filter the recipe runs")
-    gt.add_argument("command", nargs="*", help="e2e, after `--`: what runs in place of "
-                                               "`pnpm test:e2e`, on the same binaries")
+    gt.add_argument("command", nargs="*", help="after `--`, the load-flake runner: e2e runs it "
+                                               "in place of `pnpm test:e2e`; real-app hands it "
+                                               "--filter, --junit and the nextest command")
     se = sub.add_parser("shared-e2e", help="build <base>'s shared e2e binaries when <base> moved "
                                            "or one is missing, then print the dir holding them "
                                            f"(what {E2E_PREBUILT_VAR} names)")
