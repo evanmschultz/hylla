@@ -767,6 +767,9 @@ test.describe("answering a board question (live devserver)", () => {
           await showKeyboard(page, Math.round(405 / zoom));
           const body = detail.getByTestId("kanban-card-body");
           const end = body.getByText(endText, { exact: true });
+          // The thread is read after the card opens; scrolled before its
+          // comments are drawn, there is no place to keep.
+          await expect(end).toBeAttached();
           if (away) {
             await body.evaluate((el) => {
               el.scrollTop = Math.max(
