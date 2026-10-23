@@ -182,6 +182,9 @@ impl IntoResponse for FeError {
             // The same contract: an open edit session is the artifact's state,
             // and the message names the two acts that end it.
             FeError::EditSessionOpen(_) => StatusCode::CONFLICT,
+            // The same contract: uncommitted changes are the repo's state, and
+            // the message names the paths and the two acts that end it.
+            FeError::DirtyTree { .. } => StatusCode::CONFLICT,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         (status, Json(self.wire_body())).into_response()
@@ -240,6 +243,9 @@ impl FeError {
             FeError::EditSessionOpen(refusal) => {
                 body["edit_session_open"] =
                     serde_json::to_value(refusal).expect("refusal serializes");
+            }
+            FeError::DirtyTree { repo, paths } => {
+                body["dirty_tree"] = serde_json::json!({ "repo": repo, "paths": paths });
             }
             _ => {}
         }
@@ -388,6 +394,10 @@ fn map_code_ingest_error(error: IngestError<CodeOnlyDocLoadError>) -> FeError {
         IngestError::TypeDoesNotCover(refusal) => FeError::TypeDoesNotCover(refusal),
         IngestError::TypeSplitMismatch(refusal) => FeError::TypeSplitMismatch(refusal),
         IngestError::EditSessionOpen(refusal) => FeError::EditSessionOpen(refusal),
+        IngestError::DirtyTree { repo, paths } => FeError::DirtyTree {
+            repo: repo.into_string(),
+            paths,
+        },
         IngestError::TextRoute(refusal) => FeError::TextRoute(refusal),
         IngestError::PlainTextNeedsSplitSize(refusal) => FeError::PlainTextNeedsSplitSize(refusal),
         IngestError::Split(refusal) => FeError::Split(refusal),
@@ -455,8 +465,9 @@ enum ContentEmbedding {
     /// No declaration reached this api; the pipeline guard refuses any ingest
     /// carrying eligible content.
     NotDeclared,
-    /// Host resolved a runtime; ingests embed through it.
-    Resolved(ContentEmbeddingRuntime),
+    /// Host resolved a runtime; ingests embed through it. Boxed: the runtime
+    /// is many times the size of the other two states.
+    Resolved(Box<ContentEmbeddingRuntime>),
     /// Declaration present, resolution failed. `Arc` because `&self` ingests
     /// must hand the SAME typed error to every caller and `ContentRuntimeError`
     /// is not `Clone`.
@@ -1148,7 +1159,7 @@ impl LiveFeApi {
             panic!("content embedding already declared on this LiveFeApi");
         }
         self.content_embedding = match resolved {
-            Ok(runtime) => ContentEmbedding::Resolved(runtime),
+            Ok(runtime) => ContentEmbedding::Resolved(Box::new(runtime)),
             Err(error) => ContentEmbedding::Unresolvable(Arc::new(error)),
         };
         self
@@ -1309,7 +1320,7 @@ impl LiveFeApi {
         // pipeline's no-declaration guard and name a missing declaration that is
         // in fact present.
         let runtime = match &self.content_embedding {
-            ContentEmbedding::Resolved(runtime) => Some(runtime.clone()),
+            ContentEmbedding::Resolved(runtime) => Some(ContentEmbeddingRuntime::clone(runtime)),
             ContentEmbedding::NotDeclared => None,
             ContentEmbedding::Unresolvable(error) => {
                 return Err(FeError::UnresolvableContentEmbedding(Arc::clone(error)));
@@ -3520,6 +3531,77 @@ mod tests {
             }
             other => panic!("expected FeError::MissingEmbeddingDeclaration, got {other:?}"),
         }
+    }
+
+    /// DL-673 item 1 on the app's surface: a repo with an uncommitted edit to
+    /// a file the ingest reads is refused as its own variant, never folded
+    /// into a storage fault, and the wire body the launcher reads carries the
+    /// paths beside a message naming them and the remedy. The repo is a real
+    /// git repo made by the `git` binary; the ingest is the real one.
+    #[tokio::test]
+    async fn a_dirty_repo_reaches_the_app_as_a_typed_refusal_naming_paths_and_remedy() {
+        let storage = embedding_store().await;
+        let api = embedding_api(storage.clone()).await;
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
+            .expect("write fixture");
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .expect("run git");
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "-A"]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t.test",
+            "commit",
+            "-qm",
+            "c1",
+        ]);
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    2\n}\n")
+            .expect("edit after the commit");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+        let artifact = ArtifactRef::new("github.com/hylla-io/fe-dirty", "main").unwrap();
+
+        let error = api
+            .ingest_start(IngestRequest {
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
+                repo,
+                artifact: artifact.clone(),
+                version: "0.0.1".into(),
+            })
+            .await
+            .expect_err("an uncommitted edit refuses");
+        match &error {
+            FeError::DirtyTree { paths, .. } => assert_eq!(paths, &["lib.rs"]),
+            other => panic!("expected FeError::DirtyTree, got {other:?}"),
+        }
+        let body = error.wire_body();
+        assert_eq!(body["dirty_tree"]["paths"], serde_json::json!(["lib.rs"]));
+        let message = body["error"].as_str().expect("message");
+        assert!(
+            message.contains("lib.rs") && message.contains("commit them"),
+            "{message}"
+        );
+        assert!(!message.contains("allow_dirty"), "{message}");
+        assert_eq!(error.into_response().status(), StatusCode::CONFLICT);
+        assert!(
+            matches!(
+                storage.get_artifact(&artifact).await,
+                Err(StorageError::ArtifactNotFound(_))
+            ),
+            "a refused ingest records nothing"
+        );
     }
 
     /// Drives the REAL `IntoResponse` conversion: the status is the only

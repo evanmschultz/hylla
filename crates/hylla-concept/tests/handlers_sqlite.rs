@@ -2542,6 +2542,7 @@ fn permissive_guard() -> EmbedGuard {
                 max_batch_items: None,
                 max_batch_bytes: None,
             },
+            flow: hylla_ingest::testing::shipped_flow(),
         },
         counter: TokenCounter::resolve(CL100K_BASE).expect("cl100k wired"),
         fallback_policy: "resummarize".into(),

@@ -16,7 +16,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::bounded::BoundedEmbedder;
-use crate::traits::{ChatModel, Embedder, LlmError};
+use crate::traits::{
+    ChatModel, DescriptorScope, Embedded, Embedder, LlmError, ProviderSignals, RetryAfter,
+};
 
 /// The vector width an operator declared for one embedding model.
 ///
@@ -287,13 +289,20 @@ fn chat_keys_hylla_sets() -> Result<Vec<String>, LlmError> {
     }
 }
 
-/// Discriminates a reqwest failure into [`LlmError::Timeout`] vs
-/// [`LlmError::Transport`] — the SOLE conversion for send/body failures.
+/// Discriminates a reqwest failure into [`LlmError::DescriptorsExhausted`],
+/// [`LlmError::Timeout`] or [`LlmError::Transport`] — the SOLE conversion for
+/// send/body failures.
 ///
 /// Why a fn and not inline closures: every send site must classify identically,
 /// or "the declared timeout fired" becomes unassertable at one of them.
 /// `connect_phase` is recorded (see [`LlmError::Timeout`]), never branched on.
 fn map_transport(e: reqwest::Error) -> LlmError {
+    if let Some(scope) = descriptor_scope(&e) {
+        return LlmError::DescriptorsExhausted {
+            scope,
+            detail: error_chain(&e),
+        };
+    }
     if e.is_timeout() {
         LlmError::Timeout {
             connect_phase: e.is_connect(),
@@ -301,6 +310,116 @@ fn map_transport(e: reqwest::Error) -> LlmError {
     } else {
         LlmError::Transport(e.to_string())
     }
+}
+
+/// `EMFILE` and `ENFILE`, which share these values on every Unix Hylla
+/// builds for (Linux, macOS and the BSDs).
+#[cfg(unix)]
+const DESCRIPTOR_ERRNOS: [(i32, DescriptorScope); 2] = [
+    (24, DescriptorScope::Process),
+    (23, DescriptorScope::System),
+];
+
+/// No descriptor errno is recognised off Unix: there the failure stays a
+/// [`LlmError::Transport`], named as it is.
+#[cfg(not(unix))]
+const DESCRIPTOR_ERRNOS: [(i32, DescriptorScope); 0] = [];
+
+/// The full descriptor table behind `e`, read from the OS error its source
+/// chain carries. The chain is walked because the transport wraps the socket
+/// error several layers down, and the errno is the only typed record of it.
+fn descriptor_scope(e: &(dyn std::error::Error + 'static)) -> Option<DescriptorScope> {
+    let mut cause = Some(e);
+    while let Some(err) = cause {
+        if let Some(code) = err
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::raw_os_error)
+            && let Some((_, scope)) = DESCRIPTOR_ERRNOS.iter().find(|(errno, _)| *errno == code)
+        {
+            return Some(*scope);
+        }
+        cause = err.source();
+    }
+    None
+}
+
+/// `e` and every source below it, joined, so the deepest cause is named.
+fn error_chain(e: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = e.to_string();
+    let mut cause = e.source();
+    while let Some(err) = cause {
+        text.push_str(": ");
+        text.push_str(&err.to_string());
+        cause = err.source();
+    }
+    text
+}
+
+/// The `Retry-After` and `x-ratelimit-*` headers of one answer.
+fn provider_signals(headers: &reqwest::header::HeaderMap) -> ProviderSignals {
+    let text = |value: &reqwest::header::HeaderValue| {
+        String::from_utf8_lossy(value.as_bytes()).trim().to_owned()
+    };
+    let retry_after = headers
+        .get(reqwest::header::RETRY_AFTER)
+        .map(|value| parse_retry_after(&text(value), std::time::SystemTime::now()));
+    let mut rate_limit: Vec<(String, String)> = headers
+        .iter()
+        .filter(|(name, _)| name.as_str().starts_with("x-ratelimit-"))
+        .map(|(name, value)| (name.as_str().to_owned(), text(value)))
+        .collect();
+    rate_limit.sort();
+    ProviderSignals {
+        retry_after,
+        rate_limit,
+    }
+}
+
+/// Reads a `Retry-After` value received at `now`: delay-seconds, or an
+/// IMF-fixdate (the only date form RFC 9110 lets a sender use).
+fn parse_retry_after(value: &str, now: std::time::SystemTime) -> RetryAfter {
+    if let Ok(seconds) = value.parse::<u64>() {
+        return RetryAfter::Delay(Duration::from_secs(seconds));
+    }
+    match imf_fixdate(value) {
+        Some(at) => RetryAfter::Delay(at.duration_since(now).unwrap_or(Duration::ZERO)),
+        None => RetryAfter::Unreadable(value.to_owned()),
+    }
+}
+
+/// `Sun, 06 Nov 1994 08:49:37 GMT` as a time, or `None` for any other shape.
+fn imf_fixdate(value: &str) -> Option<std::time::SystemTime> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let mut parts = value.split_ascii_whitespace();
+    let _weekday = parts.next()?.strip_suffix(',')?;
+    let day: u32 = parts.next()?.parse().ok()?;
+    let month_name = parts.next()?;
+    let month = MONTHS.iter().position(|m| *m == month_name)? as u32 + 1;
+    let year: i64 = parts.next()?.parse().ok()?;
+    let mut clock = parts.next()?.split(':').map(str::parse::<u64>);
+    let (hour, minute, second) = (
+        clock.next()?.ok()?,
+        clock.next()?.ok()?,
+        clock.next()?.ok()?,
+    );
+    if parts.next()? != "GMT" || parts.next().is_some() || clock.next().is_some() {
+        return None;
+    }
+    if !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    // Days from 1970-01-01 to the civil date (Howard Hinnant's algorithm).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (i64::from(month) + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let seconds = u64::try_from(days).ok()? * 86_400 + hour * 3600 + minute * 60 + second;
+    std::time::UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
 }
 
 /// Request body for `POST /v1/embeddings`.
@@ -315,9 +434,15 @@ struct EmbeddingsRequest<'a> {
 }
 
 /// One vector entry inside an `/v1/embeddings` response's `data` array.
+///
+/// `index` names which input the vector embeds. It is read, never assumed
+/// from array position: the wire contract keys a vector by it, so a provider
+/// that answers out of order still lands each vector on its own input.
 #[derive(Debug, Deserialize)]
 struct EmbeddingDatum {
     embedding: Vec<f32>,
+    #[serde(default)]
+    index: Option<usize>,
 }
 
 /// Response body for `POST /v1/embeddings` (OpenAI-compatible shape, verified
@@ -325,6 +450,42 @@ struct EmbeddingDatum {
 #[derive(Debug, Deserialize)]
 struct EmbeddingsResponse {
     data: Vec<EmbeddingDatum>,
+    /// The model that served the call, when the provider names it.
+    #[serde(default)]
+    model: Option<String>,
+}
+
+/// Places each returned vector on the input its `index` names.
+///
+/// A datum with no index, an index past the inputs, or two data naming one
+/// input is a decode fault: the vector's input cannot be known, and placing
+/// it by position would bind a vector to text it does not embed.
+fn by_response_index(data: Vec<EmbeddingDatum>, inputs: usize) -> Result<Vec<Vec<f32>>, LlmError> {
+    let mut slots: Vec<Option<Vec<f32>>> = vec![None; inputs];
+    for (position, datum) in data.into_iter().enumerate() {
+        let index = datum.index.ok_or_else(|| {
+            LlmError::Decode(format!(
+                "embedding at position {position} carries no `index`, so its input is unknown"
+            ))
+        })?;
+        let slot = slots.get_mut(index).ok_or_else(|| {
+            LlmError::Decode(format!(
+                "embedding at position {position} names input {index}, but {inputs} were sent"
+            ))
+        })?;
+        if slot.replace(datum.embedding).is_some() {
+            return Err(LlmError::Decode(format!(
+                "two embeddings name input {index}"
+            )));
+        }
+    }
+    slots
+        .into_iter()
+        .enumerate()
+        .map(|(index, slot)| {
+            slot.ok_or_else(|| LlmError::EmptyResult(format!("no embedding names input {index}")))
+        })
+        .collect()
 }
 
 /// Request body for `POST /v1/chat/completions` — non-streaming only; this
@@ -414,6 +575,10 @@ struct ChatCompletionsResponse {
 #[async_trait::async_trait]
 impl Embedder for OpenAiCompat {
     async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
+        self.embed_signalled(inputs).await.map(|done| done.vectors)
+    }
+
+    async fn embed_signalled(&self, inputs: &[&str]) -> Result<Embedded, LlmError> {
         let url = format!("{}/embeddings", self.base_url);
         let body = EmbeddingsRequest {
             model: &self.model,
@@ -431,11 +596,13 @@ impl Embedder for OpenAiCompat {
             .map_err(map_transport)?;
 
         let status = resp.status();
+        let signals = provider_signals(resp.headers());
         let text = resp.text().await.map_err(map_transport)?;
         if !status.is_success() {
             return Err(LlmError::Status {
                 status: status.as_u16(),
                 body: text,
+                signals: Box::new(signals),
             });
         }
 
@@ -449,24 +616,29 @@ impl Embedder for OpenAiCompat {
                 parsed.data.len()
             )));
         }
+        let served_model = parsed.model;
+        let vectors = by_response_index(parsed.data, inputs.len())?;
 
         if let Some(declared) = self.width {
             let want = declared.width.get();
-            if let Some((index, datum)) = parsed
-                .data
+            if let Some((index, vector)) = vectors
                 .iter()
                 .enumerate()
-                .find(|(_, d)| u32::try_from(d.embedding.len()) != Ok(want))
+                .find(|(_, v)| u32::try_from(v.len()) != Ok(want))
             {
                 return Err(LlmError::WidthMismatch {
                     declared: want,
-                    returned: datum.embedding.len(),
+                    returned: vector.len(),
                     index,
                 });
             }
         }
 
-        Ok(parsed.data.into_iter().map(|d| d.embedding).collect())
+        Ok(Embedded {
+            vectors,
+            signals,
+            served_model,
+        })
     }
 
     fn model_id(&self) -> &str {
@@ -510,11 +682,13 @@ impl OpenAiCompat {
             .map_err(map_transport)?;
 
         let status = resp.status();
+        let signals = provider_signals(resp.headers());
         let text = resp.text().await.map_err(map_transport)?;
         if !status.is_success() {
             return Err(LlmError::Status {
                 status: status.as_u16(),
                 body: text,
+                signals: Box::new(signals),
             });
         }
 
@@ -605,7 +779,7 @@ mod tests {
             .expect_err("non-2xx must error");
 
         match err {
-            LlmError::Status { status, body } => {
+            LlmError::Status { status, body, .. } => {
                 assert_eq!(status, 500);
                 assert_eq!(body, "internal error");
             }
@@ -772,7 +946,7 @@ mod tests {
             .expect_err("non-2xx must error");
 
         match err {
-            LlmError::Status { status, body } => {
+            LlmError::Status { status, body, .. } => {
                 assert_eq!(status, 503);
                 assert_eq!(body, "unavailable");
             }
@@ -797,7 +971,7 @@ mod tests {
     }
 
     /// Two three-wide vectors: the width the declared-width tests pin.
-    const THREE_WIDE: &[u8] = br#"{"object":"list","data":[{"object":"embedding","embedding":[0.1,0.2,0.3]},{"object":"embedding","embedding":[0.4,0.5,0.6]}]}"#;
+    const THREE_WIDE: &[u8] = br#"{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.1,0.2,0.3]},{"object":"embedding","index":1,"embedding":[0.4,0.5,0.6]}]}"#;
 
     fn three() -> NonZeroU32 {
         NonZeroU32::new(3).expect("non-zero")
@@ -885,7 +1059,7 @@ mod tests {
     #[tokio::test]
     async fn embed_names_the_first_vector_off_the_declared_width() {
         let ragged =
-            br#"{"object":"list","data":[{"embedding":[0.1,0.2,0.3]},{"embedding":[0.4,0.5]}]}"#;
+            br#"{"object":"list","data":[{"index":0,"embedding":[0.1,0.2,0.3]},{"index":1,"embedding":[0.4,0.5]}]}"#;
         let base_url = spawn_fixture_server(200, ragged.to_vec());
         let adapter = timed(base_url, "m").with_declared_width(DeclaredWidth {
             width: three(),
@@ -1362,7 +1536,7 @@ mod tests {
     async fn bounded_refuses_a_width_other_than_the_bound_one() {
         let base_url = spawn_fixture_server(
             200,
-            br#"{"object":"list","data":[{"embedding":[0.1,0.2]}]}"#.to_vec(),
+            br#"{"object":"list","data":[{"index":0,"embedding":[0.1,0.2]}]}"#.to_vec(),
         );
         let bounded =
             OpenAiCompat::bounded(base_url, "m", None, TEST_BOUND, TEST_BOUND, width(3, false))
@@ -1384,6 +1558,217 @@ mod tests {
                 }
             ),
             "{err:?}"
+        );
+    }
+
+    use hylla_test_support::fixture_server::{WireReply, spawn_concurrent_embeddings_server};
+
+    /// A provider under load answers 429 with how long to wait and its
+    /// rate-limit headers; the error carries both, so a caller can honour the
+    /// wait instead of guessing one. The headers are read off the wire.
+    #[tokio::test]
+    async fn status_429_carries_retry_after_and_ratelimit_headers() {
+        let server = spawn_concurrent_embeddings_server(|_| {
+            WireReply::status(
+                429,
+                r#"{"error":{"message":"slow down","type":"rate_limit"}}"#,
+            )
+            .with_header("Retry-After", "7")
+            .with_header("X-RateLimit-Remaining-Requests", "0")
+            .with_header("x-ratelimit-reset-requests", "6.5s")
+        });
+        let err = timed(server.base_url.clone(), "m")
+            .embed(&["a"])
+            .await
+            .expect_err("429 is an error");
+        let LlmError::Status {
+            status, signals, ..
+        } = err
+        else {
+            panic!("expected Status, got {err:?}");
+        };
+        assert_eq!(status, 429);
+        assert_eq!(
+            signals.retry_after,
+            Some(RetryAfter::Delay(Duration::from_secs(7)))
+        );
+        assert_eq!(
+            signals.rate_limit_header("x-ratelimit-remaining-requests"),
+            Some("0")
+        );
+        assert_eq!(
+            signals.rate_limit_header("X-RateLimit-Reset-Requests"),
+            Some("6.5s")
+        );
+    }
+
+    /// Both `Retry-After` forms are read, and a value that is neither is kept
+    /// as sent, never read as zero.
+    #[test]
+    fn retry_after_reads_seconds_and_an_imf_date_and_keeps_anything_else() {
+        let now = std::time::UNIX_EPOCH + Duration::from_secs(784_111_777);
+        assert_eq!(
+            parse_retry_after("120", now),
+            RetryAfter::Delay(Duration::from_secs(120))
+        );
+        // 784,111,777 s after the epoch is 1994-11-06 08:49:37 UTC.
+        assert_eq!(
+            parse_retry_after("Sun, 06 Nov 1994 08:50:07 GMT", now),
+            RetryAfter::Delay(Duration::from_secs(30))
+        );
+        assert_eq!(
+            parse_retry_after("Sun, 06 Nov 1994 08:49:00 GMT", now),
+            RetryAfter::Delay(Duration::ZERO),
+            "a date already past asks for no wait"
+        );
+        assert_eq!(
+            parse_retry_after("soon", now),
+            RetryAfter::Unreadable("soon".to_owned())
+        );
+        assert_eq!(
+            parse_retry_after("-5", now),
+            RetryAfter::Unreadable("-5".to_owned())
+        );
+    }
+
+    /// A successful answer hands its rate-limit headers to the caller. The
+    /// control: an answer without them reports none.
+    #[tokio::test]
+    async fn success_surfaces_ratelimit_remaining_and_reset_when_sent() {
+        let sent = spawn_concurrent_embeddings_server(|call| {
+            WireReply::vectors(call.inputs.iter().map(|_| vec![1.0, 0.0]).collect())
+                .with_header("x-ratelimit-remaining-tokens", "149990")
+                .with_header("x-ratelimit-reset-tokens", "4ms")
+                .with_model("text-embedding-3-small")
+        });
+        let done = timed(sent.base_url.clone(), "openai/text-embedding-3-small")
+            .embed_signalled(&["a", "b"])
+            .await
+            .expect("embed");
+        assert_eq!(done.vectors.len(), 2);
+        assert_eq!(
+            done.signals
+                .rate_limit_header("x-ratelimit-remaining-tokens"),
+            Some("149990")
+        );
+        assert_eq!(
+            done.signals.rate_limit_header("x-ratelimit-reset-tokens"),
+            Some("4ms")
+        );
+        assert_eq!(done.served_model.as_deref(), Some("text-embedding-3-small"));
+
+        let silent = spawn_concurrent_embeddings_server(|call| {
+            WireReply::vectors(call.inputs.iter().map(|_| vec![1.0, 0.0]).collect())
+        });
+        let done = timed(silent.base_url.clone(), "m")
+            .embed_signalled(&["a"])
+            .await
+            .expect("embed");
+        assert_eq!(done.signals, ProviderSignals::default());
+        assert_eq!(done.served_model, None);
+    }
+
+    /// The wire keys each vector by `index`. A provider that answers out of
+    /// order still lands every vector on its own input; reading by array
+    /// position would swap them.
+    #[tokio::test]
+    async fn vectors_map_by_response_index_when_data_is_reordered() {
+        let reversed = br#"{"object":"list","data":[
+            {"object":"embedding","index":2,"embedding":[3.0]},
+            {"object":"embedding","index":0,"embedding":[1.0]},
+            {"object":"embedding","index":1,"embedding":[2.0]}]}"#;
+        let base_url = spawn_fixture_server(200, reversed.to_vec());
+        let vectors = timed(base_url, "m")
+            .embed(&["one", "two", "three"])
+            .await
+            .expect("embed");
+        assert_eq!(vectors, vec![vec![1.0], vec![2.0], vec![3.0]]);
+    }
+
+    /// A vector whose input cannot be known is refused, never placed by
+    /// position: no index, an index past the inputs, or two on one input.
+    #[tokio::test]
+    async fn a_vector_whose_index_names_no_single_input_is_a_decode_fault() {
+        for body in [
+            &br#"{"data":[{"embedding":[1.0]},{"index":1,"embedding":[2.0]}]}"#[..],
+            br#"{"data":[{"index":0,"embedding":[1.0]},{"index":2,"embedding":[2.0]}]}"#,
+            br#"{"data":[{"index":0,"embedding":[1.0]},{"index":0,"embedding":[2.0]}]}"#,
+        ] {
+            let base_url = spawn_fixture_server(200, body.to_vec());
+            let err = timed(base_url, "m")
+                .embed(&["one", "two"])
+                .await
+                .expect_err("unplaceable vector");
+            assert!(matches!(err, LlmError::Decode(_)), "{err:?}");
+        }
+    }
+
+    /// The child half of the descriptor test, in a process whose descriptor
+    /// table it fills. Not a test of its own: an ignored test here would fail
+    /// any `--run-ignored` run that did not set its parent's variable.
+    #[cfg(unix)]
+    fn emfile_child_half(base_url: String) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("child runtime");
+        runtime.block_on(async move {
+            let client = timed(base_url, "m");
+            // Every slot taken: the socket the next request needs cannot open.
+            let mut held = Vec::new();
+            loop {
+                match std::fs::File::open("/dev/null") {
+                    Ok(file) => held.push(file),
+                    Err(err) if err.raw_os_error() == Some(24) => break,
+                    Err(err) => panic!("filling the table failed otherwise: {err}"),
+                }
+            }
+            let err = client.embed(&["a"]).await.expect_err("no socket can open");
+            drop(held);
+            let LlmError::DescriptorsExhausted { scope, .. } = &err else {
+                panic!("expected DescriptorsExhausted, got {err:?}");
+            };
+            assert_eq!(*scope, DescriptorScope::Process);
+        });
+        println!("HYLLA_EMFILE_CHILD_OK");
+    }
+
+    /// A full descriptor table is its own typed fault, not a timeout and not
+    /// an opaque transport string, so back-off can branch on it. Real: a
+    /// child process with a lowered `RLIMIT_NOFILE` fills its table, then
+    /// asks a live server in this process. The child is this same test,
+    /// re-run with the server's address in its environment.
+    #[cfg(unix)]
+    #[test]
+    fn emfile_is_a_typed_transport_kind_distinct_from_timeout() {
+        if let Ok(base_url) = std::env::var("HYLLA_EMFILE_CHILD_URL") {
+            emfile_child_half(base_url);
+            return;
+        }
+        let server = spawn_concurrent_embeddings_server(|call| {
+            WireReply::vectors(call.inputs.iter().map(|_| vec![1.0]).collect())
+        });
+        let exe = std::env::current_exe().expect("test binary");
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(
+                "ulimit -n 256 && exec \"$0\" --exact \
+                 openai_compat::tests::emfile_is_a_typed_transport_kind_distinct_from_timeout \
+                 --nocapture",
+            )
+            .arg(&exe)
+            .env("HYLLA_EMFILE_CHILD_URL", &server.base_url)
+            .output()
+            .expect("run the child half");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("HYLLA_EMFILE_CHILD_OK"),
+            "child: {out:?}"
+        );
+        assert_eq!(
+            server.calls.lock().expect("calls").len(),
+            0,
+            "the request left the machine"
         );
     }
 }

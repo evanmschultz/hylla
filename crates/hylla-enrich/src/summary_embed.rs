@@ -195,10 +195,17 @@ impl SummaryEmbedder for SummaryEmbeddingRuntime {
         summary: &str,
     ) -> Result<Vec<f32>, SummaryEmbedError> {
         let counter = self.token_counter;
-        let mut outcomes = guard_embed(self.embedder.as_arc().as_ref(), &[summary], &self.guard, {
-            |text: &str| counter.count(text)
-        })
+        // One summary per submit: the submit itself is the unit a caller
+        // cancels, so the embed carries no cancel of its own.
+        let mut outcomes = guard_embed(
+            self.embedder.as_arc().as_ref(),
+            &[summary],
+            &self.guard,
+            |text: &str| counter.count(text),
+            &hylla_llm::NeverCancelled,
+        )
         .await
+        .map(|run| run.outcomes)
         .map_err(|source| SummaryEmbedError::Provider {
             node_id: node_id.clone(),
             model: self.model.clone(),

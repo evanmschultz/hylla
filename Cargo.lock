@@ -2541,6 +2541,7 @@ dependencies = [
  "futures",
  "hylla-config",
  "hylla-enrich",
+ "hylla-ingest",
  "hylla-llm",
  "hylla-model",
  "hylla-storage",

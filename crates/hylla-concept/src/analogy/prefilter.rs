@@ -265,7 +265,17 @@ pub(crate) async fn embed_guarded<'a>(
 ) -> Result<GuardedEmbeddings<'a>, AnalogyError> {
     let summaries: Vec<&str> = concepts.iter().map(|c| c.summary).collect();
     let counter = guard.counter;
-    let outcomes = guard_embed(embedder, &summaries, &guard.config, |s| counter.count(s)).await?;
+    // A link pass is cancelled as a whole by its caller, so the embed inside
+    // it carries no cancel of its own.
+    let outcomes = guard_embed(
+        embedder,
+        &summaries,
+        &guard.config,
+        |s| counter.count(s),
+        &hylla_llm::NeverCancelled,
+    )
+    .await?
+    .outcomes;
 
     // `guard_embed` guarantees one outcome per concept, in order.
     let mut guarded = GuardedEmbeddings {
@@ -384,6 +394,7 @@ mod tests {
                 max_input_tokens: 1_000_000,
                 margin: 0,
                 batch: one_request_limits(),
+                flow: hylla_ingest::testing::shipped_flow(),
             },
             counter: TokenCounter::resolve(CL100K_BASE).expect("cl100k wired"),
             fallback_policy: SmolStr::from("resummarize"),
@@ -574,7 +585,7 @@ mod tests {
     #[tokio::test]
     async fn embed_and_rank_refuses_a_ragged_answer_with_no_declared_width() {
         let base_url = spawn_embeddings_fixture(
-            r#"{"object":"list","data":[{"embedding":[1.0,0.0,5.0]},{"embedding":[1.0,0.0]}]}"#,
+            r#"{"object":"list","data":[{"index":0,"embedding":[1.0,0.0,5.0]},{"index":1,"embedding":[1.0,0.0]}]}"#,
         );
         let embedder = timed(base_url, "any-model");
         let err = embed_and_rank(&embedder, &concepts()[..2], -1.0, 10, &permissive_guard())
@@ -652,8 +663,9 @@ mod tests {
     #[tokio::test]
     async fn embed_and_rank_surfaces_a_vector_count_mismatch_loudly() {
         // Two concepts sent, only one embedding vector in the response.
-        let base_url =
-            spawn_embeddings_fixture(r#"{"object":"list","data":[{"embedding":[1.0,0.0]}]}"#);
+        let base_url = spawn_embeddings_fixture(
+            r#"{"object":"list","data":[{"index":0,"embedding":[1.0,0.0]}]}"#,
+        );
         let embedder = timed(base_url, "any-model");
         let two_concepts = &concepts()[..2];
         let err = embed_and_rank(&embedder, two_concepts, 0.0, 10, &permissive_guard())
@@ -702,7 +714,7 @@ mod tests {
         ];
 
         let base_url = spawn_embeddings_fixture(
-            r#"{"object":"list","data":[{"embedding":[1.0,0.0]},{"embedding":[1.0,0.0]}]}"#,
+            r#"{"object":"list","data":[{"index":0,"embedding":[1.0,0.0]},{"index":1,"embedding":[1.0,0.0]}]}"#,
         );
         let embedder = timed(base_url, "text-embedding-3-small");
         let guard = EmbedGuard {
@@ -710,6 +722,7 @@ mod tests {
                 max_input_tokens: 5,
                 margin: 0,
                 batch: one_request_limits(),
+                flow: hylla_ingest::testing::shipped_flow(),
             },
             counter,
             fallback_policy: SmolStr::from("resummarize"),
@@ -760,6 +773,7 @@ mod tests {
                 max_input_tokens: 1,
                 margin: 1, // effective cap 0
                 batch: one_request_limits(),
+                flow: hylla_ingest::testing::shipped_flow(),
             },
             counter: TokenCounter::resolve(CL100K_BASE).expect("cl100k wired"),
             fallback_policy: SmolStr::from("reject"),
@@ -796,6 +810,7 @@ mod tests {
                 max_input_tokens: 1,
                 margin: 1, // effective cap 0 → every concept over-cap pre-flight
                 batch: one_request_limits(),
+                flow: hylla_ingest::testing::shipped_flow(),
             },
             counter: TokenCounter::resolve(CL100K_BASE).expect("cl100k wired"),
             fallback_policy: SmolStr::from("resummarize"),
@@ -829,6 +844,7 @@ mod tests {
                 max_input_tokens: 1,
                 margin: 1,
                 batch: one_request_limits(),
+                flow: hylla_ingest::testing::shipped_flow(),
             },
             counter: TokenCounter::resolve(CL100K_BASE).expect("cl100k wired"),
             fallback_policy: SmolStr::from("resummarize"),

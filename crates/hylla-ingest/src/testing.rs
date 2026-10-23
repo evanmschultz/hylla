@@ -84,6 +84,23 @@ pub fn one_request_limits() -> BatchLimits {
     }
 }
 
+/// The flow every fixture embeds under: the SHIPPED `embeddings.flow`
+/// definition, resolved through the production resolver, so a test never
+/// embeds under a flow no install could declare.
+///
+/// # Panics
+/// If the shipped definition does not resolve: a defect in what ships.
+#[must_use]
+pub fn shipped_flow() -> hylla_llm::FlowPolicy {
+    let mut cascade = hylla_config::Cascade::new();
+    cascade.push(
+        hylla_config::Layer::defaults(hylla_config::EMBED_FLOW_DEFAULTS_TOML)
+            .expect("shipped flow parses"),
+    );
+    crate::content_runtime::resolve_embed_flow_policy(&cascade, crate::EMBED_CONTENT_ALGO)
+        .expect("shipped flow resolves")
+}
+
 /// The loopback provider answering every input with [`expected_vector`], one
 /// per test process: it keeps no state, so every runtime may share it.
 fn fixed_provider() -> &'static str {
@@ -132,6 +149,7 @@ fn runtime(
             max_input_tokens,
             margin: 0,
             batch: one_request_limits(),
+            flow: shipped_flow(),
         },
         TokenCounter::resolve(CL100K_BASE).expect("wired tokenizer"),
         model,

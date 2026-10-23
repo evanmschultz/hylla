@@ -453,6 +453,191 @@ where
     (format!("http://{addr}"), seen)
 }
 
+/// One answer of a [`spawn_concurrent_embeddings_server`] endpoint: status,
+/// extra headers and body, exactly as written to the wire.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WireReply {
+    /// The HTTP status.
+    pub status: u16,
+    /// Extra response headers, in order.
+    pub headers: Vec<(String, String)>,
+    /// The body bytes, as text.
+    pub body: String,
+}
+
+impl WireReply {
+    /// One vector per input, each keyed by its `index`, in order.
+    #[must_use]
+    pub fn vectors(vectors: Vec<Vec<f32>>) -> Self {
+        let data: Vec<serde_json::Value> = vectors
+            .into_iter()
+            .enumerate()
+            .map(|(index, embedding)| {
+                serde_json::json!({ "object": "embedding", "index": index, "embedding": embedding })
+            })
+            .collect();
+        Self {
+            status: 200,
+            headers: Vec::new(),
+            body: serde_json::json!({ "object": "list", "data": data }).to_string(),
+        }
+    }
+
+    /// A non-2xx status with this JSON body, as a provider refuses.
+    #[must_use]
+    pub fn status(status: u16, body: &str) -> Self {
+        Self {
+            status,
+            headers: Vec::new(),
+            body: body.to_owned(),
+        }
+    }
+
+    /// Adds one response header.
+    #[must_use]
+    pub fn with_header(mut self, name: &str, value: &str) -> Self {
+        self.headers.push((name.to_owned(), value.to_owned()));
+        self
+    }
+
+    /// Sets the top-level `model` a success names, as a provider does.
+    ///
+    /// # Panics
+    /// If the body is not a JSON object.
+    #[must_use]
+    pub fn with_model(mut self, model: &str) -> Self {
+        let mut body: serde_json::Value =
+            serde_json::from_str(&self.body).expect("reply body is JSON");
+        body["model"] = serde_json::Value::String(model.to_owned());
+        self.body = body.to_string();
+        self
+    }
+}
+
+/// A running [`spawn_concurrent_embeddings_server`].
+#[derive(Debug, Clone)]
+pub struct ConcurrentEmbeddings {
+    /// Its `http://addr/v1` base URL, the form a client is declared with.
+    pub base_url: String,
+    /// Every decoded request, in arrival order.
+    pub calls: Arc<Mutex<Vec<EmbeddingsCall>>>,
+    /// Requests received and not yet answered, now.
+    pub in_flight: Arc<AtomicUsize>,
+    /// The most requests ever received and not yet answered at once.
+    pub peak_in_flight: Arc<AtomicUsize>,
+}
+
+/// A `POST /v1/embeddings` endpoint that answers each connection on its OWN
+/// thread, so requests a client sends at once are open at once. `answer` runs
+/// on that thread and may block, which is how a test holds requests open to
+/// count them. The in-flight gauge counts a request from the moment it is
+/// read until its answer is written, so it measures the client's
+/// concurrency as the provider sees it.
+///
+/// A PROVIDER DOUBLE at the wire, like [`spawn_embeddings_server`]: the
+/// caller's own client builds the request and parses the reply. Its vectors
+/// and headers are never evidence of a real provider's behaviour.
+///
+/// Off-route requests get 404 and undecodable bodies 400, uncounted.
+///
+/// `std::net` only — deliberately no mock-HTTP crate anywhere in the tree.
+pub fn spawn_concurrent_embeddings_server<F>(answer: F) -> ConcurrentEmbeddings
+where
+    F: Fn(&EmbeddingsCall) -> WireReply + Send + Sync + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback port");
+    let addr = listener.local_addr().expect("read bound addr");
+    let server = ConcurrentEmbeddings {
+        base_url: format!("http://{addr}/v1"),
+        calls: Arc::new(Mutex::new(Vec::new())),
+        in_flight: Arc::new(AtomicUsize::new(0)),
+        peak_in_flight: Arc::new(AtomicUsize::new(0)),
+    };
+    let answer = Arc::new(answer);
+    let numbering = Arc::new(AtomicUsize::new(0));
+    let shared = server.clone();
+    std::thread::spawn(move || {
+        while let Ok((stream, _)) = listener.accept() {
+            let (answer, numbering, shared) =
+                (Arc::clone(&answer), Arc::clone(&numbering), shared.clone());
+            std::thread::spawn(move || serve_one(stream, &*answer, &numbering, &shared));
+        }
+    });
+    server
+}
+
+fn serve_one<F>(
+    mut stream: TcpStream,
+    answer: &F,
+    numbering: &AtomicUsize,
+    shared: &ConcurrentEmbeddings,
+) where
+    F: Fn(&EmbeddingsCall) -> WireReply,
+{
+    let (request_line, _headers, request) = read_request(&stream);
+    let mut target = request_line.split_whitespace();
+    let on_route = target.next() == Some("POST") && target.next() == Some("/v1/embeddings");
+    let decoded = serde_json::from_slice::<serde_json::Value>(&request)
+        .ok()
+        .and_then(|v| {
+            let inputs: Option<Vec<String>> = match &v["input"] {
+                serde_json::Value::Array(items) => items
+                    .iter()
+                    .map(|t| t.as_str().map(str::to_owned))
+                    .collect(),
+                serde_json::Value::String(s) => Some(vec![s.clone()]),
+                _ => None,
+            };
+            Some((v["model"].as_str().unwrap_or_default().to_owned(), inputs?))
+        });
+    let reply = match (on_route, decoded) {
+        (false, _) => WireReply::status(
+            404,
+            r#"{"error":{"message":"fixture serves POST /v1/embeddings only"}}"#,
+        ),
+        (true, None) => WireReply::status(
+            400,
+            r#"{"error":{"message":"request carried no decodable `input`"}}"#,
+        ),
+        (true, Some((model, inputs))) => {
+            let now = shared.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            shared.peak_in_flight.fetch_max(now, Ordering::SeqCst);
+            let call = EmbeddingsCall {
+                call: numbering.fetch_add(1, Ordering::SeqCst) + 1,
+                model,
+                inputs,
+            };
+            // Logged BEFORE the answer, so a test blocked in `answer` can
+            // already see this request.
+            if let Ok(mut entries) = shared.calls.lock() {
+                entries.push(call.clone());
+            }
+            let reply = answer(&call);
+            write_reply(&mut stream, &reply);
+            shared.in_flight.fetch_sub(1, Ordering::SeqCst);
+            return;
+        }
+    };
+    write_reply(&mut stream, &reply);
+}
+
+fn write_reply(stream: &mut TcpStream, reply: &WireReply) {
+    let mut header = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n",
+        status = reply.status,
+        reason = reason_phrase(reply.status),
+        len = reply.body.len(),
+    );
+    for (name, value) in &reply.headers {
+        header.push_str(&format!("{name}: {value}\r\n"));
+    }
+    header.push_str("\r\n");
+    // Best-effort write on a detached background thread — a client that
+    // already hung up leaves nowhere to surface a write failure.
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(reply.body.as_bytes());
+}
+
 /// One request to a [`spawn_chat_server`] endpoint, decoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatCall {
@@ -723,9 +908,10 @@ fn write_echo_reply(stream: &mut TcpStream, request_line: &str, request: &[u8], 
         ),
         (true, Some(n)) => {
             let data: Vec<serde_json::Value> = (0..n)
-                .map(|_| {
+                .map(|index| {
                     serde_json::json!({
                         "object": "embedding",
+                        "index": index,
                         "embedding": vec![0.5f32; dim],
                     })
                 })

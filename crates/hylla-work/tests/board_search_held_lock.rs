@@ -34,6 +34,7 @@ fn declared(fixture: &BagOfWordsServer) -> Cascade {
     let mut cascade = Cascade::new();
     cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage definition"));
     cascade.push(Layer::defaults(WEIGHTS_DEFAULTS_TOML).expect("weights definition"));
+    cascade.push(Layer::defaults(hylla_config::EMBED_FLOW_DEFAULTS_TOML).expect("flow definition"));
     cascade.push(
         Layer::defaults(&format!(
             "[models.embed_board]\nmodel = \"fx/fixture-bag-of-words\"\nembedding_dim = {DIM}\n\

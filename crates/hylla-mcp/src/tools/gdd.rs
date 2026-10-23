@@ -9248,6 +9248,28 @@ mod tests {
         );
     }
 
+    /// DL-673 item 2 retires only the INGEST `allow_dirty`; the GDD commit's
+    /// permission of the same name is its own surface and stays on the wire,
+    /// declared in the schema and read from the request.
+    #[test]
+    fn gdd_commit_allow_dirty_is_unchanged() {
+        let params = serde_json::from_value::<GddCommitParams>(serde_json::json!({
+            "repo_path": "/tmp/repo",
+            "artifact_id": "github.com/me/foo",
+            "branch": "main",
+            "message": "m",
+            "allow_dirty": true,
+        }))
+        .expect("the GDD commit still takes allow_dirty");
+        assert!(params.allow_dirty);
+        let schema = serde_json::to_value(schemars::schema_for!(GddCommitParams)).expect("schema");
+        assert_eq!(
+            schema["properties"]["allow_dirty"]["type"],
+            serde_json::json!("boolean"),
+            "{schema}"
+        );
+    }
+
     /// UNSET IDENTITY: with no wired [`crate::CommitIdentity`], the commit leg
     /// fails LOUD (`CommitIdentityUnset`) BEFORE any git or promote write — never
     /// a gitconfig default. Zero-mutation witness.

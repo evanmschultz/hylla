@@ -7,8 +7,67 @@
 //! abstract seam, never a concrete HTTP client — the OpenAI-compatible adapter in
 //! `openai_compat` is one implementation, not the contract.
 
+use std::time::Duration;
+
 use async_trait::async_trait;
 use thiserror::Error;
+
+/// What a provider said about its own load beside an answer: the wait it
+/// asked for and its rate-limit headers. A caller that slows down on pressure
+/// needs these, and a status code alone does not carry them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProviderSignals {
+    /// The `Retry-After` header, when sent.
+    pub retry_after: Option<RetryAfter>,
+    /// Every `x-ratelimit-*` header, name lowercased, in name order. Kept as
+    /// sent: providers name and format these differently, and Hylla reads
+    /// what the operator's provider sends rather than guessing one shape.
+    pub rate_limit: Vec<(String, String)>,
+}
+
+impl ProviderSignals {
+    /// The value of rate-limit header `name`, matched case-insensitively.
+    #[must_use]
+    pub fn rate_limit_header(&self, name: &str) -> Option<&str> {
+        let name = name.to_ascii_lowercase();
+        self.rate_limit
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// A provider's `Retry-After` (RFC 9110 §10.2.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RetryAfter {
+    /// How long the provider asked the caller to wait, from the moment the
+    /// answer arrived. Both header forms land here: delay-seconds as sent,
+    /// and an HTTP-date as its distance from then (zero for a past date).
+    Delay(Duration),
+    /// A value that is neither form, kept as sent so a caller can name it.
+    Unreadable(String),
+}
+
+/// Which descriptor table was full when the transport could not open a
+/// socket. A system fault, not a provider answer: the request never left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DescriptorScope {
+    /// This process hit its own open-file limit (`EMFILE`).
+    Process,
+    /// The whole system ran out of file slots (`ENFILE`).
+    System,
+}
+
+/// One embedding call's vectors with what the provider said beside them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Embedded {
+    /// `vectors[i]` embeds `inputs[i]`.
+    pub vectors: Vec<Vec<f32>>,
+    /// The provider's rate-limit headers; empty when it sent none.
+    pub signals: ProviderSignals,
+    /// The model the provider says served the call, when it says.
+    pub served_model: Option<String>,
+}
 
 /// Errors from any LLM-seam call (embed, generate, or judge).
 ///
@@ -19,9 +78,22 @@ pub enum LlmError {
     /// The transport (HTTP request/response) failed outright — network error,
     /// connection refused, DNS failure, TLS failure. NOT timeouts: those get
     /// [`LlmError::Timeout`] so callers (and tests) can tell "the declared
-    /// bound fired" apart from "the peer refused".
+    /// bound fired" apart from "the peer refused". NOT a full descriptor
+    /// table either: that is [`LlmError::DescriptorsExhausted`].
     #[error("llm transport error: {0}")]
     Transport(String),
+
+    /// The transport could not open a socket because a descriptor table was
+    /// full. Its own variant, not [`LlmError::Transport`]: it is load this
+    /// host made, which slowing down relieves, while a refused connection is
+    /// not, and a caller must tell them apart without reading a message.
+    #[error("llm transport could not open a socket: {scope:?} descriptor table full: {detail}")]
+    DescriptorsExhausted {
+        /// Whose table was full.
+        scope: DescriptorScope,
+        /// The transport's own message.
+        detail: String,
+    },
 
     /// The call exceeded its DECLARED timeout (§8 requires both `timeout` and
     /// `connect_timeout` on every outbound client). Separate from `Transport`
@@ -46,6 +118,31 @@ pub enum LlmError {
         status: u16,
         /// Response body, kept for diagnostics (may be an error JSON payload).
         body: String,
+        /// The wait the provider asked for and its rate-limit headers, so a
+        /// caller can honour them instead of guessing. Boxed: this error
+        /// travels inside many callers' own errors, and the headers would
+        /// make every one of them large.
+        signals: Box<ProviderSignals>,
+    },
+
+    /// The caller cancelled the call. Every request it had in flight was
+    /// dropped and no new one started.
+    #[error("llm call cancelled by the caller")]
+    Cancelled,
+
+    /// The declared total wait for back-off was spent while the provider or
+    /// the host was still under pressure. Names the last cause, so the
+    /// operator sees what kept failing.
+    #[error(
+        "llm back-off gave up after waiting {waited:?} of the declared {budget:?}; last cause: {last}"
+    )]
+    BackoffExhausted {
+        /// The back-off already waited.
+        waited: Duration,
+        /// The declared total wait.
+        budget: Duration,
+        /// The last pressure fault seen.
+        last: Box<LlmError>,
     },
 
     /// A DECLARED `response_format` is not JSON at all, so nothing can be sent
@@ -174,6 +271,17 @@ pub trait Embedder: Send + Sync {
     /// `inputs[i]`. A provider that can't preserve order is not a valid
     /// implementer of this trait.
     async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError>;
+
+    /// [`Self::embed`] with what the provider said beside the vectors. An
+    /// implementer that reads no provider signals keeps this default, which
+    /// reports none; one that does overrides it, and its `embed` drops them.
+    async fn embed_signalled(&self, inputs: &[&str]) -> Result<Embedded, LlmError> {
+        Ok(Embedded {
+            vectors: self.embed(inputs).await?,
+            signals: ProviderSignals::default(),
+            served_model: None,
+        })
+    }
 
     /// The concrete model identifier (e.g. `"qwen3-embedding:8b"`) — thresholds
     /// are per-model (SPEC 1.1.25, never a universal constant), so callers need

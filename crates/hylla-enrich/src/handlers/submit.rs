@@ -301,7 +301,7 @@ mod tests {
         let content = hylla_ingest::testing::content_embedding_runtime();
         crate::summary_embed::SummaryEmbeddingRuntime::new(
             content.bounded(),
-            *content.guard(),
+            content.guard().clone(),
             *content.token_counter(),
             content.model(),
             content.dimension(),

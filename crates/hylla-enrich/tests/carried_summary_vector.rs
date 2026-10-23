@@ -82,7 +82,7 @@ fn embedder() -> SummaryEmbeddingRuntime {
     let content = hylla_ingest::testing::text_embedding_runtime();
     SummaryEmbeddingRuntime::new(
         content.bounded(),
-        *content.guard(),
+        content.guard().clone(),
         *content.token_counter(),
         content.model(),
         content.dimension(),

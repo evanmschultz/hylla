@@ -209,10 +209,8 @@ async fn interstitial_ids_survive_reingest_when_bytes_are_unchanged() {
     *report = text.into_bytes();
     world.git.commit(BRANCH, None, files, "edit report.py");
     world.git.checkout(BRANCH);
-    // The clean-tree check misreads this harness's rewritten checkout (U6's
-    // `branch::` test); the bytes ingested are the committed ones either way.
     world
-        .ingest_with(BRANCH, true)
+        .ingest_with(BRANCH)
         .await
         .unwrap_or_else(|e| panic!("precondition: re-ingest failed: {e:#}"));
 

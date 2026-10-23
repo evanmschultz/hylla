@@ -1755,6 +1755,7 @@ mod tests {
             max_input_tokens: 8192,
             margin: 32,
             batch: crate::testing::one_request_limits(),
+            flow: crate::testing::shipped_flow(),
         }
     }
 
@@ -1765,7 +1766,7 @@ mod tests {
         let same_embedder = Arc::clone(bounded.as_arc());
         let runtime = ContentEmbeddingRuntime::new(
             bounded,
-            guard,
+            guard.clone(),
             runtime_counter(),
             "provider/embed-v1",
             NonZeroU32::new(384).unwrap(),

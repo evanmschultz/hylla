@@ -1083,6 +1083,13 @@ fn loopback_embedding_runtime() -> hylla_fe_api::ContentEmbeddingRuntime {
                 max_batch_items: None,
                 max_batch_bytes: None,
             },
+            // The shipped flow, through the one production resolver.
+            flow: {
+                let mut shipped = hylla_config::Cascade::new();
+                hylla_config::push_shipped_defaults(&mut shipped).expect("shipped definitions");
+                hylla_fe_api::resolve_embed_flow_policy(&shipped, hylla_fe_api::EMBED_CONTENT_ALGO)
+                    .expect("shipped flow resolves")
+            },
         },
         hylla_llm::TokenCounter::resolve(hylla_llm::CL100K_BASE).expect("wired tokenizer"),
         MODEL,

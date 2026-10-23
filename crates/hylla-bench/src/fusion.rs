@@ -470,7 +470,6 @@ impl Fusion {
                 branch: BRANCH.to_owned(),
                 release_version: None,
                 release_label: None,
-                allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
                 artifact_type: ingest.artifact_type.clone(),

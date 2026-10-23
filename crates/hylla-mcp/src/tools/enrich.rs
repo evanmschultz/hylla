@@ -1036,7 +1036,7 @@ impl HyllaServer {
         // corpus, one declaration, one index width.
         let embedder = hylla_enrich::SummaryEmbeddingRuntime::new(
             content.bounded(),
-            *content.guard(),
+            content.guard().clone(),
             *content.token_counter(),
             content.model(),
             content.dimension(),

@@ -104,7 +104,7 @@ fn embedder() -> hylla_enrich::SummaryEmbeddingRuntime {
     let content = hylla_ingest::testing::content_embedding_runtime();
     hylla_enrich::SummaryEmbeddingRuntime::new(
         content.bounded(),
-        *content.guard(),
+        content.guard().clone(),
         *content.token_counter(),
         content.model(),
         content.dimension(),

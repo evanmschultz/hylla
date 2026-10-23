@@ -212,6 +212,9 @@ pub struct GitSource {
     /// Blobs the branch's own `.ignore` files leave out of the ingest. They
     /// stay in the checkout copy, since a server's build may still need them.
     ignored: BTreeSet<Utf8PathBuf>,
+    /// The branch's committed `.ignore` rules, kept to judge paths the tree
+    /// does not hold: an untracked file is left out by the same rules.
+    rules: CommittedIgnore,
 }
 
 impl std::fmt::Debug for GitSource {
@@ -331,6 +334,7 @@ impl SourceTree {
             links,
             executables,
             ignored,
+            rules,
         }))
     }
 
@@ -376,6 +380,18 @@ impl SourceTree {
                     .map(Utf8PathBuf::as_path),
             ),
             Self::Dir(_) => None,
+        }
+    }
+
+    /// Whether the declared branch's committed `.ignore` files leave
+    /// root-relative `path` out, whether or not the tree holds it. The rules
+    /// come from the committed blobs, never the disk. A directory source has
+    /// no committed rules, so it leaves nothing out here.
+    #[must_use]
+    pub fn committed_rules_ignore(&self, path: &Utf8Path) -> bool {
+        match self {
+            Self::Git(git) => git.rules.ignores(path),
+            Self::Dir(_) => false,
         }
     }
 
