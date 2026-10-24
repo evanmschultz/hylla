@@ -263,7 +263,9 @@ keeps the slot; queue output and timeout errors name the PIDs with that slot fil
     (a test holds that reading to the pinned vitest); and `Timed out in waitFor!` or
     `Timed out in waitUntil!`. Every error of the attempt must be one, except that under
     `timedOut` the page call the timeout's teardown cut short ("Target page, context or browser
-    has been closed") is part of the timeout.
+    has been closed") is part of the timeout, and so is a `locator.press` or an `expect(...)` the
+    budget cut short: one that names, exactly, the same result's own `Test timeout of <n>ms
+    exceeded.` (the expect on a line `Error: Test timeout of <n>ms exceeded.`).
   - **Not a timeout, so never re-run:** a wrong value; a test's own helper that throws its own
     words (`settings-models.spec.ts` "backend readiness timed out after"); `vi.waitFor` ending with
     its callback's last error; a run-level error (a web server that did not start, global setup, a

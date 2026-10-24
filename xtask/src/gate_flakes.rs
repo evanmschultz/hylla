@@ -322,7 +322,8 @@ const TIMEOUT_TEARDOWN: &str = "Target page, context or browser has been closed"
 
 /// One Playwright attempt: a timeout only when its status says so or every error it raised is a
 /// timeout. A soft assertion's wrong value beside a timeout makes the attempt real. Under
-/// `timedOut`, the call the timeout's teardown cut short ([`TIMEOUT_TEARDOWN`]) is part of it.
+/// `timedOut`, the call the timeout's teardown cut short ([`TIMEOUT_TEARDOWN`]), and a press or
+/// an expect that names the same result's own `Test timeout of Nms exceeded.`, are part of it.
 pub fn classify_playwright(status: &str, errors: &[String]) -> Cause {
     let runner_budgets: Vec<String> = if status == "timedOut" {
         errors
@@ -348,12 +349,18 @@ pub fn classify_playwright(status: &str, errors: &[String]) -> Cause {
                 let line = first_line(&text);
                 let words = line.strip_prefix("Error: ").unwrap_or(&line);
                 let press_budget = words.strip_prefix("locator.press: ");
+                let is_runner = |budget: &str| runner_budgets.iter().any(|r| r == budget);
+                // An expect still waiting when the test's budget ran out names that budget on a
+                // line of its own, and has no `Timeout:` line of its own bound.
+                let cut_expect = words.starts_with("expect(")
+                    && text
+                        .lines()
+                        .any(|l| l.strip_prefix("Error: ").is_some_and(is_runner));
                 (status == "timedOut"
                     && (text.contains(TIMEOUT_TEARDOWN)
-                        || press_budget.is_some_and(|budget| {
-                            runner_budgets.iter().any(|runner| runner == budget)
-                        })))
-                .then_some(Signal::StatusTimedOut)
+                        || press_budget.is_some_and(is_runner)
+                        || cut_expect))
+                    .then_some(Signal::StatusTimedOut)
             })
         })
         .collect();
@@ -2575,6 +2582,89 @@ mod tests {
                     "{real}"
                 );
             }
+        }
+    }
+
+    /// An expect the runner's test budget cut short, before its own bound fired, is part of that
+    /// timeout: the two errors of gate 6's ingest-wait result, verbatim. Only exact equality with
+    /// the same result's budget counts.
+    #[test]
+    fn an_expect_cut_short_by_the_runner_budget_is_part_of_the_timeout() {
+        let budget = "\u{1b}[31mTest timeout of 180000ms exceeded.\u{1b}[39m".to_owned();
+        let cut = |line: &str| {
+            format!(
+                "Error: \u{1b}[2mexpect(\u{1b}[22m\u{1b}[31mlocator\u{1b}[39m\u{1b}[2m).\u{1b}[22m\
+                 toBeEnabled\u{1b}[2m(\u{1b}[22m\u{1b}[2m)\u{1b}[22m failed\n\nLocator: \
+                 getByRole('combobox', {{ name: 'Type', exact: true }})\nExpected: enabled\n\
+                 {line}\n\nCall log:\n\u{1b}[2m  - Expect \"toBeEnabled\" getByRole('combobox', \
+                 {{ name: 'Type', exact: true }}) with timeout 30000ms\u{1b}[22m\n\u{1b}[2m  - \
+                 waiting for getByRole('combobox', {{ name: 'Type', exact: true }})\u{1b}[22m\n\
+                 \u{1b}[2m  - Test timeout of 180000ms exceeded.\u{1b}[22m\n\n\n  75 | async \
+                 function fillForm(page: Page, path: string): Promise<void> {{\n"
+            )
+        };
+        let expect = cut("Error: Test timeout of 180000ms exceeded.");
+        assert_eq!(
+            classify_playwright("timedOut", &[budget.clone(), expect.clone()]),
+            Cause::Timeout(Signal::StatusTimedOut)
+        );
+        for (why, status, errors) in [
+            (
+                "not timedOut",
+                "failed",
+                vec![budget.clone(), expect.clone()],
+            ),
+            (
+                "no runner budget in the result",
+                "timedOut",
+                vec![expect.clone()],
+            ),
+            (
+                "another budget",
+                "timedOut",
+                vec![
+                    budget.clone(),
+                    cut("Error: Test timeout of 30000ms exceeded."),
+                ],
+            ),
+            (
+                "not the exact line",
+                "timedOut",
+                vec![
+                    budget.clone(),
+                    cut("Error: Test timeout of 180000ms exceeded. Received: 3"),
+                ],
+            ),
+            (
+                "a budget with no count",
+                "timedOut",
+                vec![
+                    "Test timeout of ms exceeded.".to_owned(),
+                    cut("Error: Test timeout of ms exceeded."),
+                ],
+            ),
+            (
+                "a wrong value beside it",
+                "timedOut",
+                vec![
+                    budget.clone(),
+                    expect.clone(),
+                    "expect(received).toBe(expected)\nExpected: 3\nReceived: 2".to_owned(),
+                ],
+            ),
+            (
+                "not an expect",
+                "timedOut",
+                vec![
+                    budget.clone(),
+                    "Error: entry HTTP 503\nError: Test timeout of 180000ms exceeded.".to_owned(),
+                ],
+            ),
+        ] {
+            assert!(
+                matches!(classify_playwright(status, &errors), Cause::Real(_)),
+                "{why}"
+            );
         }
     }
 
