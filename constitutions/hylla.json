@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "42e9116ebae2cbdcbc78ff796d054995fe623aa91f854113a4251d7380b12d38",
+  "digest": "70e147edf3d3d17ecb3a07a803fac1fdf896daee136ae8aeab79d8c1c1e8f3b0",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -154,6 +154,12 @@
           "title": "shared: keep developer questions and answers in their true state",
           "body": "Waiting on you holds a needed developer question or an answer they requested. Requested answers stay until “heard”; info-only answer cards use kind note and end “Reply heard”. Move a card out to where its work is as soon as that need/acknowledgement condition ends. Routine status stays on its work card without paging the developer.\n\nSource: DL-561/695; CLAUDE.md Waiting/answer rules.",
           "source": "card constitution-shared-waiting-draft; DL-561, DL-695"
+        },
+        {
+          "id": "shared-read-only-work-never-waits-for-load",
+          "title": "shared: read-only work never waits for load",
+          "body": "Only builds, test suites, apps and simulators wait in the load queue. Read-only research, audits, reviews, board triage and almanac maintenance start at once and run in parallel; do not queue them behind independent work or heavy runs.\n\nA real evidence, authority or safety dependency still applies. Name it and block only the dependent part. A read-only task that needs a build, suite, app or simulator queues that heavy action, not its independent reading. Read-only permission never authorizes cleanup, private-state probes or other effects.\n\nSource: developer on ALMANAC, 2026-10-24 (\"What the fuck else are we stupidly queueing when load doesn't affect them?\").",
+          "source": "card constitution-librarian-role-2026-10-23 (planner draft 520a7a16)"
         }
       ]
     },
@@ -193,7 +199,7 @@
         {
           "id": "orch-land-the-proven-batch-through-a-green-pr",
           "title": "Orch: land the proven batch through a green PR",
-          "body": "Use the approved batch flow: exact quiet-tree gate PASS with exit 0, full local e2e preflight on the batch, PR, exact-SHA hosted CI watch, green merge. Name skipped coverage and load-flake reruns; read each red log before assigning cause. Each required checkpoint still runs.\n\nNo stale stamp reuse, red/pending merge or direct-main fallback. Verify merged state and remove merged branch/worktree through approved lifecycle. Preserve cached outputs under reuse policy. Record proof and true board state in the same turn.\n\nSource: gate PR/verdict/stamps/full-e2e; DL-675/683/714/715/719; process §6.",
+          "body": "Use the approved batch flow: exact quiet-tree gate PASS with exit 0, full local e2e preflight on the batch, PR, exact-SHA hosted CI watch, green merge. Name skipped coverage and load-flake reruns; read each red log before assigning cause. Each required checkpoint still runs.\n\nNo stale stamp reuse, red/pending merge or direct-main fallback. Verify merged state and remove merged branch/worktree through approved lifecycle. Preserve cached outputs under reuse policy. Record proof and true board state in the same turn.\n\nAfter every merge to main, hand librarian the verified merge SHA and changed paths at once, in the same turn; never batch or queue these handovers behind later landings or heavy runs. Check librarian's update report; keep any unchecked almanac entry visible with an owner. A sent handover is not proof the almanac is current.\n\nSource: gate PR/verdict/stamps/full-e2e; DL-675/683/714/715/719; process §6; developer on ALMANAC 2026-10-24 (\"Make it so!\").",
           "source": "card constitution-orch-land-draft; DL-675, DL-683, DL-714, DL-715, DL-719"
         },
         {

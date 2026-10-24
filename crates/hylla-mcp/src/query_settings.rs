@@ -8,7 +8,7 @@
 //!
 //! **DECLARED DEFAULTS, MEASURED BUT NOT TUNED.** `hylla-bench`'s golden harness
 //! measures the leg weights and hop decay against judged queries (DL-374 item 4,
-//! `docs/evidence/benchmarks/golden-fusion/`). On its one 40-query set, the point
+//! `docs/reference/benchmarks/golden-fusion/`). On its one 40-query set, the point
 //! chosen on either half scored below them on the other half; a set that small
 //! cannot tune them.
 

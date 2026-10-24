@@ -1,7 +1,7 @@
 # hylla-fixture-pdf — expected graph and doc links per commit
 
 The answer key for the PDF-only fixture. It is built to serve as the doc-link plan's **D1p** set
-(`docs/evidence/DOC_LINKING_PLAN_2026-10-04.md` §1c and §5b).
+(`docs/reference/DOC_LINKING_PLAN_2026-10-04.md` §1c and §5b).
 Rulings: DL-348 items 1, 4 and 7; DL-217; DL-420; DL-479; DL-485 items 1, 4 and 5.
 
 ## How to read this

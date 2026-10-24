@@ -9,7 +9,7 @@ import { type LinkScope, LinksContext, MarkdownText } from "./MarkdownText";
  * A Hylla link in text is `[label](./ref/<key>)`, and its meaning comes from
  * the item's own `links`, never from the text (DL-650). Only an exact
  * `./ref/<key>` with an entry for its key becomes something to press; every
- * other link stays Streamdown's own, its "leave the app?" guard included.
+ * other link keeps the external-link confirmation.
  */
 
 afterEach(() => {
@@ -96,17 +96,33 @@ describe("a Hylla link in card text", () => {
     expect(opened).toEqual([]);
   });
 
-  it("leaves a web link Streamdown's: pressed, it asks first and opens nothing yet", async () => {
+  it("asks before opening a web link", async () => {
     const open = vi.fn();
     vi.stubGlobal("open", open);
     const { opened } = shown("[example](https://example.com)");
     await screen.findByText("The end.");
     fireEvent.click(screen.getByRole("button", { name: "example" }));
-    // Streamdown's own guard, by its own mark and words.
     expect(
-      document.querySelector('[data-streamdown="link-safety-modal"]'),
-    ).not.toBeNull();
+      screen.getByRole("dialog", { name: "Open external link?" }),
+    ).toBeTruthy();
     expect(screen.getByText("Open external link?")).toBeTruthy();
+    expect(open).not.toHaveBeenCalled();
+    expect(opened).toEqual([]);
+  });
+
+  it("draws a script or file link as its words only, with nothing to press", async () => {
+    const open = vi.fn();
+    vi.stubGlobal("open", open);
+    const { container, opened } = shown(
+      "[run](javascript:alert(1)) and [disk](file:///etc/passwd)",
+    );
+    await screen.findByText("The end.");
+    const run = screen.getByText(/^run/);
+    const disk = screen.getByText(/^disk/);
+    expect(pressable(container)).toEqual([]);
+    fireEvent.click(run);
+    fireEvent.click(disk);
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(open).not.toHaveBeenCalled();
     expect(opened).toEqual([]);
   });

@@ -932,11 +932,14 @@ mod tests {
         assert_eq!(
             names,
             [
+                "board-agent",
+                "builder",
                 "concept",
                 "concept-judge",
                 "enrichment",
                 "gdd-editor",
                 "orchestrator",
+                "planner",
                 "researcher",
                 "summary",
                 "workflow-step"

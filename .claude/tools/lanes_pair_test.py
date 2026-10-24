@@ -1431,25 +1431,14 @@ def tap_role_narrows_the_match():
 
 def main():
     global REAL, SHARED_REAL
-    only = [n for n in os.environ.get(dt.CASES_VAR, "").split(",") if n]
-    unknown = sorted(set(only) - {fn.__name__ for fn in ran})
-    if unknown:
-        print(f"no case {unknown} in this suite ({dt.CASES_VAR})")
-        return 1
-    selected = [fn for fn in ran if not only or fn.__name__ in only]
+    ended = []
     with dt.real_desktops((dt.PER_JOB_BUILD, dt.PHONE_BUILD)) as REAL, \
             shared_desktop(REAL) as SHARED_REAL:
-        for fn in selected:
-            try:
-                fn()
-            except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
-                fail(f"{fn.__name__} crashed: {type(e).__name__}: {e}")
-    # What the declare suite's helpers recorded (the real tier's build and release) is this run's.
+        ended = lanetest.run_cases(ran, failures, dt.CASES_VAR)
+    # What the declare suite's helpers recorded (the real tier's build and release) is this run's,
+    # and no case's (lanetest.finish_cases).
     failures.extend(dt.failures)
-    for f in failures:
-        print(f)
-    print(f"lanes_pair: {len(selected)} case(s), {len(failures)} failure(s)")
-    return 1 if failures or not selected else 0
+    return lanetest.finish_cases("lanes_pair", dt.CASES_VAR, ended, failures)
 
 
 if __name__ == "__main__":

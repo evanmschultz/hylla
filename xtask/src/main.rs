@@ -72,6 +72,9 @@
 //!              rule — failed tests from the tool's reports, each timeout (or its whole serial
 //!              group) re-run alone twice, anything else real; `note` prints the verdict's
 //!              `(N flakes re-run: ...)`; `load` prints the machine's load (gate_flakes.rs)
+//!   gate-run record ... | fix-plan --after <digest> | accept --run <digest>: the schema-3 gate-run
+//!              payload; `record` writes one per run, `fix-plan` says what a fix run on top of one
+//!              must re-run, `accept` checks a run and its whole chain cover this tree (gate_run.rs)
 //!   constitution <check|seal|install|hook> [--root <dir>]: the contributor constitutions and
 //!              skills from constitutions/hylla.json; `install` writes only on a typed `yes`, and
 //!              `hook` is the SessionStart hook that loads the role XTASK_ROLE names (constitution.rs)
@@ -97,6 +100,7 @@ mod fmt_gate;
 mod foundation;
 mod gate_flakes;
 mod gate_map;
+mod gate_run;
 mod gate_stamp;
 mod licences;
 mod no_fonts;
@@ -157,7 +161,10 @@ fn main() -> Result<()> {
         Some("duplicate-deps") => dep_hygiene::duplicates(&workspace_root()?),
         Some("doc-counts") => doc_counts::check(&workspace_root()?),
         Some("doc-foundation") => doc_foundation::check(&workspace_root()?),
-        Some("tool-suites") => tool_suites::check(&workspace_root()?),
+        Some("tool-suites") => tool_suites::cli(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
         Some("owned-pins") => owned_pins::check(&workspace_root()?),
         Some("licences") => {
             let args: Vec<String> = std::env::args().skip(2).collect();
@@ -200,18 +207,26 @@ fn main() -> Result<()> {
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
+        Some("gate-run") => gate_run::run(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
         other => {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
                  <ci|fmt|fmt-manifest <Cargo.toml>|lint|test|coverage|doctests|size|env-guard|test-doubles-guard|tree-leaks\
-                 |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation|tool-suites|owned-pins\
+                 |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation\
+                 |tool-suites [--run <dir> --keep-in <dir>]|owned-pins\
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
                  |bench --declaration <file> --run-dir <dir>|ci-job <job|all|changed|pre-push|release-check|list>\
                  |doctor|gate-plan [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] \
                  | --github-output [--event <e>]] | --backend [--path <p>...]\
                  |gate-flakes <vitest-app|vitest-mobile|e2e|note> --run <dir> [--keep-in <dir>] [-- <args>] \
                  | gate-flakes real-app --run <dir> --keep-in <dir> --filter <set> --junit <path> \
-                 -- <nextest command> | gate-flakes load <label>|constitution <check|seal|install|hook> [--root <dir>]>",
+                 -- <nextest command> | gate-flakes load <label>\
+                 |gate-run <record --run <dir> --gate <name> --tree <id> --passed <tiers> --failed <tiers> \
+                 [--after <digest>] [--heavy <tiers|all>] [--base <rev>] | fix-plan --after <digest> \
+                 [--heavy <tiers|all>] [--base <rev>] | accept --run <digest> [--base <rev>]>|constitution <check|seal|install|hook> [--root <dir>]>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);

@@ -7,6 +7,10 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
+//! The probes cited below as `docs/evidence/D2A_V10_*.txt` and
+//! `docs/evidence/D2B_V11_PROBE.txt` are read at commit 54510fe6e; that
+//! folder is not tracked.
+//!
 //! [`SCHEMA_VERSION`] versions today (v1 base tables, v2
 //! `trusted_paths`, v3 `workflow_events`, v4 `lsp_servers`, v5
 //! `trusted_paths.artifact_id` target-binding, v6 the `reserve_refs` and

@@ -76,7 +76,7 @@ class FakeSim:
             return (0, "", "")
         if argv[:3] == ["xcrun", "simctl", "shutdown"]:
             return (0, "", "")
-        if argv[:2] == ["ps", "-Ao"]:
+        if argv[:2] == [lt.PS, "-Ao"]:
             return (0, "".join(f"{pid} /usr/local/bin/idb_companion --udid {udid} --grpc-port 0\n"
                                for pid, udid in self.companions), "")
         return (1, "", f"unexpected {argv}")
@@ -1292,8 +1292,125 @@ def keep_sims_releases_the_desktop_and_keeps_the_simulator():
                 os.kill(p, 9)
 
 
+# A real-desktop suite in a file of its own, as the gate runs one: its cases, the failure list its
+# helpers write to, and its main through `run_cases`.
+CASE_SUITE = '''
+import os, sys
+sys.path.insert(0, {tools!r})
+import lanetest
+failures = []
+def fail(msg): failures.append(msg)
+def passes(): pass
+def wrong_value(): fail("expected 2 cards, saw 3")
+def owned_deadline(): raise lanetest.BoundExpired("the desktop never answered in 90s")
+def plain_deadline_words(): raise AssertionError("the desktop never answered in 90s")
+def both(): fail("a wrong value first"); raise lanetest.BoundExpired("then a deadline")
+def crashes(): raise KeyError("x")
+def masked():
+    try:
+        raise AssertionError("the case's own wrong value")
+    finally:
+        raise lanetest.BoundExpired("then its teardown's wait ran out")
+def caused():
+    try:
+        raise KeyError("a wrong value under it")
+    except KeyError as e:
+        raise lanetest.BoundExpired("a deadline raised from it") from e
+def mapped():
+    try:
+        raise TimeoutError("the launch's own wait")
+    except TimeoutError:
+        raise lanetest.BoundExpired("the launch's own wait ran out") from None
+CASES = [passes, wrong_value, owned_deadline, plain_deadline_words, both, crashes, masked, caused,
+         mapped]
+ended = lanetest.run_cases(CASES, failures, "PROBE_TEST_CASES")
+for o in {outside!r}: fail(o)  # the suite's teardown, after every case
+sys.exit(lanetest.finish_cases("probe", "PROBE_TEST_CASES", ended, failures))
+'''
+
+
+def run_case_suite(tmp, outside=(), only=None, report=True):
+    path = os.path.join(tmp, "probe_test.py")
+    with open(path, "w") as f:
+        f.write(CASE_SUITE.format(tools=os.path.dirname(os.path.abspath(__file__)),
+                                  outside=list(outside)))
+    out = os.path.join(tmp, "report.json")
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("PROBE_TEST_CASES", lt.SUITE_REPORT_VAR)}
+    if report:
+        env[lt.SUITE_REPORT_VAR] = out
+    if only is not None:
+        env["PROBE_TEST_CASES"] = only
+    done = subprocess.run([sys.executable, "-B", path], env=env, capture_output=True, text=True,
+                          cwd=tmp)
+    read = None
+    if os.path.isfile(out):
+        with open(out) as f:
+            read = json.load(f)
+    return done, read
+
+
+def suite_cases_end_as_what_they_are():
+    """Only a case whose one failure was a raised BoundExpired, with no other error under it, is a
+    timeout: a deadline's words in a plain assertion, a wrong value beside a deadline, a deadline
+    raised over another error, and a crash are failures, kept with their detail, and the suite
+    exits non-zero."""
+    tmp = tempfile.mkdtemp(dir=BOX)
+    done, report = run_case_suite(tmp)
+    if done.returncode == 0:
+        fail(f"a suite with failed cases exited 0:\n{done.stdout}")
+    if report is None:
+        return fail(f"no suite report written:\n{done.stdout}{done.stderr}")
+    got = {c["case"]: c["outcome"] for c in report["cases"]}
+    want = {"passes": "passed", "wrong_value": "failed", "owned_deadline": "timeout",
+            "plain_deadline_words": "failed", "both": "failed", "crashes": "failed",
+            # A deadline raised while another error was live hides that error: never a timeout.
+            "masked": "failed", "caused": "failed", "mapped": "timeout"}
+    if got != want:
+        fail(f"case outcomes {got}, want {want}")
+    if report.get("suite") != "probe" or report.get("cases_var") != "PROBE_TEST_CASES":
+        fail(f"the report does not name its suite and its cases variable: {report}")
+    if report.get("outside") != [] or report.get("complete") is not True:
+        fail(f"a clean run's report is not complete with nothing outside a case: {report}")
+    detail = {c["case"]: c["detail"] for c in report["cases"]}
+    if not any("never answered" in d for d in detail["owned_deadline"]):
+        fail(f"the timeout's detail was not kept: {detail['owned_deadline']}")
+    if not any("expected 2 cards" in d for d in detail["wrong_value"]):
+        fail(f"the wrong value's detail was not kept: {detail['wrong_value']}")
+
+
+def suite_failure_outside_any_case_is_reported():
+    """A failure no case owns (the suite's setup or teardown) is in the report, so the gate can
+    call the whole run real, and the suite exits non-zero even when every case passed."""
+    tmp = tempfile.mkdtemp(dir=BOX)
+    done, report = run_case_suite(tmp, outside=["the real tier's build failed"], only="passes")
+    if report is None or report.get("outside") != ["the real tier's build failed"]:
+        fail(f"the failure outside any case was not reported: {report}")
+    if done.returncode == 0:
+        fail("a suite whose setup failed exited 0")
+
+
+def suite_case_runs_alone_by_name():
+    """The suite's cases variable selects one case, and the report holds only it; a name the
+    suite does not have runs nothing and fails; with no report variable nothing is written."""
+    tmp = tempfile.mkdtemp(dir=BOX)
+    done, report = run_case_suite(tmp, only="passes")
+    if done.returncode != 0 or report is None or \
+            [c["case"] for c in report["cases"]] != ["passes"]:
+        fail(f"one case alone did not run alone and pass ({done.returncode}): {report}")
+    done, _ = run_case_suite(tmp, only="no_such_case")
+    if done.returncode == 0:
+        fail("a case the suite does not have passed")
+    tmp = tempfile.mkdtemp(dir=BOX)
+    run_case_suite(tmp, report=False)
+    if sorted(os.listdir(tmp)) != ["probe_test.py"]:
+        fail(f"a run with no report variable wrote {os.listdir(tmp)}")
+
+
 def main():
-    for case in (keep_sims_releases_the_desktop_and_keeps_the_simulator,
+    for case in (suite_cases_end_as_what_they_are, suite_failure_outside_any_case_is_reported,
+                 suite_case_runs_alone_by_name,
+                 keep_sims_releases_the_desktop_and_keeps_the_simulator,
                  exiting_process_is_gone, exiting_state_alone_is_gone,
                  freed_arguments_are_the_same_process, release_from_inside_the_job,
                  stop_role_stops_only_that_role, lane_apps_alive_follows_the_records,

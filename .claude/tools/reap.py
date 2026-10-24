@@ -1374,9 +1374,10 @@ def live_rm(unit, path=None):
 
 def lsof_snapshot():
     """One `lsof -Fn` listing of every open path and cwd, or None when it cannot be taken."""
+    import lanetest  # lanetest imports this module; read on use
     try:
-        r = subprocess.run(["lsof", "-n", "-P", "-w", "-Fn"], capture_output=True, text=True,
-                           timeout=600)
+        r = subprocess.run([lanetest.LSOF, "-n", "-P", "-w", "-Fn"], capture_output=True,
+                           text=True, timeout=600)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return r.stdout if r.returncode == 0 else None
@@ -2278,7 +2279,9 @@ def fseventsd_rss_bytes(run=subprocess.run):
     pids = found.stdout.split()
     if found.returncode or not pids:
         return None
-    read = run(["ps", "-o", "rss=", "-p", pids[0]], capture_output=True, text=True, timeout=10)
+    import lanetest  # lanetest imports this module; read on use
+    read = run([lanetest.PS, "-o", "rss=", "-p", pids[0]], capture_output=True, text=True,
+               timeout=10)
     raw = read.stdout.strip()
     if read.returncode or not raw.isdigit():
         raise ReapError(f"fseventsd memory unreadable: `ps -o rss= -p {pids[0]}` exited "
