@@ -82,9 +82,7 @@ In both folds the shipped defaults beat the tuned point on queries the tuning ne
 
 ## Files
 
-- `run.sh` records the commands. The run executed its two commands inline with the same
-  environment; the session's command gate refuses script operands, so `run.sh` itself
-  has not been executed.
+- The run's two commands are in git history at commit d581aed17, in `run.sh` in this folder.
 - The 2026-09-28 run's raw outputs (the keyword baseline, each command's summary,
   `sweep/sweep.json`, and the `declared/` and `best/` manifests listing every served node per
   query with its keyword, vector and graph score) are in git history at commit a9341a4e4, under
