@@ -208,7 +208,17 @@ for (const zoom of [1, 1.5, 1.55]) {
         body: JSON.stringify(scan.violations, null, 2),
         contentType: "application/json",
       });
-      expect(scan.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
+      // Hosted CI keeps no attachment, so the failure itself names each
+      // element and the colours axe read: a scan inside the sheet's fade
+      // flags every label at once, a real defect one element.
+      expect(
+        scan.violations.map((v) => `${v.id}: ${v.help}`),
+        scan.violations
+          .flatMap((v) =>
+            v.nodes.map((n) => `${n.target.join(" ")}: ${n.failureSummary}`),
+          )
+          .join("\n"),
+      ).toEqual([]);
 
       // A sheet that rises from the screen's edge reads as one by its rounded
       // top corners (`Sheet`); its bottom edge is the screen's, and square.

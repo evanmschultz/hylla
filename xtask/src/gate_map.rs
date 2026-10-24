@@ -313,7 +313,7 @@ pub const RULES: &[Rule] = &[
     Rule {
         pat: Pat::Under(".claude/hooks/"),
         effects: &[T(Tier::Lint), T(Tier::ToolSuites)],
-        why: "hook guards; lint runs some suites, tool-suites the rest (build_nice_test.py)",
+        why: "hook guards; lint runs some suites, tool-suites the rest (lane_owner_test.py)",
     },
     Rule {
         pat: Pat::Under(".githooks/"),
@@ -2502,12 +2502,12 @@ mod tests {
         );
     }
 
-    /// A hook's own suite (`build_nice_test.py` for `build_nice.py`) runs in tool-suites, so a
+    /// A hook's own suite (`lane_owner_test.py` for `lane_owner.py`) runs in tool-suites, so a
     /// hooks-only change must select it as well as lint.
     #[test]
     fn a_hook_change_runs_lint_and_the_tool_suites() {
         let pkgs = real();
-        let p = of(&pkgs, &[".claude/hooks/build_nice.py"]);
+        let p = of(&pkgs, &[".claude/hooks/lane_owner.py"]);
         let runs = run_set(&p);
         for t in ["lint", "tool-suites"] {
             assert!(runs.contains(t), "{t}: {runs:?}");

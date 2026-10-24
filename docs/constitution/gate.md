@@ -407,15 +407,8 @@ serves both.
 
 Run the recipe on a quiet tree: no agent building and no other Cargo process.
 
-**AN AGENT'S BUILD WORK RUNS AT NICE 10.** The developer's sessions run at nice 0 so his typing
-stays quick, and every Bash call inherits its session's priority. So the Bash hook chain
-(`.claude/hooks/build_nice.py`, through `fail_closed.py`) puts each build command under
-`nice -n <delta>`, landing it at nice 10: cargo, pnpm, npm, npx, node, the JS test runners,
-`lanes.py`, `land.py`, `lanegraph.py`, every `*_test.py` tool suite, and a shell running a script
-file (the gate copy). git, rg, gh and the board
-stay as written. Claude Code ignores `nice` when it matches a permission rule, so nothing new
-prompts. A gate an agent runs as `bash <copy>` runs whole at nice 10; one the developer runs from his
-own terminal runs at his terminal's priority.
+**AN AGENT'S BUILD WORK RUNS AT ITS SESSION'S OWN PRIORITY.** Every Bash call inherits its
+session's priority, and no hook changes it. Heavy runs wait their turn in `lanes.py run` instead.
 
 **`lanes.py sim` BOOTS ONE SIMULATOR AT A TIME on this host**, and only while the 1-minute load is
 under three per core (36 on a 12-core host). The developer's ruling on board card c7effde4 governs
