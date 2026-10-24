@@ -3,7 +3,7 @@
 A builder works on its OWN branch in its OWN worktree, never in `main/` (HYLLA §6: each unit of work
 gets its own branch and worktree, merged then deleted).
 
-WHY THESE FLAGS, each measured or documented (docs/evidence/AGENT_ISOLATION_RESEARCH_2026-09-17.md):
+WHY THESE FLAGS, each measured or documented (docs/evidence/AGENT_ISOLATION_RESEARCH_2026-09-17.md at commit 54510fe6e):
 - `--no-track` from a SHA: tracking writes `.git/config`, and concurrent adds then collide on its lock.
 - `--lock --reason "... pid=N"`: a concurrent `git worktree prune` cannot remove a live job's worktree,
   and recovery can tell a dead job's worktree from a live one by the PID in the reason.
