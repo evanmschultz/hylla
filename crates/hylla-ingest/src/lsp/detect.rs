@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::process::{Command, Stdio};
 
-pub use bage::lsp::{ReadyFailure, ReadyMode, ReadySignal};
+pub use bage::lsp::{MissingExecutablePattern, ReadyFailure, ReadyMode, ReadySignal};
 use camino::{Utf8Path, Utf8PathBuf};
 use thiserror::Error;
 
@@ -62,6 +62,8 @@ pub struct ServerCandidate {
     /// Status notifications that fail readiness at once with the server's own
     /// message.
     pub ready_failures: Vec<ReadyFailure>,
+    /// This executable's declared delimiters for missing-tool errors.
+    pub missing_executable_patterns: Vec<MissingExecutablePattern>,
     /// Whether the server runs with a home directory of its own, created
     /// empty for its session and removed with it; `false` inherits Hylla's. A
     /// server that reads a per-user cache would otherwise answer from what
@@ -126,6 +128,7 @@ impl ServerCandidate {
             experimental_capabilities: None,
             ready_signals: Vec::new(),
             ready_failures: Vec::new(),
+            missing_executable_patterns: Vec::new(),
             private_home: false,
             linked_dirs: Vec::new(),
             projects: None,
@@ -150,6 +153,7 @@ impl ServerCandidate {
             experimental_capabilities: self.experimental_capabilities.clone(),
             ready_signals: self.ready_signals.clone(),
             ready_failures: self.ready_failures.clone(),
+            missing_executable_patterns: self.missing_executable_patterns.clone(),
             call_timeout,
             query_deadline,
             ..bounds.clone()
@@ -592,6 +596,8 @@ mod tests {
             mode: ReadyMode::Latest,
         };
         let declared = ServerCandidate {
+            send_process_id: false,
+            initialization_options: Some(serde_json::json!({"candidate": true})),
             experimental_capabilities: Some(serde_json::json!({"statusNotification": true})),
             ready_signals: vec![signal.clone()],
             ready_failures: vec![failure.clone()],
@@ -607,6 +613,11 @@ mod tests {
             ..SessionBounds::default()
         };
         let got = declared.handshake(&shared);
+        assert_eq!(got.process_id, None);
+        assert_eq!(
+            got.initialization_options,
+            Some(serde_json::json!({"candidate": true}))
+        );
         assert_eq!(
             got.experimental_capabilities,
             Some(serde_json::json!({"statusNotification": true}))
@@ -616,6 +627,35 @@ mod tests {
         let silent = candidate("srv", &[], None).handshake(&shared);
         assert_eq!(silent.experimental_capabilities, None);
         assert!(silent.ready_signals.is_empty() && silent.ready_failures.is_empty());
+    }
+
+    #[test]
+    fn missing_tool_grammar_is_owned_by_each_candidate() {
+        let pattern = MissingExecutablePattern {
+            prefix: "tool [".into(),
+            suffix: "] missing".into(),
+        };
+        let shared = SessionBounds {
+            missing_executable_patterns: vec![MissingExecutablePattern {
+                prefix: "other ".into(),
+                suffix: " absent".into(),
+            }],
+            ..SessionBounds::default()
+        };
+        let declared = ServerCandidate {
+            missing_executable_patterns: vec![pattern.clone()],
+            ..candidate("srv", &[], None)
+        };
+        assert_eq!(
+            declared.handshake(&shared).missing_executable_patterns,
+            [pattern]
+        );
+        assert!(
+            candidate("plain", &[], None)
+                .handshake(&shared)
+                .missing_executable_patterns
+                .is_empty()
+        );
     }
 
     /// A server's own query limits replace the session-wide ones for its
@@ -656,10 +696,8 @@ mod tests {
 
     #[test]
     fn absent_server_refuses_naming_command_and_hint() {
-        let servers = LanguageServers::new([(
-            "Rust".to_owned(),
-            vec![candidate(ABSENT, &[], Some("cargo install it"))],
-        )]);
+        let absent = candidate(ABSENT, &[], Some("cargo install it"));
+        let servers = LanguageServers::new([("Rust".to_owned(), vec![absent])]);
         let err = detect(["rust"], &servers).expect_err("absent server refuses");
         assert_eq!(err.language, "rust");
         assert_eq!(err.expected.len(), 1);

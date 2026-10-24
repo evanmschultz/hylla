@@ -1256,8 +1256,8 @@ def owner_pid(explicit=None):
     pid, seen = os.getppid(), set()
     while pid > 1 and pid not in seen:
         seen.add(pid)
-        p = subprocess.run(["ps", "-o", "ppid=,comm=", "-p", str(pid)], capture_output=True,
-                           text=True)
+        p = subprocess.run([lanetest.PS, "-o", "ppid=,comm=", "-p", str(pid)],
+                           capture_output=True, text=True)
         fields = p.stdout.split(None, 1)
         if p.returncode or len(fields) != 2 or not fields[0].isdigit():
             break
@@ -2702,13 +2702,31 @@ def sim_run(job, app, bundle_id, device_type, runtime, ttl_s, root=None, runner=
                 raise LaneError(f"job {job} already has a booted simulator: {names}; one per job. "
                                 f"Use it, or `lanes.py release {job}` first")
             keeper = lanetest.spawn_keeper(job, ttl_s, root)
-            udid = devices.sim_create(job, device_type, runtime, boot=True, runner=runner,
-                                      pid=keeper)
-            for argv in (["xcrun", "simctl", "install", udid, app],
-                         ["xcrun", "simctl", "launch", udid, bundle_id]):
-                code, out, err = devices._run(argv, runner)
-                if code:
-                    raise LaneError(f"{' '.join(argv)}: {(err or out).strip()}")
+            try:
+                udid = devices.sim_create(job, device_type, runtime, boot=True, runner=runner,
+                                          pid=keeper)
+                for argv in (["xcrun", "simctl", "install", udid, app],
+                             ["xcrun", "simctl", "launch", udid, bundle_id]):
+                    code, out, err = devices._run(argv, runner)
+                    if code:
+                        raise LaneError(f"{' '.join(argv)}: {(err or out).strip()}")
+            except BaseException as error:
+                cleanup = []
+                report = {"killed": [], "gone": [], "kept": [], "failed": []}
+                for rec in lanetest.records(lanetest.testdir(job, reap._root(root))):
+                    if rec.get("role") == "keeper" and rec.get("pid") == keeper:
+                        lanetest._stop(rec, report, False)
+                cleanup.extend(str(item) for item in report["failed"] + report["kept"])
+                try:
+                    name = devices.sim_name(job, keeper)
+                    for device in devices.list_devices(runner):
+                        if device["name"] == name:
+                            devices._delete_device(device["udid"], runner)
+                except devices.DeviceError as failure:
+                    cleanup.append(str(failure))
+                if cleanup:
+                    raise LaneError(f"{error}; failed mint cleanup: {'; '.join(cleanup)}") from error
+                raise
         line = out.strip()
         if show:
             viewer = focus.open_shared(sim_viewer(runner), runner=runner, sleep=sleep)
@@ -2804,7 +2822,7 @@ def _lsof(argv, refused=DeclareRefused):
 
 def port_listener(port, refused=DeclareRefused):
     """The one pid listening on TCP `port`; none, or more than one, is refused."""
-    out = _lsof(["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"], refused)
+    out = _lsof([lanetest.LSOF, "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"], refused)
     pids = sorted({int(x) for x in out.split() if x.isdigit()})
     if not pids:
         raise refused(f"no process listens on webdriver port {port}")
@@ -2816,7 +2834,7 @@ def port_listener(port, refused=DeclareRefused):
 
 def held_settings(pid, refused=DeclareRefused):
     """Every settings.db file (and its SQLite siblings) `pid` holds open, as lsof names them."""
-    out = _lsof(["lsof", "-nP", "-a", "-p", str(pid), "-Fn"], refused)
+    out = _lsof([lanetest.LSOF, "-nP", "-a", "-p", str(pid), "-Fn"], refused)
     return sorted({line[1:] for line in out.splitlines()
                    if line.startswith("n") and SETTINGS_DB.fullmatch(os.path.basename(line[1:]))})
 
@@ -4407,8 +4425,8 @@ def run_procs(pid, runner=None):
     if runner is not None:
         return runner(pid)
     try:
-        listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True,
-                                timeout=10)
+        listed = subprocess.run([lanetest.PS, "-A", "-o", "pid=,ppid="], capture_output=True,
+                                text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return None
     children = {}
@@ -4606,9 +4624,10 @@ def queue_holder(root, holder):
     # Descendants can outlive both the command and its wrapper; the open file is the lease.
     path = os.path.join(root, f".hylla-run-slot-{holder['slot']}.lock")
     try:
-        result = subprocess.run(["lsof", "-t", path], capture_output=True, text=True, timeout=10)
+        result = subprocess.run([lanetest.LSOF, "-t", path], capture_output=True, text=True,
+                                timeout=10)
     except (OSError, subprocess.TimeoutExpired) as e:
-        raise LaneError(f"cannot identify run queue slot holders: {e}") from None
+        raise LaneError(f"cannot identify run queue slot holders: {lanetest.LSOF}: {e}") from None
     if result.returncode not in (0, 1):
         raise LaneError(f"cannot identify run queue slot holders: {result.stderr.strip()}")
     pids = sorted({int(p) for p in result.stdout.split() if p.isdecimal()})

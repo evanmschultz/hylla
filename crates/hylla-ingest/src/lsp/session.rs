@@ -116,13 +116,18 @@ pub enum LanguageServerSessionError {
     /// every answer about them would be empty. Every such file is named.
     #[error("ingest refused: {0}")]
     LayoutUnserved(crate::unparseable::UnservedLayout),
-    /// One or more servers did not start, or did not complete `initialize`
-    /// within the declared bound. Every such server is named, so one run shows
-    /// the user everything to fix.
+    /// Invalid delimiters cannot classify the server's failures.
     #[error(
-        "ingest refused: language server(s) not ready at {root}: {}",
-        servers.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")
+        "ingest refused: `{language}` server `{command}` has invalid missing_executable_patterns"
     )]
+    InvalidMissingExecutablePattern {
+        /// Parser language name.
+        language: String,
+        /// Declared server executable.
+        command: String,
+    },
+    /// Every failed server is named so one ingest shows everything to fix.
+    #[error("ingest refused: language server(s) not ready at {root}: {}", servers.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))]
     NotReady {
         /// Absolute root the sessions were opened at.
         root: Utf8PathBuf,
@@ -193,6 +198,53 @@ pub struct ServerNotReady {
     pub cause: String,
 }
 
+/// A missing dependency is actionable, not a reason to wait longer.
+#[derive(Debug, Clone, PartialEq, Eq, Error, serde::Serialize)]
+#[error(
+    "`{language}` server `{command}` needs executable `{executable}` on PATH; {remedy}. Server said: {message}"
+)]
+pub struct MissingServerExecutable {
+    /// Parser language name.
+    pub language: String,
+    /// Declared server command.
+    pub command: String,
+    /// Missing dependency named by the server.
+    pub executable: String,
+    /// Installation hint for the server, not its missing dependency.
+    pub install_hint: Option<String>,
+    /// Declared installation advice, or an explicit absent-advice message.
+    pub remedy: String,
+    /// Original server error, with stderr context.
+    pub message: String,
+}
+
+impl MissingServerExecutable {
+    pub(crate) fn of(
+        language: &str,
+        command: &str,
+        install_hint: Option<&str>,
+        source: &LspError,
+    ) -> Option<Box<Self>> {
+        let LspError::MissingExecutable { executable, .. } = source else {
+            return None;
+        };
+        Some(Box::new(Self {
+            language: language.to_owned(),
+            command: command.to_owned(),
+            executable: executable.clone(),
+            install_hint: install_hint.map(str::to_owned),
+            remedy: install_hint.map_or_else(
+                || {
+                    "no install hint is declared for this server; install its required toolchain"
+                        .to_owned()
+                },
+                |hint| format!("the server's declared install hint is `{hint}`"),
+            ),
+            message: source.to_string(),
+        }))
+    }
+}
+
 /// A session that did not shut down within its declared bounds; bage has
 /// killed and reaped the server regardless.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,6 +263,8 @@ pub(crate) struct SessionOutput<T> {
     pub(crate) language: String,
     /// Executable as declared.
     pub(crate) command: String,
+    /// Candidate's declared remedy, never inferred from its executable.
+    pub(crate) install_hint: Option<String>,
     /// The server's own query limits, when its declaration carries them, so a
     /// refusal names the limit it actually ran under and where it is declared.
     pub(crate) query_bounds: Option<crate::lsp::detect::QueryBounds>,
@@ -439,16 +493,29 @@ impl LspSessions {
             };
             match spawned {
                 Ok(mut client) => {
-                    // `Client::configure` consumes the config and each session
-                    // owns its own, so the borrow cannot reach the call. The
-                    // handshake members come from the CANDIDATE, so two servers
-                    // of one language each get the options declared for it.
-                    client.configure(handshake);
+                    // Failed configuration still leaves a live child that needs owned cleanup.
+                    let configured = client.configure(handshake);
                     started.sessions.push(Session {
                         scope,
                         server: server.clone(),
                         client,
                     });
+                    if let Err(cause) = configured {
+                        let error = match cause {
+                            LspError::InvalidMissingExecutablePattern => {
+                                LanguageServerSessionError::InvalidMissingExecutablePattern {
+                                    language: language.clone(),
+                                    command: server.command.clone(),
+                                }
+                            }
+                            cause => LanguageServerSessionError::NotReady {
+                                root: started.root.clone(),
+                                servers: vec![not_ready(language, server, bounds, &cause)],
+                            },
+                        };
+                        started.close().await;
+                        return Err(error);
+                    }
                 }
                 Err(e) => {
                     let error = LanguageServerSessionError::NotReady {
@@ -676,6 +743,7 @@ impl LspSessions {
             outputs.push(SessionOutput {
                 language: session.scope.language().to_owned(),
                 command: session.server.command.clone(),
+                install_hint: session.server.install_hint.clone(),
                 query_bounds: session.server.query_bounds,
                 output,
             });
@@ -745,6 +813,7 @@ impl LspSessions {
             outputs.push(SessionOutput {
                 language: session.scope.language().to_owned(),
                 command: session.server.command.clone(),
+                install_hint: session.server.install_hint.clone(),
                 query_bounds: session.server.query_bounds,
                 output: (ready_after, output),
             });
@@ -1126,9 +1195,132 @@ mod tests {
             experimental_capabilities: None,
             ready_failures: Vec::new(),
             ready_signals: Vec::new(),
+            missing_executable_patterns: Vec::new(),
             diagnostic_failures: Vec::new(),
             hover_content_format: SessionBounds::default().hover_content_format,
             stderr_tail_bytes: 16 * 1024,
+        }
+    }
+
+    /// Real gopls must consume the shipped failure rules with an isolated toolchain PATH.
+    #[test]
+    #[ignore = "requires installed gopls and Go; run explicitly through the load queue"]
+    fn shipped_gopls_missing_tool_and_healthy_control() {
+        let gopls = std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+            .map(|dir| dir.join("gopls"))
+            .find(|p| p.is_file())
+            .expect("installed gopls")
+            .canonicalize()
+            .expect("gopls path");
+        let output = std::process::Command::new("go")
+            .args(["env", "GOROOT"])
+            .output()
+            .expect("Go root");
+        assert!(output.status.success());
+        let go_root =
+            std::path::PathBuf::from(String::from_utf8(output.stdout).expect("utf8").trim());
+        let declaration = hylla_settings::shipped_lsp_declarations()
+            .expect("seed")
+            .into_iter()
+            .find(|d| d.language() == "go")
+            .expect("Go declaration");
+        let declared = &declaration.candidates()[0];
+        for available in [false, true] {
+            let dir = tempfile::tempdir().expect("fixture");
+            let root = dir.path().canonicalize().expect("root");
+            let tools = root.join("tools");
+            std::fs::create_dir(&tools).expect("tools");
+            if available {
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(go_root.join("bin/go"), tools.join("go"))
+                    .expect("Go link");
+                #[cfg(not(unix))]
+                std::fs::copy(go_root.join("bin/go.exe"), tools.join("go.exe")).expect("Go copy");
+            }
+            let content = "package t\n\nfunc f() int { return helper() }\n";
+            std::fs::write(root.join("go.mod"), "module example.com/t\n\ngo 1.23\n")
+                .expect("module");
+            std::fs::write(root.join("a.go"), content).expect("source");
+            std::fs::write(
+                root.join("b.go"),
+                "package t\nfunc helper() int { return 1 }\n",
+            )
+            .expect("dependency");
+            let mut client = Client::new_stdio_in_with_env(
+                &[gopls.to_string_lossy().into_owned()],
+                &root,
+                [
+                    ("PATH", tools.clone()),
+                    ("HOME", root.clone()),
+                    ("GOCACHE", root.join("cache")),
+                    ("GOMODCACHE", root.join("modules")),
+                    ("GOROOT", go_root.clone()),
+                    ("GOTOOLCHAIN", "local".into()),
+                    ("GOENV", "off".into()),
+                    ("GOFLAGS", "".into()),
+                    ("GOWORK", "off".into()),
+                    ("GOPATH", root.join("gopath")),
+                ],
+            )
+            .expect("gopls");
+            let mut config = short_bounds(Duration::from_secs(10));
+            config.ready_deadline = Duration::from_secs(60);
+            config.ready_failures = declared
+                .ready_failures
+                .iter()
+                .map(|f| bage::lsp::ReadyFailure {
+                    method: f.method.clone(),
+                    when: f.when.clone(),
+                    message_pointer: f.message_pointer.clone(),
+                    mode: bage::lsp::ReadyMode::Latest,
+                })
+                .collect();
+            config.ready_signals = declared
+                .ready_signals
+                .iter()
+                .map(|s| bage::lsp::ReadySignal {
+                    method: s.method.clone(),
+                    when: s.when.clone(),
+                    mode: match s.mode {
+                        hylla_settings::LspReadyMode::Latest => bage::lsp::ReadyMode::Latest,
+                        hylla_settings::LspReadyMode::Once => bage::lsp::ReadyMode::Once,
+                    },
+                })
+                .collect();
+            config.missing_executable_patterns = declared
+                .missing_executable_patterns
+                .iter()
+                .map(|p| bage::lsp::MissingExecutablePattern {
+                    prefix: p.prefix.clone(),
+                    suffix: p.suffix.clone(),
+                })
+                .collect();
+            client.configure(config).expect("configuration");
+            client
+                .initialize(&bage::lsp::file_uri(root.to_str().expect("utf8")).to_string())
+                .expect("initialize");
+            let result =
+                client.await_ready(root.join("a.go").to_str().expect("utf8"), content, 2, 22);
+            let closed = client.close();
+            if available {
+                result.expect("healthy Go toolchain");
+            } else {
+                let error = result.expect_err("Go absent");
+                let missing = MissingServerExecutable::of(
+                    "go",
+                    &declared.command,
+                    declared.install_hint.as_deref(),
+                    &error,
+                )
+                .expect("typed missing tool");
+                assert_eq!(missing.executable, "go");
+                assert_eq!(missing.command, "gopls");
+                assert_eq!(missing.install_hint, declared.install_hint);
+            }
+            if let Err(error) = closed {
+                assert!(matches!(error, LspError::Timeout { .. }));
+            }
+            assert_eq!(client.server_pid(), None);
         }
     }
 
@@ -1183,6 +1375,64 @@ mod tests {
         let failures = sessions.close().await;
         assert_eq!(failures.len(), 1, "sleep never answers shutdown either");
         assert!(!alive(pids[0]), "close left `sleep` running");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn declared_missing_tool_patterns_reach_bage_client_config() {
+        let (_source_dir, _base_dir, source, base) = world();
+        let pattern = bage::lsp::MissingExecutablePattern {
+            prefix: "tool [".into(),
+            suffix: "] missing".into(),
+        };
+        let mut declared = detected("rust", "sleep", &["3600"]);
+        declared.server.missing_executable_patterns = vec![pattern.clone()];
+        let sessions = LspSessions::start(
+            &source,
+            &base,
+            "patterns",
+            &[declared, detected("go", "sleep", &["3600"])],
+            &short_bounds(Duration::from_millis(40)),
+            &ProjectDirs::new(),
+        )
+        .await
+        .expect("valid configuration");
+        let configured: Vec<_> = sessions
+            .sessions
+            .iter()
+            .map(|s| s.client.config().missing_executable_patterns)
+            .collect();
+        sessions.close().await;
+        assert_eq!(configured, [vec![pattern], vec![]]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn invalid_missing_executable_pattern_refuses_session_start() {
+        let (_source_dir, _base_dir, source, base) = world();
+        let mut server = detected("rust", "sleep", &["3600"]);
+        server.server.missing_executable_patterns = vec![bage::lsp::MissingExecutablePattern {
+            prefix: String::new(),
+            suffix: " missing".to_owned(),
+        }];
+        let result = LspSessions::start(
+            &source,
+            &base,
+            "invalid-pattern",
+            &[server],
+            &short_bounds(Duration::from_millis(40)),
+            &ProjectDirs::new(),
+        )
+        .await;
+        let error = match result {
+            Ok(sessions) => {
+                sessions.close().await;
+                panic!("invalid configuration was accepted");
+            }
+            Err(error) => error,
+        };
+        assert!(
+            matches!(error, LanguageServerSessionError::InvalidMissingExecutablePattern { language, command }
+            if language == "rust" && command == "sleep")
+        );
     }
 
     /// Every server that is not ready is named, not only the first.
