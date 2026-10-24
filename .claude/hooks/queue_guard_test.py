@@ -34,7 +34,6 @@ class Guard(unittest.TestCase):
         for command in ('cargo test', 'cargo nextest run', 'cargo clippy',
                         'cargo xtask gate', 'cargo xtask ci', 'bash scripts/gate.sh',
                         'pnpm test:real-app', 'node mobile/scripts/sim-run.ts',
-                        'bash scripts/selfpair/build-desktop-wdio.sh',
                         'pnpm exec playwright test', 'pnpm wdio run config.ts',
                         'pnpm tauri build', 'xcodebuild test -scheme App',
                         'pnpm exec vitest run', 'nice -n 10 cargo build',

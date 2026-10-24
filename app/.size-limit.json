@@ -12,7 +12,7 @@
     "gzip": true
   },
   {
-    "name": "total client JS (WHY 1760: measured 1727 kB after dead-code + duplicate-dep removal; growth is the lazy cosmos.gl/luma.gl graph renderer ~183 kB; breakdown in docs/evidence/FE_SIZE_AUDIT_2026-09-19.md)",
+    "name": "total client JS (WHY 1760: measured 1727 kB after dead-code + duplicate-dep removal; growth is the lazy cosmos.gl/luma.gl graph renderer ~183 kB; breakdown in docs/evidence/FE_SIZE_AUDIT_2026-09-19.md at commit 54510fe6e)",
     "path": ["dist/assets/*.js"],
     "limit": "1760 KB",
     "gzip": true
