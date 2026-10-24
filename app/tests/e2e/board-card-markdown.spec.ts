@@ -35,6 +35,43 @@ const BODY = [
 const SECOND_BODY =
   "## Why\n\nThe strip needs **room**.\n\n### Detail\n\nOne column.";
 const MATH = "$$\n\\frac{a^2}{b} = \\sqrt{c}\n$$";
+/** Wider than a phone column: it must scroll inside itself, not the page. */
+const WIDE_MATH = `$$\n${Array.from({ length: 80 }, (_, i) => `x_{${i}}`).join(" + ")}\n$$`;
+/** Trusted-only commands, as someone else might write them. */
+const HOSTILE_MATH = `$$\n\\href{https://${EVIL}/x}{open} \\includegraphics{https://${EVIL}/m.png}\n$$`;
+/** A rule lowered far below its line: KaTeX's `maxSize` does not cap a raise. */
+const RAISED_MATH = "$$\n\\rule[-50em]{1em}{1em}\n$$";
+const DEEP_MATH = "$$\n\\rule[-500em]{1em}{1em}\n$$";
+/** Raw HTML in the class Markdown gives inline math. */
+const RAW_RAISEBOX =
+  '<code class="language-math">\\raisebox{-30em}{SPOOFA}</code>';
+/** The tallest a formula's box may stand, in CSS pixels: 20rem plus its padding. */
+const MATH_CAP_PX = 20 * 16 + 8;
+/** A title as raw HTML shaped like a Markdown formula block. */
+const RAW_TITLE = String.raw`Math <pre><code class="language-math">\raisebox{-30em}{T}</code></pre> title`;
+/** Everyday constructs whose rows or stacked parts must stand apart. */
+const SHAPES = {
+  matrix: String.raw`\begin{matrix}1\\2\\3\\4\end{matrix}`,
+  pmatrix: String.raw`\begin{pmatrix}a & b\\ c & d\end{pmatrix}`,
+  cases: String.raw`f(x)=\begin{cases}10 & x>0\\ 0 & \text{otherwise}\end{cases}`,
+  aligned: String.raw`\begin{aligned}a &= b + c\\ d &= e\end{aligned}`,
+  fraction: String.raw`\frac{a^2}{b} = \sqrt{c}`,
+  sum: String.raw`\sum_{i=1}^{n} i^2`,
+};
+/** The least space between two table rows' glyphs, in ems: TeX's own is about 0.3. */
+const MIN_ROW_GAP_EM = 0.2;
+/** A scrollbar thin enough to stay quiet and wide enough to see and drag. */
+const MIN_SCROLLBAR_PX = 6;
+/** An augmented matrix: its column rule and row rule carry meaning. */
+const RULED_MATH = String.raw`$$
+\left[\begin{array}{c|c}1 & 2\\ \hline 3 & 4\end{array}\right]
+$$`;
+/** A numbered `align`: KaTeX puts empty cells around each row for its number. */
+const NUMBERED_ALIGN = String.raw`$$
+\begin{align}a &= b + c\\ ccc &= d\end{align}
+$$`;
+/** LaTeX KaTeX cannot read, long and with nowhere to break. */
+const BROKEN_MATH = `$$\n\\frac{${"x".repeat(300)}\n$$`;
 const QUESTION = "Pad by **12px** or `16px`?";
 const COMMENT = "_Measured_ on an **iPhone 17**.";
 const ANSWER = "**16px**, to match the cards.";
@@ -43,19 +80,23 @@ test.describe("card text as Markdown (live devserver)", () => {
   test("math renders in cards and comments in both palettes without page overflow", async ({
     page,
   }, testInfo) => {
-    const key = `e2e-math-${testInfo.project.name}-${Date.now().toString(36)}`;
+    const key = `e2e-math-${testInfo.project.name}-${testInfo.repeatEachIndex}-${Date.now().toString(36)}`;
     const card = workWrite("hylla_card_create", {
       card_id: key,
       author: ORCH,
       column: "backlog",
       title: "Math proof",
-      body: `A formula.\n\n${MATH}\n\nPay $5 or $10.`,
+      body: `A formula.\n\n${MATH}\n\nPay $5 or $10.\n\n${WIDE_MATH}`,
     }) as { node_id: string };
     workWrites(
       [
         [
           "hylla_card_comment",
-          { card_id: key, agent_id: "builder", body: MATH },
+          {
+            card_id: key,
+            agent_id: "builder",
+            body: `${MATH}\n\n${HOSTILE_MATH}`,
+          },
         ],
       ],
       { cardKey: key, agentId: "builder" },
@@ -69,16 +110,39 @@ test.describe("card text as Markdown (live devserver)", () => {
       const detail = page.getByTestId("kanban-card-detail");
       await openCardHeader(detail);
       await detail.getByRole("button", { name: "Show details" }).click();
-      await expect(detail.locator(".katex")).toHaveCount(2);
+      await expect(detail.locator(".katex")).toHaveCount(4);
       await expect(detail.locator("math mfrac")).toHaveCount(2);
       await expect(detail).toContainText("Pay $5 or $10.");
-      await expect(detail.locator("img, a[href*='evil.example']")).toHaveCount(
-        0,
-      );
+      await expect(
+        detail.locator(`img, a[href*='${EVIL}'], [style*='${EVIL}']`),
+      ).toHaveCount(0);
       const overflow = await detail.evaluate(
         (el) => el.scrollWidth - el.clientWidth,
       );
       expect(overflow).toBeLessThanOrEqual(0);
+      // The wide formula scrolls inside itself, and the keyboard reaches it.
+      const wide = detail.locator("[data-math-block]", {
+        has: page.locator("annotation", { hasText: "x_{79}" }),
+      });
+      expect(await wide.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
+        true,
+      );
+      await wide.focus();
+      await expect(wide).toBeFocused();
+      await page.keyboard.press("ArrowRight");
+      await expect
+        .poll(() => wide.evaluate((el) => el.scrollLeft))
+        .toBeGreaterThan(0);
+      await page.keyboard.press("End");
+      await expect
+        .poll(() =>
+          wide.evaluate(
+            (el) => el.scrollWidth - el.clientWidth - el.scrollLeft,
+          ),
+        )
+        .toBeLessThanOrEqual(1);
+      await page.keyboard.press("Home");
+      await expect.poll(() => wide.evaluate((el) => el.scrollLeft)).toBe(0);
       const axe = await new AxeBuilder({ page })
         .include('[data-testid="kanban-card-detail"]')
         .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
@@ -92,6 +156,598 @@ test.describe("card text as Markdown (live devserver)", () => {
       });
     }
   });
+  test("a formula with a huge raise stays in its own scrolling box, and raw HTML draws no math", async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const project = testInfo.project.name;
+    const errors = collectBrowserErrors(page);
+    const key = `e2e-math-tall-${project}-${testInfo.repeatEachIndex}-${Date.now().toString(36)}`;
+    const card = workWrite("hylla_card_create", {
+      card_id: key,
+      author: ORCH,
+      column: "backlog",
+      title: "Tall math",
+      body: [
+        "Above.",
+        RAISED_MATH,
+        "Middle.",
+        DEEP_MATH,
+        "Below.",
+        `Spoof ${RAW_RAISEBOX} here.`,
+        "Last line.",
+        MATH,
+      ].join("\n\n"),
+    }) as { node_id: string };
+
+    await page.goto(KANBAN_URL);
+    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    await expect(opener).toBeAttached({ timeout: 30_000 });
+    await opener.scrollIntoViewIfNeeded();
+    await opener.click();
+    const detail = page.getByTestId("kanban-card-detail");
+    await expect(detail).toBeVisible();
+    await openCardHeader(detail);
+    await expect(detail.locator("[data-math-block]")).toHaveCount(3);
+
+    // Each raised rule is held in a box no taller than the cap, and scrolls.
+    for (const raise of ["-50em", "-500em"]) {
+      const block = detail.locator("[data-math-block]", {
+        has: page.locator("annotation", { hasText: raise }),
+      });
+      const box = await block.evaluate((el) => ({
+        height: el.getBoundingClientRect().height,
+        scroll: el.scrollHeight - el.clientHeight,
+      }));
+      expect(box.height, raise).toBeLessThanOrEqual(MATH_CAP_PX);
+      expect(box.scroll, raise).toBeGreaterThan(0);
+      await block.focus();
+      await expect(block).toBeFocused();
+      await page.keyboard.press("ArrowDown");
+      await expect
+        .poll(() => block.evaluate((el) => el.scrollTop))
+        .toBeGreaterThan(0);
+      await page.keyboard.press("ArrowUp");
+      await expect.poll(() => block.evaluate((el) => el.scrollTop)).toBe(0);
+    }
+    // The text after the raised rule sits right after its box: no empty gap.
+    const raised = await detail
+      .locator("[data-math-block]", {
+        has: page.locator("annotation", { hasText: "-50em" }),
+      })
+      .boundingBox();
+    const middle = await detail
+      .locator("p", { hasText: /^Middle\.$/ })
+      .boundingBox();
+    if (raised === null || middle === null) throw new Error("not laid out");
+    const gap = middle.y - (raised.y + raised.height);
+    expect(gap).toBeGreaterThanOrEqual(0);
+    expect(gap).toBeLessThanOrEqual(48);
+
+    // A normal formula is whole: nothing clipped, nothing to scroll.
+    const normal = detail.locator("[data-math-block]", {
+      has: page.locator("mfrac"),
+    });
+    expect(
+      await normal.evaluate((el) => el.scrollHeight - el.clientHeight),
+    ).toBeLessThanOrEqual(1);
+
+    // Raw HTML shaped as inline math stays code, inside its own line.
+    const spoof = detail.locator("p", { hasText: "Spoof" });
+    await expect(spoof.locator(".katex, math")).toHaveCount(0);
+    await expect(spoof.locator("code")).toHaveText("\\raisebox{-30em}{SPOOFA}");
+    const below = await spoof.evaluate((p) => {
+      const line = p.getBoundingClientRect();
+      return Math.max(
+        ...[...p.querySelectorAll("*")].map(
+          (el) => el.getBoundingClientRect().bottom - line.bottom,
+        ),
+      );
+    });
+    expect(below).toBeLessThanOrEqual(0);
+
+    expect(
+      await detail.evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBeLessThanOrEqual(0);
+    const axe = await new AxeBuilder({ page })
+      .include('[data-testid="kanban-card-detail"]')
+      .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
+      .analyze();
+    expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual([]);
+    await detail
+      .locator("[data-math-block]", {
+        has: page.locator("annotation", { hasText: "-50em" }),
+      })
+      .scrollIntoViewIfNeeded();
+    await page.screenshot({
+      path: testInfo.outputPath(`math-tall-${project}.png`),
+      animations: "disabled",
+    });
+    await expect(page.locator('[role="alert"]')).toHaveCount(0);
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("raw HTML math in a question's headline stays code in one line", async ({
+    page,
+  }, testInfo) => {
+    const project = testInfo.project.name;
+    const key = `e2e-math-head-${project}-${testInfo.repeatEachIndex}-${Date.now().toString(36)}`;
+    const card = workWrite("hylla_card_create", {
+      card_id: key,
+      author: ORCH,
+      column: "backlog",
+      title: RAW_TITLE,
+      body: "Body.",
+    }) as { node_id: string };
+    // A headline is an `h3` drawn as one run of text: a formula block there
+    // would be a focus stop inside a heading, with no height cap.
+    workWrite("hylla_question_ask", {
+      card_id: key,
+      author: ORCH,
+      title: String.raw`Pick <pre><code class="language-math">\rule[-50em]{1em}{1em}</code></pre> now`,
+      body: "Say which.",
+    });
+    await page.goto(KANBAN_URL);
+    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    await expect(opener).toBeAttached({ timeout: 30_000 });
+    await opener.scrollIntoViewIfNeeded();
+    await opener.click();
+    const detail = page.getByTestId("kanban-card-detail");
+    await expect(detail).toBeVisible();
+    const head = detail.locator("h3", { hasText: "Pick" });
+    await expect(head).toContainText(String.raw`\rule[-50em]{1em}{1em}`);
+    await expect(head.locator(".katex, math, [data-math-block]")).toHaveCount(
+      0,
+    );
+    expect(
+      await head.evaluate((h) => h.getBoundingClientRect().height),
+    ).toBeLessThanOrEqual(MATH_CAP_PX);
+    // Nothing in the headline paints below it.
+    expect(
+      await head.evaluate((h) => {
+        const line = h.getBoundingClientRect();
+        return Math.max(
+          ...[...h.querySelectorAll("*")].map(
+            (el) => el.getBoundingClientRect().bottom - line.bottom,
+          ),
+        );
+      }),
+    ).toBeLessThanOrEqual(0);
+    // The other one-line places show a title as its words, never as math:
+    // the board's card and the open card's own heading.
+    await expect(opener).toContainText(String.raw`\raisebox{-30em}{T}`);
+    await expect(detail.getByRole("heading", { level: 2 })).toContainText(
+      String.raw`\raisebox{-30em}{T}`,
+    );
+    await expect(
+      page.locator(
+        `[data-board-card-id="${card.node_id}"] :is(.katex, math), [data-testid="kanban-card-detail"] h2 :is(.katex, math)`,
+      ),
+    ).toHaveCount(0);
+  });
+
+  test("matrix rows stand apart, and fractions, cases, aligned rows and limits keep their shape", async ({
+    page,
+  }, testInfo) => {
+    const project = testInfo.project.name;
+    const key = `e2e-math-rows-${project}-${testInfo.repeatEachIndex}-${Date.now().toString(36)}`;
+    const card = workWrite("hylla_card_create", {
+      card_id: key,
+      author: ORCH,
+      column: "backlog",
+      title: "Math rows",
+      body: Object.values(SHAPES)
+        .map((tex) => `$$\n${tex}\n$$`)
+        .join("\n\n"),
+    }) as { node_id: string };
+    await page.goto(KANBAN_URL);
+    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    await expect(opener).toBeAttached({ timeout: 30_000 });
+    await opener.scrollIntoViewIfNeeded();
+    await opener.click();
+    const detail = page.getByTestId("kanban-card-detail");
+    await expect(detail).toBeVisible();
+    await openCardHeader(detail);
+    await expect(detail.locator("[data-math-block]")).toHaveCount(
+      Object.keys(SHAPES).length,
+    );
+    for (const [name, tex] of Object.entries(SHAPES)) {
+      const block = detail.locator("[data-math-block]", {
+        has: page.locator("annotation", { hasText: tex }),
+      });
+      const shape = await block.evaluate((el) => {
+        const box = (n: Element) => n.getBoundingClientRect();
+        // The drawn rows of each table: the space between one row's glyphs
+        // and the next row's, in CSS pixels. Below zero, they overlap.
+        const rowGaps = [...el.querySelectorAll("mtable")].flatMap((table) => {
+          const rows = [...table.children].filter((r) => r.localName === "mtr");
+          const ink = rows.map((row) => {
+            const glyphs = [...row.querySelectorAll("mi, mn, mo, mtext")].map(
+              box,
+            );
+            return {
+              top: Math.min(...glyphs.map((g) => g.top)),
+              bottom: Math.max(...glyphs.map((g) => g.bottom)),
+            };
+          });
+          return ink.slice(1).map((row, i) => row.top - ink[i].bottom);
+        });
+        // A fraction's top sits above its bottom; a limit clears its sign.
+        const stacked = [...el.querySelectorAll("mfrac, munderover")].flatMap(
+          (n) => {
+            const [a, b, c] = [...n.children].map(box);
+            return n.localName === "mfrac"
+              ? [b.top - a.bottom]
+              : [b.top - a.bottom, a.top - c.bottom];
+          },
+        );
+        // Where each column's cells start or end, as KaTeX aligns them: the
+        // spread across rows, in CSS pixels. Zero is a straight column.
+        const columnSpread = [...el.querySelectorAll("mtable")].flatMap(
+          (table) => {
+            const align = (table.getAttribute("columnalign") ?? "").split(" ");
+            const rows = [...table.children].filter(
+              (r) => r.localName === "mtr",
+            );
+            return align.flatMap((side, i) => {
+              if (side !== "left" && side !== "right") return [];
+              const edges = rows.map((row) => {
+                const cell = row.children[i];
+                const glyphs = [...cell.querySelectorAll("mi, mn, mo, mtext")]
+                  .map(box)
+                  .filter((g) => g.width > 0);
+                return side === "left"
+                  ? Math.min(...glyphs.map((g) => g.left))
+                  : Math.max(...glyphs.map((g) => g.right));
+              });
+              return [Math.max(...edges) - Math.min(...edges)];
+            });
+          },
+        );
+        return {
+          rowGaps,
+          stacked,
+          columnSpread,
+          font: Number.parseFloat(getComputedStyle(el).fontSize),
+        };
+      });
+      for (const spread of shape.columnSpread)
+        expect(spread, `${name} column edge`).toBeLessThanOrEqual(1);
+      if (name === "aligned" || name === "cases")
+        expect(shape.columnSpread.length, name).toBeGreaterThan(0);
+      for (const gap of shape.rowGaps)
+        expect(gap, `${name} row gap`).toBeGreaterThanOrEqual(
+          shape.font * MIN_ROW_GAP_EM,
+        );
+      for (const gap of shape.stacked)
+        expect(gap, `${name} stacked`).toBeGreaterThanOrEqual(0);
+      if (name === "matrix" || name === "pmatrix" || name === "cases")
+        expect(shape.rowGaps.length, name).toBeGreaterThan(0);
+    }
+    for (const scheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await detail
+        .locator("[data-math-block]")
+        .first()
+        .scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: testInfo.outputPath(`math-rows-${scheme}-${project}.png`),
+        animations: "disabled",
+      });
+    }
+  });
+
+  test("an overflowing formula shows a fade and a scrollbar, and one that fits shows neither", async ({
+    page,
+    browserName,
+  }, testInfo) => {
+    // Playwright starts headless Chromium with `--hide-scrollbars`, so only
+    // WebKit, the engine the app renders with, can show the drawn bar here.
+    const bars = browserName === "webkit";
+    const project = testInfo.project.name;
+    const key = `e2e-math-cue-${project}-${testInfo.repeatEachIndex}-${Date.now().toString(36)}`;
+    const card = workWrite("hylla_card_create", {
+      card_id: key,
+      author: ORCH,
+      column: "backlog",
+      title: "Math cue",
+      body: [MATH, WIDE_MATH, DEEP_MATH].join("\n\n"),
+    }) as { node_id: string };
+    await page.goto(KANBAN_URL);
+    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    await expect(opener).toBeAttached({ timeout: 30_000 });
+    await opener.scrollIntoViewIfNeeded();
+    await opener.click();
+    const detail = page.getByTestId("kanban-card-detail");
+    await expect(detail).toBeVisible();
+    await openCardHeader(detail);
+    const cue = (tex: string) =>
+      detail
+        .locator("[data-math-block]", {
+          has: page.locator("annotation", { hasText: tex }),
+        })
+        .evaluate((el: HTMLElement) => {
+          const style = getComputedStyle(el);
+          const borders = (a: string, b: string) =>
+            Number.parseFloat(style.getPropertyValue(a)) +
+            Number.parseFloat(style.getPropertyValue(b));
+          return {
+            more: el.getAttribute("data-more") ?? "",
+            mask: style.maskImage || style.webkitMaskImage || "none",
+            // A scrollbar that is drawn takes room from the content box.
+            barX:
+              el.offsetHeight -
+              el.clientHeight -
+              borders("border-top-width", "border-bottom-width"),
+            barY:
+              el.offsetWidth -
+              el.clientWidth -
+              borders("border-left-width", "border-right-width"),
+          };
+        });
+    const fits = await cue("\\frac{a^2}{b}");
+    expect(fits).toEqual({ more: "", mask: "none", barX: 0, barY: 0 });
+    const wide = await cue("x_{79}");
+    expect(wide.more).toBe("x");
+    expect(wide.mask).toContain("gradient");
+    if (bars) expect(wide.barX).toBeGreaterThanOrEqual(MIN_SCROLLBAR_PX);
+    const deep = await cue("-500em");
+    expect(deep.more).toContain("y");
+    expect(deep.mask).toContain("gradient");
+    if (bars) expect(deep.barY).toBeGreaterThanOrEqual(MIN_SCROLLBAR_PX);
+    // At its end a formula has nothing more to show, so the fade goes.
+    const wideBlock = detail.locator("[data-math-block]", {
+      has: page.locator("annotation", { hasText: "x_{79}" }),
+    });
+    await wideBlock.focus();
+    await page.keyboard.press("End");
+    await expect.poll(() => wideBlock.getAttribute("data-more")).toBe("");
+    await expect
+      .poll(() =>
+        wideBlock.evaluate(
+          (el) =>
+            getComputedStyle(el).maskImage ||
+            getComputedStyle(el).webkitMaskImage ||
+            "none",
+        ),
+      )
+      .toBe("none");
+    await page.keyboard.press("Home");
+    await expect.poll(() => wideBlock.getAttribute("data-more")).toBe("x");
+    for (const scheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await wideBlock.scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: testInfo.outputPath(`math-cue-${scheme}-${project}.png`),
+        animations: "disabled",
+      });
+    }
+  });
+
+  test("an array keeps its rules, a numbered align keeps its columns, and a formula KaTeX cannot read stays inside the card", async ({
+    page,
+    browserName,
+  }, testInfo) => {
+    const project = testInfo.project.name;
+    const key = `e2e-math-rules-${project}-${testInfo.repeatEachIndex}-${Date.now().toString(36)}`;
+    const card = workWrite("hylla_card_create", {
+      card_id: key,
+      author: ORCH,
+      column: "backlog",
+      title: "Math rules",
+      body: [
+        RULED_MATH,
+        NUMBERED_ALIGN,
+        BROKEN_MATH,
+        BROKEN_MATH,
+        "After.",
+      ].join("\n\n"),
+    }) as { node_id: string };
+    await page.goto(KANBAN_URL);
+    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    await expect(opener).toBeAttached({ timeout: 30_000 });
+    await opener.scrollIntoViewIfNeeded();
+    await opener.click();
+    const detail = page.getByTestId("kanban-card-detail");
+    await expect(detail).toBeVisible();
+    await openCardHeader(detail);
+    await expect(detail.getByText("After.")).toBeVisible();
+
+    // WebKit, the engine the app renders with, draws a table's rules as
+    // borders on its rows and cells. Chromium's MathML draws no table rules.
+    const rules = await detail
+      .locator("[data-math-block]", {
+        has: page.locator("annotation", { hasText: "\\hline" }),
+      })
+      .evaluate((el) => {
+        const parts = [...el.querySelectorAll("mtable, mtr, mtd")].map((n) =>
+          getComputedStyle(n),
+        );
+        const width = (v: string) => Number.parseFloat(v) || 0;
+        return {
+          column: parts.some(
+            (s) =>
+              (width(s.borderLeftWidth) > 0 && s.borderLeftStyle !== "none") ||
+              (width(s.borderRightWidth) > 0 && s.borderRightStyle !== "none"),
+          ),
+          row: parts.some(
+            (s) =>
+              (width(s.borderTopWidth) > 0 && s.borderTopStyle !== "none") ||
+              (width(s.borderBottomWidth) > 0 &&
+                s.borderBottomStyle !== "none"),
+          ),
+        };
+      });
+    if (browserName === "webkit")
+      expect(rules).toEqual({ column: true, row: true });
+
+    // Each row's `=` starts at the same place, as `align` sets them.
+    const equals = await detail
+      .locator("[data-math-block]", {
+        has: page.locator("annotation", { hasText: "begin{align}" }),
+      })
+      .evaluate((el) =>
+        [...el.querySelectorAll("mtr")].map((row) => {
+          const mo = [...row.querySelectorAll("mo")].find(
+            (m) => m.textContent === "=",
+          );
+          return mo ? mo.getBoundingClientRect().left : Number.NaN;
+        }),
+      );
+    expect(equals).toHaveLength(2);
+    expect(Math.abs(equals[0] - equals[1])).toBeLessThanOrEqual(1);
+
+    // A formula KaTeX cannot read shows its source, each on its own line,
+    // and never widens the card.
+    const errors = detail.locator(".katex-error");
+    await expect(errors).toHaveCount(2);
+    const [first, second] = await errors.evaluateAll((els) =>
+      els.map((e) => e.getBoundingClientRect().top),
+    );
+    expect(second).toBeGreaterThan(first);
+    expect(
+      await detail.evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBeLessThanOrEqual(0);
+    expect(
+      await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth -
+          document.documentElement.clientWidth,
+      ),
+    ).toBeLessThanOrEqual(0);
+    await detail.locator("[data-math-block]").first().scrollIntoViewIfNeeded();
+    await page.screenshot({
+      path: testInfo.outputPath(`math-rules-${project}.png`),
+      animations: "disabled",
+    });
+  });
+
+  test("a scrolling formula shows its focus ring, and its cue follows new text and a narrower box", async ({
+    page,
+  }, testInfo) => {
+    const project = testInfo.project.name;
+    const key = `e2e-math-ring-${project}-${testInfo.repeatEachIndex}-${Date.now().toString(36)}`;
+    const card = workWrite("hylla_card_create", {
+      card_id: key,
+      author: ORCH,
+      column: "backlog",
+      title: "Math ring",
+      body: [MATH, WIDE_MATH].join("\n\n"),
+    }) as { node_id: string };
+    await page.goto(KANBAN_URL);
+    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    await expect(opener).toBeAttached({ timeout: 30_000 });
+    await opener.scrollIntoViewIfNeeded();
+    await opener.click();
+    const detail = page.getByTestId("kanban-card-detail");
+    await expect(detail).toBeVisible();
+    await openCardHeader(detail);
+    const block = (tex: string) =>
+      detail.locator("[data-math-block]", {
+        has: page.locator("annotation", { hasText: tex }),
+      });
+    const fits = block("\\frac{a^2}{b}");
+    const wide = block("x_{79}");
+    await expect(wide).toHaveAttribute("data-more", "x");
+
+    // Pixels inside a 4 px band around the block that change when it takes
+    // keyboard focus, per pixel of its outline: the ring as a person sees it.
+    const scratch = await page.context().newPage();
+    await scratch.setContent("<!doctype html><canvas></canvas>");
+    const ring = async (target: typeof wide): Promise<number> => {
+      // Arrive by the keyboard, as a person does, so the ring is drawn.
+      await target.focus();
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Shift+Tab");
+      await expect(target).toBeFocused();
+      expect(await target.evaluate((el) => el.matches(":focus-visible"))).toBe(
+        true,
+      );
+      const box = await target.boundingBox();
+      if (box === null) throw new Error("formula not laid out");
+      const pad = 4;
+      const clip = {
+        x: box.x - pad,
+        y: box.y - pad,
+        width: box.width + 2 * pad,
+        height: box.height + 2 * pad,
+      };
+      const on = await page.screenshot({ clip, animations: "disabled" });
+      await target.evaluate((el) => (el as HTMLElement).blur());
+      const off = await page.screenshot({ clip, animations: "disabled" });
+      const changed = await scratch.evaluate(
+        async ([a, b, pad, width]) => {
+          const pixels = async (b64: string) => {
+            const img = new Image();
+            img.src = `data:image/png;base64,${b64}`;
+            await img.decode();
+            const c = document.createElement("canvas");
+            c.width = img.width;
+            c.height = img.height;
+            const g = c.getContext("2d");
+            if (g === null) throw new Error("no 2d context");
+            g.drawImage(img, 0, 0);
+            return g.getImageData(0, 0, c.width, c.height);
+          };
+          const [x, y] = [await pixels(a), await pixels(b)];
+          const band = Math.round((pad * x.width) / width);
+          let count = 0;
+          for (let r = 0; r < x.height; r += 1)
+            for (let col = 0; col < x.width; col += 1) {
+              const inner =
+                r >= band &&
+                r < x.height - band &&
+                col >= band &&
+                col < x.width - band;
+              if (inner) continue;
+              const i = (r * x.width + col) * 4;
+              const d =
+                Math.abs(x.data[i] - y.data[i]) +
+                Math.abs(x.data[i + 1] - y.data[i + 1]) +
+                Math.abs(x.data[i + 2] - y.data[i + 2]);
+              if (d > 60) count += 1;
+            }
+          return count;
+        },
+        [on.toString("base64"), off.toString("base64"), pad, clip.width] as [
+          string,
+          string,
+          number,
+          number,
+        ],
+      );
+      return changed / (2 * (box.width + box.height));
+    };
+    const control = await ring(fits);
+    expect(control, "a formula that fits shows a ring").toBeGreaterThan(1);
+    const scrolling = await ring(wide);
+    expect(
+      scrolling,
+      "a scrolling formula's ring is as whole as one that fits",
+    ).toBeGreaterThanOrEqual(control * 0.75);
+    await scratch.close();
+
+    // New text in the same places: each cue follows its new formula with no
+    // scroll and no change in the box's size.
+    workWrite("hylla_card_edit", {
+      card_key: key,
+      author: ORCH,
+      body: [WIDE_MATH, MATH].join("\n\n"),
+    });
+    const blocks = detail.locator("[data-math-block]");
+    await expect(
+      blocks.first().locator("annotation", { hasText: "x_{79}" }),
+    ).toBeAttached({ timeout: 30_000 });
+    await expect(blocks.first()).toHaveAttribute("data-more", "x");
+    await expect(blocks.nth(1)).toHaveAttribute("data-more", "");
+
+    // A narrower box: the formula that fit now has more to see.
+    await blocks.nth(1).evaluate((el) => {
+      (el as HTMLElement).style.maxWidth = "2rem";
+    });
+    await expect(blocks.nth(1)).toHaveAttribute("data-more", "x");
+  });
+
   test("every piece is rendered, fetches nothing, and switches to raw and back", async ({
     page,
   }, testInfo) => {
