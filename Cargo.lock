@@ -346,8 +346,8 @@ dependencies = [
 
 [[package]]
 name = "bage"
-version = "0.18.0"
-source = "git+https://github.com/hylla-io/bage?tag=v0.18.0#66c4b27c6e04a91c42f859b59509a4233fc6c2d4"
+version = "0.19.0"
+source = "git+https://github.com/hylla-io/bage?tag=v0.19.0#1cee746849c90674fb947de3a14ef653ef93f720"
 dependencies = [
  "base64 0.23.1",
  "clap",
