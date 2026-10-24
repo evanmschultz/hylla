@@ -1034,16 +1034,27 @@ fn inputs(root: &Path) -> BTreeMap<String, String> {
     ])
 }
 
+/// The commit the plan compares against: HEAD's merge-base with `base`, the rev the gate itself
+/// planned against (`GATE_BASE`), else with the upstream or `origin/main`, as `gate-plan` does.
+fn merge_base(root: &Path, base: Option<&str>) -> Result<String> {
+    match base {
+        Some(rev) => ci_job::git(root, &["merge-base", "HEAD", rev])?
+            .with_context(|| format!("gate-run: no merge-base between HEAD and {rev}")),
+        None => ci_job::local_base(root)?.map(|(_, mb)| mb).context(
+            "gate-run: no --base, and neither an upstream nor origin/main to plan against",
+        ),
+    }
+}
+
 /// Every instance the plan for this tree requires of the local gate: each tier it runs here,
 /// defined by its name, its scope (environment aside: that is the `env` part) and the recipe.
 fn required(
     root: &Path,
     pkgs: &gate_map::Packages,
     heavy: &BTreeSet<Tier>,
+    base: Option<&str>,
 ) -> Result<Vec<Required>> {
-    let mb = ci_job::local_base(root)?
-        .map(|(_, mb)| mb)
-        .context("gate-run: no base to plan against")?;
+    let mb = merge_base(root, base)?;
     let (_, _, plan) = gate_map::plan_since(root, pkgs, Some(&mb))?;
     let mut scope = gate_map::stamp_scope(pkgs, &plan, &mb);
     if let Some(o) = scope.as_object_mut() {
@@ -1113,8 +1124,9 @@ fn diff_digest(root: &Path, base: &str, head: &str) -> Result<String> {
 
 const USAGE: &str = "usage: cargo xtask gate-run record --run <flake dir> --gate <GATE_NAME> \
      --tree <tree id> --passed <tier,...> --failed <tier,...> [--after <payload digest>] \
-     [--heavy <tier,...|all>] | fix-plan --after <payload digest> [--heavy <tier,...|all>] \
-     | accept --run <payload digest>";
+     [--heavy <tier,...|all>] [--base <rev>] | fix-plan --after <payload digest> \
+     [--heavy <tier,...|all>] [--base <rev>] | accept --run <payload digest> [--base <rev>]; \
+     --base names the rev the gate planned against (GATE_BASE), as `gate-plan --base` does";
 
 /// The checkout as every verb reads it: its clean tree, HEAD, the packages, and the plan.
 struct Checkout {
@@ -1125,14 +1137,14 @@ struct Checkout {
     inputs: BTreeMap<String, String>,
 }
 
-fn checkout(root: &Path, heavy: &BTreeSet<Tier>) -> Result<Checkout> {
+fn checkout(root: &Path, heavy: &BTreeSet<Tier>, base: Option<&str>) -> Result<Checkout> {
     let tree = match gate_stamp::clean_tree(root)? {
         Ok(t) => t,
         Err(why) => bail!("gate-run: {why}; no payload describes a tree with changes"),
     };
     let head = ci_job::git(root, &["rev-parse", "HEAD"])?.context("`git rev-parse HEAD` failed")?;
     let pkgs = gate_map::Packages::load(root)?;
-    let required = required(root, &pkgs, heavy)?;
+    let required = required(root, &pkgs, heavy, base)?;
     Ok(Checkout {
         tree,
         head,
@@ -1158,10 +1170,10 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     while let Some(a) = it.next() {
         let allowed: &[&str] = match verb.as_str() {
             "record" => &[
-                "--run", "--gate", "--tree", "--passed", "--failed", "--after", "--heavy",
+                "--run", "--gate", "--tree", "--passed", "--failed", "--after", "--heavy", "--base",
             ],
-            "fix-plan" => &["--after", "--heavy"],
-            "accept" => &["--run"],
+            "fix-plan" => &["--after", "--heavy", "--base"],
+            "accept" => &["--run", "--base"],
             other => bail!("gate-run: no verb '{other}'\n{USAGE}"),
         };
         if !allowed.contains(&a.as_str()) {
@@ -1184,6 +1196,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         Some(h) => gate_map::parse_heavy(h)?,
         None => BTreeSet::new(),
     };
+    let base = flags.get("--base").copied();
     let dir = store(root)?;
     let load = loader(dir.clone());
     let diff_of = |b: &str, h: &str| diff_digest(root, b, h);
@@ -1197,7 +1210,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             let started = need("--tree")?;
             let passed = tiers(need("--passed")?);
             let failed = tiers(need("--failed")?);
-            let c = checkout(root, &heavy)?;
+            let c = checkout(root, &heavy, base)?;
             if started != c.tree {
                 bail!(
                     "gate-run record: the tree moved while the gate ran ({started} at the start, \
@@ -1280,7 +1293,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         }
         "fix-plan" => {
             let d = need("--after")?;
-            let c = checkout(root, &heavy)?;
+            let c = checkout(root, &heavy, base)?;
             let p = read_at(&load, d)?;
             let m = moved_between(root, &c.pkgs, &p, &c.head, &c.inputs)?;
             let plan = fix_plan(&p, d, &c.required, &m.instances, &m.parts);
@@ -1316,7 +1329,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         }
         "accept" => {
             let d = need("--run")?;
-            let c = checkout(root, &BTreeSet::new())?;
+            let c = checkout(root, &BTreeSet::new(), base)?;
             let run = read_at(&load, d)?;
             if run.tree != c.tree {
                 bail!(
@@ -2442,6 +2455,39 @@ mod tests {
         let args: Vec<String> = ["accept", "--bogus", "x"].map(str::to_owned).to_vec();
         let e = format!("{:#}", run(root, &args).unwrap_err());
         assert!(e.contains("unexpected argument '--bogus'"), "{e}");
+        // Every verb takes the base the gate planned against.
+        for verb in [
+            vec!["accept", "--run", "x", "--base", "main"],
+            vec!["fix-plan", "--after", "x", "--base", "main"],
+            vec!["record", "--base", "main"],
+        ] {
+            let args: Vec<String> = verb.iter().map(|s| (*s).to_owned()).collect();
+            let e = format!("{:#}", run(root, &args).unwrap_err());
+            assert!(!e.contains("unexpected argument"), "{verb:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn the_plan_compares_against_the_base_the_gate_named() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        git(root, &["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("a.txt"), "a\n").unwrap();
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-q", "-m", "one"]);
+        let fork = git(root, &["rev-parse", "HEAD"]);
+        git(root, &["checkout", "-q", "-b", "work/x"]);
+        std::fs::write(root.join("a.txt"), "b\n").unwrap();
+        git(root, &["commit", "-q", "-am", "lane"]);
+        git(root, &["checkout", "-q", "main"]);
+        std::fs::write(root.join("m.txt"), "m\n").unwrap();
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-q", "-m", "main moved"]);
+        git(root, &["checkout", "-q", "work/x"]);
+        assert_eq!(merge_base(root, Some("main")).unwrap(), fork);
+        assert!(merge_base(root, Some("no-such-rev")).is_err());
+        // No base named, and neither an upstream nor origin/main: no plan, said loudly.
+        assert!(merge_base(root, None).is_err());
     }
 
     #[test]

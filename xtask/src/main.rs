@@ -225,8 +225,8 @@ fn main() -> Result<()> {
                  | gate-flakes real-app --run <dir> --keep-in <dir> --filter <set> --junit <path> \
                  -- <nextest command> | gate-flakes load <label>\
                  |gate-run <record --run <dir> --gate <name> --tree <id> --passed <tiers> --failed <tiers> \
-                 [--after <digest>] [--heavy <tiers|all>] | fix-plan --after <digest> [--heavy <tiers|all>] \
-                 | accept --run <digest>>|constitution <check|seal|install|hook> [--root <dir>]>",
+                 [--after <digest>] [--heavy <tiers|all>] [--base <rev>] | fix-plan --after <digest> \
+                 [--heavy <tiers|all>] [--base <rev>] | accept --run <digest> [--base <rev>]>|constitution <check|seal|install|hook> [--root <dir>]>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);
