@@ -313,7 +313,7 @@ pub const RULES: &[Rule] = &[
     Rule {
         pat: Pat::Under(".claude/hooks/"),
         effects: &[T(Tier::Lint), T(Tier::ToolSuites)],
-        why: "hook guards; lint runs some suites, tool-suites the rest (build_nice_test.py)",
+        why: "hook guards; lint runs some suites, tool-suites the rest (lane_owner_test.py)",
     },
     Rule {
         pat: Pat::Under(".githooks/"),
@@ -502,8 +502,21 @@ pub const RULES: &[Rule] = &[
             T(Tier::FrontendStatic),
             VitestRelated(Project::App),
             PackageAt("xtask/"),
+            T(Tier::RealApp),
+            PackageAt("app/src-tauri/"),
         ],
-        why: "the fixture timeout protocol shared by app tests and the compiled gate classifier",
+        why: "the fixture timeout protocol shared by app tests, the real-app harness and the \
+              compiled gate classifier",
+    },
+    Rule {
+        pat: Pat::File("app/tests/fixture-bound.ts"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRelated(Project::App),
+            T(Tier::E2e),
+            T(Tier::RealApp),
+        ],
+        why: "how the e2e setup and the real-app driver raise an owned deadline's expiry",
     },
     Rule {
         pat: Pat::Under("app/tests/"),
@@ -2489,12 +2502,12 @@ mod tests {
         );
     }
 
-    /// A hook's own suite (`build_nice_test.py` for `build_nice.py`) runs in tool-suites, so a
+    /// A hook's own suite (`lane_owner_test.py` for `lane_owner.py`) runs in tool-suites, so a
     /// hooks-only change must select it as well as lint.
     #[test]
     fn a_hook_change_runs_lint_and_the_tool_suites() {
         let pkgs = real();
-        let p = of(&pkgs, &[".claude/hooks/build_nice.py"]);
+        let p = of(&pkgs, &[".claude/hooks/lane_owner.py"]);
         let runs = run_set(&p);
         for t in ["lint", "tool-suites"] {
             assert!(runs.contains(t), "{t}: {runs:?}");
@@ -2923,8 +2936,21 @@ mod tests {
             inventory.contains("binary(real_app_exit_failure_visual)"),
             "the exit-failure visual tests must run: {filter}"
         );
-        assert!(recipe.contains("--filter \"$GATE_REALAPP_FILTER\""));
-        assert!(recipe.contains("-E \"$GATE_REALAPP_FILTER\" --no-fail-fast"));
+        // Both branches run the filter through the load-flake step, which alone re-runs a
+        // timeout by id (DL-600); a bare nextest run of it would fail the gate on one.
+        assert_eq!(
+            recipe.matches("--filter \"$GATE_REALAPP_FILTER\"").count(),
+            2,
+            "{recipe}"
+        );
+        assert_eq!(
+            recipe
+                .matches("\"$GATE_XTASK\" gate-flakes real-app")
+                .count(),
+            2,
+            "{recipe}"
+        );
+        assert!(!recipe.contains("-E \"$GATE_REALAPP_FILTER\""), "{recipe}");
         let tier = recipe
             .split_once("if runs real-app; then\n")
             .unwrap()

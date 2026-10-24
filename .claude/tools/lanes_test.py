@@ -3805,10 +3805,43 @@ def gate_tiers_run_on_mains_prebuilt_binaries():
                     said[2] != "True":
                 fail(f"the e2e tier's command did not run in the lane's app/ on main's prebuilt "
                      f"dir ({rc}): {said}")
-            _, err = attempt(lambda: lanes.gate_tier(repo, lane, "real-app", root,
-                                                     filter_expr="test(x)", command=["true"]))
-            if not isinstance(err, lanes.LaneError) or "takes no command" not in str(err):
-                fail(f"real-app ran a command in its tier's place ({err!r})")
+            # The real-app runner gets the filter, where the archive run's JUnit report lands, and
+            # the nextest command, which it runs itself on the same binaries.
+            told = ("import os, sys; open(os.environ['PROBE_OUT'], 'w').write("
+                    "'\\n'.join(sys.argv[1:]) + '\\n' + os.environ['HYLLA_REALAPP_BIN'] + '\\n' + "
+                    "os.getcwd())")
+            with open(log_path, "w") as log:
+                rc = lanes.gate_tier(repo, lane, "real-app", root, out=log,
+                                     filter_expr="test(real_app_probe)",
+                                     command=[sys.executable, "-I", "-c", told])
+            said = open(probe).read().splitlines() if os.path.isfile(probe) else []
+            if rc != 0 or len(said) < 8 or said[:2] != ["--filter", "test(real_app_probe)"] or \
+                    said[2] != "--junit" or said[4:7] != ["--", "cargo", "nextest"] or \
+                    "-E" in said or os.path.realpath(said[3]) != os.path.join(
+                        want, "target", "nextest", "gate-flakes", "junit.xml") \
+                    or not said[-2].startswith(os.path.join(root, "hylla-prebuilt-run-")) or \
+                    os.path.realpath(said[-1]) != want:
+                fail(f"the real-app runner was not handed the filter, the JUnit path and the "
+                     f"nextest command in the crate, on main's app ({rc}): {said}")
+            if os.path.isfile(probe):
+                os.remove(probe)
+            # The runner runs that command more than once, the first run then each re-run, on the
+            # one extracted archive: every run after the first must run its test too.
+            twice = ("import os, subprocess, sys; cmd = sys.argv[sys.argv.index('--') + 1:]; "
+                     "rcs = [subprocess.run(cmd + ['-E', 'test(real_app_probe)']).returncode "
+                     "for _ in range(2)]; "
+                     "open(os.environ['PROBE_OUT'] + '.rcs', 'w').write(repr(rcs))")
+            with open(log_path, "w") as log:
+                rc = lanes.gate_tier(repo, lane, "real-app", root, out=log,
+                                     filter_expr="test(real_app_probe)",
+                                     command=[sys.executable, "-I", "-c", twice])
+            rcs = open(probe + ".rcs").read() if os.path.isfile(probe + ".rcs") else "none"
+            if rc != 0 or rcs != "[0, 0]":
+                fail(f"a re-run on the shared archive did not run ({rc}, exits {rcs}):\n"
+                     f"{open(log_path).read()[-1500:]}")
+            for p in (probe, probe + ".rcs"):
+                if os.path.isfile(p):
+                    os.remove(p)
             if {s: sorted(os.walk(t)) for s, t in targets.items()} != before:
                 fail("a prebuilt tier wrote into the lane's own build dirs")
             if [p for p in os.listdir(root) if p.startswith("hylla-prebuilt-run-")]:

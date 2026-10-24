@@ -1231,7 +1231,7 @@
     {"name":"dequal","version":"2.0.3","license":"MIT","url":"https://github.com/lukeed/dequal#readme","texts":[{"file":"license","id":"8365903a256e49fd"}]},
     {"name":"detect-node-es","version":"1.1.0","license":"MIT","url":"https://github.com/thekashey/detect-node","texts":[{"file":"LICENSE","id":"a0af3023b7ca42f9"}]},
     {"name":"devlop","version":"1.1.0","license":"MIT","url":"https://github.com/wooorm/devlop#readme","texts":[{"file":"license","id":"6f2ef0e6e4a61a31"}]},
-    {"name":"dompurify","version":"3.4.16","license":"(MPL-2.0 OR Apache-2.0)","url":"https://github.com/cure53/DOMPurify","texts":[{"file":"LICENSE","id":"2eb9294a0308d938"},{"file":"LICENSE-MPL","id":"be85e7935fac75d1"},{"file":"src/license_header","id":"df9d06fa7b0bfa73"}]},
+    {"name":"dompurify","version":"3.4.17","license":"(MPL-2.0 OR Apache-2.0)","url":"https://github.com/cure53/DOMPurify","texts":[{"file":"LICENSE","id":"2eb9294a0308d938"},{"file":"LICENSE-MPL","id":"be85e7935fac75d1"},{"file":"src/license_header","id":"df9d06fa7b0bfa73"}]},
     {"name":"entities","version":"6.0.1","license":"BSD-2-Clause","url":"https://github.com/fb55/entities#readme","texts":[{"file":"LICENSE","id":"d173a3b1be0b7488"}]},
     {"name":"es-toolkit","version":"1.47.0","license":"MIT","url":"https://es-toolkit.dev","texts":[{"file":"LICENSE","id":"761e2cdcc4f4a558"}]},
     {"name":"escape-string-regexp","version":"5.0.0","license":"MIT","url":"https://github.com/sindresorhus/escape-string-regexp#readme","texts":[{"file":"license","id":"9bff3916b4cad282"}]},

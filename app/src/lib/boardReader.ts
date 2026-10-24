@@ -179,6 +179,10 @@ export class BoardReader {
   watch(onState: (s: BoardReadState) => void, intervalMs?: number): () => void {
     const key = Symbol("board watcher");
     this.watchers.set(key, { onState, intervalMs: intervalMs ?? null });
+    // A read can land after the watcher took its first state and before it
+    // watched; told nothing, it would show that older board until the next
+    // write moved the mark.
+    onState(this.state);
     this.retime();
     void this.tick(false);
     return () => {

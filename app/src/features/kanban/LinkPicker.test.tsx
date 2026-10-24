@@ -721,6 +721,62 @@ describe("the line chooser", () => {
     return opened;
   }
 
+  /**
+   * Where focus is the moment a node `drawn` matches enters the page: a
+   * mutation observer's callback runs before any effect React schedules for
+   * later, so focus moved after the draw is not yet seen.
+   */
+  function focusWhenDrawn(drawn: (el: Element) => boolean): {
+    seen: () => Element | null | undefined;
+    stop: () => void;
+  } {
+    let at: Element | null | undefined;
+    const watch = new MutationObserver((records) => {
+      if (at !== undefined) return;
+      for (const r of records)
+        for (const n of r.addedNodes)
+          if (
+            n instanceof Element &&
+            (drawn(n) || [...n.querySelectorAll("*")].some(drawn))
+          ) {
+            at = document.activeElement;
+            return;
+          }
+    });
+    watch.observe(document.body, { childList: true, subtree: true });
+    return { seen: () => at, stop: () => watch.disconnect() };
+  }
+
+  it("has focus in First line as its lines are drawn, never a moment in the hidden search", async () => {
+    const opened = open();
+    const input = await openPicker(opened.box);
+    await toFiles();
+    const watch = focusWhenDrawn((el) => el.tagName === "FIELDSET");
+    fireEvent.keyDown(input, { key: "Enter" });
+    await screen.findByRole("group", { name: "Lines of attachment.rs" });
+    watch.stop();
+    expect(watch.seen()).toBe(
+      screen.getByRole("spinbutton", { name: "First line" }),
+    );
+  });
+
+  it("has focus on Back as a refusal is drawn, never a moment in the hidden search", async () => {
+    const opened = open({
+      probe: () => {
+        throw { error: "Stored with Git LFS: Hylla can't pin its lines." };
+      },
+    });
+    const input = await openPicker(opened.box);
+    await toFiles();
+    const watch = focusWhenDrawn(
+      (el) => el.tagName === "BUTTON" && el.textContent === "Back",
+    );
+    fireEvent.keyDown(input, { key: "Enter" });
+    await screen.findByRole("alert");
+    watch.stop();
+    expect(watch.seen()).toBe(screen.getByRole("button", { name: "Back" }));
+  });
+
   it("says the commit, the branch, that uncommitted edits stay out, and that it adds to the card's files", async () => {
     await chooseFile();
     expect(screen.getByText(/Pinned to commit abcdef1 on main/)).toBeTruthy();

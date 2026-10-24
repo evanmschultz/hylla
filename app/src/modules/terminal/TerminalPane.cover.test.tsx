@@ -61,7 +61,7 @@ async function mirrored({ count = 200, cut = false } = {}) {
   const leafId = nextLeaf++;
   const mirror = new DesktopMirror(ipc, desktop);
   const connection = await mirror.connection();
-  const { container } = await renderPane({
+  const { container, unmount, rerender } = await renderPane({
     leafId,
     remote: { connection, sessionId: PTY },
   });
@@ -92,7 +92,16 @@ async function mirrored({ count = 200, cut = false } = {}) {
       top = Math.max(0, v);
     },
   });
-  return { scroller, term, mirror, leafId };
+  return {
+    scroller,
+    term,
+    mirror,
+    leafId,
+    container,
+    unmount,
+    rerender,
+    connection,
+  };
 }
 
 /** The desktop's word on who holds the terminal, as it emits it. */
@@ -152,6 +161,224 @@ describe("the cover over a terminal the phone does not control", () => {
     fireEvent.touchEnd(cover, { touches: [] });
 
     expect(bottom - term.buffer.active.viewportY).toBe(5);
+  });
+
+  it("forwards a wheel on the owner cover without taking control", async () => {
+    const { term } = await mirrored();
+    const cover = await heldElsewhere();
+    const bottom = term.buffer.active.viewportY;
+    const writes = ipc.argsOf("pty_write").length;
+    const event = createEvent.wheel(cover, {
+      deltaY: -160,
+      deltaMode: WheelEvent.DOM_DELTA_PIXEL,
+      clientX: 200,
+      clientY: 100,
+      bubbles: true,
+      cancelable: true,
+    });
+    fireEvent(cover, event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(term.buffer.active.viewportY).toBeLessThan(bottom);
+    expect(ipc.argsOf("pty_write")).toHaveLength(writes);
+    expect(takes()).toEqual([]);
+    expect(screen.getByTestId("terminal-owner-blur")).toBe(cover);
+  });
+
+  it("does not turn a covered alternate-screen wheel into typing", async () => {
+    const { term } = await mirrored();
+    term.write("\x1b[?1049h");
+    await act(() => parsed(term));
+    const cover = await heldElsewhere();
+    const typed: string[] = [];
+    const writes = ipc.argsOf("pty_write").length;
+    const listener = term.onData((data) => typed.push(data));
+    const scroll = vi.spyOn(term, "scrollLines");
+    try {
+      fireEvent.wheel(cover, {
+        deltaY: -160,
+        deltaMode: WheelEvent.DOM_DELTA_PIXEL,
+        bubbles: true,
+        cancelable: true,
+      });
+      expect(typed).toEqual([]);
+      expect(scroll).not.toHaveBeenCalled();
+      expect(ipc.argsOf("pty_write")).toHaveLength(writes);
+      expect(takes()).toEqual([]);
+      expect(screen.getByTestId("terminal-owner-blur")).toBe(cover);
+    } finally {
+      listener.dispose();
+      scroll.mockRestore();
+    }
+  });
+
+  it("counts pixel, line, page and fractional wheels as local rows", async () => {
+    const { term } = await mirrored();
+    const cover = await heldElsewhere();
+    const scroll = vi.spyOn(term, "scrollLines");
+    try {
+      for (const [deltaMode, deltaY] of [
+        [0, -40],
+        [1, -2],
+        [2, -1],
+        [0, -5],
+        [0, -5],
+        [0, -5],
+        [0, -5],
+      ]) {
+        fireEvent.wheel(cover, {
+          deltaMode,
+          deltaY,
+          bubbles: true,
+          cancelable: true,
+        });
+      }
+      expect(scroll.mock.calls.map(([rows]) => rows)).toEqual([
+        -2,
+        -2,
+        -term.rows,
+        -1,
+      ]);
+      expect(takes()).toEqual([]);
+    } finally {
+      scroll.mockRestore();
+    }
+  });
+
+  it("ignores uncovered wheels and recovers after an unmeasured row", async () => {
+    const { term } = await mirrored();
+    const cover = await heldElsewhere();
+    const scroll = vi.spyOn(term, "scrollLines");
+    const fit = await import("./lib/mirrorFit");
+    const height = vi.spyOn(fit, "drawnRowHeight");
+    const wheel = (target: Element) =>
+      fireEvent.wheel(target, {
+        deltaY: -40,
+        deltaMode: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    try {
+      wheel(cover.parentElement as Element);
+      expect(scroll).not.toHaveBeenCalled();
+      for (const value of [0, Number.NaN, Number.POSITIVE_INFINITY]) {
+        height.mockReturnValue(value);
+        wheel(cover);
+      }
+      expect(scroll).not.toHaveBeenCalled();
+      height.mockReturnValue(ROW);
+      wheel(cover);
+      expect(scroll.mock.calls).toEqual([[-2]]);
+    } finally {
+      height.mockRestore();
+      scroll.mockRestore();
+    }
+  });
+
+  it("ignores non-element targets and a released renderer", async () => {
+    const { term, leafId } = await mirrored();
+    const cover = await heldElsewhere();
+    const text = document.createTextNode("history");
+    cover.append(text);
+    const errors: unknown[] = [];
+    const onError = (event: ErrorEvent) => {
+      errors.push(event.error);
+      event.preventDefault();
+    };
+    window.addEventListener("error", onError);
+    const scroll = vi.spyOn(term, "scrollLines");
+    try {
+      const event = new WheelEvent("wheel", {
+        deltaY: -40,
+        bubbles: true,
+        cancelable: true,
+      });
+      text.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(scroll).not.toHaveBeenCalled();
+      pool.disposeLeafSlot(leafId);
+      expect(pool.getLiveSlotForLeaf(leafId)).toBeNull();
+      const absent = createEvent.wheel(cover, {
+        deltaY: -40,
+        bubbles: true,
+        cancelable: true,
+      });
+      fireEvent(cover, absent);
+      expect(absent.defaultPrevented).toBe(false);
+      expect(scroll).not.toHaveBeenCalled();
+      expect(errors).toEqual([]);
+    } finally {
+      window.removeEventListener("error", onError);
+      scroll.mockRestore();
+    }
+  });
+
+  it("removes its non-passive wheel listener on hide and binds it again on show", async () => {
+    const { createElement } = await import("react");
+    const { ThemeProvider } = await import("@/modules/theme");
+    const { TerminalPane } = await import("./TerminalPane");
+    const add = vi.spyOn(HTMLElement.prototype, "addEventListener");
+    const remove = vi.spyOn(HTMLElement.prototype, "removeEventListener");
+    try {
+      const pane = await mirrored();
+      const cover = await heldElsewhere();
+      const surface = cover.parentElement as HTMLElement;
+      const registration = add.mock.calls.find(
+        (args, i) =>
+          add.mock.contexts[i] === surface &&
+          args[0] === "wheel" &&
+          (args[2] as AddEventListenerOptions)?.passive === false,
+      );
+      expect(registration).toBeDefined();
+      const handler = registration?.[1];
+      const render = (visible: boolean) =>
+        createElement(
+          ThemeProvider,
+          null,
+          createElement(TerminalPane, {
+            leafId: pane.leafId,
+            visible,
+            remote: { connection: pane.connection, sessionId: PTY },
+          }),
+        );
+      pane.rerender(render(false));
+      expect(
+        remove.mock.calls.some(
+          (args, i) =>
+            remove.mock.contexts[i] === surface &&
+            args[0] === "wheel" &&
+            args[1] === handler,
+        ),
+      ).toBe(true);
+      const hidden = createEvent.wheel(cover, {
+        deltaY: -40,
+        bubbles: true,
+        cancelable: true,
+      });
+      fireEvent(cover, hidden);
+      expect(hidden.defaultPrevented).toBe(false);
+      pane.rerender(render(true));
+      await waitFor(() =>
+        expect(pool.getLiveSlotForLeaf(pane.leafId)).not.toBeNull(),
+      );
+      const shown = createEvent.wheel(cover, {
+        deltaY: -40,
+        bubbles: true,
+        cancelable: true,
+      });
+      fireEvent(cover, shown);
+      expect(shown.defaultPrevented).toBe(true);
+      pane.unmount();
+      const gone = createEvent.wheel(cover, {
+        deltaY: -40,
+        bubbles: true,
+        cancelable: true,
+      });
+      fireEvent(cover, gone);
+      expect(gone.defaultPrevented).toBe(false);
+    } finally {
+      add.mockRestore();
+      remove.mockRestore();
+    }
   });
 
   // A drag ending on the cover must not also be read as the tap that takes
