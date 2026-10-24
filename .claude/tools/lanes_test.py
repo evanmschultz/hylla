@@ -4031,9 +4031,10 @@ def queue_snapshot(root):
         return json.loads(json.dumps(state))
 
 
-def queue_process(root, job, code, gap=None):
-    """A `lanes.py run` of `code` as `job`; `gap` replaces ADMIT_GAP_S in that process only."""
-    env = {**os.environ, reap.SCRATCH_VAR: root}
+def queue_process(root, job, code, gap=None, path=None):
+    """A `lanes.py run` of `code` as `job`; `gap` replaces ADMIT_GAP_S in that process only, and
+    `path` its PATH."""
+    env = {**os.environ, reap.SCRATCH_VAR: root, **({} if path is None else {"PATH": path})}
     # Synthetic jobs isolate admission; the registered-lane CLI proof is in queueguard_test.
     launcher = ("import sys; sys.path.insert(0, sys.argv[1]); import lanes; "
                 "lanes.queue_cwd=lambda job, **_: sys.argv[2]; "
@@ -4247,7 +4248,61 @@ def queue_names_background_descendants():
     queue_wait(lambda: not queue_snapshot(root)["holders"], "background lease released")
 
 
-QUEUE_CASES = (queue_head_ticket_blocks_a_free_slot, queue_names_background_descendants,
+def queue_reads_the_system_without_the_callers_path():
+    """A caller whose PATH lacks the system admin dirs (a trimmed shell's, a hook's) still waits
+    behind a holder and has it named: the queue finds its system tools by their own paths."""
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 1000000.0, "wait_s": 0.5}, out=lambda _: None)
+    marker = os.path.join(root, "holder")
+    code = ("import subprocess,sys,pathlib; "
+            "p=subprocess.Popen([sys.executable,'-c','import time; time.sleep(30)'], "
+            "close_fds=False, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, "
+            "stderr=subprocess.DEVNULL); "
+            f"pathlib.Path({marker!r}).write_text(str(p.pid))")
+    process = queue_process(root, "holder", code)
+    child = None
+    trimmed = os.pathsep.join(d for d in os.environ.get("PATH", "").split(os.pathsep)
+                              if os.path.realpath(d) not in ("/usr/sbin", "/sbin"))
+    try:
+        stdout, stderr = process.communicate(timeout=15)
+        assert process.returncode == 0, (stdout, stderr)
+        with open(marker) as fh:
+            child = int(fh.read())
+        assert shutil.which("lsof", path=trimmed) is None, f"control: lsof is on {trimmed}"
+        blocked = queue_process(root, "nopath", "exit(0)", path=trimmed)
+        stdout, stderr = blocked.communicate(timeout=15)
+        assert blocked.returncode != 0 and f"job holder slot 0 pids {child}" in stderr, \
+            (stdout, stderr)
+        assert "admitted" not in stdout, (stdout, stderr)
+    finally:
+        if child and lanetest.identity(child):
+            os.kill(child, 9)
+        if process.poll() is None:
+            process.kill()
+        process.communicate(timeout=5)
+    queue_wait(lambda: not queue_snapshot(root)["holders"], "holder lease released")
+
+
+def system_tools_are_declared_by_absolute_path():
+    """Each system tool the queue runs is an absolute path, and one missing there fails loud
+    naming that path, never a lookup on the caller's PATH."""
+    for name, path in (("lsof", lanetest.LSOF), ("ps", lanetest.PS)):
+        assert os.path.isabs(path) and os.path.basename(path) == name, (name, path)
+        assert os.access(path, os.X_OK), f"{path} is not on this host"
+    root = queue_root()
+    saved = lanetest.LSOF
+    lanetest.LSOF = os.path.join(BOX, "no-such-lsof")
+    try:
+        _, error = attempt(lambda: lanes.queue_holder(root, {"job": "x", "slot": 0}))
+    finally:
+        lanetest.LSOF = saved
+    assert isinstance(error, lanes.LaneError) and os.path.join(BOX, "no-such-lsof") in str(error), \
+        error
+
+
+QUEUE_CASES = (queue_reads_the_system_without_the_callers_path,
+               system_tools_are_declared_by_absolute_path,
+               queue_head_ticket_blocks_a_free_slot, queue_names_background_descendants,
                queue_uses_two_slots_and_recovers_killed_children_and_waiters,
                queue_rejects_bad_state_and_cleans_spawn_failure,
                queue_serializes_fifo_and_keeps_a_killed_wrappers_child,

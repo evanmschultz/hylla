@@ -2,7 +2,7 @@
 
 The answer key for ingesting one monorepo as ONE artifact.
 Rulings: DL-495 items 1 and 3, DL-494 item 3, DL-348 items 1 and 4, DL-484 item 1, DL-383 item 3.
-Plan: `docs/evidence/INGEST_FIXES_PLAN_2026-10-04.md` §4 ("A monorepo fixture, red until it
+Plan: `docs/reference/INGEST_FIXES_PLAN_2026-10-04.md` §4 ("A monorepo fixture, red until it
 passes"). It stays red until the lanes ingest-parts, bage-lsp-folders, ingest-lsp-per-part and
 ingest-external-ids land.
 

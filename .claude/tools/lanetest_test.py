@@ -76,7 +76,7 @@ class FakeSim:
             return (0, "", "")
         if argv[:3] == ["xcrun", "simctl", "shutdown"]:
             return (0, "", "")
-        if argv[:2] == ["ps", "-Ao"]:
+        if argv[:2] == [lt.PS, "-Ao"]:
             return (0, "".join(f"{pid} /usr/local/bin/idb_companion --udid {udid} --grpc-port 0\n"
                                for pid, udid in self.companions), "")
         return (1, "", f"unexpected {argv}")

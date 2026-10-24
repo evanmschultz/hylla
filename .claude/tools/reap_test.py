@@ -2097,6 +2097,24 @@ with declared(reap.SCRATCH_VAR, None):
     check("cargo-pin: an undeclared root refuses rather than guessing",
           isinstance(err, reap.ReapError), repr(err))
 
+# A sweep's open-file listing under a caller's PATH that lacks the system admin dirs (a trimmed
+# shell's, a hook's): reap runs lsof by its own path, so the listing is still taken, never None,
+# which would leave the sweep keeping everything.
+trimmed = os.pathsep.join(d for d in os.environ.get("PATH", "").split(os.pathsep)
+                          if os.path.realpath(d) not in ("/usr/sbin", "/sbin"))
+check("system-path: control, lsof is not on the trimmed PATH",
+      shutil.which("lsof", path=trimmed) is None, trimmed)
+listing = subprocess.run(
+    [sys.executable, "-B", "-c",
+     "import sys; sys.path.insert(0, sys.argv[1]); import reap; "
+     "t = reap.lsof_snapshot(); print('NONE' if t is None else "
+     "'PROCS' if any(l.startswith('p') for l in t.splitlines()) else 'EMPTY')",
+     os.path.dirname(os.path.abspath(__file__))],
+    capture_output=True, text=True, env={**os.environ, "PATH": trimmed}, timeout=660)
+check("system-path: reap's lsof listing is taken under a trimmed PATH",
+      listing.returncode == 0 and listing.stdout.strip() == "PROCS",
+      f"exit {listing.returncode}: {listing.stdout.strip()} {listing.stderr.strip()[-400:]}")
+
 for name, ok, detail in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}" + ("" if ok else f"\n        {detail}"))
 print("RESULT:", "PASS" if all(ok for _, ok, _ in checks) else "FAIL")

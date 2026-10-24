@@ -92,6 +92,10 @@ ZSH_BODY = ("# A lane test app's shell. It sources none of the developer's start
             "export HISTFILE={histfile}\n")
 # SIGTERM, then this long before SIGKILL: a Tauri app flushes its stores on TERM.
 TERM_GRACE_S = 10.0
+# The system tools the lanes tooling runs, by their own paths: a caller's PATH (a trimmed shell's,
+# a hook's) may lack the system admin dirs, and lsof lives in one of them.
+PS = "/bin/ps"
+LSOF = "/usr/sbin/lsof" if sys.platform == "darwin" else "/usr/bin/lsof"
 
 
 class LaneTestError(RuntimeError):
@@ -305,9 +309,9 @@ def refusal(path, job, root):
 def identity(pid):
     """(start, executable) `ps` reports for `pid`, or None when no such process, a zombie, or one
     past exit and not yet a zombie (macOS: `<defunct>`, state E)."""
-    start = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True)
-    comm = subprocess.run(["ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True)
-    stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    start = subprocess.run([PS, "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True)
+    comm = subprocess.run([PS, "-o", "comm=", "-p", str(pid)], capture_output=True, text=True)
+    stat = subprocess.run([PS, "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
     if start.returncode or comm.returncode or not start.stdout.strip():
         return None
     if stat.stdout.strip().startswith(("Z", "E")) or comm.stdout.strip() == "<defunct>":

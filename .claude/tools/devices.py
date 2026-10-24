@@ -96,7 +96,9 @@ def alive(pid):
     except (PermissionError, OverflowError, ValueError):
         return True
     # A zombie answers kill(0) but owns nothing; an unreadable state keeps.
-    stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    import lanetest  # lanetest imports this module's callers; read on use
+    stat = subprocess.run([lanetest.PS, "-o", "stat=", "-p", str(pid)], capture_output=True,
+                          text=True)
     return not stat.stdout.strip().startswith("Z")
 
 
@@ -246,7 +248,8 @@ _UDID_ARG = re.compile(r"--udid[ =](?P<udid>[0-9A-Fa-f-]{8,})")
 
 def list_companions(runner=None):
     """[{pid, udid}] for every live idb_companion; udid is "" when its argv names none."""
-    code, out, err = _run(["ps", "-Ao", "pid=,args="], runner)
+    import lanetest  # lanetest imports this module's callers; read on use
+    code, out, err = _run([lanetest.PS, "-Ao", "pid=,args="], runner)
     if code != 0:
         raise DeviceError(f"ps: {(err or out).strip()}")
     found = []
