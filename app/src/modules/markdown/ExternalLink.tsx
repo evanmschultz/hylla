@@ -20,8 +20,8 @@ const OPENABLE = new Map([
   ["http:", "This link opens in your default browser."],
   ["https:", "This link opens in your default browser."],
   ["mailto:", "This link opens a new email in your mail app."],
-  // Phone on an iPhone; FaceTime on an iPad and a Mac.
-  ["tel:", "This link opens Phone or FaceTime to call this number."],
+  // Which app takes the call differs by device, so the words name none.
+  ["tel:", "This link starts a call to this number."],
 ]);
 
 /** What opening `href` does, or null when the opener may not open it. */
