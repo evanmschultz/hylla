@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { expect, type Page, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import type { PairingView } from "../../src/features/pairing/PairingPanel";
 import type {
   PhoneLinkSettings,
@@ -29,6 +29,7 @@ import {
   tabStops,
 } from "./a11y-scan";
 import { pressOn } from "./press-on";
+import { expect, test } from "./strict-page";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 
 /**
@@ -76,13 +77,13 @@ const VIEW_AND_TYPE = [
   "remote_sessions",
   "theme_authority_snapshot",
   "remote_pty_attach",
-  "remote_pty_reattach",
   "terminal_owner",
   "terminal_take",
   "pty_write",
   "pty_resize",
   "plugin:event|listen",
   "plugin:event|unlisten",
+  "desktop_name",
 ];
 
 const LISTEN = "100.101.102.103:47823";

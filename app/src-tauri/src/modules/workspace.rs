@@ -727,15 +727,51 @@ mod auth_tests {
     use std::env;
     use std::fs;
 
-    fn tempdir(label: &str) -> PathBuf {
-        let mut p = env::temp_dir();
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        p.push(format!("hylla-auth-{label}-{nanos}-{}", std::process::id()));
-        fs::create_dir_all(&p).expect("create tempdir");
-        fs::canonicalize(&p).expect("canonicalize tempdir")
+    fn tempdir(label: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("hylla-auth-{label}-"))
+            .tempdir()
+            .expect("create tempdir");
+        let path = fs::canonicalize(dir.path()).expect("canonicalize tempdir");
+        (dir, path)
+    }
+
+    #[test]
+    fn tempdir_cleans_up_after_success() {
+        let (dir, path) = tempdir("cleanup-success");
+        assert!(path.is_dir());
+        fs::write(path.join("owned"), b"fixture").expect("write fixture");
+        drop(dir);
+        assert!(!path.exists(), "owned tempdir remains: {}", path.display());
+    }
+
+    #[test]
+    fn tempdir_cleans_up_after_error() {
+        let mut owned = None;
+        let result = (|| -> std::io::Result<()> {
+            let (_dir, path) = tempdir("cleanup-error");
+            owned = Some(path.clone());
+            fs::write(path.join("owned"), b"fixture")?;
+            fs::read(path.join("missing"))?;
+            Ok(())
+        })();
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        let path = owned.expect("created tempdir");
+        assert!(!path.exists(), "owned tempdir remains: {}", path.display());
+    }
+
+    #[test]
+    fn tempdir_cleans_up_after_unwind() {
+        let mut owned = None;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let (_dir, path) = tempdir("cleanup-unwind");
+            owned = Some(path.clone());
+            fs::write(path.join("owned"), b"fixture").expect("write fixture");
+            panic!("exercise tempdir unwind");
+        }));
+        assert!(result.is_err());
+        let path = owned.expect("created tempdir");
+        assert!(!path.exists(), "owned tempdir remains: {}", path.display());
     }
 
     #[test]
@@ -756,7 +792,7 @@ mod auth_tests {
 
     #[test]
     fn authorize_spawn_cwd_accepts_authorized_path() {
-        let dir = tempdir("ok");
+        let (_dir, dir) = tempdir("ok");
         let reg = WorkspaceRegistry::default();
         reg.authorize(&dir).expect("authorize root");
         let s = dir.to_string_lossy().into_owned();
@@ -768,7 +804,7 @@ mod auth_tests {
 
     #[test]
     fn authorize_spawn_cwd_accepts_subdir_of_authorized_root() {
-        let root = tempdir("subroot");
+        let (_root, root) = tempdir("subroot");
         let sub = root.join("inside");
         fs::create_dir_all(&sub).expect("subdir");
         let canonical_sub = fs::canonicalize(&sub).expect("canon sub");
@@ -783,8 +819,8 @@ mod auth_tests {
 
     #[test]
     fn authorize_spawn_cwd_rejects_unauthorized_path() {
-        let allowed = tempdir("allowed");
-        let foreign = tempdir("foreign");
+        let (_allowed, allowed) = tempdir("allowed");
+        let (_foreign, foreign) = tempdir("foreign");
         let reg = WorkspaceRegistry::default();
         reg.authorize(&allowed).expect("authorize root");
         let s = foreign.to_string_lossy().into_owned();
@@ -813,7 +849,7 @@ mod auth_tests {
 
     #[test]
     fn authorize_user_spawn_cwd_registers_unauthorized_path() {
-        let dir = tempdir("userspawn");
+        let (_dir, dir) = tempdir("userspawn");
         let reg = WorkspaceRegistry::default();
         let s = dir.to_string_lossy().into_owned();
         assert!(!reg.is_authorized(&dir));
@@ -837,7 +873,7 @@ mod auth_tests {
 
     #[test]
     fn user_spawn_cwd_or_home_keeps_accessible_dir() {
-        let dir = tempdir("orhome-ok");
+        let (_dir, dir) = tempdir("orhome-ok");
         let reg = WorkspaceRegistry::default();
         let s = dir.to_string_lossy().into_owned();
         assert_eq!(
@@ -874,8 +910,8 @@ mod auth_tests {
 
     #[test]
     fn authorize_spawn_cwd_blocks_symlink_escape() {
-        let allowed = tempdir("symroot");
-        let outside = tempdir("symtarget");
+        let (_allowed, allowed) = tempdir("symroot");
+        let (_outside, outside) = tempdir("symtarget");
         let link = allowed.join("escape");
         #[cfg(unix)]
         std::os::unix::fs::symlink(&outside, &link).expect("symlink");
@@ -891,8 +927,8 @@ mod auth_tests {
 
     #[test]
     fn resolve_launch_cwd_prefers_cli_dir_over_env() {
-        let cli = tempdir("cli");
-        let env = tempdir("env");
+        let (_cli, cli) = tempdir("cli");
+        let (_env, env) = tempdir("env");
         let s = cli.to_string_lossy().into_owned();
         let resolved = resolve_launch_cwd(Some(&s), Some(env.clone()));
         assert_eq!(resolved.as_deref(), Some(cli.as_path()));
@@ -900,13 +936,13 @@ mod auth_tests {
 
     #[test]
     fn resolve_launch_cwd_falls_back_to_env_when_cli_missing() {
-        let env = tempdir("envonly");
+        let (_env, env) = tempdir("envonly");
         assert_eq!(resolve_launch_cwd(None, Some(env.clone())), Some(env));
     }
 
     #[test]
     fn resolve_launch_cwd_ignores_nonexistent_cli_dir() {
-        let env = tempdir("envfb");
+        let (_env, env) = tempdir("envfb");
         let resolved = resolve_launch_cwd(Some("/no/such/hylla/dir"), Some(env.clone()));
         assert_eq!(resolved, Some(env));
     }

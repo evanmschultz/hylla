@@ -856,6 +856,47 @@ fn the_modes_a_cut_ring_opens_in_cross_a_handover() {
     );
 }
 
+/// An update hands sessions over; a replay read after it at one width would
+/// erase the rows a narrower terminal wrapped, so the sizes travel too.
+#[test]
+fn the_sizes_a_replay_was_drawn_at_cross_a_handover() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let mut old = Daemon::start(&socket, None);
+    let open = Open {
+        cols: 30,
+        ..shell("sizes")
+    };
+    let mut client = Client::open(&socket, &open, TIMEOUT).expect("open");
+    client.send(b"echo narrow-$((1+1))\n").expect("send");
+    read_until(&mut client, "narrow-2");
+    client.resize(120, 24).expect("resize");
+    client.send(b"echo wide-$((2+1))\n").expect("send");
+    read_until(&mut client, "wide-3");
+    drop(client);
+    let sizes_of = || {
+        let attached = Client::attach(&socket, "sizes", TIMEOUT).expect("attach");
+        let replay = attached.replay().to_vec();
+        let sizes = attached.attached().sizes;
+        let wide = sizes.get(1).map_or(0, |s| s.at as usize).min(replay.len());
+        let parts = (
+            String::from_utf8_lossy(&replay[..wide]).contains("narrow-2"),
+            String::from_utf8_lossy(&replay[wide..]).contains("wide-3"),
+        );
+        (sizes.iter().map(|s| s.cols).collect::<Vec<_>>(), parts)
+    };
+    let before = sizes_of();
+
+    let new_pid = hand_over(&socket, 10_000).expect("the handover");
+    let _new = Adopted::new(new_pid);
+    old.handed_over();
+
+    assert_eq!(
+        (before, sizes_of()),
+        ((vec![30, 120], (true, true)), (vec![30, 120], (true, true)))
+    );
+}
+
 /// A shell that ends after the old daemon counted it but before the new one
 /// could watch it: its status must travel with it, or its exit code is lost.
 #[test]

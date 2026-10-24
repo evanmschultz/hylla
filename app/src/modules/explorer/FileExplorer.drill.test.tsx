@@ -752,6 +752,152 @@ describe("the phone's file search", () => {
   });
 });
 
+describe("filesystem changes after an empty listing has finished", () => {
+  it("shows a child from a late fs:changed event without refresh or a root change", async () => {
+    const disk = new FakeDisk({ [ROOT]: [] });
+    const reads: string[] = [];
+    mockIPC(
+      (cmd, args) => {
+        if (cmd === "fs_read_dir") {
+          reads.push((args as { path: string }).path);
+        }
+        const answer = disk.handle(cmd, args);
+        if (answer === undefined) throw new Error(`unexpected command ${cmd}`);
+        return answer;
+      },
+      { shouldMockEvents: true },
+    );
+    render(<FileExplorer rootPath={ROOT} drill onOpenFile={() => {}} />);
+
+    // This status is rendered only after the real tree publishes a loaded list.
+    expect((await screen.findByTestId("explorer-empty")).textContent).toBe(
+      "Empty folder",
+    );
+    expect(screen.queryByText("Loading…")).toBeNull();
+    expect(reads).toEqual([ROOT]);
+
+    vi.useFakeTimers();
+    try {
+      disk.folders[ROOT] = [file("late-child.txt")];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2100);
+      });
+      expect(screen.getByTestId("explorer-empty")).toBeTruthy();
+      expect(reads).toEqual([ROOT]);
+
+      // Native broadcasts this event with { paths }; an unrelated path must
+      // not refresh this folder, even when its external disk listing changed.
+      await act(async () => {
+        await emit("fs:changed", { paths: ["/unrelated/late-child.txt"] });
+      });
+      expect(screen.getByTestId("explorer-empty")).toBeTruthy();
+      expect(reads).toEqual([ROOT]);
+
+      await act(async () => {
+        await emit("fs:changed", { paths: [`${ROOT}/late-child.txt`] });
+      });
+      expect(reads).toEqual([ROOT, ROOT]);
+      expect(listed()).toEqual(["late-child.txt"]);
+      expect(screen.queryByTestId("explorer-empty")).toBeNull();
+      expect(folderName()).toBe("proj");
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("filesystem-watch failures stay visible outside active search", () => {
+  const failure = "The filesystem watch stopped while leaving app";
+
+  async function leaveAppWithWatchFailure() {
+    let rejectRelease: (() => void) | undefined;
+    let failRelease = false;
+    mockIPC(
+      (cmd, args) => {
+        const answer = DISK.handle(cmd, args);
+        if (cmd === "fs_watch_remove" && failRelease) {
+          failRelease = false;
+          const response = answer as {
+            outcomes: { status: string; message: string | null }[];
+          };
+          return new Promise((resolve) => {
+            rejectRelease = () =>
+              resolve({
+                outcomes: response.outcomes.map((outcome) => ({
+                  ...outcome,
+                  status: "terminal",
+                  message: failure,
+                })),
+              });
+          });
+        }
+        if (answer === undefined) throw new Error(`unexpected command ${cmd}`);
+        return answer;
+      },
+      { shouldMockEvents: true },
+    );
+    render(<FileExplorer rootPath={ROOT} drill onOpenFile={() => {}} />);
+    await shows(["docs", "src", "README.md"]);
+    tap("src");
+    await shows(["src/app", "src/lib", "src/main.ts"]);
+    tap("src/app");
+    await shows(["src/app/views", "src/app/App.tsx"]);
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    failRelease = true;
+    fireEvent.click(screen.getByRole("button", { name: "Up to src" }));
+    await shows(["src/app", "src/lib", "src/main.ts"]);
+    await waitFor(() => expect(rejectRelease).toBeTypeOf("function"));
+    return async () => {
+      await act(async () => rejectRelease?.());
+    };
+  }
+
+  function expectWatchAlert() {
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toBe(failure);
+    expect(alert.closest('[role="tree"]')).toBeNull();
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(folderName()).toBe("src");
+  }
+
+  it("shows a root watch failure while the reader is inside a loaded child", async () => {
+    const fail = await leaveAppWithWatchFailure();
+    await fail();
+    await waitFor(expectWatchAlert);
+  });
+
+  it("restores a watch failure after clearing or closing active search, including an open empty search", async () => {
+    const fail = await leaveAppWithWatchFailure();
+    const toggle = screen.getByRole("button", { name: "Search files" });
+    fireEvent.click(toggle);
+    const box = screen.getByRole("textbox", { name: "Search files" });
+    fireEvent.change(box, { target: { value: "main" } });
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-search-hit="main.ts"]'),
+      ).not.toBeNull(),
+    );
+    expect(screen.queryByRole("tree")).toBeNull();
+    await fail();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    await waitFor(expectWatchAlert);
+    expect(screen.getByRole("textbox", { name: "Search files" })).toBe(box);
+    expect((box as HTMLInputElement).value).toBe("");
+    expect(screen.getByRole("tree", { name: "Files in src" })).toBeTruthy();
+
+    fireEvent.change(box, { target: { value: "main" } });
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(screen.queryByRole("tree")).toBeNull();
+    fireEvent.click(toggle);
+    await waitFor(expectWatchAlert);
+    expect(screen.queryByRole("textbox", { name: "Search files" })).toBeNull();
+  });
+});
+
 describe("the desktop's file tree is unchanged", () => {
   it("a folder opens beneath itself and its neighbours stay", async () => {
     render(<FileExplorer rootPath={ROOT} onOpenFile={() => {}} />);

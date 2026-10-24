@@ -3,11 +3,12 @@
  * a desktop owes it. `FakeDesktop` is held to them in `desktopContract.test.ts`
  * and the real desktop's `/rpc` in `desktopContract.desktop-link.test.ts`, so
  * the fake can only answer what the desktop answers to these calls: the event
- * listener bookkeeping, listing and attaching a desktop terminal, the phone's
- * own terminal from open through resize, write, reattach and close, a terminal
- * that is gone, the launch directory, push registration, and an undeclared
- * command. A value the desktop chooses (an id, a pid, a connection number, how
- * many bytes a shell printed) is held to its type, never its value.
+ * listener bookkeeping, listing and attaching a desktop terminal, a terminal
+ * the phone starts, which is the desktop's like any other, from open through
+ * attach, resize, write and close, a terminal that is gone, the launch
+ * directory, push registration, and an undeclared command. A value the desktop
+ * chooses (an id, a pid, a connection number) is held to its type, never its
+ * value.
  */
 
 import { dialDesktop } from "@/mobile/desktopLink";
@@ -24,7 +25,7 @@ const NO_LISTENER = 987_654;
 const PUSH_TOKEN =
   "A1B2C3D4E5F60718293A4B5C6D7E8F90A1B2C3D4E5F60718293A4B5C6D7E8F90";
 
-/** The phone's own terminal: the size it opens at, and the size it moves to. */
+/** A terminal the phone starts: the size it opens at, and the size it moves to. */
 const OPENED = { cols: 80, rows: 24 };
 const RESIZED = { cols: 100, rows: 30 };
 
@@ -115,42 +116,52 @@ export async function runContract(
       blocks: false,
       shell: "/bin/sh",
       replayRingBytes: 65_536,
-      onData: new Channel(),
-      onExit: new Channel(),
+      device: "contract phone",
     }),
   );
-  contract.open = "ok" in opened ? { ok: Number.isInteger(opened.ok) } : opened;
-  const own = "ok" in opened ? Number(opened.ok) : GONE_PTY;
+  contract.open = integers(opened, ["id", "shellPid"]);
+  const started =
+    "ok" in opened && opened.ok !== null && typeof opened.ok === "object"
+      ? Number((opened.ok as { id: unknown }).id)
+      : GONE_PTY;
+  // Typed into only once this link attaches it, as every terminal is. The
+  // id is the desktop's to choose; only where it appears is the contract.
+  const unattached = await outcome(
+    rpc.invoke("pty_write", new Uint8Array([0x61]), {
+      headers: { "x-pty-id": String(started) },
+    }),
+  );
+  contract.writeUnattached =
+    "err" in unattached
+      ? {
+          err: unattached.err
+            .split(`terminal ${started} `)
+            .join("terminal <started> "),
+        }
+      : unattached;
+  contract.attachStarted = integers(
+    await outcome(
+      rpc.invoke("remote_pty_attach", {
+        id: started,
+        device: "contract phone",
+        onData: new Channel(),
+      }),
+    ),
+    ["connection"],
+  );
   contract.resize = await outcome(
-    rpc.invoke("pty_resize", { id: own, ...RESIZED }),
+    rpc.invoke("pty_resize", { id: started, ...RESIZED }),
   );
   contract.write = await outcome(
     rpc.invoke("pty_write", new Uint8Array([0x61]), {
-      headers: { "x-pty-id": String(own) },
+      headers: { "x-pty-id": String(started) },
     }),
   );
-  contract.reattach = integers(
-    await outcome(
-      rpc.invoke("remote_pty_reattach", {
-        id: own,
-        onData: new Channel(),
-        onExit: new Channel(),
-      }),
-    ),
-    ["replayBytes"],
-  );
-  contract.close = await outcome(rpc.invoke("pty_close", { id: own }));
+  contract.close = await outcome(rpc.invoke("pty_close", { id: started }));
 
   contract.writeGone = await outcome(
     rpc.invoke("pty_write", new Uint8Array([0x61]), {
       headers: { "x-pty-id": String(GONE_PTY) },
-    }),
-  );
-  contract.reattachGone = await outcome(
-    rpc.invoke("remote_pty_reattach", {
-      id: GONE_PTY,
-      onData: new Channel(),
-      onExit: new Channel(),
     }),
   );
   contract.closeGone = await outcome(rpc.invoke("pty_close", { id: GONE_PTY }));
@@ -183,24 +194,18 @@ export const CONTRACT: Record<string, Outcome> = {
   attach: {
     ok: { cols: 80, rows: 24, typingWaitLimitMs: 10_000, connection: true },
   },
-  open: { ok: true },
+  open: { ok: { id: true, shellPid: true } },
+  writeUnattached: {
+    err: "pty_write: terminal <started> is not attached on this link; a phone reaches a terminal by attaching it",
+  },
+  attachStarted: {
+    ok: { ...OPENED, typingWaitLimitMs: 10_000, connection: true },
+  },
   resize: { ok: null },
   write: { ok: null },
-  reattach: {
-    ok: {
-      ...RESIZED,
-      replayed: "full",
-      replayBytes: true,
-      exited: null,
-      lost: null,
-    },
-  },
   close: { ok: null },
   writeGone: {
     err: `pty-gone: pty_write: terminal ${GONE_PTY} is gone; the desktop no longer has it`,
-  },
-  reattachGone: {
-    err: `pty-gone: remote_pty_reattach: terminal ${GONE_PTY} is gone; the desktop no longer has it`,
   },
   closeGone: { ok: null },
   launchDir: { ok: "/work" },

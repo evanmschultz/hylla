@@ -1,5 +1,7 @@
-import { expect, type Page, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, test } from "./strict-page";
+import { noticesUndeclared } from "./tauri-shell-bridge";
 
 /**
  * Settings > Trusted folders against the LIVE devserver: a decision stored in
@@ -18,96 +20,101 @@ import { collectBrowserErrors } from "./console-collectors";
 const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
 
 async function installTauriMock(page: Page): Promise<void> {
-  await page.addInitScript((backend: string) => {
-    const w = window as unknown as {
-      __TAURI_INTERNALS__?: Record<string, unknown>;
-      __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
-    };
-    w.__TAURI_INTERNALS__ = w.__TAURI_INTERNALS__ ?? {};
-    w.__TAURI_EVENT_PLUGIN_INTERNALS__ =
-      w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
-    w.__TAURI_INTERNALS__.metadata = {
-      currentWindow: { label: "settings" },
-      currentWebview: { windowLabel: "settings", label: "settings" },
-    };
-    const base = `http://${backend}`;
-    const callbacks = new Map<number, (data: unknown) => unknown>();
-    w.__TAURI_INTERNALS__.invoke = async (
-      cmd: string,
-      payload?: Record<string, unknown>,
-    ) => {
-      switch (cmd) {
-        case "hylla_trust_list": {
-          const res = await fetch(`${base}/trust_list`);
-          if (!res.ok) throw `${res.status} ${await res.text()}`;
-          const rows = (await res.json()) as {
-            path: string;
-            kind: string;
-            decision: string;
-            decided_at: number;
-          }[];
-          return {
-            items: rows.map((r) => ({
-              ...r,
-              decided_at: new Date(r.decided_at * 1000)
-                .toISOString()
-                .replace(/\.\d{3}Z$/, "Z"),
-            })),
-            truncated: false,
-          };
+  await page.addInitScript(
+    ({ backend, notices }) => {
+      const w = window as unknown as {
+        __TAURI_INTERNALS__?: Record<string, unknown>;
+        __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
+      };
+      w.__TAURI_INTERNALS__ = w.__TAURI_INTERNALS__ ?? {};
+      w.__TAURI_EVENT_PLUGIN_INTERNALS__ =
+        w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
+      w.__TAURI_INTERNALS__.metadata = {
+        currentWindow: { label: "settings" },
+        currentWebview: { windowLabel: "settings", label: "settings" },
+      };
+      const base = `http://${backend}`;
+      const callbacks = new Map<number, (data: unknown) => unknown>();
+      w.__TAURI_INTERNALS__.invoke = async (
+        cmd: string,
+        payload?: Record<string, unknown>,
+      ) => {
+        switch (cmd) {
+          case "hylla_notices_get":
+            return notices;
+          case "hylla_trust_list": {
+            const res = await fetch(`${base}/trust_list`);
+            if (!res.ok) throw `${res.status} ${await res.text()}`;
+            const rows = (await res.json()) as {
+              path: string;
+              kind: string;
+              decision: string;
+              decided_at: number;
+            }[];
+            return {
+              items: rows.map((r) => ({
+                ...r,
+                decided_at: new Date(r.decided_at * 1000)
+                  .toISOString()
+                  .replace(/\.\d{3}Z$/, "Z"),
+              })),
+              truncated: false,
+            };
+          }
+          case "hylla_trust_revoke": {
+            const res = await fetch(`${base}/trust_revoke`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ path: payload?.path }),
+            });
+            if (!res.ok) throw `${res.status} ${await res.text()}`;
+            return res.json();
+          }
+          // The files below the folders: the route's own shape is the
+          // command's, so both pass straight through.
+          case "hylla_file_trust_list": {
+            const res = await fetch(`${base}/file_trust_list`);
+            if (!res.ok) throw `${res.status} ${await res.text()}`;
+            return res.json();
+          }
+          case "hylla_file_trust_revoke": {
+            const res = await fetch(`${base}/file_trust_revoke`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ path: payload?.path }),
+            });
+            if (!res.ok) throw `${res.status} ${await res.text()}`;
+            return res.json();
+          }
+          // General, where Settings opens, lists these on mount.
+          case "hylla_app_store_entries":
+          case "pty_list_shells":
+          case "wsl_list_distros":
+            return [];
+          default:
+            return null;
         }
-        case "hylla_trust_revoke": {
-          const res = await fetch(`${base}/trust_revoke`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ path: payload?.path }),
-          });
-          if (!res.ok) throw `${res.status} ${await res.text()}`;
-          return res.json();
-        }
-        // The files below the folders: the route's own shape is the
-        // command's, so both pass straight through.
-        case "hylla_file_trust_list": {
-          const res = await fetch(`${base}/file_trust_list`);
-          if (!res.ok) throw `${res.status} ${await res.text()}`;
-          return res.json();
-        }
-        case "hylla_file_trust_revoke": {
-          const res = await fetch(`${base}/file_trust_revoke`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ path: payload?.path }),
-          });
-          if (!res.ok) throw `${res.status} ${await res.text()}`;
-          return res.json();
-        }
-        // General, where Settings opens, lists these on mount.
-        case "hylla_app_store_entries":
-        case "pty_list_shells":
-        case "wsl_list_distros":
-          return [];
-        default:
-          return null;
-      }
-    };
-    w.__TAURI_INTERNALS__.transformCallback = (
-      cb?: (data: unknown) => unknown,
-      once = false,
-    ) => {
-      const id = Math.floor(Math.random() * 2 ** 31);
-      callbacks.set(id, (data: unknown) => {
-        if (once) callbacks.delete(id);
-        return cb?.(data);
-      });
-      return id;
-    };
-    w.__TAURI_INTERNALS__.unregisterCallback = (id: number) =>
-      callbacks.delete(id);
-    w.__TAURI_INTERNALS__.runCallback = (id: number, data: unknown) =>
-      callbacks.get(id)?.(data);
-    w.__TAURI_INTERNALS__.callbacks = callbacks;
-    w.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener = () => {};
-  }, BACKEND);
+      };
+      w.__TAURI_INTERNALS__.transformCallback = (
+        cb?: (data: unknown) => unknown,
+        once = false,
+      ) => {
+        const id = Math.floor(Math.random() * 2 ** 31);
+        callbacks.set(id, (data: unknown) => {
+          if (once) callbacks.delete(id);
+          return cb?.(data);
+        });
+        return id;
+      };
+      w.__TAURI_INTERNALS__.unregisterCallback = (id: number) =>
+        callbacks.delete(id);
+      w.__TAURI_INTERNALS__.runCallback = (id: number, data: unknown) =>
+        callbacks.get(id)?.(data);
+      w.__TAURI_INTERNALS__.callbacks = callbacks;
+      w.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener = () => {};
+    },
+    { backend: BACKEND, notices: noticesUndeclared() },
+  );
 }
 
 test.describe("Settings > Trusted folders (live devserver, 3 viewports)", () => {
@@ -122,11 +129,8 @@ test.describe("Settings > Trusted folders (live devserver, 3 viewports)", () => 
     await expect(general).toHaveAttribute("aria-selected", "true", {
       timeout: 30_000,
     });
-    // Inter swaps in (`font-display: swap`) wider than the fallback, and at
-    // 375 px that adds a tab row. Measure the settled layout, and all of it in
-    // one frame, so header and tabs come from the same layout pass.
+    // Header and tabs must come from the same settled layout pass.
     const layout = await page.evaluate(async () => {
-      await document.fonts.load('11.5px "Inter Variable"');
       await document.fonts.ready;
       const rect = (el: Element | null) => {
         const r = el?.getBoundingClientRect();

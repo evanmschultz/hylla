@@ -24,7 +24,7 @@ const CODE_LANGUAGES: [&str; 5] = ["rust", "python", "typescript", "javascript",
 fn emitted_kinds() -> BTreeMap<String, BTreeSet<String>> {
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for path in fixture_files().keys() {
-        let full = format!("{FIXTURE_DIR}/{path}");
+        let full = format!("{}/{path}", fixture_dir());
         let opened = bage::inspect::open_file(&full)
             .unwrap_or_else(|e| panic!("setup: bage opens fixture file {path}: {e:?}"));
         if !CODE_LANGUAGES.contains(&opened.lang.name()) {

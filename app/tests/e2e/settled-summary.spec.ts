@@ -160,6 +160,7 @@ function isClaimant(disposition: Disposition): disposition is Claimant {
  */
 const LEDGER: Readonly<Record<string, Disposition>> = {
   "README.md": "not-readiness",
+  "a11y-exit-focus.spec.ts": "not-readiness",
   "a11y-ipc.ts": "not-readiness",
   "a11y-phone.spec.ts": "not-readiness",
   "a11y-scan.ts": "not-readiness",
@@ -225,15 +226,20 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "client-routes.spec.ts": "not-readiness",
   "concept-groups.spec.ts": "not-readiness",
   "concept-pane.spec.ts": "not-readiness",
+  "concept-summary-missing.spec.ts": "not-readiness",
   "console-collectors.ts": "not-readiness",
   "console-errors.spec.ts": "not-readiness",
   "corpus-scope.ts": "not-readiness",
   "cors.spec.ts": "not-readiness",
   "entry-head.ts": "not-readiness",
+  "explorer-bridge-error.spec.ts": "not-readiness",
   "fake-keyboard.ts": "not-readiness",
   "fixtures/embedding-declaration.json": "not-readiness",
   "fixtures/make-ask-first.py": "not-readiness",
   "fixtures/make-twelve-pages.py": "not-readiness",
+  "fixtures/reload-control.html": "not-readiness",
+  // Builds a PDF naming the standard 14 fonts; it reads no renderer state.
+  "fixtures/standard14Pdf.ts": "not-readiness",
   "fixtures/twelve-pages.pdf": "not-readiness",
   "fold-bars.ts": "not-readiness",
   "fonts.spec.ts": "not-readiness",
@@ -260,12 +266,15 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "kanban.spec.ts": "not-readiness",
   "keyring-toast.spec.ts": "not-readiness",
   "launch-command-dialog.spec.ts": "not-readiness",
+  "listen-refused.spec.ts": "not-readiness",
   "mount/boardFinder.tsx": "not-readiness",
   // Mounts a card's files with a stand-in desk; it reads no renderer state.
   "mount/cardFiles.tsx": "not-readiness",
   "mount/cardThread.tsx": "not-readiness",
   "mount/compose.tsx": "not-readiness",
   "mount/editorProbe.tsx": "not-readiness",
+  "mount/explorerBridgeError.html": "not-readiness",
+  "mount/explorerBridgeError.tsx": "not-readiness",
   "mount/keyboardBar.tsx": "not-readiness",
   // Mounts the markup sheet over a real PDF; it reads no renderer state.
   "mount/markupSheet.tsx": "not-readiness",
@@ -349,6 +358,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   // Its `ready` is `document.fonts.ready`, never the graph renderer.
   "status-bar-path.spec.ts": "not-readiness",
   "steady.ts": "not-readiness",
+  "strict-page.ts": "not-readiness",
+  "tauri-shell-bridge.spec.ts": "not-readiness",
   "tauri-shell-bridge.ts": "not-readiness",
   "tauri-stub.ts": "not-readiness",
   "text-roles.spec.ts": "not-readiness",
@@ -358,6 +369,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "typed-line.ts": "not-readiness",
   // Presses a view's Minimize or To sidebar; it reads no renderer state.
   "view-dock.ts": "not-readiness",
+  "vite-warm-entry.spec.ts": "not-readiness",
   "work-writes.ts": "not-readiness",
   "zoom.spec.ts": "not-readiness",
 };

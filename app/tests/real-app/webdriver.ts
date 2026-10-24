@@ -5,6 +5,8 @@
  */
 
 import { existsSync, readFileSync, rmSync } from "node:fs";
+import { FixtureBoundExpired, isFixtureBoundExpiry } from "../fixture-bound";
+import { KEYSTROKE_SCRIPT } from "./keystroke";
 
 /** The W3C name of an element reference in a reply. */
 const ELEMENT = "element-6066-11e4-a52e-4f735466cecf";
@@ -20,6 +22,22 @@ const REQUEST_MS = 30_000;
  */
 export const OPEN_PALETTE =
   '[role="dialog"][data-state="open"] input[placeholder^="Type a command"]';
+
+/** A point in the page's CSS pixels, with the pixel ratio AppKit scales by. */
+export type PagePoint = { x: number; y: number; dpr: number };
+
+export class WebDriverProtocolError extends Error {
+  constructor(
+    readonly code: string,
+    readonly status: number,
+    readonly method: string,
+    readonly route: string,
+    readonly protocolMessage: string,
+  ) {
+    super(`${method} ${route} → ${status}: ${code}: ${protocolMessage}`);
+    this.name = "WebDriverProtocolError";
+  }
+}
 
 export class WebDriver {
   private constructor(
@@ -128,6 +146,40 @@ export class WebDriver {
     );
   }
 
+  /**
+   * A click by AppKit's own mouse at the centre of `element`, scrolled into
+   * view first as a WebDriver click scrolls it. The driver's own click calls
+   * the element's `click()` and sends no press, so a control that acts on the
+   * press, as a Radix menu trigger does, never sees it. `report` is as for
+   * `nativeInput`.
+   */
+  async nativeClick(report: string, element: string): Promise<void> {
+    const at = await this.run<PagePoint | null>(
+      `const e = arguments[0];
+       e.scrollIntoView({ block: "center", inline: "center" });
+       const r = e.getBoundingClientRect();
+       return r.width === 0 || r.height === 0 ? null
+         : { x: r.left + r.width / 2, y: r.top + r.height / 2, dpr: window.devicePixelRatio };`,
+      { [ELEMENT]: element },
+    );
+    if (at === null)
+      throw new Error(`native click: element ${element} has no box`);
+    await this.nativeClickAt(report, at);
+  }
+
+  /** A click by AppKit's own mouse at `at`: the press, then the release. */
+  async nativeClickAt(report: string, at: PagePoint): Promise<void> {
+    for (const phase of ["down", "up"] as const) {
+      await this.nativeInput(report, {
+        kind: "left_mouse",
+        phase,
+        x: at.x,
+        y: at.y,
+        device_pixel_ratio: at.dpr,
+      });
+    }
+  }
+
   /** How long a script may run before the driver gives up on its answer. */
   async scriptTimeout(ms: number): Promise<void> {
     await call(this.base, "POST", `/session/${this.id}/timeouts`, {
@@ -137,13 +189,76 @@ export class WebDriver {
 
   /** The first element matching a CSS selector, or null. */
   async find(css: string): Promise<string | null> {
-    const res = await raw(this.base, "POST", `/session/${this.id}/element`, {
-      using: "css selector",
-      value: css,
-    });
-    if (res.status === 404) return null;
-    const value = res.value as Record<string, string>;
-    return value[ELEMENT] ?? null;
+    let value: unknown;
+    try {
+      value = await call(this.base, "POST", `/session/${this.id}/element`, {
+        using: "css selector",
+        value: css,
+      });
+    } catch (error) {
+      if (
+        error instanceof WebDriverProtocolError &&
+        error.code === "no such element"
+      )
+        return null;
+      throw error;
+    }
+    if (
+      typeof value !== "object" ||
+      value === null ||
+      !(ELEMENT in value) ||
+      typeof value[ELEMENT] !== "string" ||
+      value[ELEMENT] === ""
+    ) {
+      throw new Error(
+        `malformed WebDriver element reply: ${JSON.stringify(value)}`,
+      );
+    }
+    return value[ELEMENT];
+  }
+
+  /** Navigation only: a detached target is reacquired, never a write retried. */
+  async findAndClick(
+    what: string,
+    find: () => Promise<string | null>,
+    afterFind?: (element: string) => Promise<void>,
+  ): Promise<void> {
+    const deadline = Date.now() + 30_000;
+    let prepared = false;
+    for (;;) {
+      let element: string | null;
+      try {
+        element = await find();
+      } catch (error) {
+        if (
+          !(error instanceof WebDriverProtocolError) ||
+          error.code !== "stale element reference"
+        )
+          throw error;
+        element = null;
+      }
+      if (element !== null) {
+        // Preconditions must fail the caller, even if they throw a stale error.
+        if (!prepared) {
+          prepared = true;
+          await afterFind?.(element);
+        }
+        try {
+          await this.click(element);
+          return;
+        } catch (error) {
+          if (
+            !(error instanceof WebDriverProtocolError) ||
+            error.code !== "stale element reference"
+          )
+            throw error;
+        }
+      }
+      if (Date.now() > deadline) {
+        throw new FixtureBoundExpired(`${what}: not within 30000 ms`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
   }
 
   /** A click as WebDriver makes one: at the element's centre. */
@@ -154,6 +269,28 @@ export class WebDriver {
       `/session/${this.id}/element/${element}/click`,
       {},
     );
+  }
+
+  async wheel(x: number, y: number, deltaY: number): Promise<void> {
+    await call(this.base, "POST", `/session/${this.id}/actions`, {
+      actions: [
+        {
+          type: "wheel",
+          id: "history",
+          actions: [
+            {
+              type: "scroll",
+              origin: "viewport",
+              x,
+              y,
+              deltaX: 0,
+              deltaY,
+              duration: 200,
+            },
+          ],
+        },
+      ],
+    });
   }
 
   /** One key pressed and let go, as the keyboard sends it: `` is Escape. */
@@ -175,21 +312,13 @@ export class WebDriver {
   /**
    * Types `text` into whatever has focus, key by key, as a person does.
    * Element Send Keys also scrolls its element into view after typing, which
-   * hides what the page itself does with the scroll as text is typed.
+   * hides what the page itself does with the scroll as text is typed. Not the
+   * driver's key actions: they send the text even after the page cancelled
+   * the keydown, so a terminal, which writes from the keydown, would take
+   * every character twice (`keystroke.ts`).
    */
   async keys(text: string): Promise<void> {
-    await call(this.base, "POST", `/session/${this.id}/actions`, {
-      actions: [
-        {
-          type: "key",
-          id: "keyboard",
-          actions: [...text].flatMap((key) => [
-            { type: "keyDown", value: key },
-            { type: "keyUp", value: key },
-          ]),
-        },
-      ],
-    });
+    await this.run(KEYSTROKE_SCRIPT, text);
   }
 
   /** Types `text` into an element, as WebDriver's Element Send Keys does. */
@@ -328,7 +457,12 @@ export class WebDriver {
     );
   }
 
-  /** Polls `check` until it returns a value that is not null, or throws. */
+  /**
+   * Polls `check` until it returns a value that is not null, or throws. Its
+   * deadline is a bound expiry only when nothing but the clock failed it: a
+   * last error of the check's own is a wrong value, and the gate never re-runs
+   * one (`xtask/src/gate_flakes.rs`).
+   */
   async until<T>(
     what: string,
     check: () => Promise<T | null>,
@@ -344,8 +478,12 @@ export class WebDriver {
         last = e;
       }
       if (Date.now() > deadline) {
+        if (last === null || isFixtureBoundExpiry(last))
+          throw new FixtureBoundExpired(`${what}: not within ${ms} ms`, {
+            cause: last ?? undefined,
+          });
         throw new Error(
-          `${what}: not within ${ms} ms${last ? ` (last error: ${String(last)})` : ""}`,
+          `${what}: not within ${ms} ms (last error: ${String(last)})`,
         );
       }
       await new Promise((r) => setTimeout(r, 250));
@@ -359,18 +497,38 @@ async function raw(
   path: string,
   body?: unknown,
 ): Promise<{ status: number; value: unknown }> {
-  const res = await fetch(`${base}${path}`, {
-    method,
-    headers: { "content-type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(REQUEST_MS),
-  });
-  const text = await res.text();
+  let res: Response;
+  let text: string;
+  try {
+    res = await fetch(`${base}${path}`, {
+      method,
+      headers: { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(REQUEST_MS),
+    });
+    text = await res.text();
+  } catch (cause) {
+    // Only this request's own deadline is a bound expiry; a refused connection
+    // is what a dead app gives, and stays real.
+    if (cause instanceof DOMException && cause.name === "TimeoutError")
+      throw new FixtureBoundExpired(
+        `${method} ${path}: WebDriver request failed`,
+        { cause },
+      );
+    throw new Error(`${method} ${path}: WebDriver request failed`, { cause });
+  }
   let parsed: { value?: unknown } = {};
   try {
     parsed = text ? JSON.parse(text) : {};
-  } catch {
-    throw new Error(`${method} ${path}: not JSON (${res.status}): ${text}`);
+  } catch (cause) {
+    throw new Error(`${method} ${path}: not JSON (${res.status}): ${text}`, {
+      cause,
+    });
+  }
+  if (typeof parsed !== "object" || parsed === null || !("value" in parsed)) {
+    throw new Error(
+      `${method} ${path}: malformed WebDriver reply (${res.status})`,
+    );
   }
   return { status: res.status, value: parsed.value };
 }
@@ -383,7 +541,25 @@ async function call(
 ): Promise<unknown> {
   const { status, value } = await raw(base, method, path, body);
   if (status >= 400) {
-    throw new Error(`${method} ${path} → ${status}: ${JSON.stringify(value)}`);
+    if (
+      typeof value !== "object" ||
+      value === null ||
+      !("error" in value) ||
+      typeof value.error !== "string" ||
+      !("message" in value) ||
+      typeof value.message !== "string"
+    ) {
+      throw new Error(
+        `${method} ${path}: malformed WebDriver error (${status})`,
+      );
+    }
+    throw new WebDriverProtocolError(
+      value.error,
+      status,
+      method,
+      path,
+      value.message,
+    );
   }
   return value;
 }

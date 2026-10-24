@@ -1,13 +1,8 @@
-import {
-  expect,
-  type Locator,
-  type Page,
-  type TestInfo,
-  test,
-} from "@playwright/test";
+import type { Locator, Page, TestInfo } from "@playwright/test";
 import { BACKEND, SETTINGS_ROUTES } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
 import { picture } from "./picture";
+import { expect, test } from "./strict-page";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 
 /**
@@ -80,6 +75,7 @@ async function bar(
   page: Page,
   options: { autocorrect?: boolean } = {},
 ): Promise<Locator> {
+  await installTauriShellBridge(page, BACKEND, SETTINGS_ROUTES);
   await page.goto("/kanban.html", { waitUntil: "load" });
   await page.addScriptTag({
     type: "module",

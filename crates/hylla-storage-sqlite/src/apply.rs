@@ -1332,7 +1332,7 @@ fn reject_corpus_scope_working_band(cs: &ChangeSet) -> Result<(), SqliteError> {
 /// before this, `apply_cas(Structural)` minted working NODES at ANY caller band
 /// (executed: a RETIRED band `< session` whose `committed(N+1)` mapping already
 /// exists, so promote conflicts and reconcile deletes it — P3; and a LEAPFROG
-/// band `> session` — P7). The `max(_, 1)` clamp matches [`derive_new_snapshot`]
+/// band `> session` — P7). The `max(_, 1)` clamp matches `crate::advance::derive_new_snapshot`
 /// so a band-0/no-committed-content artifact authorizes exactly band 1 (a real
 /// working row), never band 0's fake-committed `working(0,1) == 1`. Corpus scope
 /// is already rejected pre-txn ([`reject_corpus_scope_working_band`]), so a
@@ -3873,7 +3873,7 @@ fn reject_stale_landing(
     branch: &str,
     cs: &ChangeSet,
 ) -> Result<(), SqliteError> {
-    let high = crate::reads::scope_high_water(tx, scope_kind, artifact_id, branch)?;
+    let high = crate::reads::scope_high_water(tx, scope_kind, artifact_id, branch, None)?;
     let landing = |window: SnapshotWindow| window.version_end.unwrap_or(window.version_start);
     let lowest = cs
         .nodes
@@ -5493,6 +5493,111 @@ mod tests {
             rows,
             "only the scope holding rows reads each node's open window"
         );
+    }
+
+    /// Only the high-water component of a fixed-size card-shaped forward CAS
+    /// must stay flat as node and edge history grows, not the whole write.
+    #[tokio::test]
+    async fn forward_card_cas_high_water_vm_cost_is_flat_with_history() {
+        use crate::reads::HIGH_WATER_SQL;
+        use rusqlite::StatementStatus::{FullscanStep, Run, VmStep};
+
+        let mut baseline = None;
+        for count in [16, 256, 4096] {
+            let storage = store().await;
+            for version in [1, 2] {
+                storage
+                    .apply(chain_on(&artifact(), version, count, "history"))
+                    .await
+                    .expect("seed open and closed node and edge history");
+            }
+            let mut card = node_at(3);
+            card.core.id = NodeIdBuilder::new(&artifact()).segment("card").build();
+            card.core.kind = "work.Card".into();
+            card.core.name = "card".into();
+            card.core.content = Some(
+                r#"{"title":"A card","body":"Fixed payload","column":"ready","owner":"builder"}"#
+                    .to_owned(),
+            );
+            let mut edge = edge_at("parent", 3, None);
+            edge.from = card.core.id.clone();
+            edge.to = NodeIdBuilder::new(&artifact()).segment("n0").build();
+            let cs = ChangeSet {
+                scope: card.core.scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![card.clone()],
+                edges: vec![edge],
+            };
+            {
+                let conn = storage.conn.connection().await;
+                for sql in HIGH_WATER_SQL {
+                    let stmt = conn.prepare_cached(sql).expect("cached high-water SQL");
+                    for status in [Run, VmStep, FullscanStep] {
+                        stmt.reset_status(status);
+                        assert_eq!(stmt.get_status(status), 0);
+                    }
+                }
+            }
+            let report = storage
+                .apply_cas_forward(
+                    cs,
+                    CasExpectation {
+                        node_id: card.core.id.clone(),
+                        expected_version_start: card.version.version_start,
+                        intent: CasIntent::InitializeContent {
+                            expected: InitializeContentExpected::Missing,
+                        },
+                    },
+                )
+                .await
+                .expect("card-shaped forward CAS lands");
+            let mut vm_steps = 0;
+            for sql in HIGH_WATER_SQL {
+                assert_eq!(
+                    cached_runs(&storage, sql).await,
+                    1,
+                    "history={count}: actual forward write must run each cached aggregate"
+                );
+                let conn = storage.conn.connection().await;
+                let stmt = conn.prepare_cached(sql).expect("same cached aggregate");
+                let steps = stmt.get_status(VmStep);
+                assert!(steps > 0, "history={count}: aggregate must execute");
+                vm_steps += steps;
+                assert_eq!(stmt.get_status(FullscanStep), 0, "history={count}");
+            }
+            assert_eq!(
+                vm_steps,
+                *baseline.get_or_insert(vm_steps),
+                "history={count}"
+            );
+            assert_eq!((report.nodes_written, report.edges_written), (1, 1));
+            assert_eq!(
+                storage
+                    .get_node(&card.core.scope, &card.core.id)
+                    .await
+                    .expect("persisted card"),
+                card
+            );
+            let mut rows = storage
+                .conn
+                .query(
+                    "SELECT to_id, version_start, version_end FROM edges WHERE from_id = ?1",
+                    [card.core.id.as_str()],
+                )
+                .await
+                .expect("persisted card edge");
+            let row = rows.next().await.unwrap().expect("edge written");
+            assert_eq!(
+                row.get::<String>(0).unwrap(),
+                NodeIdBuilder::new(&artifact())
+                    .segment("n0")
+                    .build()
+                    .as_str()
+            );
+            assert_eq!(row.get::<i64>(1).unwrap(), 3);
+            assert_eq!(row.get::<Option<i64>>(2).unwrap(), None);
+            assert!(rows.next().await.unwrap().is_none());
+        }
     }
 
     /// Every line of SQLite's plan for `sql`.

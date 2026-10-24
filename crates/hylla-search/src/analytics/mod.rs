@@ -1,9 +1,9 @@
 //! Graphify-parity analytics: global degree/centrality ranking
-//! ([`god_nodes`]), [`shortest_path`] lookup, one-call multi-hop
-//! [`neighbourhood`] subgraphs, whole-scope [`graph_stats`], concept groups
+//! ([`god_nodes()`]), [`shortest_path()`] lookup, one-call multi-hop
+//! [`neighbourhood()`] subgraphs, whole-scope [`graph_stats`], concept groups
 //! ([`get_concept_group`] — a concept plus its `expresses` members, NOT
 //! topological detection), the weighted graph projection
-//! ([`community_projection`]) and the topological detection run over it
+//! ([`community_projection()`]) and the topological detection run over it
 //! ([`communities()`]).
 //!
 //! Each submodule is a thin function over

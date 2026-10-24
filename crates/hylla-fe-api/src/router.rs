@@ -5,7 +5,7 @@
 //! Adapter-free by construction: the host hands in an `Arc<dyn FeApi>` and a
 //! `SettingsDb`, so this module never names a storage adapter. Transport policy
 //! that is the host's — bind address, CORS — stays with the host and wraps the
-//! returned [`Router`].
+//! returned [`Router`](axum::Router).
 //!
 //! `TrustKind` / `TrustDecision` / `OutputMode` / `ApiAuthMode` carry NO serde
 //! derives, so the wire uses lowercase string tokens mapped here; an unknown
@@ -40,10 +40,10 @@ use tokio::sync::Mutex;
 use crate::{
     ArchivedLaneRequest, ArtifactSummary, BoardColumnRequest, BoardTagRequest, CardAnswerRequest,
     CardArchiveRequest, CardChangeOutcome, CardDeleteOutcome, CardDeleteRequest, CardEditRequest,
-    CardMoveRequest, CardPinRequest, CardReparentRequest, CardStyleRequest, EnrichmentCoverage,
-    FeApi, FeError, GraphView, GraphViewQuery, IngestRequest, IngestSummary, KanbanBoard,
-    KanbanCardVersion, KanbanColumn, NodeDetail, SearchRequest, SubCardsRequest, WorkflowEvent,
-    WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest,
+    CardMoveOutcome, CardMoveRequest, CardPinRequest, CardReparentRequest, CardStyleRequest,
+    EnrichmentCoverage, FeApi, FeError, GraphView, GraphViewQuery, IngestRequest, IngestSummary,
+    KanbanBoard, KanbanCardVersion, KanbanColumn, NodeDetail, SearchRequest, SubCardsRequest,
+    WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest,
     card_answer::{CardAnswerError, CardAnswerRunner},
     parse_node_id,
     work_board::{
@@ -721,7 +721,9 @@ fn links_refused(e: crate::links::LinksError) -> SettingsHttpError {
     use crate::links::LinksError as E;
     match e {
         E::NotACard { .. } => SettingsHttpError::NotFound(e.to_string()),
-        E::EmptyPage | E::BadCursor { .. } => SettingsHttpError::Bad(e.to_string()),
+        E::EmptyPage | E::BadCursor { .. } | E::NoCardChosen => {
+            SettingsHttpError::Bad(e.to_string())
+        }
         // A declared frame the reader can widen, never a server fault.
         E::PageTooSmall { .. } => SettingsHttpError::Conflict(e.to_string()),
         E::Settings(inner) => SettingsHttpError::Settings(inner),
@@ -1075,7 +1077,7 @@ fn board_person(state: &RouterState) -> Result<hylla_work::Author, SettingsHttpE
 async fn card_move_route(
     State(state): State<RouterState>,
     WireJson(req): WireJson<CardMoveRequest>,
-) -> Result<Json<CardChangeOutcome>, SettingsHttpError> {
+) -> Result<Json<CardMoveOutcome>, SettingsHttpError> {
     let person = board_person(&state)?;
     Ok(Json(
         kanban_card_move(
@@ -1839,6 +1841,10 @@ impl From<CardChangeError> for SettingsHttpError {
             CardChangeError::Link(inner) => {
                 SettingsHttpError::Bad(crate::card_write::card_write_refusal(&inner).error)
             }
+            CardChangeError::Recipients(inner) => {
+                SettingsHttpError::Bad(crate::card_write::recipient_refusal(&inner).error)
+            }
+            CardChangeError::RecipientsWithText => SettingsHttpError::Bad(e.to_string()),
             CardChangeError::Refused(_) | CardChangeError::NotApproved(_) => {
                 SettingsHttpError::Bad(e.to_string())
             }
@@ -5065,6 +5071,164 @@ mod tests {
         assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
     }
 
+    #[tokio::test]
+    async fn card_move_wire_reports_actor_and_change_without_losing_card_fields() {
+        let settings = SettingsDb::open_in_memory().await.unwrap();
+        settings.seed_default_harness_profiles().await.unwrap();
+        settings.vocab_column_declare("todo", 1000).await.unwrap();
+        settings.vocab_column_declare("done", 1010).await.unwrap();
+        let store = Arc::new(SqliteStorage::open_in_memory().await.unwrap());
+        let work = WorkGraph::from_storage(store.clone()).await.unwrap();
+        let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
+        let card = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "move-wire".into(),
+                    author: hylla_work::Author::new("creator").unwrap(),
+                    title: "Keep this title".into(),
+                    column: "todo".into(),
+                    body: "Keep this body".into(),
+                    to: Vec::new(),
+                },
+                &cols,
+            )
+            .await
+            .unwrap();
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.unwrap(),
+        )));
+        for column in ["todo", "done"] {
+            work.create_card(
+                hylla_work::NewCard {
+                    key: format!("peer-{column}"),
+                    author: hylla_work::Author::new("creator").unwrap(),
+                    title: format!("Peer in {column}"),
+                    column: column.into(),
+                    body: String::new(),
+                    to: Vec::new(),
+                },
+                &cols,
+            )
+            .await
+            .unwrap();
+        }
+        let mut version = card.uuid.to_string();
+        // Each request uses a different actor from the card's latest writer.
+        // A no-op must report the requester, not that writer.
+        for (actor, column, position, expected_change) in [
+            ("evan", "done", None, true),
+            ("planner", "done", None, false),
+            ("evan", "done", Some(1), true),
+            ("planner", "todo", None, true),
+            ("evan", "todo", None, false),
+            ("planner", "todo", Some(1), true),
+        ] {
+            let app = router(
+                RouterState::new(
+                    api.clone(),
+                    settings.clone(),
+                    WorkGraph::from_storage(store.clone()).await.unwrap(),
+                )
+                .await
+                .unwrap()
+                .with_board_person(hylla_work::Author::new(actor).unwrap()),
+            );
+            let request = axum::http::Request::post("/card_move")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "card_id": card.id.as_str(), "card_version": version,
+                        "column": column, "position": position,
+                    })
+                    .to_string(),
+                ))
+                .unwrap();
+            let response = oneshot(app, request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(wire["actor"], actor, "{column} at {position:?}");
+            assert_eq!(
+                wire["changed"], expected_change,
+                "{actor}: {column} at {position:?}"
+            );
+            let typed: CardMoveOutcome = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(typed.actor, actor);
+            assert_eq!(typed.changed, expected_change);
+            assert_eq!(serde_json::to_value(&typed).unwrap(), wire);
+            let mut fields: Vec<_> = wire
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            fields.sort_unstable();
+            assert_eq!(
+                fields,
+                [
+                    "actor", "archived", "card_id", "changed", "colour", "column", "kind",
+                    "pinned", "title", "version"
+                ]
+            );
+            // Older clients still read every field at the top level.
+            let legacy: CardChangeOutcome = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(legacy.card_id, card.id.as_str());
+            assert_eq!(legacy.column, column);
+            assert!(!legacy.archived);
+            assert!(!legacy.pinned);
+            assert_eq!(legacy.title.as_deref(), Some("Keep this title"));
+            assert!(legacy.kind.is_none());
+            assert!(legacy.colour.is_none());
+            if !expected_change {
+                assert_eq!(legacy.version, version);
+            } else if position.is_none() {
+                assert_ne!(legacy.version, version);
+            }
+            let stored = work.node(&card.id).await.unwrap();
+            assert_eq!(stored.uuid.to_string(), legacy.version);
+            assert_eq!(stored.column.as_deref(), Some(column));
+            if expected_change && position.is_none() {
+                assert_eq!(stored.author.as_str(), actor);
+            }
+            if let Some(position) = position {
+                let head = work.head().await.unwrap();
+                let created = work
+                    .first_versions(hylla_work::WorkNodeKind::Card)
+                    .await
+                    .unwrap();
+                let order = head.board_order(&created).unwrap();
+                assert_eq!(order.columns[column][position], card.id);
+            }
+            version = legacy.version;
+        }
+        let app = router(
+            RouterState::new(api, settings, work)
+                .await
+                .unwrap()
+                .with_board_person(hylla_work::Author::new("evan").unwrap()),
+        );
+        let request = axum::http::Request::post("/card_archive")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "card_id": card.id.as_str(), "card_version": version,
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let response = oneshot(app, request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let archive: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(archive["archived"], true);
+        assert!(archive.get("actor").is_none());
+        assert!(archive.get("changed").is_none());
+    }
+
     /// A column a removal marked and did not finish answers a card created or
     /// moved into it 409 with its own words: the column by name, that a
     /// removal is running or was interrupted, and how to finish it; never
@@ -7541,7 +7705,7 @@ mod tests {
         let ingest = tokio::spawn(ingest_start(
             State(state.clone()),
             Json(IngestRequest {
-                repo: Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+                repo: Utf8PathBuf::from(hylla_config::source_root::test_package_dir_str()),
                 artifact: ArtifactRef::new("hylla-fixture/parked", "main").expect("artifact"),
                 version: "0.0.1".to_owned(),
                 artifact_type: "code".to_owned(),

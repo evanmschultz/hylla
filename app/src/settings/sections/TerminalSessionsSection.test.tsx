@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { takeClosedHere } from "@/modules/terminal/lib/closedHere";
 import {
   refreshTerminalNames,
   type TerminalSession,
@@ -36,6 +37,9 @@ let held: TerminalSession[];
 let calls: { cmd: string; args: unknown }[];
 let refuse: string | null;
 
+/** The computer's own id, as its terminal list carries it. */
+const COMPUTER = "3f1c9a52-7d10-4c1e-9a7b-0d5e2f6a8b41";
+
 function terminal(id: number, over: Partial<TerminalSession> = {}) {
   return {
     id,
@@ -47,6 +51,7 @@ function terminal(id: number, over: Partial<TerminalSession> = {}) {
     outputMs: Date.now() - 5 * 60_000,
     ended: null,
     service: "/data/sessions.sock",
+    computer: COMPUTER,
     ...over,
   } satisfies TerminalSession;
 }
@@ -100,19 +105,19 @@ describe("Settings › Terminal sessions", () => {
   it("lists each running terminal by name, with what runs in it and for how long", async () => {
     render(<TerminalSessionsSection />);
     const [first, second] = await rows();
-    expect(within(first).getByText("hylla · zsh")).toBeTruthy();
+    expect(within(first).getByText("hylla · zsh 3")).toBeTruthy();
     expect(within(first).getByText("zsh in hylla")).toBeTruthy();
     expect(
       within(first).getByText(/started 2h 0m ago · quiet for 5m/),
     ).toBeTruthy();
-    expect(within(second).getByText("hylla · claude")).toBeTruthy();
+    expect(within(second).getByText("hylla · claude 7")).toBeTruthy();
   });
 
   it("closes a terminal only after the person confirms, and it leaves the list", async () => {
     render(<TerminalSessionsSection />);
     await rows();
     fireEvent.click(
-      screen.getByRole("button", { name: "Close hylla · claude" }),
+      screen.getByRole("button", { name: "Close hylla · claude 7" }),
     );
     const dialog = await screen.findByRole("alertdialog");
     expect(within(dialog).getByText(/everything running in it/)).toBeTruthy();
@@ -122,7 +127,7 @@ describe("Settings › Terminal sessions", () => {
     expect(calls.some((c) => c.cmd === "pty_end")).toBe(false);
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Close hylla · claude" }),
+      screen.getByRole("button", { name: "Close hylla · claude 7" }),
     );
     fireEvent.click(
       within(await screen.findByRole("alertdialog")).getByRole("button", {
@@ -140,9 +145,11 @@ describe("Settings › Terminal sessions", () => {
   it("keeps a name the person gives, and an empty one goes back to folder and program", async () => {
     render(<TerminalSessionsSection />);
     await rows();
-    fireEvent.click(screen.getByRole("button", { name: "Rename hylla · zsh" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Rename hylla · zsh 3" }),
+    );
     const box = screen.getByRole("textbox", {
-      name: "New name for hylla · zsh",
+      name: "New name for hylla · zsh 3",
     });
     fireEvent.change(box, { target: { value: "  HYLLA - MAIN " } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -157,7 +164,7 @@ describe("Settings › Terminal sessions", () => {
     );
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "  " } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(await screen.findByText("hylla · zsh")).toBeTruthy();
+    expect(await screen.findByText("hylla · zsh 3")).toBeTruthy();
     const renames = calls.filter((c) => c.cmd === "pty_rename");
     expect(renames[renames.length - 1]?.args).toEqual({ id: 3, name: null });
   });
@@ -168,9 +175,11 @@ describe("Settings › Terminal sessions", () => {
   it("saves a new name when its form is submitted, as Enter in the box does", async () => {
     render(<TerminalSessionsSection />);
     await rows();
-    fireEvent.click(screen.getByRole("button", { name: "Rename hylla · zsh" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Rename hylla · zsh 3" }),
+    );
     const box = screen.getByRole("textbox", {
-      name: "New name for hylla · zsh",
+      name: "New name for hylla · zsh 3",
     }) as HTMLInputElement;
     const form = box.form;
     expect(form).not.toBeNull();
@@ -188,16 +197,54 @@ describe("Settings › Terminal sessions", () => {
     });
   });
 
-  it("says the tab closes before a terminal is closed", async () => {
+  // DL-660 item 2: a terminal a person closes is closed on every device, and
+  // the confirm says that, not a tab that may stay.
+  it("says the terminal closes on every device before it is closed", async () => {
     render(<TerminalSessionsSection />);
     await rows();
-    fireEvent.click(screen.getByRole("button", { name: "Close hylla · zsh" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Close hylla · zsh 3" }),
+    );
     const dialog = await screen.findByRole("alertdialog");
-    expect(
-      within(dialog).getByText(
-        /Its tab closes, or says the shell ended if it is not showing\./,
-      ),
-    ).toBeTruthy();
+    const said = within(dialog).getByText(/everything running in it/);
+    expect(said.textContent).toBe(
+      "Its shell ends, and so does everything running in it. Unsaved work in it is lost. It closes on every device.",
+    );
+  });
+
+  // The phone's tab of it then says it was closed, not that it went missing.
+  it("marks a terminal it closed as closed here, and only once it closed", async () => {
+    render(<TerminalSessionsSection />);
+    await rows();
+    refuse = "pty_end: refused";
+    fireEvent.click(
+      screen.getByRole("button", { name: "Close hylla · zsh 3" }),
+    );
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Close terminal",
+      }),
+    );
+    await screen.findByRole("alert");
+    expect(takeClosedHere(COMPUTER, 3)).toBe(false);
+
+    refuse = null;
+    fireEvent.click(
+      screen.getByRole("button", { name: "Close hylla · claude 7" }),
+    );
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Close terminal",
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getAllByTestId("terminal-session-row")).toHaveLength(1),
+    );
+    // On this computer only: its numbers mean nothing on another.
+    expect([
+      takeClosedHere("another computer", 7),
+      takeClosedHere(COMPUTER, 7),
+    ]).toEqual([false, true]);
   });
 
   it("shows a long name on one line, whole on hover, with every action still there", async () => {
@@ -221,7 +268,9 @@ describe("Settings › Terminal sessions", () => {
     await rows();
     refuse =
       "a terminal's name may be at most 120 characters (`terminal.sessions` `name_max_chars` in settings.db); this one has 121";
-    fireEvent.click(screen.getByRole("button", { name: "Rename hylla · zsh" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Rename hylla · zsh 3" }),
+    );
     fireEvent.change(screen.getByRole("textbox"), {
       target: { value: "x".repeat(121) },
     });
@@ -262,12 +311,12 @@ describe("Settings › Terminal sessions", () => {
     refuse = "terminal desktop-3 has ended; there is nothing to reset";
     await act(async () => {
       fireEvent.click(
-        screen.getByRole("button", { name: "Reset hylla · zsh" }),
+        screen.getByRole("button", { name: "Reset hylla · zsh 3" }),
       );
     });
     const alert = await screen.findByRole("alert");
     expect(alert.getAttribute("data-tone")).toBe("error");
-    expect(alert.textContent).toContain("Could not reset “hylla · zsh”");
+    expect(alert.textContent).toContain("Could not reset “hylla · zsh 3”");
     expect(alert.textContent).toContain("nothing to reset");
   });
 
@@ -277,16 +326,16 @@ describe("Settings › Terminal sessions", () => {
     async function resetZsh() {
       await act(async () => {
         fireEvent.click(
-          screen.getByRole("button", { name: "Reset hylla · zsh" }),
+          screen.getByRole("button", { name: "Reset hylla · zsh 3" }),
         );
       });
-      await waitFor(() => expect(said()).toMatch(/^Reset “hylla · zsh”/));
+      await waitFor(() => expect(said()).toMatch(/^Reset “hylla · zsh 3”/));
     }
 
     async function refusedRename() {
       refuse = "a terminal's name may not hold U+202E";
       fireEvent.click(
-        screen.getByRole("button", { name: "Rename hylla · zsh" }),
+        screen.getByRole("button", { name: "Rename hylla · zsh 3" }),
       );
       fireEvent.change(screen.getByRole("textbox"), {
         target: { value: "‮evil" },
@@ -295,7 +344,7 @@ describe("Settings › Terminal sessions", () => {
         fireEvent.click(screen.getByRole("button", { name: "Save" }));
       });
       expect((await screen.findByRole("alert")).textContent).toContain(
-        "Could not rename “hylla · zsh”",
+        "Could not rename “hylla · zsh 3”",
       );
       refuse = null;
     }
@@ -322,7 +371,7 @@ describe("Settings › Terminal sessions", () => {
       await rows();
       await resetZsh();
       fireEvent.click(
-        screen.getByRole("button", { name: "Rename hylla · zsh" }),
+        screen.getByRole("button", { name: "Rename hylla · zsh 3" }),
       );
       cancel();
       expect(said()).toBe("");
@@ -351,7 +400,7 @@ describe("Settings › Terminal sessions", () => {
       // Control: another terminal closing leaves what was said of this one.
       await closedElsewhere(7);
       expect(screen.getAllByTestId("terminal-session-row")).toHaveLength(1);
-      expect(said()).toMatch(/^Reset “hylla · zsh”/);
+      expect(said()).toMatch(/^Reset “hylla · zsh 3”/);
       await closedElsewhere(3);
       expect(said()).toBe("");
 
@@ -375,6 +424,37 @@ describe("Settings › Terminal sessions", () => {
       });
       expect(said()).toBe("");
     });
+  });
+
+  // A finger needs 44 pt; the desktop's pointer keeps the small buttons.
+  it("on the phone every button here is the touch size, and on the desktop none is", async () => {
+    const touchSized = (b: HTMLElement) =>
+      (b.getAttribute("class") ?? "")
+        .split(/\s+/)
+        .includes("h-(--touch-target)");
+    const sizes = async () => {
+      render(<TerminalSessionsSection />);
+      const [first] = await rows();
+      const inRow = within(first).getAllByRole("button");
+      fireEvent.click(within(first).getByRole("button", { name: /^Rename/ }));
+      const inForm = within(first).getAllByRole("button");
+      const refresh = screen.getByRole("button", { name: "Refresh" });
+      const all = [...inRow, ...inForm, refresh].map(touchSized);
+      cleanup();
+      return all;
+    };
+    const desktop = await sizes();
+    vi.stubEnv("MODE", "mobile");
+    try {
+      const phone = await sizes();
+      expect({
+        desktop: desktop.every((t) => !t),
+        phone: phone.every((t) => t),
+        count: phone.length,
+      }).toEqual({ desktop: true, phone: true, count: 6 });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("an ended terminal says so, and cannot be reset", async () => {

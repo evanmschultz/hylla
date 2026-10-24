@@ -687,8 +687,10 @@ PARK_HOOK_VAR = "PARK_TEST_WINDOW_HOOK"
 HOOK_NO_WINDOW = 75
 # A hook that hangs would stop the watch; a call past this is a failure.
 HOOK_TIMEOUT_S = 10.0
-# A lane window appears once the page has painted; measured within seconds of launch.
-PARK_WAIT_S = 30.0
+# A lane window appears once the page has painted: within seconds on a quiet machine, but under
+# load one came well after 30 s, and that slow window failed its launch. A window that never comes
+# still fails loud at this bound.
+PARK_WAIT_S = 120.0
 
 
 def park_hook(environ=None):
@@ -753,13 +755,14 @@ def park(pid, bundle, sleep=time.sleep, clock=time.monotonic, wait_s=PARK_WAIT_S
         alive = same_process(pid) or (lambda: False)
     start = clock()
     deadline = start + wait_s
-    moved, found = [], False
+    moved, found, asked = [], False, 0
     while True:
         if not alive():
             when = "before its park was confirmed" if found else "before it showed a window"
             raise FocusError(f"pid {pid} ({bundle}) exited after {clock() - start:g}s, {when}: "
                              "nothing is left to park; see the app's log for why it ended")
         code, lines, why = call_hook(hook, pid, bundle)
+        asked += 1
         if why:
             raise FocusError(f"parking pid {pid} ({bundle}): {why}")
         if code == 0:
@@ -773,8 +776,11 @@ def park(pid, bundle, sleep=time.sleep, clock=time.monotonic, wait_s=PARK_WAIT_S
                 raise FocusError(f"{hook} kept moving windows of pid {pid} for {wait_s:g}s and "
                                  "never found them all parked: the park is not confirmed"
                                  + "".join(f"\n  {line}" for line in moved))
+            # What tells a window slow to appear under load from one that never came.
             raise FocusError(f"{hook} found no window of pid {pid} within {wait_s:g}s while it "
-                             "ran: it was not parked")
+                             f"ran: it was not parked ({clock() - start:g}s waited in all, asked "
+                             f"{asked} times; load1 "
+                             f"{os.getloadavg()[0]:.1f} at the deadline)")
         sleep(0.25)
 
 

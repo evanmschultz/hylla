@@ -1,6 +1,6 @@
 //! Seeds shipped prompt components and profiles ONCE PER NAME (DL-378 item 1).
 //!
-//! Three [`seed_set`] sets, one per level a user can edit or delete: the
+//! Three [`seed_set`](crate::seed::seed_set) sets, one per level a user can edit or delete: the
 //! component row (`prompt_groups`, by name), each body (`prompt_templates`, by
 //! its full key), and the profile (`prompt_profiles`, by name). A recorded key
 //! is never written again, so an edit survives and a deletion stays deleted,

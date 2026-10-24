@@ -15,12 +15,21 @@ import {
   terminalRows,
 } from "@/modules/sidebar/PhoneDrawerSection";
 import type { HyllaSidebarPanel } from "@/modules/sidebar/panels";
+import { sessionName } from "@/modules/tabs/lib/sessionName";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
-import { runsOn, useDesktopName } from "@/modules/terminal/lib/desktopName";
+import {
+  computerWord,
+  runsOn,
+  useDesktopName,
+} from "@/modules/terminal/lib/desktopName";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
+import {
+  refreshTerminalNames,
+  useTerminalNames,
+} from "@/modules/terminal/lib/terminalNames";
 import { Add01Icon, ComputerTerminal02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { TERMINALS_VIEW } from "./usePhoneDrawer";
 
 export type TerminalsListProps = {
@@ -133,12 +142,14 @@ export function TerminalsList({
           >
             Loading...
           </p>
-        ) : listing.kind === "waiting" ? (
+        ) : listing.kind === "waiting" && rows.length === 0 ? (
+          // Under rows that show, "will show" is false; the band already says
+          // the link is away.
           <p
             role="status"
             className="px-4 py-2 text-body text-muted-foreground"
           >
-            The terminals show once your computer connects.
+            The terminals show once {computerWord(false, computer)} connects.
           </p>
         ) : listing.kind === "failed" && !linkDown ? (
           // While the link is down the phone's band says so, once, with its
@@ -192,11 +203,21 @@ export function useTerminalRows({
   // The computer removed this device: no listing is coming and no refresh
   // brings one, and each row is only the last screen the phone kept.
   const removed = useSyncExternalStore(onLinkRemoved, linkRemoved);
+  // Each row is named as the terminal service names its terminal, the name
+  // the desktop's tab shows. That name follows the program running in it, and
+  // a telling missed while the link was away is caught by reading the names
+  // again with every listing.
+  const names = useTerminalNames((s) => s.names);
+  useEffect(() => {
+    if (listing.kind === "ready") void refreshTerminalNames();
+  }, [listing]);
   const rows = terminalRows(
     terminals,
-    listing.kind === "ready" ? listing.sessions : [],
+    listing.kind === "ready" ? listing.sessions : null,
     shells.of,
     removed,
+    // Read from `names`, so the rows are made again when the names arrive.
+    (id) => names.get(id) ?? sessionName(id),
   );
   return { computer, listing, refresh, rows, removed };
 }

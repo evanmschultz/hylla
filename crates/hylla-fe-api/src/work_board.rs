@@ -13,13 +13,14 @@ use hylla_model::{ModelError, NodeId, Snapshot};
 use hylla_settings::{FileTrust, SettingsDb, SettingsError, TrustDecision};
 use hylla_storage::StorageError;
 use hylla_work::{
-    Author, WorkEdgeKind, WorkError, WorkGraph, WorkHead, WorkNode, WorkNodeKind, WorkNodeVersion,
+    Author, Sight, Subject, WorkEdgeKind, WorkError, WorkGraph, WorkHead, WorkNode, WorkNodeKind,
+    WorkNodeVersion,
 };
 
 use crate::dto::{
-    CardChangeOutcome, CardDeleteOutcome, KanbanAttachment, KanbanAttachmentPin, KanbanBoard,
-    KanbanBoardMark, KanbanCard, KanbanCardRead, KanbanColumn, KanbanCopyOf, KanbanEntry,
-    KanbanFreeCard, KanbanQuestion, KanbanReceipt, KanbanRun, KanbanTag,
+    CardChangeOutcome, CardDeleteOutcome, CardMoveOutcome, KanbanAttachment, KanbanAttachmentPin,
+    KanbanBoard, KanbanBoardMark, KanbanCard, KanbanCardRead, KanbanColumn, KanbanCopyOf,
+    KanbanEntry, KanbanFreeCard, KanbanQuestion, KanbanReceipt, KanbanRun, KanbanTag,
 };
 use hylla_work::BoardOrder;
 use hylla_work::settings_request::{DecidedAhead, DecisionsAhead};
@@ -229,36 +230,68 @@ fn linked_entry(id: &NodeId) -> Option<crate::dto::KanbanLinkedEntry> {
     }
 }
 
-/// An item's links as the board shows them.
-pub(crate) fn kanban_links(links: Vec<hylla_work::Link>) -> Vec<crate::dto::KanbanLink> {
+/// An item's links as the board shows them to the reader `seen` answers for:
+/// each target passes it before anything of the target is said, and one the
+/// reader may not see shows only that a link is there (DL-691 items 2-3).
+///
+/// # Errors
+/// What `seen` fails with.
+pub(crate) fn kanban_links(
+    links: Vec<hylla_work::Link>,
+    seen: impl Fn(Subject<'_>) -> Result<bool, WorkError>,
+) -> Result<Vec<crate::dto::KanbanLink>, WorkError> {
     use crate::dto::{KanbanLink, KanbanLinkTarget, LinkLines};
     use hylla_work::LinkTarget as T;
     links
         .into_iter()
-        .map(|link| KanbanLink {
-            key: link.key,
-            target: match link.target {
-                T::Card { id } => KanbanLinkTarget::Card {
-                    id: id.as_str().to_owned(),
+        .map(|link| {
+            let subject = match &link.target {
+                T::Card { id } => Subject::Card(id),
+                T::Comment { id, .. } => Subject::Entry(id),
+                T::File { attachment, .. } => Subject::Attachment(attachment),
+                T::Person { .. } => Subject::Person,
+            };
+            if !seen(subject)? {
+                return Ok(KanbanLink {
+                    key: link.key,
+                    target: KanbanLinkTarget::Unseen,
+                });
+            }
+            Ok(KanbanLink {
+                key: link.key,
+                target: match link.target {
+                    T::Card { id } => KanbanLinkTarget::Card {
+                        id: id.as_str().to_owned(),
+                    },
+                    T::Comment { id, card } => KanbanLinkTarget::Comment {
+                        entry: linked_entry(&id),
+                        id: id.as_str().to_owned(),
+                        card_id: card.map(|c| c.as_str().to_owned()),
+                    },
+                    T::File { attachment, lines } => KanbanLinkTarget::File {
+                        attachment_id: attachment.as_str().to_owned(),
+                        lines: lines.map(|l| LinkLines {
+                            start: l.start,
+                            end: l.end,
+                        }),
+                    },
+                    T::Person { id } => KanbanLinkTarget::Person {
+                        id: id.to_string(),
+                        name: None,
+                    },
                 },
-                T::Comment { id } => KanbanLinkTarget::Comment {
-                    entry: linked_entry(&id),
-                    id: id.as_str().to_owned(),
-                },
-                T::File { attachment, lines } => KanbanLinkTarget::File {
-                    attachment_id: attachment.as_str().to_owned(),
-                    lines: lines.map(|l| LinkLines {
-                        start: l.start,
-                        end: l.end,
-                    }),
-                },
-                T::Person { id } => KanbanLinkTarget::Person {
-                    id: id.to_string(),
-                    name: None,
-                },
-            },
+            })
         })
         .collect()
+}
+
+/// [`kanban_links`] for the person's own read of `head`.
+fn person_links(
+    head: &WorkHead,
+    links: Vec<hylla_work::Link>,
+) -> Result<Vec<crate::dto::KanbanLink>, WorkError> {
+    let sight = Sight::person();
+    kanban_links(links, |subject| sight.sees(head, None, subject))
 }
 
 /// Names each person a link tags by the name the board knows them by now:
@@ -347,7 +380,7 @@ fn entry(head: &WorkHead, node: WorkNode) -> Result<KanbanEntry, KanbanBoardErro
         to: node.to,
         sent_at: node.sent_at,
         settings_decision: settings_decision(node.settings_approval.as_ref()),
-        links: kanban_links(node.links),
+        links: person_links(head, node.links)?,
     })
 }
 
@@ -964,6 +997,15 @@ pub async fn link_read(
     attachment_id: &str,
 ) -> Result<LinkRead, KanbanBoardError> {
     let id = attachment_node_id(attachment_id)?;
+    // A link opens only what its reader may see, asked of the one access
+    // check before the file is read (DL-691 item 3); one it may not is
+    // said as no attachment at all.
+    let head = work.head().await?;
+    if !Sight::person().sees(&head, None, Subject::Attachment(&id))? {
+        return Err(KanbanBoardError::Work(WorkError::UnknownAttachment {
+            id: attachment_id.to_owned(),
+        }));
+    }
     let limits = settings
         .attachment_limits()
         .await?
@@ -1212,7 +1254,7 @@ fn card_thread(head: &WorkHead, card: &NodeId) -> Result<CardThread, KanbanBoard
                     answers,
                     to: node.to,
                     sent_at: node.sent_at,
-                    links: kanban_links(node.links),
+                    links: person_links(head, node.links)?,
                 });
             }
             // The work graph admits `on` only from the three kinds above.
@@ -1341,8 +1383,9 @@ fn board_entry(
                 .ok_or_else(|| corrupt(&id, "card tied to no run carries no title"))?;
             let thread = card_thread(head, &id)?;
             let archived = card.archived;
-            // The card's first version carries who it was sent to and when:
-            // a move or an edit rewrites the row but never re-sends it.
+            // The card's first version carries when it was sent: a move or an
+            // edit rewrites the row but never re-sends it. Who it goes to is
+            // the card's own now, which a recipients change sets.
             let free = KanbanFreeCard {
                 attachments: attachments(head, &id)?,
                 receipts: receipts(head, &id)?,
@@ -1352,7 +1395,7 @@ fn board_entry(
                     &thread.questions,
                     &thread.outcomes,
                 ),
-                to: origin.node.to.clone(),
+                to: card.to.clone(),
                 sent_at: origin.node.sent_at.clone(),
                 id: id.as_str().to_owned(),
                 position: if archived {
@@ -1378,7 +1421,7 @@ fn board_entry(
                 archived,
                 touched_seq,
                 thread_held: true,
-                links: kanban_links(card.links),
+                links: person_links(head, card.links)?,
                 parent,
             };
             // Archived means off the board, into the Archived lane; the card
@@ -2153,6 +2196,16 @@ pub enum CardChangeError {
     /// A link the new text makes was refused; nothing was changed.
     #[error(transparent)]
     Link(Box<crate::card_write::CardWriteError>),
+    /// A name the card's recipients were changed to was refused; nothing
+    /// was changed.
+    #[error(transparent)]
+    Recipients(crate::card_write::RecipientError),
+    /// The card's recipients were changed in the same edit as its title,
+    /// text or links; each needs its own line in the thread.
+    #[error(
+        "Change who the card goes to on its own, not with its title, text or links. Nothing was changed."
+    )]
+    RecipientsWithText,
     /// Reading the declared columns failed.
     #[error(transparent)]
     Board(KanbanBoardError),
@@ -2190,6 +2243,18 @@ pub enum CardChangeError {
         #[source]
         source: hylla_settings::BoardNameClaimError,
     },
+}
+
+impl From<KanbanBoardError> for CardChangeError {
+    fn from(e: KanbanBoardError) -> Self {
+        Self::Board(e)
+    }
+}
+
+impl From<crate::card_write::RecipientError> for CardChangeError {
+    fn from(e: crate::card_write::RecipientError) -> Self {
+        Self::Recipients(e)
+    }
 }
 
 impl CardChangeError {
@@ -2307,7 +2372,7 @@ pub async fn kanban_card_move(
     column: &str,
     position: Option<usize>,
     by: hylla_work::Author,
-) -> Result<CardChangeOutcome, CardChangeError> {
+) -> Result<CardMoveOutcome, CardChangeError> {
     let declared = declared_columns(settings)
         .await
         .map_err(CardChangeError::Board)?;
@@ -2318,10 +2383,14 @@ pub async fn kanban_card_move(
     }
     let card = shown_card(work, card_id, card_version).await?;
     let moved = hylla_work::Board::new(work, settings)
-        .place(&card, &by, column, position)
+        .place_outcome(&card, &by, column, position)
         .await
         .map_err(|e| CardChangeError::of(card_id, e))?;
-    Ok(changed(&moved))
+    Ok(CardMoveOutcome {
+        card: changed(&moved.card),
+        actor: moved.actor.as_str().to_owned(),
+        changed: moved.changed,
+    })
 }
 
 /// Takes the board card `card_id` off the board into the Archived lane, as
@@ -4042,6 +4111,9 @@ mod tests {
         )
         .await
         .expect("move");
+        assert_eq!(moved.actor, "evan");
+        assert!(moved.changed);
+        let moved = moved.card;
         assert_eq!(
             (
                 moved.card_id.as_str(),
@@ -4100,7 +4172,8 @@ mod tests {
                     None,
                     person(),
                 )
-                .await,
+                .await
+                .map(|outcome| outcome.card),
             ),
             (
                 "stale archive",
@@ -4118,7 +4191,8 @@ mod tests {
                     None,
                     person(),
                 )
-                .await,
+                .await
+                .map(|outcome| outcome.card),
             ),
             (
                 "unknown card",

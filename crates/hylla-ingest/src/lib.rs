@@ -126,6 +126,6 @@ pub use unparseable::{
     paste_ignores,
 };
 pub use walker::{
-    Walk, WalkError, WalkedFile, project_files, walk, walk_declared, walk_source,
+    Walk, WalkError, WalkedFile, folder_files, project_files, walk, walk_declared, walk_source,
     walk_source_declared, walk_source_routed,
 };

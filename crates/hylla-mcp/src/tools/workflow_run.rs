@@ -1,7 +1,7 @@
 //! `hylla_workflow_run` and `hylla_workflow_resume`: the orchestrator drives a DECLARED workflow
 //! and answers the gate it suspends at.
 //!
-//! This crate reaches the runtime only through [`WorkflowControl`], which the serving binary
+//! This crate reaches the runtime only through [`WorkflowControl`](crate::tools::workflow_run::WorkflowControl), which the serving binary
 //! implements over `hylla_runtime::run`: the runtime crate also holds the capability mint, and no
 //! dependency path from here may reach it. Admission, composition, projection and the engine
 //! therefore stay in one place every surface shares. The capability travels as an argument

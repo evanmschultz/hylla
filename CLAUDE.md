@@ -6,6 +6,13 @@
 > hard blocker · a destructive or outward-facing action outside the approved flow · a verdict needing
 > his ruling · the work being complete and proven.
 >
+> **THE HANDOFF IS A BOARD CARD, WRITTEN BEFORE EVERY COMPACTION — NEVER SKIPPED.** At the
+> handoff mod's FIRST reminder, stop other work: write the `HANDOFF (<session>): …` card (Running,
+> addressed so it pages no one), read it back, then go on. After a compaction, read the handoff
+> from the board, check it against git and the board, then archive it. Never let the window reach
+> its limit without a saved handoff; if the card is missing, say so on the board before rebuilding
+> state from anything else.
+>
 > **WORK RUNS AS CLAUDE CODE WORKFLOWS**, designed by Claude Code's own best practice. What this
 > repository adds is in `HYLLA.md` §4 — model and effort per agent, the verify stage, and who rules a
 > fork. Cascade is retired (DL-355): its personas and skill are gone.
@@ -16,11 +23,36 @@
 > **"WAITING ON YOU" HOLDS ONLY WHAT WAITS ON HIM (DL-561).** The moment a card no longer needs his
 > answer or action, move it to where its work is (Running, Ready, Backlog or Done). One short card
 > per ask, titled `Q: <what>`, saying what it unblocks and what to reply, pointing to the detail card.
+> **An answer to him stays in Waiting on you until he says "heard"**: never move a card he has not
+> seen. If it needs nothing from him, mark it kind `note` (grey, info only, not blocking) and end with
+> "Reply heard". On "heard", move it to where its work is.
+>
+> **EVERY CARD SITS IN ITS TRUE COLUMN, WITH A NAMED OWNER, ALWAYS.** Running = an agent works it
+> now. Ready = fully specified, owner named, can start now. Backlog = owed work not yet ready.
+> Blocked = waits on a named card or event. Done = purpose complete, outcome recorded (a research
+> card whose decision is made is Done; its live follow-up is a card of its own). Archive =
+> duplicate, superseded or obsolete, replacement named; never owed work left undone. Deferred =
+> ruled post-MVP. Whoever changes a card's state moves it in the same turn.
+>
+> **EVERY AGREED STEP, FINDING OR PROMISE BECOMES A CARD WITH AN OWNER IN THE SAME TURN**, never
+> only a line in a thread.
+>
+> **NEVER RENAME A USER-FACING NAME WITHOUT HIS YES.**
+>
+> **⏳ DO NOT BUMP HYLLA'S VERSION (v0.0.1) UNTIL RELEASE.** Remove this line at release; the
+> release card (7a432ca1) says so.
 >
 > **NOTIFY HIM ONLY WHEN IT NEEDS HIM (DL-695).** A comment, card or move notifies the developer
 > only when it asks him something or answers his question. Every other write is addressed to the
-> session it is for (`to: ["orch"]` and so on) or sent with `notify: false`. Status goes on the card,
-> silently.
+> session it is for (`to: ["orch"]` and so on); a write for no session is sent with `notify: false`.
+> **Never pass both `to` and `notify: false`**: the session never receives it. Status goes on the
+> card, silently.
+>
+> **MORE THAN TWO QUESTIONS FOR HIM: ONE `Q:` CARD, EACH QUESTION ASKED SEPARATELY ON IT**
+> (one `ask` per decision), so he answers each with one word. **Send the card and all its questions in
+> one `hylla_board_batch` call** (the `create` item sets `card_key`, each `ask` names it); several
+> board writes in one turn go in one batch too. A session without that tool sends its questions to
+> the orchestrator, who asks them.
 >
 > **SEARCH THE BOARD BEFORE YOU ASK OR CREATE.** A top-level session (orchestrator, planner,
 > builders) searches with `hylla_board_search` mode `mixed`, so a card is found by meaning as well as
@@ -34,6 +66,8 @@
 > replaces this rule (`HYLLA.md` §4).
 
 @HYLLA.md
+
+@.claude/constitution/shared.md
 
 > **THIS MACHINE'S BUILD SCRATCH AND ITS CLEANUP TOOLS: `.hylla/MACHINE.md`, loaded below.**
 > Untracked by design (`.gitignore:28`) — paths and volume sizes are per-host and never belong in a

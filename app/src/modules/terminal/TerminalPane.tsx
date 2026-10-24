@@ -4,6 +4,7 @@ import type { SearchAddon } from "@xterm/addon-search";
 import {
   forwardRef,
   memo,
+  type ReactElement,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -32,8 +33,28 @@ import {
   useTerminalSession,
 } from "./lib/useTerminalSession";
 import { LinkLiveCover, MirrorLiveCover } from "./MirrorNotLive";
+import { ShellEnded, UnlessEnded, useShellEnded } from "./ShellEnded";
 import { CoverOnTouch, type CoverTouch } from "./TerminalCover";
 import { LeafOwnerCursor, TerminalOwnerCursor } from "./TerminalOwnerCursor";
+
+/** Room in the scroll for the rows a cover's bar stands over. */
+function BarClearance({ height }: { height: number }): ReactElement {
+  return (
+    <div
+      aria-hidden="true"
+      data-testid="cover-bar-clearance"
+      className="w-full"
+      style={{ height: `${height}px` }}
+    />
+  );
+}
+
+/**
+ * A desktop pane with no shell has an empty grid, and its cursor box read as a
+ * place to type under the words saying the shell ended. Unseen rather than
+ * hidden, so the grid keeps its focus and Enter still starts a new shell.
+ */
+const NO_SHELL_GRID = { opacity: 0 } as const;
 
 export type TerminalPaneHandle = {
   write: (data: string) => void;
@@ -107,10 +128,16 @@ export const TerminalPane = memo(
     // by either scroller: the pane over a grid taller than it, or the grid's
     // own history.
     const reading = touch && (dragging || history.back || paneBack);
+    const [barHeight, setBarHeight] = useState(0);
     const coverTouch = useMemo<CoverTouch | null>(
-      () => (touch ? { reading } : null),
+      () => (touch ? { reading, onBar: setBarHeight } : null),
       [touch, reading],
     );
+    // A cover's bar stands over the view's top rows. Anywhere else in the
+    // history a reader scrolls them out from under it; at the oldest row there
+    // is nothing further up, so the scroll holds the bar's height ahead of the
+    // grid and those rows come down below it.
+    const clearance = reading && history.oldest ? barHeight : 0;
     // Control gone to another device: the phone's keyboard goes down with it,
     // and only if it was up for this terminal.
     const letGo = () => {
@@ -119,25 +146,34 @@ export const TerminalPane = memo(
         typing.blur();
     };
 
-    // The note sits in the scroll above the grid, so taking it away would lift
-    // every row by its height under the reader's finger. Measured before the
-    // commit that removes it, and given back to the scroll after.
-    const noteGone = useRef<{ top: number; height: number } | null>(null);
-    const noteShownRef = useRef(false);
-    if (noteShownRef.current && !historyTop && noteRef.current) {
-      noteGone.current = {
+    // The note and the bar's room sit in the scroll above the grid, so taking
+    // either away would lift every row by its height under the reader's
+    // finger. Measured before the commit that removes it, and given back to
+    // the scroll after.
+    const aheadGone = useRef<{ top: number; height: number } | null>(null);
+    const aheadWas = useRef({ note: false, clearance: 0 });
+    let lost = 0;
+    if (aheadWas.current.note && !historyTop) {
+      lost += noteRef.current?.offsetHeight ?? 0;
+    }
+    lost += Math.max(0, aheadWas.current.clearance - clearance);
+    if (lost > 0) {
+      aheadGone.current = {
         top: scrollRef.current?.scrollTop ?? 0,
-        height: noteRef.current.offsetHeight,
+        height: lost,
       };
     }
-    noteShownRef.current = historyTop;
+    aheadWas.current = { note: historyTop, clearance };
+    const clearanceNow = useRef(0);
+    clearanceNow.current = clearance;
+    // biome-ignore lint/correctness/useExhaustiveDependencies: historyTop and clearance are the commits that may take height away; the effect reads what was measured before them.
     useLayoutEffect(() => {
-      const gone = noteGone.current;
-      noteGone.current = null;
+      const gone = aheadGone.current;
+      aheadGone.current = null;
       const view = scrollRef.current;
-      if (historyTop || !gone || !view) return;
+      if (!gone || !view) return;
       view.scrollTop = Math.max(0, gone.top - gone.height);
-    }, [historyTop]);
+    }, [historyTop, clearance]);
     useCoverClearsNote(historyTop, surfaceRef, scrollRef, noteRef);
 
     useEffect(() => {
@@ -157,7 +193,8 @@ export const TerminalPane = memo(
           return Math.max(
             0,
             Math.max(grid.rows * drawnRowHeight(grid), box) +
-              (noteRef.current?.offsetHeight ?? 0) -
+              (noteRef.current?.offsetHeight ?? 0) +
+              clearanceNow.current -
               view.clientHeight,
           );
         },
@@ -167,6 +204,37 @@ export const TerminalPane = memo(
         yields: (at) => selectionHandleNear(el, at.x, at.y),
       });
     }, [leafId, visible, touch]);
+
+    useEffect(() => {
+      const surface = surfaceRef.current;
+      if (!surface || !visible) return;
+      let pendingRows = 0;
+      const wheel = (event: WheelEvent) => {
+        if (!(event.target instanceof Element)) return;
+        if (!event.target.closest('[data-testid="terminal-owner-blur"]'))
+          return;
+        const term = getLiveSlotForLeaf(leafId)?.term;
+        if (!term) return;
+        event.preventDefault();
+        // Reading under a cover must never send mouse reports or arrow keys
+        // to the program that the other device controls.
+        if (term.buffer.active.type !== "normal") return;
+        const rowHeight = drawnRowHeight(term);
+        if (!(rowHeight > 0) || !Number.isFinite(rowHeight)) return;
+        const rows =
+          event.deltaMode === WheelEvent.DOM_DELTA_LINE
+            ? event.deltaY
+            : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+              ? event.deltaY * term.rows
+              : event.deltaY / rowHeight;
+        pendingRows += rows;
+        const whole = Math.trunc(pendingRows);
+        pendingRows -= whole;
+        if (whole !== 0) term.scrollLines(whole);
+      };
+      surface.addEventListener("wheel", wheel, { passive: false });
+      return () => surface.removeEventListener("wheel", wheel);
+    }, [leafId, visible]);
 
     const session = useTerminalSession({
       leafId,
@@ -207,6 +275,7 @@ export const TerminalPane = memo(
     };
 
     const promptReady = session.blockMode === "prompt";
+    const ended = useShellEnded(leafId);
 
     if (blocks) {
       return (
@@ -216,6 +285,7 @@ export const TerminalPane = memo(
             <div
               ref={containerRef}
               className="absolute inset-0 z-0"
+              style={ended ? NO_SHELL_GRID : undefined}
               onMouseDown={(e) => {
                 downYRef.current = e.clientY;
               }}
@@ -228,11 +298,15 @@ export const TerminalPane = memo(
                 if (session.blockMode === "prompt") focusLeafInput(leafId);
               }}
             />
-            <LeafOwnerCursor
-              leafId={leafId}
-              onTap={() => focusLeafInput(leafId)}
-              inStrip={visible && focused}
-            />
+            <UnlessEnded leafId={leafId}>
+              <LeafOwnerCursor
+                leafId={leafId}
+                onTap={() => focusLeafInput(leafId)}
+                inStrip={visible && focused}
+                surface={containerRef}
+              />
+            </UnlessEnded>
+            <ShellEnded leafId={leafId} />
             <BlockWatermark
               leafId={leafId}
               subscribe={session.subscribeBlocks}
@@ -278,6 +352,7 @@ export const TerminalPane = memo(
             }}
           >
             {historyTop ? <HistoryTopNote ref={noteRef} /> : null}
+            {clearance > 0 ? <BarClearance height={clearance} /> : null}
             <div
               ref={containerRef}
               className="w-full"
@@ -287,15 +362,20 @@ export const TerminalPane = memo(
           {/* Who has control is said only of a live screen: one that is not
               the terminal as it is now has no control to take. */}
           <CoverOnTouch.Provider value={coverTouch}>
-            <MirrorLiveCover connection={remote.connection}>
-              <TerminalOwnerCursor
-                pty={remote.sessionId}
-                onTap={() => session.focus()}
-                onLose={letGo}
-                inStrip={visible}
-              />
-            </MirrorLiveCover>
+            <UnlessEnded leafId={leafId}>
+              <MirrorLiveCover connection={remote.connection} leafId={leafId}>
+                <TerminalOwnerCursor
+                  pty={remote.sessionId}
+                  onTap={() => session.focus()}
+                  onLose={letGo}
+                  inStrip={visible}
+                />
+              </MirrorLiveCover>
+            </UnlessEnded>
           </CoverOnTouch.Provider>
+          {/* The desktop keeps this tab with its shell ended (DL-661): the
+              phone says what the desktop's tab says. */}
+          <ShellEnded leafId={leafId} />
         </div>
       );
     }
@@ -318,6 +398,7 @@ export const TerminalPane = memo(
               clipPath: `inset(var(${ROW_CUT_VAR}, 0px) 0 0 0)`,
             }}
           >
+            {clearance > 0 ? <BarClearance height={clearance} /> : null}
             <div
               ref={containerRef}
               className="w-full"
@@ -327,12 +408,16 @@ export const TerminalPane = memo(
         ) : (
           // The phone has no right-click; its long-press selects as iOS does.
           <TerminalClipboardMenu leafId={leafId}>
-            <div ref={containerRef} className="h-full w-full" />
+            <div
+              ref={containerRef}
+              className="h-full w-full"
+              style={ended ? NO_SHELL_GRID : undefined}
+            />
           </TerminalClipboardMenu>
         )}
         {isPhoneBuild() ? (
           <CoverOnTouch.Provider value={coverTouch}>
-            <LinkLiveCover>
+            <LinkLiveCover leafId={leafId}>
               <LeafOwnerCursor
                 leafId={leafId}
                 onTap={() => session.focus()}
@@ -342,12 +427,18 @@ export const TerminalPane = memo(
             </LinkLiveCover>
           </CoverOnTouch.Provider>
         ) : (
-          <LeafOwnerCursor
-            leafId={leafId}
-            onTap={() => session.focus()}
-            inStrip={visible && focused}
-          />
+          // Who has control is said only of a live shell: an ended tab has
+          // none to take, and its cover says why.
+          <UnlessEnded leafId={leafId}>
+            <LeafOwnerCursor
+              leafId={leafId}
+              onTap={() => session.focus()}
+              inStrip={visible && focused}
+              surface={surfaceRef}
+            />
+          </UnlessEnded>
         )}
+        <ShellEnded leafId={leafId} />
       </div>
     );
   }),

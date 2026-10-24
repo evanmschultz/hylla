@@ -37,9 +37,13 @@ import {
   setLinkStatus,
 } from "@/lib/remote/linkStatus";
 import {
+  DesktopSessionsMalformed,
   desktopSession,
   heldBy,
   heldByOther,
+  holderWord,
+  listDesktopSessions,
+  parseHeld,
   pastWaitLimit,
   thisDevice,
 } from "./desktopSession";
@@ -54,8 +58,9 @@ function mine() {
   return { cols: 80, rows: 24, typingWaitLimitMs: 10_000 };
 }
 
+/** `Held`'s Display in `src-tauri/src/modules/remote/share.rs`. */
 function held(ms: number): string {
-  return `session_held: pty ${PTY} is being typed on by "this Mac" (connection 0); retry_after_ms=${ms}`;
+  return `session_held: pty ${PTY} is being typed on by "this Mac" (connection 0); held_for=typing; retry_after_ms=${ms}`;
 }
 
 function typedBytes(): string[] {
@@ -131,6 +136,160 @@ const LINK_DROP = `Typing in Terminal ${PTY} was not sent: the link was away lon
 const RAW_KEY = /typing_wait_limit|remote_terminal\.|`/;
 
 describe("desktop session over the phone's link", () => {
+  it("accepts hundreds of replay sizes with duplicate and end offsets", async () => {
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.resolve(null),
+    );
+    const { connection } = session();
+    const closes: unknown[] = [];
+    const received: unknown[] = [];
+    connection.on("close", (info) => closes.push(info));
+    connection.on("frame", (frame) => {
+      if (frame.kind === "replay-sizes") received.push(...frame.sizes);
+    });
+    connection.attach(PTY);
+    await settle();
+    const sizes = Array.from({ length: 500 }, (_, n) => [
+      Math.floor(n / 2) * 8192,
+      126,
+      60 + (n % 2),
+    ]);
+    stream()({ index: 0, message: { replay: "sizes", sizes } });
+    expect(closes).toEqual([]);
+    expect(received).toEqual(
+      sizes.map(([at, cols, rows]) => ({ at, cols, rows })),
+    );
+  });
+
+  it("keeps attached and names a malformed replay size history without raw wire text", async () => {
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.resolve(null),
+    );
+    const { connection } = session();
+    const closes: unknown[] = [];
+    const errors: unknown[] = [];
+    const output: string[] = [];
+    connection.on("close", (info) => closes.push(info));
+    connection.on("error", (error) => errors.push(error));
+    connection.on("frame", (frame) => {
+      if (frame.kind === "output")
+        output.push(new TextDecoder().decode(frame.data));
+    });
+    connection.attach(PTY);
+    await settle();
+    const sizes: unknown[] = Array.from({ length: 500 }, (_, n) => [
+      1_900_000 + n * 4096,
+      126,
+      60 + (n % 2),
+    ]);
+    sizes[250] = [2_924_000, 126, null];
+    stream()({ index: 0, message: { replay: "sizes", sizes } });
+    stream()({
+      index: 1,
+      message: new TextEncoder().encode("still live").buffer,
+    });
+    expect(closes).toEqual([]);
+    expect(errors).toEqual([]);
+    expect(output.join("")).toContain("still live");
+    expect(output.join("")).toContain("Resize history entry 250");
+    expect(output.join("")).toContain("[2924000,126,null]");
+    expect(output.join("")).not.toMatch(/remote_pty_attach|"replay"/);
+  });
+
+  it.each(
+    [
+      undefined,
+      "x".repeat(100_000),
+      [[0, 80, -1]],
+      [[Number.MAX_SAFE_INTEGER + 1, 80, 24]],
+      [
+        [
+          0,
+          80,
+          {
+            toJSON: () => {
+              throw new Error("must not serialize");
+            },
+          },
+        ],
+      ],
+      [[0, 80, 1n]],
+      [[0, 80, Array.from({ length: 100_000 }, () => [null])]],
+    ].map((sizes) => ({ sizes })),
+  )("bounds malformed resize diagnostics and continues (%#)", async ({
+    sizes,
+  }) => {
+    tauri.invoke.mockImplementation((cmd: string) =>
+      Promise.resolve(cmd === "remote_pty_attach" ? mine() : null),
+    );
+    const { connection } = session();
+    const output: string[] = [];
+    connection.on("frame", (frame) => {
+      if (frame.kind === "output")
+        output.push(new TextDecoder().decode(frame.data));
+    });
+    connection.attach(PTY);
+    await settle();
+    expect(() =>
+      stream()({ index: 0, message: { replay: "sizes", sizes } }),
+    ).not.toThrow();
+    stream()({ index: 1, message: new TextEncoder().encode("live").buffer });
+    expect(output).toHaveLength(2);
+    expect(output[0]).toContain("Resize history entry 0");
+    expect(output[0].length).toBeLessThan(300);
+    expect(output[1]).toBe("live");
+  });
+
+  it("keeps resize diagnostics ordered and preserves unknown-frame refusal", async () => {
+    tauri.invoke.mockImplementation((cmd: string) =>
+      Promise.resolve(cmd === "remote_pty_attach" ? mine() : null),
+    );
+    for (const bad of ["short", [1, 80], [1, 80, 24, 4], [1, 80, -1]]) {
+      const { connection } = session();
+      const events: string[] = [];
+      connection.on("frame", (frame) =>
+        events.push(
+          frame.kind === "output"
+            ? new TextDecoder().decode(frame.data)
+            : frame.kind,
+        ),
+      );
+      connection.attach(PTY);
+      await settle();
+      let index = 0;
+      const send = (message: unknown) => stream()({ index: index++, message });
+      send({ replay: "begin", truncated: false });
+      send({ replay: "sizes", sizes: [[0, 80, 24], bad] });
+      expect(events).toEqual(["replay-begin"]);
+      send({ replay: "end" });
+      expect(events[1]).toBe("replay-end");
+      expect(events[2]).toContain("Resize history entry 1");
+      expect(events[2]).toContain(JSON.stringify(bad));
+      send({ replay: "sizes", sizes: "after-end" });
+      expect(events[3]).toContain('"after-end"');
+      send(new TextEncoder().encode("live").buffer);
+      send({ replay: "sizes", sizes: "after-live" });
+      expect(events[4]).toBe("live");
+      expect(events[5]).toContain('"after-live"');
+      expect(connection.state).toBe("attached");
+      connection.close();
+    }
+    for (const message of [null, undefined, { unknown: true }]) {
+      const { connection } = session();
+      const errors: unknown[] = [];
+      connection.on("error", (error) => errors.push(error));
+      connection.attach(PTY);
+      await settle();
+      expect(() => stream()({ index: 0, message })).not.toThrow();
+      expect(connection.state).toBe("closed");
+      expect(errors).toHaveLength(1);
+    }
+  });
+
   it("reattaches the pty when the link returns, and typing works again", async () => {
     tauri.invoke.mockImplementation((cmd: string) =>
       cmd === "remote_pty_attach"
@@ -596,10 +755,323 @@ describe("desktop session over the phone's link", () => {
     await settle();
 
     connection.sendInput("x");
-    await vi.advanceTimersByTimeAsync(30_000);
+    // Past the 10 s limit, inside the last 1 s hold: the band goes with it.
+    await vi.advanceTimersByTimeAsync(10_500);
     await settle();
 
-    expect(painted.join("")).toContain("your typing was not sent");
+    // Said in the band, where it can be read, never in the covered grid.
+    expect([painted.join(""), linkNotice()]).toEqual([
+      "",
+      `Typing in Terminal ${PTY} was not sent. Your computer is typing. Try again.`,
+    ]);
+    vi.useRealTimers();
+  });
+
+  /**
+   * The band says what the cover says for the same refusal, never a count of
+   * seconds nobody waited: a first refusal whose hold is already past the
+   * limit was waited out for no time at all, and "typing for 0s" says the
+   * holder stopped. It goes once that refusal stops being true: the hold is
+   * over, or the holder's computer went away (quit, relaunch).
+   */
+  it("says the cover's words in the band, and takes the band down when the hold is over", async () => {
+    vi.useFakeTimers();
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.reject(held(30_000)),
+    );
+    const { refusalText } = await import("./desktopSession");
+    const { connection } = session();
+    connection.attach(PTY);
+    await settle();
+
+    connection.sendInput("x");
+    await settle();
+    const said = linkNotice();
+    await vi.advanceTimersByTimeAsync(29_999);
+    const during = linkNotice();
+    await vi.advanceTimersByTimeAsync(2);
+    const after = linkNotice();
+
+    expect([said, during, after]).toEqual([
+      `Typing in Terminal ${PTY} was not sent. ${refusalText(held(30_000))}`,
+      said,
+      null,
+    ]);
+    expect(said).not.toMatch(/\d+s\b/);
+    vi.useRealTimers();
+  });
+
+  it("takes the band down when the holder's computer goes away, and keeps a later line", async () => {
+    vi.useFakeTimers();
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.reject(held(30_000)),
+    );
+    const { connection } = session();
+    connection.attach(PTY);
+    await settle();
+
+    connection.sendInput("x");
+    await settle();
+    const said = linkNotice();
+    // The computer quits: the link drops, and its hold went with it.
+    setLinkStatus("lost");
+    const gone = linkNotice();
+    // A later line about the same terminal is not the hold's to take down.
+    setLinkStatus("live");
+    await settle();
+    connection.sendInput("y");
+    await settle();
+    const again = linkNotice();
+    const { sayTerminalNotice } = await import("@/lib/remote/linkStatus");
+    sayTerminalNotice(`pty:${PTY}`, "a later line", null);
+    await vi.advanceTimersByTimeAsync(31_000);
+
+    expect([said !== null, gone, again !== null, linkNotice()]).toEqual([
+      true,
+      null,
+      true,
+      "a later line",
+    ]);
+    vi.useRealTimers();
+  });
+
+  /**
+   * The band and the cover say one refusal: one record, one clock, one set of
+   * words. A tap the cover sees refused later is the newer refusal, so the
+   * band keeps to its clock, and both go at the same moment.
+   */
+  it("says the cover's own standing refusal, and goes on the cover's clock", async () => {
+    vi.useFakeTimers();
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.reject(held(30_000)),
+    );
+    const standing = await import("@/modules/terminal/lib/heldRefusal");
+    const { connection } = session();
+    connection.attach(PTY);
+    await settle();
+
+    connection.sendInput("x");
+    await settle();
+    const first = [standing.heldRefusal(PTY), linkNotice()];
+    // A tap on the cover, refused under another device's newer hold.
+    const tap = `session_held: pty ${PTY} was just opened by "iPad" (connection 4); held_for=opened; retry_after_ms=50000`;
+    const { refusalText } = await import("./desktopSession");
+    standing.sayHeldRefusal(PTY, refusalText(tap), 50_000);
+    const renewed = [standing.heldRefusal(PTY), linkNotice()];
+    await vi.advanceTimersByTimeAsync(49_999);
+    const during = [standing.heldRefusal(PTY), linkNotice()];
+    await vi.advanceTimersByTimeAsync(2);
+    const after = [standing.heldRefusal(PTY), linkNotice()];
+
+    expect({ first, renewed, during, after }).toEqual({
+      first: [
+        "Your computer is typing. Try again.",
+        `Typing in Terminal ${PTY} was not sent. Your computer is typing. Try again.`,
+      ],
+      renewed: [
+        "iPad just opened this terminal. Try again.",
+        `Typing in Terminal ${PTY} was not sent. iPad just opened this terminal. Try again.`,
+      ],
+      during: renewed,
+      after: [null, null],
+    });
+    vi.useRealTimers();
+  });
+
+  // Typing that goes through proves no hold stands any more: a band still
+  // saying "Try again." over a terminal that took the keystroke is false.
+  it("takes the band down once typing goes through", async () => {
+    vi.useFakeTimers();
+    let refuse = true;
+    tauri.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "remote_pty_attach") return Promise.resolve(mine());
+      return refuse ? Promise.reject(held(30_000)) : Promise.resolve(null);
+    });
+    const { connection } = session();
+    connection.attach(PTY);
+    await settle();
+
+    connection.sendInput("x");
+    await settle();
+    const said = linkNotice();
+    refuse = false;
+    connection.sendInput("y");
+    await settle();
+    const { heldRefusal } = await import("@/modules/terminal/lib/heldRefusal");
+
+    expect([
+      said !== null,
+      typedBytes(),
+      linkNotice(),
+      heldRefusal(PTY),
+    ]).toEqual([true, ["x", "y"], null, null]);
+    vi.useRealTimers();
+  });
+
+  // The terminal ended: nothing holds it, and a line about typing into it
+  // would outlive it.
+  it("takes the band down when the session ends", async () => {
+    vi.useFakeTimers();
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.reject(held(30_000)),
+    );
+    const { connection } = session();
+    connection.attach(PTY);
+    await settle();
+
+    connection.sendInput("x");
+    await settle();
+    const said = linkNotice();
+    stream()({ end: true, index: 0 });
+    const { heldRefusal } = await import("@/modules/terminal/lib/heldRefusal");
+
+    expect([
+      said !== null,
+      connection.state,
+      linkNotice(),
+      heldRefusal(PTY),
+    ]).toEqual([true, "closed", null, null]);
+    vi.useRealTimers();
+  });
+
+  /**
+   * A hold the opener of a terminal makes is no typing, so a keystroke it
+   * outlasts is dropped under words that say the terminal was just opened.
+   * The reason is the refusal's `held_for` field.
+   */
+  it("says the terminal was just opened, not typed in, when it drops the typing", async () => {
+    vi.useFakeTimers();
+    const opened = `session_held: pty ${PTY} was just opened by "iPad" (connection 4); held_for=opened; retry_after_ms=1000`;
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.reject(opened),
+    );
+    const { connection } = session();
+    const painted: string[] = [];
+    connection.on("frame", (f) => {
+      if (f.kind === "output") painted.push(new TextDecoder().decode(f.data));
+    });
+    connection.attach(PTY);
+    await settle();
+
+    connection.sendInput("x");
+    // Past the 10 s limit, inside the last 1 s hold: the band goes with it.
+    await vi.advanceTimersByTimeAsync(10_500);
+    await settle();
+
+    const shown = linkNotice() ?? "";
+    expect([
+      parseHeld(opened),
+      shown.includes("iPad just opened this terminal"),
+      shown.includes("typing for"),
+      painted.join(""),
+    ]).toEqual([
+      {
+        device: "iPad",
+        connection: 4,
+        heldFor: "opened",
+        retryAfterMs: 1000,
+      },
+      true,
+      false,
+      "",
+    ]);
+    vi.useRealTimers();
+  });
+
+  /**
+   * An opener's hold has no clock on the band, which no cover carries here:
+   * its words go at the person's next act, and only then. Going to another
+   * tab or terminal is one; typing that goes through is another.
+   */
+  it("takes clock-less words in the band down at the person's next act, never on a clock", async () => {
+    vi.useFakeTimers();
+    let refuse = true;
+    const opened = `session_held: pty ${PTY} was just opened by "iPad" (connection 4); held_for=opened; retry_after_ms=1000`;
+    tauri.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "remote_pty_attach") return Promise.resolve(mine());
+      return refuse ? Promise.reject(opened) : Promise.resolve(null);
+    });
+    const standing = await import("@/modules/terminal/lib/heldRefusal");
+    const { connection } = session();
+    connection.attach(PTY);
+    await settle();
+
+    connection.sendInput("x");
+    await vi.advanceTimersByTimeAsync(10_500);
+    await settle();
+    const said = linkNotice();
+    await vi.advanceTimersByTimeAsync(60_000);
+    const aMinuteOn = linkNotice();
+    // The person goes to another terminal.
+    standing.clearUnclockedRefusal(PTY);
+    const moved = [linkNotice(), standing.heldRefusal(PTY)];
+    // Refused again, then typing goes through.
+    connection.sendInput("y");
+    await vi.advanceTimersByTimeAsync(10_500);
+    await settle();
+    const again = linkNotice();
+    refuse = false;
+    connection.sendInput("z");
+    await settle();
+
+    expect({
+      said,
+      aMinuteOn,
+      moved,
+      again,
+      through: [linkNotice(), standing.heldRefusal(PTY)],
+    }).toEqual({
+      said: `Typing in Terminal ${PTY} was not sent. iPad just opened this terminal. Try again.`,
+      aMinuteOn: said,
+      moved: [null, null],
+      again: said,
+      through: [null, null],
+    });
+    vi.useRealTimers();
+  });
+
+  /**
+   * The desktop names itself in a refusal by a Rust label; dropped typing
+   * names it by the word every view uses for it, as a refused take does
+   * (`refusalText`, which reads the same `holderWord`, DL-685 item 4).
+   */
+  it("names the computer one way when it drops typing the computer held off", async () => {
+    vi.useFakeTimers();
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.reject(held(1000)),
+    );
+    const { connection } = session();
+    const painted: string[] = [];
+    connection.on("frame", (f) => {
+      if (f.kind === "output") painted.push(new TextDecoder().decode(f.data));
+    });
+    connection.attach(PTY);
+    await settle();
+
+    connection.sendInput("x");
+    // Past the 10 s limit, inside the last 1 s hold: the band goes with it.
+    await vi.advanceTimersByTimeAsync(10_500);
+    await settle();
+
+    const shown = linkNotice() ?? "";
+    expect([
+      shown.includes("Your computer is typing."),
+      shown.includes("this Mac"),
+      holderWord(held(1000)),
+      painted.join(""),
+    ]).toEqual([true, false, "Your computer", ""]);
     vi.useRealTimers();
   });
 
@@ -631,7 +1103,7 @@ describe("desktop session over the phone's link", () => {
 
   it("never names this reader's own device as the holder", async () => {
     const own = thisDevice();
-    const byMe = `session_held: pty ${PTY} is being typed on by ${JSON.stringify(own)} (connection 4); retry_after_ms=9`;
+    const byMe = `session_held: pty ${PTY} is being typed on by ${JSON.stringify(own)} (connection 4); held_for=typing; retry_after_ms=9`;
 
     expect([heldBy(byMe), heldByOther(byMe), heldByOther(held(9))]).toEqual([
       own,
@@ -642,7 +1114,7 @@ describe("desktop session over the phone's link", () => {
 
   it("says someone else, not this phone's own name, when it drops the typing", async () => {
     const own = thisDevice();
-    const byMe = `session_held: pty ${PTY} is being typed on by ${JSON.stringify(own)} (connection 4); retry_after_ms=11000`;
+    const byMe = `session_held: pty ${PTY} is being typed on by ${JSON.stringify(own)} (connection 4); held_for=typing; retry_after_ms=11000`;
     tauri.invoke.mockImplementation((cmd: string) =>
       cmd === "remote_pty_attach"
         ? Promise.resolve(mine())
@@ -659,11 +1131,12 @@ describe("desktop session over the phone's link", () => {
     connection.sendInput("x");
     await settle();
 
-    const shown = painted.join("");
+    const shown = linkNotice() ?? "";
     expect([
-      shown.includes("someone else has been typing"),
+      shown.includes("Someone else is typing."),
       shown.includes(own),
-    ]).toEqual([true, false]);
+      painted.join(""),
+    ]).toEqual([true, false, ""]);
   });
 
   // The limit bounds what one keystroke is held for IN TOTAL. Held first by
@@ -730,7 +1203,10 @@ describe("desktop session over the phone's link", () => {
     await settle();
 
     // 5 000 away + a 5 001 ms burst hold passes the declared 10 000.
-    expect(painted.join("")).toContain("your typing was not sent");
+    expect([painted.join(""), linkNotice()]).toEqual([
+      "",
+      expect.stringContaining(`Typing in Terminal ${PTY} was not sent.`),
+    ]);
     vi.useRealTimers();
   });
 
@@ -897,16 +1373,17 @@ describe("desktop session over the phone's link", () => {
     // Two 5 000 ms refusals: the second lands the total on 10 000 exactly.
     await vi.advanceTimersByTimeAsync(5_001);
     await settle();
-    const atLimit = [painted.join(""), typedBytes().length] as const;
+    const atLimit = [linkNotice(), typedBytes().length] as const;
 
     // The third pushes the total past it.
     await vi.advanceTimersByTimeAsync(5_001);
     await settle();
 
-    expect([atLimit[0], atLimit[1], painted.join("")]).toEqual([
-      "",
+    expect([atLimit[0], atLimit[1], linkNotice(), painted.join("")]).toEqual([
+      null,
       2,
-      expect.stringContaining("your typing was not sent"),
+      expect.stringContaining(`Typing in Terminal ${PTY} was not sent.`),
+      "",
     ]);
     vi.useRealTimers();
   });
@@ -1061,5 +1538,35 @@ describe("desktop session over the phone's link", () => {
     connection.sendInput("ls\r");
     await settle();
     expect([attaches().length, closes, writes().length]).toEqual([3, [], 1]);
+  });
+});
+
+describe("the computer's list of terminals, as it crosses the link", () => {
+  beforeEach(() => tauri.reset());
+
+  it("a list of terminals is read as one", async () => {
+    const listed = [{ id: 3, cols: 80, rows: 24, shell_pid: 300 }];
+    tauri.invoke.mockResolvedValue(listed);
+    await expect(listDesktopSessions()).resolves.toEqual(listed);
+  });
+
+  it("anything else is refused by a typed error that names the answer", async () => {
+    for (const bad of [
+      null,
+      undefined,
+      { sessions: [] },
+      "terminals",
+      [{ id: "1", cols: 80, rows: 24, shell_pid: 100 }],
+      [{ id: 1, cols: 80, rows: 24 }],
+      [null],
+    ]) {
+      tauri.invoke.mockResolvedValue(bad);
+      const refused = await listDesktopSessions().then(
+        () => null,
+        (e: unknown) => e,
+      );
+      expect(refused).toBeInstanceOf(DesktopSessionsMalformed);
+      expect(String(refused)).toMatch(/^Error: remote_sessions answered /);
+    }
   });
 });

@@ -40,7 +40,7 @@ no registered lane worktree and no test dir; either only while no process holds 
 them; `--execute` deletes exactly those. `io.hylla.*` and every identifier outside the test prefix
 are never read.
 
-    python3 -B lanetest.py release <job>
+    python3 -B lanetest.py release <job> [--dry-run] [--keep-sims]
     python3 -B lanetest.py orphans [--execute]
 """
 
@@ -310,7 +310,7 @@ def identity(pid):
     stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
     if start.returncode or comm.returncode or not start.stdout.strip():
         return None
-    if stat.stdout.strip().startswith("Z") or comm.stdout.strip() == "<defunct>":
+    if stat.stdout.strip().startswith(("Z", "E")) or comm.stdout.strip() == "<defunct>":
         return None
     return (start.stdout.strip(), comm.stdout.strip())
 
@@ -328,17 +328,25 @@ def records(path):
     return data
 
 
-def record(job, pid, role, root=None):
-    """Record `pid` as launched for `job`. Its identity is read NOW, while it is certainly ours."""
+def record(job, pid, role, root=None, port=None):
+    """Record `pid` as launched for `job`. Its identity is read NOW, while it is certainly ours.
+    `port` is the WebDriver port the launch gave it, so a verb that drives the app reaches it by
+    the record alone, never by a port it is handed."""
     # 0 signals the caller's own process group, 1 is launchd, a negative pid a whole group.
     if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1:
         raise LaneTestError(f"pid {pid!r} ({role}) is not a single process; refusing to record it")
+    if port is not None and (isinstance(port, bool) or not isinstance(port, int)
+                             or not 0 < port < 65536):
+        raise LaneTestError(f"port {port!r} ({role}) is not a TCP port; refusing to record it")
     root = reap._root(root)
     path, _ = ensure(job, root)
     ident = identity(pid)
     if ident is None:
         raise LaneTestError(f"pid {pid} ({role}) exited before it could be recorded")
-    recs = records(path) + [{"pid": pid, "start": ident[0], "comm": ident[1], "role": role}]
+    rec = {"pid": pid, "start": ident[0], "comm": ident[1], "role": role}
+    if port is not None:
+        rec["port"] = port
+    recs = records(path) + [rec]
     tmp = os.path.join(path, PIDS + ".tmp")
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(recs, fh, indent=1)
@@ -566,6 +574,16 @@ def _alive(pid):
         return True
 
 
+def _leaving(now, rec):
+    """True when `ps` shows the recorded process on its way out: its arguments freed, so `ps`
+    prints only its name in parentheses, with the recorded start time and the recorded executable's
+    name. A pid reused since would carry another start time."""
+    start, comm = now
+    recorded = rec.get("comm")
+    return (start == rec.get("start") and isinstance(recorded, str) and comm != recorded
+            and comm == f"({os.path.basename(recorded)})")
+
+
 def _stop(rec, report, dry_run):
     pid = rec.get("pid")
     label = f"pid {pid} ({rec.get('role', '?')})"
@@ -574,6 +592,9 @@ def _stop(rec, report, dry_run):
         return
     now = identity(pid)
     if now is None:
+        report["gone"].append(label)
+        return
+    if _leaving(now, rec):
         report["gone"].append(label)
         return
     if now != (rec.get("start"), rec.get("comm")):
@@ -645,7 +666,8 @@ def _lane_build_dirs(job, root):
 def _stop_strays(job, path, root, text, report, dry_run):
     """TERM what the lane's own binaries left holding its test dir. Returns how many it signalled.
 
-    WHY: a lane app re-executes itself as its terminal-sessions daemon, which detaches and outlives
+    WHY: a lane app starts its terminal-sessions daemon (`hylla-sessions`, beside the app's own
+    executable in its bundle or build dir), which detaches and outlives
     the app, so no launcher ever saw its pid to record it. It kept the data dir open and release
     kept the dir for it, forever. Ours only when BOTH hold: its executable is inside one of this
     job's build dirs or this job's own test dir, and it holds a file in this job's test dir. The
@@ -703,6 +725,19 @@ def _release_sims(job, report, dry_run, sim_runner):
         return
     report["sims"] += [label for label, _ in sims["deleted"]]
     report["failed"] += sims["failed"]
+    # idb leaves a companion per simulator it drove, reparented to launchd, so it outlives the
+    # device just deleted, and serves nothing. Only those devices' companions: others' are the
+    # sweep's to judge.
+    if not sims["udids"]:
+        return
+    try:
+        comps = devices.companion_sweep(dry_run=dry_run, runner=sim_runner or SIM_RUNNER,
+                                        only_udids=sims["udids"])
+    except devices.DeviceError as e:
+        report["failed"].append(("idb companions", str(e)))
+        return
+    report["killed"] += [label for label, _ in comps["deleted"]]
+    report["failed"] += comps["failed"]
 
 
 def _without_pid(text, pid):
@@ -718,9 +753,20 @@ def _without_pid(text, pid):
     return "\n".join(out) + "\n"
 
 
-def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None, spare=None):
+# What a job's simulator needs, which `release --keep-sims` leaves running: the keeper that owns
+# the device (`devices.py` reaps it once the keeper is gone), the viewer showing it, and the owner
+# watch, which still releases the whole job, device included, once the agent ends.
+SIM_ROLES = ("keeper", "viewer", "owner")
+
+
+def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None, spare=None,
+            keep_sims=False):
     """Kill the job's recorded processes, delete its simulators, stop what its own binaries left
     holding the test dir (`_stop_strays`), then delete the dir.
+
+    `keep_sims` ends only the desktop: every recorded process outside SIM_ROLES, and the strays.
+    The simulators, the SIM_ROLES processes and the test dir that records them stay, so the device
+    can pair with the next desktop the job launches.
 
     `spare` is the pid of the job's own process that runs this release: its owner watch, which
     releases the job when its owner ends. It is never signalled, and the log it holds open in the
@@ -745,10 +791,21 @@ def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None
                         report["notes"].append(f"pid {spare} ({rec.get('role', '?')}) runs this "
                                                "release; it exits when the release returns")
                         continue
+                    if keep_sims and rec.get("role") in SIM_ROLES:
+                        report["notes"].append(f"pid {rec.get('pid')} ({rec.get('role')}) kept "
+                                               "for the simulator")
+                        continue
                     _stop(rec, report, dry_run)
             except LaneTestError as e:
                 report["kept"].append((path, str(e)))
                 minted = False
+    taken = lsof or reap.lsof_snapshot
+    snapshot = taken if spare is None else (lambda: _without_pid(taken(), spare))
+    if keep_sims:
+        if minted and not report["failed"]:
+            _stop_strays(job, path, root, snapshot(), report, dry_run)
+            report["notes"].append(f"simulators of {job} and {path} kept (keep-sims)")
+        return report
     # Simulators only for a dir this module minted for this job: an absent, foreign or unreadable
     # dir says nothing about whose `cas-sim-<job>-*` devices exist, and a job name can be reused.
     if sims and minted:
@@ -761,8 +818,6 @@ def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None
         report["kept"].append((path, "a recorded process could not be proven ours; dir kept"))
         return report
     root_real = os.path.realpath(root)
-    taken = lsof or reap.lsof_snapshot
-    snapshot = taken if spare is None else (lambda: _without_pid(taken(), spare))
     text = snapshot()
     if _stop_strays(job, path, root, text, report, dry_run):
         # What the first listing showed held is stale once a holder is gone.
@@ -803,8 +858,13 @@ def format_release(report, dry_run=False):
 
 def main(argv):
     if len(argv) >= 2 and argv[0] == "release":
+        unknown = [a for a in argv[2:] if a not in ("--dry-run", "--keep-sims")]
+        if unknown:
+            print(f"lanetest: release takes --dry-run and --keep-sims, not {unknown}",
+                  file=sys.stderr)
+            return 2
         dry = "--dry-run" in argv[2:]
-        report = release(argv[1], dry_run=dry)
+        report = release(argv[1], dry_run=dry, keep_sims="--keep-sims" in argv[2:])
         print(format_release(report, dry) or f"nothing recorded for {argv[1]}")
         return 1 if report["failed"] else 0
     if argv[:1] == ["orphans"] and argv[1:] in ([], ["--execute"]):

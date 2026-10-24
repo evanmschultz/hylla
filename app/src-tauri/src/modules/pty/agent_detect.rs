@@ -130,6 +130,8 @@ pub struct AgentDetector {
     status: Status,
     /// The person typed into this terminal while it waited.
     answered: bool,
+    /// A command started or ended since this was last taken.
+    program_changed: bool,
 }
 
 impl AgentDetector {
@@ -145,7 +147,14 @@ impl AgentDetector {
             armed: false,
             status: Status::Working,
             answered: false,
+            program_changed: false,
         }
+    }
+
+    /// True once after the shell marked a command starting or ending: the
+    /// program in the terminal's foreground is another one now.
+    pub fn take_program_change(&mut self) -> bool {
+        std::mem::take(&mut self.program_changed)
     }
 
     /// The person typed into this terminal. A wait they answered is over, so
@@ -298,6 +307,9 @@ impl AgentDetector {
     }
 
     fn handle_osc133<F: FnMut(Transition)>(&mut self, pt: &[u8], emit: &mut F) {
+        if matches!(pt.first(), Some(b'C' | b'D')) {
+            self.program_changed = true;
+        }
         match pt.first() {
             Some(b'C') => {
                 if self.armed {
@@ -381,6 +393,37 @@ mod tests {
         Transition::Started {
             agent: agent.into(),
         }
+    }
+
+    /// The shell's command start and end marks change which program a
+    /// terminal's list entry names, agent or not, and an armed agent's own
+    /// start too; prompts, plain output and other marks do not.
+    #[test]
+    fn a_command_starting_or_ending_is_a_program_change_and_nothing_else_is() {
+        let mut d = AgentDetector::new();
+        let mut seen = Vec::new();
+        for input in [
+            b"plain output".to_vec(),
+            osc("133;A"),
+            osc("133;B"),
+            osc("7;file://host/tmp"),
+            osc("133;C;sleep 5"),
+            osc("133;D;0"),
+            osc("133;C;claude"),
+            osc("133;C;claude again"),
+            osc("133;D;0"),
+        ] {
+            run(&mut d, &input);
+            seen.push(d.take_program_change());
+        }
+        let again = d.take_program_change();
+        assert_eq!(
+            (seen, again),
+            (
+                vec![false, false, false, false, true, true, true, true, true],
+                false
+            )
+        );
     }
 
     /// Where the agent stands after each signal, told as a late listener

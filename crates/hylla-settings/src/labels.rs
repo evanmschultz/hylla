@@ -1052,7 +1052,7 @@ mod tests {
     /// must be what the table says now. `HYLLA_BLESS=1` rewrites it.
     #[test]
     fn the_apps_copy_of_the_table_is_the_table() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        let path = std::path::Path::new(hylla_config::source_root::test_package_dir_str())
             .join("../../app/src/settings/settingLabels.json");
         let want = app_json();
         if std::env::var_os("HYLLA_BLESS").is_some() {

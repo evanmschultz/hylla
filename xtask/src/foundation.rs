@@ -547,9 +547,7 @@ mod tests {
 
     #[test]
     fn real_list_parses() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("root");
+        let root = Path::new(crate::test_package_dir()).parent().expect("root");
         let text = std::fs::read_to_string(root.join("crates/hylla-foundation/KNOWN_RED.txt"))
             .expect("read KNOWN_RED.txt");
         assert!(!parse_known_red(&text).expect("parse").is_empty());

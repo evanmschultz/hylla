@@ -97,6 +97,31 @@ function board(answered: boolean): KanbanBoard {
   };
 }
 
+describe("KanbanPage run selector", () => {
+  it("stays controlled when the first run is selected after the board arrives", async () => {
+    const warning = vi.spyOn(console, "warn");
+    try {
+      const d = desktop({ hylla_kanban_board: () => board(false) });
+      render(<KanbanPage client={d.client} />);
+      const selector = await screen.findByRole("combobox", {
+        name: "Select run",
+      });
+      await waitFor(() => expect(selector.textContent).toContain("wf"));
+      expect(
+        warning.mock.calls.filter((args) =>
+          args.some((arg) =>
+            /uncontrolled.*controlled|controlled.*uncontrolled/i.test(
+              String(arg),
+            ),
+          ),
+        ),
+      ).toEqual([]);
+    } finally {
+      warning.mockRestore();
+    }
+  });
+});
+
 describe("KanbanPage answer whose link dropped", () => {
   // The answer left, then the link dropped: while it is down the board cannot
   // be read, and a read that failed shows nothing about the answer. Only a

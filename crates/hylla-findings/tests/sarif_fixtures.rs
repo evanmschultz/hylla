@@ -19,7 +19,10 @@ use serde_sarif::sarif::Sarif;
 /// Loads and parses a fixture file relative to this crate's `tests/`
 /// directory.
 fn load_fixture(name: &str) -> Sarif {
-    let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+    let path = format!(
+        "{}/tests/fixtures/{name}",
+        std::env::var("CARGO_MANIFEST_DIR").expect("runtime test package")
+    );
     let bytes = std::fs::read_to_string(&path)
         .unwrap_or_else(|err| panic!("fixture {path} must be readable: {err}"));
     serde_json::from_str(&bytes)

@@ -9,10 +9,12 @@ CASCADE_REAP_CONFINE_ROOT makes any path outside it raise.
 import atexit
 import contextlib
 import fcntl
+import hashlib
 import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -283,20 +285,15 @@ def lane_env_matches_the_seed():
 
 
 def warm_lane_runs_its_own_code():
-    """Deps stay Fresh; both local packages recompile; the binary is the LANE's code.
+    """Direct Cargo rebuilds an ordinary changed source and executes its new output.
 
-    Lane sources are back-dated below the seed's outputs: the case where freshness by mtime alone
-    would hand the lane main's `util`. Only `cargo clean -p` makes it compile its own.
+    Hand-backdating a changed input after preparation is unsupported. Backdated inputs presented
+    before preparation are covered by unchanged_units_and_preparation_controls.
     """
     repo, root = make_case("warm")
     lanes.refresh(repo, ["workspace"], root)
     lane, targets = new(repo, "probe", ["workspace"], root, pnpm=False)
     write(f"{lane}/util/src/lib.rs", "pub fn v() -> u32 { 2 }\n")
-    for d, _, files in os.walk(lane):
-        if "/.git" in d or "/target" in d:
-            continue
-        for f in files:
-            os.utime(os.path.join(d, f), (PAST, PAST))
     # The seed's own CARGO_INCREMENTAL=0, as the §2.1 gate exports it: with a different setting the
     # profile alone dirties local packages, and the case would pass without the guard under test.
     p = subprocess.run(["cargo", "build", "-v", "--locked", "--offline"], cwd=lane,
@@ -313,11 +310,207 @@ def warm_lane_runs_its_own_code():
                          capture_output=True, text=True).stdout.strip()
     if out != "2":
         fail(f"lane binary printed {out!r}, not the lane's 2: another checkout's code ran")
-    # The seed holds no local unit, so any local unit there now was written by the lane's build.
-    reached = seed_units(lanes.seed_path(root, "workspace"), "app") \
-        + seed_units(lanes.seed_path(root, "workspace"), "util")
-    if reached:
-        fail(f"the lane's build reached back into the seed: {sorted(reached)[:6]}")
+    seed_result = subprocess.run([os.path.join(lanes.seed_path(root, "workspace"), "debug", "app")],
+                                 capture_output=True, text=True)
+    if seed_result.returncode or seed_result.stdout.strip() != "1":
+        fail(f"the lane build changed the seed binary: {seed_result}")
+
+
+def reused_manifest_dir_reads_lane_bytes():
+    """Retained code reads the runtime package, not the seed's source tree."""
+    repo, root = make_case("manifest-dir")
+    write(f"{repo}/app/fixture.txt", "seed-value")
+    write(f"{repo}/app/src/main.rs", 'fn main() { let root = std::env::var('
+          '"CARGO_MANIFEST_DIR").expect("runtime package"); println!("{}", '
+          'std::fs::read_to_string(std::path::Path::new(&root).join("fixture.txt")).unwrap()); }\n')
+    git("add", "app", cwd=repo)
+    git("commit", "-qm", "test(x): manifest path", cwd=repo)
+    lanes.refresh(repo, ["workspace"], root)
+    lane, targets = new(repo, "manifest-dir", ["workspace"], root, pnpm=False)
+    write(f"{lane}/app/fixture.txt", "lane-value")
+    p = subprocess.run(["cargo", "build", "-v", "--locked", "--offline"], cwd=lane,
+                       env=lanes.cargo_env(targets["workspace"]), capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
+    binary = os.path.join(targets["workspace"], "debug", "app")
+    runtime_env = {**os.environ, "CARGO_MANIFEST_DIR": os.path.join(lane, "app")}
+    result = subprocess.run([binary], env=runtime_env, capture_output=True, text=True)
+    assert result.returncode == 0 and result.stdout.strip() == "lane-value", (
+        "retained runtime manifest consumer read another checkout", result, p.stderr)
+    assert "Fresh app" in p.stderr and "Compiling app" not in p.stderr, p.stderr
+
+
+def retained_nextest_archive_reads_relocated_fixture():
+    """Runtime remapping must work without the build checkout or its target directory."""
+    repo, root = make_case("nextest-relocation")
+    write(f"{repo}/app/fixture.txt", "archive-source-value")
+    write(f"{repo}/app/tests/relocation.rs", r'''#[test]
+fn retained_archive_reads_relocated_fixture() {
+    let original = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(!original.exists(), "build checkout is still available");
+    let runtime = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    assert_ne!(std::path::Path::new(&runtime), original);
+    let fixture = std::fs::read_to_string(
+        std::path::Path::new(&runtime).join("fixture.txt")).unwrap();
+    std::fs::write(std::env::var("PROBE_OUT").unwrap(),
+        format!("{}\n{}\n{}\nselected\n", original.display(), runtime, fixture)).unwrap();
+}
+''')
+    with open(os.path.join(CHECKOUT, ".github", "workflows", "ci.yml")) as fh:
+        pins = set(re.findall(r"cargo-nextest@([0-9.]+)", fh.read()))
+    assert len(pins) == 1, pins
+    version = subprocess.run(["cargo", "nextest", "--version"], cwd=repo,
+                             capture_output=True, text=True, timeout=30)
+    assert version.returncode == 0 and version.stdout.split()[1] in pins, version
+    archive = os.path.join(root, "retained.tar.zst")
+    target = os.path.join(root, "archive-build")
+    env = lanes.cargo_env(target)
+    env.pop("CARGO_MANIFEST_DIR", None)
+    built = subprocess.run(["cargo", "nextest", "archive", "--locked", "--offline",
+                            "-p", "app", "--test", "relocation", "--archive-file", archive],
+                           cwd=repo, env=env, capture_output=True, text=True, timeout=180)
+    assert built.returncode == 0, (built.stdout, built.stderr)
+    relocated = os.path.join(os.path.dirname(repo), "relocated")
+    shutil.copytree(repo, relocated, ignore=shutil.ignore_patterns(".git", "target"))
+    expected_fixture = "relocated-lane-value"
+    write(f"{relocated}/app/fixture.txt", expected_fixture)
+    marker = os.path.join(root, "relocation-completed.txt")
+    extracted = os.path.join(root, "extracted")
+    os.mkdir(extracted)
+    os.rename(repo, repo + "-unavailable")
+    os.rename(target, target + "-unavailable")
+    try:
+        assert not os.path.exists(repo) and not os.path.exists(target)
+        assert not os.path.exists(marker)
+        run_env = lanes.cargo_env(os.path.join(root, "archive-run"), {"PROBE_OUT": marker})
+        run_env.pop("CARGO_MANIFEST_DIR", None)
+        ran = subprocess.run(["cargo", "nextest", "run", "--archive-file", archive,
+                              "--workspace-remap", relocated, "--extract-to", extracted,
+                              "-E", "test(=retained_archive_reads_relocated_fixture)",
+                              "--no-fail-fast"], cwd=relocated, env=run_env,
+                             capture_output=True, text=True, timeout=60)
+        assert ran.returncode == 0, (ran.stdout, ran.stderr)
+        with open(marker) as fh:
+            facts = fh.read().splitlines()
+        assert facts == [os.path.realpath(os.path.join(repo, "app")),
+                         os.path.realpath(os.path.join(relocated, "app")),
+                         expected_fixture, "selected"], facts
+        assert not os.path.exists(target), "archive run rebuilt the original target"
+        print("nextest archive: retained test read relocated fixture with source unavailable")
+    finally:
+        os.rename(repo + "-unavailable", repo)
+        os.rename(target + "-unavailable", target)
+
+
+def preparation_guards_without_reseed_debt():
+    from unittest.mock import patch
+
+    for set_name in lanes.SETS:
+        target = lanes.lane_target("/control", "control", set_name)
+        marker = os.path.join(target, ".hylla-preparing")
+        with patch.object(lanes.reap, "_root", return_value="/control"), \
+                patch.object(lanes.os.path, "lexists", side_effect=lambda path: path == marker), \
+                patch.object(lanes, "owed_sets") as owed:
+            _, err = attempt(lambda: lanes.settle_owed("/repo", "control"))
+            assert isinstance(err, lanes.LaneError) and "interrupted" in str(err), err
+            owed.assert_not_called()
+        for command in ("env", "cli", "app", "graph"):
+            with patch.object(lanes.reap, "_root", return_value="/control"), \
+                    patch.object(lanes.os.path, "lexists", side_effect=lambda path: path == marker), \
+                    patch.object(lanes, "owed_sets") as owed, \
+                    patch.object(lanes.worktrees, "lease_from_checkout") as lease:
+                _, err = attempt(lambda: lanes.main([command, "control"]))
+                assert isinstance(err, lanes.LaneError) and "interrupted" in str(err), err
+                owed.assert_not_called()
+                lease.assert_not_called()
+
+
+def clone_marks_before_copying_any_stamp():
+    from unittest.mock import mock_open, patch
+
+    for set_name in lanes.SETS:
+        target = lanes.lane_target("/control", "control", set_name)
+        events = []
+        with patch.object(lanes.os.path, "lexists", return_value=False), \
+                patch.object(lanes.reap, "_confine"), \
+                patch.object(lanes.os, "mkdir", side_effect=lambda path: events.append("mkdir")), \
+                patch("builtins.open", mock_open()) as opened, \
+                patch.object(lanes.reap, "write_cargo_tag"), \
+                patch.object(lanes.subprocess, "run") as run:
+            def copied(*args, **kwargs):
+                opened.assert_called_once_with(os.path.join(target, ".hylla-preparing"),
+                                               "x", encoding="utf-8")
+                assert events == ["mkdir"]
+                assert args[0][-2:] == ["/seed/.", target]
+                return subprocess.CompletedProcess(args[0], 0)
+            run.side_effect = copied
+            lanes.clone("/seed", target, preparing=True)
+
+
+def recovery_requires_complete_generation():
+    from unittest.mock import patch
+
+    stamp = {"lock_sha256": "a" * 64, "profile_sha256": "b" * 64, "commit": "c" * 40,
+             "toolchain": "rustc control", "built_at": "control", "profile_env": {},
+             "steps": ["cli"], "inputs": {"src/lib.rs": "d" * 64}}
+    assert lanes._valid_generation(stamp)
+    for field in stamp:
+        incomplete = {k: v for k, v in stamp.items() if k != field}
+        assert not lanes._valid_generation(incomplete), field
+    for current, recovery in (({}, stamp), (None, {})):
+        old = "/control/hylla-seeds/old-workspace-999999999"
+        with patch.object(lanes.os, "listdir", return_value=[os.path.basename(old)]), \
+                patch.object(lanes.lanetest, "_alive", return_value=False), \
+                patch.object(lanes, "_seed_lock", return_value=contextlib.nullcontext()), \
+                patch.object(lanes, "read_stamp", side_effect=[current, recovery]), \
+                patch.object(lanes.os.path, "lexists", return_value=current is not None), \
+                patch.object(lanes, "_minted_seed_child"), \
+                patch.object(lanes.os, "rename") as rename, \
+                patch.object(lanes.shutil, "rmtree") as remove:
+            _, err = attempt(lambda: lanes._clear_dead_refreshes("/repo", "/control"))
+            assert isinstance(err, lanes.LaneError), err
+            rename.assert_not_called()
+            remove.assert_not_called()
+
+
+LIGHT_REUSE_CASES = (preparation_guards_without_reseed_debt, clone_marks_before_copying_any_stamp,
+                     recovery_requires_complete_generation)
+
+
+def unchanged_units_and_preparation_controls():
+    repo, root = make_case("reuse-inputs")
+    lanes.refresh(repo, ["workspace"], root)
+    lane, targets = new(repo, "reuse-inputs", ["workspace"], root, pnpm=False)
+    target = targets["workspace"]
+    p = subprocess.run(["cargo", "build", "-v", "--locked", "--offline"], cwd=lane,
+                       env=lanes.cargo_env(target), capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
+    assert "Fresh util" in p.stderr and "Fresh app" in p.stderr, p.stderr
+    # Different committed branch and dirty materialized bytes are separate controls.
+    write(f"{lane}/util/src/lib.rs", "pub fn v() -> u32 { 2 }\n")
+    git("commit", "-qam", "test(x): branch leaf", cwd=lane)
+    os.utime(f"{lane}/util/src/lib.rs", (PAST, PAST))
+    lanes.prepare_inputs(lane, target, "workspace")
+    assert os.stat(f"{lane}/util/src/lib.rs").st_mtime > PAST
+    p = subprocess.run(["cargo", "build", "-v", "--locked", "--offline"], cwd=lane,
+                       env=lanes.cargo_env(target), capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
+    assert "Compiling util" in p.stderr and "Compiling app" in p.stderr, p.stderr
+    assert "Fresh cfg-if" in p.stderr, p.stderr
+    for folder, expected in ((target, "2"), (lanes.seed_path(root, "workspace"), "1")):
+        result = subprocess.run([os.path.join(folder, "debug", "app")],
+                                capture_output=True, text=True)
+        assert result.returncode == 0 and result.stdout.strip() == expected, result
+    write(f"{lane}/util/src/lib.rs", "pub fn v() -> u32 { 3 }\n")
+    os.utime(f"{lane}/util/src/lib.rs", (PAST, PAST))
+    lanes.prepare_inputs(lane, target, "workspace")
+    assert os.stat(f"{lane}/util/src/lib.rs").st_mtime > PAST
+    future = os.path.join(target, "future-cache-control")
+    write(future, "future")
+    os.utime(future, (time.time() + 3600, time.time() + 3600))
+    _, err = attempt(lambda: lanes.prepare_inputs(lane, target, "workspace"))
+    assert isinstance(err, lanes.LaneError) and "future cached" in str(err), err
+    _, err = attempt(lambda: lanes.read_stamp(target))
+    assert isinstance(err, lanes.LaneError) and "interrupted" in str(err), err
 
 
 BAKER_BUILD = """fn main() {
@@ -446,6 +639,40 @@ def baked_paths_are_rebuilt_in_every_clone():
             fail(f"the {s} set no longer cleans tauri, whose permission lists bake its OUT_DIR")
 
 
+def retained_generated_consumer_executes_lane_paths():
+    repo, root = make_baked_case("retained-consumer")
+    write(f"{repo}/app/build.rs", READER_BUILD.replace(
+        'let data =', 'println!("cargo:rustc-env=RETAINED_LIST={list}");\n    let data ='))
+    write(f"{repo}/app/src/main.rs", 'fn main() { let list = std::fs::read_to_string('
+          'env!("RETAINED_LIST")).unwrap(); println!("{}", '
+          'std::fs::read_to_string(list.trim()).unwrap()); }\n')
+    git("commit", "-qam", "test(x): retained generated consumer", cwd=repo)
+    saved = lanes.PATH_BAKED
+    lanes.PATH_BAKED = {**saved, "workspace": ["baker"]}
+    try:
+        lanes.refresh(repo, ["workspace"], root)
+        lane, targets = new(repo, "retained", ["workspace"], root, pnpm=False)
+        target = targets["workspace"]
+        assert seed_units(target, "app"), "consumer removed before relocation control"
+        for directory, _, files in os.walk(target):
+            if "data.txt" in files:
+                write(os.path.join(directory, "data.txt"), "lane-generated-value")
+        p = subprocess.run(["cargo", "build", "-v", "--locked", "--offline"], cwd=lane,
+                           env=lanes.cargo_env(target), capture_output=True, text=True)
+        assert p.returncode == 0, p.stderr
+        result = subprocess.run([os.path.join(target, "debug", "app")],
+                                capture_output=True, text=True)
+        assert result.returncode == 0 and result.stdout.strip() == "lane-generated-value", (
+            "generated-path consumer read a dead or foreign path", result, p.stderr)
+        if "Fresh app" in p.stderr and "Compiling app" not in p.stderr:
+            print("generated consumer: retained reuse")
+        else:
+            assert "Compiling app" in p.stderr, p.stderr
+            print("generated consumer: safe rebuild, not retained reuse")
+    finally:
+        lanes.PATH_BAKED = saved
+
+
 def baked_rewrite_touches_only_exported_files():
     """Only files the run exports as metadata are rewritten, under any target triple: a file it
     names to cargo (`rerun-if-changed`) and one no dependant is told about (tauri's iOS run keeps
@@ -477,6 +704,105 @@ def baked_rewrite_touches_only_exported_files():
     for name in ("watched", "swift/.git/config"):
         if open(os.path.join(new_out, name)).read() != f'["{old_out}/x.toml"]':
             fail(f"{name}, which no dependant is told about, was rewritten")
+
+
+BIN_EXE_TEST = '''#[test]
+fn runs_the_bin() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_app")).output().expect("spawn the bin");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1");
+}
+'''
+
+
+def baked_bin_paths_rebuild_in_every_clone():
+    """A test that spawns its package's binary through `env!("CARGO_BIN_EXE_app")` runs in a lane
+    cloned from the seed: kept fresh, it holds the path of the dir the seed was built in, which the
+    swap renamed away, and fails to spawn."""
+    repo, root = make_case("bin-exe")
+    write(f"{repo}/app/tests/bin.rs", BIN_EXE_TEST)
+    git("add", "app", cwd=repo)
+    git("commit", "-qm", "test(x): spawn the bin", cwd=repo)
+    saved = lanes.STEPS
+    lanes.STEPS = {"workspace": [("tests", ["cargo", "test", "--locked", "--offline", "--no-run"])]}
+    try:
+        lanes.refresh(repo, ["workspace"], root)
+        seed = lanes.seed_path(root, "workspace")
+        baked = [line for d in stale_d_files(seed) for line in d[1]]
+        # The premise, on the seed itself: without it nothing below could tell a fix from no bug.
+        if not baked or any(os.path.exists(v) for v in baked):
+            return fail(f"control: the seed's test holds no dead CARGO_BIN_EXE path: {baked}")
+        lane, targets = new(repo, "bin-exe", ["workspace"], root, pnpm=False)
+        p = subprocess.run(["cargo", "test", "-v", "--locked", "--offline", "--test", "bin"],
+                           cwd=lane, env=lanes.cargo_env(targets["workspace"]),
+                           capture_output=True, text=True)
+        if p.returncode:
+            fail(f"a lane test spawning its bin failed in a clone: {(p.stdout + p.stderr)[-1200:]}")
+        if "Fresh cfg-if" not in p.stderr:
+            fail("a unit with no stale path was rebuilt, not kept Fresh")
+    finally:
+        lanes.STEPS = saved
+
+
+def stale_d_files(target):
+    """(path, CARGO_BIN_EXE values) of each `deps/*.d` in `target` naming an absolute bin path."""
+    found = []
+    deps = os.path.join(target, "debug", "deps")
+    for name in sorted(os.listdir(deps)):
+        if name.endswith(".d"):
+            with open(os.path.join(deps, name)) as fh:
+                values = [ln.split("=", 1)[1].strip() for ln in fh
+                          if ln.startswith("# env-dep:CARGO_BIN_EXE_") and "=/" in ln]
+            if values:
+                found.append((name, values))
+    return found
+
+
+def stale_env_units_drop_only_dead_paths():
+    """In a clone, a unit whose dep-info names an env value under the seed's old build dir, or
+    under any path that is gone, loses its fingerprint; a placeholder, a value in the clone, one in
+    the lane checkout and a live registry path keep theirs; a dep-info that does not decode is
+    dropped; a dep-info with no fingerprint of its own is refused."""
+    base = tempfile.mkdtemp(dir=BOX, prefix="stale-env-")
+    target, checkout = os.path.join(base, "lane"), os.path.join(base, "checkout")
+    old = os.path.join(base, "gone", "build-workspace-1")
+    live = os.path.join(base, "registry", "cfg-if")
+    os.makedirs(live)
+    os.makedirs(checkout)
+    # The old build dir's bin still exists here, so only the learned build dir can condemn it.
+    write(f"{old}/debug/app", "")
+    deps = os.path.join(target, "debug", "deps")
+    units = {
+        "bin-1111111111111111": f"CARGO_BIN_EXE_app={old}/debug/app",
+        "out-2222222222222222": f"OUT_DIR={old}/debug/build/x-0000000000000000/out",
+        "man-3333333333333333": f"CARGO_MANIFEST_DIR={base}/gone/src-1/app",
+        "holder-4444444444444444": "CARGO_BIN_EXE_app=placeholder:app",
+        "own-5555555555555555": f"CARGO_BIN_EXE_app={target}/debug/app",
+        "lane-6666666666666666": f"CARGO_MANIFEST_DIR={checkout}/app",
+        "reg-7777777777777777": f"CARGO_MANIFEST_DIR={live}",
+        "unset-8888888888888888": "HOME_NOT_SET",
+    }
+    for stem, env in units.items():
+        write(os.path.join(deps, stem + ".d"), f"{old}/debug/deps/{stem}.d: src/lib.rs\n\n"
+              f"src/lib.rs:\n\n# env-dep:{env}\n")
+        os.makedirs(os.path.join(target, "debug", ".fingerprint", "pkg-" + stem.split("-")[1]))
+    with open(os.path.join(deps, "bad-9999999999999999.d"), "wb") as fh:
+        fh.write(b"\xff\xfe not utf-8\n# env-dep:X=\xff\n")
+    os.makedirs(os.path.join(target, "debug", ".fingerprint", "pkg-9999999999999999"))
+    got, err = attempt(lambda: lanes.drop_stale_env_units(target, checkout))
+    if err:
+        return fail(f"drop_stale_env_units raised {err!r}")
+    left = sorted(n.split("-")[1] for n in os.listdir(os.path.join(target, "debug", ".fingerprint")))
+    want = sorted(s.split("-")[1] for s in ("holder-4444444444444444", "own-5555555555555555",
+                                            "lane-6666666666666666", "reg-7777777777777777",
+                                            "unset-8888888888888888"))
+    if left != want:
+        fail(f"fingerprints kept {left}, want {want}")
+    if got != (4, 9):
+        fail(f"drop_stale_env_units returned {got!r}, want (4 dropped, 9 units)")
+    write(os.path.join(deps, "lost-aaaaaaaaaaaaaaaa.d"), f"x: y\n# env-dep:OUT_DIR={old}/out\n")
+    _, err = attempt(lambda: lanes.drop_stale_env_units(target, checkout))
+    if not isinstance(err, lanes.LaneError):
+        fail("a dep-info with no fingerprint of its own passed quietly")
 
 
 def graph_sources(checkout):
@@ -596,9 +922,8 @@ def seed_units(seed, package):
     return found
 
 
-def seed_holds_only_dependencies():
-    """A refreshed seed keeps no unit of a local package: every lane `cargo clean -p`s them right
-    after cloning, so in the seed they are only disk."""
+def seed_keeps_local_units():
+    """Local units must survive publication, or lane reuse has no positive control."""
     repo, root = make_case("slim")
     lanes.refresh(repo, ["workspace"], root)
     seed = lanes.seed_path(root, "workspace")
@@ -607,10 +932,52 @@ def seed_holds_only_dependencies():
         fail("control: the refreshed seed holds no cfg-if unit, so nothing below can discriminate")
     for local in ("app", "util"):
         left = seed_units(seed, local)
-        if left:
-            fail(f"the refreshed seed still holds local package {local}: {sorted(left)[:6]}")
+        if not left:
+            fail(f"the refreshed seed lost local package {local}")
     if lanes.seed_status(root, "workspace", repo)[0] != "fresh":
-        fail("a seed cleaned of local packages no longer reads fresh")
+        fail("a seed retaining local packages no longer reads fresh")
+
+
+def failed_publication_restores_seed():
+    repo, root = make_case("publish-rollback")
+    lanes.refresh(repo, ["workspace"], root)
+    seed = lanes.seed_path(root, "workspace")
+    before = lanes.read_stamp(seed)
+    rename = os.rename
+
+    def fail_publication(src, dest):
+        if os.path.basename(src).startswith("build-") and dest == seed:
+            raise OSError("second rename control")
+        return rename(src, dest)
+
+    lanes.os.rename = fail_publication
+    try:
+        _, err = attempt(lambda: lanes.refresh(repo, ["workspace"], root))
+    finally:
+        lanes.os.rename = rename
+    assert isinstance(err, OSError) and "second rename control" in str(err), err
+    assert lanes.read_stamp(seed) == before
+    # A crash between renames leaves only old; dead-refresh recovery must restore it.
+    old = os.path.join(lanes.seeds_dir(root), "old-workspace-999999999")
+    rename(seed, old)
+    lanes._clear_dead_refreshes(repo, root)
+    assert lanes.read_stamp(seed) == before and not os.path.exists(old)
+
+
+def refresh_refuses_headroom_before_staging():
+    repo, root = make_case("refresh-headroom")
+    check_free = lanes.reap.check_free
+
+    def refuse(*args, **kwargs):
+        raise reap.DiskGuardError("headroom control")
+
+    lanes.reap.check_free = refuse
+    try:
+        _, err = attempt(lambda: lanes.refresh(repo, ["workspace"], root))
+    finally:
+        lanes.reap.check_free = check_free
+    assert isinstance(err, reap.DiskGuardError), err
+    assert not os.path.lexists(lanes.seeds_dir(root))
 
 
 def failed_refresh_keeps_seed():
@@ -991,6 +1358,9 @@ class FakeXcode:
         if argv[:3] == ["xcrun", "simctl", "boot"]:
             self.devices[argv[3]]["state"] = "Booted"
             return (0, "", "")
+        if argv[:3] == ["xcrun", "simctl", "bootstatus"]:
+            booted = self.devices.get(argv[3], {}).get("state") == "Booted"
+            return (0, "", "") if booted else (1, "", "not booting")
         if argv[:3] == ["xcrun", "simctl", "shutdown"]:
             if argv[3] in self.devices:
                 self.devices[argv[3]]["state"] = "Shutdown"
@@ -1988,7 +2358,8 @@ def build_key(argv):
 
 
 def gate_cargo_commands(manifest):
-    """Every cargo argv in the gate recipe that builds `manifest`."""
+    """Every cargo argv in the gate recipe that builds `manifest`. A `cargo xtask` line that names
+    the manifest builds xtask, in the workspace's dir, which the workspace set's xtask step seeds."""
     import shlex
     out = []
     for line in gate_recipe().splitlines():
@@ -1996,7 +2367,7 @@ def gate_cargo_commands(manifest):
         if not line or line.startswith("#") or manifest not in line:
             continue
         words = shlex.split(line, comments=True)
-        if "cargo" in words:
+        if "cargo" in words and words[words.index("cargo") + 1:][:1] != ["xtask"]:
             out.append(words[words.index("cargo"):])
     return out
 
@@ -2041,6 +2412,98 @@ def steps_cover_what_lanes_build():
     if seeded[:1] != ["pnpm"] or seeded[1:-2] != sim or seeded[-2:] != ["--config", "{override}"]:
         fail(f"mobile's ios-sim step is not ios:build:sim:dev ({sim}) plus the seed override: "
              f"{seeded}")
+
+
+def xtask_key(argv):
+    """What decides xtask's dependency units: build or nextest, the `-p` selection, the feature
+    flags and the profile. `run` builds what `build` builds, so it keys as `build`."""
+    words = list(argv)
+    mode = {"run": "build", "build": "build", "nextest": "nextest"}.get(words[1], words[1])
+    cut = words.index("--") if "--" in words else len(words)
+    pkgs = frozenset(words[i + 1] for i in range(cut - 1) if words[i] in ("-p", "--package"))
+    flags = set(w for w in words[:cut] if w in ("--workspace", "--all-features",
+                                              "--all-targets", "--release"))
+    for i in range(cut - 1):
+        if words[i] in ("--profile", "--features", "-F"):
+            flags.add(f"{words[i]}={words[i + 1]}")
+    return (mode, pkgs, frozenset(flags))
+
+
+def workspace_steps_seed_xtask():
+    """Every gate step that selects xtask alone (`cargo xtask …` through the repo alias, and
+    gate-tests) has a workspace seed step with the same mode, selection and flags: selected alone,
+    xtask's dependencies unify fewer features than under `--workspace`, so with no such step they
+    build cold in every lane."""
+    import shlex
+    alias = read(os.path.join(CHECKOUT, ".cargo", "config.toml"))
+    line = [ln for ln in alias.splitlines() if ln.strip().startswith("xtask")]
+    if len(line) != 1:
+        return fail(f".cargo/config.toml holds {len(line)} xtask alias lines, not one")
+    expand = shlex.split(line[0].split("=", 1)[1].strip().strip('"'))
+    wanted = set()
+    for raw in gate_recipe().splitlines():
+        raw = raw.strip()
+        if not raw or raw.startswith("#"):
+            continue
+        words = shlex.split(raw, comments=True)
+        for i, w in enumerate(words[:-1]):
+            if w != "cargo":
+                continue
+            cmd = words[i:]
+            if cmd[1] == "xtask":
+                cmd = ["cargo", *expand]
+            elif "xtask" not in cmd:
+                continue
+            wanted.add(xtask_key(cmd))
+    if not any(k[0] == "nextest" for k in wanted) or not any(k[0] == "build" for k in wanted):
+        return fail(f"control: the gate recipe yields no xtask build and nextest pair: {wanted}")
+    have = {xtask_key(a) for _, a in DECLARED_STEPS["workspace"]}
+    for key in sorted(wanted, key=repr):
+        if key not in have:
+            fail(f"the gate selects xtask as {key}, which no workspace seed step does")
+
+
+def gate_step_argv(tier):
+    """The cargo argv of the recipe's `runs <tier> && step <tier> ...` line, or None."""
+    import shlex
+    head = f"runs {tier} && step {tier} "
+    lines = [ln.strip() for ln in gate_recipe().splitlines() if ln.strip().startswith(head)]
+    if len(lines) != 1:
+        return None
+    words = shlex.split(lines[0], comments=True)
+    return words[words.index("cargo"):] if "cargo" in words else None
+
+
+def workspace_steps_match_the_gate_compile():
+    """The workspace seed's `clippy` and `tests` steps are the gate's clippy and discovery argv
+    word for word, `--locked` aside (it refuses a lock change and puts nothing in a unit's hash).
+    Clippy's lint flags and the package selection both land in every local unit's fingerprint, so
+    any other difference leaves the seed's local units unused by every lane. The partitions build
+    with discovery's features over the plan's scope."""
+    seeded = dict(DECLARED_STEPS["workspace"])
+    for tier, step in (("clippy", "clippy"), ("discovery", "tests")):
+        gate = gate_step_argv(tier)
+        if not gate:
+            fail(f"control: the gate recipe has no single `runs {tier}` cargo line")
+            continue
+        seed = [w for w in seeded.get(step, []) if w != "--locked"]
+        if seed != gate:
+            fail(f"seed step {step} builds {seed}, the gate's {tier} {gate}")
+        if "--workspace" not in gate or "-p" in gate or "--package" in gate:
+            fail(f"the gate's {tier} is not workspace-scoped: {gate}")
+    import shlex
+    parts = [ln for ln in gate_recipe().splitlines() if 'step "partition' in ln]
+    if len(parts) != 1:
+        fail(f"control: the gate recipe holds {len(parts)} partition lines, not one")
+        return
+    words = shlex.split(parts[0].strip(), comments=True)
+    words = words[words.index("cargo"):]
+    run_only = {"--no-fail-fast"}
+    kept = [w for i, w in enumerate(words)
+            if w not in run_only and not w.startswith("--test-threads")
+            and w != "--partition" and (i == 0 or words[i - 1] != "--partition")]
+    if kept != ["cargo", "nextest", "run", "${GATE_TEST_SCOPE[@]}", "--all-features"]:
+        fail(f"the partitions build {kept}, not discovery's features over GATE_TEST_SCOPE")
 
 
 def app_wdio_builds_the_seeded_argv():
@@ -2200,6 +2663,115 @@ def seed_stamp_records_profile_tables():
         fail(f"a stamp with no [profile] hash reads {state}: {why}")
 
 
+def seed_stamp_records_step_inputs():
+    """A step whose argv changed builds other units than the seed holds, though its name did not:
+    the seed reads stale and names the step. So does every other input the step runner builds
+    from: the set's manifest, the tool dir, each field of the seed's override, the frontend dir.
+    A stamp with no input hashes, or a step without them, is stale too."""
+    repo, root = make_case("stepargv")
+    make_desktop(repo)
+    with cheap_desktop_seed():
+        lanes.refresh(repo, ["workspace", "tauri"], root)
+    seed = lanes.seed_path(root, "workspace")
+    stamp = lanes.read_stamp(seed)
+    # Named here, never read from lanes.py: the argv's own hash is sha256 of its JSON.
+    want = {n: hashlib.sha256(json.dumps(a).encode()).hexdigest()
+            for n, a in lanes.STEPS["workspace"]}
+    recorded = {n: h.get("argv") for n, h in (stamp.get("step_inputs_sha256") or {}).items()}
+    if recorded != want:
+        fail(f"the stamp does not record each step's argv hash: {stamp.get('step_inputs_sha256')}")
+    if lanes.seed_status(root, "workspace", repo)[0] != "fresh":
+        fail("control: a seed just refreshed is not fresh")
+    saved = lanes.STEPS["workspace"]
+    try:
+        lanes.STEPS["workspace"] = [(n, a + ["--quiet"]) for n, a in saved]
+        state, why = lanes.seed_status(root, "workspace", repo)
+        if state != "stale" or "cli" not in why or "argv" not in why:
+            fail(f"a seed built from another argv for step cli reads {state}: {why}")
+    finally:
+        lanes.STEPS["workspace"] = saved
+    if lanes.seed_status(root, "workspace", repo)[0] != "fresh":
+        fail("control: the declared argv restored reads not fresh")
+    manifest = lanes.SETS["workspace"]["manifest"]
+    try:
+        lanes.SETS["workspace"]["manifest"] = "Cargo.toml"
+        state, why = lanes.seed_status(root, "workspace", repo)
+        if state != "stale" or "command" not in why or "--manifest-path" not in why:
+            fail(f"a seed built under another manifest for its set reads {state}: {why}")
+    finally:
+        lanes.SETS["workspace"]["manifest"] = manifest
+    # The tauri CLI's step: its tool dir, override and frontend dir are inputs as well.
+    tool_argv = ["pnpm", "tauri", "build", "--config", lanes.OVERRIDE_WORD]
+    desktop = lanes.seed_path(root, "tauri")
+    tauri_stamp = lanes.read_stamp(desktop)
+    with open(os.path.join(desktop, lanes.STAMP), "w") as fh:
+        json.dump(dict(tauri_stamp, step_inputs_sha256={
+            "check": lanes.step_input_shas("tauri", tool_argv)}), fh)
+    with cheap_desktop_seed():
+        lanes.STEPS["tauri"] = [("check", tool_argv)]
+        if lanes.seed_status(root, "tauri", repo)[0] != "fresh":
+            fail(f"control: the tool step as recorded reads "
+                 f"{lanes.seed_status(root, 'tauri', repo)}")
+        for label, key, change in (
+                ("identifier", "overrides", lambda: lanes.SEED_OVERRIDES["tauri"].update(
+                    identifier="app.hylla.test.other")),
+                ("productName", "overrides", lambda: lanes.SEED_OVERRIDES["tauri"].update(
+                    productName="Other")),
+                ("beforeBuildCommand", "overrides",
+                 lambda: lanes.SEED_OVERRIDES["tauri"]["build"].update(
+                     beforeBuildCommand="pnpm build")),
+                ("TOOL_DIR", "command", lambda: lanes.TOOL_DIR.update(tauri="elsewhere")),
+                ("FRONTEND_DIST", "frontend", lambda: lanes.FRONTEND_DIST.update(
+                    tauri="app/other-dist")),
+                # The install that runs before a non-cargo step builds what that step reads.
+                ("PNPM_INSTALL", "install", lambda: lanes.PNPM_INSTALL.append("--prefer-offline"))):
+            kept = (json.loads(json.dumps(lanes.SEED_OVERRIDES)), dict(lanes.TOOL_DIR),
+                    dict(lanes.FRONTEND_DIST))
+            install = list(lanes.PNPM_INSTALL)
+            change()
+            try:
+                state, why = lanes.seed_status(root, "tauri", repo)
+                if state != "stale" or key not in why or "check" not in why:
+                    fail(f"a seed whose {label} changed reads {state}: {why}")
+            finally:
+                for live, was in zip((lanes.SEED_OVERRIDES, lanes.TOOL_DIR, lanes.FRONTEND_DIST),
+                                     kept):
+                    live.clear()
+                    live.update(was)
+                lanes.PNPM_INSTALL[:] = install
+        if lanes.seed_status(root, "tauri", repo)[0] != "fresh":
+            fail("control: every input restored reads not fresh")
+    for broken in (None, {}, "x", {"cli": "0" * 64}, {"cli": {"argv": "0" * 64}}):
+        mutated = dict(stamp)
+        if broken is None:
+            mutated.pop("step_inputs_sha256", None)
+        else:
+            mutated["step_inputs_sha256"] = broken
+        with open(os.path.join(seed, lanes.STAMP), "w") as fh:
+            json.dump(mutated, fh)
+        state, why = lanes.seed_status(root, "workspace", repo)
+        if state != "stale" or ("cli" not in why and "input" not in why):
+            fail(f"a stamp whose input hashes are {broken!r} reads {state}: {why}")
+    # Every recorded step is checked, not only the first: the real sets hold several, and a
+    # change to the one that sorts last builds other units just the same.
+    two = [saved[0], ("zz-later", saved[0][1] + ["-p", "later"])]
+    with open(os.path.join(seed, lanes.STAMP), "w") as fh:
+        json.dump(dict(stamp, steps=sorted(n for n, _ in two),
+                       step_inputs_sha256={n: lanes.step_input_shas("workspace", a)
+                                           for n, a in two}), fh)
+    try:
+        lanes.STEPS["workspace"] = two
+        state, why = lanes.seed_status(root, "workspace", repo)
+        if state != "fresh":
+            fail(f"control: two steps recorded as declared read {state}: {why}")
+        lanes.STEPS["workspace"] = [two[0], (two[1][0], two[1][1] + ["--quiet"])]
+        state, why = lanes.seed_status(root, "workspace", repo)
+        if state != "stale" or "zz-later" not in why:
+            fail(f"a seed whose last step's argv changed reads {state}: {why}")
+    finally:
+        lanes.STEPS["workspace"] = saved
+
+
 def merge_main_into(lane, message):
     git("config", "user.email", "t@t", cwd=lane)
     git("config", "user.name", "t", cwd=lane)
@@ -2215,9 +2787,10 @@ def sentinel(target):
 
 def reseed_swaps_a_moved_lane_for_the_new_seed():
     """After main's lock moves and the seed is refreshed, merging main into a lane and running
-    `reseed` swaps its build dir for the new seed: the new dependency is Fresh, the lane's own
-    packages compile, its code runs. Run again it does nothing. A stale seed, a held cargo lock
-    and a running lane app each refuse with the dir untouched."""
+    `reseed` swaps its build dir for the new seed: the new dependency and the local package
+    identical to the seed's are Fresh, the package the lane changed compiles, its code runs. Run
+    again it does nothing. A stale seed, a held cargo lock and a running lane app each refuse with
+    the dir untouched."""
     repo, root = make_case("reseed")
     lanes.refresh(repo, ["workspace"], root)
     lane, targets = new(repo, "reseed", ["workspace"], root, pnpm=False)
@@ -2226,6 +2799,14 @@ def reseed_swaps_a_moved_lane_for_the_new_seed():
     got = lanes.reseed(repo, "reseed", root=root)
     if got.get("workspace", ("",))[0] != "current" or not os.path.isfile(mark):
         fail(f"reseed of a lane that matches its seed did more than nothing: {got}")
+
+    # The lane's own change, which no seed holds: stdout stays util's answer, stderr marks the
+    # lane's app.
+    git("config", "user.email", "t@t", cwd=lane)
+    git("config", "user.name", "t", cwd=lane)
+    write(f"{lane}/app/src/main.rs",
+          'fn main() { println!("{}", util::v()); eprintln!("lane app"); }\n')
+    git("commit", "-q", "-am", "feat(x): lane app", cwd=lane)
 
     write(f"{repo}/util/Cargo.toml", '[package]\nname = "util"\nversion = "0.0.0"\n'
           'edition = "2021"\n[dependencies]\nitoa = "=1.0.18"\n')
@@ -2277,13 +2858,17 @@ def reseed_swaps_a_moved_lane_for_the_new_seed():
         return fail(f"the reseeded lane does not build: {p.stderr[-800:]}")
     if "Fresh itoa" not in p.stderr:
         fail("the new dependency was not Fresh from the new seed")
-    for local in ("util", "app"):
-        if f"Compiling {local} " not in p.stderr:
-            fail(f"local package {local} was not compiled in the reseeded lane")
-    out = subprocess.run([os.path.join(target, "debug", "app")], capture_output=True,
-                         text=True).stdout.strip()
+    # util's bytes are main's, which the new seed compiled: reused. app's are the lane's own.
+    if "Fresh util " not in p.stderr or "Compiling util " in p.stderr:
+        fail("local package util, identical to the new seed's, was not reused Fresh")
+    if "Compiling app " not in p.stderr:
+        fail("local package app, changed by the lane, was not compiled in the reseeded lane")
+    ran = subprocess.run([os.path.join(target, "debug", "app")], capture_output=True, text=True)
+    out = ran.stdout.strip()
     if out != "3":
         fail(f"the reseeded lane ran {out!r}, not its merged code's 3")
+    if ran.stderr.strip() != "lane app":
+        fail(f"the reseeded lane ran the seed's app, not the lane's own: {ran.stderr!r}")
 
     mark = sentinel(target)
     got = lanes.reseed(repo, "reseed", root=root)
@@ -2320,6 +2905,18 @@ def copy_tools(repo):
     git("commit", "-q", "-m", "chore(x): tools", cwd=repo)
 
 
+def stamp_as_declared(root, set_name):
+    """Record the seed as built from the DECLARED argv: the hooks run the copied lanes.py, whose
+    STEPS are the real ones, while the suite builds its one cheap step. Without this the hook
+    reads the seed stale by argv and rebuilds it with the real steps."""
+    seed = lanes.seed_path(root, set_name)
+    stamp = lanes.read_stamp(seed)
+    stamp["step_inputs_sha256"] = {n: lanes.step_input_shas(set_name, a)
+                                   for n, a in DECLARED_STEPS[set_name]}
+    with open(os.path.join(seed, lanes.STAMP), "w", encoding="utf-8") as fh:
+        json.dump(stamp, fh)
+
+
 def git_out(*a, cwd):
     p = subprocess.run(["git", *a], cwd=cwd, capture_output=True, text=True)
     return p.returncode, p.stdout + p.stderr
@@ -2345,6 +2942,7 @@ def merge_into_a_lane_reseeds_it_by_itself():
     move_mains_lock(repo)
     # In-process, under the suite's one cheap step; the hook's lanes.py would build the real ones.
     lanes.refresh(repo, ["workspace"], root)
+    stamp_as_declared(root, "workspace")
     rc, out = git_out("merge", "--no-ff", "main", "-m", "merge: main", cwd=lane)
     seed = lanes.read_stamp(lanes.seed_path(root, "workspace"))
     if rc or os.path.exists(mark) or not lanes._same_seed(lanes.read_stamp(target), seed):
@@ -2356,6 +2954,7 @@ def merge_into_a_lane_reseeds_it_by_itself():
     git("commit", "-q", "-am", "feat(x): lane's own", cwd=lane)
     move_mains_lock(repo, 'ryu = "=1.0.20"', "ryu::Buffer::new().format(1.5f64).len() as u32")
     lanes.refresh(repo, ["workspace"], root)
+    stamp_as_declared(root, "workspace")
     rc, _ = git_out("merge", "--no-ff", "main", "-m", "merge: main", cwd=lane)
     if rc == 0:
         return fail("the conflict case merged cleanly; it proves nothing about post-commit")
@@ -2391,6 +2990,72 @@ def after_merge_refreshes_a_stale_seed_then_reseeds():
         fail("after-merge left main's moved lock with a stale seed")
     if got.get("workspace", ("",))[0] != "reseeded" or os.path.exists(mark):
         fail(f"after-merge did not reseed the moved lane: {got}")
+
+
+def constitution_install_answers_its_own_yes_where_a_document_is_declared():
+    """The Rust verb does the install; lanes.py only calls it, in the checkout's own build dir,
+    answering its yes (a lane is the agents' own), and only where the checkout declares one."""
+    from unittest.mock import patch
+    box = tempfile.mkdtemp(dir=BOX, prefix="consti-")
+    calls = []
+
+    def fake(argv, cwd, env=None, log=None, stdin=None):
+        calls.append((argv, cwd, (env or {}).get("CARGO_TARGET_DIR"), stdin))
+        return 0.0
+
+    with patch.object(lanes, "_run", fake):
+        lanes.install_constitution(box, "/t")
+        if calls:
+            fail(f"a checkout declaring no constitution was installed: {calls}")
+        write(f"{box}/constitutions/hylla.json", "{}")
+        lanes.install_constitution(box, "/t")
+    want = [(["cargo", "xtask", "constitution", "install", "--root", box], box, "/t", "yes\n")]
+    if calls != want:
+        fail(f"the install call was {calls}, not {want}")
+
+
+def new_and_after_merge_install_the_constitution():
+    """A minted lane is installed before anyone launches in it, and a merge into it installs
+    again, so the hook never finds an install older than the document."""
+    from unittest.mock import patch
+    repo, root = make_case("consti-wire")
+    lanes.refresh(repo, ["workspace"], root)
+    seen = []
+    with patch.object(lanes, "install_constitution", lambda c, t: seen.append((c, t))):
+        lane, targets = new(repo, "consti-wire", ["workspace"], root, pnpm=False)
+        lanes.after_merge(repo, lane, root)
+        lanes.after_merge(repo, repo, root)
+    want = [(lane, targets["workspace"])] * 2
+    if seen != want:
+        fail(f"new then after-merge installed {seen}, not {want} (main, owning no lane dir, never)")
+
+
+def a_merge_on_main_names_the_constitution_install():
+    """A merge into a checkout with no lane dir (main) builds nothing from the hook, so it says
+    the install may be stale and names the command; with no document it says nothing."""
+    import contextlib
+    import io
+    from unittest.mock import patch
+    repo, root = make_case("consti-main")
+    calls = []
+    for declared in (False, True):
+        if declared:
+            write(f"{repo}/{lanes.CONSTITUTION}", "{}\n")
+        out = io.StringIO()
+        with patch.object(lanes, "install_constitution", lambda c, t: calls.append(c)), \
+                contextlib.redirect_stdout(out):
+            lanes.after_merge(repo, repo, root)
+        lines = [ln for ln in out.getvalue().splitlines() if "constitution" in ln]
+        want = 1 if declared else 0
+        if len(lines) != want:
+            fail(f"after a merge on main (document declared: {declared}) the constitution lines "
+                 f"were {lines}, not {want}")
+        if declared and lines and not (
+                "may be stale" in lines[0]
+                and f"cargo xtask constitution install --root {repo}" in lines[0]):
+            fail(f"the line on main does not say it may be stale and name the command: {lines[0]}")
+    if calls:
+        fail(f"a merge on main built an install from the hook: {calls}")
 
 
 def a_refused_after_merge_is_finished_by_the_next_lane_command():
@@ -2752,12 +3417,17 @@ def front_end_only_reads_the_tree_against_mains_tip():
 
 
 def make_desktop(repo):
-    """A one-crate stand-in for app/src-tauri with its own lock and a `wdio` feature."""
+    """A one-crate stand-in for app/src-tauri with its own lock, a `wdio` feature, and the
+    daemon's own program as a second bin, as the real crate ships it."""
     write(f"{repo}/app/src-tauri/Cargo.toml",
-          '[package]\nname = "hylla-app"\nversion = "0.0.0"\nedition = "2021"\n[workspace]\n'
+          '[package]\nname = "hylla-app"\nversion = "0.0.0"\nedition = "2021"\n'
+          'default-run = "hylla-app"\n[workspace]\n'
           f'[dependencies]\ncfg-if = "{CFG_IF}"\n[features]\nwdio = []\n')
     write(f"{repo}/app/src-tauri/src/main.rs",
           'fn main() { println!("{}", if cfg!(feature = "wdio") { "wdio" } else { "plain" }); }\n')
+    write(f"{repo}/app/src-tauri/src/bin/hylla-sessions.rs",
+          'fn main() { println!("daemon {}", if cfg!(feature = "wdio") { "wdio" } '
+          'else { "plain" }); }\n')
     subprocess.run(["cargo", "generate-lockfile", "--offline", "--manifest-path",
                     "app/src-tauri/Cargo.toml"], cwd=repo, check=True, capture_output=True)
     git("add", "-A", cwd=repo)
@@ -2788,6 +3458,18 @@ if args[:2] == ["tauri", "build"]:
     conf = json.load(open(args[args.index("--config") + 1]))
     os.makedirs(os.path.join(os.environ["CARGO_TARGET_DIR"], "debug", "bundle", "macos",
                              conf["productName"] + ".app"), exist_ok=True)
+elif args[:2] == ["tauri", "bundle"]:
+    # As tauri bundle lays a macOS app out: the main binary, then every other bin of the crate
+    # (here the daemon's program), each taken from the target's debug/ by its cargo name.
+    conf = json.load(open(args[args.index("--config") + 1]))
+    debug = os.path.join(os.environ["CARGO_TARGET_DIR"], "debug")
+    macos = os.path.join(debug, "bundle", "macos", conf["productName"] + ".app", "Contents",
+                         "MacOS")
+    os.makedirs(macos)
+    for src, name in ((conf["mainBinaryName"], conf["mainBinaryName"]),
+                      ("hylla-sessions", "hylla-sessions")):
+        subprocess.run(["cp", "-p", os.path.join(debug, src), os.path.join(macos, name)],
+                       check=True)
 elif args == ["test:e2e"]:
     ran = subprocess.run([os.path.join(os.environ["HYLLA_E2E_PREBUILT_DIR"], "app")],
                          capture_output=True, text=True)
@@ -2850,6 +3532,19 @@ def shared_app_builds_once_per_main_commit():
                           text=True).stdout.strip() != "wdio" or \
                 subprocess.run([exe], capture_output=True, text=True).stdout.strip() != "plain":
             fail("the wdio and plain variants do not each keep their own binary")
+        daemons = {w: os.path.join(target, "debug", lanes.SHARED_DAEMONS[w]) for w in (False, True)}
+        for w, want in ((False, "daemon plain"), (True, "daemon wdio")):
+            ran = subprocess.run([daemons[w]], capture_output=True, text=True).stdout.strip() \
+                if os.path.isfile(daemons[w]) else None
+            if ran != want:
+                fail(f"the {want.split()[1]} variant does not keep its own daemon program: {ran!r}")
+        # A declared output: a missing daemon rebuilds its variant, as a missing app does.
+        # By inode: the clone keeps the build's mtime, and cargo finds the app itself fresh.
+        app_ino = os.stat(exe).st_ino
+        os.remove(daemons[False])
+        lanes.shared_app(repo, False, root)
+        if not os.path.isfile(daemons[False]) or os.stat(exe).st_ino == app_ino:
+            fail("a missing daemon program did not rebuild the plain variant")
         write(f"{repo}/app/src-tauri/src/main.rs", 'fn main() { println!("plain2"); }\n')
         git("commit", "-q", "-am", "feat(x): desktop moved", cwd=repo)
         lanes.shared_app(repo, False, root)
@@ -2858,6 +3553,150 @@ def shared_app_builds_once_per_main_commit():
             fail(f"a new main commit did not rebuild the shared app: it printed {out!r}")
         if sorted(os.walk(own)) != before:
             fail("building the shared app touched a lane's own tauri build dir")
+
+
+def shared_builds_asked_not_to_build_build_nothing():
+    """`build=False`, what a test on the real root asks: a shared build that is current is
+    returned as it is; one that is not raises SharedNotBuilt naming the product, why, and the
+    seed a build would start from, stale or fresh, and nothing is built, cloned or refreshed."""
+    repo, root = make_case("sharednobuild")
+    make_desktop(repo)
+    saved = lanes.E2E_BINS
+    lanes.E2E_BINS = (("app", ["build", "-p", "app"], "debug/app"),)
+    try:
+        with cheap_desktop_seed():
+            lanes.refresh(repo, ["workspace", "tauri"], root)
+            seeds = {s: lanes.read_stamp(lanes.seed_path(root, s))["built_at"]
+                     for s in ("workspace", "tauri")}
+            target = lanes.shared_app_dir(root)
+            _, err = attempt(lambda: lanes.shared_app(repo, True, root, build=False))
+            if not isinstance(err, lanes.SharedNotBuilt) or "hylla-app-wdio is not built" not in \
+                    str(err) or "fresh tauri seed" not in str(err) or os.path.isdir(target):
+                fail(f"an unbuilt shared app asked not to build: {err!r}, dir made "
+                     f"{os.path.isdir(target)}")
+            _, err = attempt(lambda: lanes.shared_e2e(repo, root, build=False))
+            if not isinstance(err, lanes.SharedNotBuilt) or "e2e-bins is not built" not in str(err) \
+                    or os.path.isdir(os.path.join(root, lanes.SHARED_E2E)):
+                fail(f"unbuilt shared e2e binaries asked not to build: {err!r}")
+            built, name = lanes.shared_app(repo, True, root)
+            exe = os.path.join(built, "debug", name)
+            first = os.stat(exe).st_ino
+            got, err = attempt(lambda: lanes.shared_app(repo, True, root, build=False))
+            if err is not None or got != (built, name) or os.stat(exe).st_ino != first:
+                fail(f"control: a current shared app asked not to build: {got} {err!r}")
+            old = git("rev-parse", "main", cwd=repo).strip()
+            write(f"{repo}/app/src-tauri/src/main.rs", 'fn main() { println!("moved"); }\n')
+            git("commit", "-q", "-am", "feat(x): desktop moved", cwd=repo)
+            _, err = attempt(lambda: lanes.shared_app(repo, True, root, build=False))
+            if not isinstance(err, lanes.SharedNotBuilt) or f"is built for {old[:12]}" not in \
+                    str(err) or os.stat(exe).st_ino != first:
+                fail(f"a shared app main moved past, asked not to build: {err!r}")
+            write(f"{repo}/app/src-tauri/Cargo.toml",
+                  '[package]\nname = "hylla-app"\nversion = "0.0.0"\nedition = "2021"\n'
+                  'default-run = "hylla-app"\n[workspace]\n'
+                  f'[dependencies]\ncfg-if = "{CFG_IF}"\nitoa = "=1.0.18"\n[features]\nwdio = []\n')
+            subprocess.run(["cargo", "generate-lockfile", "--offline", "--manifest-path",
+                            "app/src-tauri/Cargo.toml"], cwd=repo, check=True, capture_output=True)
+            git("commit", "-q", "-am", "build(x): desktop lock moved", cwd=repo)
+            _, err = attempt(lambda: lanes.shared_app(repo, True, root, build=False))
+            if not isinstance(err, lanes.SharedNotBuilt) or "tauri seed is stale" not in str(err) \
+                    or "Cargo.lock" not in str(err):
+                fail(f"a shared app over a stale seed, asked not to build: {err!r}")
+            now = {s: lanes.read_stamp(lanes.seed_path(root, s))["built_at"] for s in seeds}
+            if now != seeds or os.stat(exe).st_ino != first:
+                fail(f"asking not to build rebuilt a seed or the shared app: {seeds} -> {now}")
+    finally:
+        lanes.E2E_BINS = saved
+
+
+def shared_e2e_verb_builds_once_and_prints_the_bins():
+    """`lanes.py shared-e2e [--base B]`: what a direct HYLLA_E2E_PREBUILT_DIR run uses once the
+    sweep took the shared e2e dir. It builds B's binaries only when B moved or one is missing, and
+    prints the dir holding them by name; a second ask builds nothing."""
+    repo, root = make_case("sharede2everb")
+    saved = (lanes.E2E_BINS, reap.REPO)
+    # One binary of the toy workspace: the real list is three of Hylla's own, a full Rust build,
+    # and e2e_bins_match_the_playwright_declaration holds its value.
+    lanes.E2E_BINS = (("app", ["build", "-p", "app"], "debug/app"),)
+    reap.REPO = repo
+    try:
+        lanes.refresh(repo, ["workspace"], root)
+        rc, out = cli(["shared-e2e"])
+        bins = out.strip().splitlines()[-1] if out.strip() else ""
+        exe = os.path.join(bins, "app")
+        if rc != 0 or bins != os.path.join(root, lanes.SHARED_E2E, "bins") or \
+                not os.path.isfile(exe):
+            return fail(f"`shared-e2e` did not build and print the bins dir: {rc!r} {out!r}")
+        ran = subprocess.run([exe], capture_output=True, text=True).stdout.strip()
+        if ran != "1":
+            fail(f"the shared e2e binary printed {ran!r}, not main's 1")
+        first = os.stat(exe).st_ino
+        rc, out = cli(["shared-e2e"])
+        if rc != 0 or os.stat(exe).st_ino != first:
+            fail(f"a second `shared-e2e` at the same main commit rebuilt: {rc!r} {out!r}")
+        os.remove(exe)
+        rc, out = cli(["shared-e2e"])
+        if rc != 0 or not os.path.isfile(exe):
+            fail(f"`shared-e2e` did not rebuild a missing binary: {rc!r} {out!r}")
+        git("checkout", "-q", "-b", "side", cwd=repo)
+        write(f"{repo}/util/src/lib.rs", "pub fn v() -> u32 { 7 }\n")
+        git("commit", "-q", "-am", "feat(x): side", cwd=repo)
+        git("checkout", "-q", "main", cwd=repo)
+        rc, out = cli(["shared-e2e", "--base", "side"])
+        ran = subprocess.run([exe], capture_output=True, text=True).stdout.strip() \
+            if os.path.isfile(exe) else None
+        stamp = lanes.read_stamp_file(os.path.join(root, lanes.SHARED_E2E, lanes.SHARED_STAMP))
+        if rc != 0 or ran != "7" or stamp.get("e2e-bins") != git("rev-parse", "side",
+                                                                  cwd=repo).strip():
+            fail(f"`shared-e2e --base side` did not build side's binaries: {rc!r} {ran!r} {stamp}")
+    finally:
+        lanes.E2E_BINS, reap.REPO = saved
+
+
+def shared_app_verb_builds_once_and_prints_its_dir():
+    """`lanes.py shared-app [--base B]`: what the gate's tool-suites step runs before the suites,
+    so lanes_pair_test's shared tier has main's wdio desktop. It builds only when B moved or a
+    product is missing, and prints the shared dir; a second ask builds nothing."""
+    repo, root = make_case("sharedappverb")
+    make_desktop(repo)
+    saved = reap.REPO
+    reap.REPO = repo
+    try:
+        with cheap_desktop_seed(), fake_pnpm(os.path.join(BOX, f"pnpm-verb-{os.getpid()}.jsonl")):
+            lanes.refresh(repo, ["tauri"], root)
+            rc, out = cli(["shared-app"])
+            target = out.strip().splitlines()[-1] if out.strip() else ""
+            exe = os.path.join(target, "debug", lanes.SHARED_VARIANTS[True][0])
+            if rc != 0 or target != lanes.shared_app_dir(root) or not os.path.isfile(exe):
+                return fail(f"`shared-app` did not build and print the shared dir: {rc!r} {out!r}")
+            first = os.stat(exe).st_ino
+            rc, out = cli(["shared-app"])
+            if rc != 0 or os.stat(exe).st_ino != first:
+                fail(f"a second `shared-app` at the same main commit rebuilt: {rc!r} {out!r}")
+            if lanes.shared_app(repo, True, root, build=False)[0] != target:
+                fail("after `shared-app`, the shared tier's own read still finds it not built")
+    finally:
+        reap.REPO = saved
+
+
+def shared_bundle_carries_its_variants_daemon():
+    """A bundle of the shared build carries the daemon program of its own variant, never cargo's
+    one uplifted `debug/hylla-sessions`, which holds whichever variant built last."""
+    repo, root = make_case("sharedbundle")
+    make_desktop(repo)
+    with cheap_desktop_seed(), fake_pnpm(os.path.join(BOX, f"pnpm-bundle-{os.getpid()}.jsonl")):
+        lanes.refresh(repo, ["tauri"], root)
+        target, wname = lanes.shared_app(repo, True, root)
+        lanes.shared_app(repo, False, root)
+        work = tempfile.mkdtemp(dir=BOX, prefix="bundle-")
+        conf = {"identifier": "app.hylla.test.x", "productName": "Hylla Test x"}
+        app = lanes.bundle_shared(repo, target, wname, os.path.join(work, "tauri.json"), conf,
+                                  True, work)
+        macos = os.path.join(app, "Contents", "MacOS")
+        ran = {n: subprocess.run([os.path.join(macos, n)], capture_output=True,
+                                 text=True).stdout.strip() for n in (wname, "hylla-sessions")}
+        if ran != {wname: "wdio", "hylla-sessions": "daemon wdio"}:
+            fail(f"the wdio bundle does not carry the wdio app and its own daemon: {ran}")
 
 
 PROBE_TEST = r'''use std::io::{Read, Write};
@@ -2873,8 +3712,13 @@ fn real_app_probe() {
     s.read_to_string(&mut page).unwrap();
     let bin = std::env::var("HYLLA_REALAPP_BIN").unwrap();
     let ran = std::process::Command::new(&bin).output().unwrap();
-    let facts = format!("{}\n{}\n{}\n", std::env::var("CARGO_MANIFEST_DIR").unwrap(),
-        String::from_utf8_lossy(&ran.stdout).trim(), page.contains("lane-front-end"));
+    // As `wrap_in` (tests/background/mod.rs) finds it: the daemon's program beside the app.
+    let daemon = std::path::Path::new(&bin).with_file_name("hylla-sessions");
+    let held = std::process::Command::new(&daemon).output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .unwrap_or_else(|e| format!("no {}: {e}", daemon.display()));
+    let facts = format!("{}\n{}\n{}\n{}\n", std::env::var("CARGO_MANIFEST_DIR").unwrap(),
+        String::from_utf8_lossy(&ran.stdout).trim(), held, page.contains("lane-front-end"));
     std::fs::File::create(std::env::var("PROBE_OUT").unwrap()).unwrap()
         .write_all(facts.as_bytes()).unwrap();
 }
@@ -2924,15 +3768,80 @@ def gate_tiers_run_on_mains_prebuilt_binaries():
                 fail(f"the prebuilt real-app tier compiled, or ran no test:\n{text[-1500:]}")
             facts = open(probe).read().splitlines()
             want = os.path.realpath(os.path.join(lane, "app", "src-tauri"))
-            if facts != [want, "wdio", "true"]:
-                fail(f"the archived test did not run on the lane's checkout with main's wdio app "
-                     f"and the lane's front end: {facts} (want {want})")
+            if facts != [want, "wdio", "daemon wdio", "true"]:
+                fail(f"the archived test did not run on the lane's checkout with main's wdio app, "
+                     f"its daemon beside it, and the lane's front end: {facts} (want {want})")
             os.remove(probe)
+            # The plain variant built since leaves its daemon in cargo's one uplifted
+            # `debug/hylla-sessions`; the wdio app still runs beside the wdio variant's own.
+            lanes.shared_app(repo, False, root)
+            with open(log_path, "w") as log:
+                rc = lanes.gate_tier(repo, lane, "real-app", root,
+                                     filter_expr="test(real_app_probe)", out=log)
+            facts = open(probe).read().splitlines() if os.path.isfile(probe) else []
+            if rc != 0 or facts[1:3] != ["wdio", "daemon wdio"]:
+                fail(f"after a plain build the wdio app did not run beside the wdio variant's "
+                     f"daemon ({rc}): {facts}")
+            if os.path.isfile(probe):
+                os.remove(probe)
             with open(log_path, "w") as log:
                 rc = lanes.gate_tier(repo, lane, "e2e", root, out=log)
             if rc != 0 or open(probe).read().strip() != "1":
                 fail(f"the prebuilt e2e tier did not run main's binary ({rc}): "
                      f"{open(log_path).read()[-800:]}")
+            # The recipe's load-flake runner takes pnpm's place: it must get the same prebuilt dir
+            # and start in the lane's app/, so a re-run alone sees the binaries the first run saw.
+            told = ("import os; open(os.environ['PROBE_OUT'], 'w').write("
+                    "os.environ['HYLLA_E2E_PREBUILT_DIR'] + '|' + os.getcwd() + '|' + "
+                    "str(os.path.isfile(os.path.join(os.environ['HYLLA_E2E_PREBUILT_DIR'], "
+                    "'app'))))")
+            with open(log_path, "w") as log:
+                rc = lanes.gate_tier(repo, lane, "e2e", root, out=log,
+                                     command=[sys.executable, "-I", "-c", told])
+            said = open(probe).read().split("|") if os.path.isfile(probe) else []
+            if rc != 0 or len(said) != 3 or not said[0].startswith(
+                    os.path.join(root, "hylla-prebuilt-run-")) or \
+                    os.path.realpath(said[1]) != os.path.realpath(os.path.join(lane, "app")) or \
+                    said[2] != "True":
+                fail(f"the e2e tier's command did not run in the lane's app/ on main's prebuilt "
+                     f"dir ({rc}): {said}")
+            # The real-app runner gets the filter, where the archive run's JUnit report lands, and
+            # the nextest command, which it runs itself on the same binaries.
+            told = ("import os, sys; open(os.environ['PROBE_OUT'], 'w').write("
+                    "'\\n'.join(sys.argv[1:]) + '\\n' + os.environ['HYLLA_REALAPP_BIN'] + '\\n' + "
+                    "os.getcwd())")
+            with open(log_path, "w") as log:
+                rc = lanes.gate_tier(repo, lane, "real-app", root, out=log,
+                                     filter_expr="test(real_app_probe)",
+                                     command=[sys.executable, "-I", "-c", told])
+            said = open(probe).read().splitlines() if os.path.isfile(probe) else []
+            if rc != 0 or len(said) < 8 or said[:2] != ["--filter", "test(real_app_probe)"] or \
+                    said[2] != "--junit" or said[4:7] != ["--", "cargo", "nextest"] or \
+                    "-E" in said or os.path.realpath(said[3]) != os.path.join(
+                        want, "target", "nextest", "gate-flakes", "junit.xml") \
+                    or not said[-2].startswith(os.path.join(root, "hylla-prebuilt-run-")) or \
+                    os.path.realpath(said[-1]) != want:
+                fail(f"the real-app runner was not handed the filter, the JUnit path and the "
+                     f"nextest command in the crate, on main's app ({rc}): {said}")
+            if os.path.isfile(probe):
+                os.remove(probe)
+            # The runner runs that command more than once, the first run then each re-run, on the
+            # one extracted archive: every run after the first must run its test too.
+            twice = ("import os, subprocess, sys; cmd = sys.argv[sys.argv.index('--') + 1:]; "
+                     "rcs = [subprocess.run(cmd + ['-E', 'test(real_app_probe)']).returncode "
+                     "for _ in range(2)]; "
+                     "open(os.environ['PROBE_OUT'] + '.rcs', 'w').write(repr(rcs))")
+            with open(log_path, "w") as log:
+                rc = lanes.gate_tier(repo, lane, "real-app", root, out=log,
+                                     filter_expr="test(real_app_probe)",
+                                     command=[sys.executable, "-I", "-c", twice])
+            rcs = open(probe + ".rcs").read() if os.path.isfile(probe + ".rcs") else "none"
+            if rc != 0 or rcs != "[0, 0]":
+                fail(f"a re-run on the shared archive did not run ({rc}, exits {rcs}):\n"
+                     f"{open(log_path).read()[-1500:]}")
+            for p in (probe, probe + ".rcs"):
+                if os.path.isfile(p):
+                    os.remove(p)
             if {s: sorted(os.walk(t)) for s, t in targets.items()} != before:
                 fail("a prebuilt tier wrote into the lane's own build dirs")
             if [p for p in os.listdir(root) if p.startswith("hylla-prebuilt-run-")]:
@@ -3023,17 +3932,23 @@ def queue_snapshot(root):
         return json.loads(json.dumps(state))
 
 
-def queue_process(root, job, code):
+def queue_process(root, job, code, gap=None):
+    """A `lanes.py run` of `code` as `job`; `gap` replaces ADMIT_GAP_S in that process only."""
     env = {**os.environ, reap.SCRATCH_VAR: root}
-    return subprocess.Popen([sys.executable, "-B", os.path.join(TOOLS, "lanes.py"),
-                             "run", job, "--", sys.executable, "-c", code], env=env,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    # Synthetic jobs isolate admission; the registered-lane CLI proof is in queueguard_test.
+    launcher = ("import sys; sys.path.insert(0, sys.argv[1]); import lanes; "
+                "lanes.queue_cwd=lambda job, **_: sys.argv[2]; "
+                + ("" if gap is None else f"lanes.ADMIT_GAP_S={gap!r}; ") +
+                "sys.exit(lanes.main(['run',sys.argv[3],'--',sys.executable,'-c',sys.argv[4]]))")
+    return subprocess.Popen([sys.executable, "-B", "-c", launcher, TOOLS, root, job, code],
+                            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
 
 def queue_serializes_fifo_and_keeps_a_killed_wrappers_child():
     root = queue_root()
     # This test replaces only the external load reader, never queue admission or locking.
     launcher = ("import sys,os; sys.path.insert(0, sys.argv[1]); import lanes; "
+                "lanes.queue_cwd=lambda job, **_: sys.argv[2]; "
                 "sys.exit(lanes.queued_run(sys.argv[3], [sys.executable,'-c',sys.argv[4]], "
                 "root=sys.argv[2], load=lambda:(0,0,0)))")
     child = os.path.join(root, "child")
@@ -3084,22 +3999,25 @@ def queue_waits_for_load_and_reports_timeout():
     ticks, notes = [0], []
     def sleep(_):
         ticks[0] += 1
+    # Admission reads load5: a load1 burst far over the limit admits, load5 at it waits.
     result = lanes.queued_run("load", [sys.executable, "-c", "raise SystemExit(7)"], root=root,
-                              load=lambda: (36 if ticks[0] < 2 else 35, 0, 0),
+                              load=lambda: (900, 36 if ticks[0] < 2 else 35, 0),
                               sleep=sleep, clock=lambda: ticks[0], out=notes.append)
     assert result == 7 and ticks[0] == 2, (result, ticks, notes)
-    assert "queue place 1" in notes[0] and "load1 36.00" in notes[0]
+    assert any("queue place 1" in note and "load1 900.00, load5 36.00" in note
+               for note in notes), notes
     ticks[0] = 0
     with lanes.queue_state(root) as state:
         state["settings"]["wait_s"] = 1
     _, error = attempt(lambda: lanes.queued_run("timeout", ["never-start"], root=root,
-                       load=lambda: (40, 0, 0), sleep=sleep, clock=lambda: ticks[0],
+                       load=lambda: (0, 40, 0), sleep=sleep, clock=lambda: ticks[0],
                        out=lambda _: None))
     assert isinstance(error, lanes.LaneError) and "holders: none" in str(error), error
+    assert "load5 40.00" in str(error), error
     assert not queue_snapshot(root)["waiters"]
     ticks[0] = 0
     _, error = attempt(lambda: lanes.queued_run("late", [sys.executable, "-c", "exit(23)"],
-                       root=root, load=lambda: (40 if ticks[0] == 0 else 0, 0, 0),
+                       root=root, load=lambda: (0, 40 if ticks[0] == 0 else 0, 0),
                        sleep=lambda _: ticks.__setitem__(0, 2), clock=lambda: ticks[0],
                        out=lambda _: None))
     assert isinstance(error, lanes.LaneError), f"expired waiter was admitted: {error}"
@@ -3129,13 +4047,15 @@ def queue_uses_two_slots_and_recovers_killed_children_and_waiters():
             marker = os.path.join(root, job)
             code = (f"import os,time,pathlib; pathlib.Path({marker!r}).write_text(str(os.getpid())); "
                     "time.sleep(30)")
-            processes.append(queue_process(root, job, code))
+            # No admission gap: this case proves the slots and the recovery; the gap has its own
+            # cases in queueguard_test.
+            processes.append(queue_process(root, job, code, gap=0))
             queue_wait(lambda: os.path.exists(marker), job + " concurrent child")
             with open(marker) as fh:
                 children.append(int(fh.read()))
         assert len(queue_snapshot(root)["holders"]) == 2
         for job in ("dead-waiter", "next"):
-            processes.append(queue_process(root, job, "exit(0)"))
+            processes.append(queue_process(root, job, "exit(0)", gap=0))
             queue_wait(lambda: len(queue_snapshot(root)["waiters"]) == len(processes) - 2,
                        job + " queued")
         processes[2].kill()
@@ -3146,8 +4066,11 @@ def queue_uses_two_slots_and_recovers_killed_children_and_waiters():
         stdout, stderr = processes[3].communicate(timeout=15)
         assert processes[3].returncode == 0, (stdout, stderr)
         assert not queue_snapshot(root)["waiters"]
-        _, error = attempt(lambda: lanes.show_queue(root, {"slots": 1}, out=lambda _: None))
-        assert isinstance(error, lanes.LaneError), "settings changed under a live holder"
+        lanes.show_queue(root, {"slots": 1}, out=lambda _: None)
+        assert len(queue_snapshot(root)["holders"]) == 1
+        for changes in ({"wait_s": 2}, {"wait_s": None}, {"poll_s": 0.1}):
+            _, error = attempt(lambda: lanes.show_queue(root, changes, out=lambda _: None))
+            assert isinstance(error, lanes.LaneError), "wait policy changed under a live holder"
     finally:
         for child in children:
             if lanetest.identity(child):
@@ -3182,8 +4105,10 @@ def queue_head_ticket_blocks_a_free_slot():
               "job": "head", "token": "live-head"}
     with lanes.queue_state(root) as state:
         state["waiters"].append(ticket)
-    _, error = attempt(lambda: lanes.show_queue(root, {"slots": 2}, out=lambda _: None))
-    assert isinstance(error, lanes.LaneError), "settings changed while only a waiter exists"
+    lanes.show_queue(root, {"slots": 2}, out=lambda _: None)
+    for changes in ({"wait_s": 2}, {"wait_s": None}, {"poll_s": 0.1}):
+        _, error = attempt(lambda: lanes.show_queue(root, changes, out=lambda _: None))
+        assert isinstance(error, lanes.LaneError), "wait policy changed while a waiter exists"
     process = queue_process(root, "behind", "exit(0)")
     stdout, stderr = process.communicate(timeout=15)
     assert process.returncode != 0 and "queue place 2" in stderr, (stdout, stderr)
@@ -3230,10 +4155,728 @@ QUEUE_CASES = (queue_head_ticket_blocks_a_free_slot, queue_names_background_desc
                queue_waits_for_load_and_reports_timeout, queue_cli_settings_and_real_load)
 
 
+REAL_QUEUE_CWD = lanes.queue_cwd
+
+
+@contextlib.contextmanager
+def no_target_env():
+    """The suite's own CARGO_TARGET_DIR (the lane's, outside a case's root) never reaches a run:
+    a run refuses a target dir outside its root."""
+    names = lanes._hook("cargo_target_guard").TARGET_VARS + lanes.BUDGET_VARS
+    saved = {k: os.environ.pop(k) for k in names if k in os.environ}
+    try:
+        yield
+    finally:
+        os.environ.update(saved)
+
+
+def env_probe(root, name="child-env.json"):
+    """(argv that writes its env as JSON, the file it writes)."""
+    dump = os.path.join(root, name)
+    return [sys.executable, "-c",
+            f"import json,os; json.dump(dict(os.environ), open({dump!r}, 'w'))"], dump
+
+
+def held_by(root, count):
+    """`count` live holders on slots 0.. with their leases held, as other runs would be."""
+    leases = [lanes.queue_slot(root, n) for n in range(count)]
+    identity = list(lanetest.identity(os.getpid()))
+    with lanes.queue_state(root) as state:
+        state["holders"] = [{"pid": os.getpid(), "identity": identity, "job": f"held-{n}",
+                             "token": f"held-{n}", "slot": n} for n in range(count)]
+    return leases
+
+
+def budget_is_a_share_of_the_cores_by_holders():
+    for holders, cores, want in ((1, 12, 12), (2, 12, 6), (6, 12, 2), (13, 12, 1), (3, 1, 1)):
+        got = lanes.run_budget(holders, cores)
+        assert got == want, f"run_budget({holders}, {cores}) = {got}, not {want}"
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    for before, want in ((0, 12), (1, 6), (5, 2)):
+        leases = held_by(root, before)
+        try:
+            command, dump = env_probe(root)
+            notes = []
+            code = lanes.queued_run("budget", command, root=root, load=lambda: (0, 0, 0),
+                                    out=notes.append, cores=12, environ={"PATH": os.environ["PATH"]})
+            assert code == 0, notes
+            with open(dump) as fh:
+                env = json.load(fh)
+            got = {k: env.get(k) for k in lanes.BUDGET_VARS}
+            # The budget only lowers a tool: Playwright's own default is half the cores
+            # (TestConfig.workers) and Stryker's is app/stryker.config.mjs's 4.
+            assert got == {**{k: str(want) for k in lanes.BUDGET_VARS},
+                           "PLAYWRIGHT_WORKERS": str(min(want, 6)),
+                           "STRYKER_CONCURRENCY": str(min(want, 4))}, (before, got, notes)
+            assert any(f"holder {before + 1} of 6; budget {want}" in n for n in notes), notes
+        finally:
+            for lease in leases:
+                lease.close()
+            with lanes.queue_state(root) as state:
+                state["holders"] = []
+    # The ruling keeps the slot count: a run never changes it.
+    assert queue_snapshot(root)["settings"]["slots"] == 6
+    assert lanes.QUEUE_DEFAULTS["slots"] == 2, lanes.QUEUE_DEFAULTS
+
+
+def budget_caps_a_higher_caller_value_loudly():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    command, dump = env_probe(root)
+    notes = []
+    environ = {"PATH": os.environ["PATH"], "CARGO_BUILD_JOBS": "64",
+               "NEXTEST_TEST_THREADS": "num-cpus", "PLAYWRIGHT_WORKERS": "1",
+               "STRYKER_CONCURRENCY": "99"}
+    assert lanes.queued_run("caps", command, root=root, load=lambda: (0, 0, 0), out=notes.append,
+                            cores=4, environ=environ) == 0, notes
+    with open(dump) as fh:
+        env = json.load(fh)
+    got = {k: env[k] for k in lanes.BUDGET_VARS}
+    assert got == {"CARGO_BUILD_JOBS": "4", "NEXTEST_TEST_THREADS": "4",
+                   "PLAYWRIGHT_WORKERS": "1", "STRYKER_CONCURRENCY": "4",
+                   "RUST_TEST_THREADS": "4"}, got
+    for line in ("run caps: CARGO_BUILD_JOBS=64 asked, capped to this run's budget 4",
+                 "run caps: STRYKER_CONCURRENCY=99 asked, capped to this run's budget 4",
+                 "run caps: PLAYWRIGHT_WORKERS=1 kept, the caller's own (budget 4)"):
+        assert line in notes, (line, notes)
+    marker = os.path.join(root, "must-not-run")
+    touch = [sys.executable, "-c", f"import pathlib; pathlib.Path({marker!r}).touch()"]
+    _, error = attempt(lambda: lanes.queued_run(
+        "caps", touch, root=root, load=lambda: (0, 0, 0), out=lambda _: None, cores=4,
+        environ={**environ, "CARGO_BUILD_JOBS": "lots"}))
+    assert isinstance(error, lanes.LaneError) and "CARGO_BUILD_JOBS='lots'" in str(error), error
+    # A job flag outranks CARGO_BUILD_JOBS, so it cannot be capped through the env: refused.
+    _, error = attempt(lambda: lanes.queued_run(
+        "caps", ["bash", "-c", f"cargo build -j 64 && {shlex.join(touch)}"], root=root,
+        load=lambda: (0, 0, 0), out=lambda _: None, cores=4,
+        environ={"PATH": os.environ["PATH"],
+                 "CARGO_TARGET_DIR": os.path.join(root, "hylla-gate-lane-caps")}))
+    # Over this host's cores too, so the cargo hook's own job rule refuses it first.
+    assert isinstance(error, lanes.LaneError) and "job count '64'" in str(error) \
+        and "cargo_target_guard's rule" in str(error), error
+    assert not os.path.exists(marker), "a refused run started its command"
+
+
+def history_records_every_field_and_the_peaks():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    loads = iter([(5.0, 4.0, 3.0)] + [(v, v / 2, 1.0) for v in (7.0, 30.0, 9.0)]
+                 + [(9.0, 4.5, 1.0)] * 100)
+    counts = iter([1, 4, 2] + [2] * 100)
+    stamps = iter(range(1000, 2000, 7))
+    code = lanes.queued_run("hist", [sys.executable, "-c", "import time; time.sleep(0.6)"],
+                            root=root, load=lambda: next(loads), out=lambda _: None,
+                            procs=lambda pid: next(counts), wall=lambda: next(stamps),
+                            sample_s=0.1, environ={"PATH": os.environ["PATH"]})
+    assert code == 0
+    with lanes.queue_history(root) as history:
+        rows = list(history["rows"])
+    assert len(rows) == 1, rows
+    row = rows[0]
+    assert set(row) == set(lanes.HISTORY_FIELDS), sorted(row)
+    assert row["job"] == "hist" and row["program"] == os.path.basename(sys.executable), row
+    assert row["load_at_admission"] == [5.0, 4.0, 3.0], row
+    assert row["peak_load1"] == 30.0 and row["peak_load5"] == 15.0, row
+    assert row["peak_procs"] == 4 and row["samples"] >= 3, row
+    assert row["admitted_at"] == "1970-01-01T00:16:40Z" and row["ended_at"], row
+    assert row["exit"] == 0 and row["budget"] >= 1 and row["holders"] == 1, row
+    code = lanes.queued_run("hist", [sys.executable, "-c", "raise SystemExit(5)"], root=root,
+                            load=lambda: (0, 0, 0), out=lambda _: None,
+                            environ={"PATH": os.environ["PATH"]})
+    with lanes.queue_history(root) as history:
+        assert history["rows"][-1]["exit"] == 5 == code, history["rows"][-1]
+    # The real process count: a command and the two sleeps it starts.
+    starter = subprocess.Popen([sys.executable, "-c",
+                                "import subprocess,sys,time; "
+                                "[subprocess.Popen(['/bin/sleep','5']) for _ in range(2)]; "
+                                "time.sleep(5)"])
+    try:
+        deadline = time.monotonic() + 10
+        count = 0
+        while count < 3 and time.monotonic() < deadline:
+            count = lanes.run_procs(starter.pid)
+            time.sleep(0.05)
+        assert count == 3, f"run_procs counted {count}, not the command and its two children"
+    finally:
+        subprocess.run(["pkill", "-P", str(starter.pid)])
+        starter.kill()
+        starter.wait()
+    # Bounded, and the drop is counted and said.
+    saved = lanes.HISTORY_BOUND
+    lanes.HISTORY_BOUND = 3
+    try:
+        for n in range(4):
+            lanes.history_write(root, {**row, "token": f"extra-{n}"})
+        notes = []
+        lanes.show_history(root, count=0, out=notes.append)
+    finally:
+        lanes.HISTORY_BOUND = saved
+    assert notes[0].startswith("history: 3 rows kept (bound 3, oldest dropped first); "
+                               "3 older rows dropped"), notes
+    assert len(notes) == 4 and "job hist" in notes[1] and "peak load1 30.0" in notes[1], notes
+
+
+def run_applies_the_lane_env_and_its_target_rules():
+    root = queue_root()
+    job = "envjob"
+    lane = lanes._lane_path(reap.REPO, job)
+    notes = []
+    env = lanes.run_env(job, BOX, root, environ={"PATH": "/usr/bin",
+                                                 "CARGO_INCREMENTAL": "1"}, out=notes.append)
+    want = lanes.lane_vars(job, "workspace", root, jobs=False)
+    assert {k: env.get(k) for k in want} == want, env
+    assert env["PATH"].split(os.pathsep)[0] == lanes.CARGO_BIN, env["PATH"]
+    assert f"run {job}: CARGO_INCREMENTAL=1 replaced by the lane's 0" in notes, notes
+    for sub, set_name in (("app/src-tauri/src", "tauri"), ("mobile/src-tauri", "mobile"),
+                          ("app/src", "workspace"), ("crates/x", "workspace")):
+        got = lanes.run_env(job, os.path.join(lane, sub), root, environ={}, out=lambda _: None)
+        assert got["CARGO_TARGET_DIR"] == lanes.lane_target(root, job, set_name), (sub, got)
+        assert (lanes.PDFIUM_DIR_VAR in got) == (set_name == "workspace"), (sub, got)
+    # The env line `lanes.py env` prints is the same derivation.
+    lines = lanes.env_lines(job, root)
+    assert f"CARGO_TARGET_DIR={lanes.lane_target(root, job, 'tauri')} " in lines[1], lines
+    own = os.path.join(root, "hylla-gate-lane-other")
+    notes = []
+    got = lanes.run_env(job, BOX, root, environ={"CARGO_TARGET_DIR": own}, out=notes.append)
+    assert got["CARGO_TARGET_DIR"] == own, got
+    assert any(f"CARGO_TARGET_DIR={own} kept" in n for n in notes), notes
+    for name in lanes._hook("cargo_target_guard").TARGET_VARS:
+        _, error = attempt(lambda n=name: lanes.run_env(job, BOX, root,
+                                                        environ={n: "/private/tmp/elsewhere"},
+                                                        out=lambda _: None))
+        assert isinstance(error, lanes.LaneError) and name in str(error), (name, error)
+    # The scratch root reaches the child, so a local run never takes a suite's temp-dir fallback
+    # (the Tauri suites' test-app wrappers): unset by the caller, or set elsewhere.
+    for given in ({}, {reap.SCRATCH_VAR: "/private/tmp/elsewhere"}):
+        got = lanes.run_env(job, BOX, root, environ=dict(given), out=lambda _: None)
+        assert got[reap.SCRATCH_VAR] == root, (given, got)
+    assert f"{reap.SCRATCH_VAR}={root}" in lines[0], lines
+    notes = []
+    got = lanes.run_env(job, BOX, root, main=True, environ={"PATH": "/usr/bin"}, out=notes.append)
+    assert got == {"PATH": "/usr/bin", reap.SCRATCH_VAR: root} \
+        and "no lane env applied" in notes[0], (got, notes)
+
+
+def run_refuses_cargo_outside_the_root_before_it_starts():
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 1000000.0}, out=lambda _: None)
+    marker = os.path.join(root, "must-not-run")
+    touch = shlex.join([sys.executable, "-c", f"import pathlib; pathlib.Path({marker!r}).touch()"])
+    for command in (["bash", "-c", f"CARGO_TARGET_DIR=/private/tmp/x cargo build; {touch}"],
+                    ["bash", "-c", f"cargo build --target-dir /private/tmp/x; {touch}"],
+                    ["cargo", "build", "--target-dir", "/private/tmp/x"]):
+        _, error = attempt(lambda c=command: lanes.queued_run(
+            "refuse", c, root=root, load=lambda: (0, 0, 0), out=lambda _: None,
+            environ={"PATH": os.environ["PATH"]}))
+        assert isinstance(error, lanes.LaneError) and "cargo_target_guard" in str(error) \
+            and "/private/tmp/x" in str(error), (command, error)
+        assert not os.path.exists(marker), command
+        assert not queue_snapshot(root)["waiters"], command
+    # Control: read-only cargo runs.
+    assert lanes.queued_run("refuse", ["bash", "-c", f"cargo --version >/dev/null; {touch}"],
+                            root=root, load=lambda: (0, 0, 0), out=lambda _: None,
+                            environ={"PATH": os.environ["PATH"]}) == 0
+    assert os.path.exists(marker)
+
+
+def run_builds_into_the_lanes_dir_never_its_checkout():
+    repo, root = make_case("runtarget")
+    lane = lanes._lane_path(repo, "runtarget")
+    git("worktree", "add", "-q", "--detach", lane, "HEAD", cwd=repo)
+    lanes.show_queue(root, {"load_limit": 1000000.0}, out=lambda _: None)
+    from unittest.mock import patch
+    with patch.object(lanes, "queue_cwd", REAL_QUEUE_CWD), patch.object(reap, "REPO", repo):
+        code = lanes.queued_run("runtarget", ["cargo", "build", "--offline", "-q"], root=root,
+                                load=lambda: (0, 0, 0), out=lambda _: None)
+    assert code == 0
+    assert not os.path.exists(os.path.join(lane, "target")), "the run built into the lane"
+    built = os.path.join(lanes.lane_target(root, "runtarget", "workspace"), "debug", "app")
+    assert os.path.isfile(built), f"no binary at {built}"
+
+
+def simulator_boots_take_the_one_boot_slot():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    fake = os.path.join(root, "bin")
+    marker = os.path.join(root, "booted")
+    write(os.path.join(fake, "xcrun"), f"#!/bin/sh\necho \"$@\" >> {marker}\n")
+    os.chmod(os.path.join(fake, "xcrun"), 0o755)
+    xcrun = os.path.join(fake, "xcrun")
+    assert lanes.boots_simulator([xcrun, "simctl", "boot", "X"])
+    assert lanes.boots_simulator(["bash", "-c", f"{xcrun} simctl bootstatus X -b"])
+    assert not lanes.boots_simulator([xcrun, "simctl", "list"])
+    from unittest.mock import patch
+    lock = open(os.path.join(root, lanes.SIM_BOOT_LOCK), "a+")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        with patch.object(lanes, "SIM_BOOT_WAIT_S", 0.3), patch.object(lanes, "SIM_BOOT_POLL_S",
+                                                                         0.05):
+            _, error = attempt(lambda: lanes.queued_run(
+                "boot", [xcrun, "simctl", "boot", "X"], root=root, load=lambda: (0, 0, 0),
+                out=lambda _: None, environ={"PATH": os.environ["PATH"]}))
+            assert isinstance(error, lanes.LaneError) and "boot slot" in str(error), error
+            assert not os.path.exists(marker), "a second boot ran while one held the slot"
+            # A command that boots nothing is not held by the boot slot.
+            assert lanes.queued_run("noboot", [xcrun, "simctl", "list"], root=root,
+                                    load=lambda: (0, 0, 0), out=lambda _: None,
+                                    environ={"PATH": os.environ["PATH"]}) == 0
+            import devices
+            created = []
+            with patch.object(devices, "sim_create",
+                              lambda job, **kw: created.append(job) or "UDID"):
+                _, error = attempt(lambda: devices.main(["sim", "create", "devboot",
+                                                         "--device-type", "t", "--runtime", "r",
+                                                         "--boot"]))
+                assert isinstance(error, devices.DeviceError) and "boot slot" in str(error), error
+                assert not created, "devices.py booted while the slot was held"
+    finally:
+        lock.close()
+    assert lanes.queued_run("boot", [xcrun, "simctl", "boot", "X"], root=root,
+                            load=lambda: (0, 0, 0), out=lambda _: None,
+                            environ={"PATH": os.environ["PATH"]}) == 0
+    with open(marker) as fh:
+        assert fh.read().splitlines() == ["simctl list", "simctl boot X"]
+    import devices
+    created = []
+    # The machine's own load is not this case's subject.
+    with patch.object(devices, "sim_create", lambda job, **kw: created.append(job) or "UDID"), \
+            patch.object(lanes, "sim_boot_load_limit", lambda cores=None: float("inf")):
+        assert devices.main(["sim", "create", "devboot", "--device-type", "t", "--runtime", "r",
+                             "--boot"]) == 0
+    assert created == ["devboot"]
+
+
+def budget_run(root, job, command, cores=4, out=None, environ=None):
+    """(exit, error, notes) of a queued run with a stubbed idle load."""
+    notes = []
+    code, error = attempt(lambda: lanes.queued_run(
+        job, command, root=root, load=lambda: (0, 0, 0), out=out or notes.append, cores=cores,
+        environ={"PATH": os.environ["PATH"], **(environ or {})}))
+    return code, error, notes
+
+
+def budget_refuses_a_value_the_command_raises_itself():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    marker = os.path.join(root, "must-not-run")
+    touch = shlex.join([sys.executable, "-c", f"import pathlib; pathlib.Path({marker!r}).touch()"])
+    # Alone on 4 cores the budget is 4: a value of 5 can never be given, so it refuses before the
+    # wait, and 4 stands, said.
+    for over, at in (
+            (["env", "CARGO_BUILD_JOBS=5", "bash", "-c", touch],
+             ["env", "CARGO_BUILD_JOBS=4", "bash", "-c", touch]),
+            (["bash", "-c", f"CARGO_BUILD_JOBS=4 NEXTEST_TEST_THREADS=5 {touch}"],
+             ["bash", "-c", f"CARGO_BUILD_JOBS=4 NEXTEST_TEST_THREADS=4 {touch}"]),
+            (["bash", "-c", f"export STRYKER_CONCURRENCY=5; {touch}"],
+             ["bash", "-c", f"export STRYKER_CONCURRENCY=4; {touch}"]),
+            (["bash", "-c", f"PLAYWRIGHT_WORKERS=lots {touch}"], None)):
+        _, error, _ = budget_run(root, "own", over)
+        assert isinstance(error, lanes.LaneError) and "before the wait" in str(error) \
+            and "cannot be capped from outside" in str(error), (over, error)
+        assert not os.path.exists(marker), f"a refused run started: {over}"
+        assert not queue_snapshot(root)["waiters"], over
+        if at is None:
+            continue
+        code, error, notes = budget_run(root, "own", at)
+        assert code == 0 and error is None, (at, error, notes)
+        name = next(w for w in lanes.BUDGET_VARS if f"{w}=4" in shlex.join(at))
+        assert any(f"{name} set in the command to 4 stands, the command's own (budget 4)" in n
+                   for n in notes), (at, notes)
+        os.remove(marker)
+    # The budget at admission: one other holder makes it 2, so 3 is refused before the command
+    # starts and 2 stands.
+    leases = held_by(root, 1)
+    try:
+        _, error, _ = budget_run(root, "own", ["env", "CARGO_BUILD_JOBS=3", "bash", "-c", touch])
+        assert isinstance(error, lanes.LaneError) and "before it starts" in str(error) \
+            and "'3'" in str(error) and "budget 2" in str(error), error
+        assert not os.path.exists(marker)
+        code, error, _ = budget_run(root, "own", ["env", "CARGO_BUILD_JOBS=2", "bash", "-c", touch])
+        assert code == 0 and os.path.exists(marker), error
+    finally:
+        for lease in leases:
+            lease.close()
+        with lanes.queue_state(root) as state:
+            state["holders"] = []
+
+
+def budget_refuses_tool_flags_over_the_budget():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    marker = os.path.join(root, "ran")
+    touch = shlex.join([sys.executable, "-c", f"import pathlib; pathlib.Path({marker!r}).touch()"])
+    target = {"CARGO_TARGET_DIR": os.path.join(root, "hylla-gate-lane-flags")}
+    # `false &&` keeps the tool from running; the run still reads the command it names.
+    for spell in ("cargo build -j {}", "cargo build --jobs={}", "cargo nextest run -j {}",
+                  "cargo nextest run --jobs {}", "cargo nextest run --test-threads={}",
+                  "cargo-nextest nextest run -j{}",
+                  "pnpm exec playwright test --workers {}", "npx playwright test -j {}",
+                  "npx playwright test --workers={}", "npx stryker run --concurrency {}",
+                  "pnpm exec stryker run -c {}"):
+        over = ["bash", "-c", f"false && {spell.format(5)}; {touch}"]
+        _, error, _ = budget_run(root, "flags", over, environ=target)
+        assert isinstance(error, lanes.LaneError) and "before the wait" in str(error) \
+            and "'5'" in str(error), (spell, error)
+        assert not os.path.exists(marker), spell
+        code, error, notes = budget_run(root, "flags",
+                                        ["bash", "-c", f"false && {spell.format(4)}; {touch}"],
+                                        environ=target)
+        assert code == 0 and os.path.exists(marker), (spell, error, notes)
+        os.remove(marker)
+    # A count of every core, or a share of them, is read as the count it stands for.
+    for spell in ("npx playwright test --workers=200%", "npx stryker run --concurrency 150%",
+                  "npx playwright test --workers lots"):
+        _, error, _ = budget_run(root, "flags", ["bash", "-c", f"false && {spell}; {touch}"],
+                                 environ=target)
+        assert isinstance(error, lanes.LaneError), (spell, error)
+    for spell in ("cargo nextest run -j num-cpus", "cargo nextest run -j -1",
+                  "npx playwright test --workers=100%"):
+        code, error, _ = budget_run(root, "flags", ["bash", "-c", f"false && {spell}; {touch}"],
+                                    environ=target)
+        assert code == 0, (spell, error)
+
+
+def budget_never_raises_a_tool_above_its_own_default():
+    """A run alone on 12 cores has budget 12, but Playwright alone runs half the cores and Stryker
+    the 4 its config falls back to: an unset tool gets the lower of the two, and says why. A
+    caller's own value within the budget still stands."""
+    env, notes = {}, []
+    lanes.apply_budget(env, 12, "solo", notes.append, cores=12)
+    assert env["PLAYWRIGHT_WORKERS"] == "6" and env["STRYKER_CONCURRENCY"] == "4", env
+    assert env["CARGO_BUILD_JOBS"] == "12" and env["NEXTEST_TEST_THREADS"] == "12", env
+    assert any("PLAYWRIGHT_WORKERS=6" in n and "own default" in n for n in notes), notes
+    for cores, budget, want in ((13, 13, "6"), (1, 1, "1"), (12, 2, "2")):
+        env = {}
+        lanes.apply_budget(env, budget, "odd", lambda _: None, cores=cores)
+        assert env["PLAYWRIGHT_WORKERS"] == want, (cores, budget, env)
+    env, notes = {"PLAYWRIGHT_WORKERS": "10"}, []
+    lanes.apply_budget(env, 12, "asked", notes.append, cores=12)
+    assert env["PLAYWRIGHT_WORKERS"] == "10", env
+    with open(os.path.join(TOOLS, "..", "..", "app", "stryker.config.mjs"), encoding="utf-8") as fh:
+        stryker = fh.read()
+    assert 'if (raw === undefined || raw === "") return 4;' in stryker, \
+        "stryker.config.mjs's own default moved: update lanes.TOOL_DEFAULTS with it"
+
+
+def budget_cap_fires_at_exactly_the_edge():
+    for asked, capped in (("4", False), ("5", True)):
+        env, notes = {"CARGO_BUILD_JOBS": asked}, []
+        lanes.apply_budget(env, 4, "edge", notes.append, cores=12)
+        assert env["CARGO_BUILD_JOBS"] == "4", env
+        assert any(("capped to this run's budget 4" in n) == capped for n in notes), (asked, notes)
+        assert any(("kept" in n) == (not capped) for n in notes), (asked, notes)
+
+
+BUDGET_NAMES = ("CARGO_BUILD_JOBS", "NEXTEST_TEST_THREADS", "PLAYWRIGHT_WORKERS",
+                "STRYKER_CONCURRENCY", "RUST_TEST_THREADS")
+
+
+def budget_marker(root):
+    """(a command text that writes a marker, the marker's path)."""
+    marker = os.path.join(root, "ran")
+    return shlex.join([sys.executable, "-c",
+                       f"import pathlib; pathlib.Path({marker!r}).touch()"]), marker
+
+
+def refused_before_the_wait(root, job, command, *said, environ=None):
+    _, error, _ = budget_run(root, job, command, environ=environ)
+    assert isinstance(error, lanes.LaneError) and "before the wait" in str(error) \
+        and all(s in str(error) for s in said), (command, said, error)
+    assert not os.path.exists(os.path.join(root, "ran")), f"a refused run started: {command}"
+    assert not queue_snapshot(root)["waiters"], command
+
+
+def runs_and_clears(root, job, command, environ=None):
+    code, error, notes = budget_run(root, job, command, environ=environ)
+    assert error is None and code == 0, (command, error, notes)
+    marker = os.path.join(root, "ran")
+    assert os.path.exists(marker), command
+    os.remove(marker)
+    return notes
+
+
+def budget_refuses_an_unset_or_a_cleared_env():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    touch, _ = budget_marker(root)
+    for name in BUDGET_NAMES:
+        for command in (["bash", "-c", f"unset {name}; {touch}"],
+                        ["env", "-u", name, "bash", "-c", touch],
+                        ["bash", "-c", f"export -n {name}; {touch}"]):
+            refused_before_the_wait(root, "unset", command, f"unsets {name}")
+    for command in (["env", "-i", f"PATH={os.environ['PATH']}", "bash", "-c", touch],
+                    ["bash", "-c", f"env -i {touch}"]):
+        refused_before_the_wait(root, "unset", command, "`env -i`")
+    # With cargo in the line, the cargo hook's own job rule says it first, as the hook would.
+    target = {"CARGO_TARGET_DIR": os.path.join(root, "hylla-gate-lane-unset")}
+    _, error, _ = budget_run(root, "unset",
+                             ["bash", "-c", f"unset CARGO_BUILD_JOBS; false && cargo build; {touch}"],
+                             environ=target)
+    assert isinstance(error, lanes.LaneError) and "cargo_target_guard's rule" in str(error) \
+        and "unsets CARGO_BUILD_JOBS" in str(error), error
+    # Control: the same line with no unset runs.
+    runs_and_clears(root, "unset", ["bash", "-c", f"false && cargo build; {touch}"], environ=target)
+    runs_and_clears(root, "unset", ["env", "-u", "OTHER_VAR", "bash", "-c", touch])
+
+
+def budget_covers_libtest_test_threads():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    assert "RUST_TEST_THREADS" in lanes.BUDGET_VARS, lanes.BUDGET_VARS
+    command, dump = env_probe(root)
+    notes = []
+    assert lanes.queued_run("libtest", command, root=root, load=lambda: (0, 0, 0),
+                            out=notes.append, cores=4,
+                            environ={"PATH": os.environ["PATH"], "RUST_TEST_THREADS": "64"}) == 0
+    with open(dump) as fh:
+        assert json.load(fh).get("RUST_TEST_THREADS") == "4", notes
+    assert "run libtest: RUST_TEST_THREADS=64 asked, capped to this run's budget 4" in notes, notes
+    touch, _ = budget_marker(root)
+    target = {"CARGO_TARGET_DIR": os.path.join(root, "hylla-gate-lane-libtest")}
+    for spell in ("cargo test -- --test-threads={}", "cargo test -p x -- --exact --test-threads {}",
+                  "cargo bench -- --test-threads={}"):
+        refused_before_the_wait(root, "libtest", ["bash", "-c", f"false && {spell.format(5)}; {touch}"],
+                                "'5'", "--test-threads", environ=target)
+        runs_and_clears(root, "libtest", ["bash", "-c", f"false && {spell.format(4)}; {touch}"],
+                        environ=target)
+    refused_before_the_wait(root, "libtest", ["bash", "-c", f"RUST_TEST_THREADS=5 {touch}"],
+                            "RUST_TEST_THREADS", "'5'")
+    runs_and_clears(root, "libtest", ["bash", "-c", f"RUST_TEST_THREADS=4 {touch}"])
+
+
+def budget_reads_tool_flags_on_any_word():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    touch, _ = budget_marker(root)
+    # `false &&` keeps the tool from running; the run still reads the command it names.
+    for spell in ("/abs/fake/bin/playwright test --workers {}",
+                  "node_modules/.bin/stryker run -c {}",
+                  "node node_modules/@playwright/test/cli.js test --workers {}",
+                  "node node_modules/playwright/cli.js test -j {}",
+                  "npx @playwright/test test --workers={}",
+                  "node node_modules/@stryker-mutator/core/bin/stryker.js run --concurrency {}",
+                  "pnpm run test:e2e --workers={}", "pnpm run test:e2e -- --workers {}",
+                  "pnpm --dir app test:e2e --workers {}", "npm run mutate -- --concurrency {}",
+                  "yarn e2e --workers={}"):
+        refused_before_the_wait(root, "anyword", ["bash", "-c", f"false && {spell.format(5)}; {touch}"],
+                                "'5'")
+        runs_and_clears(root, "anyword", ["bash", "-c", f"false && {spell.format(4)}; {touch}"])
+    # Not over-broad: a path that only passes through a folder of that name is no tool, and a
+    # program that is not a package runner passes no script flags.
+    for line in ("printf %s app/e2e/playwright/a.spec.ts --workers 64",
+                 "printf %s playwright.config.ts -j 64", "printf %s --concurrency 64"):
+        runs_and_clears(root, "anyword", ["bash", "-c", f"{line} >/dev/null; {touch}"])
+
+
+def budget_refuses_a_budget_name_it_cannot_read():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    touch, _ = budget_marker(root)
+    for line, name in (("CARGO_BUILD_JOBS+=4", "CARGO_BUILD_JOBS"),
+                       ("export NEXTEST_TEST_THREADS+=4", "NEXTEST_TEST_THREADS"),
+                       ("printf -v CARGO_BUILD_JOBS 64", "CARGO_BUILD_JOBS"),
+                       ("read PLAYWRIGHT_WORKERS <<< 64", "PLAYWRIGHT_WORKERS"),
+                       ("n=STRYKER_CONCURRENCY; export $n=64", "STRYKER_CONCURRENCY"),
+                       ("eval 'export CARGO_BUILD''_JOBS=64'", "CARGO_BUILD_JOBS"),
+                       ("alias j='export CARGO_BUILD_''JOBS=64'", "CARGO_BUILD_JOBS")):
+        refused_before_the_wait(root, "unread", ["bash", "-c", f"{line}; {touch}"], name)
+    # A read of the value, and a plain assignment, are read. The caller sets none of them: the
+    # run sets every one in the child, so each read is of a known value.
+    for name in lanes.BUDGET_VARS:
+        for read in (f"${name}", f"${{{name}}}", f'"x=${name}"'):
+            runs_and_clears(root, "unread", ["bash", "-c", f"echo {read} >/dev/null; {touch}"],
+                            environ={"PATH": os.environ["PATH"]})
+    runs_and_clears(root, "unread", ["bash", "-c", f"CARGO_BUILD_JOBS=4 {touch}"])
+    # The narrower forms that cannot be read at all: refused, and said.
+    _, error, _ = budget_run(root, "unread", ["bash", "-c", f"printf -v CARGO_BUILD_JOBS 4; {touch}"])
+    assert "cannot read" in str(error) and "CARGO_BUILD_JOBS" in str(error), error
+
+
+def budget_refuses_an_unreadable_command_naming_a_tool():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    touch, _ = budget_marker(root)
+    # An unterminated quote: the shell reader cannot read it, so the flags after the tool are unseen.
+    refused_before_the_wait(root, "unreadable",
+                            ["bash", "-c", f"{touch}; npx playwright test --workers 64 'oops"],
+                            "names a tool whose parallelism flags it cannot read")
+    # Control: the same unreadable text naming no tool is not refused for it.
+    _, error, _ = budget_run(root, "unreadable", ["bash", "-c", f"{touch}; echo 'oops"])
+    assert error is None, error
+
+
+def budget_refuses_a_bad_caller_value_before_the_wait():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    touch, marker = budget_marker(root)
+
+    def waited():
+        raise AssertionError("the run read the load, so it waited before refusing")
+    for name in ("CARGO_BUILD_JOBS", "PLAYWRIGHT_WORKERS"):
+        _, error = attempt(lambda n=name: lanes.queued_run(
+            "early", ["bash", "-c", touch], root=root, load=waited, out=lambda _: None, cores=4,
+            environ={"PATH": os.environ["PATH"], n: "lots"}))
+        assert isinstance(error, lanes.LaneError) and f"{name}='lots'" in str(error), error
+        assert not os.path.exists(marker) and not queue_snapshot(root)["waiters"]
+
+
+def history_row_is_rewritten_while_the_run_holds_its_slot():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    seen, calls = [], [0]
+
+    def procs(pid):
+        calls[0] += 1
+        if calls[0] == 3:
+            # The run is still held: its row on disk must already hold the risen peak.
+            with lanes.queue_history(root) as history:
+                seen.append((history["rows"][-1]["peak_procs"],
+                             history["rows"][-1]["ended_at"], lanetest.identity(pid) is not None))
+        return 7 if calls[0] >= 2 else 2
+    code = lanes.queued_run("rise", [sys.executable, "-c", "import time; time.sleep(1)"],
+                            root=root, load=lambda: (0, 0, 0), out=lambda _: None, procs=procs,
+                            sample_s=0.1, environ={"PATH": os.environ["PATH"]})
+    assert code == 0 and seen == [(7, None, True)], seen
+
+
+def process_count_includes_grandchildren():
+    # Its own process group, so the whole tree is ended together.
+    starter = subprocess.Popen(["/bin/bash", "-c", "/bin/bash -c '/bin/sleep 30; :'; :"],
+                               start_new_session=True)
+    try:
+        deadline, count = time.monotonic() + 5, 0
+        while count < 3 and time.monotonic() < deadline:
+            count = lanes.run_procs(starter.pid)
+            time.sleep(0.05)
+        assert count == 3, f"run_procs counted {count}, not bash, its bash and that one's sleep"
+    finally:
+        try:
+            os.killpg(starter.pid, 9)
+        except (ProcessLookupError, PermissionError):
+            pass  # the tree already ended; macOS answers EPERM for a group of zombies
+        starter.wait()
+
+
+def unreadable_simctl_command_counts_as_a_boot():
+    # Over-refusal by choice: a command whose program cannot be read and that names simctl takes
+    # the one boot slot, since it may boot.
+    assert lanes.boots_simulator(["bash", "-c", "$(echo xcrun) simctl boot X"])
+    assert not lanes.boots_simulator(["bash", "-c", "$(echo ls) -l"])
+    assert not lanes.boots_simulator(["xcrun", "simctl", "list"])
+
+
+def exception_after_admission_records_not_completed():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+
+    def broken(pid):
+        raise RuntimeError("sampler broke")
+    from unittest.mock import patch
+    with patch.object(lanes, "INTERRUPT_GRACE_S", 5.0):
+        _, error = attempt(lambda: lanes.queued_run(
+            "broke", [sys.executable, "-c", "pass"], root=root, load=lambda: (0, 0, 0),
+            out=lambda _: None, procs=broken, environ={"PATH": os.environ["PATH"]}))
+    assert isinstance(error, RuntimeError), error
+    with lanes.queue_history(root) as history:
+        row = history["rows"][-1]
+    assert row["exit"] == "not completed: RuntimeError" and row["ended_at"], row
+    lock = open(os.path.join(root, lanes.SIM_BOOT_LOCK), "a+")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        with patch.object(lanes, "SIM_BOOT_WAIT_S", 0.2), patch.object(lanes, "SIM_BOOT_POLL_S",
+                                                                         0.05):
+            _, error = attempt(lambda: lanes.queued_run(
+                "boot", ["xcrun", "simctl", "boot", "X"], root=root, load=lambda: (0, 0, 0),
+                out=lambda _: None, environ={"PATH": os.environ["PATH"]}))
+    finally:
+        lock.close()
+    assert isinstance(error, lanes.LaneError), error
+    with lanes.queue_history(root) as history:
+        row = history["rows"][-1]
+    assert row["job"] == "boot" and row["exit"] == "not completed: LaneError" \
+        and row["ended_at"], row
+
+
+def interrupted_wrapper_with_a_live_child_is_not_ended():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    child = []
+
+    def interrupt(pid):
+        child.append(pid)
+        raise KeyboardInterrupt
+    from unittest.mock import patch
+    error = None
+    try:
+        with patch.object(lanes, "INTERRUPT_GRACE_S", 0.2):
+            lanes.queued_run("intr", [sys.executable, "-c", "import time; time.sleep(30)"],
+                             root=root, load=lambda: (0, 0, 0), out=lambda _: None,
+                             procs=interrupt, environ={"PATH": os.environ["PATH"]})
+    except KeyboardInterrupt as e:
+        error = e
+    try:
+        assert error is not None and child, "the interrupt did not reach the wrapper"
+        with lanes.queue_history(root) as history:
+            row = history["rows"][-1]
+        assert row["ended_at"] is None, row
+        assert row["exit"] == f"wrapper interrupted; child {child[0]} still running", row
+    finally:
+        if child and lanetest.identity(child[0]):
+            os.kill(child[0], 9)
+
+
+BUDGET_CASES = (budget_is_a_share_of_the_cores_by_holders, budget_caps_a_higher_caller_value_loudly,
+                budget_refuses_a_value_the_command_raises_itself,
+                budget_refuses_tool_flags_over_the_budget, budget_cap_fires_at_exactly_the_edge,
+                budget_never_raises_a_tool_above_its_own_default,
+                budget_refuses_an_unset_or_a_cleared_env, budget_covers_libtest_test_threads,
+                budget_reads_tool_flags_on_any_word, budget_refuses_a_budget_name_it_cannot_read,
+                budget_refuses_an_unreadable_command_naming_a_tool,
+                budget_refuses_a_bad_caller_value_before_the_wait,
+                history_row_is_rewritten_while_the_run_holds_its_slot,
+                process_count_includes_grandchildren,
+                unreadable_simctl_command_counts_as_a_boot,
+                exception_after_admission_records_not_completed,
+                interrupted_wrapper_with_a_live_child_is_not_ended,
+                history_records_every_field_and_the_peaks,
+                run_applies_the_lane_env_and_its_target_rules,
+                run_refuses_cargo_outside_the_root_before_it_starts,
+                run_builds_into_the_lanes_dir_never_its_checkout,
+                simulator_boots_take_the_one_boot_slot)
+
+
 def main():
-    for case in QUEUE_CASES:
+    for case in LIGHT_REUSE_CASES:
         try:
             case()
+            print(f"PASS {case.__name__}")
+        except Exception as e:  # noqa: BLE001 - a broken control must fail the suite
+            fail(f"{case.__name__}: {type(e).__name__}: {e}")
+    if sys.argv[1:] == ["--reuse-light-only"]:
+        for failure in failures:
+            print(failure)
+        return 1 if failures else 0
+    if sys.argv[1:] == ["--reuse-only"]:
+        for case in (refresh_refuses_headroom_before_staging, failed_publication_restores_seed,
+                     seed_keeps_local_units, unchanged_units_and_preparation_controls,
+                     reused_manifest_dir_reads_lane_bytes,
+                     retained_nextest_archive_reads_relocated_fixture, warm_lane_runs_its_own_code,
+                     baked_paths_are_rebuilt_in_every_clone,
+                     baked_bin_paths_rebuild_in_every_clone,
+                     retained_generated_consumer_executes_lane_paths):
+            try:
+                case()
+            except Exception as e:  # noqa: BLE001 - preserve the failing control's evidence
+                fail(f"{case.__name__}: {type(e).__name__}: {e}")
+        for failure in failures:
+            print(failure)
+        return 1 if failures else 0
+    for case in QUEUE_CASES + BUDGET_CASES:
+        try:
+            from unittest.mock import patch
+            with patch.object(lanes, "queue_cwd", return_value=BOX), no_target_env():
+                case()
             print(f"PASS {case.__name__}")
         except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
             fail(f"{case.__name__} crashed: {type(e).__name__}: {e}")
@@ -3263,16 +4906,27 @@ def main():
                  warm_lane_runs_its_own_code, stale_seed_refreshes_itself,
                  merge_into_a_lane_reseeds_it_by_itself,
                  after_merge_refreshes_a_stale_seed_then_reseeds,
+                 constitution_install_answers_its_own_yes_where_a_document_is_declared,
+                 new_and_after_merge_install_the_constitution,
+                 a_merge_on_main_names_the_constitution_install,
                  a_refused_after_merge_is_finished_by_the_next_lane_command,
                  hooks_keep_what_others_wrote, new_refuses_over_unaccounted_work,
                  hooks_lease_and_rebuild_on_commit, gate_backend_is_the_gate_maps_answer,
                  app_backend_asks_the_lanes_own_map,
                  front_end_only_reads_the_tree_against_mains_tip,
-                 shared_app_builds_once_per_main_commit, fe_lane_app_never_builds_rust,
+                 shared_app_builds_once_per_main_commit,
+                 shared_builds_asked_not_to_build_build_nothing,
+                 shared_e2e_verb_builds_once_and_prints_the_bins,
+                 shared_bundle_carries_its_variants_daemon, fe_lane_app_never_builds_rust,
+                 shared_app_verb_builds_once_and_prints_its_dir,
                  gate_tiers_run_on_mains_prebuilt_binaries,
                  e2e_bins_match_the_playwright_declaration,
                  refresh_builds_from_empty,
-                 failed_refresh_keeps_seed, seed_holds_only_dependencies,
+                 failed_refresh_keeps_seed, seed_keeps_local_units,
+                 refresh_refuses_headroom_before_staging, failed_publication_restores_seed,
+                 unchanged_units_and_preparation_controls, reused_manifest_dir_reads_lane_bytes,
+                 retained_nextest_archive_reads_relocated_fixture,
+                 retained_generated_consumer_executes_lane_paths,
                  clone_waits_for_swap, refuses_what_it_did_not_mint,
                  dead_refresh_leftovers_cleared, sweep_keeps_seeds, identities_never_collide,
                  seed_child_symlink_refused, locked_lane_is_recoverable, owner_is_never_guessed,
@@ -3280,13 +4934,15 @@ def main():
                  lane_dirs_carry_cargos_tag, lane_has_its_own_graph,
                  baked_paths_are_rebuilt_in_every_clone,
                  baked_rewrite_touches_only_exported_files,
+                 baked_bin_paths_rebuild_in_every_clone, stale_env_units_drop_only_dead_paths,
                  foreign_lane_builds_cold_on_its_own_base,
                  new_inside_another_repository_names_it,
-                 steps_cover_what_lanes_build, app_wdio_builds_the_seeded_argv,
-                 gate_env_is_the_lane_env,
+                 steps_cover_what_lanes_build, workspace_steps_seed_xtask,
+                 workspace_steps_match_the_gate_compile,
+                 app_wdio_builds_the_seeded_argv, gate_env_is_the_lane_env,
                  pdfium_env_points_every_lane_at_the_integration_checkout,
                  file_modes_flag_rides_every_lane_and_the_gate,
-                 seed_stamp_records_profile_tables,
+                 seed_stamp_records_profile_tables, seed_stamp_records_step_inputs,
                  reseed_swaps_a_moved_lane_for_the_new_seed):
         try:
             case()
