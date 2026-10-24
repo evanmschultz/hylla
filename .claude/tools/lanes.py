@@ -2702,13 +2702,31 @@ def sim_run(job, app, bundle_id, device_type, runtime, ttl_s, root=None, runner=
                 raise LaneError(f"job {job} already has a booted simulator: {names}; one per job. "
                                 f"Use it, or `lanes.py release {job}` first")
             keeper = lanetest.spawn_keeper(job, ttl_s, root)
-            udid = devices.sim_create(job, device_type, runtime, boot=True, runner=runner,
-                                      pid=keeper)
-            for argv in (["xcrun", "simctl", "install", udid, app],
-                         ["xcrun", "simctl", "launch", udid, bundle_id]):
-                code, out, err = devices._run(argv, runner)
-                if code:
-                    raise LaneError(f"{' '.join(argv)}: {(err or out).strip()}")
+            try:
+                udid = devices.sim_create(job, device_type, runtime, boot=True, runner=runner,
+                                          pid=keeper)
+                for argv in (["xcrun", "simctl", "install", udid, app],
+                             ["xcrun", "simctl", "launch", udid, bundle_id]):
+                    code, out, err = devices._run(argv, runner)
+                    if code:
+                        raise LaneError(f"{' '.join(argv)}: {(err or out).strip()}")
+            except BaseException as error:
+                cleanup = []
+                report = {"killed": [], "gone": [], "kept": [], "failed": []}
+                for rec in lanetest.records(lanetest.testdir(job, reap._root(root))):
+                    if rec.get("role") == "keeper" and rec.get("pid") == keeper:
+                        lanetest._stop(rec, report, False)
+                cleanup.extend(str(item) for item in report["failed"] + report["kept"])
+                try:
+                    name = devices.sim_name(job, keeper)
+                    for device in devices.list_devices(runner):
+                        if device["name"] == name:
+                            devices._delete_device(device["udid"], runner)
+                except devices.DeviceError as failure:
+                    cleanup.append(str(failure))
+                if cleanup:
+                    raise LaneError(f"{error}; failed mint cleanup: {'; '.join(cleanup)}") from error
+                raise
         line = out.strip()
         if show:
             viewer = focus.open_shared(sim_viewer(runner), runner=runner, sleep=sleep)

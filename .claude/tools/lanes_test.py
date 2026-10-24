@@ -1663,6 +1663,105 @@ def sim_omitted_runtime_and_type_create_the_newest_pair():
         fail(f"omitted runtime and type created {made}, not one {want}")
 
 
+def sim_failed_mint_releases_only_its_keeper_and_device():
+    import devices
+    from unittest.mock import patch
+
+    lanetest.LIBRARY = os.path.join(BOX, "Library")
+
+    class FailedXcode(FakeXcode):
+        def __init__(self, dev, stage):
+            super().__init__(dev)
+            self.stage = stage
+
+        def __call__(self, argv):
+            if argv[:3] == ["xcrun", "simctl", self.stage]:
+                self.calls.append(list(argv))
+                return (1, "", f"injected {self.stage} failure")
+            return super().__call__(argv)
+
+    for stage in ("create", "boot", "bootstatus", "install", "launch", None):
+        dev, root = fake_xcode_root("simfailure")
+        fake = FailedXcode(dev, stage)
+        job = "failedmint"
+        existing_keeper = lanetest.spawn_keeper(job, 300, root)
+        fake.devices["EXISTING"] = {
+            "name": devices.sim_name(job, existing_keeper),
+            "udid": "EXISTING", "state": "Shutdown",
+        }
+        keepers = []
+        spawn = lanes.lanetest.spawn_keeper
+
+        def keeper(*args, **kwargs):
+            pid = spawn(*args, **kwargs)
+            keepers.append(pid)
+            return pid
+
+        try:
+            with patch.object(lanes.lanetest, "spawn_keeper", keeper):
+                try:
+                    run_sim(job, root, fake, show=False)
+                    if stage is not None:
+                        fail(f"{stage}: simulator failure returned success")
+                except (lanes.LaneError, devices.DeviceError) as err:
+                    if stage is None or f"injected {stage} failure" not in str(err):
+                        fail(f"{stage}: lost original failure: {err}")
+            if len(keepers) != 1:
+                fail(f"{stage}: expected one keeper, got {keepers}")
+            elif lanes.lanetest._alive(keepers[0]) != (stage is None):
+                fail(f"{stage}: keeper lifetime does not match mint success")
+            if not lanetest._alive(existing_keeper) or "EXISTING" not in fake.devices:
+                fail(f"{stage}: failure cleanup touched an earlier keeper or device")
+            made = {key: value for key, value in fake.devices.items() if key != "EXISTING"}
+            if bool(made) != (stage is None):
+                fail(f"{stage}: device lifetime does not match mint success: {made}")
+        finally:
+            lanes.lanetest.release(job, root, sim_runner=fake, lsof=lambda: "p1\\nn/nowhere\\n")
+
+
+def sim_failed_mint_reports_cleanup_failure_and_still_stops_keeper():
+    from unittest.mock import patch
+
+    lanetest.LIBRARY = os.path.join(BOX, "Library")
+    dev, root = fake_xcode_root("simcleanup")
+
+    class FailedDelete(FakeXcode):
+        def __call__(self, argv):
+            if argv[:3] in (["xcrun", "simctl", "install"],
+                            ["xcrun", "simctl", "delete"]):
+                self.calls.append(list(argv))
+                return (1, "", f"injected {argv[2]} failure")
+            return super().__call__(argv)
+
+    fake = FailedDelete(dev)
+    job = "cleanupfailed"
+    keepers = []
+    spawn = lanetest.spawn_keeper
+
+    def keeper(*args, **kwargs):
+        pid = spawn(*args, **kwargs)
+        keepers.append(pid)
+        return pid
+
+    try:
+        with patch.object(lanetest, "spawn_keeper", keeper):
+            try:
+                run_sim(job, root, fake, show=False)
+                fail("install and delete failures returned success")
+            except lanes.LaneError as err:
+                for text in ("injected install failure", "injected delete failure",
+                             "failed mint cleanup"):
+                    if text not in str(err):
+                        fail(f"cleanup failure lost {text!r}: {err}")
+        if len(keepers) != 1 or lanetest._alive(keepers[0]):
+            fail(f"delete failure left its keeper running: {keepers}")
+        if len(fake.devices) != 1:
+            fail("control: the failing delete did not leave its device")
+    finally:
+        cleanup = FakeXcode(dev, devices=list(fake.devices.values()))
+        lanetest.release(job, root, sim_runner=cleanup, lsof=lambda: "p1\nn/nowhere\n")
+
+
 def sim_boot_waits_for_the_one_machine_slot():
     """Two lane simulators booting at once took the load to ~700: a boot waits, bounded and
     reported, while another job holds the machine's one boot slot, and refuses when the wait runs
@@ -4901,6 +5000,8 @@ def main():
                  sim_runtime_omitted_is_the_newest_available_ios,
                  sim_pick_verb_prints_the_pair_or_refuses,
                  sim_omitted_runtime_and_type_create_the_newest_pair,
+                 sim_failed_mint_releases_only_its_keeper_and_device,
+                 sim_failed_mint_reports_cleanup_failure_and_still_stops_keeper,
                  sim_boot_waits_for_the_one_machine_slot, sim_boot_waits_for_the_load_limit,
                  sim_second_boot_for_a_job_is_refused_and_release_deletes_it,
                  warm_lane_runs_its_own_code, stale_seed_refreshes_itself,
