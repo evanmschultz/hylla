@@ -2466,6 +2466,8 @@ pub fn run() {
             log::info!("{launch_line}");
             #[cfg(all(feature = "wdio", target_os = "macos"))]
             wdio_native::install(_app.handle());
+            #[cfg(all(feature = "wdio", target_os = "macos"))]
+            wdio_native::keep_parked_page_visible(_app.handle())?;
             // Here, after the log plugin, so each removal is logged; before
             // the catcher, so no drop of this run is ever old enough to go.
             #[cfg(target_os = "macos")]
