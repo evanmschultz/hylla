@@ -276,6 +276,9 @@ fn optional_millis<S: serde::Serializer>(
 /// The call pass could not build its edges.
 #[derive(Debug, Error)]
 pub enum CallEdgeError {
+    /// Missing toolchains cannot be repaired by a longer deadline.
+    #[error(transparent)]
+    MissingExecutable(Box<crate::lsp::session::MissingServerExecutable>),
     /// The units to query could not be gathered.
     #[error(transparent)]
     Symbols(#[from] SymbolError),
@@ -510,9 +513,10 @@ pub async fn build(
     for answer in answers {
         let query_bounds = answer.query_bounds;
         let (callees, placed_nowhere) = answer.output.1.map_err(|failed| {
-            refusal(
+            refusal_with_hint(
                 &answer.language,
                 &answer.command,
+                answer.install_hint.as_deref(),
                 failed,
                 session_call_timeout,
                 query_bounds,
@@ -630,14 +634,20 @@ fn still_loading(
 /// The typed refusal for one server's failure: an expired declared bound is
 /// told apart from every other cause, because only it is cured by time, and a
 /// server that stayed not ready is told apart from one that stayed silent.
-fn refusal(
+fn refusal_with_hint(
     language: &str,
     command: &str,
+    install_hint: Option<&str>,
     failed: Failed,
     session_call_timeout: Duration,
     own: Option<crate::lsp::detect::QueryBounds>,
 ) -> CallEdgeError {
     let NotReady { path, source } = failed;
+    if let Some(missing) =
+        crate::lsp::session::MissingServerExecutable::of(language, command, install_hint, &source)
+    {
+        return CallEdgeError::MissingExecutable(missing);
+    }
     // The limits the session really ran under: the server's own when its
     // declaration carries them, else the session-wide ones.
     let call_timeout = own.map_or(session_call_timeout, |b| b.call_timeout);
@@ -1049,9 +1059,10 @@ mod tests {
             when: serde_json::json!({"quiescent": true}),
             mode: bage::lsp::ReadyMode::Latest,
         };
-        let refused = refusal(
+        let refused = refusal_with_hint(
             "rust",
             "rust-analyzer",
+            None,
             not_ready_deadline(Some(signal)),
             Duration::from_secs(30),
             None,
@@ -1097,9 +1108,10 @@ mod tests {
     /// fell while the answer was on its way rather than naming a signal.
     #[test]
     fn a_withdrawal_while_the_answer_was_on_its_way_is_named() {
-        let refused = refusal(
+        let refused = refusal_with_hint(
             "rust",
             "rust-analyzer",
+            None,
             not_ready_deadline(None),
             Duration::from_secs(30),
             None,
@@ -1134,9 +1146,10 @@ mod tests {
                 last: "no response".to_owned(),
             }),
         };
-        let refused = refusal(
+        let refused = refusal_with_hint(
             "rust",
             "rust-analyzer",
+            None,
             expired,
             Duration::from_secs(120),
             own,
@@ -1156,9 +1169,10 @@ mod tests {
         }
         assert!(!told.contains("lsp.session_bounds"), "{told}");
 
-        let not_ready = refusal(
+        let not_ready = refusal_with_hint(
             "rust",
             "rust-analyzer",
+            None,
             not_ready_deadline(None),
             Duration::from_secs(120),
             own,
@@ -1183,9 +1197,10 @@ mod tests {
                 stderr: bage::lsp::StderrTail::default(),
             }),
         };
-        let loading = refusal(
+        let loading = refusal_with_hint(
             "rust",
             "rust-analyzer",
+            None,
             probe,
             Duration::from_secs(120),
             own,
@@ -1202,9 +1217,10 @@ mod tests {
     /// file and the server's own words, never as a timeout.
     #[test]
     fn a_ready_servers_refusal_of_a_call_question_is_named_plainly() {
-        let refused = refusal(
+        let refused = refusal_with_hint(
             "go",
             "gopls",
+            None,
             NotReady {
                 path: Utf8PathBuf::from("pkg/a.go"),
                 source: Box::new(LspError::Refused {
@@ -1265,6 +1281,77 @@ mod tests {
             end_line: line,
             end_char: character,
         }
+    }
+
+    /// A classified RPC failure keeps its typed tool and declared server advice.
+    #[test]
+    fn missing_tool_rpc_keeps_typed_dependency_and_server_hint() {
+        let script = r#"
+import json, sys
+while True:
+    length = 0
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            sys.exit(0)
+        if line == b'\r\n':
+            break
+        if line.lower().startswith(b'content-length:'):
+            length = int(line.split(b':')[1])
+    msg = json.loads(sys.stdin.buffer.read(length))
+    method = msg.get('method')
+    if method == 'exit':
+        break
+    if 'id' not in msg:
+        continue
+    if method == 'initialize':
+        reply = {'result': {'capabilities': {'definitionProvider': True}}}
+    elif method == 'shutdown':
+        reply = {'result': None}
+    else:
+        reply = {'error': {'code': -32603, 'message': 'needed [compiler-tool] missing'}}
+    body = json.dumps(dict(jsonrpc='2.0', id=msg['id'], **reply)).encode()
+    sys.stdout.buffer.write(b'Content-Length: %d\r\n\r\n' % len(body) + body)
+    sys.stdout.buffer.flush()
+"#;
+        let mut client =
+            Client::new_stdio(&["python3".into(), "-u".into(), "-c".into(), script.into()])
+                .expect("spawn");
+        client
+            .configure(bage::lsp::ClientConfig {
+                missing_executable_patterns: vec![bage::lsp::MissingExecutablePattern {
+                    prefix: "needed [".into(),
+                    suffix: "] missing".into(),
+                }],
+                ..bage::lsp::ClientConfig::default()
+            })
+            .expect("configure");
+        client.initialize("file:///work").expect("initialize");
+        let failure = client
+            .definition("/work/lib.rs", "fn main() {}", 0, 3)
+            .expect_err("missing tool");
+        client.close().expect("close");
+        assert!(
+            matches!(&failure, LspError::MissingExecutable { executable, .. } if executable == "compiler-tool")
+        );
+        let error = refusal_with_hint(
+            "rust",
+            "custom-server",
+            Some("install-custom-server"),
+            NotReady {
+                path: Utf8PathBuf::from("lib.rs"),
+                source: Box::new(failure),
+            },
+            Duration::from_secs(5),
+            None,
+        );
+        assert!(matches!(&error, CallEdgeError::MissingExecutable(missing)
+            if missing.command == "custom-server" && missing.executable == "compiler-tool"));
+        let message = error.to_string();
+        assert!(
+            message.contains("the server's declared install hint is `install-custom-server`"),
+            "{message}"
+        );
     }
 
     #[test]
