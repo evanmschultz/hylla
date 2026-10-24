@@ -178,7 +178,7 @@ describe("external Markdown link", () => {
       "mailto:someone@example.com",
       "This link opens a new email in your mail app.",
     ],
-    ["tel:+4612345", "This link opens Phone or FaceTime to call this number."],
+    ["tel:+4612345", "This link starts a call to this number."],
   ])("the dialog says what opening %s does", (href, says) => {
     render(<ExternalLink href={href}>go</ExternalLink>);
     fireEvent.click(screen.getByRole("button", { name: "go" }));
