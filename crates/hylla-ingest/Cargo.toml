@@ -53,6 +53,8 @@ unicode-segmentation = "=1.13.3"
 # `cargo build` of any binary never compiles it.
 [features]
 test-doubles = ["dep:hylla-settings", "dep:hylla-test-support"]
+# Hosts translate settings values without moving database reads into ingest.
+settings-translation = ["dep:hylla-settings"]
 
 [dev-dependencies]
 # Self dev-dependency: turns `test-doubles` on for every test target of this
