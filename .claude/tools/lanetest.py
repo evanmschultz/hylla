@@ -729,7 +729,36 @@ def _lane_build_dirs(job, root):
     return [os.path.realpath(d) for d in dirs if not reap.protected_refusal(d)]
 
 
-def _stop_strays(job, path, root, text, report, dry_run):
+def stop_strays(job, root=None, lsof=None, spare=None):
+    """Ends what the job's own binaries left holding its test dir, and nothing else of the job.
+
+    WHY: the owner watch calls it when the lane app ends while its owner lives. The app's
+    sessions daemon serves only that app, and it would otherwise run until the owner ended or
+    someone released the job. The job's recorded processes, its slot and its test dir stay for
+    the release. Returns a release-shaped report."""
+    root = reap._root(root)
+    path = testdir(job, root)
+    report = {"killed": [], "gone": [], "sims": [], "deleted": [], "kept": [], "failed": [],
+              "notes": []}
+    if not os.path.lexists(path):
+        report["notes"].append(f"no test dir for {job}; nothing of it can hold one")
+        return report
+    why = refusal(path, job, root)
+    if why:
+        report["kept"].append((path, why))
+        return report
+    try:
+        recorded = {r.get("pid") for r in records(path)}
+    except LaneTestError as e:
+        report["kept"].append((path, str(e)))
+        return report
+    taken = lsof or reap.lsof_snapshot
+    text = taken() if spare is None else _without_pid(taken(), spare)
+    _stop_strays(job, path, root, text, report, False, skip=recorded)
+    return report
+
+
+def _stop_strays(job, path, root, text, report, dry_run, skip=()):
     """TERM what the lane's own binaries left holding its test dir. Returns how many it signalled.
 
     WHY: a lane app starts its terminal-sessions daemon (`hylla-sessions`, beside the app's own
@@ -745,7 +774,7 @@ def _stop_strays(job, path, root, text, report, dry_run):
     """
     builds = _lane_build_dirs(job, root) + [os.path.realpath(path)]
     signalled = 0
-    for pid in sorted(_holders(text, path)):
+    for pid in sorted(_holders(text, path) - set(skip)):
         now = identity(pid) if pid > 1 and pid != os.getpid() else None
         if now is None:
             continue

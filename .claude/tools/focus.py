@@ -1214,8 +1214,9 @@ def lane_env(job, extra=None, root=None):
 def quit_with_owner_cli(app_pid, owner, job=None, root=None):
     """The detached watch. Prints its armed line, then waits. With `job`, the owner's end releases
     the whole job (`job_stop`), also when the app had already gone: quit from the Dock or crashed
-    while the owner lived, the app takes nothing else of the job with it, and its front end,
-    daemon and slot would outlive the owner, so the watch stays on the owner until it ends. With
+    while the owner lived, the app takes its sessions daemon with it (`lanetest.stop_strays`) and
+    nothing else of the job; its front end and slot would outlive the owner, so the watch stays
+    on the owner until it ends. With
     no `job` (a Tauri suite's one app) an app that ends while its owner lives ends the watch. A
     release that kept or failed anything exits 1."""
     owner_alive = same_process(owner) or (lambda: False)
@@ -1230,6 +1231,20 @@ def quit_with_owner_cli(app_pid, owner, job=None, root=None):
         reports.append(release(pid, ident))
         return reports[-1]
     print(quit_with_owner(app_pid, owner_alive, stop=stop, ready=ready), flush=True)
+    stray_failed = False
+    if not reports and not superseded(job, root):
+        # The app ended while its owner lives: its sessions daemon serves nobody now. A stop that
+        # fails is said and fails the watch's exit, and the job is still released at the owner's
+        # end.
+        try:
+            strays = lanetest.stop_strays(job, root, spare=os.getpid())
+        except (lanetest.LaneTestError, reap.ReapError, OSError) as e:
+            strays = {"killed": [], "gone": [], "sims": [], "deleted": [], "kept": [],
+                      "failed": [(f"the sessions daemon of job {job}", str(e))], "notes": []}
+        stray_failed = bool(strays["failed"] or strays["kept"])
+        print(f"{_stamp()} app {app_pid} ended before its owner; its daemon goes with it:\n"
+              f"{lanetest.format_release(strays) or 'nothing of it ran'}",
+              file=sys.stderr if stray_failed else sys.stdout, flush=True)
     if not reports:
         # A newer launch of the job recorded its own watch: the job is that watch's to release.
         while owner_alive() and not superseded(job, root):
@@ -1237,12 +1252,12 @@ def quit_with_owner_cli(app_pid, owner, job=None, root=None):
         if superseded(job, root):
             print(f"{_stamp()} a newer owner watch is recorded for job {job}; this one exits "
                   "releasing nothing", flush=True)
-            return 0
+            return 1 if stray_failed else 0
         print(f"{_stamp()} owner pid {owner} ended after its app", flush=True)
         stop(app_pid, None)
     for report in reports:
         print(f"{_stamp()} released job {job}:\n{lanetest.format_release(report)}", flush=True)
-    return 1 if any(r["failed"] or r["kept"] for r in reports) else 0
+    return 1 if stray_failed or any(r["failed"] or r["kept"] for r in reports) else 0
 
 
 def main(argv):
