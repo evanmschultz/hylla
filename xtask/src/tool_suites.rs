@@ -288,6 +288,15 @@ fn one_suite(
         }
     };
     let kept = kept_dir(root, f)?;
+    // Evidence is copied only into the dir the gate named: a path anywhere else (a relative one
+    // would be the checkout) is refused before any byte is written.
+    if !kept.starts_with(&f.keep_in) || kept == f.keep_in {
+        bail!(
+            "the evidence dir {} is not inside {}",
+            kept.display(),
+            f.keep_in.display()
+        );
+    }
     std::fs::copy(first, kept.join(format!("{stem}-first.json")))
         .with_context(|| format!("keeping {}", first.display()))?;
     'cases: for case in cases {
