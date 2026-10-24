@@ -67,6 +67,24 @@ pub enum BoardAction {
         #[command(subcommand)]
         action: CardAction,
     },
+    /// Plans or executes a declared archived-card cleanup.
+    PurgeArchived {
+        /// Preserve every card written by each named author.
+        #[arg(long = "keep-author", required = true)]
+        keep_authors: Vec<String>,
+        /// File of full card keys or eight-hex prefixes, one per line.
+        #[arg(long)]
+        keep_file: std::path::PathBuf,
+        /// Print exact selection and kept reasons without changing the graph.
+        #[arg(long)]
+        dry_run: bool,
+        /// Exact selection_hash returned by the reviewed dry run; required for execution.
+        #[arg(long)]
+        expected_selection: Option<String>,
+        /// Project whose declared attachment folder may be quarantined.
+        #[arg(long)]
+        project: std::path::PathBuf,
+    },
     /// "Your order": every column's cards, top first, and the archived cards.
     Order,
 }
@@ -358,6 +376,84 @@ pub async fn run(env: &common::HostEnv, args: BoardArgs) -> anyhow::Result<Board
     let s = stores(env).await?;
     let board = Board::new(&s.work, &s.settings);
     match args.action {
+        BoardAction::PurgeArchived {
+            keep_authors,
+            keep_file,
+            dry_run,
+            expected_selection,
+            project,
+        } => {
+            let declared = std::fs::read_to_string(&keep_file)
+                .with_context(|| format!("read preservation list {}", keep_file.display()))?;
+            let keys = declared.lines().map(str::to_owned).collect();
+            let policy = hylla_work::ArchivePurgePolicy::new(keep_authors, keys)?
+                .with_private_columns(hylla_work::board_columns(&s.settings).await?.private());
+            let plan = s.work.plan_archive_purge(&policy).await?;
+            if dry_run {
+                let line = format!(
+                    "{} archived cards to delete; {} cards kept; dry run, nothing changed",
+                    plan.delete_keys.len(),
+                    plan.kept.len()
+                );
+                return Ok(BoardReport::new(
+                    "purge-archived",
+                    line,
+                    serde_json::to_value(plan)?,
+                ));
+            }
+            anyhow::ensure!(
+                expected_selection.as_deref() == Some(plan.selection_hash.as_str()),
+                "reviewed selection is missing or changed; run dry-run again; nothing was deleted"
+            );
+            anyhow::ensure!(
+                project.is_absolute(),
+                "cleanup project must be absolute; nothing was deleted"
+            );
+            let project_name = project
+                .to_str()
+                .context("cleanup project must be UTF-8; nothing was deleted")?;
+            hylla_work::new_file::declared_attachment_folders(&s.settings, project_name).await?;
+            let closed = s.work.execute_archive_purge(&plan).await?;
+            let cleanup = s
+                .work
+                .cleanup_purged_attachments(&s.settings, &project)
+                .await;
+            let cleanup = match cleanup {
+                Ok(cleanup) => cleanup,
+                Err(error) => {
+                    return Ok(BoardReport::new(
+                        "purge-archived",
+                        format!(
+                            "{} archived cards closed; cleanup failed: {error}; retry cleanup, not deletion{}",
+                            closed.cards_closed,
+                            closed
+                                .journal_error
+                                .as_ref()
+                                .map(|error| format!("; {error}"))
+                                .unwrap_or_default()
+                        ),
+                        json!({"plan": plan, "closed": closed, "cleanup_error": error.to_string()}),
+                    ));
+                }
+            };
+            let line = format!(
+                "{} archived cards closed; {} files quarantined; {} files retained; {} original, left in place{}",
+                closed.cards_closed,
+                cleanup.quarantined.len(),
+                cleanup.retained.len(),
+                cleanup.originals.len(),
+                closed
+                    .journal_error
+                    .as_ref()
+                    .map(|error| format!("; {error}"))
+                    .unwrap_or_default()
+            );
+            Ok(BoardReport::new(
+                "purge-archived",
+                line,
+                json!({"plan": plan, "closed": closed, "cleanup": cleanup}),
+            ))
+        }
         BoardAction::Columns => {
             let columns = s.settings.vocab_column_list(None).await?.items;
             let tag_json = |list: Vec<hylla_settings::BoardTagDecl>| {

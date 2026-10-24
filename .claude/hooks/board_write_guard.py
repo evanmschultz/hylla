@@ -49,6 +49,7 @@ BOARD_TOOLS = {
     "hylla_card_unarchive": WRITE,
     "hylla_card_attach": WRITE,
     "hylla_card_delete": WRITE,
+    "hylla_board_purge_archived": WRITE,
     "hylla_board_batch": WRITE,
     "hylla_board_column_change": WRITE,
     "hylla_question_ask": WRITE,

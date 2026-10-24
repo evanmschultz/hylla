@@ -3,7 +3,7 @@
 //! `hylla_board_columns`, `hylla_board_column_change`, `hylla_card_create`,
 //! `hylla_card_move`, `hylla_card_pin`, `hylla_card_edit`, `hylla_card_style`,
 //! `hylla_card_reparent`, `hylla_card_history`, `hylla_card_{archive,unarchive}`,
-//! `hylla_card_delete`, `hylla_card_attach`, `hylla_question_{ask,answer}` and
+//! `hylla_card_delete`, `hylla_board_purge_archived`, `hylla_card_attach`, `hylla_question_{ask,answer}` and
 //! `hylla_board_batch` for the orchestrator; `hylla_card_{get,comment,outcome}`,
 //! `hylla_board_entry_get` and `hylla_card_children` for both; and
 //! `hylla_card_ack` for any serve started with `--board-channel`, which records
@@ -771,11 +771,12 @@ impl CardToolError {
 pub(crate) const BOARD_WRITE_FORBIDDEN: &str = "board-write-forbidden";
 
 /// Board-state writes: no agent reaches one, its own card included.
-const BOARD_STATE_WRITES: [&str; 10] = [
+const BOARD_STATE_WRITES: [&str; 11] = [
     "hylla_card_move",
     "hylla_card_archive",
     "hylla_card_unarchive",
     "hylla_card_delete",
+    "hylla_board_purge_archived",
     "hylla_card_pin",
     "hylla_card_edit",
     "hylla_card_style",
@@ -1403,6 +1404,37 @@ pub struct CardDeleteParams {
     /// card as that read returned them. A thread that differs — one added or
     /// removed since — is refused as `drift`, so nothing is deleted unread.
     pub thread: Vec<String>,
+}
+
+/// The plan and optional execution result of archive cleanup.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ArchivePurgeOutput {
+    /// Whether the call planned without mutation.
+    pub dry_run: bool,
+    /// Selected keys and kept reasons.
+    pub plan: serde_json::Value,
+    /// Temporal close result; absent on a dry run.
+    pub closed: Option<serde_json::Value>,
+    /// Reversible quarantine report; absent on a dry run.
+    pub cleanup: Option<serde_json::Value>,
+    /// A post-commit cleanup failure; closed rows remain explicitly reported.
+    pub cleanup_error: Option<String>,
+}
+
+/// Declared preservation for an orchestrator's bulk archive cleanup.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArchivePurgeParams {
+    /// Authors whose cards must remain open.
+    pub keep_authors: Vec<String>,
+    /// Full card keys or eight-hex prefixes to preserve.
+    pub keep_keys: Vec<String>,
+    /// Required explicit choice: true plans only; false executes the planned selection.
+    pub dry_run: bool,
+    /// Exact selection_hash from the reviewed dry run; required for execution.
+    pub expected_selection: Option<String>,
+    /// Absolute project root whose declared attachment files may be quarantined.
+    pub project: String,
 }
 
 /// `hylla_card_ack` input. The card is named `card_key`, never `card_id`:
@@ -5476,6 +5508,98 @@ impl HyllaServer {
         })
     }
 
+    pub(crate) async fn run_archive_purge(
+        &self,
+        params: ArchivePurgeParams,
+    ) -> Result<ArchivePurgeOutput, CardToolError> {
+        const TOOL: &str = "hylla_board_purge_archived";
+        self.refuse_pinned(TOOL)?;
+        self.board_caller(TOOL)?;
+        let work = self.work_for(TOOL)?;
+        let purge_id = work
+            .id_for(WorkNodeKind::Card, "archive-purge")
+            .map_err(|source| CardToolError::refused_or_work(TOOL, source))?;
+        let settings = self
+            .settings
+            .as_ref()
+            .ok_or(CardToolError::SettingsNotConfigured { tool: TOOL })?;
+        let private_columns = hylla_work::board_columns(settings)
+            .await
+            .map_err(|source| CardToolError::settings(TOOL, source))?
+            .private();
+        let policy = hylla_work::ArchivePurgePolicy::new(params.keep_authors, params.keep_keys)
+            .map_err(|error| {
+                CardToolError::refused_or_work(
+                    TOOL,
+                    WorkError::Corrupt {
+                        id: purge_id.clone(),
+                        reason: error.to_string(),
+                    },
+                )
+            })?;
+        let policy = policy.with_private_columns(private_columns);
+        let plan = work
+            .plan_archive_purge(&policy)
+            .await
+            .map_err(|source| CardToolError::refused_or_work(TOOL, source))?;
+        for key in plan
+            .delete_keys
+            .iter()
+            .chain(plan.kept.iter().map(|card| &card.key))
+        {
+            self.reached(TOOL, Some(key))?;
+        }
+        if params.dry_run {
+            return Ok(ArchivePurgeOutput {
+                dry_run: true,
+                plan: serde_json::json!(plan),
+                closed: None,
+                cleanup: None,
+                cleanup_error: None,
+            });
+        }
+        if params.expected_selection.as_deref() != Some(plan.selection_hash.as_str()) {
+            return Err(CardToolError::refused_or_work(TOOL, WorkError::Corrupt {
+                id: purge_id.clone(),
+                reason: "reviewed selection is missing or changed; run dry-run again; nothing was deleted".into(),
+            }));
+        }
+        let settings = self
+            .settings
+            .as_ref()
+            .ok_or(CardToolError::SettingsNotConfigured { tool: TOOL })?;
+        if !std::path::Path::new(&params.project).is_absolute() {
+            return Err(CardToolError::refused_or_work(
+                TOOL,
+                WorkError::Corrupt {
+                    id: purge_id.clone(),
+                    reason: "cleanup project must be absolute; nothing was deleted".into(),
+                },
+            ));
+        }
+        hylla_work::new_file::declared_attachment_folders(settings, &params.project)
+            .await
+            .map_err(|source| CardToolError::settings(TOOL, source))?;
+        let closed = work
+            .execute_archive_purge(&plan)
+            .await
+            .map_err(|source| CardToolError::refused_or_work(TOOL, source))?;
+        let cleanup = work
+            .cleanup_purged_attachments(settings, std::path::Path::new(&params.project))
+            .await;
+        let (cleanup, cleanup_error) = match cleanup {
+            Ok(cleanup) => (Some(serde_json::json!(cleanup)), None),
+            Err(error) => (None, Some(error.to_string())),
+        };
+        Ok(ArchivePurgeOutput {
+            dry_run: false,
+            plan: serde_json::json!(plan),
+            closed: Some(serde_json::json!(closed)),
+            cleanup,
+            cleanup_error,
+        })
+    }
+
     pub(crate) async fn run_card_delete(
         &self,
         params: CardDeleteParams,
@@ -7105,6 +7229,21 @@ impl HyllaServer {
             .map_err(rmcp::ErrorData::from)
     }
 
+    /// Plans or executes an orchestrator's declared archive cleanup.
+    #[tool(
+        name = "hylla_board_purge_archived",
+        description = "Orch-only: plans or atomically closes archived board cards and their threads. Explicit keep_authors and keep_keys preserve their cards and every target reachable from kept or live cards. dry_run true returns selection and kept reasons without writes. Execution preserves temporal history and journals reversible attachment quarantine moves; it never unlinks file bytes. Retained-file reasons are reported for retry."
+    )]
+    async fn hylla_board_purge_archived_tool(
+        &self,
+        Parameters(params): Parameters<ArchivePurgeParams>,
+    ) -> Result<Json<ArchivePurgeOutput>, rmcp::ErrorData> {
+        self.run_archive_purge(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
     /// Asks the developer a question on a card.
     #[tool(
         name = "hylla_question_ask",
@@ -8621,6 +8760,180 @@ mod tests {
         assert!(
             matches!(refused, CardToolError::OrchOnly { .. }),
             "{refused:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn archive_purge_dry_run_preserves_rows_and_pinned_callers_are_refused() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let work = work_graph(&dir).await;
+        let author = || Author::new("orchestrator").expect("author");
+        let columns = hylla_work::DeclaredColumns::new(["todo"]).expect("columns");
+        let made = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "purge-target".into(),
+                    author: author(),
+                    title: "Target".into(),
+                    column: "todo".into(),
+                    body: "fixture".into(),
+                    to: Vec::new(),
+                },
+                &columns,
+            )
+            .await
+            .expect("card");
+        work.archive_card(&made, author()).await.expect("archive");
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        let orch = server(Some(work), None).await.with_settings(settings);
+        let params = || ArchivePurgeParams {
+            keep_authors: vec!["developer".into()],
+            keep_keys: Vec::new(),
+            dry_run: true,
+            expected_selection: None,
+            project: dir.path().to_string_lossy().into_owned(),
+        };
+        reach_stand_in::refuse(Some("purge-target"));
+        let refusal = orch
+            .run_archive_purge(params())
+            .await
+            .expect_err("planned key asks reach");
+        assert!(
+            matches!(&refusal, CardToolError::CardOutsidePin { tool, card_id, pinned }
+            if *tool == "hylla_board_purge_archived" && card_id == "purge-target" && pinned == reach_stand_in::RULE),
+            "{refusal:?}"
+        );
+        reach_stand_in::refuse(None);
+        let plan = orch.run_archive_purge(params()).await.expect("dry run");
+        assert_eq!(
+            plan.plan["delete_keys"],
+            serde_json::json!(["purge-target"])
+        );
+        let mut empty = params();
+        empty.keep_authors.clear();
+        let empty_error = orch
+            .run_archive_purge(empty)
+            .await
+            .expect_err("protected author required");
+        assert!(
+            empty_error
+                .to_string()
+                .contains("at least one protected author")
+        );
+        let mut missing = params();
+        missing.dry_run = false;
+        let missing_error = orch
+            .run_archive_purge(missing)
+            .await
+            .expect_err("selection is required");
+        assert!(
+            missing_error
+                .to_string()
+                .contains("reviewed selection is missing or changed")
+        );
+        let mut wrong = params();
+        wrong.dry_run = false;
+        wrong.expected_selection = Some("wrong".into());
+        let mismatch = orch
+            .run_archive_purge(wrong)
+            .await
+            .expect_err("reviewed selection required");
+        assert!(
+            mismatch
+                .to_string()
+                .contains("reviewed selection is missing or changed")
+        );
+        orch.work_for("hylla_board_purge_archived")
+            .expect("work")
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::AttachmentCleanup,
+                    key: "malformed-cleanup-fixture".into(),
+                    author: Author::new("orch").expect("author"),
+                    body: "not JSON".into(),
+                    to: Vec::new(),
+                },
+                &[],
+            )
+            .await
+            .expect("post-commit cleanup failure fixture");
+        let mut execute = params();
+        execute.dry_run = false;
+        execute.expected_selection =
+            Some(plan.plan["selection_hash"].as_str().expect("hash").into());
+        let result = orch
+            .run_archive_purge(execute)
+            .await
+            .expect("reviewed execute");
+        assert_eq!(result.closed.expect("close result")["cards_closed"], 1);
+        assert!(result.cleanup.is_none());
+        assert!(
+            result
+                .cleanup_error
+                .expect("cleanup error remains visible")
+                .contains("attachment cleanup journal")
+        );
+        let again = work_graph_reopen(&dir).await;
+        assert!(again.node(&made.id).await.is_err());
+        let pinned = server(Some(again), Some(pin())).await;
+        let refusal = pinned
+            .run_archive_purge(params())
+            .await
+            .expect_err("orch only");
+        assert!(
+            matches!(refusal, CardToolError::OrchOnly { .. }),
+            "{refusal:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn archive_purge_never_exposes_private_column_cards() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let work = work_graph(&dir).await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        settings
+            .board_column_set_private("drafts", true)
+            .await
+            .expect("private column");
+        let columns = hylla_work::DeclaredColumns::new(["drafts"]).expect("columns");
+        let made = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "never-expose-private-key".into(),
+                    author: Author::new("orch").expect("author"),
+                    title: "Private".into(),
+                    column: "drafts".into(),
+                    body: "private words".into(),
+                    to: Vec::new(),
+                },
+                &columns,
+            )
+            .await
+            .expect("private card");
+        work.archive_card(&made, Author::new("orch").expect("author"))
+            .await
+            .expect("archive");
+        let orch = server(Some(work), None).await.with_settings(settings);
+        let output = orch
+            .run_archive_purge(ArchivePurgeParams {
+                keep_authors: vec!["developer".into()],
+                keep_keys: Vec::new(),
+                dry_run: true,
+                expected_selection: None,
+                project: dir.path().to_string_lossy().into_owned(),
+            })
+            .await
+            .expect("private-safe dry run");
+        assert_eq!(output.plan["delete_keys"], serde_json::json!([]));
+        assert_eq!(output.plan["kept"], serde_json::json!([]));
+        assert!(
+            !serde_json::to_string(&output)
+                .expect("wire output")
+                .contains("never-expose-private-key")
         );
     }
 

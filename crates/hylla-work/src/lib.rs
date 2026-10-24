@@ -6,6 +6,7 @@
 //! this file. That is the whole separation; there is no filter to forget.
 
 mod address;
+mod archive_purge;
 mod attachment;
 mod board;
 mod declared;
@@ -25,6 +26,10 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 pub use address::{AddressError, address};
+pub use archive_purge::{
+    ArchivePurgeKept, ArchivePurgePlan, ArchivePurgePolicy, ArchivePurgePolicyError,
+    ArchivePurgeResult, AttachmentCleanup, AttachmentCleanupError, AttachmentCleanupResult,
+};
 pub use attachment::{AttachPolicy, AttachmentFile, plain_size, probe_all};
 pub use board::{
     Board, BoardColumns, BoardControlError, ColumnChange, MoveOutcome, board_columns, board_order,
@@ -110,10 +115,12 @@ pub enum WorkNodeKind {
     /// with, so two such changes that would together put a card under
     /// itself cannot both succeed.
     Nesting,
+    /// A durable file-cleanup journal, never a user board item.
+    AttachmentCleanup,
 }
 
 impl WorkNodeKind {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::Run,
         Self::Card,
         Self::Comment,
@@ -127,6 +134,7 @@ impl WorkNodeKind {
         Self::Column,
         Self::Notice,
         Self::Nesting,
+        Self::AttachmentCleanup,
     ];
 
     /// Whether a node of this kind is something written for someone to read,
@@ -166,6 +174,7 @@ impl WorkNodeKind {
             Self::Column => "work.column",
             Self::Notice => "work.notice",
             Self::Nesting => "work.nesting",
+            Self::AttachmentCleanup => "work.attachment_cleanup",
         }
     }
 
@@ -1292,6 +1301,14 @@ fn decided_words(approved: bool) -> &'static str {
 /// Work-graph failures.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkError {
+    /// Both the attempted Retire and disposal of its unused journal failed.
+    #[error("{landing}; cleanup journal disposal also failed: {cleanup}")]
+    PurgeAndJournal {
+        /// The graph failure, reported first.
+        landing: Box<WorkError>,
+        /// The secondary journal failure.
+        cleanup: Box<WorkError>,
+    },
     /// An author name was blank.
     #[error("work node author must not be empty")]
     EmptyAuthor,
