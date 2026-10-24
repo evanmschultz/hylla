@@ -21148,3 +21148,23 @@ PR #15's dependency check failed on advisory data published after the last night
 
 Broken if: either version is taken before its fix is needed, or the exclusion names a range
 instead of one exact version.
+
+## DL-736 · THE CLI GRANTS TRUST ONLY IN AN INTERACTIVE TERMINAL; AN OLD PER-FILE "TRUSTED" ANSWER NO LONGER OPENS A FILE OUTSIDE EVERY TRUSTED FOLDER; VALV ELEVATION IS PLANNED WITH THE DEVELOPER (dev-ruled 2026-10-24: card q-trust-cli-and-old-file-answers-2026-10-24, question 1 "A, but talk to planner … a kind of valv sudo type thing … it needs to make sure it doesn't add that to the terminal env the way sudo does", question 2 "A"; amends DL-428 and DL-680)
+
+An agent with a shell could run `hylla trust add`, and DL-428 says an agent never grants trust.
+
+1. **The CLI grants trust only in an interactive terminal (a TTY check).** A call from an agent is
+   refused, and the refusal tells it to ask on the board. This covers `hylla trust add` and the
+   planned `--trust` flag (DL-580).
+2. **A per-file "trusted" answer from before folder trust no longer opens a file that sits in no
+   trusted folder.** Only folder trust or the developer's own attach opens it. The old answers stay
+   as history; such a file asks once, for its folder. DL-680's "a folder's don't-trust wins" stands.
+3. **A TTY check alone is not proof that an agent cannot reach the grant path.** A Valv elevation
+   ("a kind of valv sudo type thing") that never enters the terminal's environment is planned with
+   the developer in the Valv planning. His candidates: a passkey that changes every few minutes,
+   copied and pasted; a grant to one named agent, for a while or always; a workflow that trusts a
+   large batch of corpora. PLANNING.md holds them under K1 and Q3; the prerelease decisions card
+   points there. No mechanism is ruled yet.
+
+Broken if: a non-interactive `hylla trust add` grants trust; a file in no trusted folder opens on an
+old per-file answer alone; a Valv elevation mechanism is built before he rules it.
