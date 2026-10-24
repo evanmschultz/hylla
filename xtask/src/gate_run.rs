@@ -1386,7 +1386,7 @@ const USAGE: &str = "usage: cargo xtask gate-run record --run <flake dir> --gate
      --tree <tree id> --passed <tier,...> --failed <tier,...> [--after <payload digest>] \
      [--heavy <tier,...|all>] [--base <rev>] | fix-plan --after <payload digest> \
      [--heavy <tier,...|all>] [--base <rev>] | accept --run <payload digest> [--base <rev>] \
-     | prune [--dry-run]; \
+     [--heavy <tier,...|all>] [--head <commit>] | prune [--dry-run]; \
      --base names the rev the gate planned against (GATE_BASE), as `gate-plan --base` does";
 
 /// The checkout as every verb reads it: its clean tree, HEAD, the packages, and the plan.
@@ -1418,6 +1418,17 @@ fn checkout(root: &Path, heavy: &BTreeSet<Tier>, base: Option<&str>) -> Result<C
     })
 }
 
+/// `accept --head`: the run must be of the commit being landed, not only of a commit with its
+/// tree, as the stamp's own check holds a PASS to its exact head.
+fn same_head(d: &str, run_head: &str, want: Option<&str>) -> Result<()> {
+    match want {
+        Some(h) if h != run_head => {
+            bail!("gate-run accept: run {d} ran on {run_head}, not on the head {h} it must cover")
+        }
+        _ => Ok(()),
+    }
+}
+
 fn tiers(list: &str) -> Vec<String> {
     list.split(',')
         .map(str::trim)
@@ -1444,7 +1455,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                 "--run", "--gate", "--tree", "--passed", "--failed", "--after", "--heavy", "--base",
             ],
             "fix-plan" => &["--after", "--heavy", "--base"],
-            "accept" => &["--run", "--base"],
+            "accept" => &["--run", "--base", "--heavy", "--head"],
             other => bail!("gate-run: no verb '{other}'\n{USAGE}"),
         };
         if !allowed.contains(&a.as_str()) {
@@ -1600,7 +1611,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         }
         "accept" => {
             let d = need("--run")?;
-            let c = checkout(root, &BTreeSet::new(), base)?;
+            let c = checkout(root, &heavy, base)?;
             let run = read_at(&load, d)?;
             if run.tree != c.tree {
                 bail!(
@@ -1609,6 +1620,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                     c.tree
                 );
             }
+            same_head(d, &run.head, flags.get("--head").copied())?;
             let moved = |o: &Payload| moved_between(root, &c.pkgs, o, &run.head, &run.inputs);
             accept(d, &load, &diff_of, &c.required, &moved)?;
             println!(
@@ -2726,9 +2738,13 @@ mod tests {
         let args: Vec<String> = ["accept", "--bogus", "x"].map(str::to_owned).to_vec();
         let e = format!("{:#}", run(root, &args).unwrap_err());
         assert!(e.contains("unexpected argument '--bogus'"), "{e}");
-        // Every verb takes the base the gate planned against.
+        // Every verb takes the base the gate planned against; accept also the heavy tiers and
+        // the head `land.py pr --gate-run` holds it to.
         for verb in [
             vec!["accept", "--run", "x", "--base", "main"],
+            vec![
+                "accept", "--run", "x", "--base", "main", "--heavy", "e2e", "--head", "h",
+            ],
             vec!["fix-plan", "--after", "x", "--base", "main"],
             vec!["record", "--base", "main"],
         ] {
@@ -3188,6 +3204,44 @@ mod tests {
         assert!(plan.stamps.is_empty(), "{plan:?}");
         assert_eq!(plan.unreadable.len(), 1, "{plan:?}");
         assert_eq!(plan.unreadable[0].0, tree);
+    }
+
+    #[test]
+    fn accept_holds_a_run_to_the_head_it_was_asked_for() {
+        let (a, b) = ("a".repeat(40), "b".repeat(40));
+        assert!(
+            same_head("d", &a, None).is_ok(),
+            "no --head: the tree alone decides"
+        );
+        assert!(same_head("d", &a, Some(&a)).is_ok());
+        let e = format!("{:#}", same_head("d", &a, Some(&b)).unwrap_err());
+        assert!(e.contains(&a) && e.contains(&b), "{e}");
+    }
+
+    /// `land.py pr --gate-run` lands on this verb with these flags; a rename on one side would
+    /// refuse every fix landing.
+    #[test]
+    fn land_py_accepts_a_chain_by_this_verb() {
+        let root = crate::workspace_root().unwrap();
+        let land = std::fs::read_to_string(root.join(".claude/tools/land.py")).unwrap();
+        assert!(
+            land.contains(r#"GATE_ACCEPT = ["cargo", "xtask", "gate-run", "accept"]"#),
+            "land.py runs another accept command"
+        );
+        for flag in ["\"--run\"", "\"--base\"", "\"--heavy\"", "\"--head\""] {
+            assert!(land.contains(flag), "land.py passes no {flag}");
+        }
+        assert!(
+            land.contains("GATE_RUN_ACCEPT: PASS"),
+            "land.py reads another verdict line"
+        );
+        assert!(
+            USAGE.contains(
+                "accept --run <payload digest> [--base <rev>] [--heavy <tier,...|all>] \
+                 [--head <commit>]"
+            ),
+            "{USAGE}"
+        );
     }
 
     /// `land.py` prunes after a reap by this verb; a rename on one side would fail every land.
