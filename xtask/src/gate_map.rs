@@ -396,6 +396,36 @@ pub const RULES: &[Rule] = &[
         why: "provider fixtures the shared fixture server compiles in",
     },
     Rule {
+        pat: Pat::File("crates/hylla-cli/tests/policy_mint_board.rs"),
+        effects: &[Owner, T(Tier::RealApp)],
+        why: "board mint acceptance runs the app host's gate and channel",
+    },
+    Rule {
+        pat: Pat::File("crates/hylla-cli/src/cmd/serve.rs"),
+        effects: &[Owner, T(Tier::RealApp)],
+        why: "board serving owns the app host's channel identity",
+    },
+    Rule {
+        pat: Pat::File("crates/hylla-cli/src/cmd/common.rs"),
+        effects: &[Owner, T(Tier::RealApp)],
+        why: "the mint resolves the canonical app executable here",
+    },
+    Rule {
+        pat: Pat::File("crates/hylla-cli/src/cmd/policy.rs"),
+        effects: &[Owner, T(Tier::RealApp)],
+        why: "policy mint records the app host and board identity",
+    },
+    Rule {
+        pat: Pat::File("crates/hylla-harness/src/gate.rs"),
+        effects: &[Owner, T(Tier::RealApp)],
+        why: "the app host serves the compiled board gate",
+    },
+    Rule {
+        pat: Pat::File("crates/hylla-harness/src/lagom_gate.rs"),
+        effects: &[Owner, T(Tier::RealApp)],
+        why: "the app host dispatches the persisted board gate",
+    },
+    Rule {
         pat: Pat::Under("crates/"),
         effects: &[Owner],
         why: "a workspace crate",
@@ -2921,6 +2951,45 @@ mod tests {
                 "the compiling `{tier}` branch does not name a gate build dir:\n{compiled}"
             );
         }
+    }
+
+    #[test]
+    fn the_policy_host_proof_runs_only_with_the_lane_backend() {
+        let recipe = recipe();
+        let tier = recipe
+            .split_once("if runs real-app; then\n")
+            .unwrap()
+            .1
+            .split("\nfi\n")
+            .next()
+            .unwrap();
+        let branch = tier
+            .split_once("  if [ \"$GATE_BACKEND\" = shared ]; then\n")
+            .unwrap()
+            .1;
+        for backend in ["lane", "shared"] {
+            let script = format!(
+                "set -eu\nruns() {{ return 0; }}\nstep() {{ printf '%s\\n' \"$1\"; }}\nGATE_BACKEND={backend}\nGATE_TARGET=/owned/workspace\nGATE_TAURI=/owned/tauri\nGATE_BACKEND_COMMIT=fixture\nGATE_REALAPP_FILTER=fixture\nif [ \"$GATE_BACKEND\" = shared ]; then\n{branch}"
+            );
+            let output = Command::new("bash")
+                .args(["-c", &script])
+                .output()
+                .expect("bash");
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let out = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(
+                out.lines().any(|line| line == "real-app-policy"),
+                backend == "lane",
+                "{out}"
+            );
+        }
+        assert!(tier.contains("env CARGO_TARGET_DIR=\"$GATE_TARGET\" \\\n      HYLLA_POLICY_APP_BIN=\"$GATE_TAURI/debug/hylla-app\""));
+        assert!(tier.contains("-p hylla-cli --test policy_mint_board --run-ignored only"));
+        assert!(tier.contains("test(=the_app_host_serves_the_board_gate_and_channel)"));
     }
 
     #[test]
