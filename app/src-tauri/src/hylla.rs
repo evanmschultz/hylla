@@ -847,6 +847,7 @@ async fn seed_and_capture_donor(
     settings.seed_default_board_search().await?;
     // Insert-if-absent: a board view refuses to keep up without it.
     settings.seed_default_board_sync().await?;
+    settings.seed_default_archive_purge().await?;
     let colours = settings.seed_default_board_column_colours().await?;
     let donor = settings
         .harness_list(Some(1))

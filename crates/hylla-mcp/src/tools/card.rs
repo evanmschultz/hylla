@@ -5541,7 +5541,23 @@ impl HyllaServer {
                     },
                 )
             })?;
-        let policy = policy.with_private_columns(private_columns);
+        let declaration = settings
+            .archive_purge_declaration()
+            .await
+            .map_err(|source| CardToolError::settings(TOOL, source))?
+            .ok_or_else(|| {
+                CardToolError::refused_or_work(
+                    TOOL,
+                    WorkError::Corrupt {
+                        id: purge_id.clone(),
+                        reason: "missing board.archive_purge declaration; nothing was deleted"
+                            .into(),
+                    },
+                )
+            })?;
+        let policy = policy
+            .with_declaration(declaration)
+            .with_private_columns(private_columns);
         let plan = work
             .plan_archive_purge(&policy)
             .await
@@ -8803,6 +8819,10 @@ mod tests {
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");
+        settings
+            .seed_default_archive_purge()
+            .await
+            .expect("purge declaration");
         let orch = server(Some(work), None).await.with_settings(settings);
         let wire = serde_json::json!({
             "keep_authors": ["developer"],
@@ -8948,6 +8968,10 @@ mod tests {
         work.archive_card(&made, Author::new("orch").expect("author"))
             .await
             .expect("archive");
+        settings
+            .seed_default_archive_purge()
+            .await
+            .expect("purge declaration");
         let orch = server(Some(work), None).await.with_settings(settings);
         let output = orch
             .run_archive_purge(ArchivePurgeParams {

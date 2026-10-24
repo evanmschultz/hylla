@@ -9,6 +9,16 @@ use hylla_work::{
     NewWorkNode, WorkEdgeKind, WorkGraph, WorkNodeKind,
 };
 
+fn declared_policy(
+    authors: Vec<String>,
+    keys: Vec<String>,
+) -> Result<ArchivePurgePolicy, hylla_work::ArchivePurgePolicyError> {
+    ArchivePurgePolicy::new(authors, keys).map(|policy| {
+        policy
+            .with_declaration(hylla_settings::shipped_archive_purge().expect("fixture declaration"))
+    })
+}
+
 #[tokio::test]
 async fn sentence_punctuation_does_not_hide_a_full_key_reference() {
     for punctuation in [".", ",", ")", ":"] {
@@ -24,7 +34,7 @@ async fn sentence_punctuation_does_not_hide_a_full_key_reference() {
         work.create_card(live, &columns).await.expect("live");
         let plan = work
             .plan_archive_purge(
-                &ArchivePurgePolicy::new(vec!["developer".into()], Vec::new()).expect("policy"),
+                &declared_policy(vec!["developer".into()], Vec::new()).expect("policy"),
             )
             .await
             .expect("plan");
@@ -78,9 +88,7 @@ async fn archived_descendants_of_a_kept_card_stay_kept() {
             .expect("archive");
     }
     let plan = work
-        .plan_archive_purge(
-            &ArchivePurgePolicy::new(vec!["developer".into()], Vec::new()).expect("policy"),
-        )
+        .plan_archive_purge(&declared_policy(vec!["developer".into()], Vec::new()).expect("policy"))
         .await
         .expect("plan");
     assert!(plan.delete_keys.is_empty(), "{:?}", plan.delete_keys);
@@ -125,6 +133,114 @@ async fn fixture() -> (tempfile::TempDir, WorkGraph) {
 }
 
 #[tokio::test]
+async fn private_policy_omission_refuses_without_exposing_or_closing_cards() {
+    let (_dir, work) = fixture().await;
+    let columns = DeclaredColumns::new(["ready", "hidden"]).expect("columns");
+    let mut new = card("private-identity-canary");
+    new.column = "hidden".into();
+    let node = work.create_card(new, &columns).await.expect("private card");
+    work.archive_card(&node, author("orch"))
+        .await
+        .expect("archive");
+    let before = work.head().await.expect("head").at();
+    let mut declaration = hylla_settings::shipped_archive_purge().expect("declaration");
+    declaration.private_columns.clear();
+    let policy = declared_policy(vec!["developer".into()], Vec::new())
+        .expect("policy")
+        .with_declaration(declaration.clone())
+        .with_private_columns(std::collections::BTreeSet::from(["hidden".into()]));
+    let error = match work.plan_archive_purge(&policy).await {
+        Ok(_) => panic!("inaccessible column omitted from preservation was accepted"),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(&error, hylla_work::WorkError::Corrupt { reason, .. }
+        if reason == "archive purge policy conflict: private_columns omits an inaccessible column; nothing was deleted")
+    );
+    assert!(!error.to_string().contains("private-identity-canary"));
+    assert_eq!(work.head().await.expect("unchanged").at(), before);
+    assert!(work.node(&node.id).await.is_ok());
+    declaration.private_columns.insert("hidden".into());
+    let accepted = work
+        .plan_archive_purge(&policy.with_declaration(declaration))
+        .await
+        .expect("explicit preservation");
+    assert!(accepted.delete_keys.is_empty());
+    assert!(
+        !serde_json::to_string(&accepted)
+            .expect("report")
+            .contains("private-identity-canary")
+    );
+}
+
+#[tokio::test]
+async fn disabled_linked_rule_reports_a_conflict_and_refuses_execution() {
+    let (_dir, work) = fixture().await;
+    let columns = DeclaredColumns::new(["ready"]).expect("columns");
+    let target = work
+        .create_card(card("target"), &columns)
+        .await
+        .expect("target");
+    work.archive_card(&target, author("orch"))
+        .await
+        .expect("archive");
+    let source = work
+        .create_card(card("live-source"), &columns)
+        .await
+        .expect("source");
+    work.create(
+        NewWorkNode {
+            kind: WorkNodeKind::Comment,
+            key: "edge-source".into(),
+            author: author("orch"),
+            body: "A structured reference.".into(),
+            to: Vec::new(),
+        },
+        &[
+            (WorkEdgeKind::On, source.id.clone()),
+            (WorkEdgeKind::RefersTo, target.id.clone()),
+        ],
+    )
+    .await
+    .expect("reference");
+    let mut declaration = hylla_settings::shipped_archive_purge().expect("declaration");
+    declaration
+        .keep_rules
+        .remove(&hylla_settings::ArchiveKeepRule::Linked);
+    let policy = declared_policy(vec!["developer".into()], Vec::new())
+        .expect("policy")
+        .with_declaration(declaration.clone());
+    let plan = work
+        .plan_archive_purge(&policy)
+        .await
+        .expect("conflicted plan");
+    assert_eq!(plan.delete_keys, ["target"]);
+    assert_eq!(
+        plan.conflicts,
+        ["linked: selection would leave an incoming edge from an open node"]
+    );
+    let before = work.head().await.expect("head").at();
+    let error = work
+        .execute_archive_purge(&plan)
+        .await
+        .expect_err("conflict refuses");
+    assert!(
+        matches!(error, hylla_work::WorkError::Corrupt { reason, .. } if reason.starts_with("archive purge policy conflicts:"))
+    );
+    assert_eq!(work.head().await.expect("unchanged").at(), before);
+    assert!(work.node(&target.id).await.is_ok());
+    declaration
+        .keep_rules
+        .insert(hylla_settings::ArchiveKeepRule::Linked);
+    let accepted = work
+        .plan_archive_purge(&policy.with_declaration(declaration))
+        .await
+        .expect("enabled rule");
+    assert!(accepted.delete_keys.is_empty());
+    assert!(accepted.conflicts.is_empty());
+}
+
+#[tokio::test]
 async fn protected_card_authors_do_not_implicitly_protect_commenters() {
     let (_dir, work) = fixture().await;
     let columns = DeclaredColumns::new(["ready"]).expect("columns");
@@ -157,8 +273,8 @@ async fn protected_card_authors_do_not_implicitly_protect_commenters() {
             .await
             .expect("archive");
     }
-    let policy = ArchivePurgePolicy::new(vec!["developer".into()], Vec::new())
-        .expect("card-author declaration");
+    let policy =
+        declared_policy(vec!["developer".into()], Vec::new()).expect("card-author declaration");
     let plan = work.plan_archive_purge(&policy).await.expect("plan");
     assert_eq!(plan.delete_keys, ["comment-only"]);
     assert_eq!(
@@ -185,8 +301,7 @@ async fn protected_card_authors_do_not_implicitly_protect_commenters() {
         .await
         .expect("historical commenter");
     assert!(historical.delete_keys.is_empty());
-    let authors_only =
-        ArchivePurgePolicy::new(vec!["developer".into()], Vec::new()).expect("authors");
+    let authors_only = declared_policy(vec!["developer".into()], Vec::new()).expect("authors");
     assert_eq!(
         work.plan_archive_purge(&authors_only)
             .await
@@ -276,7 +391,7 @@ async fn receipts_and_bare_attachments_are_not_authored_thread_participation() {
             .await
             .expect("archive");
     }
-    let policy = ArchivePurgePolicy::new(vec!["developer".into()], Vec::new()).expect("authors");
+    let policy = declared_policy(vec!["developer".into()], Vec::new()).expect("authors");
     let absent = work
         .plan_archive_purge(&policy)
         .await
@@ -299,11 +414,11 @@ async fn receipts_and_bare_attachments_are_not_authored_thread_participation() {
 #[test]
 fn malformed_preservation_declarations_are_refused() {
     for key in ["", " ruling", "ruling ", "\n"] {
-        assert!(ArchivePurgePolicy::new(vec!["developer".into()], vec![key.into()]).is_err());
+        assert!(declared_policy(vec!["developer".into()], vec![key.into()]).is_err());
     }
-    assert!(ArchivePurgePolicy::new(vec!["".into()], Vec::new()).is_err());
+    assert!(declared_policy(vec!["".into()], Vec::new()).is_err());
     assert!(matches!(
-        ArchivePurgePolicy::new(Vec::new(), Vec::new()),
+        declared_policy(Vec::new(), Vec::new()),
         Err(hylla_work::ArchivePurgePolicyError::NoAuthors)
     ));
 }
@@ -318,7 +433,7 @@ async fn uppercase_prefix_preserves_all_matches_and_unmatched_keys_refuse_execut
             .await
             .expect("archive");
     }
-    let policy = ArchivePurgePolicy::new(
+    let policy = declared_policy(
         vec!["developer".into()],
         vec!["A1B2C3D4".into(), "missing-ruling".into()],
     )
@@ -380,7 +495,7 @@ async fn dry_run_keeps_declared_authors_keys_and_prefixes_without_changing_rows(
         }
     }
     let before = work.head().await.expect("head").at();
-    let policy = ArchivePurgePolicy::new(
+    let policy = declared_policy(
         vec!["developer".into()],
         vec!["ruling".into(), "a1b2c3d4".into()],
     )
@@ -429,16 +544,14 @@ async fn plain_text_mentions_and_protected_thread_writers_preserve_cards() {
             .expect("archive");
     }
     let plan = work
-        .plan_archive_purge(
-            &ArchivePurgePolicy::new(vec!["developer".into()], Vec::new()).expect("policy"),
-        )
+        .plan_archive_purge(&declared_policy(vec!["developer".into()], Vec::new()).expect("policy"))
         .await
         .expect("plan");
     assert_eq!(plan.delete_keys, ["doomed", "human-thread"]);
     assert_eq!(plan.kept.len(), 3);
     let explicit = work
         .plan_archive_purge(
-            &ArchivePurgePolicy::new(vec!["developer".into()], Vec::new())
+            &declared_policy(vec!["developer".into()], Vec::new())
                 .expect("policy")
                 .with_commenters(vec!["developer".into()])
                 .expect("commenters"),
@@ -473,9 +586,7 @@ async fn an_external_open_comment_reference_preserves_its_archived_target() {
     .await
     .expect("external reference");
     let plan = work
-        .plan_archive_purge(
-            &ArchivePurgePolicy::new(vec!["developer".into()], Vec::new()).expect("policy"),
-        )
+        .plan_archive_purge(&declared_policy(vec!["developer".into()], Vec::new()).expect("policy"))
         .await
         .expect("plan");
     assert!(plan.delete_keys.is_empty());
@@ -514,9 +625,7 @@ async fn live_child_keeps_its_archived_parent() {
     .await
     .expect("child");
     let plan = work
-        .plan_archive_purge(
-            &ArchivePurgePolicy::new(vec!["developer".into()], Vec::new()).expect("policy"),
-        )
+        .plan_archive_purge(&declared_policy(vec!["developer".into()], Vec::new()).expect("policy"))
         .await
         .expect("plan");
     assert!(plan.delete_keys.is_empty());
@@ -552,8 +661,11 @@ async fn private_columns_keep_cards_without_reporting_their_keys_or_source_reaso
     )
     .await
     .expect("private thread");
-    let policy = ArchivePurgePolicy::new(vec!["developer".into()], Vec::new())
+    let mut declaration = hylla_settings::shipped_archive_purge().expect("declaration");
+    declaration.private_columns = std::collections::BTreeSet::from(["private".into()]);
+    let policy = declared_policy(vec!["developer".into()], Vec::new())
         .expect("policy")
+        .with_declaration(declaration)
         .with_private_columns(std::collections::BTreeSet::from(["private".into()]));
     let plan = work.plan_archive_purge(&policy).await.expect("plan");
     assert!(plan.delete_keys.is_empty());
@@ -615,9 +727,7 @@ async fn live_thread_links_preserve_archived_targets_transitively_but_not_the_re
             .expect("archive");
     }
     let plan = work
-        .plan_archive_purge(
-            &ArchivePurgePolicy::new(vec!["developer".into()], Vec::new()).expect("policy"),
-        )
+        .plan_archive_purge(&declared_policy(vec!["developer".into()], Vec::new()).expect("policy"))
         .await
         .expect("dry run");
     assert_eq!(plan.delete_keys, ["doomed"]);
@@ -673,7 +783,7 @@ async fn one_purge_closes_linked_archived_cards_together_and_preserves_history()
         .expect("reference");
     }
     let before = work.head().await.expect("head").at();
-    let policy = ArchivePurgePolicy::new(vec!["developer".into()], Vec::new()).expect("policy");
+    let policy = declared_policy(vec!["developer".into()], Vec::new()).expect("policy");
     let plan = work.plan_archive_purge(&policy).await.expect("plan");
     let result = work
         .execute_archive_purge(&plan)
@@ -728,9 +838,7 @@ async fn an_unarchived_card_after_planning_refuses_the_whole_batch() {
         );
     }
     let plan = work
-        .plan_archive_purge(
-            &ArchivePurgePolicy::new(vec!["developer".into()], Vec::new()).expect("policy"),
-        )
+        .plan_archive_purge(&declared_policy(vec!["developer".into()], Vec::new()).expect("policy"))
         .await
         .expect("plan");
     work.unarchive_card(&archived[1], author("orch"))
@@ -764,7 +872,7 @@ async fn a_plan_cannot_be_executed_on_another_work_store() {
     left.archive_card(&made, author("orch"))
         .await
         .expect("archive");
-    let policy = ArchivePurgePolicy::new(vec!["developer".into()], Vec::new()).expect("policy");
+    let policy = declared_policy(vec!["developer".into()], Vec::new()).expect("policy");
     let plan = left.plan_archive_purge(&policy).await.expect("plan");
     assert_eq!(plan.delete_keys, ["nonempty"]);
     let refusal = right
@@ -803,9 +911,7 @@ async fn a_new_live_reference_refuses_every_close_in_a_stale_plan() {
         );
     }
     let plan = work
-        .plan_archive_purge(
-            &ArchivePurgePolicy::new(vec!["developer".into()], Vec::new()).expect("policy"),
-        )
+        .plan_archive_purge(&declared_policy(vec!["developer".into()], Vec::new()).expect("policy"))
         .await
         .expect("plan");
     work.create(
@@ -861,9 +967,7 @@ async fn committed_attachment_cleanup_is_durable_across_reopen() {
         .await
         .expect("archive");
     let plan = work
-        .plan_archive_purge(
-            &ArchivePurgePolicy::new(vec!["developer".into()], Vec::new()).expect("policy"),
-        )
+        .plan_archive_purge(&declared_policy(vec!["developer".into()], Vec::new()).expect("policy"))
         .await
         .expect("plan");
     work.execute_archive_purge(&plan).await.expect("purge");
@@ -955,9 +1059,7 @@ async fn cleanup_removes_only_an_unchanged_unreferenced_file_in_the_declared_fol
         .await
         .expect("archive");
     let plan = work
-        .plan_archive_purge(
-            &ArchivePurgePolicy::new(vec!["developer".into()], Vec::new()).expect("policy"),
-        )
+        .plan_archive_purge(&declared_policy(vec!["developer".into()], Vec::new()).expect("policy"))
         .await
         .expect("plan");
     work.execute_archive_purge(&plan).await.expect("purge");
@@ -1060,9 +1162,7 @@ async fn cleanup_retry_finishes_after_one_file_was_already_removed() {
         .await
         .expect("archive");
     let plan = work
-        .plan_archive_purge(
-            &ArchivePurgePolicy::new(vec!["developer".into()], Vec::new()).expect("policy"),
-        )
+        .plan_archive_purge(&declared_policy(vec!["developer".into()], Vec::new()).expect("policy"))
         .await
         .expect("plan");
     work.execute_archive_purge(&plan).await.expect("purge");

@@ -116,7 +116,9 @@ async fn exercise_move(interrupt: bool, parallel: bool) {
         .expect("archive");
     let plan = work
         .plan_archive_purge(
-            &ArchivePurgePolicy::new(vec!["developer".into()], Vec::new()).expect("policy"),
+            &ArchivePurgePolicy::new(vec!["developer".into()], Vec::new())
+                .expect("policy")
+                .with_declaration(hylla_settings::shipped_archive_purge().expect("declaration")),
         )
         .await
         .expect("plan");

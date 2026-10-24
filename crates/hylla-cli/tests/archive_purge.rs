@@ -7,6 +7,141 @@ use serde_json::Value;
 
 mod settings_rows;
 
+#[test]
+fn archive_purge_refuses_an_unknown_declared_keep_rule_before_planning() {
+    let data = tempfile::tempdir().expect("data");
+    let project = tempfile::tempdir().expect("project");
+    let keep = project.path().join("keep.txt");
+    std::fs::write(&keep, "").expect("empty explicit key list");
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let path = Utf8PathBuf::from_path_buf(data.path().join("settings.db")).expect("path");
+        let settings = hylla_settings::SettingsDb::open(&path)
+            .await
+            .expect("settings");
+        settings
+            .setting_set(
+                "board.archive_purge",
+                &serde_json::json!({
+                    "keep_rules": ["unknown-keep-rule"],
+                    "private_columns": []
+                }),
+            )
+            .await
+            .expect("declare invalid policy");
+    });
+    let output = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
+        .env("HYLLA_DATA_DIR", data.path())
+        .args([
+            "--json",
+            "board",
+            "purge-archived",
+            "--keep-author",
+            "developer",
+            "--keep-file",
+        ])
+        .arg(&keep)
+        .arg("--project")
+        .arg(project.path())
+        .arg("--dry-run")
+        .output()
+        .expect("real CLI");
+    assert!(
+        !output.status.success(),
+        "invalid policy was ignored: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("unknown-keep-rule"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[tokio::test]
+async fn archive_purge_mention_preservation_follows_the_stored_rule() {
+    let data = tempfile::tempdir().expect("data");
+    let project = tempfile::tempdir().expect("project");
+    let keep = project.path().join("keep.txt");
+    std::fs::write(&keep, "").expect("keys");
+    let mut config = Cascade::new();
+    config.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage"));
+    config.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits"));
+    let work = WorkGraph::open_at(
+        &Utf8PathBuf::from_path_buf(data.path().join("work.db")).expect("path"),
+        &config,
+    )
+    .await
+    .expect("work");
+    let columns = DeclaredColumns::new(["ready"]).expect("columns");
+    for (key, body, archived) in [("target", "fixture", true), ("live", "Read target.", false)] {
+        let node = work
+            .create_card(
+                NewCard {
+                    key: key.into(),
+                    author: Author::new("orch").expect("author"),
+                    title: "Fixture".into(),
+                    column: "ready".into(),
+                    body: body.into(),
+                    to: Vec::new(),
+                },
+                &columns,
+            )
+            .await
+            .expect("card");
+        if archived {
+            work.archive_card(&node, Author::new("orch").expect("author"))
+                .await
+                .expect("archive");
+        }
+    }
+    let settings = hylla_settings::SettingsDb::open(
+        Utf8PathBuf::from_path_buf(data.path().join("settings.db")).expect("settings path"),
+    )
+    .await
+    .expect("settings");
+    for (rules, expected) in [
+        (
+            serde_json::json!(["live", "mentioned"]),
+            serde_json::json!([]),
+        ),
+        (serde_json::json!(["live"]), serde_json::json!(["target"])),
+    ] {
+        settings
+            .setting_set(
+                "board.archive_purge",
+                &serde_json::json!({
+                    "keep_rules": rules, "private_columns": []
+                }),
+            )
+            .await
+            .expect("policy");
+        let output = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
+            .env("HYLLA_DATA_DIR", data.path())
+            .args([
+                "--json",
+                "board",
+                "purge-archived",
+                "--keep-author",
+                "developer",
+                "--keep-file",
+            ])
+            .arg(&keep)
+            .arg("--project")
+            .arg(project.path())
+            .arg("--dry-run")
+            .output()
+            .expect("CLI");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).expect("report");
+        assert_eq!(report["result"]["delete_keys"], expected, "rules={rules}");
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires an approved older CLI in HYLLA_PURGE_COMPAT_CLI"]
 async fn older_cli_reads_a_fixture_with_a_cleanup_journal_kind() {

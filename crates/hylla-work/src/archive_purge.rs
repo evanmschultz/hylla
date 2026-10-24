@@ -81,6 +81,7 @@ pub struct ArchivePurgePolicy {
     commenters: Vec<Author>,
     keys: Vec<String>,
     private_columns: BTreeSet<String>,
+    declaration: Option<hylla_settings::ArchivePurgeDeclaration>,
 }
 
 /// A malformed preservation declaration refuses planning before any write.
@@ -121,7 +122,18 @@ impl ArchivePurgePolicy {
             commenters: Vec::new(),
             keys,
             private_columns: BTreeSet::new(),
+            declaration: None,
         })
+    }
+
+    /// Planning requires the user's explicit preservation choices.
+    #[must_use]
+    pub fn with_declaration(
+        mut self,
+        declaration: hylla_settings::ArchivePurgeDeclaration,
+    ) -> Self {
+        self.declaration = Some(declaration);
+        self
     }
 
     /// Thread participation protects a card only when separately declared.
@@ -166,6 +178,8 @@ pub struct ArchivePurgePlan {
     pub kept: Vec<ArchivePurgeKept>,
     /// Preservation declarations that matched no card; execution refuses them.
     pub unmatched_keys: Vec<String>,
+    /// Disabled preservation rules that conflict with graph integrity or caller privacy.
+    pub conflicts: Vec<String>,
     /// Digest of the exact selected card keys for reviewed execution.
     pub selection_hash: String,
     #[serde(skip)]
@@ -627,6 +641,15 @@ impl WorkGraph {
                 reason: "archive purge plan belongs to a different work scope".into(),
             });
         }
+        if !plan.conflicts.is_empty() {
+            return Err(WorkError::Corrupt {
+                id: self.id_for(WorkNodeKind::Card, "archive-purge")?,
+                reason: format!(
+                    "archive purge policy conflicts: {:?}; nothing was deleted",
+                    plan.conflicts
+                ),
+            });
+        }
         if !plan.unmatched_keys.is_empty() {
             return Err(WorkError::Corrupt {
                 id: self.id_for(WorkNodeKind::Card, "archive-purge")?,
@@ -786,6 +809,16 @@ impl WorkGraph {
         &self,
         policy: &ArchivePurgePolicy,
     ) -> Result<ArchivePurgePlan, WorkError> {
+        use hylla_settings::ArchiveKeepRule as Rule;
+        let purge_id = self.id_for(WorkNodeKind::Card, "archive-purge")?;
+        let declaration = policy
+            .declaration
+            .as_ref()
+            .ok_or_else(|| WorkError::Corrupt {
+                id: purge_id.clone(),
+                reason: "missing board.archive_purge declaration; nothing was deleted".into(),
+            })?;
+        let enabled = |rule| declaration.keep_rules.contains(&rule);
         let head = self.head().await?;
         let mut protected_history = BTreeMap::<NodeId, BTreeSet<String>>::new();
         if !policy.authors.is_empty() {
@@ -811,9 +844,15 @@ impl WorkGraph {
                 } else {
                     &policy.commenters
                 };
-                if writers
-                    .iter()
-                    .any(|author| author.as_str() == version.author.as_str())
+                let rule = if version.kind == WorkNodeKind::Card {
+                    Rule::HistoricalAuthor
+                } else {
+                    Rule::Commenter
+                };
+                if enabled(rule)
+                    && writers
+                        .iter()
+                        .any(|author| author.as_str() == version.author.as_str())
                 {
                     protected_history
                         .entry(version.id)
@@ -826,6 +865,7 @@ impl WorkGraph {
             delete_keys: Vec::new(),
             kept: Vec::new(),
             unmatched_keys: Vec::new(),
+            conflicts: Vec::new(),
             selection_hash: String::new(),
             scope: self.scope.clone(),
             storage: std::sync::Arc::clone(&self.storage),
@@ -862,15 +902,31 @@ impl WorkGraph {
             if card.column.is_none() {
                 continue;
             }
+            if card.column.as_ref().is_some_and(|column| {
+                policy.private_columns.contains(column)
+                    && !declaration.private_columns.contains(column)
+            }) {
+                return Err(WorkError::Corrupt {
+                    id: purge_id.clone(),
+                    reason: "archive purge policy conflict: private_columns omits an inaccessible column; nothing was deleted".into(),
+                });
+            }
             let key = head.key(&id)?.to_owned();
             let mut reasons = Vec::new();
             if !card.archived {
-                reasons.push("live".to_owned());
+                reasons.push(
+                    if enabled(Rule::Live) {
+                        "live"
+                    } else {
+                        "archived-only scope"
+                    }
+                    .to_owned(),
+                );
             }
             if card
                 .column
                 .as_ref()
-                .is_some_and(|column| policy.private_columns.contains(column))
+                .is_some_and(|column| declaration.private_columns.contains(column))
             {
                 reasons.push("private column".into());
             }
@@ -903,7 +959,9 @@ impl WorkGraph {
                         .is_some_and(|prefix| prefix.eq_ignore_ascii_case(preserved));
                 if key == *preserved || prefix {
                     matched_keys.insert(preserved.clone());
-                    reasons.push(format!("preserved key {preserved}"));
+                    if enabled(Rule::PreservedKeys) {
+                        reasons.push(format!("preserved key {preserved}"));
+                    }
                 }
             }
             cards.insert(id.clone(), key.clone());
@@ -924,7 +982,10 @@ impl WorkGraph {
             let external = owners
                 .get(&edge.from)
                 .is_none_or(|sources| sources.iter().any(|source| !cards.contains_key(source)));
-            if external && let Some(targets) = owners.get(&edge.to) {
+            if enabled(Rule::Linked)
+                && external
+                && let Some(targets) = owners.get(&edge.to)
+            {
                 for target in targets {
                     if let Some(key) = cards.get(target) {
                         kept.entry(target.clone())
@@ -952,7 +1013,8 @@ impl WorkGraph {
         let mut pending: VecDeque<NodeId> = kept.keys().cloned().collect();
         while let Some(card) = pending.pop_front() {
             for child in head.sources_into(&card, WorkEdgeKind::ChildOf) {
-                if let Some(key) = cards.get(&child)
+                if enabled(Rule::Child)
+                    && let Some(key) = cards.get(&child)
                     && !kept.contains_key(&child)
                 {
                     kept.insert(
@@ -981,7 +1043,9 @@ impl WorkGraph {
                             .map(str::to_ascii_lowercase),
                     );
                     for token in tokens {
-                        if let Some(targets) = key_index.get(&token) {
+                        if enabled(Rule::Mentioned)
+                            && let Some(targets) = key_index.get(&token)
+                        {
                             for target in targets {
                                 if !kept.contains_key(target) {
                                     kept.insert(
@@ -997,7 +1061,9 @@ impl WorkGraph {
                         }
                     }
                     for edge in head.edges_from(member)? {
-                        if let Some(targets) = owners.get(&edge.to) {
+                        if enabled(Rule::Linked)
+                            && let Some(targets) = owners.get(&edge.to)
+                        {
                             for target in targets {
                                 if let Some(key) = cards.get(target)
                                     && !kept.contains_key(target)
@@ -1026,6 +1092,21 @@ impl WorkGraph {
                 }
             }
         }
+        for edge in &all_edges {
+            if doomed.contains(&edge.to) && !doomed.contains(&edge.from) {
+                let rule = if edge.relation_kind.as_deref() == Some(WorkEdgeKind::ChildOf.as_str())
+                {
+                    "child"
+                } else {
+                    "linked"
+                };
+                plan.conflicts.push(format!(
+                    "{rule}: selection would leave an incoming edge from an open node"
+                ));
+            }
+        }
+        plan.conflicts.sort();
+        plan.conflicts.dedup();
         plan.unmatched_keys = policy
             .keys
             .iter()

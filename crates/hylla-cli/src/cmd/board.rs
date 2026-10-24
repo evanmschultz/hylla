@@ -390,8 +390,14 @@ pub async fn run(env: &common::HostEnv, args: BoardArgs) -> anyhow::Result<Board
             let declared = std::fs::read_to_string(&keep_file)
                 .with_context(|| format!("read preservation list {}", keep_file.display()))?;
             let keys = declared.lines().map(str::to_owned).collect();
+            let declaration = s
+                .settings
+                .archive_purge_declaration()
+                .await?
+                .context("missing board.archive_purge declaration; nothing was deleted")?;
             let policy = hylla_work::ArchivePurgePolicy::new(keep_authors, keys)?
                 .with_commenters(keep_commenters)?
+                .with_declaration(declaration)
                 .with_private_columns(hylla_work::board_columns(&s.settings).await?.private());
             let plan = s.work.plan_archive_purge(&policy).await?;
             if dry_run {

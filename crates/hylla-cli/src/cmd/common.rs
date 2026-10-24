@@ -410,6 +410,9 @@ pub async fn open_settings_db(env: &HostEnv) -> anyhow::Result<SettingsDb> {
     db.seed_default_board_sync()
         .await
         .with_context(|| format!("seed the board sync setting into {path}"))?;
+    db.seed_default_archive_purge()
+        .await
+        .with_context(|| format!("seed the archive purge declaration into {path}"))?;
     let colours = db
         .seed_default_board_column_colours()
         .await
