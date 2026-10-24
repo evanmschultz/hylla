@@ -104,6 +104,12 @@ exec "$tracked" "$@"
   turns off every other hook in the clone.
 - The shim fails loud when the tracked hook is missing, so a commit is never silently unchecked.
 - There is no pre-push hook to install. Push after the local gate passes (`HYLLA.md` §2.1).
+- A clone set up before the pre-push hook was retired may still hold its shim at
+  `<git common dir>/hooks/pre-push`, which starts `# hylla-xtask-pre-push-shim`. It runs the
+  deleted `.githooks/pre-push`, so every plain `git push` fails. Its own advice,
+  `cargo xtask install-hooks --uninstall`, names a verb that no longer exists, so delete that file
+  by hand. A `pre-push.local` beside it is the hook the shim displaced: rename it back to
+  `pre-push`.
 
 ## Run CI locally
 
