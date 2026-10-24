@@ -2982,7 +2982,7 @@ mod tests {
             .1;
         for backend in ["lane", "shared"] {
             let script = format!(
-                "set -eu\nruns() {{ return 0; }}\nstep() {{ printf '%s\\n' \"$1\"; }}\nGATE_BACKEND={backend}\nGATE_TARGET=/owned/workspace\nGATE_TAURI=/owned/tauri\nGATE_BACKEND_COMMIT=fixture\nGATE_REALAPP_FILTER=fixture\nif [ \"$GATE_BACKEND\" = shared ]; then\n{branch}"
+                "set -eu\nruns() {{ return 0; }}\nstep() {{ printf '%s\\n' \"$1\"; }}\nGATE_BACKEND={backend}\nGATE_TARGET=/owned/workspace\nGATE_TAURI=/owned/tauri\nGATE_XTASK=/owned/xtask\nGATE_FLAKES=/owned/flakes\nGATE_ROOT=/owned\nGATE_BACKEND_COMMIT=fixture\nGATE_REALAPP_FILTER=fixture\nif [ \"$GATE_BACKEND\" = shared ]; then\n{branch}"
             );
             let output = Command::new("bash")
                 .args(["-c", &script])
