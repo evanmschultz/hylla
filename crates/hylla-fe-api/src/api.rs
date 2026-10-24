@@ -856,13 +856,9 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
     }
 }
 
-/// One declared candidate as the one ingest launches. Every field is named on
-/// both sides, so a member either side adds fails to compile here.
 #[cfg(feature = "work-board")]
 use hylla_ingest::settings_translation::server_candidate;
 
-/// The declared milliseconds as the bounds a session observes. Every field is
-/// named, so a bound either side adds fails to compile here.
 #[cfg(feature = "work-board")]
 use hylla_ingest::settings_translation::session_bounds;
 

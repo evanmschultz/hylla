@@ -6,6 +6,23 @@ use hylla_ingest::settings_translation::{server_candidate, session_bounds};
 #[test]
 fn candidate_and_bounds_preserve_independent_declarations() {
     let candidate = hylla_settings::LspCandidate {
+        install_hint: Some("install-custom-server".into()),
+        experimental_capabilities: Some(serde_json::json!({"customStatus": true})),
+        private_home: true,
+        ready_failures: vec![hylla_settings::LspReadyFailure {
+            method: "custom/failure".into(),
+            when: serde_json::json!({"failed": true}),
+            message_pointer: Some("/reason".into()),
+        }],
+        workspace: Some(hylla_settings::LspWorkspace {
+            linked_dirs: vec!["dependencies".into()],
+            projects: Some(hylla_settings::LspProjects {
+                locate: vec!["locate-project".into()],
+                option: "/projects".into(),
+            }),
+            build_dir: Some("/build".into()),
+            restart_on: vec!["project.toml".into()],
+        }),
         send_process_id: false,
         initialization_options: Some(serde_json::json!({"custom": true})),
         missing_executable_patterns: vec![hylla_settings::LspMissingExecutablePattern {
@@ -40,6 +57,43 @@ fn candidate_and_bounds_preserve_independent_declarations() {
     assert_eq!(
         translated.query_bounds.unwrap().call_timeout.as_millis(),
         123
+    );
+    assert_eq!(
+        translated.install_hint.as_deref(),
+        Some("install-custom-server")
+    );
+    assert_eq!(
+        translated.experimental_capabilities,
+        candidate.experimental_capabilities
+    );
+    assert!(translated.private_home);
+    assert_eq!(translated.ready_signals[0].method, "custom/status");
+    assert_eq!(
+        translated.ready_signals[0].when,
+        serde_json::json!({"loaded": true})
+    );
+    assert_eq!(
+        translated.ready_failures,
+        vec![hylla_ingest::ReadyFailure {
+            method: "custom/failure".into(),
+            when: serde_json::json!({"failed": true}),
+            message_pointer: Some("/reason".into()),
+            mode: hylla_ingest::ReadyMode::Latest,
+        }]
+    );
+    assert_eq!(
+        translated.missing_executable_patterns[0].suffix,
+        "] missing"
+    );
+    assert_eq!(translated.linked_dirs, ["dependencies"]);
+    let projects = translated.projects.expect("projects");
+    assert_eq!(projects.locate, ["locate-project"]);
+    assert_eq!(projects.option, "/projects");
+    assert_eq!(translated.build_dir.as_deref(), Some("/build"));
+    assert_eq!(translated.restart_on, ["project.toml"]);
+    assert_eq!(
+        translated.query_bounds.unwrap().query_deadline.as_millis(),
+        456
     );
     let bounds = hylla_settings::LspSessionBounds {
         initialize_timeout_ms: 101,
