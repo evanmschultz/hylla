@@ -68,6 +68,16 @@ lanetest.SIM_RUNNER = lambda argv: ((0, '{"devices": {}}', "") if argv[:3] == ["
                                     else (1, "", f"unexpected {argv}"))
 # A settle that waited the production bound would hold a failing case for minutes.
 land.SETTLE_S = 20.0
+# A reap runs `gate-run prune` last. A toy repository has no xtask, so a stand-in records where it
+# ran and with which target dir; `gate_prune_failures` reads that record.
+PRUNE_LOG = os.path.join(BOX, "gate-prune.log")
+land.GATE_PRUNE = [sys.executable, "-c",
+                   "import os\n"
+                   f"open({PRUNE_LOG!r}, 'a').write(os.getcwd() + '\\t' + "
+                   "os.environ['CARGO_TARGET_DIR'] + '\\t' + "
+                   "os.environ['PATH'].split(os.pathsep)[0] + '\\n')\n"
+                   "print('gate-run prune: stand-in')\n"]
+REAL_PRUNE_QUEUE, land.PRUNE_QUEUE = land.PRUNE_QUEUE, []
 
 
 def git(*args, cwd):
@@ -1557,6 +1567,51 @@ ALLOWED = [
 ]
 
 
+def gate_prune_failures() -> list[str]:
+    """A Hylla lane's reap, discard and land prune the gate records last, once, from main's
+    checkout, with main's standing gate dir and cargo's own bin first on PATH, queued as a main
+    run. A prune that fails is loud and names the command to re-run, after every other step ran,
+    the graph rebuild of a land included; the exit is then non-zero."""
+    bad = []
+    real = land.GATE_PRUNE
+    cargo_bin = str(Path.home() / ".cargo" / "bin")
+    if REAL_PRUNE_QUEUE[1:] != ["-B", str(TOOL.with_name("lanes.py")), "run", "--main",
+                                "gate-prune", "--"]:
+        bad.append(f"the prune is not queued as a main run: {REAL_PRUNE_QUEUE!r}")
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = make_lane(Path(tmp), "pruned")[0]
+        Path(PRUNE_LOG).write_text("")
+        rc, out, err = land_capture("pruned", "--reap")
+        calls = Path(PRUNE_LOG).read_text().splitlines()
+        want = (f"{repo.resolve()}\t{Path(SCRATCH).resolve() / land.GATE_PRUNE_TARGET}"
+                f"\t{cargo_bin}")
+        if rc != 0:
+            bad.append(f"a reap with a prune that succeeds failed: {err.strip()}")
+        if calls != [want]:
+            bad.append(f"a reap asked the prune {calls!r}, not once as [{want!r}]")
+        if "gate-run prune: stand-in" not in out:
+            bad.append(f"a reap hid what the prune printed: {out!r}")
+    land.GATE_PRUNE = [sys.executable, "-c", "import sys; sys.exit('prune refused')"]
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            make_lane(Path(tmp), "unpruned")
+            rc, _, err = land_capture("unpruned", "--reap")
+            if rc == 0 or "FAILED at prune gate records" not in err or "prune refused" not in err \
+                    or "re-run by hand" not in err \
+                    or "sys.exit(" not in err.split("re-run by hand", 1)[-1]:
+                bad.append(f"a reap whose prune failed returned {rc} and said {err.strip()!r}")
+        with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+            repo = make_lane(Path(tmp), "landed", merged=False)[0]
+            rc, _, err = land_capture("landed", "-m", "feat(x): two")
+            if rc == 0 or "re-run by hand" not in err:
+                bad.append(f"a land whose prune failed returned {rc} and said {err.strip()!r}")
+            if not (repo / "graphify-out" / "graph.json").is_file():
+                bad.append("a failed prune kept a land from rebuilding main's graph")
+    finally:
+        land.GATE_PRUNE = real
+    return bad
+
+
 def scratch_guard_failures() -> list[str]:
     """Shapes that actually reached a lane, plus what must stay allowed."""
     bad = []
@@ -1661,6 +1716,7 @@ def main() -> int:
     failures.extend(writer_wait_failures())
     failures.extend(pr_failures())
     failures.extend(scratch_guard_failures())
+    failures.extend(gate_prune_failures())
 
     for line in failures:
         print(line)

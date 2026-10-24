@@ -85,6 +85,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -622,6 +623,47 @@ def reap(lane: Path, branch: str, prefix: str | None = None, tip: str | None = N
     return clean_build_dirs(job, root) or release_test_runtime(job, root)
 
 
+# Run last, after every other step of a Hylla lane's land, reap or discard, once its branch is
+# gone: the gate payloads and stamps no ref or worktree reaches any more go with it (`gate-run
+# prune`, xtask/src/gate_run.rs). A suite on a toy repository, which has no xtask, swaps in a
+# stand-in and runs it outside the queue.
+GATE_PRUNE = ["cargo", "xtask", "gate-run", "prune"]
+# It builds xtask, so it waits its turn in the heavy-run queue like every build, in main.
+PRUNE_QUEUE = [sys.executable, "-B", str(Path(__file__).with_name("lanes.py")), "run", "--main",
+               "gate-prune", "--"]
+# Main's standing gate dir (`STANDING` in reap.py): the xtask the gate itself builds there.
+GATE_PRUNE_TARGET = "hylla-gate"
+
+
+def prune_gate_records() -> int:
+    """Loud on failure, with the command to re-run by hand: nothing after it depends on it, and
+    the land, reap or discard before it has already happened."""
+    root = scratch_root()
+    if root is None:
+        print("FAILED at prune gate records: no scratch root; re-run by hand from the main "
+              f"checkout: {' '.join(PRUNE_QUEUE + GATE_PRUNE)}", file=sys.stderr)
+        return 1
+    target = str(root / GATE_PRUNE_TARGET)
+    path = f"{Path.home() / '.cargo' / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}"
+    env = {**os.environ, "CARGO_TARGET_DIR": target, "PATH": path}
+    argv = PRUNE_QUEUE + GATE_PRUNE
+    by_hand = (f"re-run by hand: cd {shlex.quote(str(REPO))} && CARGO_TARGET_DIR="
+               f"{shlex.quote(target)} PATH=\"$HOME/.cargo/bin:$PATH\" "
+               f"{' '.join(shlex.quote(a) for a in argv)}")
+    try:
+        done = run(argv, REPO, env)
+    except OSError as e:
+        print(f"FAILED at prune gate records: could not run: {e}; {by_hand}", file=sys.stderr)
+        return 1
+    if done.stdout.strip():
+        print(done.stdout.strip())
+    if done.returncode:
+        print(f"FAILED at prune gate records: exited {done.returncode}: {done.stderr.strip()}; "
+              f"{by_hand}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def reap_derived_data() -> int:
     """Xcode's DerivedData of every lane that is gone, this one included: a lane's iOS build leaves
     one there, outside every build dir this reap cleans."""
@@ -681,7 +723,7 @@ def discard(job: str, lane: Path, branch: str) -> int:
         return rc
     print(f"discarded {branch} (unmerged, tip {tip[:12]}); tag {tag} keeps it: recover with "
           f"`git branch {branch} {tag}`")
-    return 0
+    return prune_gate_records()
 
 
 def scratch_root() -> Path | None:
@@ -1231,7 +1273,8 @@ def _main(args, lane_dir: Path, branch_name: str, base: str = "main",
                 print(f"REFUSE: {r}", file=sys.stderr)
             return 1
         # Here `branch -d` re-checks the merge against HEAD; another repository's lags its remote.
-        return reap(lane_dir, branch_name, prefix, tip if prefix else None, base)
+        rc = reap(lane_dir, branch_name, prefix, tip if prefix else None, base)
+        return rc if rc or prefix else prune_gate_records()
 
     if args.discard:
         return discard(args.lane, lane_dir, branch_name)
@@ -1271,7 +1314,8 @@ def _main(args, lane_dir: Path, branch_name: str, base: str = "main",
     if rc := reap(lane, branch):
         return rc
     print(run(["git", "log", "--oneline", "-1"], REPO).stdout.strip())
-    return rebuild_main_graph()
+    graph = rebuild_main_graph()
+    return prune_gate_records() or graph
 
 
 def forget_disposition(job: str) -> int:
