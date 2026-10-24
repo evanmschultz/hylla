@@ -8,7 +8,7 @@ CLI versions — bump the fixture + this header together.
 |---|---|---|
 | `claude_stream_json_hi.jsonl` | Claude Code `2.1.207` | `claude -p "reply with the single word: hi" --output-format stream-json --verbose` |
 | `codex_jsonl_hi.jsonl` | `codex-cli 0.144.1` | `codex exec --skip-git-repo-check --json "reply with the single word: hi"` |
-| `codex_jsonl_tools.jsonl` | `codex-cli 0.153.4` | `codex exec --skip-git-repo-check --json <prompt: count the lines of probe.txt, then append a line to it>` — captured 2026-09-08 in a scratch dir; the prompt WORDING was not recorded, source artifact `docs/evidence/CODEX_JSONL/probe.jsonl` (byte-identical) |
+| `codex_jsonl_tools.jsonl` | `codex-cli 0.153.4` | `codex exec --skip-git-repo-check --json <prompt: count the lines of probe.txt, then append a line to it>` — captured 2026-09-08 in a scratch dir; the prompt WORDING was not recorded, source artifact `docs/evidence/CODEX_JSONL/probe.jsonl` at commit 54510fe6e (byte-identical) |
 | `text_omp_hi.txt` | `omp/16.3.12` | `omp -p --mode text --no-session --model openrouter/openai/gpt-4o-mini "say hi"` |
 | `text_claude_hello.txt` | Claude Code `2.1.207` | `claude -p "reply with exactly: hello world" --output-format text` |
 

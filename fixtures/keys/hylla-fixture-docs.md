@@ -1,7 +1,7 @@
 # hylla-fixture-docs — expected graph and doc links per commit
 
 The answer key for the docs-only fixture: Markdown plus one PDF, no code. It is built to serve as
-the doc-link plan's **D1d** set (`docs/evidence/DOC_LINKING_PLAN_2026-10-04.md` §5b: "Markdown and
+the doc-link plan's **D1d** set (`docs/reference/DOC_LINKING_PLAN_2026-10-04.md` §5b: "Markdown and
 one PDF, no code"). Rulings: DL-348 items 2, 4, 5 and 7; DL-217; DL-420; DL-479; DL-485 items 1, 4,
 5.
 

@@ -2,7 +2,7 @@
 
 Read from bytes at `6f19e9c95`. Every `file:line` is a hint: re-derive it at dispatch.
 No code was written or run for this plan. Facts come from reading files and `rg`.
-It replaces `docs/evidence/GDD_COPY_MODEL_PLAN_2026-09-22.md`; that plan's paths are stale
+It replaces `docs/evidence/GDD_COPY_MODEL_PLAN_2026-09-22.md` (at commit 54510fe6e); that plan's paths are stale
 (the storage crate is now `hylla-storage-sqlite`).
 
 ---
@@ -344,7 +344,7 @@ gaps labelled (DL-490). An undeclared order refuses the merge, naming the settin
   (DL-487). Tasks read the parent at their pinned snapshot, so their view does not move.
 - **A task branch is always queryable.** Graph nav and keyword search always work.
 - **The gap label** comes from the fast-ingest plan's one helper, `serve_with_gaps`
-  (`docs/evidence/FAST_INGEST_PLAN_2026-10-04.md` §2.15, lane L1q). On a task branch it also says:
+  (`docs/evidence/FAST_INGEST_PLAN_2026-10-04.md` at commit 54510fe6e, §2.15, lane L1q). On a task branch it also says:
   "N nodes edited on this task have no summary yet; summaries run at merge", and how many have no
   vector.
 - **Concept mappings** to nodes being edited become temporary rows: kept if the node ends

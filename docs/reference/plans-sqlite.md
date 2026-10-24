@@ -44,7 +44,7 @@ Two things I could not do. The board tool refuses 8-character ids, so I found th
 - **Native-library conflict risk:** libsqlite3-sys declares `links = "sqlite3"`; libsql-ffi declares no `links` key. Cargo will therefore allow both in one build (inference below).
 - **Mobile:** `mobile/src-tauri/Cargo.lock` has 0 libsql hits. Mobile does not depend on `hylla-settings`. The phone still stores its settings in `hylla-mobile.json` (card 095851a2 cites `phone_lock.rs:17`).
 - **Lane wt-sqliteplan:** no commits beyond main. It holds only uncommitted `mobile/src-tauri/Cargo.toml` (+3 lines: `rusqlite =0.40.2 ["bundled","functions"]`, `libsqlite3-sys =0.38.2`) and its `Cargo.lock` (+89).
-- **Prior plan:** `docs/evidence/SQLITE_MIGRATION_PLAN_2026-09-20.md` predates DL-363, 393, 395 and 396. Two of its choices are now wrong: it keeps the crate name, which DL-363 forbids, and its "sqlite-vec later" is replaced by DiskANN.
+- **Prior plan:** `docs/evidence/SQLITE_MIGRATION_PLAN_2026-09-20.md` (at commit 54510fe6e) predates DL-363, 393, 395 and 396. Two of its choices are now wrong: it keeps the crate name, which DL-363 forbids, and its "sqlite-vec later" is replaced by DiskANN.
 
 **Live data dirs** (read-only, host sqlite3 3.51.0, `mode=ro`)
 - All four `io.hylla.app/*.db` files are "SQLite 3.x, written by 3045001", with settings at `user_version` 41 and audit at 7.

@@ -65,7 +65,7 @@ Decided and load-bearing:
   THEM.** The model is the developer's own 2023 fenec/python_parser work and his 2025 PLAN.md
   (`d726cd0f`), given its vocabulary by Code-Craft / HCGS (Sounthiraraj et al., Cisco,
   arXiv:2504.08975) — credit both wherever the model is described (DL-348). Read
-  `docs/evidence/LSP_INGEST_ROOT_CAUSE_2026-09-17.md` before touching ingest.
+  `docs/reference/LSP_INGEST_ROOT_CAUSE_2026-09-17.md` before touching ingest.
   (1) Cross-file edges, including `calls`, come from the LANGUAGE SERVER, with tree-sitter. **A code
   language whose server is not on the system is NOT ingested**: the typed error reaches the user
   naming the server and how to install it, and static resolution is NEVER a fallback. Code with no

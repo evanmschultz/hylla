@@ -5,6 +5,9 @@ Same questions over this repo, answered by `graphify query` and by Hylla `hylla_
 `crates/hylla-bench/src/headtohead.rs` (projection, scoring, table) and
 `crates/hylla-bench/src/headtohead/exec.rs` (driving both systems); binary `hylla-h2h`.
 
+The key is here. The recorded runs (`runs/`, with their `raw/` captures) and the old
+`hylla-embed.toml` are in `docs/evidence/benchmarks/graphify-h2h/` at commit 54510fe6e.
+
 ## Method
 
 - **Tree.** The graphify graph's own `built_at_commit` pins the tree. Hylla ingests a
@@ -74,8 +77,8 @@ git grep -n -e "env::var" 39972155f9f2af11d3dfa2fe1eff4252620bc7d2 -- xtask/src/
 ```
 CARGO_TARGET_DIR=<dir> cargo build --locked -p hylla-cli --bin hylla -p hylla-bench --bin hylla-h2h
 <dir>/debug/hylla-h2h --name <name> \
-  --queries docs/evidence/benchmarks/graphify-h2h/key/queries.tsv \
-  --qrels docs/evidence/benchmarks/graphify-h2h/key/qrels.txt \
+  --queries docs/reference/benchmarks/graphify-h2h/key/queries.tsv \
+  --qrels docs/reference/benchmarks/graphify-h2h/key/qrels.txt \
   --repo <git repo holding the graph commit> --graph <graphify-out/graph.json> \
   --graphify-bin <graphify> --graphify-budget 2000 --depth 10 \
   --metrics recall@1,recall@5,recall@10,mrr@10,ndcg@10 \
@@ -128,7 +131,7 @@ identifiers and still misses 6 of 11 behaviour-described queries.
 
 Tree = graph `built_at_commit` `8b3fb8ceeafb9c0708530d15f55041324eefc575`; every key
 definition re-verified there with the `git grep` above (same files, same lines). Route:
-`hylla-embed.toml` in this directory — `openrouter/openai/text-embedding-3-small`, 1536
+`hylla-embed.toml` (see above) — `openrouter/openai/text-embedding-3-small`, 1536
 dims, `fallback_policy = "reject"`, key variable NAME `OPENROUTER_API_KEY`, exact vector
 search. Work/data dir `/private/tmp/hylla-fd-b2-data/2026-09-19-8b3fb8ce` (never the app
 data dir). Command: the Reproduce block with `--repo main/`, `--graph

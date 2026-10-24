@@ -146,7 +146,7 @@ section 9 lists what differs from the board card. The changelog is at the end.
 | The harness hands Hylla its embedding route as a TOML file it writes (`hylla.toml`, `--config`). | `headtohead/exec.rs:82-84`, `:489-534` |
 | **The CLI still loads a `--config` TOML file as a settings layer**, above settings.db rows and env. DL-390 broken-if: "any Hylla host reading a setting from a TOML or other config file". A conformance defect. | `hylla-cli/src/cmd/common.rs:180-196` (`push_operator_overrides`, `Layer::from_file` at `:192`) |
 | `sweep.rs` sweeps FUSION weights. It sweeps no judge threshold. | `hylla-bench/src/sweep.rs:1-12` |
-| **Hylla's head-to-head has never produced a score.** The three recorded runs blocked both Hylla arms for THREE DIFFERENT reasons (below). | `docs/evidence/benchmarks/graphify-h2h/runs/2026-09-19-*/` |
+| **Hylla's head-to-head has never produced a score.** The three recorded runs blocked both Hylla arms for THREE DIFFERENT reasons (below). | `docs/evidence/benchmarks/graphify-h2h/runs/2026-09-19-*/` at commit 54510fe6e |
 | graphify's graph is UNDIRECTED (`"directed": false`). Every node and every edge carries a `source_file`. | `graphify-out/graph.json` |
 
 **Why each recorded head-to-head run blocked** (read from each run's bytes):
@@ -382,7 +382,7 @@ Rules:
 - Same artifact only (DL-475 item 1; INV-127).
 - Waits until every summary in the artifact is done (INV-125, beside DL-481 item 3).
   - **This is a real data dependency, not a wave.** Source 1 is an exact top-k over summary vectors. Run before every summary exists, it would silently miss every node whose summary vector is not yet written, and exact search must never silently under-return (HYLLA §1 foundation item 8). Source 2 needs concept extraction, which INV-125 orders after summaries.
-  - **The developer's open Q3 on the fast-ingest plan** ("Should concept extraction start before the whole artifact is summarised?", per subtree, `docs/evidence/FAST_INGEST_PLAN_2026-10-04.md` §5.3) may change INV-125. If it does, this wait is re-read against his answer, not kept by habit.
+  - **The developer's open Q3 on the fast-ingest plan** ("Should concept extraction start before the whole artifact is summarised?", per subtree, `docs/evidence/FAST_INGEST_PLAN_2026-10-04.md` at commit 54510fe6e, §5.3) may change INV-125. If it does, this wait is re-read against his answer, not kept by habit.
 - **Doc-to-doc candidates are built beside doc-to-code ones (DL-485 item 2, superseding DL-475 item 3).** L5c waits for no benchmark lane. Only switching the pass ON by default waits: graphify parity and his approval (DL-484 item 3).
 
 ### 2b. Judging
