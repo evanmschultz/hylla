@@ -834,6 +834,8 @@ async fn seed_and_capture_donor(
     settings.seed_default_board_recipients().await?;
     // Insert-if-absent: how long a session stays in the recipient picker.
     settings.seed_default_board_sessions().await?;
+    // Insert-if-absent: when done cards are archived and archived ones deleted.
+    settings.seed_default_board_archive().await?;
     settings.seed_default_notices().await?;
     settings.seed_default_terminal_sessions().await?;
     // Insert-if-absent: board embeddings ship off; a person's choice survives.

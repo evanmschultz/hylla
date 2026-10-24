@@ -1,6 +1,7 @@
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { SectionHeader } from "../components/SectionHeader";
 import { AttachmentLimitSetting } from "./AttachmentLimitSetting";
+import { BoardArchiveSetting } from "./BoardArchiveSetting";
 import { BoardSearchSetting } from "./BoardSearchSetting";
 import { BoardSessionsSetting } from "./BoardSessionsSetting";
 import { GroupLabel, OwnSizeSetting } from "./fontRows";
@@ -23,6 +24,13 @@ export function BoardSection() {
           <AttachmentLimitSetting />
           <BoardSearchSetting />
           <BoardSessionsSetting />
+        </div>
+      )}
+      {/* The desktop owns `work.db`, so it is what archives and cleans up. */}
+      {!phone && (
+        <div className="flex flex-col gap-2">
+          <GroupLabel>Archive</GroupLabel>
+          <BoardArchiveSetting />
         </div>
       )}
     </div>

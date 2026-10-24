@@ -314,6 +314,90 @@ function parseShownDays(wire: BoardSessionsWire): number {
   );
 }
 
+/** The four board archive rows, as both backends send them. */
+interface BoardArchiveWire {
+  auto_archive_days: { days: number } | null;
+  auto_archive_notice: { on: boolean } | null;
+  auto_delete_days: { days: number | "never" } | null;
+  size_notice: { cards: number | "off" } | null;
+}
+
+/**
+ * When done cards are archived and archived cards deleted. A row that is not
+ * declared is `null`.
+ */
+export interface BoardArchiveSettings {
+  /** Whole days a card stays in Done before it is archived. */
+  autoArchiveDays: number | null;
+  /** Whether each automatic archive raises a notice card. */
+  autoArchiveNotice: boolean | null;
+  /** Whole days an archived card is kept, or never deleted. */
+  autoDeleteDays: number | "never" | null;
+  /** Archived cards that raise a notice, or no notice. */
+  sizeNoticeCards: number | "off" | null;
+}
+
+/** A change to some of the rows; a row left out is left as it is. */
+export type BoardArchiveChange = Partial<{
+  autoArchiveDays: number;
+  autoArchiveNotice: boolean;
+  autoDeleteDays: number | "never";
+  sizeNoticeCards: number | "off";
+}>;
+
+function isCount(n: unknown): n is number {
+  return typeof n === "number" && Number.isSafeInteger(n) && n > 0;
+}
+
+/** The rows as sent, fail-loud on any value no row can hold. */
+function parseBoardArchive(wire: BoardArchiveWire): BoardArchiveSettings {
+  const bad = (what: string): never => {
+    throw new HyllaClientError(
+      "decode",
+      `board archive settings came back with ${what}: ${JSON.stringify(wire)}`,
+    );
+  };
+  if (typeof wire !== "object" || wire === null) return bad("no rows");
+  const days = wire.auto_archive_days;
+  const notice = wire.auto_archive_notice;
+  const keep = wire.auto_delete_days;
+  const size = wire.size_notice;
+  if (days !== null && !isCount(days?.days)) return bad("archive days");
+  if (notice !== null && typeof notice?.on !== "boolean") return bad("notice");
+  if (keep !== null && keep?.days !== "never" && !isCount(keep?.days)) {
+    return bad("delete days");
+  }
+  if (size !== null && size?.cards !== "off" && !isCount(size?.cards)) {
+    return bad("size notice");
+  }
+  return {
+    autoArchiveDays: days === null ? null : days.days,
+    autoArchiveNotice: notice === null ? null : notice.on,
+    autoDeleteDays: keep === null ? null : keep.days,
+    sizeNoticeCards: size === null ? null : size.cards,
+  };
+}
+
+/** A change as both backends take it: only the rows it names. */
+function boardArchiveChangeWire(
+  change: BoardArchiveChange,
+): Partial<BoardArchiveWire> {
+  const wire: Partial<BoardArchiveWire> = {};
+  if (change.autoArchiveDays !== undefined) {
+    wire.auto_archive_days = { days: change.autoArchiveDays };
+  }
+  if (change.autoArchiveNotice !== undefined) {
+    wire.auto_archive_notice = { on: change.autoArchiveNotice };
+  }
+  if (change.autoDeleteDays !== undefined) {
+    wire.auto_delete_days = { days: change.autoDeleteDays };
+  }
+  if (change.sizeNoticeCards !== undefined) {
+    wire.size_notice = { cards: change.sizeNoticeCards };
+  }
+  return wire;
+}
+
 /**
  * `raw` as an {@link AttachmentTrust}, or `undefined` when it is not one. Read
  * off a refusal as well as off an answer, so a refusal with no such object is
@@ -996,6 +1080,13 @@ export interface HyllaClient {
   boardSessionsGet(): Promise<number | null>;
   /** Declares that window; no days is refused. Resolves to the stored value. */
   boardSessionsSet(shownDays: number): Promise<number>;
+  /** When done cards are archived and archived cards deleted. */
+  boardArchiveGet(): Promise<BoardArchiveSettings>;
+  /**
+   * Changes the rows `change` names; a refused row writes none of them.
+   * Resolves to every row as stored.
+   */
+  boardArchiveSet(change: BoardArchiveChange): Promise<BoardArchiveSettings>;
   /**
    * The developer's answer `text` to question `questionId` on card `cardId`,
    * resolving once the run it resumed stops. A refusal raises a
@@ -2058,6 +2149,36 @@ class HyllaTransportClient implements HyllaClient {
             { body: sessions },
           );
     return parseShownDays(wire);
+  }
+
+  async boardArchiveGet(): Promise<BoardArchiveSettings> {
+    const t = this.transport;
+    const wire =
+      t.kind === "tauri"
+        ? await tauriInvoke<BoardArchiveWire>("hylla_board_archive_get")
+        : (
+            await httpRequest<{ archive: BoardArchiveWire }>(
+              t.baseUrl,
+              "/board_archive",
+            )
+          ).archive;
+    return parseBoardArchive(wire);
+  }
+
+  async boardArchiveSet(
+    change: BoardArchiveChange,
+  ): Promise<BoardArchiveSettings> {
+    const t = this.transport;
+    const body = boardArchiveChangeWire(change);
+    const wire =
+      t.kind === "tauri"
+        ? await tauriInvoke<BoardArchiveWire>("hylla_board_archive_set", {
+            change: body,
+          })
+        : await httpRequest<BoardArchiveWire>(t.baseUrl, "/board_archive_set", {
+            body,
+          });
+    return parseBoardArchive(wire);
   }
 
   async kanbanCardAnswer(

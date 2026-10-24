@@ -6,6 +6,8 @@
 
 export {
   attachmentTrustOf,
+  type BoardArchiveChange,
+  type BoardArchiveSettings,
   changedElsewhere,
   createHyllaClient,
   type HyllaClient,

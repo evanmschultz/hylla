@@ -564,6 +564,103 @@ async fn the_attachment_limit_is_read_set_and_reset() {
     assert_eq!(stored(data, KEY).await, Some(json!({"max_bytes": shipped})));
 }
 
+/// The four board archive rows are whole rows the CLI reads, sets and resets:
+/// a fresh root reads the shipped values and mints nothing, "never" and
+/// "off" are stored as words, a zero or a wrong shape writes nothing and
+/// names the row, and reset returns a row to what Hylla ships.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_board_archive_rows_are_read_set_and_reset() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    let rows = [
+        ("board.done.auto_archive_days", json!({"days": 7})),
+        ("board.done.auto_archive_notice", json!({"on": false})),
+        ("board.archive.auto_delete_days", json!({"days": 30})),
+        ("board.archive.size_notice", json!({"cards": "off"})),
+    ];
+    let listed = json_out(data, &["list"]);
+    for (key, shipped) in &rows {
+        let got = json_out(data, &["get", key]);
+        assert_eq!(got["key"], json!(key), "{got}");
+        let fields = got["fields"].as_array().expect("fields");
+        assert_eq!(fields.len(), 1, "{got}");
+        let (name, value) = shipped
+            .as_object()
+            .and_then(|o| o.iter().next())
+            .expect("one field");
+        let f = field(&got, &format!("{key}.{name}"));
+        assert_eq!(&f["value"], value, "{got}");
+        assert_eq!(f["source"], "shipped", "{got}");
+        assert!(
+            listed["rows"]
+                .as_array()
+                .expect("rows")
+                .iter()
+                .any(|r| r["key"] == json!(key)),
+            "{key} listed: {listed}"
+        );
+    }
+    assert!(
+        !settings_db(data).exists(),
+        "a read verb created settings.db"
+    );
+
+    settings_set(
+        data,
+        "board.archive.auto_delete_days",
+        r#"{"days": "never"}"#,
+    );
+    settings_set(data, "board.archive.size_notice", r#"{"cards": 500}"#);
+    settings_set(data, "board.done.auto_archive_days", r#"{"days": 1}"#);
+    assert_eq!(
+        stored(data, "board.archive.auto_delete_days").await,
+        Some(json!({"days": "never"}))
+    );
+    assert_eq!(
+        stored(data, "board.archive.size_notice").await,
+        Some(json!({"cards": 500}))
+    );
+    let got = json_out(data, &["get", "board.done.auto_archive_days"]);
+    let days = field(&got, "board.done.auto_archive_days.days");
+    assert_eq!(days["value"], json!(1));
+    assert_eq!(days["source"], "settings:board.done.auto_archive_days");
+
+    for (key, bad) in [
+        ("board.done.auto_archive_days", r#"{"days": 0}"#),
+        ("board.done.auto_archive_days", r#"{"days": "never"}"#),
+        ("board.done.auto_archive_notice", r#"{"on": "yes"}"#),
+        ("board.archive.auto_delete_days", r#"{"days": 0}"#),
+        ("board.archive.auto_delete_days", r#"{"days": "forever"}"#),
+        ("board.archive.size_notice", r#"{"cards": 0}"#),
+        ("board.archive.size_notice", r#"{"cards": 5, "bytes": 1}"#),
+        ("board.archive.size_notice", "500"),
+    ] {
+        let before = stored(data, key).await;
+        let json = refused_json(data, &["set", key, bad]);
+        assert_eq!(
+            json["error"]["type"], "invalid_setting",
+            "{key} {bad}: {json}"
+        );
+        assert_eq!(json["error"]["key"], key, "{key} {bad}: {json}");
+        assert!(
+            json["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("nothing was written")),
+            "{key} {bad}: {json}"
+        );
+        assert_eq!(
+            stored(data, key).await,
+            before,
+            "{key} {bad}: a refusal wrote"
+        );
+    }
+
+    for (key, shipped) in &rows {
+        json_out(data, &["reset", key]);
+        assert_eq!(stored(data, key).await.as_ref(), Some(shipped), "{key}");
+    }
+}
+
 /// `hylla settings <verb> concepts.analogy_policy ... --expected <read>`.
 fn thresholds_cli(data: &Path, args: &[&str], read: &str) -> std::process::Output {
     hylla(data)

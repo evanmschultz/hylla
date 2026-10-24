@@ -8,6 +8,7 @@ import type {
 } from "../../src/features/pairing/PhoneLinkSettings";
 import {
   answerAttachmentLimits,
+  answerBoardArchive,
   answerBoardSearchSettings,
   answerBoardSessions,
   answerCommands,
@@ -289,6 +290,7 @@ async function openSettings(
   await answerAttachmentLimits(page);
   await answerBoardSearchSettings(page);
   await answerBoardSessions(page);
+  await answerBoardArchive(page);
   await page.goto(`/settings.html?tab=${tab}`);
   await expect(page.getByRole("tab", { name: label })).toHaveAttribute(
     "aria-selected",

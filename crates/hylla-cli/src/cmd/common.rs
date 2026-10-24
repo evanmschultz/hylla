@@ -414,6 +414,10 @@ pub async fn open_settings_db(env: &HostEnv) -> anyhow::Result<SettingsDb> {
     db.seed_default_board_sessions()
         .await
         .with_context(|| format!("seed the board sessions window into {path}"))?;
+    // Insert-if-absent: when done cards are archived and archived ones deleted.
+    db.seed_default_board_archive()
+        .await
+        .with_context(|| format!("seed the board archive settings into {path}"))?;
     // Insert-if-absent, as the desktop app seeds it: the terminal tools reach
     // the desktop's terminals under these bounds, whichever host opens first.
     db.seed_default_terminal_sessions()

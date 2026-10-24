@@ -370,6 +370,16 @@ pub enum SettingsError {
         reason: &'static str,
     },
 
+    /// A done-card archive or archive cleanup row that is not its shape, or
+    /// holds a value no archive or cleanup could honour.
+    #[error("`{key}` refused: {reason}")]
+    InvalidBoardArchive {
+        /// The row's `settings` key.
+        key: &'static str,
+        /// What is wrong, and what the row takes.
+        reason: String,
+    },
+
     /// A concept-link thresholds row that is incomplete, names a blank model,
     /// or holds a threshold outside 0 to 1 or a zero budget.
     #[error("concept link thresholds refused: {reason}")]
@@ -850,6 +860,7 @@ impl SettingsError {
             | Self::InvalidBoardRecipients { .. }
             | Self::InvalidBoardNames { .. }
             | Self::InvalidBoardSessions { .. }
+            | Self::InvalidBoardArchive { .. }
             | Self::InvalidConceptAnalogyPolicy { .. }
             | Self::EnvValuesNotPersistable { .. }
             | Self::InvalidApiKeyEnvVar { .. }

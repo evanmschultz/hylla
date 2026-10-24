@@ -366,6 +366,22 @@ pub const REGISTRY: &[ToolSpec] = &[
         planned: false,
     },
     ToolSpec {
+        wire_name: "hylla_settings_board_archive_set",
+        summary: "Orch-only: declares any of four board archive settings; a field left out is left as it is. auto_archive_days: whole days (>= 1) a card stays in Done before it moves to the archive. auto_archive_notice: true or false, whether each automatic archive raises a notice card. auto_delete_days: whole days (>= 1) an archived card is kept before it is deleted, or \"never\". size_notice_cards: how many archived cards (>= 1) raise a notice, or \"off\".",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_board_archive_get",
+        summary: "Orch-only: reads the four board archive settings: auto_archive_days, auto_archive_notice, auto_delete_days and size_notice_cards; a setting left out is not declared.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
         wire_name: "hylla_settings_concept_analogy_policy_get",
         summary: "Orch-only: reads concepts.analogy_policy, the per-model embed and judge \
                   thresholds (each 0 to 1) and the pair budget hylla_link_corpus runs under; \
@@ -1506,6 +1522,8 @@ mod tests {
             "hylla_settings_board_sync_get",
             "hylla_settings_board_sessions_set",
             "hylla_settings_board_sessions_get",
+            "hylla_settings_board_archive_set",
+            "hylla_settings_board_archive_get",
             "hylla_settings_concept_analogy_policy_get",
             "hylla_settings_query_get",
             "hylla_settings_query_set",
@@ -1676,6 +1694,8 @@ mod tests {
             ("hylla_settings_board_sync_get", Sm),
             ("hylla_settings_board_sessions_set", Sm),
             ("hylla_settings_board_sessions_get", Sm),
+            ("hylla_settings_board_archive_set", Sm),
+            ("hylla_settings_board_archive_get", Sm),
             ("hylla_settings_concept_analogy_policy_get", Sm),
             ("hylla_settings_query_get", Sm),
             ("hylla_settings_query_set", Sm),

@@ -287,6 +287,21 @@ pub async fn board_sessions_set(
     })
 }
 
+/// Changes the board archive rows `change` names, and answers all four as
+/// stored, read back. A refused row writes nothing, not even the rows beside
+/// it.
+///
+/// # Errors
+/// [`SettingsError::InvalidBoardArchive`] naming the refused row's key, or a
+/// store failure.
+pub async fn board_archive_set(
+    settings: &SettingsDb,
+    change: &hylla_settings::BoardArchiveChange,
+) -> Result<hylla_settings::BoardArchive, SettingsError> {
+    settings.board_archive_set(change).await?;
+    settings.board_archive().await
+}
+
 /// Takes a session that is not connected off the board: it leaves the
 /// recipient picker, and the next session or writer under its name gets a new
 /// id. What it wrote keeps the id it was written under. A session that

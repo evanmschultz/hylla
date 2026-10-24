@@ -6,6 +6,8 @@
 //! may attach — and `hylla_settings_board_sync_{set,get}`, how an open board
 //! view keeps up with the board — and `hylla_settings_board_sessions_{set,get}`,
 //! how long a session stays in the board's recipient picker — and
+//! `hylla_settings_board_archive_{set,get}`, when done cards are archived and
+//! archived cards deleted — and
 //! `hylla_settings_concept_analogy_policy_get`, the concept-link thresholds
 //! and budget, read-only here: an agent writing the row that decides which
 //! links get minted waits on the approval gate a settings write will take.
@@ -435,6 +437,127 @@ pub struct BoardSessionsSetOutput {
 #[serde(deny_unknown_fields)]
 pub struct BoardSessionsGetParams {}
 
+/// The word an archived card's keep takes for "never deleted".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum NeverWord {
+    /// Archived cards are never deleted.
+    #[serde(rename = "never")]
+    Never,
+}
+
+/// The word the archive size notice takes for "no notice".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum OffWord {
+    /// No size notice.
+    #[serde(rename = "off")]
+    Off,
+}
+
+/// Whole days, one or more, or `"never"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum DaysOrNeverDto {
+    /// Deleted after this many whole days.
+    Days(u32),
+    /// Never deleted.
+    Never(NeverWord),
+}
+
+/// Archived cards, one or more, or `"off"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum CardsOrOffDto {
+    /// A notice once the archive holds this many cards.
+    Cards(u32),
+    /// No size notice.
+    Off(OffWord),
+}
+
+/// The four done-card archive and archive cleanup rows on the wire. In a set,
+/// a field left out is left as it is; in a get, an absent field is a row that
+/// is not declared.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct BoardArchiveDto {
+    /// `board.done.auto_archive_days`: whole days (1 or more) a card stays in
+    /// Done before it moves to the archive.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_archive_days: Option<u32>,
+    /// `board.done.auto_archive_notice`: whether each automatic archive raises
+    /// a notice card.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_archive_notice: Option<bool>,
+    /// `board.archive.auto_delete_days`: whole days (1 or more) an archived
+    /// card is kept before it is deleted, or "never".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_delete_days: Option<DaysOrNeverDto>,
+    /// `board.archive.size_notice`: how many archived cards (1 or more) raise
+    /// a notice, or "off".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_notice_cards: Option<CardsOrOffDto>,
+}
+
+/// `hylla_settings_board_archive_get` output.
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct BoardArchiveGetOutput {
+    /// The rows as declared; a row that is not declared is left out.
+    pub archive: BoardArchiveDto,
+}
+
+/// `hylla_settings_board_archive_set` output.
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct BoardArchiveSetOutput {
+    /// Every row as now declared, read back from settings.db.
+    pub archive: BoardArchiveDto,
+}
+
+/// Wire params for `hylla_settings_board_archive_get`; it takes none.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardArchiveGetParams {}
+
+fn board_archive_dto(a: hylla_settings::BoardArchive) -> BoardArchiveDto {
+    BoardArchiveDto {
+        auto_archive_days: a.auto_archive_days.map(|r| r.days),
+        auto_archive_notice: a.auto_archive_notice.map(|r| r.on),
+        auto_delete_days: a.auto_delete_days.map(|r| match r.days {
+            hylla_settings::DeleteAfter::Days(days) => DaysOrNeverDto::Days(days),
+            hylla_settings::DeleteAfter::Never => DaysOrNeverDto::Never(NeverWord::Never),
+        }),
+        size_notice_cards: a.size_notice.map(|r| match r.cards {
+            hylla_settings::SizeThreshold::Cards(cards) => CardsOrOffDto::Cards(cards),
+            hylla_settings::SizeThreshold::Off => CardsOrOffDto::Off(OffWord::Off),
+        }),
+    }
+}
+
+fn board_archive_change(d: BoardArchiveDto) -> hylla_settings::BoardArchiveChange {
+    hylla_settings::BoardArchiveChange {
+        auto_archive_days: d
+            .auto_archive_days
+            .map(|days| hylla_settings::DoneAutoArchive { days }),
+        auto_archive_notice: d
+            .auto_archive_notice
+            .map(|on| hylla_settings::DoneAutoArchiveNotice { on }),
+        auto_delete_days: d
+            .auto_delete_days
+            .map(|days| hylla_settings::ArchiveAutoDelete {
+                days: match days {
+                    DaysOrNeverDto::Days(days) => hylla_settings::DeleteAfter::Days(days),
+                    DaysOrNeverDto::Never(NeverWord::Never) => hylla_settings::DeleteAfter::Never,
+                },
+            }),
+        size_notice: d
+            .size_notice_cards
+            .map(|cards| hylla_settings::ArchiveSizeNotice {
+                cards: match cards {
+                    CardsOrOffDto::Cards(cards) => hylla_settings::SizeThreshold::Cards(cards),
+                    CardsOrOffDto::Off(OffWord::Off) => hylla_settings::SizeThreshold::Off,
+                },
+            }),
+    }
+}
+
 /// One model's concept-link thresholds on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
 pub struct ConceptModelThresholdsDto {
@@ -620,6 +743,42 @@ impl HyllaServer {
         self.scope()
             .check_tool("hylla_settings_board_sessions_get")?;
         self.run_board_sessions_get()
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Declares when done cards are archived and archived cards deleted
+    /// (orch-only).
+    #[tool(
+        name = "hylla_settings_board_archive_set",
+        description = "Orch-only: declares any of four board archive settings; a field left out is left as it is. auto_archive_days: whole days (>= 1) a card stays in Done before it moves to the archive. auto_archive_notice: true or false, whether each automatic archive raises a notice card. auto_delete_days: whole days (>= 1) an archived card is kept before it is deleted, or \"never\". size_notice_cards: how many archived cards (>= 1) raise a notice, or \"off\"."
+    )]
+    async fn hylla_settings_board_archive_set_tool(
+        &self,
+        Parameters(params): Parameters<BoardArchiveDto>,
+    ) -> Result<Json<BoardArchiveSetOutput>, rmcp::ErrorData> {
+        self.scope()
+            .check_tool("hylla_settings_board_archive_set")?;
+        self.run_board_archive_set(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Reads when done cards are archived and archived cards deleted
+    /// (orch-only).
+    #[tool(
+        name = "hylla_settings_board_archive_get",
+        description = "Orch-only: reads the four board archive settings: auto_archive_days, auto_archive_notice, auto_delete_days and size_notice_cards; a setting left out is not declared."
+    )]
+    async fn hylla_settings_board_archive_get_tool(
+        &self,
+        Parameters(_params): Parameters<BoardArchiveGetParams>,
+    ) -> Result<Json<BoardArchiveGetOutput>, rmcp::ErrorData> {
+        self.scope()
+            .check_tool("hylla_settings_board_archive_get")?;
+        self.run_board_archive_get()
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
@@ -838,6 +997,26 @@ impl HyllaServer {
         Ok(BoardSessionsGetOutput {
             found: sessions.is_some(),
             sessions,
+        })
+    }
+
+    /// Writes the rows the call names (a refused row writes none of them),
+    /// then reads all four back so the answer is what the board will run by.
+    async fn run_board_archive_set(
+        &self,
+        params: BoardArchiveDto,
+    ) -> Result<BoardArchiveSetOutput, SettingsModelToolError> {
+        let db = self.settings_db()?;
+        db.board_archive_set(&board_archive_change(params)).await?;
+        Ok(BoardArchiveSetOutput {
+            archive: board_archive_dto(db.board_archive().await?),
+        })
+    }
+
+    async fn run_board_archive_get(&self) -> Result<BoardArchiveGetOutput, SettingsModelToolError> {
+        let db = self.settings_db()?;
+        Ok(BoardArchiveGetOutput {
+            archive: board_archive_dto(db.board_archive().await?),
         })
     }
 
@@ -1327,6 +1506,94 @@ mod tests {
         for wire in [
             "hylla_settings_board_sessions_set",
             "hylla_settings_board_sessions_get",
+        ] {
+            assert!(
+                tools.iter().any(|t| t.name.as_ref() == wire),
+                "{wire} is served"
+            );
+        }
+    }
+
+    /// The four archive rows round-trip through a real settings.db: the seed
+    /// reads back, a set of one row leaves the rest, "never" and "off" cross
+    /// the wire as words, and a zero is refused as the caller's own
+    /// declaration naming the row's key, with nothing written; both tools are
+    /// served.
+    #[tokio::test]
+    async fn board_archive_set_get_round_trips_and_a_zero_names_its_key() {
+        let server = orch_server().await;
+        let db = server.settings.as_ref().unwrap().clone();
+        assert_eq!(
+            server.run_board_archive_get().await.expect("get").archive,
+            BoardArchiveDto::default(),
+            "no row is declared yet"
+        );
+        db.seed_default_board_archive().await.expect("seed");
+        let shipped = BoardArchiveDto {
+            auto_archive_days: Some(7),
+            auto_archive_notice: Some(false),
+            auto_delete_days: Some(DaysOrNeverDto::Days(30)),
+            size_notice_cards: Some(CardsOrOffDto::Off(OffWord::Off)),
+        };
+        assert_eq!(
+            server.run_board_archive_get().await.expect("get").archive,
+            shipped
+        );
+        let his = BoardArchiveDto {
+            auto_archive_days: Some(1),
+            auto_delete_days: Some(DaysOrNeverDto::Never(NeverWord::Never)),
+            ..BoardArchiveDto::default()
+        };
+        let stored = server
+            .run_board_archive_set(his)
+            .await
+            .expect("set")
+            .archive;
+        assert_eq!(
+            stored,
+            BoardArchiveDto {
+                auto_archive_days: Some(1),
+                auto_delete_days: Some(DaysOrNeverDto::Never(NeverWord::Never)),
+                ..shipped
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(stored).expect("json")["auto_delete_days"],
+            serde_json::json!("never")
+        );
+        assert_eq!(
+            db.board_archive().await.expect("read").auto_delete_days,
+            Some(hylla_settings::ArchiveAutoDelete {
+                days: hylla_settings::DeleteAfter::Never
+            }),
+            "the row the board reads must be the one the tool wrote"
+        );
+        let wire_in: BoardArchiveDto =
+            serde_json::from_value(serde_json::json!({"size_notice_cards": 500})).expect("a count");
+        assert_eq!(wire_in.size_notice_cards, Some(CardsOrOffDto::Cards(500)));
+        let err = server
+            .run_board_archive_set(BoardArchiveDto {
+                size_notice_cards: Some(CardsOrOffDto::Cards(0)),
+                auto_archive_notice: Some(true),
+                ..BoardArchiveDto::default()
+            })
+            .await
+            .expect_err("zero cards");
+        assert!(
+            err.to_string().contains("board.archive.size_notice"),
+            "{err}"
+        );
+        let wire: rmcp::ErrorData = err.into();
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert_eq!(
+            server.run_board_archive_get().await.expect("get").archive,
+            stored,
+            "nothing in a refused set is written"
+        );
+        let tools = HyllaServer::combined_tool_router().list_all();
+        for wire in [
+            "hylla_settings_board_archive_set",
+            "hylla_settings_board_archive_get",
         ] {
             assert!(
                 tools.iter().any(|t| t.name.as_ref() == wire),

@@ -167,6 +167,16 @@ export async function answerBoardSessions(page: Page): Promise<void> {
   );
 }
 
+/** Board's archive rows, read from the live settings.db. */
+export async function answerBoardArchive(page: Page): Promise<void> {
+  await answerFromRoute(
+    page,
+    "hylla_board_archive_get",
+    "/board_archive",
+    "archive",
+  );
+}
+
 /** General's search-by-meaning rows, read from the live settings.db. */
 export async function answerBoardSearchSettings(page: Page): Promise<void> {
   await answerFromRoute(

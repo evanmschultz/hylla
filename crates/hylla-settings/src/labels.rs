@@ -21,8 +21,11 @@ pub enum ValueWords {
     Plain,
     /// A size in bytes: "5 MB", "512 KB", "1,000 bytes".
     Bytes,
-    /// A whole number of days: "1 day", "7 days".
+    /// A whole number of days: "1 day", "7 days"; the word "never" reads
+    /// "Never".
     Days,
+    /// A count of cards: "1 card", "500 cards"; the word "off" reads "Off".
+    Cards,
     /// A switch: "On" or "Off".
     OnOff,
     /// A model slot's id, read as the slot's name: "Content embedding model".
@@ -113,6 +116,50 @@ pub const SETTING_LABELS: &[SettingLabel] = &[
             field: "value.shown_days",
             name: "Sessions listed for",
             value: ValueWords::Days,
+        }],
+    },
+    SettingLabel {
+        key: crate::BOARD_DONE_AUTO_ARCHIVE_DAYS_KEY,
+        name: "Archive done cards after",
+        tab: BOARD,
+        fields: &[FieldLabel {
+            id: "boardAutoArchiveDays",
+            field: "value.days",
+            name: "Archive done cards after",
+            value: ValueWords::Days,
+        }],
+    },
+    SettingLabel {
+        key: crate::BOARD_DONE_AUTO_ARCHIVE_NOTICE_KEY,
+        name: "Notice when cards are archived",
+        tab: BOARD,
+        fields: &[FieldLabel {
+            id: "boardAutoArchiveNotice",
+            field: "value.on",
+            name: "Notice when cards are archived",
+            value: ValueWords::OnOff,
+        }],
+    },
+    SettingLabel {
+        key: crate::BOARD_ARCHIVE_AUTO_DELETE_DAYS_KEY,
+        name: "Delete archived cards after",
+        tab: BOARD,
+        fields: &[FieldLabel {
+            id: "boardArchiveDeleteDays",
+            field: "value.days",
+            name: "Delete archived cards after",
+            value: ValueWords::Days,
+        }],
+    },
+    SettingLabel {
+        key: crate::BOARD_ARCHIVE_SIZE_NOTICE_KEY,
+        name: "Notice when the archive holds",
+        tab: BOARD,
+        fields: &[FieldLabel {
+            id: "boardArchiveSizeNotice",
+            field: "value.cards",
+            name: "Notice when the archive holds",
+            value: ValueWords::Cards,
         }],
     },
     SettingLabel {
@@ -384,6 +431,16 @@ pub fn days_words(days: u64) -> String {
     }
 }
 
+/// A count of cards as the Settings window reads it.
+#[must_use]
+pub fn cards_words(cards: u64) -> String {
+    if cards == 1 {
+        "1 card".to_owned()
+    } else {
+        format!("{cards} cards")
+    }
+}
+
 /// A time in milliseconds as a person reads it: a second or more in seconds,
 /// so "1.5 seconds" never reads as a four-digit count.
 #[must_use]
@@ -409,7 +466,10 @@ fn value_words(form: ValueWords, raw: &str) -> String {
         ValueWords::Millis => raw.parse().map_or_else(|_| raw.to_owned(), millis_words),
         ValueWords::Plain => raw.to_owned(),
         ValueWords::Bytes => raw.parse().map_or_else(|_| raw.to_owned(), bytes_words),
+        ValueWords::Days if raw == "never" => "Never".to_owned(),
         ValueWords::Days => raw.parse().map_or_else(|_| raw.to_owned(), days_words),
+        ValueWords::Cards if raw == "off" => "Off".to_owned(),
+        ValueWords::Cards => raw.parse().map_or_else(|_| raw.to_owned(), cards_words),
         ValueWords::OnOff => match raw {
             "true" => "On".to_owned(),
             "false" => "Off".to_owned(),
@@ -879,6 +939,89 @@ mod tests {
             for stored in ["mark", "poll", "ms", "archived page bytes", "_"] {
                 assert!(!words.name.contains(stored), "{words:?}");
             }
+        }
+    }
+
+    /// The four archive rows read by their Board-tab names, with "never" and
+    /// "off" in words, never as stored.
+    #[test]
+    fn the_archive_rows_read_by_their_names_with_never_and_off_in_words() {
+        let days = change(
+            "settings · board.done.auto_archive_days",
+            "value.days",
+            Some("7"),
+            Some("1"),
+        );
+        assert_eq!(
+            days,
+            ChangeWords {
+                name: "Archive done cards after".to_owned(),
+                tab: Some("board"),
+                place: Some("Settings › Board".to_owned()),
+                from: Some("7 days".to_owned()),
+                to: Some("1 day".to_owned()),
+            }
+        );
+        let notice = change(
+            "settings · board.done.auto_archive_notice",
+            "value.on",
+            Some("false"),
+            Some("true"),
+        );
+        assert_eq!(
+            (
+                notice.name.as_str(),
+                notice.from.as_deref(),
+                notice.to.as_deref()
+            ),
+            ("Notice when cards are archived", Some("Off"), Some("On"))
+        );
+        let delete = change(
+            "settings · board.archive.auto_delete_days",
+            "value.days",
+            Some("30"),
+            Some("never"),
+        );
+        assert_eq!(
+            (
+                delete.name.as_str(),
+                delete.from.as_deref(),
+                delete.to.as_deref()
+            ),
+            (
+                "Delete archived cards after",
+                Some("30 days"),
+                Some("Never")
+            )
+        );
+        let size = change(
+            "settings · board.archive.size_notice",
+            "value.cards",
+            Some("off"),
+            Some("500"),
+        );
+        assert_eq!(
+            (size.name.as_str(), size.from.as_deref(), size.to.as_deref()),
+            (
+                "Notice when the archive holds",
+                Some("Off"),
+                Some("500 cards")
+            )
+        );
+        assert_eq!(
+            change(
+                "settings · board.archive.size_notice",
+                "value.cards",
+                None,
+                Some("1")
+            )
+            .to
+            .as_deref(),
+            Some("1 card")
+        );
+        for row in crate::BoardArchiveRow::ALL {
+            let (_, tab) = setting_words(&format!("settings · {}", row.key()));
+            assert_eq!(tab, Some(BOARD), "{}", row.key());
         }
     }
 

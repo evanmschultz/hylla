@@ -840,6 +840,31 @@ pub async fn hylla_board_sessions_set(
         .map_err(|e| e.to_string())
 }
 
+/// The Tauri leg of the devserver's `GET /board_archive`: the four board
+/// archive rows, each `null` when it is not declared.
+#[tauri::command]
+pub async fn hylla_board_archive_get(
+    state: State<'_, HyllaState>,
+) -> Result<hylla_settings::BoardArchive, String> {
+    state
+        .settings()
+        .board_archive()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `POST /board_archive_set`; answers all
+/// four rows as stored. A refused row writes nothing.
+#[tauri::command]
+pub async fn hylla_board_archive_set(
+    state: State<'_, HyllaState>,
+    change: hylla_settings::BoardArchiveChange,
+) -> Result<hylla_settings::BoardArchive, String> {
+    hylla_fe_api::board_control::board_archive_set(state.settings(), &change)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// The Tauri leg of the devserver's `POST /board_tag`.
 #[tauri::command]
 pub async fn hylla_board_tag(
@@ -2974,5 +2999,71 @@ mod tests {
             settings.board_identity("planner").await.expect("read"),
             None
         );
+    }
+
+    /// Over Tauri's IPC, as the Settings window calls them: the desktop seeds
+    /// the four archive rows, one row changes alone, and a zero is refused
+    /// naming the row's key with nothing written.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn board_archive_over_ipc_reads_the_seed_sets_one_row_and_refuses_a_zero() {
+        use tauri::Manager as _;
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![
+                hylla_board_archive_get,
+                hylla_board_archive_set,
+            ])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("the mock app builds");
+        let (state, _storage) = crate::hylla::test_state(root.path()).await;
+        app.manage(state);
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("the main window");
+        let call = |cmd: &str, body: serde_json::Value| {
+            tauri::test::get_ipc_response(
+                &window,
+                tauri::webview::InvokeRequest {
+                    cmd: cmd.to_owned(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "tauri://localhost".parse().expect("the app origin"),
+                    body: tauri::ipc::InvokeBody::Json(body),
+                    headers: Default::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_owned(),
+                },
+            )
+            .map(|r| r.deserialize::<serde_json::Value>().expect("a json answer"))
+        };
+        let read = || call("hylla_board_archive_get", serde_json::json!({}));
+        let set = |change: serde_json::Value| {
+            call(
+                "hylla_board_archive_set",
+                serde_json::json!({ "change": change }),
+            )
+        };
+
+        let shipped = serde_json::to_value(hylla_settings::shipped_board_archive().expect("seed"))
+            .expect("json");
+        assert_eq!(read(), Ok(shipped.clone()), "the desktop seeds every row");
+        let mut his = shipped.clone();
+        his["auto_archive_days"] = serde_json::json!({ "days": 1 });
+        assert_eq!(
+            set(serde_json::json!({ "auto_archive_days": { "days": 1 } })),
+            Ok(his.clone())
+        );
+        let refused = set(serde_json::json!({
+            "auto_archive_notice": { "on": true },
+            "auto_delete_days": { "days": 0 },
+        }))
+        .expect_err("zero days");
+        assert!(
+            refused
+                .as_str()
+                .is_some_and(|e| e.contains("board.archive.auto_delete_days")),
+            "{refused}"
+        );
+        assert_eq!(read(), Ok(his), "a refused change writes nothing");
     }
 }

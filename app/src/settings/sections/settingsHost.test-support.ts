@@ -199,6 +199,12 @@ function nothingDeclared(): Record<string, Answer> {
     hylla_attachment_limits_get: () => null,
     hylla_board_search_settings_get: () => null,
     hylla_board_sessions_get: () => null,
+    hylla_board_archive_get: () => ({
+      auto_archive_days: null,
+      auto_archive_notice: null,
+      auto_delete_days: null,
+      size_notice: null,
+    }),
     "plugin:webview|set_webview_zoom": () => null,
     // No font installed: the lookup refuses as `fonts.rs` does.
     installed_font_family: ({ name }) => {

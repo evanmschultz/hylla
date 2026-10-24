@@ -18,13 +18,13 @@ use hylla_config::{
 };
 use hylla_settings::{
     ATTACHMENT_LIMITS_KEY, AssetOrigin, AttachmentLimits, BOARD_ALIASES_KEY, BOARD_RECIPIENTS_KEY,
-    BOARD_SESSIONS_KEY, BoardAliases, BoardRecipients, BoardSessions, CorruptAsset,
-    DENY_SET_PREFIX, LAGOM_POLICY_PREFIX, LSP_SESSION_BOUNDS_KEY, LSP_SESSION_POOL_KEY, LagomAsset,
-    LspSessionBounds, LspSessionPoolPolicy, MODEL_SETTING_PREFIX, PHONE_LINK_KEY,
-    PROVIDER_SETTING_PREFIX, PhoneLink, SettingsDb, ShippedDifference, VIEW_AND_TYPE,
-    model_setting_key, provider_setting_key, shipped_attachment_limits, shipped_board_aliases,
-    shipped_board_recipients, shipped_board_sessions, shipped_lsp_session_bounds,
-    shipped_lsp_session_pool,
+    BOARD_SESSIONS_KEY, BoardAliases, BoardArchiveChange, BoardArchiveRow, BoardRecipients,
+    BoardSessions, CorruptAsset, DENY_SET_PREFIX, LAGOM_POLICY_PREFIX, LSP_SESSION_BOUNDS_KEY,
+    LSP_SESSION_POOL_KEY, LagomAsset, LspSessionBounds, LspSessionPoolPolicy, MODEL_SETTING_PREFIX,
+    PHONE_LINK_KEY, PROVIDER_SETTING_PREFIX, PhoneLink, SettingsDb, ShippedDifference,
+    VIEW_AND_TYPE, model_setting_key, provider_setting_key, shipped_attachment_limits,
+    shipped_board_aliases, shipped_board_archive, shipped_board_recipients, shipped_board_sessions,
+    shipped_lsp_session_bounds, shipped_lsp_session_pool,
 };
 use serde::Serialize;
 use serde_json::Value as Json;
@@ -50,13 +50,16 @@ pub enum SettingsAction {
     /// `weights`, `storage`, `storage.write`, `gdd`, `doc`, `search.vector`,
     /// `notify`, …), `lsp.session_bounds` and `lsp.session_pool` merge the
     /// given fields over the stored row; `board.attachment_limits`,
-    /// `board.recipients`, `board.aliases`, `board.sessions`, `phone_link`,
-    /// `concepts.analogy_policy`, `models.<algo>`,
+    /// `board.recipients`, `board.aliases`, `board.sessions`,
+    /// `board.done.auto_archive_days`, `board.done.auto_archive_notice`,
+    /// `board.archive.auto_delete_days`, `board.archive.size_notice`,
+    /// `phone_link`, `concepts.analogy_policy`, `models.<algo>`,
     /// `providers.<id>`, `lagom.policy.<name>` and `deny_set.<name>` replace
     /// it whole.
     Set {
         /// A component row, `board.attachment_limits`, `board.recipients`,
-        /// `board.aliases`, `board.sessions`, `lsp.session_bounds`,
+        /// `board.aliases`, `board.sessions`, a `board.done.*` or
+        /// `board.archive.*` archive row, `lsp.session_bounds`,
         /// `lsp.session_pool`, `phone_link`, `concepts.analogy_policy`,
         /// `models.<algo>`, `providers.<id>`, `lagom.policy.<name>` or
         /// `deny_set.<name>`.
@@ -434,11 +437,12 @@ fn classify(key: &str) -> anyhow::Result<RowKey<'_>> {
     let components: Vec<&str> = hylla_config::COMPONENTS.iter().map(|c| c.key).collect();
     bail!(
         "`{key}` is not a settings row; use one of {}, {ATTACHMENT_LIMITS_KEY}, \
-         {BOARD_RECIPIENTS_KEY}, {BOARD_ALIASES_KEY}, {BOARD_SESSIONS_KEY}, \
+         {BOARD_RECIPIENTS_KEY}, {BOARD_ALIASES_KEY}, {BOARD_SESSIONS_KEY}, {}, \
          {LSP_SESSION_BOUNDS_KEY}, {LSP_SESSION_POOL_KEY}, {PHONE_LINK_KEY}, \
          {CONCEPT_ANALOGY_POLICY_KEY}, models.<algo>, providers.<id>, \
          lagom.policy.<name> or deny_set.<name>",
-        components.join(", ")
+        components.join(", "),
+        BoardArchiveRow::ALL.map(BoardArchiveRow::key).join(", ")
     )
 }
 
@@ -654,6 +658,13 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                     .with_context(|| format!("refused `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::Set { key, stored });
             }
+            if let Some(row) = BoardArchiveRow::of(&key) {
+                let db = common::open_settings_db(env).await?;
+                let stored = set_board_archive_row(&db, row, &value)
+                    .await
+                    .with_context(|| format!("refused `{key}`; nothing was written"))?;
+                return Ok(SettingsReport::Set { key, stored });
+            }
             if let Some(expected) = expected {
                 let row: Json = serde_json::from_str(&value)
                     .map_err(|e| invalid(&key, format!("the value is not JSON: {e}")))
@@ -701,6 +712,9 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             if key == BOARD_SESSIONS_KEY {
                 return Ok(SettingsReport::Get(get_board_sessions(env).await?));
             }
+            if let Some(row) = BoardArchiveRow::of(&key) {
+                return Ok(SettingsReport::Get(get_board_archive_row(env, row).await?));
+            }
             if key == PHONE_LINK_KEY {
                 return Ok(SettingsReport::Get(get_phone_link(env).await?));
             }
@@ -721,6 +735,9 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             rows.push(get_board_recipients(env).await?);
             rows.push(get_board_aliases(env).await?);
             rows.push(get_board_sessions(env).await?);
+            for row in BoardArchiveRow::ALL {
+                rows.push(get_board_archive_row(env, row).await?);
+            }
             rows.push(get_concept_analogy_policy(env).await?);
             for row in [SessionRow::Bounds, SessionRow::Pool] {
                 rows.push(row.get(env).await?);
@@ -809,6 +826,21 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                 }
                 let db = common::open_settings_db(env).await?;
                 db.board_sessions_set(&shipped_board_sessions()?)
+                    .await
+                    .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
+                return Ok(SettingsReport::ResetToShipped { id: key });
+            }
+            if let Some(row) = BoardArchiveRow::of(&key) {
+                if let Some(field) = field {
+                    bail!("`{key}` is replaced whole; reset takes no field, not `{field}`");
+                }
+                let db = common::open_settings_db(env).await?;
+                // Back to the shipped row, never to no row: with none declared,
+                // whatever archives or cleans up refuses.
+                let shipped = shipped_board_archive()?
+                    .row(row)?
+                    .with_context(|| format!("Hylla ships no `{key}` row"))?;
+                db.board_archive_set(&BoardArchiveChange::one(row, shipped)?)
                     .await
                     .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::ResetToShipped { id: key });
@@ -1329,6 +1361,61 @@ async fn get_board_sessions(env: &common::HostEnv) -> anyhow::Result<RowEntry> {
         fields: vec![FieldEntry {
             key: format!("{BOARD_SESSIONS_KEY}.shown_days"),
             value: value.map(serde_json::to_value).transpose()?,
+            source,
+        }],
+    })
+}
+
+/// Stores one board archive row, a whole row, through the same check the
+/// desktop and MCP use; a refusal is typed with the row's key and writes
+/// nothing.
+async fn set_board_archive_row(
+    db: &SettingsDb,
+    row: BoardArchiveRow,
+    value: &str,
+) -> anyhow::Result<Json> {
+    let key = row.key();
+    let value: Json = serde_json::from_str(value).map_err(|e| {
+        invalid(
+            key,
+            format!("the value is not JSON: {e}; it takes {}", row.shape()),
+        )
+    })?;
+    let refused = |e: hylla_settings::SettingsError| match e {
+        hylla_settings::SettingsError::InvalidBoardArchive { key, reason } => invalid(key, reason),
+        e => e.into(),
+    };
+    let change = BoardArchiveChange::one(row, value).map_err(refused)?;
+    db.board_archive_set(&change).await.map_err(refused)?;
+    Ok(db.board_archive().await?.row(row)?.unwrap_or(Json::Null))
+}
+
+/// One board archive row and where it comes from. A root with no
+/// `settings.db` yet reads the shipped row, which its first open seeds; an
+/// absent row reads as unset.
+async fn get_board_archive_row(
+    env: &common::HostEnv,
+    row: BoardArchiveRow,
+) -> anyhow::Result<RowEntry> {
+    let key = row.key();
+    let db = common::settings_for_read(env).await?;
+    let shipped = shipped_board_archive()?.row(row)?;
+    let (value, source) = match db.board_archive().await?.row(row)? {
+        Some(declared) => (Some(declared), Some(format!("settings:{key}"))),
+        None if !common::settings_db_exists(env)? => (shipped.clone(), Some("shipped".to_owned())),
+        None => (None, None),
+    };
+    let field = shipped
+        .as_ref()
+        .and_then(Json::as_object)
+        .and_then(|o| o.keys().next().cloned())
+        .with_context(|| format!("the shipped `{key}` row has no field"))?;
+    let value = value.and_then(|v| v.get(&field).cloned());
+    Ok(RowEntry {
+        key: key.to_owned(),
+        fields: vec![FieldEntry {
+            key: format!("{key}.{field}"),
+            value,
             source,
         }],
     })

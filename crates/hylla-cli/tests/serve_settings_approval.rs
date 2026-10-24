@@ -382,6 +382,91 @@ async fn one_request_changes_several_settings_all_or_nothing() {
     serve.finish();
 }
 
+/// The board archive settings ask like every other setting, over the real
+/// serve: the call writes nothing and the person reads each row by its
+/// Settings name, "never" and "off" in words; the yes applies exactly what
+/// was asked. A zero is refused before anything is asked, naming the row.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_board_archive_settings_wait_for_the_persons_yes_and_a_zero_names_its_row() {
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let fixture = Fixture::new(&sink);
+    let settings = fixture.settings().await;
+    let before = settings.board_archive().await.expect("read");
+    assert_eq!(
+        before,
+        hylla_settings::shipped_board_archive().expect("shipped"),
+        "every host seeds the shipped rows"
+    );
+    let mut serve = Serve::spawn(fixture.path());
+
+    let refused = serve.call(
+        "hylla_settings_board_archive_set",
+        json!({"auto_archive_days": 0}),
+    );
+    let said = refused.to_string();
+    assert!(
+        said.contains(hylla_settings::BOARD_DONE_AUTO_ARCHIVE_DAYS_KEY),
+        "{refused}"
+    );
+    assert!(refused.get("error").is_some() || refused["result"]["isError"] == json!(true));
+
+    let request = waiting(&serve.call(
+        "hylla_settings_board_archive_set",
+        json!({"auto_archive_notice": true, "auto_delete_days": "never",
+               "size_notice_cards": 500}),
+    ));
+    assert_eq!(
+        settings.board_archive().await.expect("read"),
+        before,
+        "nothing changes before the yes"
+    );
+    let words: Vec<(String, String)> = request.body["changes_in_words"]
+        .as_array()
+        .expect("changes in words")
+        .iter()
+        .map(|c| {
+            (
+                c["name"].as_str().unwrap_or_default().to_owned(),
+                c["to"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        words,
+        [
+            ("Delete archived cards after".to_owned(), "Never".to_owned()),
+            (
+                "Notice when the archive holds".to_owned(),
+                "500 cards".to_owned()
+            ),
+            ("Notice when cards are archived".to_owned(), "On".to_owned()),
+        ],
+        "{}",
+        request.body
+    );
+    decide(fixture.path(), &request, CardDecision::Approve, "")
+        .await
+        .expect("approve");
+    let after = settings.board_archive().await.expect("read");
+    assert_eq!(
+        after,
+        hylla_settings::BoardArchive {
+            auto_archive_notice: Some(hylla_settings::DoneAutoArchiveNotice { on: true }),
+            auto_delete_days: Some(hylla_settings::ArchiveAutoDelete {
+                days: hylla_settings::DeleteAfter::Never
+            }),
+            size_notice: Some(hylla_settings::ArchiveSizeNotice {
+                cards: hylla_settings::SizeThreshold::Cards(500)
+            }),
+            ..before
+        },
+        "the yes applied exactly what was asked"
+    );
+    serve.next_event();
+    serve.finish();
+}
+
 /// The Pairing row's listen address, as the desktop reads it.
 async fn listen(settings: &SettingsDb) -> Option<String> {
     settings

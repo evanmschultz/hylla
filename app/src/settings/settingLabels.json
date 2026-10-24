@@ -15,6 +15,34 @@
       "tab": "board",
       "value": "days"
     },
+    "boardAutoArchiveDays": {
+      "key": "board.done.auto_archive_days",
+      "field": "value.days",
+      "name": "Archive done cards after",
+      "tab": "board",
+      "value": "days"
+    },
+    "boardAutoArchiveNotice": {
+      "key": "board.done.auto_archive_notice",
+      "field": "value.on",
+      "name": "Notice when cards are archived",
+      "tab": "board",
+      "value": "on_off"
+    },
+    "boardArchiveDeleteDays": {
+      "key": "board.archive.auto_delete_days",
+      "field": "value.days",
+      "name": "Delete archived cards after",
+      "tab": "board",
+      "value": "days"
+    },
+    "boardArchiveSizeNotice": {
+      "key": "board.archive.size_notice",
+      "field": "value.cards",
+      "name": "Notice when the archive holds",
+      "tab": "board",
+      "value": "cards"
+    },
     "boardSearchOn": {
       "key": "board.search",
       "field": "value.embeddings",

@@ -2786,6 +2786,8 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_board_session_remove,
         settings_cmds::hylla_board_sessions_get,
         settings_cmds::hylla_board_sessions_set,
+        settings_cmds::hylla_board_archive_get,
+        settings_cmds::hylla_board_archive_set,
         settings_cmds::hylla_board_tag,
         settings_cmds::hylla_workflow_upsert,
         settings_cmds::hylla_workflow_list,

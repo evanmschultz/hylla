@@ -375,6 +375,8 @@ pub fn router(state: RouterState) -> Router {
         .route("/board_session_remove", post(board_session_remove_route))
         .route("/board_sessions", get(board_sessions_get))
         .route("/board_sessions_set", post(board_sessions_set))
+        .route("/board_archive", get(board_archive_get))
+        .route("/board_archive_set", post(board_archive_set))
         .route("/board_tag", post(board_tag_route))
         .with_state(state)
 }
@@ -1026,6 +1028,27 @@ async fn board_sessions_set(
     let _write = state.settings_write.lock().await;
     Ok(Json(
         crate::board_control::board_sessions_set(&state.settings, &req).await?,
+    ))
+}
+
+/// `GET /board_archive`: the four board archive rows, each `null` when it is
+/// not declared.
+async fn board_archive_get(
+    State(state): State<RouterState>,
+) -> Result<Json<serde_json::Value>, SettingsHttpError> {
+    let archive = state.settings.board_archive().await?;
+    Ok(Json(serde_json::json!({ "archive": archive })))
+}
+
+/// `POST /board_archive_set { <rows to change> }`: a refused row is a 400
+/// naming its key, before any write; the answer is all four rows read back.
+async fn board_archive_set(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<hylla_settings::BoardArchiveChange>,
+) -> Result<Json<hylla_settings::BoardArchive>, SettingsHttpError> {
+    let _write = state.settings_write.lock().await;
+    Ok(Json(
+        crate::board_control::board_archive_set(&state.settings, &req).await?,
     ))
 }
 
@@ -1943,6 +1966,9 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::InvalidBoardNames { .. }
                     // A recipient-picker window of no days.
                     | SettingsError::InvalidBoardSessions { .. }
+                    // A board archive row of no days or no cards, or not its
+                    // shape; the refusal names the row.
+                    | SettingsError::InvalidBoardArchive { .. }
                     // A thresholds row with a missing field, a blank model or
                     // a score outside 0 to 1.
                     | SettingsError::InvalidConceptAnalogyPolicy { .. }
@@ -4291,6 +4317,80 @@ mod tests {
             settings.board_identity("planner").await.expect("read"),
             None
         );
+    }
+
+    /// The devserver reads and sets the four board archive rows as the
+    /// Settings window does: absent rows read as `null`, one row is set
+    /// without touching the rest, and a zero is a 400 naming the row's key,
+    /// with nothing written.
+    #[tokio::test]
+    async fn board_archive_routes_read_set_and_refuse_a_zero_by_its_key() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let state = RouterState::new(api, settings.clone(), empty_work().await)
+            .await
+            .expect("state");
+        let app = router(state);
+        let body = |r: Response| async move {
+            let status = r.status();
+            let bytes = axum::body::to_bytes(r.into_body(), 64 * 1024)
+                .await
+                .expect("body");
+            (status, String::from_utf8_lossy(&bytes).into_owned())
+        };
+        let post = |json: &'static str| {
+            oneshot(
+                app.clone(),
+                axum::http::Request::post("/board_archive_set")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json))
+                    .expect("request"),
+            )
+        };
+        let get = || {
+            oneshot(
+                app.clone(),
+                axum::http::Request::get("/board_archive")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+        };
+        let json = |s: &str| serde_json::from_str::<serde_json::Value>(s).expect("json");
+
+        let (status, said) = body(get().await.expect("infallible")).await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+        assert_eq!(
+            json(&said),
+            serde_json::json!({"archive": {
+                "auto_archive_days": null, "auto_archive_notice": null,
+                "auto_delete_days": null, "size_notice": null,
+            }})
+        );
+        settings.seed_default_board_archive().await.expect("seed");
+        let (status, said) = body(
+            post(r#"{"auto_delete_days":{"days":"never"}}"#)
+                .await
+                .expect("infallible"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+        let set = serde_json::json!({
+            "auto_archive_days": {"days": 7}, "auto_archive_notice": {"on": false},
+            "auto_delete_days": {"days": "never"}, "size_notice": {"cards": "off"},
+        });
+        assert_eq!(json(&said), set);
+        let (status, said) = body(
+            post(r#"{"size_notice":{"cards":0}}"#)
+                .await
+                .expect("infallible"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{said}");
+        assert!(said.contains("board.archive.size_notice"), "{said}");
+        let (_, said) = body(get().await.expect("infallible")).await;
+        assert_eq!(json(&said), serde_json::json!({ "archive": set }));
     }
 
     /// The board search routes: a keyword search answers, vector is refused

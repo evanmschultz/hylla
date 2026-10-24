@@ -33,6 +33,7 @@ mod artifact_root;
 mod artifact_type;
 mod attachment_folders;
 mod attachment_limits;
+mod board_archive;
 mod board_claim;
 mod board_control;
 mod board_names;
@@ -99,6 +100,12 @@ pub use attachment_folders::{
     OPEN_PROJECT_KEY, attachment_folder_key, shipped_attachment_folder_default,
 };
 pub use attachment_limits::{ATTACHMENT_LIMITS_KEY, AttachmentLimits, shipped_attachment_limits};
+pub use board_archive::{
+    ArchiveAutoDelete, ArchiveSizeNotice, BOARD_ARCHIVE_AUTO_DELETE_DAYS_KEY,
+    BOARD_ARCHIVE_SIZE_NOTICE_KEY, BOARD_DONE_AUTO_ARCHIVE_DAYS_KEY,
+    BOARD_DONE_AUTO_ARCHIVE_NOTICE_KEY, BoardArchive, BoardArchiveChange, BoardArchiveRow,
+    DeleteAfter, DoneAutoArchive, DoneAutoArchiveNotice, SizeThreshold, shipped_board_archive,
+};
 pub use board_claim::{
     BoardNameClaim, BoardNameClaimError, BoardNameHold, BoardNameHolder, claim_board_name,
     hold_free_board_name,
