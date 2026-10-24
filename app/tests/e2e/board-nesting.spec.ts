@@ -1,4 +1,5 @@
 import {
+  type APIResponse,
   expect,
   type Page,
   type Route,
@@ -275,6 +276,24 @@ test.describe("sub-cards (live devserver)", () => {
  * meets. Each case once failed or could fail; each stays as a test.
  */
 test.describe("sub-cards under stress (live devserver)", () => {
+  /**
+   * Whether a board read's answer holds card `id` under card `parent`: some
+   * object in it names `id` as its own id and `parent` in one of its fields.
+   */
+  function showsUnder(answer: unknown, id: string, parent: string): boolean {
+    if (Array.isArray(answer))
+      return answer.some((a) => showsUnder(a, id, parent));
+    if (answer === null || typeof answer !== "object") return false;
+    const fields = Object.entries(answer as Record<string, unknown>);
+    const own = fields.some(
+      ([k, v]) =>
+        (k === "id" || k === "card_id" || k === "node_id") && v === id,
+    );
+    if (own && fields.some(([k, v]) => k.includes("parent") && v === parent))
+      return true;
+    return fields.some(([, v]) => showsUnder(v, id, parent));
+  }
+
   /** `n` cards, each under the one before, the first under none. */
   function chain(info: TestInfo, n: number) {
     const stamp = ownStamp(info);
@@ -453,6 +472,72 @@ test.describe("sub-cards under stress (live devserver)", () => {
     await expect(
       page.locator(`[data-board-tile="${q.id}"] [data-sub-card-id]`),
     ).toHaveCount(0);
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("a board read that left before the last change lands after it: the next change still goes through", async ({
+    page,
+  }, info) => {
+    const errors = collectBrowserErrors(page);
+    const p = ownCard(info, "late-p", {
+      column: "ready",
+      title: "Late parent",
+      body: "A card made by board-nesting.spec.ts.",
+    });
+    const q = ownCard(info, "late-q", {
+      column: "done",
+      title: "Late other",
+      body: "A card made by board-nesting.spec.ts.",
+    });
+    const kid = ownCard(info, "late-kid", {
+      column: "backlog",
+      title: "Late kid",
+      body: "A card made by board-nesting.spec.ts.",
+    });
+    await page.goto(KANBAN_URL);
+    await page.locator(`[data-board-card-id="${kid.id}"]`).click({
+      timeout: 30_000,
+    });
+    const detail = page.getByTestId("kanban-card-detail");
+    const status = page.getByTestId("kanban-answer-status");
+    const thread = detail.getByTestId("kanban-card-body");
+    const attach = async (to: { id: string; title: string }) => {
+      await pickCardAction(page, detail, "Put under a card…");
+      const pick = page.getByTestId("kanban-card-parent-pick");
+      await pick.getByLabel("Find a card").fill(to.title);
+      await pick.locator(`[data-parent-choice="${to.id}"]`).click();
+      await expect(status).toHaveText(`Put under “${to.title}”.`);
+    };
+    // The open card is read whole after each change, and those reads run side
+    // by side. The first whole read that shows the kid under P is answered at
+    // once and held, so it lands after the read the take-out starts.
+    const held: { route: Route; answer: APIResponse }[] = [];
+    let holding = true;
+    await page.route(backendRoute("/kanban_card\\?"), async (route) => {
+      const answer = await route.fetch();
+      if (holding && showsUnder(await answer.json(), kid.id, p.id)) {
+        holding = false;
+        held.push({ route, answer });
+      } else await route.fulfill({ response: answer });
+    });
+    await attach(p);
+    await expect.poll(() => held.length, { timeout: 30_000 }).toBe(1);
+    await pickCardAction(page, detail, `Take out from under “${p.title}”`);
+    await expect(status).toHaveText(`Taken out from under “${p.title}”.`);
+    // The take-out's own whole read lands first, then the one from before it.
+    await expect
+      .poll(() => thread.textContent(), { timeout: 30_000 })
+      .toContain(`Taken out from under “${p.title}”`);
+    for (const h of held) {
+      const landed = page.waitForResponse(
+        (r) => r.url() === h.route.request().url(),
+      );
+      await h.route.fulfill({ response: h.answer });
+      await landed;
+    }
+    await attach(q);
+    await expect(page.getByTestId("kanban-card-actions-error")).toHaveCount(0);
+    await page.unrouteAll({ behavior: "ignoreErrors" });
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 

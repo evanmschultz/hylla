@@ -96,6 +96,11 @@ type Watcher = {
 
 type WholeCard = KanbanFreeCard | KanbanCard;
 
+/** Which state of a card a read holds: a board card's version, a run card's last write. */
+function stamp(c: WholeCard): string {
+  return "version" in c ? `version ${c.version}` : `write ${c.updated_seq}`;
+}
+
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -159,6 +164,8 @@ export class BoardReader {
   private readonly held = new Map<string, number>();
   /** Whole cards, threads and all, for the cards held open. */
   private readonly whole = new Map<string, WholeCard>();
+  /** How many whole reads of each held card were asked for. */
+  private readonly wholeAsked = new Map<string, number>();
   private unlink: (() => void) | null = null;
 
   constructor(client: HyllaClient, store: BoardCopyStore | null = null) {
@@ -275,13 +282,19 @@ export class BoardReader {
     for (const w of this.watchers.values()) w.onState(next);
   }
 
-  /** The board from the copy, with the threads of cards held open laid in. */
+  /**
+   * The board from the copy, with the threads of cards held open laid in. A
+   * whole read of another version than the copy's is not laid in: the copy
+   * is newer, and the read its change started is on its way.
+   */
   private shown(copy: BoardCopy): KanbanBoard {
     const board = boardOf(copy);
     if (this.whole.size === 0) return board;
     const lay = <T extends WholeCard>(c: T): T => {
       const w = this.whole.get(c.id) as T | undefined;
-      return w === undefined ? c : { ...w, position: c.position };
+      return w === undefined || stamp(w) !== stamp(c)
+        ? c
+        : { ...w, position: c.position };
     };
     return {
       ...board,
@@ -290,12 +303,18 @@ export class BoardReader {
     };
   }
 
-  /** Reads card `id` whole and lays it into the board shown. */
+  /**
+   * Reads card `id` whole and lays it into the board shown. Reads run side by
+   * side, so only the answer to the last one asked for is kept: an earlier
+   * one landing after it is older.
+   */
   private async readWhole(id: string): Promise<void> {
+    const asked = (this.wholeAsked.get(id) ?? 0) + 1;
+    this.wholeAsked.set(id, asked);
     try {
       const read = await this.client.kanbanCard(id);
       const card = read.free_card ?? read.card;
-      if (!this.held.has(id)) return;
+      if (!this.held.has(id) || this.wholeAsked.get(id) !== asked) return;
       if (card === null) this.whole.delete(id);
       else this.whole.set(id, card);
       if (this.copy !== null) {

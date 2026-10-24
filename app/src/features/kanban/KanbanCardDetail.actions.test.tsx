@@ -183,6 +183,96 @@ describe("the card actions control", () => {
     expect(onMoved).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps its last move when a board read that holds only the earlier one lands after it", async () => {
+    let version = 1;
+    desktop.hylla_card_move = (args) => {
+      const { request } = args as { request: { column: string } };
+      version += 1;
+      return {
+        card_id: ID,
+        version: `v${version}`,
+        column: request.column,
+        archived: false,
+      };
+    };
+    const { view } = open();
+
+    await pick("Move right to Done");
+    await waitFor(() => expect(status()).toBe("In Done"));
+    await pick("Move left to Waiting on you");
+    await waitFor(() => expect(status()).toBe("In Waiting on you"));
+    // A board read sent between the two moves lands now: it holds the first
+    // move only, at the version that move left.
+    view.rerender(
+      <KanbanCardDetail
+        card={{ ...boardCard(), version: "v2", column: "done" }}
+        columns={COLUMNS}
+        client={createHyllaClient({ transport: { kind: "tauri" } })}
+        onAnswered={vi.fn()}
+        onClose={vi.fn()}
+        onDeleted={vi.fn()}
+        onArchived={vi.fn()}
+        onMoved={vi.fn()}
+      />,
+    );
+    expect(status()).toBe("In Waiting on you");
+    await pick("Move right to Done");
+    await waitFor(() => expect(status()).toBe("In Done"));
+    expect(sent.map((s) => s.args)).toEqual([
+      { request: { card_id: ID, card_version: "v1", column: "done" } },
+      {
+        request: {
+          card_id: ID,
+          card_version: "v2",
+          column: "waiting_on_human",
+        },
+      },
+      { request: { card_id: ID, card_version: "v3", column: "done" } },
+    ]);
+  });
+
+  it("shows the board's card once the board holds the last move, or once another writer changed it", async () => {
+    let version = 1;
+    desktop.hylla_card_move = (args) => {
+      const { request } = args as { request: { column: string } };
+      version += 1;
+      return {
+        card_id: ID,
+        version: `v${version}`,
+        column: request.column,
+        archived: false,
+      };
+    };
+    const { view } = open();
+    const show = (card: KanbanFreeCard) =>
+      view.rerender(
+        <KanbanCardDetail
+          card={card}
+          columns={COLUMNS}
+          client={createHyllaClient({ transport: { kind: "tauri" } })}
+          onAnswered={vi.fn()}
+          onClose={vi.fn()}
+          onDeleted={vi.fn()}
+          onArchived={vi.fn()}
+          onMoved={vi.fn()}
+        />,
+      );
+
+    await pick("Move right to Done");
+    await waitFor(() => expect(status()).toBe("In Done"));
+    await pick("Move left to Waiting on you");
+    await waitFor(() => expect(status()).toBe("In Waiting on you"));
+    show({ ...boardCard(), version: "v3", column: "waiting_on_human" });
+    expect(status()).toBe("In Waiting on you");
+    // Another writer moved it to Backlog since: its version is none of ours.
+    show({ ...boardCard(), version: "v9", column: "backlog" });
+    expect(status()).toBe("In Backlog");
+    await pick("Move right to Waiting on you");
+    expect(sent[sent.length - 1]?.args).toEqual({
+      request: { card_id: ID, card_version: "v9", column: "waiting_on_human" },
+    });
+  });
+
   it("moves to any declared column by name, and offers the end columns no further step", async () => {
     desktop.hylla_card_move = () => ({
       card_id: ID,
