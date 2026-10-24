@@ -234,8 +234,8 @@ describe("putting a card under another", () => {
   });
 });
 
-describe("the card's whole tree", () => {
-  it("lists every card under it at any depth, each opening that card (DL-684 item 6)", () => {
+describe("the card's immediate sub-cards", () => {
+  it("lists only its own children, each opening that card", () => {
     const p = card("p", "ready");
     const x = card("x", "done", "p");
     const g = card("g", "ready", "x");
@@ -245,25 +245,19 @@ describe("the card's whole tree", () => {
     const tree = screen.getByRole("list", { name: "Sub-cards of Card p" });
     const names = (list: HTMLElement) =>
       within(list)
-        .getAllByRole("button")
+        .getAllByRole("button", { name: /^Open / })
         .map((b) => b.getAttribute("aria-label"));
     expect(names(tree)).toEqual([
       "Open Card x, in Done",
-      "Open Card g, in Ready",
-      "Open Card gg, in Done",
       "Open Card y, in Ready",
     ]);
-    // Each level is its own list, inside the row above it.
-    const underX = screen.getByRole("list", { name: "Sub-cards of Card x" });
-    expect(tree.contains(underX)).toBe(true);
-    expect(names(underX)).toEqual([
-      "Open Card g, in Ready",
-      "Open Card gg, in Done",
-    ]);
+    expect(
+      screen.queryByRole("list", { name: "Sub-cards of Card x" }),
+    ).toBeNull();
     fireEvent.click(
-      screen.getByRole("button", { name: "Open Card gg, in Done" }),
+      screen.getByRole("button", { name: "Open Card x, in Done" }),
     );
-    expect(pendingQuestion()).toMatchObject({ id: gg.id, what: "card" });
+    expect(pendingQuestion()).toMatchObject({ id: x.id, what: "card" });
   });
 
   it("shows no tree for a card with no sub-cards", () => {

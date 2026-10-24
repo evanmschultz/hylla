@@ -20,6 +20,70 @@ use crate::util;
 use crate::vocab::row_to_column_decl;
 use crate::{BoardColumnDecl, SealDriverError, SettingsDb, SettingsError};
 
+/// Applied defaults and unavailable colour declarations retained for host warnings.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct BoardColumnColourSeedReport {
+    /// Columns assigned their shipped colour.
+    pub updated: usize,
+    /// Column names and validation failures for defaults not applied.
+    pub skipped: Vec<(String, String)>,
+}
+
+impl SettingsDb {
+    /// Fills only never-seeded, uncoloured columns; later edits and removals stay put.
+    ///
+    /// # Errors
+    /// Malformed shipped data, timestamp or database failures.
+    pub async fn seed_default_board_column_colours(
+        &self,
+    ) -> Result<BoardColumnColourSeedReport, SettingsError> {
+        let colours: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(include_str!("../seed/board_column_colours.json"))?;
+        for (name, colour) in &colours {
+            checked_name("column", name)?;
+            checked_name("colour", colour)?;
+        }
+        let now = util::now_rfc3339()?;
+        self.conn().with_conn(move |conn| {
+            let tx = crate::migrate::begin_migration_tx(conn)?;
+            let mut report = BoardColumnColourSeedReport::default();
+            let mut rows = Vec::new();
+            for (name, colour) in colours {
+                if crate::seed::seed_record(&tx, "board_column_colours", &name)?.is_some() {
+                    continue;
+                }
+                match column_on(&tx, &name) {
+                    Ok(column) if column.colour.is_none() => {}
+                    Ok(_) | Err(SettingsError::UnknownBoardDeclaration { .. }) => {
+                        crate::seed::insert_record(&tx, "board_column_colours", &name, None, &now)?;
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
+                match offered_colour(&tx, Some(&colour)) {
+                    Ok(()) => {}
+                    Err(error @ SettingsError::UnknownBoardDeclaration { .. }) => {
+                        report.skipped.push((name, error.to_string()));
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
+                rows.push(crate::seed::SeedRow {
+                    key: name.clone(),
+                    params: vec![crate::db::Value::Text(name), crate::db::Value::Text(colour)],
+                });
+            }
+            report.updated = crate::seed::seed_rows(
+                &tx, "board_column_colours",
+                "UPDATE workflow_board_columns SET colour = ?2 WHERE name = ?1 AND colour IS NULL",
+                rows, &now,
+            )?;
+            crate::migrate::commit_migration_tx(tx)?;
+            Ok(report)
+        }).await
+    }
+}
+
 /// The `settings` key holding [`ArchivedLane`].
 pub const BOARD_ARCHIVED_LANE_KEY: &str = "board.archived_lane";
 
@@ -731,6 +795,155 @@ mod tests {
 
     fn names(columns: &[BoardColumnDecl]) -> Vec<&str> {
         columns.iter().map(|c| c.name.as_str()).collect()
+    }
+
+    #[tokio::test]
+    async fn current_file_gets_colours_without_overwriting_an_existing_choice() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        let db = SettingsDb::open(&path).await.expect("open current file");
+        db.board_column_set_colour("running", Some("teal"))
+            .await
+            .expect("existing choice");
+        drop(db);
+        let db = SettingsDb::open(&path).await.expect("reopen current file");
+        db.seed_default_board_column_colours()
+            .await
+            .expect("seed existing file");
+        let columns = db.vocab_column_list(None).await.expect("columns").items;
+        assert_eq!(
+            columns
+                .iter()
+                .find(|c| c.name == "ready")
+                .unwrap()
+                .colour
+                .as_deref(),
+            Some("blue")
+        );
+        assert_eq!(
+            columns
+                .iter()
+                .find(|c| c.name == "running")
+                .unwrap()
+                .colour
+                .as_deref(),
+            Some("teal")
+        );
+    }
+
+    #[tokio::test]
+    async fn current_file_with_a_removed_colour_keeps_startup_available() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        let db = SettingsDb::open(&path).await.expect("open current file");
+        db.board_colour_remove("orange")
+            .await
+            .expect("remove unused colour");
+        drop(db);
+        let db = SettingsDb::open(&path).await.expect("reopen current file");
+        let report = db
+            .seed_default_board_column_colours()
+            .await
+            .expect("seed without missing colour");
+        assert_eq!(report.skipped.len(), 1);
+        assert_eq!(report.skipped[0].0, "running");
+        assert!(report.skipped[0].1.contains("orange"), "{report:?}");
+        let columns = db.vocab_column_list(None).await.expect("columns").items;
+        assert!(
+            columns
+                .iter()
+                .find(|c| c.name == "running")
+                .unwrap()
+                .colour
+                .is_none()
+        );
+        assert_eq!(
+            columns
+                .iter()
+                .find(|c| c.name == "ready")
+                .unwrap()
+                .colour
+                .as_deref(),
+            Some("blue")
+        );
+        assert!(
+            db.board_column_set_colour("running", Some("orange"))
+                .await
+                .is_err()
+        );
+        db.board_colour_add("orange")
+            .await
+            .expect("offer colour again");
+        let recovered = db
+            .seed_default_board_column_colours()
+            .await
+            .expect("retry skipped default");
+        assert!(recovered.skipped.is_empty());
+        assert_eq!(recovered.updated, 1);
+        let columns = db.vocab_column_list(None).await.expect("columns").items;
+        assert_eq!(
+            columns
+                .iter()
+                .find(|c| c.name == "running")
+                .unwrap()
+                .colour
+                .as_deref(),
+            Some("orange")
+        );
+    }
+
+    #[tokio::test]
+    async fn shipped_state_colours_are_editable_declarations() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_board_column_colours().await.expect("seed");
+        let columns = db.vocab_column_list(None).await.expect("columns").items;
+        for (name, colour) in [
+            ("backlog", "grey"),
+            ("ready", "blue"),
+            ("running", "orange"),
+            ("blocked", "red"),
+            ("waiting_on_human", "purple"),
+            ("done", "green"),
+        ] {
+            let column = columns
+                .iter()
+                .find(|c| c.name == name)
+                .expect("declared column");
+            assert_eq!(column.colour.as_deref(), Some(colour), "{name}");
+        }
+        db.board_column_set_colour("running", Some("teal"))
+            .await
+            .expect("edit colour");
+        db.board_column_set_colour("ready", None)
+            .await
+            .expect("clear colour");
+        assert_eq!(
+            db.seed_default_board_column_colours()
+                .await
+                .expect("reseed")
+                .updated,
+            0
+        );
+        let columns = db.vocab_column_list(None).await.expect("columns").items;
+        assert_eq!(
+            columns
+                .iter()
+                .find(|c| c.name == "running")
+                .unwrap()
+                .colour
+                .as_deref(),
+            Some("teal")
+        );
+        assert!(
+            columns
+                .iter()
+                .find(|c| c.name == "ready")
+                .unwrap()
+                .colour
+                .is_none()
+        );
     }
 
     /// The shipped board: nine columns ending in a private Drafts, nine

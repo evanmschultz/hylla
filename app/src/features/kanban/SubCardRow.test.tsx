@@ -1,0 +1,188 @@
+// @vitest-environment jsdom
+
+import { fieldDraftKey, writeFieldDraft } from "@/lib/fieldDraft";
+import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
+import type { KanbanFreeCard } from "@/lib/hylla";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { SubCardRow } from "./SubCardRow";
+
+beforeEach(() => {
+  stubDraftStorage();
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+const card = {
+  id: "row",
+  title: "A nested card",
+  column: "ready",
+  author: "builder",
+  questions: [],
+} as unknown as KanbanFreeCard;
+const columns = [
+  { name: "ready", label: "Ready", position: 0, colour: "blue" },
+];
+it("starts collapsed and remembers expansion on this device after remount", () => {
+  const props = { card, columns, title: card.title, onOpen: vi.fn() };
+  const first = render(
+    <SubCardRow {...props}>
+      <p>Expanded marks</p>
+    </SubCardRow>,
+  );
+  expect(screen.queryByText("Expanded marks")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Expand A nested card" }));
+  expect(screen.getByText("Expanded marks")).toBeTruthy();
+  expect(
+    localStorage.getItem(
+      `hylla:sub-card-expanded:${encodeURIComponent(card.id)}`,
+    ),
+  ).toBe("true");
+  expect(
+    screen
+      .getByRole("button", { name: "Collapse A nested card" })
+      .getAttribute("aria-expanded"),
+  ).toBe("true");
+  first.unmount();
+  render(
+    <SubCardRow {...props}>
+      <p>Expanded marks</p>
+    </SubCardRow>,
+  );
+  expect(screen.getByText("Expanded marks")).toBeTruthy();
+});
+it("keeps open questions and answer drafts visible while collapsed", () => {
+  const asking = {
+    ...card,
+    questions: [{ id: "q", answers: [] }],
+  } as unknown as KanbanFreeCard;
+  writeFieldDraft(
+    fieldDraftKey("board-answer", card.id, "q"),
+    "Keep this answer",
+  );
+  render(
+    <SubCardRow
+      card={asking}
+      columns={columns}
+      title={card.title}
+      onOpen={vi.fn()}
+    />,
+  );
+  expect(screen.getByText("1 open question · Unsent draft")).toBeTruthy();
+  expect(
+    screen
+      .getByRole("button", { name: "Expand A nested card" })
+      .getAttribute("aria-expanded"),
+  ).toBe("false");
+});
+it("retains comment-only drafts and reports unavailable draft storage", () => {
+  writeFieldDraft(fieldDraftKey("board-comment", card.id), "Keep this comment");
+  const view = render(
+    <SubCardRow
+      card={card}
+      columns={columns}
+      title={card.title}
+      onOpen={vi.fn()}
+    />,
+  );
+  expect(screen.getByText("Unsent draft")).toBeTruthy();
+  view.unmount();
+  vi.stubGlobal("localStorage", {
+    getItem: () => {
+      throw new Error("unavailable");
+    },
+    get length() {
+      throw new Error("unavailable");
+    },
+  });
+  render(
+    <SubCardRow
+      card={card}
+      columns={columns}
+      title={card.title}
+      onOpen={vi.fn()}
+    />,
+  );
+  expect(screen.getByText("Draft status unavailable")).toBeTruthy();
+  expect(
+    screen
+      .getByRole("button", { name: "Expand A nested card" })
+      .getAttribute("aria-expanded"),
+  ).toBe("false");
+});
+it("reports a failed collapse save without hiding the open control", () => {
+  vi.stubGlobal("localStorage", {
+    getItem: () => null,
+    length: 0,
+    setItem: () => {
+      throw new Error("full");
+    },
+  });
+  render(
+    <SubCardRow
+      card={card}
+      columns={columns}
+      title={card.title}
+      onOpen={vi.fn()}
+    />,
+  );
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Expand A nested card" }));
+  expect(screen.getByRole("alert").textContent).toContain("cannot remember");
+  expect(
+    screen.getByRole("button", { name: "Open A nested card" }),
+  ).toBeTruthy();
+});
+it("counts only unanswered questions and ignores blank drafts", () => {
+  writeFieldDraft(fieldDraftKey("board-comment", card.id), "  ");
+  writeFieldDraft(fieldDraftKey("board-answer", card.id, "blank"), "  ");
+  const asking = {
+    ...card,
+    questions: [
+      { id: "a", answers: [] },
+      { id: "b", answers: [] },
+      { id: "answered", answers: [{}] },
+    ],
+  } as unknown as KanbanFreeCard;
+  const view = render(
+    <SubCardRow
+      card={asking}
+      columns={columns}
+      title={card.title}
+      onOpen={vi.fn()}
+    />,
+  );
+  expect(screen.getByText("2 open questions")).toBeTruthy();
+  expect(screen.queryByText(/Unsent draft/)).toBeNull();
+  view.unmount();
+  writeFieldDraft(
+    fieldDraftKey("board-answer", card.id, "real"),
+    "A real answer",
+  );
+  render(
+    <SubCardRow
+      card={asking}
+      columns={columns}
+      title={card.title}
+      onOpen={vi.fn()}
+    />,
+  );
+  expect(screen.getByText("2 open questions · Unsent draft")).toBeTruthy();
+});
+it("opens the card independently of the expand button", () => {
+  const onOpen = vi.fn();
+  render(
+    <SubCardRow
+      card={card}
+      columns={columns}
+      title={card.title}
+      onOpen={onOpen}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Expand A nested card" }));
+  expect(onOpen).not.toHaveBeenCalled();
+  const open = screen.getByRole("button", { name: "Open A nested card" });
+  fireEvent.click(open);
+  expect(onOpen).toHaveBeenCalledWith(open);
+});

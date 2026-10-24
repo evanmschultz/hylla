@@ -104,8 +104,9 @@ pub use board_claim::{
     hold_free_board_name,
 };
 pub use board_control::{
-    ArchivedLane, BOARD_ARCHIVED_LANE_KEY, BOARD_SUB_CARDS_KEY, BoardColourDecl, BoardTagDecl,
-    BoardTags, ESCALATION_ENTRY_LABEL, SubCards, shown_column,
+    ArchivedLane, BOARD_ARCHIVED_LANE_KEY, BOARD_SUB_CARDS_KEY, BoardColourDecl,
+    BoardColumnColourSeedReport, BoardTagDecl, BoardTags, ESCALATION_ENTRY_LABEL, SubCards,
+    shown_column,
 };
 pub use board_names::{
     BOARD_ALIASES_KEY, BOARD_AUTHOR_KEY_PREFIX, BOARD_IDENTITY_KEY_PREFIX, BoardAliases,
