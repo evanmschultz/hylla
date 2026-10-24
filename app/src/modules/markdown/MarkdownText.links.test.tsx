@@ -109,4 +109,21 @@ describe("a Hylla link in card text", () => {
     expect(open).not.toHaveBeenCalled();
     expect(opened).toEqual([]);
   });
+
+  it("draws a script or file link as its words only, with nothing to press", async () => {
+    const open = vi.fn();
+    vi.stubGlobal("open", open);
+    const { container, opened } = shown(
+      "[run](javascript:alert(1)) and [disk](file:///etc/passwd)",
+    );
+    await screen.findByText("The end.");
+    const run = screen.getByText(/^run/);
+    const disk = screen.getByText(/^disk/);
+    expect(pressable(container)).toEqual([]);
+    fireEvent.click(run);
+    fireEvent.click(disk);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(open).not.toHaveBeenCalled();
+    expect(opened).toEqual([]);
+  });
 });

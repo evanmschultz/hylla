@@ -13,8 +13,8 @@ import {
   defaultRemarkPlugins,
   Streamdown,
 } from "streamdown";
-import { type LinkPreview, useLinkPreviewKeys } from "./linkSpace";
 import { ExternalLink } from "./ExternalLink";
+import { type LinkPreview, useLinkPreviewKeys } from "./linkSpace";
 
 /**
  * Complete Markdown as the app shows it: rendered once, not streamed, with

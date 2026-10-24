@@ -11,6 +11,30 @@ import { cn } from "@/lib/utils";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { type ComponentProps, useRef, useState } from "react";
 
+/**
+ * The schemes the opener's default URL scope grants, on the desktop and the
+ * phone alike. Any other href (a relative path, an anchor, a script or file
+ * URL) would only be refused by the OS hand-off, so it is never offered.
+ */
+const OPENABLE = new Map([
+  ["http:", "This link opens in your default browser."],
+  ["https:", "This link opens in your default browser."],
+  ["mailto:", "This link opens a new email in your mail app."],
+  // Phone on an iPhone; FaceTime on an iPad and a Mac.
+  ["tel:", "This link opens Phone or FaceTime to call this number."],
+]);
+
+/** What opening `href` does, or null when the opener may not open it. */
+function opensWith(href: string | undefined): string | null {
+  if (!href) return null;
+  try {
+    return OPENABLE.get(new URL(href).protocol) ?? null;
+  } catch {
+    // Not an absolute URL, so nothing the OS can open.
+    return null;
+  }
+}
+
 /** Native shells must hand links to the local OS, not a new embedded window. */
 export function ExternalLink({
   href,
@@ -23,15 +47,16 @@ export function ExternalLink({
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  if (!href) return <span>{children}</span>;
+  const opens = opensWith(href);
+  if (href === undefined || opens === null) return <span>{children}</span>;
+  const url = href;
 
   async function open() {
     setError(null);
     setBusy(true);
     try {
-      if (!href) throw new Error("The link has no destination.");
-      if (isTauriRuntime()) await openUrl(href);
-      else window.open(href, "_blank", "noopener,noreferrer");
+      if (isTauriRuntime()) await openUrl(url);
+      else window.open(url, "_blank", "noopener,noreferrer");
       setAsking(false);
     } catch (cause) {
       setError(String(cause));
@@ -46,9 +71,9 @@ export function ExternalLink({
       <button
         ref={trigger}
         type="button"
-        title={title ?? href}
+        title={title ?? url}
         className={cn(
-          "cursor-pointer text-primary underline underline-offset-4 [overflow-wrap:anywhere]",
+          "cursor-pointer rounded-sm text-primary underline underline-offset-4 [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-ring",
           className,
         )}
         onClick={(event) => {
@@ -75,10 +100,8 @@ export function ExternalLink({
           }}
         >
           <DialogTitle>Open external link?</DialogTitle>
-          <DialogDescription>
-            This link opens in your default browser.
-          </DialogDescription>
-          <p className="break-all text-body">{href}</p>
+          <DialogDescription>{opens}</DialogDescription>
+          <p className="break-all text-body">{url}</p>
           {error && (
             <p role="alert" className="text-destructive">
               Could not open link: {error}
@@ -89,7 +112,7 @@ export function ExternalLink({
               variant="outline"
               onClick={() => {
                 void navigator.clipboard
-                  .writeText(href)
+                  .writeText(url)
                   .catch((cause) => setError(String(cause)));
               }}
             >

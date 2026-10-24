@@ -49,6 +49,15 @@ fn boot<R: tauri::Runtime>(
     Ok(())
 }
 
+/// The phone's opener, with no click handler of its own in the webview. The
+/// plugin's default handler opens a `target=_blank` or Ctrl- or Shift-clicked
+/// link straight away, so the app's own confirm dialog would never be asked.
+fn opener<R: tauri::Runtime>() -> impl tauri::plugin::Plugin<R> {
+    tauri_plugin_opener::Builder::new()
+        .open_js_links_on_click(false)
+        .build()
+}
+
 /// The shipped app, built and not yet looping: the store plugin, the boot hook,
 /// the state every link command reads, and the handler list. [`run`] holds no
 /// composition of its own, so there is none for a test to miss and none that can
@@ -59,7 +68,7 @@ fn shipped<R: tauri::Runtime>(
 ) -> tauri::Result<tauri::App<R>> {
     builder
         .plugin(tauri_plugin_store::Builder::new().build())
-        .plugin(tauri_plugin_opener::init())
+        .plugin(opener())
         // A tapped push opens what an opened link opens, through the same route.
         .plugin(hylla_push::init(question_link::on_tapped))
         .setup(|app| boot(app.handle(), phone_lock::STORE))
@@ -217,20 +226,264 @@ mod tests {
             .expect("mock app")
     }
 
+    /// The OS hand-off at the end of the phone's opener, stood in for so that no
+    /// test opens anything on the host it runs on. It registers as the `opener`
+    /// plugin itself, so Tauri's ACL and the capability's scope reach it exactly
+    /// as they reach the real command. It decides each URL by the opener's own
+    /// rule (a deny wins; else an allow must match the URL by glob, with no
+    /// program named) and records each URL it lets through where the real
+    /// command would hand it to the OS.
+    mod os_edge {
+        use std::sync::Mutex;
+
+        use serde_json::Value;
+        use tauri::{
+            ipc::{CommandArg, CommandItem, CommandScope, GlobalScope, Invoke},
+            plugin::TauriPlugin,
+            scope::fs::Pattern,
+            test::MockRuntime,
+            Manager,
+        };
+
+        /// Each URL that got past the scope, in order.
+        #[derive(Default)]
+        pub(super) struct Reached(pub(super) Mutex<Vec<String>>);
+
+        /// The allow and deny entries Tauri resolved for the last call.
+        #[derive(Default)]
+        pub(super) struct Granted(pub(super) Mutex<(Vec<Value>, Vec<Value>)>);
+
+        /// An entry naming a program never matches here; the test's exact
+        /// check of the granted scope refuses any such entry.
+        fn matches(entry: &Value, url: &str, with: Option<&str>) -> bool {
+            let pattern = entry["url"].as_str().map(Pattern::new);
+            matches!(pattern, Some(Ok(p)) if p.matches(url))
+                && entry.get("app").is_none()
+                && with.is_none()
+        }
+
+        /// A scope entry exactly as the capability wrote it.
+        #[derive(Debug, serde::Deserialize)]
+        #[serde(transparent)]
+        pub(super) struct Entry(Value);
+
+        /// `open_url`'s arguments, read as the real command reads them. Written
+        /// by hand because `#[tauri::command]` takes the plugin's name from the
+        /// crate it is compiled in: here it would read the app's global scope,
+        /// not the opener's, and refuse every link.
+        fn open_url(invoke: &Invoke<MockRuntime>) -> Result<(), String> {
+            let item = |key| CommandItem {
+                plugin: Some("opener"),
+                name: "open_url",
+                key,
+                message: &invoke.message,
+                acl: &invoke.acl,
+            };
+            let failed = |e: tauri::ipc::InvokeError| e.0.to_string();
+            let command_scope =
+                CommandScope::<Entry>::from_command(item("command_scope")).map_err(failed)?;
+            let global_scope =
+                GlobalScope::<Entry>::from_command(item("global_scope")).map_err(failed)?;
+            let url = String::from_command(item("url")).map_err(failed)?;
+            let with = Option::<String>::from_command(item("with")).map_err(failed)?;
+            let webview = invoke.message.webview();
+            let allows: Vec<Value> = command_scope
+                .allows()
+                .iter()
+                .chain(global_scope.allows())
+                .map(|entry| entry.0.clone())
+                .collect();
+            let denies: Vec<Value> = command_scope
+                .denies()
+                .iter()
+                .chain(global_scope.denies())
+                .map(|entry| entry.0.clone())
+                .collect();
+            let allowed = !denies.iter().any(|e| matches(e, &url, with.as_deref()))
+                && allows.iter().any(|e| matches(e, &url, with.as_deref()));
+            // Named apart from the real command's refusal, so an answer always
+            // says which of the two gave it.
+            let refusal = format!(
+                "OS stand-in: not allowed to open url {url}; allows {allows:?}, denies {denies:?}"
+            );
+            *webview.state::<Granted>().0.lock().expect("granted") = (allows, denies);
+            if !allowed {
+                return Err(refusal);
+            }
+            webview
+                .state::<Reached>()
+                .0
+                .lock()
+                .expect("reached")
+                .push(url);
+            Ok(())
+        }
+
+        pub(super) fn plugin() -> TauriPlugin<MockRuntime> {
+            tauri::plugin::Builder::new("opener")
+                .invoke_handler(|invoke| {
+                    if invoke.message.command() != "open_url" {
+                        return false;
+                    }
+                    match open_url(&invoke) {
+                        Ok(()) => invoke.resolver.resolve(()),
+                        Err(refusal) => invoke.resolver.reject(refusal),
+                    }
+                    true
+                })
+                .build()
+        }
+    }
+
+    /// One opener call from the main window, through the shipped capability and
+    /// Tauri's own ACL.
+    fn opener_call(webview: &tauri::WebviewWindow<MockRuntime>, cmd: &str, body: Value) -> String {
+        let request = tauri::webview::InvokeRequest {
+            cmd: format!("plugin:opener|{cmd}"),
+            callback: tauri::ipc::CallbackFn(0),
+            error: tauri::ipc::CallbackFn(1),
+            url: "tauri://localhost".parse().expect("mock ipc url"),
+            body: tauri::ipc::InvokeBody::Json(body),
+            headers: Default::default(),
+            invoke_key: tauri::test::INVOKE_KEY.to_string(),
+        };
+        // The ACL says "not allowed", the opener's scope "Not allowed".
+        match tauri::test::get_ipc_response(webview, request) {
+            Ok(body) => format!("ok: {body:?}"),
+            Err(e) => format!("{e:?}").to_lowercase(),
+        }
+    }
+
+    /// A link tapped on the phone opens on the phone, and the phone's opener
+    /// takes web, mail and phone links only: no file, no script, no reveal.
+    /// No call here can reach the host's own opener: the shipped plugin gets
+    /// only bodies Tauri refuses before its command runs, and every URL goes to
+    /// the OS stand-in that replaces it.
     #[test]
-    fn external_links_have_the_local_opener() {
-        use tauri_plugin_opener::OpenerExt;
-        let _home = ScratchHome::new("external-links");
-        let app = shipped(mock_builder(), mock_context(noop_assets()))
-            .expect("shipped phone composition");
-        // Accessing managed plugin state fails if registration is missing.
-        let _opener = app.opener();
-        let capability: Value = serde_json::from_str(include_str!("../capabilities/mobile.json"))
-            .expect("mobile capability");
-        assert!(capability["permissions"]
-            .as_array()
-            .expect("permissions")
-            .contains(&json!("opener:default")));
+    fn the_phone_opener_takes_web_links_and_nothing_else() {
+        let _home = ScratchHome::new("opener-acl");
+        let mut context = tauri::generate_context!(test = true);
+        context.config_mut().identifier = "io.hylla.mobile.opener-acl-test".into();
+        let app = shipped(mock_builder(), context).expect("shipped phone composition");
+        let webview = match app.get_webview_window("main") {
+            Some(webview) => webview,
+            None => tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+                .build()
+                .expect("mock webview"),
+        };
+
+        // The shipped plugin is wired: `open_url` passes the ACL and fails at
+        // its missing argument, before its body runs.
+        let granted = opener_call(&webview, "open_url", json!({}));
+        assert!(
+            !granted.contains("not allowed") && granted.contains("url"),
+            "open_url is no longer granted to the phone: {granted}"
+        );
+        // Bodies with no path, so a command the ACL wrongly let through still
+        // stops at its missing argument and opens nothing.
+        for cmd in ["reveal_item_in_dir", "open_path"] {
+            let refused = opener_call(&webview, cmd, json!({}));
+            assert!(
+                refused.contains("not allowed"),
+                "the phone's opener grants {cmd}: {refused}"
+            );
+        }
+
+        app.manage(os_edge::Reached::default());
+        app.manage(os_edge::Granted::default());
+        app.handle()
+            .plugin(os_edge::plugin())
+            .expect("the OS stand-in takes the opener's place");
+        // Before any URL the scope grants: a body every scope refuses, answered
+        // by the stand-in's own words, proves the shipped command is gone.
+        let swapped = opener_call(
+            &webview,
+            "open_url",
+            json!({ "url": "hylla-acl-never://x", "with": "hylla-no-such-program" }),
+        );
+        assert!(
+            swapped.contains("os stand-in"),
+            "the shipped opener still answers: {swapped}"
+        );
+
+        let opens = [
+            "https://example.com/hylla",
+            "http://example.com/",
+            "mailto:someone@example.com",
+            "tel:+15550100",
+        ];
+        for url in opens {
+            let answer = opener_call(&webview, "open_url", json!({ "url": url }));
+            assert!(
+                answer.starts_with("ok"),
+                "the phone's opener refused {url}: {answer}"
+            );
+        }
+        for body in [
+            json!({ "url": "file:///hylla-opener-acl-probe" }),
+            json!({ "url": "javascript:alert(1)" }),
+            json!({ "url": "hylla://open" }),
+            json!({ "url": "data:text/html,hylla" }),
+            json!({ "url": "ftp://example.com/" }),
+            json!({ "url": "https://example.com/", "with": "Safari" }),
+        ] {
+            let refused = opener_call(&webview, "open_url", body.clone());
+            assert!(
+                refused.contains("not allowed"),
+                "the phone's opener would hand {body} to the OS: {refused}"
+            );
+        }
+        let reached = app.state::<os_edge::Reached>().0.lock().unwrap().clone();
+        assert_eq!(
+            reached, opens,
+            "only the four web, mail and phone links reach the OS"
+        );
+
+        // The whole scope the capability grants, so a widened entry fails here
+        // even for a URL no probe above names.
+        let (allows, denies) = app.state::<os_edge::Granted>().0.lock().unwrap().clone();
+        let mut allows: Vec<String> = allows.iter().map(Value::to_string).collect();
+        allows.sort();
+        assert_eq!(
+            allows,
+            [
+                r#"{"url":"http://*"}"#,
+                r#"{"url":"https://*"}"#,
+                r#"{"url":"mailto:*"}"#,
+                r#"{"url":"tel:*"}"#,
+            ],
+            "the phone's opener scope changed"
+        );
+        assert!(
+            denies.is_empty(),
+            "the phone's opener gained deny entries: {denies:?}"
+        );
+    }
+
+    /// No link on the phone opens without the app's confirm dialog. The
+    /// opener's own click handler is a script Tauri injects into every page
+    /// from the plugin's `initialization_script_2`; with one there, a
+    /// `target=_blank` or Ctrl- or Shift-clicked link opens with no dialog.
+    #[test]
+    fn the_phone_opener_injects_no_click_handler_into_the_webview() {
+        use tauri::plugin::Plugin;
+
+        // The plugin's default carries the handler, so this oracle can see one.
+        let default = tauri_plugin_opener::init::<MockRuntime>().initialization_script_2();
+        let handler = default.map(|s| s.script).unwrap_or_default();
+        assert!(
+            handler.contains("addEventListener(\"click\"")
+                && handler.contains("plugin:opener|open_url"),
+            "the opener's default no longer injects its click handler: {handler:?}"
+        );
+
+        let shipped = opener::<MockRuntime>();
+        assert_eq!(shipped.name(), "opener", "the phone ships another plugin");
+        let injected = shipped.initialization_script_2().map(|s| s.script);
+        assert_eq!(
+            injected, None,
+            "the phone's opener injects a click handler that skips the confirm dialog"
+        );
     }
 
     fn defaults(json: &str) -> HashMap<String, Value> {
