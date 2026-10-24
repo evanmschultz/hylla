@@ -292,7 +292,16 @@ keeps the slot; queue output and timeout errors name the PIDs with that slot fil
     to wait on what it checks.
 - Whether the recipe narrows a lane's e2e to its mapped specs (DL-602 item 1) is state: read
   `xtask/src/gate_map.rs` and the recipe below. Until it does, whoever runs the gate narrows by hand
-  and names it in the result. The tool suites have no re-run yet.
+  and names it in the result.
+- **A tool suite re-runs only when it writes a whole case report** (`lanetest.run_cases`); today
+  these are the four real-desktop suites (`lanes_declare`, `lanes_pair`, `lanes_click`,
+  `lanes_real_tier`). A case is a timeout only when it raised `lanetest.BoundExpired`, with no
+  other error under it, from a wait on the machine being slow (an app starting, a window or page
+  appearing, a server answering) and failed in no other way. Anything the case exists to prove is
+  a plain failure, even when it is checked by polling. `cargo xtask tool-suites --run` re-runs
+  such a case alone, by name, twice (`xtask/src/tool_suites.rs`). A failure outside any case, a
+  missing or partial report, or any other failed case is real. A suite that writes no report has
+  no re-run.
 - Every mapped e2e gate runs the warm-entry controls and expiry configs, locally and in hosted
   CI. They run whole, with no browser-project, spec-path or shard filter. The expiry check waits
   for the real **30-second** setup deadline; this cost is required, not an optional slow check.
@@ -465,8 +474,9 @@ export FILE_MODES_TEST_REQUIRED=1
 mkdir -p "$GATE_TARGET"; echo "GATE_TARGET=$GATE_TARGET CARGO_INCREMENTAL=$CARGO_INCREMENTAL CARGO_PROFILE_TEST_DEBUG=$CARGO_PROFILE_TEST_DEBUG PDFIUM_TEST_LIB_DIR=$PDFIUM_TEST_LIB_DIR"
 GATE_FAILURES=""
 GATE_SKIPS=""
-# This run's load-flake ledger (DL-600 items 2-3). The vitest, real-app and e2e steps re-run a test that only
-# timed out alone, twice, through `cargo xtask gate-flakes`; each one that passed both is written
+# This run's load-flake ledger (DL-600 items 2-3). The vitest, real-app, e2e and tool-suites steps re-run a test that only
+# timed out alone, twice (`cargo xtask gate-flakes`; `cargo xtask tool-suites --run` for the tool
+# suites); each one that passed both is written
 # here, and the verdict and the stamp name it.
 GATE_FLAKES="$GATE_TARGET/gate-flakes/$(date +%s)-$$"
 # The xtask the plan below builds. Each step logs the machine's load at its start and its end, read
@@ -552,7 +562,7 @@ runs foundation && step foundation env CARGO_TARGET_DIR="$GATE_TARGET" cargo xta
 # (`hylla-shared-app`), built only when main moved, for the pair suite's shared tier, which fails
 # under REQUIRE where that build is not current. One shared build per main commit, in this run's
 # queue budget; a failed build fails the step.
-runs tool-suites && step tool-suites env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask tool-suites
+runs tool-suites && step tool-suites env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask tool-suites --run "$GATE_FLAKES" --keep-in "$GATE_ROOT"
 # `frontend-static` through the SAME entry point hosted CI calls: tsc over src and e2e, biome lint
 # and format, and `licence lists current`. The vitest steps run each project's binary as
 # `ci-job frontend-unit` does, narrowed by the plan to `vitest related` where it can be, through

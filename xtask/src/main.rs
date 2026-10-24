@@ -157,7 +157,10 @@ fn main() -> Result<()> {
         Some("duplicate-deps") => dep_hygiene::duplicates(&workspace_root()?),
         Some("doc-counts") => doc_counts::check(&workspace_root()?),
         Some("doc-foundation") => doc_foundation::check(&workspace_root()?),
-        Some("tool-suites") => tool_suites::check(&workspace_root()?),
+        Some("tool-suites") => tool_suites::cli(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
         Some("owned-pins") => owned_pins::check(&workspace_root()?),
         Some("licences") => {
             let args: Vec<String> = std::env::args().skip(2).collect();
@@ -204,7 +207,8 @@ fn main() -> Result<()> {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
                  <ci|fmt|fmt-manifest <Cargo.toml>|lint|test|coverage|doctests|size|env-guard|test-doubles-guard|tree-leaks\
-                 |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation|tool-suites|owned-pins\
+                 |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation\
+                 |tool-suites [--run <dir> --keep-in <dir>]|owned-pins\
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
                  |bench --declaration <file> --run-dir <dir>|ci-job <job|all|changed|pre-push|release-check|list>\
                  |doctor|gate-plan [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] \
