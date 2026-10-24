@@ -96,7 +96,7 @@ Exit is non-zero when any arm is BLOCKED; the run directory and table are still 
 Tree = graph `built_at_commit` `c4b3091f06d30e2a70bb014a559263e854154174` (includes the
 empty-name / reject-before-spend ingest fix). Same route file, same Reproduce block
 (`--repo` = the `cas-wt-fd-b2run` lane, `--graph main/graphify-out/graph.json`). Work/data dir
-`/Volumes/HyllaBuild/hylla-fd-b2-data/2026-09-19-c4b3091f`. PATH held `rust-analyzer`,
+`hylla-fd-b2-data/2026-09-19-c4b3091f` under the declared build scratch root. PATH held `rust-analyzer`,
 `gopls`, `pyright-langserver`, `typescript-language-server`, and TypeScript 7 `tsc`.
 
 | arm | status | recall@1 | recall@5 | recall@10 | mrr@10 | ndcg@10 |
