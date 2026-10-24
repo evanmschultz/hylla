@@ -75,6 +75,11 @@
 //!   constitution <check|seal|install|hook> [--root <dir>]: the contributor constitutions and
 //!              skills from constitutions/hylla.json; `install` writes only on a typed `yes`, and
 //!              `hook` is the SessionStart hook that loads the role XTASK_ROLE names (constitution.rs)
+//!   perf-terminals --job <job> --out <result.json> [--spec <spec.json>] [--counts <n,n,...>]
+//!              launch the job's lane app in the background, open the declared terminal counts
+//!              with a declared workload plus idle controls, record CPU, RSS, wakeups, frames,
+//!              IPC and render counters (each unreadable one with its reason), release the app
+//!              and write one JSON result. Run it through `lanes.py run <job> --` (perf_terminals)
 //! ```
 
 mod act;
@@ -101,6 +106,7 @@ mod gate_stamp;
 mod licences;
 mod no_fonts;
 mod owned_pins;
+mod perf_terminals;
 mod prepush;
 mod reclaim;
 mod size;
@@ -200,6 +206,10 @@ fn main() -> Result<()> {
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
+        Some("perf-terminals") => perf_terminals::run(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
         other => {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
@@ -211,7 +221,8 @@ fn main() -> Result<()> {
                  | --github-output [--event <e>]] | --backend [--path <p>...]\
                  |gate-flakes <vitest-app|vitest-mobile|e2e|note> --run <dir> [--keep-in <dir>] [-- <args>] \
                  | gate-flakes real-app --run <dir> --keep-in <dir> --filter <set> --junit <path> \
-                 -- <nextest command> | gate-flakes load <label>|constitution <check|seal|install|hook> [--root <dir>]>",
+                 -- <nextest command> | gate-flakes load <label>|constitution <check|seal|install|hook> [--root <dir>]\
+                 |perf-terminals --job <job> --out <result.json> [--spec <spec.json>] [--counts <n,n>]>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);
