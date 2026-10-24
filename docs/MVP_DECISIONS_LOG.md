@@ -21217,3 +21217,40 @@ The installer read `constitutions/hylla.json`, so rules edited on the board neve
 
 Broken if: a repo file is read as a rule source; a board edit to a rule does not reach the next
 session; the installer runs on a failed board read.
+
+## DL-740 · INGEST FOUNDATION RULINGS CARRIED OUT OF THE OLD PLAN FILE: ONE LANGUAGE-SERVER SESSION PER BRANCH, AND THE ORCHESTRATOR'S Q3-Q12 (developer 2026-09-19 for item 1; orchestrator 2026-09-18/19 under DL-337 item 10 for the rest; recorded here 2026-10-24 so `docs/reference/INGEST_FOUNDATION_PLAN_2026-09-18.md` can go, card q-repo-sweep2-approval-2026-10-24)
+
+These rulings lived only in a reference plan file the developer approved for deletion. Scope is
+unchanged (DL-348 item 11).
+
+1. **A language-server session is per BRANCH** (developer: "isn't this supposed to be by branch?
+   Worktrees/branches should have different lsp instances so they can run in parallel"). A session
+   is keyed by (artifact, branch, checkout root, language). The server runs against a checkout of
+   the declared branch, never another branch's files. Two branches ingest in parallel with separate
+   servers; a second ingest of the same branch reuses its session.
+2. **Servers and ingest read the same git objects of the declared branch** (supersedes the plan's
+   first Q3 answer). A differing live worktree is not a reason to refuse; the refusal for tracked
+   files that differ from their blobs goes once per-branch sessions land.
+3. **The server table and the per-language unit rules ship as seeded, user-editable definitions in
+   settings**, never compiled tables (HYLLA §1 first rule). A missing or unregistered server is
+   still the loud typed error with an install hint.
+4. **Python's server is basedpyright**; pyright is used only when basedpyright is absent.
+5. **A GDD leg names its `repo_path` explicitly** once ids are root-relative.
+6. **A call to a callee outside the artifact makes no edge**; it is counted in the ingest report.
+7. **A node matching on both its content and its summary vector is returned once**, at its smaller
+   distance, and the result says which matched.
+8. **A summary is embedded when it is submitted**, with the ingest's declared model and dimension.
+9. **"Enclosing function" in a pairing check means the nearest ancestor the declared unit rules
+   class as a unit**; an undeclared kind fails loud. The check is built from the loaded rules, never
+   a compiled list.
+10. **The foundation tests sit in one crate with several test targets.**
+11. **Benchmarks declare their embedding route in a per-run file naming only the key variable**
+    (the dev evidence route, HYLLA §8). That is a declaration, not a hardcode.
+
+Not carried: the plan's Q7 answer (a one-time re-key migration of old corpora) is superseded by
+DL-445 (no migration code before MVP). The plan's Q6 (servers run repo code) was never ruled there;
+DL-250 and DL-420 govern it.
+
+Broken if: two branches share one server session; ingest refuses only because the live worktree
+differs from the declared branch; a server or unit table is compiled in; a callee outside the
+artifact gains an edge; one node appears twice in a search result; a submitted summary has no vector.
