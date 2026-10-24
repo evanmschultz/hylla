@@ -132,6 +132,21 @@ async fn the_request_is_on_the_board_and_nothing_applies_until_approved() {
     let w = world().await;
     let changes = asked_change(&w.settings, "probe.on", serde_json::json!(true)).await;
     let question = ask(&w, "q1", changes).await;
+    let pending_pin = w.work.high_water().await.expect("pending pin");
+    let scope = hylla_model::Scope::Artifact(hylla_model::ArtifactRef {
+        artifact_id: "hylla.work".into(),
+        branch: "main".into(),
+    });
+    let before = w.work.reader_payload_row_count().expect("observer");
+    let pending: Vec<_> = futures::TryStreamExt::try_collect(
+        w.work
+            .storage()
+            .work_pending_request_ids(scope.clone(), pending_pin),
+    )
+    .await
+    .expect("pending discovery");
+    assert_eq!(pending, vec![question.id.clone()]);
+    assert_eq!(w.work.reader_payload_row_count(), Some(before));
     let read = w.work.node(&question.id).await.expect("read back");
     let Some(SettingsApproval::Request {
         reason,
@@ -170,6 +185,29 @@ async fn the_request_is_on_the_board_and_nothing_applies_until_approved() {
             .value,
         true
     );
+    let answered_pin = w.work.high_water().await.expect("answered pin");
+    let before = w.work.reader_payload_row_count().expect("observer");
+    let answered: Vec<_> = futures::TryStreamExt::try_collect(
+        w.work
+            .storage()
+            .work_pending_request_ids(scope.clone(), answered_pin),
+    )
+    .await
+    .expect("answered discovery");
+    assert!(answered.is_empty(), "a pinned answer excludes its request");
+    let historical: Vec<_> = futures::TryStreamExt::try_collect(
+        w.work
+            .storage()
+            .work_pending_request_ids(scope, pending_pin),
+    )
+    .await
+    .expect("historical pending discovery");
+    assert_eq!(
+        historical,
+        vec![question.id.clone()],
+        "a later answer does not enter the old pin"
+    );
+    assert_eq!(w.work.reader_payload_row_count(), Some(before));
     assert_eq!(decided.answer.body, "Approved. 1 change applied.");
     assert_eq!(decided.answer.to, vec!["orchestrator".to_owned()]);
     assert!(matches!(
@@ -635,6 +673,28 @@ async fn a_decision_ahead_of_the_board_reads_as_its_answer_will_leave_it() {
         .expect("first versions");
     let mut order = head.board_order(&created).expect("order");
     ahead.reorder(&head, &mut order).expect("reorder");
+    let scope = hylla_model::Scope::Artifact(hylla_model::ArtifactRef {
+        artifact_id: "hylla.work".into(),
+        branch: "main".into(),
+    });
+    let facts = w
+        .work
+        .storage()
+        .work_card_facts(&scope, head.at())
+        .await
+        .expect("compact card facts");
+    let mut compact = w
+        .work
+        .board_order_at(head.at())
+        .await
+        .expect("compact order");
+    ahead
+        .reorder_from_facts(&facts, &mut compact)
+        .expect("compact decision moves");
+    assert_eq!(
+        compact, order,
+        "pending decision ordering matches the broad view"
+    );
     assert_eq!(
         order.columns.get(&done).cloned().unwrap_or_default(),
         vec![
@@ -1477,6 +1537,29 @@ async fn an_unpicked_decision_leaves_out_a_default_its_card_took_off() {
         vec!["orch".to_owned(), "planner".to_owned()],
         "builder hears nothing more from this card"
     );
+    let rejoined = board
+        .set_recipients(
+            &w.work.node(&card.id).await.expect("current card"),
+            &developer,
+            vec!["planner".to_owned(), "builder".to_owned()],
+        )
+        .await
+        .expect("builder rejoins after pin");
+    let pinned = hylla_work::settings_request::DecisionsAhead::read(&w.work, &head, &w.settings)
+        .await
+        .expect("old pinned recipient evidence");
+    assert_eq!(
+        pinned
+            .on_question(&question.id)
+            .expect("pinned decision")
+            .to,
+        vec!["orch".to_owned(), "planner".to_owned()],
+        "a recipient change after the head cannot change its fallback recipients"
+    );
+    board
+        .set_recipients(&rejoined, &developer, vec!["planner".to_owned()])
+        .await
+        .expect("builder taken off again");
     hylla_work::settings_request::finish_decided(&w.work, &w.settings, &developer)
         .await
         .expect("finish");

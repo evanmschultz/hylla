@@ -878,12 +878,17 @@ mod tests {
     /// session lets go of it, for the next ingest of its key to sync.
     fn unheld(checkout: &Utf8Path) -> bool {
         let lock = checkout.parent().expect("keyed dir").join("lock");
-        std::fs::OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
             .write(true)
             .open(lock.as_std_path())
-            .expect("lock file")
-            .try_lock()
-            .is_ok()
+            .expect("lock file");
+        match file.try_lock() {
+            Ok(()) => true,
+            Err(std::fs::TryLockError::WouldBlock) => false,
+            Err(std::fs::TryLockError::Error(error)) => {
+                panic!("cannot inspect checkout lock {lock}: {error}");
+            }
+        }
     }
 
     /// A declared zero idle lifetime closes the session at release: server

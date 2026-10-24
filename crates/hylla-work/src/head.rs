@@ -6,6 +6,7 @@
 //! one pinned snapshot instead, and the walk then runs in memory.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use futures::TryStreamExt;
 use hylla_model::{Edge, EdgeQuery, Node, NodeId, NodeQuery, Scope, Snapshot, SnapshotPredicate};
@@ -20,15 +21,120 @@ use super::{
 ///
 /// Rows are decoded when asked for, so a malformed row fails only the reader
 /// that reaches it, as it would on a read of that node alone.
+#[derive(Clone)]
 pub struct WorkHead {
     at: Snapshot,
     scope: Scope,
-    rows: HashMap<NodeId, Node>,
-    from: HashMap<NodeId, Vec<Edge>>,
-    into: HashMap<NodeId, Vec<Edge>>,
+    rows: HashMap<NodeId, Arc<Node>>,
+    from: HashMap<NodeId, Vec<Arc<Edge>>>,
+    into: HashMap<NodeId, Vec<Arc<Edge>>>,
+    decode_calls: Arc<std::sync::atomic::AtomicU64>,
+    decoded: HashMap<NodeId, Arc<std::sync::OnceLock<WorkNode>>>,
 }
 
 impl WorkHead {
+    /// Advances a retained view without fetching rows already held at its pin.
+    ///
+    /// # Errors
+    /// Storage failure. The view stays unchanged if any read fails.
+    pub async fn refresh(&mut self, work: &WorkGraph, at: Snapshot) -> Result<usize, WorkError> {
+        let since = self.at;
+        if at <= since {
+            return Ok(0);
+        }
+        let mut opened_nodes: Vec<Node> = work
+            .storage
+            .nodes(NodeQuery {
+                scope: Some(self.scope.clone()),
+                snapshot: Some(SnapshotPredicate::After(since)),
+                ..NodeQuery::default()
+            })
+            .try_collect()
+            .await?;
+        let closed_nodes: Vec<Node> = work
+            .storage
+            .nodes(NodeQuery {
+                scope: Some(self.scope.clone()),
+                snapshot: Some(SnapshotPredicate::ClosedAfter(since)),
+                ..NodeQuery::default()
+            })
+            .try_collect()
+            .await?;
+        let opened_edges: Vec<Edge> = work
+            .storage
+            .edges(EdgeQuery {
+                scope: Some(self.scope.clone()),
+                snapshot: Some(SnapshotPredicate::After(since)),
+                ..EdgeQuery::default()
+            })
+            .try_collect()
+            .await?;
+        let closed_edges: Vec<Edge> = work
+            .storage
+            .edges(EdgeQuery {
+                scope: Some(self.scope.clone()),
+                snapshot: Some(SnapshotPredicate::ClosedAfter(since)),
+                ..EdgeQuery::default()
+            })
+            .try_collect()
+            .await?;
+        let read =
+            opened_nodes.len() + closed_nodes.len() + opened_edges.len() + closed_edges.len();
+        for row in closed_nodes
+            .into_iter()
+            .filter(|row| row.version.version_end.is_some_and(|end| end <= at))
+        {
+            if self
+                .rows
+                .get(&row.core.id)
+                .is_some_and(|held| held.version.version_start == row.version.version_start)
+            {
+                self.rows.remove(&row.core.id);
+                self.decoded.remove(&row.core.id);
+            }
+        }
+        opened_nodes.sort_by_key(|row| row.version.version_start);
+        for row in opened_nodes.into_iter().filter(|row| {
+            row.version.version_start <= at && row.version.version_end.is_none_or(|end| end > at)
+        }) {
+            self.decoded
+                .insert(row.core.id.clone(), Arc::new(std::sync::OnceLock::new()));
+            self.rows.insert(row.core.id.clone(), Arc::new(row));
+        }
+        for edge in closed_edges
+            .into_iter()
+            .filter(|edge| edge.version.version_end.is_some_and(|end| end <= at))
+        {
+            let same = |held: &Edge| {
+                held.from == edge.from
+                    && held.to == edge.to
+                    && held.edge_family == edge.edge_family
+                    && held.relation_kind == edge.relation_kind
+                    && held.algo_provenance == edge.algo_provenance
+                    && held.span == edge.span
+                    && held.version.version_start == edge.version.version_start
+            };
+            if let Some(edges) = self.from.get_mut(&edge.from) {
+                edges.retain(|held| !same(held));
+            }
+            if let Some(edges) = self.into.get_mut(&edge.to) {
+                edges.retain(|held| !same(held));
+            }
+        }
+        for edge in opened_edges.into_iter().filter(|edge| {
+            edge.version.version_start <= at && edge.version.version_end.is_none_or(|end| end > at)
+        }) {
+            let edge = Arc::new(edge);
+            self.into
+                .entry(edge.to.clone())
+                .or_default()
+                .push(Arc::clone(&edge));
+            self.from.entry(edge.from.clone()).or_default().push(edge);
+        }
+        self.at = at;
+        Ok(read)
+    }
+
     /// The snapshot this view is pinned at: the latest write it includes.
     #[must_use]
     pub fn at(&self) -> Snapshot {
@@ -36,7 +142,7 @@ impl WorkHead {
     }
 
     fn row(&self, id: &NodeId) -> Result<&Node, WorkError> {
-        self.rows.get(id).ok_or_else(|| {
+        self.rows.get(id).map(Arc::as_ref).ok_or_else(|| {
             WorkError::Storage(StorageError::NodeNotFound {
                 scope: self.scope.clone(),
                 id: id.clone(),
@@ -90,7 +196,36 @@ impl WorkHead {
     /// # Errors
     /// As [`version`](Self::version).
     pub fn node(&self, id: &NodeId) -> Result<WorkNode, WorkError> {
-        decode(self.row(id)?)
+        self.node_ref(id).cloned()
+    }
+
+    /// Borrows a decoded immutable version without copying its payload.
+    ///
+    /// # Errors
+    /// Missing or malformed row.
+    pub fn node_ref(&self, id: &NodeId) -> Result<&WorkNode, WorkError> {
+        let row = self.row(id)?;
+        let slot = self.decoded.get(id).ok_or_else(|| WorkError::Corrupt {
+            id: id.clone(),
+            reason: "stored row has no decode slot".to_owned(),
+        })?;
+        if slot.get().is_none() {
+            self.decode_calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let node = decode(row)?;
+            // Concurrent readers can decode the same immutable version; either value is identical.
+            let _ = slot.set(node);
+        }
+        slot.get().ok_or_else(|| WorkError::Corrupt {
+            id: id.clone(),
+            reason: "decoded row was not retained".to_owned(),
+        })
+    }
+
+    /// Payload decoding calls across this view and its retained clones.
+    #[must_use]
+    pub fn decode_count(&self) -> u64 {
+        self.decode_calls.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// How a re-parent line names the card `id` to a reader, for
@@ -156,7 +291,8 @@ impl WorkHead {
                 .get(to)
                 .map_or(&[][..], Vec::as_slice)
                 .iter()
-                .filter(|e| e.relation_kind.as_deref() == Some(kind.as_str())),
+                .filter(|e| e.relation_kind.as_deref() == Some(kind.as_str()))
+                .map(Arc::as_ref),
         )
     }
 
@@ -328,6 +464,52 @@ impl WorkHead {
         &self,
         created: &BTreeMap<NodeId, WorkNodeVersion>,
     ) -> Result<BoardOrder, WorkError> {
+        let mut facts = Vec::new();
+        for id in self.ids_of(WorkNodeKind::Card) {
+            let Some(column) = self.column_of(&id)? else {
+                continue;
+            };
+            let read = self.version(&id)?;
+            let first = if read.node.archived {
+                read.window.version_start
+            } else {
+                created
+                    .get(&id)
+                    .ok_or_else(|| WorkError::Corrupt {
+                        id: id.clone(),
+                        reason: "card at HEAD has no first version".to_owned(),
+                    })?
+                    .window
+                    .version_start
+            };
+            let active = if read.node.archived {
+                first
+            } else {
+                self.active_at(&id, first)?
+            };
+            facts.push(hylla_storage::WorkCardFacts {
+                key: self.key(&id)?.to_owned(),
+                id,
+                column: Some(column),
+                step_column: None,
+                archived: read.node.archived,
+                pinned: read.node.pinned,
+                current_start: read.window.version_start,
+                first_start: first,
+                thread_latest: active,
+            });
+        }
+        self.board_order_from_facts(&facts)
+    }
+
+    /// Orders compact card facts with the manual order rows held at this pin.
+    ///
+    /// # Errors
+    /// A malformed manual order row.
+    pub fn board_order_from_facts(
+        &self,
+        facts: &[hylla_storage::WorkCardFacts],
+    ) -> Result<BoardOrder, WorkError> {
         let mut lists: HashMap<String, (Vec<NodeId>, Snapshot)> = HashMap::new();
         for id in self.ids_of(WorkNodeKind::Order) {
             let read = self.version(&id)?;
@@ -336,24 +518,19 @@ impl WorkHead {
         }
         let mut members: BTreeMap<String, Vec<(NodeId, bool, Snapshot)>> = BTreeMap::new();
         let mut archived: Vec<(Snapshot, NodeId)> = Vec::new();
-        for id in self.ids_of(WorkNodeKind::Card) {
-            let Some(column) = self.column_of(&id)? else {
+        for fact in facts {
+            let Some(column) = fact.column.as_ref().or(fact.step_column.as_ref()) else {
                 continue;
             };
-            let read = self.version(&id)?;
-            if read.node.archived {
-                archived.push((read.window.version_start, id));
+            if fact.archived {
+                archived.push((fact.current_start, fact.id.clone()));
                 continue;
             }
-            let first = created.get(&id).ok_or_else(|| WorkError::Corrupt {
-                id: id.clone(),
-                reason: "card at HEAD has no first version".to_owned(),
-            })?;
-            let active = self.active_at(&id, first.window.version_start)?;
-            members
-                .entry(column)
-                .or_default()
-                .push((id, read.node.pinned, active));
+            members.entry(column.clone()).or_default().push((
+                fact.id.clone(),
+                fact.pinned,
+                fact.first_start.max(fact.thread_latest),
+            ));
         }
         let latest_first = |a: &&(NodeId, bool, Snapshot), b: &&(NodeId, bool, Snapshot)| {
             b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0))
@@ -493,7 +670,204 @@ impl WorkGraph {
     /// # Errors
     /// Storage failure.
     pub async fn head(&self) -> Result<WorkHead, WorkError> {
-        let at = self.high_water().await?;
+        self.head_at(self.high_water().await?).await
+    }
+
+    /// Board order at a pin, using only card facts and manual order payloads.
+    ///
+    /// # Errors
+    /// Invalid order rows or storage failure.
+    pub async fn board_order_at(&self, at: Snapshot) -> Result<BoardOrder, WorkError> {
+        let facts = self.storage.work_card_facts(&self.scope, at).await?;
+        let nodes: Vec<Node> = self
+            .storage
+            .nodes(NodeQuery {
+                scope: Some(self.scope.clone()),
+                kinds: vec![WorkNodeKind::Order.as_str().into()],
+                snapshot: Some(SnapshotPredicate::At(at)),
+                ..NodeQuery::default()
+            })
+            .try_collect()
+            .await?;
+        let decoded = nodes
+            .iter()
+            .map(|row| (row.core.id.clone(), Arc::new(std::sync::OnceLock::new())))
+            .collect();
+        let orders = WorkHead {
+            at,
+            scope: self.scope.clone(),
+            rows: nodes
+                .into_iter()
+                .map(|row| (row.core.id.clone(), Arc::new(row)))
+                .collect(),
+            from: HashMap::new(),
+            into: HashMap::new(),
+            decoded,
+            decode_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        };
+        orders.board_order_from_facts(&facts)
+    }
+
+    /// A card's own thread at one pin, without other cards' discussions.
+    /// Linked rows carry ownership context but never expand another discussion.
+    ///
+    /// # Errors
+    /// A missing thread row or storage failure.
+    pub async fn card_thread_head_at(
+        &self,
+        card: &NodeId,
+        at: Snapshot,
+    ) -> Result<WorkHead, WorkError> {
+        let mut pending = vec![card.clone()];
+        let mut rows = HashMap::new();
+        let mut edges = Vec::new();
+        while let Some(id) = pending.pop() {
+            if rows.contains_key(&id) {
+                continue;
+            }
+            let row = self.storage.get_node_at(&self.scope, &id, at).await?;
+            let kind = WorkNodeKind::of_id(&id);
+            let incoming = if id == *card {
+                vec![
+                    WorkEdgeKind::On,
+                    WorkEdgeKind::AttachedTo,
+                    WorkEdgeKind::ReceiptOf,
+                ]
+            } else if kind == Some(WorkNodeKind::Question) {
+                vec![
+                    WorkEdgeKind::Answers,
+                    WorkEdgeKind::AttachedTo,
+                    WorkEdgeKind::ReceiptOf,
+                ]
+            } else {
+                vec![WorkEdgeKind::AttachedTo, WorkEdgeKind::ReceiptOf]
+            };
+            let attached: Vec<Edge> = self
+                .storage
+                .edges(EdgeQuery {
+                    scope: Some(self.scope.clone()),
+                    to: Some(id.clone()),
+                    kinds: incoming.iter().map(|kind| kind.as_str().into()).collect(),
+                    snapshot: Some(SnapshotPredicate::At(at)),
+                    ..EdgeQuery::default()
+                })
+                .try_collect()
+                .await?;
+            pending.extend(attached.iter().map(|edge| edge.from.clone()));
+            edges.extend(attached);
+            rows.insert(id, Arc::new(row));
+        }
+        let rendered: std::collections::HashSet<NodeId> = rows.keys().cloned().collect();
+        let mut support: Vec<NodeId> = rendered.iter().cloned().collect();
+        let mut expanded = std::collections::HashSet::new();
+        while let Some(id) = support.pop() {
+            if !expanded.insert(id.clone()) {
+                continue;
+            }
+            if !rows.contains_key(&id) {
+                match self.storage.get_node_at(&self.scope, &id, at).await {
+                    Ok(row) => {
+                        rows.insert(id.clone(), Arc::new(row));
+                    }
+                    Err(StorageError::NodeNotFound { .. }) => continue,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            let node = decode(&rows[&id])?;
+            for link in node.links.iter().filter(|_| rendered.contains(&id)) {
+                match &link.target {
+                    crate::LinkTarget::Card { id } => support.push(id.clone()),
+                    crate::LinkTarget::Comment { id, card } => {
+                        support.push(id.clone());
+                        support.extend(card.iter().cloned());
+                    }
+                    crate::LinkTarget::File { attachment, .. } => support.push(attachment.clone()),
+                    crate::LinkTarget::Person { .. } => {}
+                }
+            }
+            if let Some(crate::BoardChange::Reparented { from, to }) = &node.change {
+                support.extend(from.iter().cloned());
+                support.extend(to.iter().cloned());
+            }
+            let outgoing: Vec<Edge> = self
+                .storage
+                .edges(EdgeQuery {
+                    scope: Some(self.scope.clone()),
+                    from: Some(id.clone()),
+                    snapshot: Some(SnapshotPredicate::At(at)),
+                    ..EdgeQuery::default()
+                })
+                .try_collect()
+                .await?;
+            for edge in &outgoing {
+                if matches!(
+                    edge.relation_kind.as_deref(),
+                    Some("child_of" | "on" | "answers" | "attached_to" | "copy_of")
+                ) {
+                    support.push(edge.to.clone());
+                }
+            }
+            edges.extend(outgoing);
+            if rendered.contains(&id) && node.kind == WorkNodeKind::Question {
+                let follow_ups: Vec<Edge> = self
+                    .storage
+                    .edges(EdgeQuery {
+                        scope: Some(self.scope.clone()),
+                        to: Some(id.clone()),
+                        kinds: vec![WorkEdgeKind::CausedBy.as_str().into()],
+                        snapshot: Some(SnapshotPredicate::At(at)),
+                        ..EdgeQuery::default()
+                    })
+                    .try_collect()
+                    .await?;
+                support.extend(follow_ups.iter().map(|edge| edge.from.clone()));
+                edges.extend(follow_ups);
+            }
+        }
+        edges.sort_by(|a, b| {
+            (
+                a.from.as_str(),
+                a.to.as_str(),
+                &a.relation_kind,
+                a.version.version_start,
+            )
+                .cmp(&(
+                    b.from.as_str(),
+                    b.to.as_str(),
+                    &b.relation_kind,
+                    b.version.version_start,
+                ))
+        });
+        edges.dedup_by(|a, b| a == b);
+        let mut from: HashMap<NodeId, Vec<Arc<Edge>>> = HashMap::new();
+        let mut into: HashMap<NodeId, Vec<Arc<Edge>>> = HashMap::new();
+        for edge in edges {
+            let edge = Arc::new(edge);
+            into.entry(edge.to.clone())
+                .or_default()
+                .push(Arc::clone(&edge));
+            from.entry(edge.from.clone()).or_default().push(edge);
+        }
+        let decoded = rows
+            .keys()
+            .map(|id| (id.clone(), Arc::new(std::sync::OnceLock::new())))
+            .collect();
+        Ok(WorkHead {
+            at,
+            scope: self.scope.clone(),
+            rows,
+            from,
+            into,
+            decoded,
+            decode_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        })
+    }
+
+    /// Every work row at an already captured write mark.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn head_at(&self, at: Snapshot) -> Result<WorkHead, WorkError> {
         let pinned = Some(SnapshotPredicate::At(at));
         let nodes: Vec<Node> = self
             .storage
@@ -513,21 +887,30 @@ impl WorkGraph {
             })
             .try_collect()
             .await?;
-        let mut from: HashMap<NodeId, Vec<Edge>> = HashMap::new();
-        let mut into: HashMap<NodeId, Vec<Edge>> = HashMap::new();
+        let mut from: HashMap<NodeId, Vec<Arc<Edge>>> = HashMap::new();
+        let mut into: HashMap<NodeId, Vec<Arc<Edge>>> = HashMap::new();
         for edge in edges {
-            into.entry(edge.to.clone()).or_default().push(edge.clone());
+            let edge = Arc::new(edge);
+            into.entry(edge.to.clone())
+                .or_default()
+                .push(Arc::clone(&edge));
             from.entry(edge.from.clone()).or_default().push(edge);
         }
+        let decoded = nodes
+            .iter()
+            .map(|row| (row.core.id.clone(), Arc::new(std::sync::OnceLock::new())))
+            .collect();
         Ok(WorkHead {
             at,
             scope: self.scope.clone(),
             rows: nodes
                 .into_iter()
-                .map(|row| (row.core.id.clone(), row))
+                .map(|row| (row.core.id.clone(), Arc::new(row)))
                 .collect(),
             from,
             into,
+            decode_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            decoded,
         })
     }
 }

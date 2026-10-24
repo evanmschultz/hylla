@@ -569,6 +569,31 @@ impl Storage for Faulty {
         self.inner.get_node(scope, id).await
     }
 
+    async fn get_node_at(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        at: Snapshot,
+    ) -> Result<Node, StorageError> {
+        self.inner.get_node_at(scope, id, at).await
+    }
+
+    async fn work_card_facts(
+        &self,
+        scope: &Scope,
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardFacts>, StorageError> {
+        self.inner.work_card_facts(scope, at).await
+    }
+
+    fn work_pending_request_ids(
+        &self,
+        scope: Scope,
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<NodeId, StorageError>> {
+        self.inner.work_pending_request_ids(scope, at)
+    }
+
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
         faulted(self.inner.nodes(q), self.nodes.as_ref())
     }

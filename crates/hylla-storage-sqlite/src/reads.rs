@@ -111,6 +111,12 @@ pub(crate) fn structural_only_from(stored: i64) -> Result<bool, SqliteError> {
 /// assert the select list rather than pattern-match a literal.
 const NODE_ID_COLUMN: &str = "node_id";
 
+fn count_payload(counter: &AtomicU64) {
+    let _ = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+        Some(value.saturating_add(1))
+    });
+}
+
 const EDGE_COLUMNS: &str = "scope_kind, artifact_id, branch, from_id, to_id, edge_family, \
      relation_kind, algo_provenance, confidence, confidence_tier, version_start, version_end, \
      veracity, span_ordinal, span_start, span_end";
@@ -142,6 +148,7 @@ impl SqliteStorage {
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                AND node_id = ?4 AND version_end IS NULL"
         );
+        let payload_rows = Arc::clone(&self.reader_payload_rows);
         let (scope, id) = (scope.clone(), id.clone());
         self.conn
             .with_read(move |conn| {
@@ -149,7 +156,10 @@ impl SqliteStorage {
                 let mut stmt = conn.prepare(&sql)?;
                 let mut rows = stmt.query((scope_kind, artifact_id, branch, id.as_str()))?;
                 match rows.next()? {
-                    Some(row) => row_to_node(row),
+                    Some(row) => {
+                        count_payload(&payload_rows);
+                        row_to_node(row)
+                    }
                     None => Err(SqliteError::NodeNotFound {
                         scope: scope.clone(),
                         id: id.clone(),
@@ -433,6 +443,187 @@ fn head_count_max(
 }
 
 impl SqliteStorage {
+    /// Streams unanswered settings request identities without their bodies.
+    pub fn work_pending_request_ids(
+        &self,
+        scope: Scope,
+        at: Snapshot,
+    ) -> BoxStream<'static, Result<NodeId, SqliteError>> {
+        let mut read = node_keyset_read(
+            &NodeQuery {
+                scope: Some(scope.clone()),
+                kinds: vec!["work.question".into()],
+                snapshot: Some(SnapshotPredicate::At(at)),
+                ..NodeQuery::default()
+            },
+            NODE_ID_COLUMN,
+        );
+        read.clauses
+            .push("json_extract(content, '$.settings_approval.state') = 'request'".into());
+        let (mut clauses, params) = edge_predicates(&EdgeQuery {
+            scope: Some(scope),
+            kinds: vec!["answers".into()],
+            snapshot: Some(SnapshotPredicate::At(at)),
+            ..EdgeQuery::default()
+        });
+        clauses.push("to_id = nodes.node_id".into());
+        read.clauses.push(format!(
+            "NOT EXISTS (SELECT 1 FROM edges WHERE {})",
+            clauses.join(" AND ")
+        ));
+        read.params.extend(params);
+        Box::pin(row_stream(
+            self.conn.clone(),
+            read,
+            row_to_node_id,
+            STREAM_CHUNK_ROWS,
+        ))
+    }
+
+    /// Reads board ordering fields without mapping unrelated discussion payloads.
+    ///
+    /// # Errors
+    /// Invalid stored fields, dangling thread endpoints or storage failure.
+    pub async fn work_card_facts(
+        &self,
+        scope: &Scope,
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardFacts>, SqliteError> {
+        let (node_clauses, mut params) = node_predicates(&NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::At(at)),
+            ..NodeQuery::default()
+        });
+        let (edge_clauses, edge_params) = edge_predicates(&EdgeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::At(at)),
+            ..EdgeQuery::default()
+        });
+        params.extend(edge_params);
+        let (kind, artifact, branch) = scope_columns(scope);
+        params.extend([
+            Value::Text(kind.into()),
+            Value::Text(artifact.into()),
+            Value::Text(branch.into()),
+            Value::Integer(at.value()),
+            Value::Integer(Snapshot::SCALE),
+            Value::Integer(Snapshot::SCALE),
+        ]);
+        let sql = format!(
+            "WITH n AS (SELECT rowid AS stored_row, node_id, kind, version_start FROM nodes WHERE {}),
+             e AS (SELECT from_id, to_id, relation_kind FROM edges WHERE {}),
+             activity AS (
+                 SELECT e.to_id AS card, n.version_start AS stamp, n.node_id IS NULL AS missing
+                 FROM e LEFT JOIN n ON n.node_id = e.from_id WHERE e.relation_kind = 'on'
+                 UNION ALL
+                 SELECT on_edge.to_id, n.version_start, n.node_id IS NULL
+                 FROM e on_edge JOIN e answer ON answer.to_id = on_edge.from_id AND answer.relation_kind = 'answers'
+                 LEFT JOIN n ON n.node_id = answer.from_id WHERE on_edge.relation_kind = 'on'
+             ),
+             grouped AS (SELECT card, MAX(stamp) AS latest, MAX(missing) AS missing FROM activity GROUP BY card),
+             firsts AS (SELECT node_id, MIN(version_start) AS first_start FROM nodes
+                 WHERE scope_kind = ? AND artifact_id = ? AND branch = ? AND version_start <= ?
+                 AND (version_start < ? OR version_start % ? = 0) GROUP BY node_id)
+             SELECT n.node_id, CAST(card.name AS BLOB), CAST(json_extract(card.content, '$.column') AS BLOB),
+                 CAST(CASE WHEN json_extract(card.content, '$.column') IS NULL
+                     AND EXISTS (SELECT 1 FROM e WHERE e.from_id = n.node_id AND e.relation_kind = 'step_of')
+                     THEN json_extract(card.content, '$.body') END AS BLOB),
+                 json_type(card.content, '$.archived'), json_type(card.content, '$.pinned'),
+                 n.version_start, firsts.first_start, MAX(n.version_start, COALESCE(grouped.latest, n.version_start)),
+                 COALESCE(grouped.missing, 0), json_type(card.content, '$.column'),
+                 CASE WHEN json_extract(card.content, '$.column') IS NULL
+                     AND EXISTS (SELECT 1 FROM e WHERE e.from_id = n.node_id AND e.relation_kind = 'step_of')
+                     THEN json_type(card.content, '$.body') END
+             FROM n JOIN nodes card ON card.rowid = n.stored_row
+             JOIN firsts ON firsts.node_id = n.node_id
+             LEFT JOIN grouped ON grouped.card = n.node_id WHERE n.kind = 'work.card' ORDER BY n.node_id",
+            node_clauses.join(" AND "), edge_clauses.join(" AND ")
+        );
+        self.conn
+            .with_read(move |conn| {
+                let mut statement = conn.prepare(&sql)?;
+                let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+                let mut facts = Vec::new();
+                while let Some(row) = rows.next()? {
+                    let flag = |index| -> Result<bool, SqliteError> {
+                        match row.get::<_, Option<String>>(index)?.as_deref() {
+                            None | Some("false") => Ok(false),
+                            Some("true") => Ok(true),
+                            other => Err(SqliteError::CorruptRow(format!(
+                                "invalid board flag type {other:?}"
+                            ))),
+                        }
+                    };
+                    if row.get::<_, i64>(9)? != 0 {
+                        return Err(SqliteError::CorruptRow(
+                            "board activity has a missing thread endpoint".into(),
+                        ));
+                    }
+                    let column_type: Option<String> = row.get(10)?;
+                    let step_type: Option<String> = row.get(11)?;
+                    if !matches!(column_type.as_deref(), None | Some("null" | "text"))
+                        || !matches!(step_type.as_deref(), None | Some("text"))
+                    {
+                        return Err(SqliteError::CorruptRow("board column is not text".into()));
+                    }
+                    let id: String = row.get(0)?;
+                    facts.push(hylla_storage::WorkCardFacts {
+                        id: parse_node_id(&id)?,
+                        key: crate::text::blob_text(row, 1, "name")?
+                            .ok_or_else(|| SqliteError::CorruptRow("card name is NULL".into()))?,
+                        column: crate::text::blob_text(row, 2, "column")?,
+                        step_column: crate::text::blob_text(row, 3, "step column")?,
+                        archived: flag(4)?,
+                        pinned: flag(5)?,
+                        current_start: Snapshot::new(row.get(6)?),
+                        first_start: Snapshot::new(row.get(7)?),
+                        thread_latest: Snapshot::new(row.get(8)?),
+                    });
+                }
+                Ok(facts)
+            })
+            .await
+    }
+
+    /// Reads a single identity with the same temporal predicates as streamed reads.
+    ///
+    /// # Errors
+    /// Missing identity at the pin or a storage failure.
+    pub async fn get_node_at(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        at: Snapshot,
+    ) -> Result<Node, SqliteError> {
+        let query = NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::At(at)),
+            ..NodeQuery::default()
+        };
+        let (mut clauses, mut params) = node_predicates(&query);
+        clauses.push("node_id = ?".to_owned());
+        params.push(Value::Text(id.to_string()));
+        let sql = format!(
+            "SELECT {NODE_COLUMNS} FROM nodes WHERE {}",
+            clauses.join(" AND ")
+        );
+        let scope = scope.clone();
+        let id = id.clone();
+        let payload_rows = Arc::clone(&self.reader_payload_rows);
+        self.conn
+            .with_read(move |conn| {
+                let mut statement = conn.prepare(&sql)?;
+                let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+                let row = rows.next()?.ok_or_else(|| SqliteError::NodeNotFound {
+                    scope: scope.clone(),
+                    id: id.clone(),
+                })?;
+                count_payload(&payload_rows);
+                row_to_node(row)
+            })
+            .await
+    }
+
     /// Streams every node matching `q`, cursor-drained internally — the
     /// DEFAULT read shape. A caller draining this to completion sees every
     /// matching row; there is no implicit page-size cap.
@@ -447,7 +638,16 @@ impl SqliteStorage {
         chunk_rows: NonZeroU32,
     ) -> BoxStream<'static, Result<Node, SqliteError>> {
         let read = node_keyset_read(&q, NODE_COLUMNS);
-        Box::pin(row_stream(self.conn.clone(), read, row_to_node, chunk_rows))
+        let payload_rows = Arc::clone(&self.reader_payload_rows);
+        Box::pin(row_stream(
+            self.conn.clone(),
+            read,
+            move |row| {
+                count_payload(&payload_rows);
+                row_to_node(row)
+            },
+            chunk_rows,
+        ))
     }
 
     /// Streams the ID ONLY of every node matching `q` — the same rows and the
@@ -483,8 +683,18 @@ impl SqliteStorage {
         after: Option<Cursor>,
     ) -> Result<Page<Node>, SqliteError> {
         let read = node_keyset_read(&q, NODE_COLUMNS);
-        self.keyset_page(read, ResumeKind::Node, row_to_node, limit, after)
-            .await
+        let payload_rows = Arc::clone(&self.reader_payload_rows);
+        self.keyset_page(
+            read,
+            ResumeKind::Node,
+            move |row| {
+                count_payload(&payload_rows);
+                row_to_node(row)
+            },
+            limit,
+            after,
+        )
+        .await
     }
 
     /// One page of `read`: the stream's own statement and keys, so a page walk
@@ -496,7 +706,7 @@ impl SqliteStorage {
         &self,
         read: KeysetRead,
         kind: ResumeKind,
-        decode: fn(&Row<'_>) -> Result<T, SqliteError>,
+        decode: impl Fn(&Row<'_>) -> Result<T, SqliteError> + Send + Sync + 'static,
         limit: NonZeroU32,
         after: Option<Cursor>,
     ) -> Result<Page<T>, SqliteError> {
@@ -677,13 +887,13 @@ impl KeysetRead {
 fn row_stream<T: Send + 'static>(
     handle: Conn,
     read: KeysetRead,
-    decode: fn(&Row<'_>) -> Result<T, SqliteError>,
+    decode: impl Fn(&Row<'_>) -> Result<T, SqliteError> + Send + Sync + 'static,
     chunk_rows: NonZeroU32,
 ) -> impl futures::Stream<Item = Result<T, SqliteError>> {
     let state = ChunkedStream {
         handle,
         read,
-        decode,
+        decode: Arc::new(decode),
         chunk_rows: i64::from(chunk_rows.get()),
         after: None,
         buffered: std::collections::VecDeque::new(),
@@ -704,10 +914,12 @@ fn row_stream<T: Send + 'static>(
 
 /// [`row_stream`]'s state between polls: the rows decoded but not yet
 /// yielded, and where the next chunk resumes.
+type RowDecoder<T> = dyn Fn(&Row<'_>) -> Result<T, SqliteError> + Send + Sync;
+
 struct ChunkedStream<T> {
     handle: Conn,
     read: KeysetRead,
-    decode: fn(&Row<'_>) -> Result<T, SqliteError>,
+    decode: Arc<RowDecoder<T>>,
     chunk_rows: i64,
     after: Option<Vec<Value>>,
     buffered: std::collections::VecDeque<T>,
@@ -719,7 +931,7 @@ impl<T: Send + 'static> ChunkedStream<T> {
         let (sql, params) = self.read.chunk_sql(self.after.as_deref(), self.chunk_rows);
         #[cfg(test)]
         record_issued_statement(&sql);
-        let decode = self.decode;
+        let decode = Arc::clone(&self.decode);
         let keys = self.read.keys.clone();
         let (chunk, last_key) = self
             .handle
@@ -1545,6 +1757,46 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn delta_statements_seek_past_unrelated_rows() {
+        let storage = store().await;
+        storage.conn.with_conn(|conn| {
+            conn.execute_batch(
+                "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 70000)
+                 INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start)
+                 SELECT 'artifact', 'history', 'main', 'n-' || n, 'work.comment', 'n', n * 1000000 FROM seq;
+                 WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 70000)
+                 INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family, algo_provenance,
+                     confidence, confidence_tier, version_start)
+                 SELECT 'artifact', 'history', 'main', 'n-' || n, 'root', 'depends_on', 'test', 1, 'extracted', n * 1000000 FROM seq;"
+            )?;
+            let scope = Scope::Artifact(ArtifactRef::new("history", "main").expect("scope"));
+            for pred in [SnapshotPredicate::After(Snapshot::new(69999000000)), SnapshotPredicate::ClosedAfter(Snapshot::new(69999000000))] {
+                for (table, read) in [
+                    ("nodes", node_keyset_read(&NodeQuery { scope: Some(scope.clone()), snapshot: Some(pred), ..NodeQuery::default() }, NODE_COLUMNS)),
+                    ("edges", edge_keyset_read(&EdgeQuery { scope: Some(scope.clone()), snapshot: Some(pred), ..EdgeQuery::default() })),
+                ] {
+                    let (sql, params) = read.chunk_sql(None, 1024);
+                    let plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+                        .query_map(rusqlite::params_from_iter(params.iter()), |row| row.get::<_, String>(3))?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let mut statement = conn.prepare(&sql)?;
+                    let mut count = 0;
+                    {
+                        let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+                        while rows.next()?.is_some() { count += 1; }
+                    }
+                    let steps = statement.get_status(rusqlite::StatementStatus::VmStep);
+                    eprintln!("DELTA_PLAN table={table} predicate={pred:?} rows={count} vm_steps={steps} fullscan_steps={} plan={plan:?} sql={sql}",
+                        statement.get_status(rusqlite::StatementStatus::FullscanStep));
+                    assert!(steps < 70000,
+                        "a one-row delta must not step through every unrelated row: {table} {pred:?} steps={steps}");
+                }
+            }
+            Ok(())
+        }).await.expect("measure production delta SQL");
+    }
+
     /// Execute the production aggregates, not an equivalent benchmark query.
     #[tokio::test]
     async fn high_water_statement_work_is_flat_across_retained_history() {
@@ -1694,6 +1946,66 @@ mod tests {
             projection,
             format!("{NODE_ID_COLUMN}, node_id"),
             "trait-dispatched node_ids must project the id column, not {NODE_COLUMNS}"
+        );
+    }
+
+    #[tokio::test]
+    async fn payload_observer_counts_identity_buffered_and_page_lookahead_rows() {
+        use futures::TryStreamExt;
+
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        apply(
+            &storage,
+            make_changeset(scope.clone(), make_many_nodes(&artifact, 3, 1)),
+        )
+        .await;
+        let q = NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        };
+        let before = storage.reader_payload_row_count();
+        let ids: Vec<_> = storage
+            .node_ids(q.clone())
+            .try_collect()
+            .await
+            .expect("ids");
+        assert_eq!(ids.len(), 3);
+        assert_eq!(
+            storage.reader_payload_row_count(),
+            before,
+            "id projection reads no payload"
+        );
+        storage
+            .get_node(&scope, &ids[0])
+            .await
+            .expect("identity read");
+        assert_eq!(storage.reader_payload_row_count(), before + 1);
+        let mut stream = storage.nodes(q.clone());
+        assert!(stream.try_next().await.expect("first row").is_some());
+        drop(stream);
+        assert_eq!(
+            storage.reader_payload_row_count(),
+            before + 4,
+            "buffered rows count before being yielded"
+        );
+        let page = storage
+            .nodes_page(q.clone(), NonZeroU32::new(1).expect("one"), None)
+            .await
+            .expect("page");
+        assert!(page.truncated);
+        assert_eq!(
+            storage.reader_payload_row_count(),
+            before + 6,
+            "page lookahead counts"
+        );
+        let rows: Vec<_> = storage.nodes(q).try_collect().await.expect("whole drain");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(
+            storage.clone().reader_payload_row_count(),
+            before + 9,
+            "clones share observations"
         );
     }
 
@@ -2092,6 +2404,130 @@ mod tests {
         assert_eq!(page3.items.len(), 2);
         assert!(!page3.truncated);
         assert_eq!(page3.next_cursor, None);
+    }
+
+    #[tokio::test]
+    async fn pending_request_ids_exclude_ordinary_questions_without_payload_mapping() {
+        use futures::TryStreamExt;
+
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut request = make_node(&artifact, "request", 1);
+        request.core.kind = "work.question".into();
+        request.core.content =
+            Some(serde_json::json!({"settings_approval": {"state": "request"}}).to_string());
+        let mut ordinary = make_node(&artifact, "ordinary", 1);
+        ordinary.core.kind = "work.question".into();
+        ordinary.core.content = Some("{}".into());
+        apply(
+            &storage,
+            make_changeset(scope.clone(), vec![request.clone(), ordinary]),
+        )
+        .await;
+        let before = storage.reader_payload_row_count();
+        let port: &dyn hylla_storage::Storage = &storage;
+        let ids: Vec<_> = port
+            .work_pending_request_ids(scope.clone(), Snapshot::new(1))
+            .try_collect()
+            .await
+            .expect("pending request ids");
+        assert_eq!(ids, vec![request.core.id.clone()]);
+        assert_eq!(storage.reader_payload_row_count(), before);
+        let mut later = make_node(&artifact, "later-request", 2);
+        later.core.kind = "work.question".into();
+        later.core.content = request.core.content.clone();
+        apply(&storage, make_changeset(scope.clone(), vec![later.clone()])).await;
+        let before = storage.reader_payload_row_count();
+        let old: Vec<_> = port
+            .work_pending_request_ids(scope.clone(), Snapshot::new(1))
+            .try_collect()
+            .await
+            .expect("old pin");
+        assert_eq!(old, vec![request.core.id.clone()]);
+        let current: Vec<_> = port
+            .work_pending_request_ids(scope, Snapshot::new(2))
+            .try_collect()
+            .await
+            .expect("later pin");
+        let mut expected = vec![request.core.id, later.core.id];
+        expected.sort();
+        assert_eq!(current, expected);
+        assert_eq!(storage.reader_payload_row_count(), before);
+    }
+
+    #[tokio::test]
+    async fn compact_card_facts_preserve_text_and_refuse_wrong_field_types() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut node = make_node(&artifact, "card", 1);
+        node.core.kind = "work.card".into();
+        node.core.content =
+            Some(serde_json::json!({"column": "to\u{0}do", "pinned": true}).to_string());
+        apply(&storage, make_changeset(scope.clone(), vec![node.clone()])).await;
+        let facts = storage
+            .work_card_facts(&scope, Snapshot::new(1))
+            .await
+            .expect("text facts");
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0].column.as_deref(), Some("to\u{0}do"));
+        assert!(facts[0].pinned);
+        for payload in [
+            serde_json::json!({"column": 3}),
+            serde_json::json!({"archived": "false"}),
+            serde_json::json!({"pinned": 1}),
+        ] {
+            let id = node.core.id.to_string();
+            storage
+                .conn
+                .with_conn(move |conn| {
+                    conn.execute(
+                        "UPDATE nodes SET content = ?1 WHERE node_id = ?2",
+                        (payload.to_string(), &id),
+                    )?;
+                    Ok(())
+                })
+                .await
+                .expect("owned malformed fixture");
+            assert!(matches!(
+                storage.work_card_facts(&scope, Snapshot::new(1)).await,
+                Err(SqliteError::CorruptRow(_))
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn pinned_identity_read_returns_only_its_historical_payload() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut first = make_node(&artifact, "target", 1);
+        first.core.name = "first".into();
+        let mut nodes = make_many_nodes(&artifact, 24, 1);
+        nodes.push(first.clone());
+        apply(&storage, make_changeset(scope.clone(), nodes)).await;
+        let mut second = make_node(&artifact, "target", 2);
+        second.core.name = "second".into();
+        apply(&storage, make_changeset(scope.clone(), vec![second])).await;
+        let before = storage.reader_payload_row_count();
+        let port: &dyn hylla_storage::Storage = &storage;
+        let old = port
+            .get_node_at(&scope, &first.core.id, Snapshot::new(1))
+            .await
+            .expect("historical identity");
+        assert_eq!(old.core.name.as_str(), "first");
+        assert_eq!(storage.reader_payload_row_count(), before + 1);
+        assert!(matches!(
+            port.get_node_at(&scope, &first.core.id, Snapshot::new(0))
+                .await,
+            Err(hylla_storage::StorageError::NodeNotFound { .. })
+        ));
+        assert_eq!(
+            storage.reader_payload_row_count(),
+            before + 1,
+            "missing identity maps nothing"
+        );
     }
 
     #[tokio::test]

@@ -133,6 +133,563 @@ async fn head_is_the_graph_at_one_write_and_a_later_write_does_not_reach_it() {
 }
 
 #[tokio::test]
+async fn refresh_preserves_its_pin_updates_versions_and_removes_both_edge_directions() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = work.create_card(card("a"), &columns()).await.expect("card");
+    let mut retained = work.head().await.expect("initial head");
+    assert_eq!(
+        retained.node(&a.id).expect("cached card").column.as_deref(),
+        Some("todo")
+    );
+    let initial = retained.at();
+    assert_eq!(retained.refresh(&work, initial).await.expect("same pin"), 0);
+    assert_eq!(
+        retained
+            .refresh(&work, hylla_model::Snapshot::new(0))
+            .await
+            .expect("older pin"),
+        0
+    );
+    assert_eq!(retained.at(), initial);
+
+    let moved = work
+        .move_card(&a, who("mover"), "doing", &columns())
+        .await
+        .expect("move");
+    let q = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Question,
+                key: "refresh-question".into(),
+                author: who("orch"),
+                body: "which?".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, a.id.clone())],
+        )
+        .await
+        .expect("question");
+    let pin = work.high_water().await.expect("captured mark");
+    let late = work
+        .create_card(card("later"), &columns())
+        .await
+        .expect("later card");
+    let read = retained.refresh(&work, pin).await.expect("refresh");
+    assert!(
+        read > 1,
+        "the refresh reads the changed node and edge windows"
+    );
+    assert_eq!(retained.at(), pin);
+    assert_eq!(
+        retained.node(&a.id).expect("new version").column.as_deref(),
+        Some("doing")
+    );
+    assert_eq!(retained.node(&q.id).expect("question").body, "which?");
+    assert!(matches!(
+        retained.node(&late.id),
+        Err(WorkError::Storage(StorageError::NodeNotFound { .. }))
+    ));
+    assert_eq!(
+        retained.sources_into(&a.id, WorkEdgeKind::On),
+        vec![q.id.clone()]
+    );
+    assert!(
+        retained
+            .edges_from(&q.id)
+            .expect("outgoing")
+            .iter()
+            .any(|edge| edge.kind == WorkEdgeKind::On && edge.to == a.id)
+    );
+
+    let through_late = work.high_water().await.expect("later mark");
+    retained
+        .refresh(&work, through_late)
+        .await
+        .expect("include later");
+    assert_eq!(
+        retained.node(&late.id).expect("later included").title,
+        late.title
+    );
+    work.delete_card(&moved)
+        .await
+        .expect("delete card and question");
+    let deleted = work.high_water().await.expect("delete mark");
+    retained
+        .refresh(&work, deleted)
+        .await
+        .expect("close windows");
+    assert!(retained.sources_into(&a.id, WorkEdgeKind::On).is_empty());
+    assert!(
+        retained
+            .edges_from(&q.id)
+            .expect("closed outgoing")
+            .is_empty()
+    );
+    for id in [&a.id, &q.id] {
+        assert!(matches!(
+            retained.node(id),
+            Err(WorkError::Storage(StorageError::NodeNotFound { .. }))
+        ));
+    }
+    let fresh = work.head_at(deleted).await.expect("reference head");
+    for kind in [
+        WorkNodeKind::Card,
+        WorkNodeKind::Question,
+        WorkNodeKind::Comment,
+    ] {
+        assert_eq!(retained.ids_of(kind), fresh.ids_of(kind));
+    }
+    assert_eq!(retained.at(), fresh.at());
+}
+
+#[tokio::test]
+async fn refresh_keeps_rows_closed_after_its_pin_then_removes_them_at_the_close() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = work.create_card(card("a"), &columns()).await.expect("card");
+    let q = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Question,
+                key: "closing-question".into(),
+                author: who("orch"),
+                body: "keep until close".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, a.id.clone())],
+        )
+        .await
+        .expect("question");
+    let mut retained = work.head().await.expect("initial head");
+    let keep = work
+        .create_card(card("keep"), &columns())
+        .await
+        .expect("other card");
+    let pin = work.high_water().await.expect("before deletion");
+    work.delete_card(&a).await.expect("delete");
+    let closed = work.high_water().await.expect("close mark");
+
+    retained
+        .refresh(&work, pin)
+        .await
+        .expect("refresh before close");
+    let historical = work.head_at(pin).await.expect("historical reference");
+    for head in [&retained, &historical] {
+        assert_eq!(
+            head.node(&q.id).expect("question still visible").body,
+            "keep until close"
+        );
+        assert_eq!(
+            head.sources_into(&a.id, WorkEdgeKind::On),
+            vec![q.id.clone()]
+        );
+        assert!(
+            head.edges_from(&q.id)
+                .expect("question edge")
+                .iter()
+                .any(|edge| edge.to == a.id)
+        );
+        assert_eq!(
+            head.ids_of(WorkNodeKind::Card),
+            historical.ids_of(WorkNodeKind::Card)
+        );
+    }
+    retained
+        .refresh(&work, closed)
+        .await
+        .expect("refresh at close");
+    assert_eq!(retained.ids_of(WorkNodeKind::Card), vec![keep.id]);
+    assert!(retained.ids_of(WorkNodeKind::Question).is_empty());
+    assert!(retained.sources_into(&a.id, WorkEdgeKind::On).is_empty());
+    assert!(retained.edges_from(&q.id).expect("closed edge").is_empty());
+}
+
+#[tokio::test]
+async fn refresh_excludes_a_node_and_edge_created_and_closed_between_pins() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let keep = work
+        .create_card(card("keep"), &columns())
+        .await
+        .expect("kept card");
+    let mut retained = work.head().await.expect("initial head");
+    let transient = work
+        .create_card(card("transient"), &columns())
+        .await
+        .expect("transient card");
+    let question = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Question,
+                key: "transient-question".into(),
+                author: who("orch"),
+                body: "closed between polls".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, transient.id.clone())],
+        )
+        .await
+        .expect("transient question");
+    work.delete_card(&transient)
+        .await
+        .expect("close transient rows");
+    let closed = work.high_water().await.expect("close mark");
+    retained
+        .refresh(&work, closed)
+        .await
+        .expect("refresh across lifetime");
+    assert_eq!(retained.ids_of(WorkNodeKind::Card), vec![keep.id]);
+    assert!(retained.ids_of(WorkNodeKind::Question).is_empty());
+    assert!(
+        retained
+            .sources_into(&transient.id, WorkEdgeKind::On)
+            .is_empty()
+    );
+    assert!(
+        retained
+            .edges_from(&question.id)
+            .expect("no transient edge")
+            .is_empty()
+    );
+    for id in [&transient.id, &question.id] {
+        assert!(matches!(
+            retained.node(id),
+            Err(WorkError::Storage(StorageError::NodeNotFound { .. }))
+        ));
+    }
+    assert_eq!(retained.at(), closed);
+}
+
+#[tokio::test]
+async fn compact_card_facts_match_pinned_activity_without_mapping_thread_payloads() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = work.create_card(card("a"), &columns()).await.expect("card");
+    let b = work.create_card(card("b"), &columns()).await.expect("card");
+    let initial = work.head().await.expect("initial reference");
+    let first = initial
+        .version(&a.id)
+        .expect("first version")
+        .window
+        .version_start;
+    let question = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Question,
+                key: "facts-question".into(),
+                author: who("orch"),
+                body: "activity without payload".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, a.id.clone())],
+        )
+        .await
+        .expect("question");
+    work.create(
+        NewWorkNode {
+            kind: WorkNodeKind::Answer,
+            key: "facts-answer".into(),
+            author: who("orch"),
+            body: "answer activity".into(),
+            to: Vec::new(),
+        },
+        &[(WorkEdgeKind::Answers, question.id)],
+    )
+    .await
+    .expect("answer");
+    let pin = work.high_water().await.expect("pin");
+    let reference = work.head_at(pin).await.expect("pinned reference");
+    work.move_card(&b, who("mover"), "doing", &columns())
+        .await
+        .expect("later move");
+    let scope = work
+        .storage()
+        .get_node(
+            &hylla_model::Scope::Artifact(hylla_model::ArtifactRef {
+                artifact_id: "hylla.work".into(),
+                branch: "main".into(),
+            }),
+            &a.id,
+        )
+        .await
+        .expect("target scope")
+        .core
+        .scope;
+    let before = work.reader_payload_row_count().expect("observer");
+    let facts = work
+        .storage()
+        .work_card_facts(&scope, pin)
+        .await
+        .expect("compact facts");
+    assert_eq!(
+        work.reader_payload_row_count(),
+        Some(before),
+        "compact facts map no full payloads"
+    );
+    assert_eq!(facts.len(), 2);
+    let before_order = work.reader_payload_row_count().expect("observer");
+    let compact_order = work.board_order_at(pin).await.expect("compact board order");
+    assert_eq!(
+        work.reader_payload_row_count(),
+        Some(before_order),
+        "no order rows means no full payloads"
+    );
+    let created = work
+        .first_versions(WorkNodeKind::Card)
+        .await
+        .expect("first versions");
+    assert_eq!(
+        compact_order,
+        reference.board_order(&created).expect("reference order")
+    );
+    assert_eq!(
+        reference
+            .board_order_from_facts(&facts)
+            .expect("compact order"),
+        compact_order
+    );
+    for fact in &facts {
+        let expected = reference.node(&fact.id).expect("reference card");
+        assert_eq!(fact.key, reference.key(&fact.id).expect("key"));
+        assert_eq!(fact.column, expected.column);
+        assert_eq!(fact.archived, expected.archived);
+        assert_eq!(fact.pinned, expected.pinned);
+        assert_eq!(
+            fact.thread_latest,
+            reference.thread_latest(&fact.id).expect("activity")
+        );
+        assert_eq!(
+            fact.current_start,
+            reference
+                .version(&fact.id)
+                .expect("version")
+                .window
+                .version_start
+        );
+    }
+    assert_eq!(
+        facts
+            .iter()
+            .find(|fact| fact.id == a.id)
+            .expect("a")
+            .first_start,
+        first
+    );
+}
+
+#[tokio::test]
+async fn compact_order_preserves_manual_placement_and_later_activity() {
+    use hylla_work::{BoardChange, CardChange, ChangeLine, OrderWrite};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = work.create_card(card("a"), &columns()).await.expect("a");
+    let b = work.create_card(card("b"), &columns()).await.expect("b");
+    work.change_card(
+        &a,
+        CardChange::default(),
+        vec![OrderWrite {
+            column: "todo".into(),
+            read: None,
+            cards: vec![a.id.clone(), b.id.clone()],
+        }],
+        ChangeLine {
+            author: who("orch"),
+            body: "Placed".into(),
+            change: BoardChange::Reordered {
+                column: "todo".into(),
+                position: 0,
+            },
+            to: Vec::new(),
+        },
+        &columns(),
+    )
+    .await
+    .expect("manual placement");
+    let placed = work.high_water().await.expect("placed pin");
+    let order = work
+        .board_order_at(placed)
+        .await
+        .expect("compact placed order");
+    assert_eq!(order.columns["todo"], vec![a.id.clone(), b.id.clone()]);
+    work.create(
+        NewWorkNode {
+            kind: WorkNodeKind::Comment,
+            key: "activity".into(),
+            author: who("orch"),
+            body: "new activity".into(),
+            to: Vec::new(),
+        },
+        &[(WorkEdgeKind::On, b.id.clone())],
+    )
+    .await
+    .expect("comment");
+    let active = work.high_water().await.expect("active pin");
+    let before = work.reader_payload_row_count().expect("observer");
+    let order = work
+        .board_order_at(active)
+        .await
+        .expect("compact active order");
+    assert_eq!(
+        work.reader_payload_row_count(),
+        Some(before + 1),
+        "only manual order payload is mapped"
+    );
+    assert_eq!(order.columns["todo"], vec![b.id.clone(), a.id.clone()]);
+    assert_eq!(
+        work.board_order_at(placed).await.expect("old pin").columns["todo"],
+        vec![a.id, b.id]
+    );
+    let head = work.head_at(active).await.expect("reference");
+    let created = work
+        .first_versions(WorkNodeKind::Card)
+        .await
+        .expect("origins");
+    assert_eq!(order, head.board_order(&created).expect("reference order"));
+}
+
+#[tokio::test]
+async fn targeted_thread_head_ignores_unrelated_discussion_growth() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let target = work
+        .create_card(card("target"), &columns())
+        .await
+        .expect("target");
+    let other = work
+        .create_card(card("other"), &columns())
+        .await
+        .expect("other");
+    let question = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Question,
+                key: "target-question".into(),
+                author: who("orch"),
+                body: "target body".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, target.id.clone())],
+        )
+        .await
+        .expect("question");
+    let pin = work.high_water().await.expect("pin");
+    let before = work.reader_payload_row_count().expect("observer");
+    let first = work
+        .card_thread_head_at(&target.id, pin)
+        .await
+        .expect("target thread");
+    let read = work.reader_payload_row_count().expect("observer") - before;
+    assert_eq!(read, 2);
+    assert_eq!(
+        first.sources_into(&target.id, WorkEdgeKind::On),
+        vec![question.id.clone()]
+    );
+    for n in 0..24 {
+        work.create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: format!("unrelated-{n}"),
+                author: who("orch"),
+                body: "unrelated body".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, other.id.clone())],
+        )
+        .await
+        .expect("unrelated comment");
+    }
+    let before = work.reader_payload_row_count().expect("observer");
+    let next = work
+        .card_thread_head_at(&target.id, work.high_water().await.expect("next pin"))
+        .await
+        .expect("target thread");
+    assert_eq!(
+        work.reader_payload_row_count().expect("observer") - before,
+        read
+    );
+    assert_eq!(
+        next.node(&question.id).expect("question").body,
+        "target body"
+    );
+    assert!(next.node(&other.id).is_err());
+}
+
+#[tokio::test]
+async fn targeted_thread_retains_follow_up_context_without_its_other_discussion() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let target = work
+        .create_card(card("target"), &columns())
+        .await
+        .expect("target");
+    let other = work
+        .create_card(card("other"), &columns())
+        .await
+        .expect("other");
+    let question = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Question,
+                key: "original".into(),
+                author: who("orch"),
+                body: "original question".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, target.id.clone())],
+        )
+        .await
+        .expect("question");
+    let follow = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Question,
+                key: "follow".into(),
+                author: who("orch"),
+                body: "follow-up elsewhere".into(),
+                to: Vec::new(),
+            },
+            &[
+                (WorkEdgeKind::On, other.id.clone()),
+                (WorkEdgeKind::CausedBy, question.id.clone()),
+            ],
+        )
+        .await
+        .expect("follow-up");
+    let unrelated = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "other-comment".into(),
+                author: who("orch"),
+                body: "not needed".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, other.id.clone())],
+        )
+        .await
+        .expect("unrelated");
+    let head = work
+        .card_thread_head_at(&target.id, work.high_water().await.expect("pin"))
+        .await
+        .expect("target view");
+    assert_eq!(
+        head.sources_into(&question.id, WorkEdgeKind::CausedBy),
+        vec![follow.id.clone()]
+    );
+    assert_eq!(
+        head.node(&follow.id).expect("follow-up kind").kind,
+        WorkNodeKind::Question
+    );
+    assert!(head.node(&other.id).is_ok(), "ownership context exists");
+    assert!(
+        head.node(&unrelated.id).is_err(),
+        "support card discussion stays out"
+    );
+}
+
+#[tokio::test]
 async fn an_empty_graph_has_an_empty_head() {
     let dir = tempfile::tempdir().expect("tempdir");
     let work = open(&dir).await;

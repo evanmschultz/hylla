@@ -340,6 +340,27 @@ impl LspSessions {
         bounds: &SessionBounds,
         projects: &ProjectDirs,
     ) -> Result<Self, LanguageServerSessionError> {
+        Self::start_observed(
+            source,
+            workspace_root,
+            key,
+            detected,
+            bounds,
+            projects,
+            |_| {},
+        )
+        .await
+    }
+
+    async fn start_observed(
+        source: &SourceTree,
+        workspace_root: &Utf8Path,
+        key: &str,
+        detected: &[DetectedServer],
+        bounds: &SessionBounds,
+        projects: &ProjectDirs,
+        mut observe_spawn: impl FnMut(u32) + Send,
+    ) -> Result<Self, LanguageServerSessionError> {
         let mut linked: Vec<String> = detected
             .iter()
             .flat_map(|d| d.server.linked_dirs.iter().cloned())
@@ -439,6 +460,9 @@ impl LspSessions {
             };
             match spawned {
                 Ok(mut client) => {
+                    if let Some(pid) = client.server_pid() {
+                        observe_spawn(pid);
+                    }
                     // `Client::configure` consumes the config and each session
                     // owns its own, so the borrow cannot reach the call. The
                     // handshake members come from the CANDIDATE, so two servers
@@ -1724,8 +1748,24 @@ mod tests {
     /// A spawn failure after other servers started closes those servers.
     #[tokio::test(flavor = "multi_thread")]
     async fn spawn_failure_closes_the_servers_already_started() {
+        struct Sibling(std::process::Child);
+        impl Drop for Sibling {
+            fn drop(&mut self) {
+                if self.0.try_wait().expect("poll owned sibling").is_none() {
+                    self.0.kill().expect("stop owned sibling");
+                }
+                self.0.wait().expect("reap owned sibling");
+            }
+        }
+        let mut unrelated = Sibling(
+            std::process::Command::new("sleep")
+                .arg("3600")
+                .spawn()
+                .expect("unrelated sibling fixture"),
+        );
         let (_source_dir, _base_dir, source, base) = world();
-        let err = LspSessions::start(
+        let mut owned = Vec::new();
+        let err = LspSessions::start_observed(
             &source,
             &base,
             "k",
@@ -1735,6 +1775,7 @@ mod tests {
             ],
             &short_bounds(Duration::from_millis(40)),
             &ProjectDirs::new(),
+            |pid| owned.push(pid),
         )
         .await
         .err()
@@ -1744,14 +1785,15 @@ mod tests {
                 if servers.len() == 1 && servers[0].language == "rust"),
             "{err:?}"
         );
-        let leftover = std::process::Command::new("pgrep")
-            .args(["-P", &std::process::id().to_string(), "sleep"])
-            .output()
-            .expect("run pgrep");
+        assert_eq!(owned.len(), 1, "the first server started before refusal");
         assert!(
-            leftover.stdout.is_empty(),
-            "a started server outlived the refused start: {}",
-            String::from_utf8_lossy(&leftover.stdout)
+            !alive(owned[0]),
+            "owned server outlived refused start: {}",
+            owned[0]
+        );
+        assert!(
+            unrelated.0.try_wait().unwrap().is_none(),
+            "unrelated sibling remains alive"
         );
     }
 }

@@ -3240,6 +3240,12 @@ impl HyllaServer {
         let work_err = |source| CardToolError::work(TOOL, source);
         let work = self.work_for(TOOL)?;
         let include_threads = params.include_threads != Some(false);
+        #[cfg(test)]
+        let measured = std::env::var_os("HYLLA_MEASURE_BOARD_SIZES").is_some();
+        #[cfg(test)]
+        let started = std::time::Instant::now();
+        #[cfg(test)]
+        let before = work.reader_timing();
         let key = match self.board_caller(TOOL)? {
             BoardCaller::Agent(_) => {
                 self.check_card_pin(TOOL, &params.card_id, None)?;
@@ -3252,14 +3258,26 @@ impl HyllaServer {
             }
         };
         let card = self.existing_card(work, TOOL, &key).await?;
+        #[cfg(test)]
+        let lookup_us = started.elapsed().as_micros();
+        #[cfg(test)]
+        let head_started = std::time::Instant::now();
         // The card and its thread are read at one write, so a change landing
         // meanwhile is all there or not there.
         let head = work.head().await.map_err(work_err)?;
+        #[cfg(test)]
+        let head_us = head_started.elapsed().as_micros();
+        #[cfg(test)]
+        let origin_started = std::time::Instant::now();
         // Read after the view, so the card in it has its first version here.
         let created = work
             .first_versions(WorkNodeKind::Card)
             .await
             .map_err(work_err)?;
+        #[cfg(test)]
+        let origin_us = origin_started.elapsed().as_micros();
+        #[cfg(test)]
+        let projection_started = std::time::Instant::now();
         between().await;
         let card = match head.node(&card.id) {
             Ok(card) => card,
@@ -3301,6 +3319,21 @@ impl HyllaServer {
         lay_decisions(&mut view, &card.id, &ahead, &order);
         if !include_threads {
             view.omit_threads();
+        }
+        #[cfg(test)]
+        if measured {
+            let after = work.reader_timing();
+            let timing = before
+                .zip(after)
+                .map(|(a, b)| (b.0 - a.0, b.1 - a.1, b.2 - a.2));
+            eprintln!(
+                "CARD_MEASURE {}",
+                serde_json::json!({
+                    "lookup_us": lookup_us, "head_us": head_us, "origin_us": origin_us,
+                    "projection_us": projection_started.elapsed().as_micros(),
+                    "reader_gate_queue_operation_ns": timing,
+                })
+            );
         }
         Ok(view)
     }
