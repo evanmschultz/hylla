@@ -348,10 +348,6 @@ pub struct CallEdges {
     /// Units the server, while ready, placed no call-hierarchy item at,
     /// sorted: never asked for their calls.
     pub unplaced: Vec<NodeId>,
-    /// How long the slowest server took to load its project. Each server is
-    /// asked for calls as soon as it is ready, so this overlaps the queries
-    /// of the servers that were ready sooner.
-    pub warm_up: Duration,
 }
 
 /// One outgoing call as the server reported it: the caller unit queried, where
@@ -419,161 +415,165 @@ pub async fn build(
     version: Snapshot,
     nodes: &[Node],
     depth: &ContainmentDepth,
-) -> Result<CallEdges, CallEdgeError> {
-    let served: HashSet<String> = sessions.languages().map(str::to_owned).collect();
-    // Every unit resolves an answer; only a declared callable is asked. A type
-    // is a unit too, and gopls refuses it outright ("X is not a function")
-    // rather than answering it empty.
-    let mut by_language = symbols::collect(
-        &served,
-        units,
-        documents,
-        names,
-        nodes,
-        depth,
-        EmbeddingUnits::is_unit as symbols::Select,
-        EmbeddingUnits::asks_call_hierarchy as symbols::Select,
-    )?;
-    if let Some(language) = by_language
-        .keys()
-        .find(|language| !units.declares_call_hierarchy(language))
-    {
-        return Err(CallEdgeError::NoCallHierarchyKinds {
-            language: language.clone(),
-        });
-    }
-    let (queries, unnamed_units) = symbols::plan(&mut by_language);
+) -> (Duration, Result<CallEdges, CallEdgeError>) {
+    let mut warm_up = Duration::ZERO;
+    let outcome = async {
+        let served: HashSet<String> = sessions.languages().map(str::to_owned).collect();
+        // Every unit resolves an answer; only a declared callable is asked. A type
+        // is a unit too, and gopls refuses it outright ("X is not a function")
+        // rather than answering it empty.
+        let mut by_language = symbols::collect(
+            &served,
+            units,
+            documents,
+            names,
+            nodes,
+            depth,
+            EmbeddingUnits::is_unit as symbols::Select,
+            EmbeddingUnits::asks_call_hierarchy as symbols::Select,
+        )?;
+        if let Some(language) = by_language
+            .keys()
+            .find(|language| !units.declares_call_hierarchy(language))
+        {
+            return Err(CallEdgeError::NoCallHierarchyKinds {
+                language: language.clone(),
+            });
+        }
+        let (queries, unnamed_units) = symbols::plan(&mut by_language);
 
-    let queries = Arc::new(queries);
-    let absolute = root.to_owned();
-    let started = std::time::Instant::now();
-    let loading: Arc<std::sync::Mutex<BTreeSet<String>>> = Arc::new(std::sync::Mutex::new(
-        sessions.scopes().map(|s| s.label().to_owned()).collect(),
-    ));
-    let reporter = still_loading(Arc::clone(&loading), sessions.ready_deadline(), started);
-    let answers = {
-        let queries = Arc::clone(&queries);
-        let waiting = Arc::clone(ready);
-        let ready = Arc::clone(ready);
-        let wait_root = absolute.clone();
-        let loading = Arc::clone(&loading);
-        sessions
-            .run_each_ready(
-                parallelism,
-                move |scope, client| {
-                    let outcome = waiting.wait(scope, client, &wait_root, None);
-                    tracing::info!(
-                        server = scope.label(),
-                        elapsed_ms = started.elapsed().as_millis() as u64,
-                        ready = outcome.is_ok(),
-                        "language server warm-up ended"
-                    );
-                    loading
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .remove(scope.label());
-                    outcome
-                },
-                move |scope, client| {
-                    let Some(plan) = queries.get(scope.language()) else {
-                        return Ok((Vec::new(), Vec::new()));
-                    };
-                    outgoing(
-                        client,
-                        &absolute,
-                        scope,
-                        &plan.within(scope),
-                        &ready,
-                        in_flight,
-                    )
-                },
-            )
-            .await
-    };
-    reporter.abort();
-    let warm_up = answers
-        .iter()
-        .map(|answer| answer.output.0)
-        .max()
-        .unwrap_or_default();
-
-    let mut pairs: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
-    let mut external: BTreeMap<NodeId, BTreeSet<ExternalCall>> = BTreeMap::new();
-    let mut record_external = |from: &NodeId, callee: &Callee| {
-        external
-            .entry(from.clone())
-            .or_default()
-            .insert(callee.external(root));
-    };
-    let session_call_timeout = sessions.call_timeout();
-    let mut unplaced: Vec<NodeId> = Vec::new();
-    for answer in answers {
-        let query_bounds = answer.query_bounds;
-        let (callees, placed_nowhere) = answer.output.1.map_err(|failed| {
-            refusal(
-                &answer.language,
-                &answer.command,
-                failed,
-                session_call_timeout,
-                query_bounds,
-            )
-        })?;
-        unplaced.extend(placed_nowhere);
-        let Some(units) = by_language.get(&answer.language) else {
-            callees
-                .iter()
-                .for_each(|callee| record_external(&callee.from, callee));
-            continue;
+        let queries = Arc::new(queries);
+        let absolute = root.to_owned();
+        let started = std::time::Instant::now();
+        let loading: Arc<std::sync::Mutex<BTreeSet<String>>> = Arc::new(std::sync::Mutex::new(
+            sessions.scopes().map(|s| s.label().to_owned()).collect(),
+        ));
+        let reporter = still_loading(Arc::clone(&loading), sessions.ready_deadline(), started);
+        let answers = {
+            let queries = Arc::clone(&queries);
+            let waiting = Arc::clone(ready);
+            let ready = Arc::clone(ready);
+            let wait_root = absolute.clone();
+            let loading = Arc::clone(&loading);
+            sessions
+                .run_each_ready(
+                    parallelism,
+                    move |scope, client| {
+                        let outcome = waiting.wait(scope, client, &wait_root, None);
+                        tracing::info!(
+                            server = scope.label(),
+                            elapsed_ms = started.elapsed().as_millis() as u64,
+                            ready = outcome.is_ok(),
+                            "language server warm-up ended"
+                        );
+                        loading
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .remove(scope.label());
+                        outcome
+                    },
+                    move |scope, client| {
+                        let Some(plan) = queries.get(scope.language()) else {
+                            return Ok((Vec::new(), Vec::new()));
+                        };
+                        outgoing(
+                            client,
+                            &absolute,
+                            scope,
+                            &plan.within(scope),
+                            &ready,
+                            in_flight,
+                        )
+                    },
+                )
+                .await
         };
-        for callee in callees {
-            let from = calling_unit(&callee, units);
-            let Some((path, (document, file_units))) = Utf8Path::new(&callee.path)
-                .strip_prefix(root)
-                .ok()
-                .and_then(|rel| units.files.get_key_value(rel))
-            else {
-                record_external(&from, &callee);
+        reporter.abort();
+        warm_up = answers
+            .iter()
+            .map(|answer| answer.output.0)
+            .max()
+            .unwrap_or_default();
+
+        let mut pairs: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
+        let mut external: BTreeMap<NodeId, BTreeSet<ExternalCall>> = BTreeMap::new();
+        let mut record_external = |from: &NodeId, callee: &Callee| {
+            external
+                .entry(from.clone())
+                .or_default()
+                .insert(callee.external(root));
+        };
+        let session_call_timeout = sessions.call_timeout();
+        let mut unplaced: Vec<NodeId> = Vec::new();
+        for answer in answers {
+            let query_bounds = answer.query_bounds;
+            let (callees, placed_nowhere) = answer.output.1.map_err(|failed| {
+                refusal(
+                    &answer.language,
+                    &answer.command,
+                    failed,
+                    session_call_timeout,
+                    query_bounds,
+                )
+            })?;
+            unplaced.extend(placed_nowhere);
+            let Some(units) = by_language.get(&answer.language) else {
+                callees
+                    .iter()
+                    .for_each(|callee| record_external(&callee.from, callee));
                 continue;
             };
-            let byte = document
-                .byte_offset(callee.line, callee.character)
-                .map_err(|e| CallEdgeError::Position {
-                    language: answer.language.clone(),
-                    path: path.clone(),
-                    line: callee.line,
-                    character: callee.character,
-                    cause: e.to_string(),
-                })? as u64;
-            let Some(target) = symbols::innermost(file_units, byte) else {
-                record_external(&from, &callee);
-                continue;
-            };
-            // Only a TRUE self-loop is recursion, so this is judged against the
-            // unit the call is ATTRIBUTED to. A later piece calling its own
-            // head is a real dependency: without the edge that piece computes
-            // dependency level 0 and is never re-summarised when the head
-            // changes (DL-348 items 2, 3).
-            if target.id != from {
-                pairs.insert((from, target.id.clone()));
+            for callee in callees {
+                let from = calling_unit(&callee, units);
+                let Some((path, (document, file_units))) = Utf8Path::new(&callee.path)
+                    .strip_prefix(root)
+                    .ok()
+                    .and_then(|rel| units.files.get_key_value(rel))
+                else {
+                    record_external(&from, &callee);
+                    continue;
+                };
+                let byte = document
+                    .byte_offset(callee.line, callee.character)
+                    .map_err(|e| CallEdgeError::Position {
+                        language: answer.language.clone(),
+                        path: path.clone(),
+                        line: callee.line,
+                        character: callee.character,
+                        cause: e.to_string(),
+                    })? as u64;
+                let Some(target) = symbols::innermost(file_units, byte) else {
+                    record_external(&from, &callee);
+                    continue;
+                };
+                // Only a TRUE self-loop is recursion, so this is judged against the
+                // unit the call is ATTRIBUTED to. A later piece calling its own
+                // head is a real dependency: without the edge that piece computes
+                // dependency level 0 and is never re-summarised when the head
+                // changes (DL-348 items 2, 3).
+                if target.id != from {
+                    pairs.insert((from, target.id.clone()));
+                }
             }
         }
-    }
 
-    let scope = Scope::Artifact(artifact.clone());
-    unplaced.sort();
-    Ok(CallEdges {
-        unplaced,
-        edges: pairs
-            .into_iter()
-            .map(|(from, to)| calls_edge(from, to, &scope, version))
-            .collect(),
-        external: external
-            .into_iter()
-            .map(|(from, calls)| (from, calls.into_iter().collect()))
-            .collect(),
-        unnamed_units,
-        warm_up,
-    })
+        let scope = Scope::Artifact(artifact.clone());
+        unplaced.sort();
+        Ok(CallEdges {
+            unplaced,
+            edges: pairs
+                .into_iter()
+                .map(|(from, to)| calls_edge(from, to, &scope, version))
+                .collect(),
+            external: external
+                .into_iter()
+                .map(|(from, calls)| (from, calls.into_iter().collect()))
+                .collect(),
+            unnamed_units,
+        })
+    }
+    .await;
+    (warm_up, outcome)
 }
 
 /// Why one server's share of the pass failed: a server failure and the
