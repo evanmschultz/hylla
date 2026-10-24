@@ -978,8 +978,13 @@ fn kind_of(t: Tier) -> Kind {
     }
 }
 
-fn tool(program: &str, args: &[&str]) -> String {
-    match std::process::Command::new(program).args(args).output() {
+/// A tool's version as it runs in the checkout at `root`.
+fn tool(root: &Path, program: &str, args: &[&str]) -> String {
+    match std::process::Command::new(program)
+        .args(args)
+        .current_dir(root)
+        .output()
+    {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_owned(),
         Ok(o) => format!("{program} exited {}", o.status),
         Err(e) => format!("{program} missing: {e}"),
@@ -992,8 +997,18 @@ fn file_digest(root: &Path, rel: &str) -> String {
 
 /// What this machine and tree feed every tier, part by part, as digests of what was read.
 fn inputs(root: &Path) -> BTreeMap<String, String> {
-    let rust = format!("{}\n{}", tool("rustc", &["-vV"]), tool("cargo", &["-V"]));
-    let node = format!("{}\n{}", tool("node", &["-v"]), tool("pnpm", &["-v"]));
+    let rust = format!(
+        "{}\n{}",
+        tool(root, "rustc", &["-vV"]),
+        tool(root, "cargo", &["-V"])
+    );
+    // pnpm's version is the `packageManager` pin, read from the file: running a pinned pnpm in
+    // the checkout writes a root lockfile into the tree being described.
+    let node = format!(
+        "{}\npackage.json {}",
+        tool(root, "node", &["-v"]),
+        file_digest(root, "package.json")
+    );
     let config = [
         ".config/nextest.toml",
         "app/playwright.config.ts",
@@ -1022,7 +1037,7 @@ fn inputs(root: &Path) -> BTreeMap<String, String> {
         ("node".to_owned(), digest(node.as_bytes())),
         (
             "python".to_owned(),
-            digest(tool("python3", &["-V"]).as_bytes()),
+            digest(tool(root, "python3", &["-V"]).as_bytes()),
         ),
         ("cargo-lock".to_owned(), file_digest(root, "Cargo.lock")),
         (
@@ -1137,20 +1152,23 @@ struct Checkout {
     inputs: BTreeMap<String, String>,
 }
 
+/// Everything is read first and the tree checked clean last, so a read that writes into the
+/// checkout is refused rather than recorded as this tree.
 fn checkout(root: &Path, heavy: &BTreeSet<Tier>, base: Option<&str>) -> Result<Checkout> {
+    let inputs = inputs(root);
+    let pkgs = gate_map::Packages::load(root)?;
+    let required = required(root, &pkgs, heavy, base)?;
+    let head = ci_job::git(root, &["rev-parse", "HEAD"])?.context("`git rev-parse HEAD` failed")?;
     let tree = match gate_stamp::clean_tree(root)? {
         Ok(t) => t,
         Err(why) => bail!("gate-run: {why}; no payload describes a tree with changes"),
     };
-    let head = ci_job::git(root, &["rev-parse", "HEAD"])?.context("`git rev-parse HEAD` failed")?;
-    let pkgs = gate_map::Packages::load(root)?;
-    let required = required(root, &pkgs, heavy, base)?;
     Ok(Checkout {
         tree,
         head,
         pkgs,
         required,
-        inputs: inputs(root),
+        inputs,
     })
 }
 
@@ -2546,6 +2564,32 @@ mod tests {
         assert_eq!(kind_of(Tier::ToolSuites), Kind::Command);
     }
 
+    /// Reading the inputs writes nothing into the checkout: a pnpm pinned by `packageManager`
+    /// writes a root lockfile when it runs there, which made a clean tree dirty after its check.
+    #[test]
+    fn reading_the_inputs_leaves_the_checkout_as_it_was() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let pin =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../package.json"))
+                .unwrap();
+        std::fs::write(root.join("package.json"), &pin).unwrap();
+        let listing = || {
+            let mut names: Vec<String> = std::fs::read_dir(root)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        let before = listing();
+        let first = inputs(root);
+        assert_eq!(listing(), before);
+        // The pin itself is an input: a new pnpm version moves the node part.
+        std::fs::write(root.join("package.json"), pin.replace("pnpm@", "pnpm@9")).unwrap();
+        assert_ne!(inputs(root)["node"], first["node"]);
+    }
+
     #[test]
     fn inputs_name_every_part_and_move_with_what_they_read() {
         let d = tempfile::tempdir().unwrap();
@@ -2573,8 +2617,8 @@ mod tests {
             BTreeSet::from(["env".to_owned()])
         );
         assert!(parts_moved(&after, &after).is_empty());
-        assert!(tool("git", &["--version"]).starts_with("git version"));
-        assert!(tool("git", &["no-such-subcommand"]).contains("exited"));
-        assert!(tool("/no/such/xtask-probe", &[]).contains("missing"));
+        assert!(tool(root, "git", &["--version"]).starts_with("git version"));
+        assert!(tool(root, "git", &["no-such-subcommand"]).contains("exited"));
+        assert!(tool(root, "/no/such/xtask-probe", &[]).contains("missing"));
     }
 }
