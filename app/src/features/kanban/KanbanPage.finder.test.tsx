@@ -1002,11 +1002,10 @@ describe("what waits on you is a column, not a section (DL-531 item 1)", () => {
       screen.queryByRole("heading", { name: "Waiting on you" }),
     ).toBeNull();
     expect(screen.queryByText(/^\+\d+ more$/)).toBeNull();
-    // The one "Waiting on you" on the page, beside the finder's filter, is
-    // the column, and it is the first, furthest left.
-    const waiting = screen
-      .getAllByText("Waiting on you")
-      .filter((el) => !el.closest("[data-board-header]"));
+    // The column label is first; state picker options also name every state.
+    const waiting = [...strip.querySelectorAll("[data-column-label]")].filter(
+      (el) => el.textContent === "Waiting on you",
+    );
     expect(waiting).toHaveLength(1);
     const first = strip.querySelector("[data-column]");
     expect(first?.getAttribute("data-column")).toBe("waiting_on_human");

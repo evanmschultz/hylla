@@ -410,6 +410,15 @@ pub async fn open_settings_db(env: &HostEnv) -> anyhow::Result<SettingsDb> {
     db.seed_default_board_sync()
         .await
         .with_context(|| format!("seed the board sync setting into {path}"))?;
+    let colours = db
+        .seed_default_board_column_colours()
+        .await
+        .with_context(|| format!("seed the board column colours into {path}"))?;
+    for (column, reason) in colours.skipped {
+        tracing::warn!(
+            "board column colour {column} not seeded: {reason}; offer the colour again or set the column colour by hand"
+        );
+    }
     // Insert-if-absent: how long a session stays in the recipient picker.
     db.seed_default_board_sessions()
         .await

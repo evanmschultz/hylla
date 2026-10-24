@@ -71,11 +71,11 @@ describe("nestBoard", () => {
     expect(n.parents.get("c")?.id).toBe("p");
   });
 
-  it("in the separate view puts no card inside another, and still names each parent", () => {
+  it("also shows a sub-card as its own tile without removing its parent's row", () => {
     const b = board([card("p", "ready"), card("c", "done", "p")]);
     const n = nest(b, true);
     expect(n.nested.size).toBe(0);
-    expect(n.inside.size).toBe(0);
+    expect(n.inside.get("p")?.map((c) => c.id)).toEqual(["c"]);
     expect(n.parents.get("c")?.id).toBe("p");
     expect(n.children.get("p")?.map((c) => c.id)).toEqual(["c"]);
   });
