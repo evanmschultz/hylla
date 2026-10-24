@@ -1277,7 +1277,16 @@ where
             )
             .await;
         if let Some(lease) = lease {
-            warn_close_failures(lease.release().await);
+            let failures = if outcome
+                .as_ref()
+                .err()
+                .is_some_and(|error| error.missing_server_executable().is_some())
+            {
+                lease.discard().await
+            } else {
+                lease.release().await
+            };
+            warn_close_failures(failures);
         }
         timings.log(&artifact, outcome.is_ok());
         outcome.map(|mut report| {
@@ -3346,6 +3355,18 @@ impl<LE> IngestError<LE>
 where
     LE: std::error::Error + Send + Sync + 'static,
 {
+    /// The missing tool remains structured across host transports.
+    pub fn missing_server_executable(&self) -> Option<&crate::MissingServerExecutable> {
+        match self {
+            Self::CallEdges(CallEdgeError::MissingExecutable(missing))
+            | Self::ImportEdges(ImportEdgeError::MissingExecutable(missing))
+            | Self::ImplementsEdges(ImplementsEdgeError::MissingExecutable(missing))
+            | Self::DeclaredBodyEdges(DeclaredBodyError::MissingExecutable(missing))
+            | Self::ReExportEdges(ReExportError::MissingExecutable(missing)) => Some(missing),
+            _ => None,
+        }
+    }
+
     /// Lifts a worker's [`BageBuildError`] into the pipeline's error type via
     /// the runner's `BageBuildError -> RunFileError` bridge.
     fn from_bage(err: BageBuildError<StorageError>) -> Self {
@@ -5490,6 +5511,14 @@ mod tests {
                     mode: crate::lsp::detect::ReadyMode::Latest,
                 })
                 .collect(),
+            missing_executable_patterns: c
+                .missing_executable_patterns
+                .iter()
+                .map(|p| crate::MissingExecutablePattern {
+                    prefix: p.prefix.clone(),
+                    suffix: p.suffix.clone(),
+                })
+                .collect(),
             private_home: c.private_home,
             linked_dirs: c
                 .workspace
@@ -5545,6 +5574,7 @@ mod tests {
             experimental_capabilities: None,
             ready_failures: Vec::new(),
             ready_signals: Vec::new(),
+            missing_executable_patterns: Vec::new(),
             diagnostic_failures: Vec::new(),
             hover_content_format: crate::SessionBounds::default().hover_content_format,
             stderr_tail_bytes: 16 * 1024,
@@ -6728,6 +6758,57 @@ while True:
         (storage, outcome)
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn missing_tool_refuses_ingest_with_server_remedy_and_no_publication() {
+        let scripts = TempDir::new().expect("tempdir");
+        let script = scripts.path().join("missing_tool.py");
+        let body = LOADING_SERVER.replace(
+            "    if \"id\" in msg and method != mute:",
+            "    if method == 'textDocument/definition':\n        write({'jsonrpc': '2.0', 'id': msg['id'], 'error': {'code': -32603, 'message': 'needed [compiler-tool] missing'}})\n        continue\n    if \"id\" in msg and method != mute:",
+        );
+        assert_ne!(body, LOADING_SERVER, "fixture injection must be reached");
+        std::fs::write(&script, body).expect("write server");
+        let mut candidate = crate::ServerCandidate::new(
+            "python3",
+            vec![
+                "-B".into(),
+                script.to_string_lossy().into_owned(),
+                "0".into(),
+                String::new(),
+            ],
+        );
+        candidate.install_hint = Some("install-custom-toolchain".into());
+        candidate.missing_executable_patterns = vec![crate::MissingExecutablePattern {
+            prefix: "needed [".into(),
+            suffix: "] missing".into(),
+        }];
+        let servers = LanguageServers::new([("rust".into(), vec![candidate])])
+            .with_language_requirements(shipped_requirements());
+        let artifact = ArtifactRef::new("fixture/missing-tool", "main").expect("artifact");
+        let (storage, outcome) = ingest_with_loading_server(
+            servers,
+            session_bounds(std::time::Duration::from_secs(5)),
+            &artifact,
+        )
+        .await;
+        let error = outcome.expect_err("missing tool refuses ingest");
+        assert!(
+            matches!(&error, IngestError::CallEdges(CallEdgeError::MissingExecutable(missing))
+            if missing.command == "python3" && missing.executable == "compiler-tool")
+        );
+        assert!(
+            error.to_string().contains("install-custom-toolchain"),
+            "{error}"
+        );
+        assert!(
+            matches!(
+                Storage::get_artifact(&storage, &artifact).await,
+                Err(StorageError::ArtifactNotFound(_))
+            ),
+            "refused ingest published an artifact"
+        );
+    }
+
     /// A server still loading when its session opens is WAITED FOR: the call
     /// pass does not start until the server reports its load done, so the edge
     /// is in the graph however long the load took. Asked earlier, this server
@@ -7057,6 +7138,205 @@ while True:
             ),
             "a refused ingest published the artifact"
         );
+    }
+
+    /// Failed toolchain state must not survive into an install-and-retry ingest.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn missing_tool_failure_is_not_kept_in_the_warm_pool() {
+        failed_pool_retention(true).await;
+    }
+
+    /// Other failures retain the session when the declared policy keeps it warm.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn non_missing_failure_is_kept_in_the_warm_pool() {
+        failed_pool_retention(false).await;
+    }
+
+    async fn failed_pool_retention(missing: bool) {
+        let scripts = TempDir::new().expect("scripts");
+        let script = scripts.path().join("missing_warm.py");
+        let body = LOADING_SERVER.replace("    if \"id\" in msg and method != mute:",
+            "    if method == 'textDocument/definition':\n        write({'jsonrpc': '2.0', 'id': msg['id'], 'error': {'code': -32603, 'message': 'needed [compiler-tool] missing'}})\n        continue\n    if \"id\" in msg and method != mute:");
+        assert_ne!(body, LOADING_SERVER);
+        let body = if missing {
+            body
+        } else {
+            body.replace("needed [compiler-tool] missing", "ordinary query failure")
+        };
+        std::fs::write(&script, body).expect("script");
+        let dir = TempDir::new().expect("repo");
+        let root = utf8_root(&dir);
+        commit_main(
+            &root,
+            &[("Cargo.toml", ROOT_LIB_MANIFEST), ("lib.rs", LOADING_LIB)],
+        );
+        let (_ws, workspace) = workspace_base();
+        let mut candidate = crate::ServerCandidate::new(
+            "python3",
+            vec![
+                "-B".into(),
+                script.to_string_lossy().into_owned(),
+                "0".into(),
+                String::new(),
+            ],
+        );
+        candidate.missing_executable_patterns = vec![crate::MissingExecutablePattern {
+            prefix: "needed [".into(),
+            suffix: "] missing".into(),
+        }];
+        let mut bounds = session_bounds(std::time::Duration::from_secs(5));
+        bounds.ready_deadline = std::time::Duration::from_millis(200);
+        let declared = LanguageServers::new([("rust".into(), vec![candidate])])
+            .with_language_requirements(shipped_requirements())
+            .in_workspace_root(workspace)
+            .with_session_bounds(bounds)
+            .with_session_pool_policy(warm(std::time::Duration::from_secs(60)));
+        let pool = crate::LspSessionPool::new();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (blobs, _bd) = blob_store();
+        let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blobs)
+            .with_content_embedding(crate::testing::content_embedding_runtime())
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_language_servers(declared)
+            .with_session_pool(pool.clone());
+        let artifact = ArtifactRef::new("fixture/warm-missing", "main").expect("artifact");
+        let result = pipeline
+            .ingest_allow_dirty(&root, artifact, Snapshot::committed(1).unwrap(), true)
+            .await;
+        let error = result.expect_err("server refuses");
+        assert_eq!(error.missing_server_executable().is_some(), missing);
+        let spawned = pool.spawned();
+        let held = pool.warm();
+        let alive_after_release: Vec<_> = spawned.iter().map(|(pid, _)| alive(*pid)).collect();
+        pool.close_root(&root).await;
+        assert_eq!(
+            spawned.len(),
+            1,
+            "the ingest must acquire its session from this pool"
+        );
+        if missing {
+            assert!(!alive_after_release[0], "discard left the server running");
+            assert!(held.is_empty(), "failed server was retained: {held:?}");
+        } else {
+            assert_eq!(held.len(), 1, "ordinary failure lost its warm lease");
+            assert_eq!(held[0].pids, vec![spawned[0].0]);
+        }
+    }
+
+    async fn missing_tool_at(
+        files: &[(&str, &str)],
+        method: &str,
+        at: &str,
+    ) -> IngestError<<PdfiumDocLoader as DocLoader>::Error> {
+        let scripts = TempDir::new().expect("tempdir");
+        let script = scripts.path().join("missing_at.py");
+        let body = LOADING_SERVER.replace("    if \"id\" in msg and method != mute:",
+            "    if 'id' in msg and starts_reload(method, params):\n        write({'jsonrpc': '2.0', 'id': msg['id'], 'error': {'code': -32603, 'message': 'needed [compiler-tool] missing'}})\n        continue\n    if \"id\" in msg and method != mute:");
+        assert_ne!(body, LOADING_SERVER);
+        std::fs::write(&script, body).expect("fixture");
+        let mut candidate = quiescent_signal(crate::ServerCandidate::new(
+            "python3",
+            vec![
+                "-B".into(),
+                script.to_string_lossy().into_owned(),
+                "0".into(),
+                String::new(),
+                "0".into(),
+                method.into(),
+                at.into(),
+            ],
+        ));
+        candidate.install_hint = Some("install-server".into());
+        candidate.missing_executable_patterns = vec![crate::MissingExecutablePattern {
+            prefix: "needed [".into(),
+            suffix: "] missing".into(),
+        }];
+        let servers = LanguageServers::new([("rust".into(), vec![candidate])])
+            .with_language_requirements(shipped_requirements());
+        let artifact = ArtifactRef::new("fixture/missing-at", "main").expect("artifact");
+        let (storage, result) = ingest_files_with_server(
+            files,
+            servers,
+            session_bounds(std::time::Duration::from_secs(5)),
+            &artifact,
+        )
+        .await;
+        let error = result.expect_err("missing dependency refuses");
+        let missing = error
+            .missing_server_executable()
+            .expect("structured missing dependency");
+        assert_eq!(missing.install_hint.as_deref(), Some("install-server"));
+        assert_eq!(missing.executable, "compiler-tool");
+        assert!(matches!(
+            Storage::get_artifact(&storage, &artifact).await,
+            Err(StorageError::ArtifactNotFound(_))
+        ));
+        error
+    }
+
+    /// A dependency failure in imports cannot become a generic query error.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn missing_tool_in_imports_keeps_typed_details() {
+        let error = missing_tool_at(
+            &[("lib.rs", PACKAGE_ONLY_LIB)],
+            "textDocument/definition",
+            "take(v)",
+        )
+        .await;
+        assert!(matches!(
+            error,
+            IngestError::ImportEdges(ImportEdgeError::MissingExecutable(_))
+        ));
+    }
+
+    /// A dependency failure in implements cannot become a generic query error.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn missing_tool_in_implements_keeps_typed_details() {
+        let lib = "pub trait Shape {\n    fn area(&self) -> i32;\n}\n\npub struct Square;\n\nimpl Shape for Square {\n    fn area(&self) -> i32 {\n        1\n    }\n}\n";
+        let error = missing_tool_at(&[("lib.rs", lib)], "textDocument/implementation", "").await;
+        assert!(matches!(
+            error,
+            IngestError::ImplementsEdges(ImplementsEdgeError::MissingExecutable(_))
+        ));
+    }
+
+    /// A dependency failure in re-exports cannot become a generic query error.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn missing_tool_in_re_exports_keeps_typed_details() {
+        let error = missing_tool_at(
+            &[
+                (
+                    "lib.rs",
+                    "pub fn caller() -> i32 {\n    1\n}\n\nmod z;\npub use z::target;\n",
+                ),
+                ("z.rs", "pub fn target() -> i32 {\n    1\n}\n"),
+            ],
+            "textDocument/definition",
+            "pub use",
+        )
+        .await;
+        assert!(matches!(
+            error,
+            IngestError::ReExportEdges(ReExportError::MissingExecutable(_))
+        ));
+    }
+
+    /// A dependency failure in declared bodies cannot become a generic query error.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn missing_tool_in_declared_bodies_keeps_typed_details() {
+        let error = missing_tool_at(
+            &[
+                ("lib.rs", "pub fn caller() -> i32 {\n    1\n}\n\nmod z;\n"),
+                ("z.rs", "pub fn target() -> i32 {\n    1\n}\n"),
+            ],
+            "textDocument/definition",
+            "mod z;",
+        )
+        .await;
+        assert!(matches!(
+            error,
+            IngestError::DeclaredBodyEdges(DeclaredBodyError::MissingExecutable(_))
+        ));
     }
 
     /// Ingests `files` under [`LOADING_SERVER`], which withdraws its ready

@@ -43,6 +43,9 @@ pub const DECLARED_BODY_VERB: &str = "references";
 /// The declared-body pass could not build its edges.
 #[derive(Debug, Error)]
 pub enum DeclaredBodyError {
+    /// Missing toolchains cannot be repaired by a longer deadline.
+    #[error(transparent)]
+    MissingExecutable(Box<crate::lsp::session::MissingServerExecutable>),
     /// The declarations to query could not be gathered.
     #[error(transparent)]
     Symbols(#[from] SymbolError),
@@ -182,6 +185,13 @@ pub async fn build(
     let mut asked: BTreeSet<NodeId> = BTreeSet::new();
     for answer in answers {
         let found = answer.output.map_err(|e| {
+            if let Some(missing) = e.missing_executable(
+                &answer.language,
+                &answer.command,
+                answer.install_hint.as_deref(),
+            ) {
+                return DeclaredBodyError::MissingExecutable(missing);
+            }
             e.not_ready(
                 &answer.language,
                 &answer.command,
