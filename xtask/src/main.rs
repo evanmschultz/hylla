@@ -72,6 +72,9 @@
 //!              rule — failed tests from the tool's reports, each timeout (or its whole serial
 //!              group) re-run alone twice, anything else real; `note` prints the verdict's
 //!              `(N flakes re-run: ...)`; `load` prints the machine's load (gate_flakes.rs)
+//!   gate-run record ... | fix-plan --after <digest> | accept --run <digest>: the schema-3 gate-run
+//!              payload; `record` writes one per run, `fix-plan` says what a fix run on top of one
+//!              must re-run, `accept` checks a run and its whole chain cover this tree (gate_run.rs)
 //!   constitution <check|seal|install|hook> [--root <dir>]: the contributor constitutions and
 //!              skills from constitutions/hylla.json; `install` writes only on a typed `yes`, and
 //!              `hook` is the SessionStart hook that loads the role XTASK_ROLE names (constitution.rs)
@@ -97,6 +100,7 @@ mod fmt_gate;
 mod foundation;
 mod gate_flakes;
 mod gate_map;
+mod gate_run;
 mod gate_stamp;
 mod licences;
 mod no_fonts;
@@ -203,6 +207,10 @@ fn main() -> Result<()> {
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
+        Some("gate-run") => gate_run::run(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
         other => {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
@@ -215,7 +223,10 @@ fn main() -> Result<()> {
                  | --github-output [--event <e>]] | --backend [--path <p>...]\
                  |gate-flakes <vitest-app|vitest-mobile|e2e|note> --run <dir> [--keep-in <dir>] [-- <args>] \
                  | gate-flakes real-app --run <dir> --keep-in <dir> --filter <set> --junit <path> \
-                 -- <nextest command> | gate-flakes load <label>|constitution <check|seal|install|hook> [--root <dir>]>",
+                 -- <nextest command> | gate-flakes load <label>\
+                 |gate-run <record --run <dir> --gate <name> --tree <id> --passed <tiers> --failed <tiers> \
+                 [--after <digest>] [--heavy <tiers|all>] | fix-plan --after <digest> [--heavy <tiers|all>] \
+                 | accept --run <digest>>|constitution <check|seal|install|hook> [--root <dir>]>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);

@@ -96,7 +96,7 @@ const PATH_SEP: &str = "›";
 impl TestId {
     /// Why this test cannot be named alone, if it cannot. A ledger line or a test-list line that
     /// splits in the wrong place would re-run another test, or none.
-    fn unnameable(&self) -> Option<String> {
+    pub(crate) fn unnameable(&self) -> Option<String> {
         let parts: Vec<&str> = match self {
             TestId::Vitest { file, full_name } => vec![file, full_name],
             TestId::Playwright {
@@ -1861,6 +1861,10 @@ fn step(
         kept: None,
     };
     let mut first_reports = Vec::new();
+    let mut read: Vec<Result<Report, String>> = Vec::new();
+    let mut keep = |r: &Result<Report>| {
+        read.push(r.as_ref().cloned().map_err(|e| format!("{e:#}")));
+    };
     let mut extras: Vec<(String, Vec<String>)> = Vec::new();
     let sampler = Sampler::start();
     let judged_all = match suite {
@@ -1869,6 +1873,7 @@ fn step(
             let (ok, report) = run_vitest(&p, args, &out)?;
             first_reports.push(out.with_extension("gate.json"));
             first_reports.push(out);
+            keep(&report);
             judged(suite.name(), ok, report)
         }
         Suite::E2e => {
@@ -1887,6 +1892,7 @@ fn step(
                 let out = p.work.join(format!("first-{}.json", stem(&config)));
                 let (ok, report) = run_playwright(&p, &config, &other, &out)?;
                 first_reports.push(out);
+                keep(&report);
                 merge(&mut all, judged(&config, ok, report));
                 extras.push((config, other));
             }
@@ -1897,6 +1903,7 @@ fn step(
             let out = p.work.join("first.xml");
             let (ok, report) = run_nextest(&p, real, &real.filter, &out)?;
             first_reports.push(out.clone());
+            keep(&report);
             // The specs' reports each failed test kept are its evidence too.
             if let Ok(kept) = std::fs::read_dir(out.with_extension("specs")) {
                 first_reports.extend(kept.filter_map(|e| e.ok().map(|e| e.path())));
@@ -2054,6 +2061,16 @@ fn step(
             kept.display()
         );
     }
+    // Written before a clean step's reports go, so the gate-run payload names every test.
+    let flaked: Vec<TestId> = settled.flakes.iter().flat_map(|u| u.ids.clone()).collect();
+    let evidence = p
+        .kept
+        .as_ref()
+        .map_or(String::new(), |k| k.display().to_string());
+    crate::gate_run::write_inventory(
+        &p.run,
+        &crate::gate_run::step_inventory(suite.name(), &read, &first_reports, &flaked, &evidence),
+    )?;
     if settled.failed.is_empty() {
         if p.kept.is_none() {
             // A clean step's reports are scratch; only a timeout's are evidence. One that cannot
