@@ -834,7 +834,12 @@ fn every_sm_op_refuses_before_deserialization() {
         let schema = advertised_tool.get("inputSchema").unwrap_or_else(|| {
             panic!("{wire_name}: advertised tool has no inputSchema: {advertised_tool}")
         });
-        let valid = synthesize_valid(schema, schema, wire_name, "$", 0);
+        let mut valid = synthesize_valid(schema, schema, wire_name, "$", 0);
+        if wire_name == "hylla_board_purge_archived" {
+            // A preservation policy needs a writer, and calibration must never delete fixture cards.
+            valid["keep_authors"] = json!(["developer"]);
+            valid["dry_run"] = json!(true);
+        }
         assert_unbound_valid_response(wire_name, &unbound.call(next_id, wire_name, valid.clone()));
         next_id += 1;
 

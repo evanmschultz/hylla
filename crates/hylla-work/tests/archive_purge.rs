@@ -124,6 +124,178 @@ async fn fixture() -> (tempfile::TempDir, WorkGraph) {
     (dir, work)
 }
 
+#[tokio::test]
+async fn protected_card_authors_do_not_implicitly_protect_commenters() {
+    let (_dir, work) = fixture().await;
+    let columns = DeclaredColumns::new(["ready"]).expect("columns");
+    let mut owned = card("creator-only");
+    owned.author = author("developer");
+    let owned = work.create_card(owned, &columns).await.expect("owned card");
+    let owned = work
+        .revise(&owned, author("orch"), "edited by another author")
+        .await
+        .expect("edit");
+    let commented = work
+        .create_card(card("comment-only"), &columns)
+        .await
+        .expect("other author's card");
+    let comment = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "protected-writer-comment".into(),
+                author: author("developer"),
+                body: "A discussion, not ownership.".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, commented.id.clone())],
+        )
+        .await
+        .expect("comment");
+    for node in [&owned, &commented] {
+        work.archive_card(node, author("orch"))
+            .await
+            .expect("archive");
+    }
+    let policy = ArchivePurgePolicy::new(vec!["developer".into()], Vec::new())
+        .expect("card-author declaration");
+    let plan = work.plan_archive_purge(&policy).await.expect("plan");
+    assert_eq!(plan.delete_keys, ["comment-only"]);
+    assert_eq!(
+        plan.kept
+            .iter()
+            .map(|entry| entry.key.as_str())
+            .collect::<Vec<_>>(),
+        ["creator-only"]
+    );
+    let policy = policy
+        .with_commenters(vec!["developer".into()])
+        .expect("commenter declaration");
+    let kept = work
+        .plan_archive_purge(&policy)
+        .await
+        .expect("commenter plan");
+    assert!(kept.delete_keys.is_empty());
+    assert_eq!(kept.kept.len(), 2);
+    work.revise(&comment, author("orch"), "Edited discussion.")
+        .await
+        .expect("comment edit");
+    let historical = work
+        .plan_archive_purge(&policy)
+        .await
+        .expect("historical commenter");
+    assert!(historical.delete_keys.is_empty());
+    let authors_only =
+        ArchivePurgePolicy::new(vec!["developer".into()], Vec::new()).expect("authors");
+    assert_eq!(
+        work.plan_archive_purge(&authors_only)
+            .await
+            .expect("authors only")
+            .delete_keys,
+        ["comment-only"]
+    );
+    let invalid = policy
+        .with_commenters(vec![String::new()])
+        .expect_err("invalid commenter");
+    assert!(matches!(
+        invalid,
+        hylla_work::ArchivePurgePolicyError::Commenter(_)
+    ));
+    assert_eq!(
+        invalid.to_string(),
+        "invalid preserved commenter: work node author must not be empty"
+    );
+}
+
+#[tokio::test]
+async fn receipts_and_bare_attachments_are_not_authored_thread_participation() {
+    let (_dir, work) = fixture().await;
+    let files = tempfile::tempdir().expect("attachment project");
+    let path = files.path().join("fixture.txt");
+    std::fs::write(&path, b"fixture bytes").expect("bytes");
+    let file = AttachmentFile::probe(
+        &path,
+        None,
+        &AttachPolicy::new(std::num::NonZeroU64::new(1024).expect("limit")),
+    )
+    .expect("file");
+    let columns = DeclaredColumns::new(["ready"]).expect("columns");
+    let mut cards = Vec::new();
+    for key in ["receipt-only", "bare-file", "comment-file", "edited-only"] {
+        cards.push(work.create_card(card(key), &columns).await.expect("card"));
+    }
+    let question = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Question,
+                key: "pushed-question".into(),
+                author: author("orch"),
+                body: "An unanswered question.".into(),
+                to: vec!["developer".into()],
+            },
+            &[(WorkEdgeKind::On, cards[0].id.clone())],
+        )
+        .await
+        .expect("question");
+    work.record_receipt(
+        &question.id,
+        &author("developer"),
+        hylla_work::ReceiptStage::Pushed,
+    )
+    .await
+    .expect("receipt");
+    work.attach(&cards[1].id, author("developer"), file.clone())
+        .await
+        .expect("bare attachment");
+    work.comment_with_files(
+        NewWorkNode {
+            kind: WorkNodeKind::Comment,
+            key: "file-comment".into(),
+            author: author("developer"),
+            body: "Attached for discussion.".into(),
+            to: Vec::new(),
+        },
+        &cards[2].id,
+        vec![hylla_work::NewAttachment {
+            file,
+            copy_of: None,
+        }],
+    )
+    .await
+    .expect("comment and file");
+    cards[3] = work
+        .revise(
+            &cards[3],
+            author("developer"),
+            "Edited by protected author.",
+        )
+        .await
+        .expect("edit");
+    for node in &cards {
+        work.archive_card(node, author("orch"))
+            .await
+            .expect("archive");
+    }
+    let policy = ArchivePurgePolicy::new(vec!["developer".into()], Vec::new()).expect("authors");
+    let absent = work
+        .plan_archive_purge(&policy)
+        .await
+        .expect("without commenters");
+    assert_eq!(
+        absent.delete_keys,
+        ["bare-file", "comment-file", "receipt-only"]
+    );
+    let explicit = work
+        .plan_archive_purge(
+            &policy
+                .with_commenters(vec!["developer".into()])
+                .expect("commenters"),
+        )
+        .await
+        .expect("with commenters");
+    assert_eq!(explicit.delete_keys, ["bare-file", "receipt-only"]);
+}
+
 #[test]
 fn malformed_preservation_declarations_are_refused() {
     for key in ["", " ruling", "ruling ", "\n"] {
@@ -262,8 +434,19 @@ async fn plain_text_mentions_and_protected_thread_writers_preserve_cards() {
         )
         .await
         .expect("plan");
-    assert_eq!(plan.delete_keys, ["doomed"]);
-    assert_eq!(plan.kept.len(), 4);
+    assert_eq!(plan.delete_keys, ["doomed", "human-thread"]);
+    assert_eq!(plan.kept.len(), 3);
+    let explicit = work
+        .plan_archive_purge(
+            &ArchivePurgePolicy::new(vec!["developer".into()], Vec::new())
+                .expect("policy")
+                .with_commenters(vec!["developer".into()])
+                .expect("commenters"),
+        )
+        .await
+        .expect("explicit commenters");
+    assert_eq!(explicit.delete_keys, ["doomed"]);
+    assert_eq!(explicit.kept.len(), 4);
 }
 
 #[tokio::test]

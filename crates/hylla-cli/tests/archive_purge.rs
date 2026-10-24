@@ -117,7 +117,19 @@ async fn archive_purge_cli_dry_run_and_execution_preserve_declared_cards() {
         work.archive_card(&made, author).await.expect("archive");
         ids.push(made.id);
     }
-    let run = |expected: Option<&str>| {
+    work.create(
+        hylla_work::NewWorkNode {
+            kind: hylla_work::WorkNodeKind::Comment,
+            key: "human-comment".into(),
+            author: Author::new("developer").expect("author"),
+            body: "Participation is not card ownership.".into(),
+            to: Vec::new(),
+        },
+        &[(hylla_work::WorkEdgeKind::On, ids[2].clone())],
+    )
+    .await
+    .expect("comment");
+    let run = |expected: Option<&str>, keep_commenter: bool| {
         let mut command = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"));
         command
             .env("HYLLA_DATA_DIR", data.path())
@@ -132,6 +144,9 @@ async fn archive_purge_cli_dry_run_and_execution_preserve_declared_cards() {
             .arg(&keep)
             .arg("--project")
             .arg(project.path());
+        if keep_commenter {
+            command.args(["--keep-commenter", "developer"]);
+        }
         if let Some(hash) = expected {
             command.arg("--expected-selection").arg(hash);
         } else {
@@ -145,7 +160,12 @@ async fn archive_purge_cli_dry_run_and_execution_preserve_declared_cards() {
         );
         serde_json::from_slice::<Value>(&output.stdout).expect("JSON report")
     };
-    let planned = run(None);
+    let with_commenter = run(None, true);
+    assert_eq!(
+        with_commenter["result"]["delete_keys"],
+        serde_json::json!([])
+    );
+    let planned = run(None, false);
     assert_eq!(
         planned["result"]["delete_keys"],
         serde_json::json!(["doomed"]),
@@ -195,11 +215,14 @@ async fn archive_purge_cli_dry_run_and_execution_preserve_declared_cards() {
     )
     .await
     .expect("cleanup failure fixture");
-    let executed = run(Some(
-        planned["result"]["selection_hash"]
-            .as_str()
-            .expect("reviewed selection"),
-    ));
+    let executed = run(
+        Some(
+            planned["result"]["selection_hash"]
+                .as_str()
+                .expect("reviewed selection"),
+        ),
+        false,
+    );
     assert_eq!(
         executed["result"]["closed"]["cards_closed"], 1,
         "{executed}"

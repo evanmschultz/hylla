@@ -69,9 +69,12 @@ pub enum BoardAction {
     },
     /// Plans or executes a declared archived-card cleanup.
     PurgeArchived {
-        /// Preserve every card written by each named author.
+        /// Preserve cards with a current or historical card author in this list.
         #[arg(long = "keep-author", required = true)]
         keep_authors: Vec<String>,
+        /// Also preserve cards with thread entries written by these authors.
+        #[arg(long = "keep-commenter")]
+        keep_commenters: Vec<String>,
         /// File of full card keys or eight-hex prefixes, one per line.
         #[arg(long)]
         keep_file: std::path::PathBuf,
@@ -378,6 +381,7 @@ pub async fn run(env: &common::HostEnv, args: BoardArgs) -> anyhow::Result<Board
     match args.action {
         BoardAction::PurgeArchived {
             keep_authors,
+            keep_commenters,
             keep_file,
             dry_run,
             expected_selection,
@@ -387,6 +391,7 @@ pub async fn run(env: &common::HostEnv, args: BoardArgs) -> anyhow::Result<Board
                 .with_context(|| format!("read preservation list {}", keep_file.display()))?;
             let keys = declared.lines().map(str::to_owned).collect();
             let policy = hylla_work::ArchivePurgePolicy::new(keep_authors, keys)?
+                .with_commenters(keep_commenters)?
                 .with_private_columns(hylla_work::board_columns(&s.settings).await?.private());
             let plan = s.work.plan_archive_purge(&policy).await?;
             if dry_run {

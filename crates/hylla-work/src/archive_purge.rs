@@ -78,6 +78,7 @@ fn rename_without_replace(from: &std::path::Path, to: &std::path::Path) -> std::
 #[derive(Debug, Clone)]
 pub struct ArchivePurgePolicy {
     authors: Vec<Author>,
+    commenters: Vec<Author>,
     keys: Vec<String>,
     private_columns: BTreeSet<String>,
 }
@@ -88,6 +89,9 @@ pub enum ArchivePurgePolicyError {
     /// A writer name is not a valid work identity.
     #[error("invalid preserved author: {0}")]
     Author(#[from] WorkError),
+    /// A commenter name is not a valid work identity.
+    #[error("invalid preserved commenter: {0}")]
+    Commenter(WorkError),
     /// An empty or padded key cannot identify a ruling source exactly.
     #[error("preserved card key must be non-empty and have no surrounding whitespace")]
     Key,
@@ -114,9 +118,26 @@ impl ArchivePurgePolicy {
         }
         Ok(Self {
             authors,
+            commenters: Vec::new(),
             keys,
             private_columns: BTreeSet::new(),
         })
+    }
+
+    /// Thread participation protects a card only when separately declared.
+    ///
+    /// # Errors
+    /// Invalid writer names.
+    pub fn with_commenters(
+        mut self,
+        commenters: Vec<String>,
+    ) -> Result<Self, ArchivePurgePolicyError> {
+        self.commenters = commenters
+            .into_iter()
+            .map(Author::new)
+            .collect::<Result<_, _>>()
+            .map_err(ArchivePurgePolicyError::Commenter)?;
+        Ok(self)
     }
 
     /// Private-column cards are retained without exposing their keys in reports.
@@ -730,13 +751,13 @@ impl WorkGraph {
             Err(error) => Some(error),
         };
         if let Some(error) = failure {
-            if let Some(record) = &journal {
-                if let Err(cleanup) = self.close_attachment_cleanup(record).await {
-                    return Err(WorkError::PurgeAndJournal {
-                        landing: Box::new(error),
-                        cleanup: Box::new(cleanup),
-                    });
-                }
+            if let Some(record) = &journal
+                && let Err(cleanup) = self.close_attachment_cleanup(record).await
+            {
+                return Err(WorkError::PurgeAndJournal {
+                    landing: Box::new(error),
+                    cleanup: Box::new(cleanup),
+                });
             }
             return Err(error);
         }
@@ -785,8 +806,12 @@ impl WorkGraph {
             });
             while let Some(row) = rows.try_next().await? {
                 let version = crate::decode(&row)?;
-                if policy
-                    .authors
+                let writers = if version.kind == WorkNodeKind::Card {
+                    &policy.authors
+                } else {
+                    &policy.commenters
+                };
+                if writers
                     .iter()
                     .any(|author| author.as_str() == version.author.as_str())
                 {
@@ -859,14 +884,14 @@ impl WorkGraph {
             if let Some(thread) = members.get(&id) {
                 for member in thread {
                     let entry = head.node(member)?;
-                    if entry.kind != WorkNodeKind::Card
-                        && (protected_history.contains_key(member)
-                            || policy
-                                .authors
-                                .iter()
-                                .any(|author| author.as_str() == entry.author.as_str()))
+                    if entry.kind.is_entry()
+                        && let Some(authors) = protected_history.get(member)
                     {
-                        reasons.push(format!("preserved thread author {}", entry.author.as_str()));
+                        reasons.extend(
+                            authors
+                                .iter()
+                                .map(|author| format!("preserved thread author {author}")),
+                        );
                     }
                 }
             }

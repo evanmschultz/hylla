@@ -932,7 +932,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_board_purge_archived",
-        summary: "Orch-only: plans or atomically closes archived board cards and their threads. Explicit keep_authors and keep_keys preserve their cards and every target reachable from kept or live cards. dry_run true returns selection and kept reasons without writes. Execution preserves temporal history and journals reversible attachment quarantine moves; it never unlinks file bytes. Retained-file reasons are reported for retry.",
+        summary: "Orch-only: plans or atomically closes archived board cards and their threads. Explicit keep_authors preserve current or historical card authors; optional keep_commenters preserve thread authors. keep_keys preserve named cards and every target reachable from kept or live cards. dry_run true returns selection and kept reasons without writes. Execution preserves temporal history and journals reversible attachment quarantine moves; it never unlinks file bytes. Retained-file reasons are reported for retry.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,

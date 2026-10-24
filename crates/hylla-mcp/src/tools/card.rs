@@ -1425,8 +1425,11 @@ pub struct ArchivePurgeOutput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ArchivePurgeParams {
-    /// Authors whose cards must remain open.
+    /// Current or historical card authors whose cards must remain open.
     pub keep_authors: Vec<String>,
+    /// Thread authors whose participation also preserves a card; empty when omitted.
+    #[serde(default)]
+    pub keep_commenters: Vec<String>,
     /// Full card keys or eight-hex prefixes to preserve.
     pub keep_keys: Vec<String>,
     /// Required explicit choice: true plans only; false executes the planned selection.
@@ -5528,6 +5531,7 @@ impl HyllaServer {
             .map_err(|source| CardToolError::settings(TOOL, source))?
             .private();
         let policy = hylla_work::ArchivePurgePolicy::new(params.keep_authors, params.keep_keys)
+            .and_then(|policy| policy.with_commenters(params.keep_commenters))
             .map_err(|error| {
                 CardToolError::refused_or_work(
                     TOOL,
@@ -7232,7 +7236,7 @@ impl HyllaServer {
     /// Plans or executes an orchestrator's declared archive cleanup.
     #[tool(
         name = "hylla_board_purge_archived",
-        description = "Orch-only: plans or atomically closes archived board cards and their threads. Explicit keep_authors and keep_keys preserve their cards and every target reachable from kept or live cards. dry_run true returns selection and kept reasons without writes. Execution preserves temporal history and journals reversible attachment quarantine moves; it never unlinks file bytes. Retained-file reasons are reported for retry."
+        description = "Orch-only: plans or atomically closes archived board cards and their threads. Explicit keep_authors preserve current or historical card authors; optional keep_commenters preserve thread authors. keep_keys preserve named cards and every target reachable from kept or live cards. dry_run true returns selection and kept reasons without writes. Execution preserves temporal history and journals reversible attachment quarantine moves; it never unlinks file bytes. Retained-file reasons are reported for retry."
     )]
     async fn hylla_board_purge_archived_tool(
         &self,
@@ -8784,17 +8788,35 @@ mod tests {
             .await
             .expect("card");
         work.archive_card(&made, author()).await.expect("archive");
+        work.create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "human-purge-comment".into(),
+                author: Author::new("developer").expect("author"),
+                body: "Participation is not card ownership.".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, made.id.clone())],
+        )
+        .await
+        .expect("comment");
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");
         let orch = server(Some(work), None).await.with_settings(settings);
-        let params = || ArchivePurgeParams {
-            keep_authors: vec!["developer".into()],
-            keep_keys: Vec::new(),
-            dry_run: true,
-            expected_selection: None,
-            project: dir.path().to_string_lossy().into_owned(),
+        let wire = serde_json::json!({
+            "keep_authors": ["developer"],
+            "keep_keys": [],
+            "dry_run": true,
+            "project": dir.path().to_string_lossy(),
+        });
+        let params = || {
+            serde_json::from_value::<ArchivePurgeParams>(wire.clone()).expect("omitted commenters")
         };
+        assert!(params().keep_commenters.is_empty());
+        let mut malformed = wire.clone();
+        malformed["keep_commenters"] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<ArchivePurgeParams>(malformed).is_err());
         reach_stand_in::refuse(Some("purge-target"));
         let refusal = orch
             .run_archive_purge(params())
@@ -8811,6 +8833,15 @@ mod tests {
             plan.plan["delete_keys"],
             serde_json::json!(["purge-target"])
         );
+        let mut explicit = wire.clone();
+        explicit["keep_commenters"] = serde_json::json!(["developer"]);
+        let with_commenter =
+            serde_json::from_value::<ArchivePurgeParams>(explicit).expect("explicit commenters");
+        let preserved = orch
+            .run_archive_purge(with_commenter)
+            .await
+            .expect("commenter plan");
+        assert_eq!(preserved.plan["delete_keys"], serde_json::json!([]));
         let mut empty = params();
         empty.keep_authors.clear();
         let empty_error = orch
@@ -8921,6 +8952,7 @@ mod tests {
         let output = orch
             .run_archive_purge(ArchivePurgeParams {
                 keep_authors: vec!["developer".into()],
+                keep_commenters: Vec::new(),
                 keep_keys: Vec::new(),
                 dry_run: true,
                 expected_selection: None,
