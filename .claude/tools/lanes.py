@@ -392,7 +392,8 @@ STEPS = {
     # identity; a lane passes its own.
     # `app-wdio` is what `lanes.py app --wdio` runs; `tests-realapp` is the gate's real-app tier
     # (docs/constitution/gate.md); `check` is the gate's tauri-check; `clippy` is ci-job
-    # tauri-suites'. Each has its own feature set or mode, so each its own dependency units.
+    # tauri-suites'; `doc` is the rustdoc check both run, whose dependencies build in check mode
+    # without dev targets. Each has its own feature set or mode, so each its own dependency units.
     "tauri": [
         ("app", ["pnpm", "tauri", "build", "--debug", "--no-bundle", "--config", "{override}"]),
         ("app-wdio", ["pnpm", "tauri", "build", "--debug", "--no-bundle", "--config", "{override}",
@@ -402,6 +403,7 @@ STEPS = {
                            "wdio,tauri/custom-protocol"]),
         ("check", ["cargo", "check", "--locked", "--all-targets"]),
         ("clippy", ["cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings"]),
+        ("doc", ["cargo", "doc", "--locked", "--no-deps"]),
     ],
     # `ios-sim` is mobile/package.json's `ios:build:sim:dev`, unsigned: signing is Xcode's step, and
     # switching the identity (dev to `ios:build:sim`'s) was measured to rebuild hylla-mobile alone,
@@ -410,6 +412,7 @@ STEPS = {
     "mobile": [
         ("tests", ["cargo", "nextest", "run", "--locked", "--no-run"]),
         ("clippy", ["cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings"]),
+        ("doc", ["cargo", "doc", "--locked", "--no-deps"]),
         ("ios-sim", ["pnpm", "tauri", "ios", "build", "--debug", "--target", "aarch64-sim",
                      "--no-sign", "--config", "src-tauri/tauri.dev.conf.json", "--config",
                      "{override}"]),
@@ -510,10 +513,10 @@ SEED_OVERRIDES = {
 }
 
 
-def _run(argv, cwd, env=None, log=None):
+def _run(argv, cwd, env=None, log=None, stdin=None):
     """Run to completion; raise naming the command and its tail on failure. Returns seconds."""
     t0 = time.monotonic()
-    out = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True)
+    out = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, input=stdin)
     secs = time.monotonic() - t0
     if log:
         with open(log, "a", encoding="utf-8") as fh:
@@ -522,6 +525,21 @@ def _run(argv, cwd, env=None, log=None):
     if out.returncode:
         tail = "\n".join((out.stderr or out.stdout).strip().splitlines()[-25:])
         raise LaneError(f"`{' '.join(argv)}` in {cwd} failed (exit {out.returncode}):\n{tail}")
+    return secs
+
+
+CONSTITUTION = os.path.join("constitutions", "hylla.json")
+
+
+def install_constitution(checkout, target):
+    """`cargo xtask constitution install` in `checkout`, built in its own `target`, where the
+    checkout declares a constitution. Its yes is answered here: a lane is the agents' own, while
+    in the developer's checkouts the yes stays his."""
+    if not os.path.isfile(os.path.join(checkout, CONSTITUTION)):
+        return None
+    secs = _run(["cargo", "xtask", "constitution", "install", "--root", checkout], checkout,
+                cargo_env(target), stdin="yes\n")
+    _say(f"ok constitution installed ({secs:.1f}s)")
     return secs
 
 
@@ -1350,6 +1368,10 @@ def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main", o
                 secs = _run(["pnpm", "install", "--frozen-lockfile"], os.path.join(lane, sub),
                             cargo_env(os.devnull))
                 _say(f"ok pnpm install {sub} ({secs:.1f}s)")
+    # Before anyone launches in the lane: an uninstalled one starts every session NOT LOADED.
+    # A lane with no build set has no dir to build the hook in; its sessions warn NOT LOADED.
+    if targets:
+        install_constitution(lane, targets.get("workspace") or next(iter(targets.values())))
     build_graph(lane, job)
     return lane, targets
 
@@ -1604,13 +1626,23 @@ def after_merge(repo, checkout, root=None, base="main"):
 
     A lane whose lock, toolchain, `[profile]` tables or profile env moved gets its seed refreshed
     when stale, then `reseed`, which refuses loudly while cargo builds in the dir or the lane's
-    app runs. Any other checkout has no build dir of its own here, so nothing happens.
+    app runs. Any other checkout has no build dir of its own here, so nothing is built; one that
+    declares a constitution is told to install it again.
     """
     job = lane_job(repo, checkout)
     if job is None:
+        # No lane dir to build the hook in, and a hook never builds cargo: the merge may have
+        # brought a new document, so the developer is told what to run.
+        if os.path.isfile(os.path.join(checkout, CONSTITUTION)):
+            _say(f"the constitution install in {checkout} may be stale after this merge: run "
+                 f"cargo xtask constitution install --root {checkout}")
         return {}
     root = reap._root(root)
     sets = [s for s in sorted(SETS) if os.path.isdir(lane_target(root, job, s))]
+    if sets:
+        # A merge may bring a new document; an install older than it starts sessions NOT LOADED.
+        install_constitution(checkout, lane_target(root, job, "workspace" if "workspace" in sets
+                                                   else sets[0]))
     moved = [s for s in sets
              if any((read_stamp(lane_target(root, job, s)) or {}).get(k) != v
                     for k, v in checkout_state(checkout, s).items())]
@@ -2240,17 +2272,24 @@ def _serve_front_end(app_dir, log):
 E2E_ARGV = ["pnpm", "test:e2e"]
 
 
+def realapp_junit(crate):
+    """Where nextest writes the `gate-flakes` profile's JUnit report for a run of the real-app
+    archive remapped onto `crate`: its store, `target/nextest` under the workspace root, which is
+    the remapped crate whatever the target dir (measured on nextest 0.9.146)."""
+    return os.path.join(crate, "target", "nextest", "gate-flakes", "junit.xml")
+
+
 def gate_tier(repo, checkout, tier, root=None, base="main", filter_expr=None, out=None,
               command=None):
     """Run the gate's `real-app` or `e2e` tier for `checkout` on `base`'s shared prebuilt binaries,
     compiling no Rust. Refuses a checkout whose Rust differs from `base`'s tip. Returns the tier's
     exit code; each run works on its own clones of the shared outputs, so a rebuild for a newer
-    commit never changes a binary under it. `command` replaces the e2e tier's `pnpm test:e2e`:
-    the recipe's load-flake runner, which must re-run a test on the same binaries."""
+    commit never changes a binary under it. `command` is the recipe's load-flake runner, which
+    must re-run a test on the same binaries: for e2e it replaces `pnpm test:e2e`; for real-app it
+    is given the filter, where the archive run's JUnit report lands, and the nextest command, and
+    runs that command itself."""
     root = reap._root(root)
     checkout = os.path.realpath(checkout)
-    if command and tier != "e2e":
-        raise LaneError(f"gate-tier {tier} takes no command; only e2e runs one in its place")
     backend, why = gate_backend(checkout, base)
     if backend != "shared":
         raise LaneError(f"{why}: only a front-end-only change runs on {base}'s prebuilt binaries; "
@@ -2276,7 +2315,16 @@ def gate_tier(repo, checkout, tier, root=None, base="main", filter_expr=None, ou
             os.mkdir(extracted)
             argv = ["cargo", "nextest", "run", "--archive-file", os.path.join(run, REALAPP_ARCHIVE),
                     "--workspace-remap", crate, "--extract-to", extracted,
-                    "--run-ignored", "only", "-E", filter_expr, "--no-fail-fast"]
+                    "--run-ignored", "only", "--no-fail-fast"]
+            if command:
+                # The runner runs this once, then once per re-run, on the one archive: each run
+                # after the first extracts over the first's files, which nextest refuses unasked.
+                argv.insert(argv.index("--extract-to") + 2, "--extract-overwrite")
+            if command:
+                argv = [*command, "--filter", filter_expr, "--junit",
+                        realapp_junit(crate), "--", *argv]
+            else:
+                argv = [*argv, "-E", filter_expr]
             env = cargo_env(run, {"HYLLA_REALAPP_BIN": os.path.join(run, name), DEV_URL_VAR: url})
             _say(f"real-app on {base}'s prebuilt wdio build and tests ({why}); front end at {url}")
             return subprocess.run(argv, cwd=crate, env=env, stdout=out,
@@ -4925,8 +4973,9 @@ def main(argv):
     gt.add_argument("--checkout", required=True)
     gt.add_argument("--base", default="main")
     gt.add_argument("--filter", help="real-app: the nextest filter the recipe runs")
-    gt.add_argument("command", nargs="*", help="e2e, after `--`: what runs in place of "
-                                               "`pnpm test:e2e`, on the same binaries")
+    gt.add_argument("command", nargs="*", help="after `--`, the load-flake runner: e2e runs it "
+                                               "in place of `pnpm test:e2e`; real-app hands it "
+                                               "--filter, --junit and the nextest command")
     se = sub.add_parser("shared-e2e", help="build <base>'s shared e2e binaries when <base> moved "
                                            "or one is missing, then print the dir holding them "
                                            f"(what {E2E_PREBUILT_VAR} names)")

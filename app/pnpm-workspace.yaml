@@ -1,5 +1,9 @@
 minimumReleaseAge: 4320
 minimumReleaseAgeStrict: true
+# WHY: GHSA-27r3-jxmh-p828 (body-parser DoS) is fixed only in 2.4.0, under 72h old
+# when it was taken; a named security patch may skip the wait (HYLLA.md §2).
+minimumReleaseAgeExclude:
+  - body-parser@2.4.0
 # react-scan@0.5.7's transitives declare dependency versions that were never
 # published: react-grab@0.2.0 wants bippy@^0.6.1 (latest 0.6.0), and
 # react-doctor@0.9.12 -> deslop-js wants oxc-parser@^0.143.0 (latest 0.139.0).
@@ -10,13 +14,32 @@ overrides:
   # 4.0.30 exactly, so nothing reaches the fix without this. 4.0.52 is the
   # newest 4.0.x past minimumReleaseAge; 4.0.53+ are younger than 72h.
   "@ai-sdk/provider-utils": 4.0.52
-  # WHY: GHSA-3wwx-pv8p-q78v is fixed from 8.10.2; jsdom (a test-only
-  # dependency) resolved 8.10.0. 8.11.2 is the newest 8.x past
-  # minimumReleaseAge and inside jsdom's ^8.9.0.
-  "undici@^8": 8.11.2
-  # WHY: GHSA-p98j-92pf-mc4p is fixed in 3.4.16; @cosmos.gl/graph resolved
-  # 3.4.14. 3.4.16 is past minimumReleaseAge and inside its ^3 range.
-  "dompurify@^3": 3.4.16
+  # WHY: GHSA-4qv8-2p9j-2685, GHSA-f72v-6w45-q472 and GHSA-xjj6-f33q-929c are
+  # fixed in 8.12.2; jsdom (a test-only dependency) resolved below it. 8.12.3
+  # is the newest 8.x past minimumReleaseAge and inside jsdom's ^8.9.0.
+  "undici@^8": 8.12.3
+  # WHY: GHSA-4qv8-2p9j-2685 and GHSA-xjj6-f33q-929c are fixed in 6.29.1;
+  # @ai-sdk/provider-utils (shipped) resolved 6.28.1. 6.29.1 is past
+  # minimumReleaseAge and inside its ^6.28.0.
+  "undici@^6": 6.29.1
+  # WHY: GHSA-333x-w4r6-6crp, GHSA-w74x-v6f9-j3xg, GHSA-wjr9-j795-jxcr and
+  # GHSA-xhq7-xmqj-769h are fixed in 3.1.9; ajv (dev only, via shadcn, stryker
+  # and react-scan) resolved 3.1.8. 3.1.9 is past minimumReleaseAge and inside
+  # ajv's ^3.0.1.
+  "fast-uri@^3": 3.1.9
+  # WHY: GHSA-27r3-jxmh-p828 is fixed in 2.4.0; express (via
+  # @modelcontextprotocol/sdk <- shadcn, dev) resolved 2.3.0. 2.4.0 is inside
+  # express's range; see minimumReleaseAgeExclude above for its age.
+  "body-parser@^2": 2.4.0
+  # WHY: GHSA-cg2g-xh64-v4q7, GHSA-mrv2-3pqr-j5jr and GHSA-c6gr-qvv4-5v3f are
+  # fixed in 3.4.17 (GHSA-p98j-92pf-mc4p earlier, in 3.4.16); @cosmos.gl/graph
+  # and mermaid resolve below it. 3.4.17 is past minimumReleaseAge and inside
+  # their ^3 range.
+  "dompurify@^3": 3.4.17
+  # WHY: GHSA-rxp7-6hxx-x8q5 is fixed in 10.7.4; express-rate-limit (via
+  # @modelcontextprotocol/sdk <- shadcn, dev only) resolved 10.7.2. 10.7.4 is
+  # past minimumReleaseAge.
+  "ip-address@^10": 10.7.4
   # WHY: GHSA-jqcg-44mw-7w3h is fixed in 2.0.8; express (via
   # @modelcontextprotocol/sdk <- shadcn, dev) resolved 2.0.7. The pin keeps a
   # re-resolve from landing back on 2.0.7. 2.0.8 is the newest, past

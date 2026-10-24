@@ -33,8 +33,8 @@ target dir — they write no artefacts, and the guard lets them through. Machine
 ## Python for the dev tooling (DL-533)
 
 - The hooks and tools under `.claude/` and `.githooks/` are Python. Its version is pinned exactly.
-- **CI and locally: `3.14.8`.** CI installs it with `actions/setup-python`; the WHY is in
-  `.github/workflows/ci.yml`'s header. Locally, `python3 --version` must print `Python 3.14.8`.
+- **CI and locally: `3.14.9`.** CI installs it with `actions/setup-python`; the WHY is in
+  `.github/workflows/ci.yml`'s header. Locally, `python3 --version` must print `Python 3.14.9`.
 - **Enforced:** `PYTHON` in `xtask/src/ci_job.rs` is the one pin. `cargo xtask ci-job lint`,
   `cargo xtask tool-suites` and `cargo xtask doctor` refuse another interpreter, and a test fails
   when ci.yml installs a different version.
@@ -229,8 +229,8 @@ keeps the slot; queue output and timeout errors name the PIDs with that slot fil
   There, a test that passes only on Playwright's CI retry fails the job and is named "flaky"
   (`--fail-on-flaky-tests`, `E2E_FAIL_ON_FLAKY` in `xtask/src/ci_job.rs`); it is never green.
   A change the map cannot place runs everything.
-- **The recipe does the re-run itself** for `vitest-app`, `vitest-mobile` and `e2e`, through
-  `cargo xtask gate-flakes` (`xtask/src/gate_flakes.rs`):
+- **The recipe does the re-run itself** for `vitest-app`, `vitest-mobile`, `e2e` and the real-app
+  tier, through `cargo xtask gate-flakes` (`xtask/src/gate_flakes.rs`):
   - The failed tests come from the tool's own reports, never from console text: Playwright's
     `--reporter=json`, and for vitest its `--reporter=json` plus the gate's second report,
     `xtask/src/gate_flakes_vitest_reporter.mjs`, through vitest's Reporter API. vitest's JSON report
@@ -276,18 +276,33 @@ keeps the slot; queue output and timeout errors name the PIDs with that slot fil
     recorded only when every e2e test ran and passed, first time or alone twice.
   - `gate-flakes e2e` runs every config `test:e2e` runs, the warm-entry controls and expiry
     configs included, and reads and judges each config's report.
+  - **The real-app tier** (`gate-flakes real-app`) runs the filter once under nextest's
+    `gate-flakes` profile, whose JUnit report (`app/src-tauri/.config/nextest.toml`) names each
+    failed test by binary id and name. Its reader takes only the shape nextest writes; any other
+    shape fails the step as real. A failed real-app test is a timeout only by one of three:
+    - nextest's own slow-timeout (failure type `test timeout`);
+    - its one panic led by the typed bound marker (`app/tests/fixture-bound-protocol.json`), which
+      only an owned harness deadline raises: `until_ok`, `until_project`, the WebDriver `/status`
+      wait, and a WebDriver request whose client timed out (`app/src-tauri/tests/real_app/mod.rs`);
+    - its specs' vitest run, which the harness keeps for the gate with the gate's second report,
+      where every failure is a timeout by the vitest rules above and nothing failed outside a test.
+      The specs' driver raises the marker for its own request deadline (an abort timeout, never a
+      refused connection) and for a poll that only the clock ended (`app/tests/real-app/webdriver.ts`).
+    A wrong value after a stall is real: no report can tell it from a bug, so such a test is fixed
+    to wait on what it checks.
 - Whether the recipe narrows a lane's e2e to its mapped specs (DL-602 item 1) is state: read
   `xtask/src/gate_map.rs` and the recipe below. Until it does, whoever runs the gate narrows by hand
-  and names it in the result. The real-app tier's nextest runs have no re-run yet.
+  and names it in the result. The tool suites have no re-run yet.
 - Every mapped e2e gate runs the warm-entry controls and expiry configs, locally and in hosted
   CI. They run whole, with no browser-project, spec-path or shard filter. The expiry check waits
   for the real **30-second** setup deadline; this cost is required, not an optional slow check.
 
 **THE MAP IS `cargo xtask gate-plan` (`xtask/src/gate_map.rs`).** The recipe below asks it once
 and runs only what it selects.
-- **What it compares:** the tree, untracked files included, against the merge-base of
-  `GATE_BASE`. Unset, that is the upstream, else `origin/main`: for a push, the pushed range. A
-  lane sets `GATE_BASE=main`.
+- **What it compares:** the tracked tree against the merge-base of `GATE_BASE`. Unset, that is
+  the upstream, else `origin/main`: for a push, the pushed range. A lane sets `GATE_BASE=main`.
+  An untracked file is never pushed, so it never widens the plan: each one is named as
+  "untracked: … not pushed, not gated; commit it to gate it".
 - **How it selects:** `RULES` maps path shapes to tiers. A path inside a Rust package selects it
   and every package that depends on it through a path dependency, in all three Cargo graphs
   (`cargo metadata`). `READS` adds the files a package's tests read from outside it. A front-end
@@ -381,15 +396,8 @@ serves both.
 
 Run the recipe on a quiet tree: no agent building and no other Cargo process.
 
-**AN AGENT'S BUILD WORK RUNS AT NICE 10.** The developer's sessions run at nice 0 so his typing
-stays quick, and every Bash call inherits its session's priority. So the Bash hook chain
-(`.claude/hooks/build_nice.py`, through `fail_closed.py`) puts each build command under
-`nice -n <delta>`, landing it at nice 10: cargo, pnpm, npm, npx, node, the JS test runners,
-`lanes.py`, `land.py`, `lanegraph.py`, every `*_test.py` tool suite, and a shell running a script
-file (the gate copy). git, rg, gh and the board
-stay as written. Claude Code ignores `nice` when it matches a permission rule, so nothing new
-prompts. A gate an agent runs as `bash <copy>` runs whole at nice 10; one the developer runs from his
-own terminal runs at his terminal's priority.
+**AN AGENT'S BUILD WORK RUNS AT ITS SESSION'S OWN PRIORITY.** Every Bash call inherits its
+session's priority, and no hook changes it. Heavy runs wait their turn in `lanes.py run` instead.
 
 **`lanes.py sim` BOOTS ONE SIMULATOR AT A TIME on this host**, and only while the 1-minute load is
 under three per core (36 on a 12-core host). The developer's ruling on board card c7effde4 governs
@@ -450,7 +458,7 @@ export FILE_MODES_TEST_REQUIRED=1
 mkdir -p "$GATE_TARGET"; echo "GATE_TARGET=$GATE_TARGET CARGO_INCREMENTAL=$CARGO_INCREMENTAL CARGO_PROFILE_TEST_DEBUG=$CARGO_PROFILE_TEST_DEBUG PDFIUM_TEST_LIB_DIR=$PDFIUM_TEST_LIB_DIR"
 GATE_FAILURES=""
 GATE_SKIPS=""
-# This run's load-flake ledger (DL-600 items 2-3). The vitest and e2e steps re-run a test that only
+# This run's load-flake ledger (DL-600 items 2-3). The vitest, real-app and e2e steps re-run a test that only
 # timed out alone, twice, through `cargo xtask gate-flakes`; each one that passed both is written
 # here, and the verdict and the stamp name it.
 GATE_FLAKES="$GATE_TARGET/gate-flakes/$(date +%s)-$$"
@@ -514,7 +522,13 @@ runs gate-tests && step gate-tests env CARGO_TARGET_DIR="$GATE_TARGET" cargo nex
 # misused from outside the crate never executes in the partitions above. Doctests
 # compile as EXTERNAL crates, which is exactly why they are the right instrument
 # for a seam lock and exactly why they are invisible here without this step.
-runs doctests && step doctests env CARGO_TARGET_DIR="$GATE_TARGET" cargo test --doc "${GATE_DOC_SCOPE[@]}"
+# The rustdoc check rides the same scope, under the flags hosted CI's lint job uses
+# (`RUSTDOC_FLAGS` in xtask/src/ci_job.rs): every intra-doc link resolves, private ones included.
+# It reuses the check builds the clippy tier left in GATE_TARGET and writes only its `doc` dir.
+if runs doctests; then
+  step doctests env CARGO_TARGET_DIR="$GATE_TARGET" cargo test --doc "${GATE_DOC_SCOPE[@]}"
+  step rustdoc env CARGO_TARGET_DIR="$GATE_TARGET" RUSTDOCFLAGS="-D warnings --document-private-items -A rustdoc::private_intra_doc_links" cargo doc --locked --all-features --no-deps "${GATE_DOC_SCOPE[@]}"
+fi
 # The plan always skips coverage (DL-591): `cargo xtask ci` and the nightly workflow run it.
 runs coverage && step coverage env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask coverage
 runs size && step size env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask size
@@ -544,12 +558,20 @@ runs vitest-mobile && step vitest-mobile env CARGO_TARGET_DIR="$GATE_TARGET" car
 # THE TWO TAURI CRATES, outside the workspace and so blind to every `--workspace` step. Each runs
 # when the change reaches it through a path dependency. Clippy COMPILES test targets and never
 # RUNS them: a green check over a red suite is measured, so the run is what counts here.
-runs tauri-clippy && step tauri-clippy env CARGO_TARGET_DIR="$GATE_TAURI" cargo clippy --locked \
-  --manifest-path app/src-tauri/Cargo.toml --all-targets -- -D warnings
+if runs tauri-clippy; then
+  step tauri-fmt env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask fmt-manifest app/src-tauri/Cargo.toml
+  step tauri-clippy env CARGO_TARGET_DIR="$GATE_TAURI" cargo clippy --locked \
+    --manifest-path app/src-tauri/Cargo.toml --all-targets -- -D warnings
+  step tauri-rustdoc env CARGO_TARGET_DIR="$GATE_TAURI" RUSTDOCFLAGS="-D warnings --document-private-items -A rustdoc::private_intra_doc_links" cargo doc --locked --manifest-path app/src-tauri/Cargo.toml --no-deps
+fi
 runs tauri-test && step tauri-test env CARGO_TARGET_DIR="$GATE_TAURI" cargo nextest run \
   --manifest-path app/src-tauri/Cargo.toml --no-fail-fast
-runs mobile-clippy && step mobile-clippy env CARGO_TARGET_DIR="$GATE_MOBILE" cargo clippy --locked \
-  --manifest-path mobile/src-tauri/Cargo.toml --all-targets -- -D warnings
+if runs mobile-clippy; then
+  step mobile-fmt env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask fmt-manifest mobile/src-tauri/Cargo.toml
+  step mobile-clippy env CARGO_TARGET_DIR="$GATE_MOBILE" cargo clippy --locked \
+    --manifest-path mobile/src-tauri/Cargo.toml --all-targets -- -D warnings
+  step mobile-rustdoc env CARGO_TARGET_DIR="$GATE_MOBILE" RUSTDOCFLAGS="-D warnings --document-private-items -A rustdoc::private_intra_doc_links" cargo doc --locked --manifest-path mobile/src-tauri/Cargo.toml --no-deps
+fi
 runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo nextest run --locked \
   --manifest-path mobile/src-tauri/Cargo.toml --no-fail-fast
 # THE REAL-APP FILES TIER (DL-435 item 4): the front end's boundary fakes (`FakeDisk`,
@@ -607,14 +629,20 @@ if runs real-app; then
   export HYLLA_REALAPP_SHOT_DIR="${HYLLA_REALAPP_SHOT_DIR:-$GATE_ROOT/hylla-evidence-exit-failure/$GATE_NAME}"
   step real-app-evidence mkdir -p "$HYLLA_REALAPP_SHOT_DIR"
   step real-app-frontend env -C app pnpm build
+  # `gate-flakes real-app` runs the filter once under nextest's `gate-flakes` profile, reads its
+  # JUnit report, then re-runs only a timeout alone, twice, by its binary id and name. It is the
+  # xtask the plan built in "$GATE_TARGET", so no xtask build lands in the Tauri dir.
   if [ "$GATE_BACKEND" = shared ]; then
     step real-app-files env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-tier real-app --checkout . \
-      --base "$GATE_BACKEND_COMMIT" --filter "$GATE_REALAPP_FILTER"
+      --base "$GATE_BACKEND_COMMIT" --filter "$GATE_REALAPP_FILTER" \
+      -- "$GATE_XTASK" gate-flakes real-app --run "$GATE_FLAKES" --keep-in "$GATE_ROOT"
   else
     step real-app-files env CARGO_TARGET_DIR="$GATE_TAURI" \
-      HYLLA_REALAPP_BIN="$GATE_TAURI/debug/hylla-app" cargo nextest run \
+      HYLLA_REALAPP_BIN="$GATE_TAURI/debug/hylla-app" "$GATE_XTASK" gate-flakes real-app \
+      --run "$GATE_FLAKES" --keep-in "$GATE_ROOT" --filter "$GATE_REALAPP_FILTER" \
+      --junit app/src-tauri/target/nextest/gate-flakes/junit.xml -- cargo nextest run \
       --manifest-path app/src-tauri/Cargo.toml --features wdio,tauri/custom-protocol \
-      --run-ignored only -E "$GATE_REALAPP_FILTER" --no-fail-fast
+      --run-ignored only --no-fail-fast
   fi
 fi
 # `test:e2e` type-checks only the e2e project; the src project is `frontend-static`'s, above. Its

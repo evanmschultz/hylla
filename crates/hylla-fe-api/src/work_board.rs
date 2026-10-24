@@ -18,9 +18,9 @@ use hylla_work::{
 };
 
 use crate::dto::{
-    CardChangeOutcome, CardDeleteOutcome, KanbanAttachment, KanbanAttachmentPin, KanbanBoard,
-    KanbanBoardMark, KanbanCard, KanbanCardRead, KanbanColumn, KanbanCopyOf, KanbanEntry,
-    KanbanFreeCard, KanbanQuestion, KanbanReceipt, KanbanRun, KanbanTag,
+    CardChangeOutcome, CardDeleteOutcome, CardMoveOutcome, KanbanAttachment, KanbanAttachmentPin,
+    KanbanBoard, KanbanBoardMark, KanbanCard, KanbanCardRead, KanbanColumn, KanbanCopyOf,
+    KanbanEntry, KanbanFreeCard, KanbanQuestion, KanbanReceipt, KanbanRun, KanbanTag,
 };
 use hylla_work::BoardOrder;
 use hylla_work::settings_request::{DecidedAhead, DecisionsAhead};
@@ -2372,7 +2372,7 @@ pub async fn kanban_card_move(
     column: &str,
     position: Option<usize>,
     by: hylla_work::Author,
-) -> Result<CardChangeOutcome, CardChangeError> {
+) -> Result<CardMoveOutcome, CardChangeError> {
     let declared = declared_columns(settings)
         .await
         .map_err(CardChangeError::Board)?;
@@ -2383,10 +2383,14 @@ pub async fn kanban_card_move(
     }
     let card = shown_card(work, card_id, card_version).await?;
     let moved = hylla_work::Board::new(work, settings)
-        .place(&card, &by, column, position)
+        .place_outcome(&card, &by, column, position)
         .await
         .map_err(|e| CardChangeError::of(card_id, e))?;
-    Ok(changed(&moved))
+    Ok(CardMoveOutcome {
+        card: changed(&moved.card),
+        actor: moved.actor.as_str().to_owned(),
+        changed: moved.changed,
+    })
 }
 
 /// Takes the board card `card_id` off the board into the Archived lane, as
@@ -4107,6 +4111,9 @@ mod tests {
         )
         .await
         .expect("move");
+        assert_eq!(moved.actor, "evan");
+        assert!(moved.changed);
+        let moved = moved.card;
         assert_eq!(
             (
                 moved.card_id.as_str(),
@@ -4165,7 +4172,8 @@ mod tests {
                     None,
                     person(),
                 )
-                .await,
+                .await
+                .map(|outcome| outcome.card),
             ),
             (
                 "stale archive",
@@ -4183,7 +4191,8 @@ mod tests {
                     None,
                     person(),
                 )
-                .await,
+                .await
+                .map(|outcome| outcome.card),
             ),
             (
                 "unknown card",

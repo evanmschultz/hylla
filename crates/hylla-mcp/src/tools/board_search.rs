@@ -184,6 +184,10 @@ pub struct BoardSearchReportDto {
     pub not_embedded: Vec<String>,
     /// Vector hits on nodes written after this read, left out.
     pub newer_than_view: usize,
+    /// Node ids of text that changed while this search embedded it: ranked
+    /// by the text this search read, with no vector saved, so the next search
+    /// embeds the new text.
+    pub changed_while_embedding: Vec<String>,
     /// Cards whose nearest piece is under the model's declared similarity
     /// threshold, so meaning did not return them.
     pub below_threshold: usize,
@@ -462,6 +466,12 @@ fn output(page: BoardSearchAnswer) -> BoardSearchOutput {
                 .map(ToString::to_string)
                 .collect(),
             newer_than_view: page.filtered.newer_than_view,
+            changed_while_embedding: page
+                .filtered
+                .changed_while_embedding
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
             below_threshold: page.filtered.below_threshold,
         },
         modes: page.modes.into_iter().map(BoardSearchMode::of).collect(),

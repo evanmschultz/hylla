@@ -166,9 +166,9 @@ const CARGO_SHEAR: Tool = Tool {
 /// in ci.yml installs. Reports, not OnPath: a suite green under another interpreter proves
 /// nothing about CI's.
 pub const PYTHON: Tool = Tool {
-    what: "python3 3.14.8",
-    probe: Probe::Reports("python3", &["--version"], "Python 3.14.8"),
-    hint: "install CPython 3.14.8, the version .github/workflows/ci.yml pins (DL-533), and put \
+    what: "python3 3.14.9",
+    probe: Probe::Reports("python3", &["--version"], "Python 3.14.9"),
+    hint: "install CPython 3.14.9, the version .github/workflows/ci.yml pins (DL-533), and put \
            it first on PATH as python3",
 };
 
@@ -178,6 +178,14 @@ pub const PYTHON: Tool = Tool {
 pub const TAURI_MANIFESTS: &[(&str, &str)] = &[
     ("mobile/src-tauri/Cargo.toml", "-mobile"),
     ("app/src-tauri/Cargo.toml", "-tauri"),
+];
+
+/// Each [`TAURI_MANIFESTS`] entry's formatting check, in the same order, behind the rustfmt proof.
+/// A task takes only the root, so each manifest needs its own; the length is the manifests' own,
+/// so adding a manifest without its check does not compile.
+const TAURI_FMT: [fn(&Path) -> Result<()>; TAURI_MANIFESTS.len()] = [
+    |root| fmt_gate::check_manifest(root, TAURI_MANIFESTS[0].0),
+    |root| fmt_gate::check_manifest(root, TAURI_MANIFESTS[1].0),
 ];
 
 /// What both e2e jobs run on. The ingest that seeds the devserver is language-server first, so
@@ -284,6 +292,11 @@ pub const JOBS: &[Job] = &[
                 what: "mobile/node_modules/.bin/vitest",
                 probe: Probe::File("mobile/node_modules/.bin/vitest"),
                 hint: "cd mobile && pnpm install --frozen-lockfile",
+            },
+            Tool {
+                what: "python3",
+                probe: Probe::OnPath(&["python3"]),
+                hint: "install Python 3; the lanes declare and pair suites run on it",
             },
         ],
     },
@@ -837,6 +850,8 @@ enum Action {
         args: Vec<String>,
         cwd: PathBuf,
         target_dir: Option<PathBuf>,
+        /// Set on the child alone, so a step's tool flags never leak into the next step.
+        env: Vec<(&'static str, &'static str)>,
     },
     Task(fn(&Path) -> Result<()>),
 }
@@ -858,9 +873,19 @@ fn cmd(root: &Path, program: impl Into<PathBuf>, args: &[&str]) -> Step {
             args: args.iter().map(|a| a.to_string()).collect(),
             cwd: root.to_path_buf(),
             target_dir: None,
+            env: Vec::new(),
         },
         independent: false,
     }
+}
+
+/// `step` with `key=value` in its child's environment, shown in its label so a log says what ran.
+fn with_env(mut step: Step, key: &'static str, value: &'static str) -> Step {
+    if let Action::Cmd { env, .. } = &mut step.action {
+        env.push((key, value));
+        step.label = format!("{key}=\"{value}\" {}", step.label);
+    }
+    step
 }
 
 fn task(label: &str, f: fn(&Path) -> Result<()>) -> Step {
@@ -905,7 +930,7 @@ fn bans_files(root: &Path) -> Result<()> {
     dep_hygiene::bans_files_check(root)
 }
 
-/// Lint's one whole-workspace build. The local gate runs `lint` without it
+/// Lint's whole-workspace clippy. The local gate runs `lint` without it
 /// ([`LINT_NO_CLIPPY`]) and runs the same clippy as its own `clippy` tier only when the change
 /// reaches a workspace package (DL-440); hosted CI runs it always.
 const WORKSPACE_CLIPPY: &[&str] = &[
@@ -918,12 +943,34 @@ const WORKSPACE_CLIPPY: &[&str] = &[
     "warnings",
 ];
 
-/// `ci-job lint-no-clippy`: every `lint` step but [`WORKSPACE_CLIPPY`].
+/// The rustdoc check: every intra-doc link resolves, private ones included, since these docs are
+/// written for whoever maintains the code. Linking a private item is allowed: rustdoc still warns
+/// on it under `--document-private-items`, and the link is checked all the same. The local gate's
+/// recipe (`docs/constitution/gate.md`) states the same flags, and a test holds the two together.
+pub(crate) const RUSTDOC_FLAGS: &str =
+    "-D warnings --document-private-items -A rustdoc::private_intra_doc_links";
+
+/// Lint's whole-workspace rustdoc check, run under [`RUSTDOC_FLAGS`] with every feature, as its
+/// clippy is: a link behind a feature or `cfg` breaks only in the build that turns it on.
+const WORKSPACE_DOC: &[&str] = &[
+    "doc",
+    "--locked",
+    "--workspace",
+    "--all-features",
+    "--no-deps",
+];
+
+/// `ci-job lint-no-clippy`: every `lint` step but its two whole-workspace builds,
+/// [`WORKSPACE_CLIPPY`] and [`WORKSPACE_DOC`]. The local gate runs each over the reached packages
+/// instead, in its `clippy` and `doctests` tiers.
 pub const LINT_NO_CLIPPY: &str = "lint-no-clippy";
 
-fn is_workspace_clippy(s: &Step) -> bool {
+fn is_workspace_build(s: &Step) -> bool {
     matches!(&s.action, Action::Cmd { program, args, .. }
-        if program.as_os_str() == "cargo" && args.iter().map(String::as_str).eq(WORKSPACE_CLIPPY.iter().copied()))
+        if program.as_os_str() == "cargo"
+            && [WORKSPACE_CLIPPY, WORKSPACE_DOC]
+                .iter()
+                .any(|build| args.iter().map(String::as_str).eq(build.iter().copied())))
 }
 
 /// The lint steps that format, build or run suites, after the manifest-only guards.
@@ -933,6 +980,11 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
         // rustfmt that never ran, and both are exit 0 (fmt_gate).
         task("cargo fmt --all -- --check", fmt_gate::check),
         cmd(root, "cargo", WORKSPACE_CLIPPY),
+        with_env(
+            cmd(root, "cargo", WORKSPACE_DOC),
+            "RUSTDOCFLAGS",
+            RUSTDOC_FLAGS,
+        ),
         // The `.claude/tools` suites are not here: they drive this Mac's lanes and devices, so
         // the local gate runs them (`cargo xtask tool-suites`, DL-533 item 5).
         // The hook that keeps cargo builds on the scratch volume; a refusal nothing runs is
@@ -1019,6 +1071,16 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
             let app = root.join("app");
             let bin = app.join("node_modules/.bin");
             vec![
+                task(
+                    "no font sources or declared font packages",
+                    crate::no_fonts::check,
+                ),
+                in_dir(cmd(root, bin.join("vite"), &["build"]), app.clone()),
+                in_dir(
+                    cmd(root, bin.join("vite"), &["build", "--mode", "mobile"]),
+                    app.clone(),
+                ),
+                task("no shipped font assets", crate::no_fonts::built),
                 in_dir(
                     cmd(root, bin.join("tsc"), &["--noEmit", "-p", "tsconfig.json"]),
                     app.clone(),
@@ -1063,6 +1125,10 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                     dir,
                 )
             }))
+            .chain(std::iter::once(task(
+                "lanes declare and pair suites",
+                lanes_suites_check,
+            )))
             .map(independent)
             .collect(),
         // `--all-vulns` so nothing is filtered as unimportant: any finding, a MAL- malicious-package
@@ -1121,9 +1187,10 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
             Ok(shard) => e2e_steps(root, shard, E2eScope::Full),
             Err(_) => vec![task("e2e shard", e2e_shard_refused)],
         },
-        // Clippy here and nowhere else: the lint job's clippy is `--workspace`, which cannot see a
-        // workspace-excluded manifest, so deleting a Tauri crate's composition call leaves a dead
-        // `run()` and a green suite. It rides this job because this job already builds both trees.
+        // fmt, clippy and the rustdoc check here and nowhere else: the lint job's are `--workspace`,
+        // which cannot see a workspace-excluded manifest, so deleting a Tauri crate's composition
+        // call leaves a dead `run()` and a green suite. They ride this job because this job
+        // already builds both trees.
         "tauri-suites" => {
             // The pty daemon tests build `hylla-sessions` from the root workspace with
             // `--frozen`, so the root lock's crates must already be here; the Tauri manifests
@@ -1133,7 +1200,12 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                 "cargo",
                 &["fetch", "--locked", "--manifest-path", "Cargo.toml"],
             )];
-            for (manifest, suffix) in TAURI_MANIFESTS {
+            for ((manifest, suffix), fmt) in TAURI_MANIFESTS.iter().zip(TAURI_FMT) {
+                let fmt = task(
+                    &format!("cargo fmt --manifest-path {manifest} -- --check"),
+                    fmt,
+                );
+                out.push(fmt);
                 let lint = &[
                     "clippy",
                     "--locked",
@@ -1145,6 +1217,11 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                     "warnings",
                 ][..];
                 out.push(with_sibling_target(cmd(root, "cargo", lint), suffix));
+                let doc = &["doc", "--locked", "--manifest-path", manifest, "--no-deps"][..];
+                out.push(with_sibling_target(
+                    with_env(cmd(root, "cargo", doc), "RUSTDOCFLAGS", RUSTDOC_FLAGS),
+                    suffix,
+                ));
                 for tail in [&["--no-run"][..], &["--no-fail-fast"][..]] {
                     let mut args = vec!["nextest", "run", "--locked", "--manifest-path", manifest];
                     args.extend_from_slice(tail);
@@ -1312,7 +1389,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             root,
             &[job("lint").expect("lint is registered")],
             &[],
-            &|s| !is_workspace_clippy(s),
+            &|s| !is_workspace_build(s),
         ),
         Some("pre-push") => prepush::run(root),
         Some("act") => act_only(root, &args[1..]),
@@ -1496,9 +1573,10 @@ fn run_step(root: &Path, step: &Step) -> Result<()> {
             args,
             cwd,
             target_dir,
+            env,
         } => {
             let mut c = Command::new(program);
-            c.args(args).current_dir(cwd);
+            c.args(args).current_dir(cwd).envs(env.iter().copied());
             if let Some(dir) = target_dir {
                 println!("  CARGO_TARGET_DIR={}", dir.display());
                 c.env("CARGO_TARGET_DIR", dir);
@@ -1630,6 +1708,91 @@ fn vitest_projects_check(root: &Path) -> Result<()> {
         eprintln!("  {p}");
     }
     bail!("{} vitest project problem(s), listed above", problems.len())
+}
+
+/// The `.claude/tools` suites hosted CI runs after vitest. They drive `lanes.py declare` and
+/// `pair` against stand-in device tools; `tool-suites`, which also runs their real tier, is local
+/// only (DL-533 item 5), so without this step no hosted job would run them.
+const LANES_SUITES: [&str; 2] = [
+    ".claude/tools/lanes_declare_test.py",
+    ".claude/tools/lanes_pair_test.py",
+];
+
+/// The one SKIP these suites may print here: the real-desktop tier builds under this Mac's
+/// scratch root, which this step withholds.
+const REAL_DESKTOP_SKIP: &str = "SKIP the real-desktop tier (";
+
+/// What the suites never see here: a value that would lead them to a real root or build, or
+/// require the real tier this step withholds.
+const LANES_SUITES_UNSET: [&str; 3] = [
+    "CASCADE_SCRATCH_ROOT",
+    "CARGO_TARGET_DIR",
+    crate::tool_suites::REQUIRE_VAR,
+];
+
+/// What is wrong with one run of `suite`: it failed, it never said every case passed, or it
+/// skipped anything but the real-desktop tier. Empty when it passed.
+fn lanes_suite_problems(suite: &str, succeeded: bool, out: &str) -> Vec<String> {
+    let stem = Path::new(suite)
+        .file_stem()
+        .map(|s| s.to_string_lossy().trim_end_matches("_test").to_owned())
+        .unwrap_or_default();
+    let mut problems = Vec::new();
+    if !succeeded {
+        problems.push(format!("{suite} failed"));
+    }
+    let summary = out.lines().map(str::trim).any(|l| {
+        l.strip_prefix(&format!("{stem}: "))
+            .and_then(|rest| rest.strip_suffix(" case(s), 0 failure(s)"))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    });
+    if !summary {
+        problems.push(format!(
+            "{suite} never said `{stem}: N case(s), 0 failure(s)`"
+        ));
+    }
+    for line in out.lines() {
+        if line.contains("SKIP") && !line.starts_with(REAL_DESKTOP_SKIP) {
+            problems.push(format!("{suite} skipped: {}", line.trim()));
+        }
+    }
+    problems
+}
+
+/// `python3 -B <suite>` in `root`, without [`LANES_SUITES_UNSET`].
+fn lanes_suite_command(root: &Path, suite: &str) -> Command {
+    let mut command = Command::new("python3");
+    command.arg("-B").arg(suite).current_dir(root);
+    for key in LANES_SUITES_UNSET {
+        command.env_remove(key);
+    }
+    command
+}
+
+fn lanes_suites_check(root: &Path) -> Result<()> {
+    let mut problems = Vec::new();
+    for suite in LANES_SUITES {
+        println!("\n▶ python3 -B {suite}");
+        let started = std::time::Instant::now();
+        let run = lanes_suite_command(root, suite)
+            .output()
+            .with_context(|| format!("failed to spawn python3 for {suite}"))?;
+        let out = format!(
+            "{}{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        print!("{out}");
+        println!("{suite}: {:.1} s", started.elapsed().as_secs_f64());
+        problems.extend(lanes_suite_problems(suite, run.status.success(), &out));
+    }
+    if problems.is_empty() {
+        return Ok(());
+    }
+    for p in &problems {
+        eprintln!("  {p}");
+    }
+    bail!("{} lanes suite problem(s), listed above", problems.len())
 }
 
 #[cfg(test)]
@@ -2331,23 +2494,31 @@ pub(crate) mod tests {
         assert_eq!(E2E_FULL_SHARDS, 6);
     }
 
-    /// The local gate's lint drops exactly lint's whole-workspace clippy, which it runs over the
-    /// reached packages instead; hosted CI's lint keeps it.
+    /// The local gate's lint drops exactly lint's whole-workspace clippy and rustdoc check, which
+    /// it runs over the reached packages instead; hosted CI's lint keeps both.
     #[test]
-    fn lint_no_clippy_drops_only_the_workspace_clippy() {
+    fn lint_no_clippy_drops_only_the_workspace_clippy_and_doc() {
         let all = steps(job("lint").unwrap(), &root());
         let dropped: Vec<&String> = all
             .iter()
-            .filter(|s| is_workspace_clippy(s))
+            .filter(|s| is_workspace_build(s))
             .map(|s| &s.label)
             .collect();
         assert_eq!(
             dropped,
-            ["cargo clippy --all-targets --all-features --workspace -- -D warnings"],
-            "the hosted lint job must keep its one workspace clippy"
+            [
+                "cargo clippy --all-targets --all-features --workspace -- -D warnings".to_owned(),
+                format!(
+                    "RUSTDOCFLAGS=\"{RUSTDOC_FLAGS}\" cargo doc --locked --workspace \
+                     --all-features --no-deps"
+                ),
+            ]
+            .iter()
+            .collect::<Vec<_>>(),
+            "the hosted lint job must keep its workspace clippy and its workspace rustdoc check"
         );
-        let kept = all.iter().filter(|s| !is_workspace_clippy(s)).count();
-        assert_eq!(kept + 1, all.len());
+        let kept = all.iter().filter(|s| !is_workspace_build(s)).count();
+        assert_eq!(kept + 2, all.len());
         assert!(
             all.iter().any(|s| s.label == "cargo fmt --all -- --check"),
             "fmt stays in lint-no-clippy"
@@ -2377,6 +2548,27 @@ pub(crate) mod tests {
         assert!(
             labels.iter().any(|l| l.ends_with("biome lint .")),
             "frontend-static no longer lints the config scope: {labels:?}"
+        );
+    }
+
+    #[test]
+    fn frontend_static_checks_font_sources_and_both_fresh_builds() {
+        let steps = steps(job("frontend-static").unwrap(), &root());
+        let source = steps.iter().position(|step| matches!(step.action, Action::Task(f) if std::ptr::fn_addr_eq(f, crate::no_fonts::check as fn(&Path) -> Result<()>))).expect("missing source/package font guard");
+        let built = steps.iter().position(|step| matches!(step.action, Action::Task(f) if std::ptr::fn_addr_eq(f, crate::no_fonts::built as fn(&Path) -> Result<()>))).expect("missing build asset font guard");
+        let between: Vec<_> = steps[source + 1..built]
+            .iter()
+            .map(|s| s.label.as_str())
+            .collect();
+        assert!(
+            between.iter().any(|s| s.ends_with("vite build")),
+            "{between:?}"
+        );
+        assert!(
+            between
+                .iter()
+                .any(|s| s.ends_with("vite build --mode mobile")),
+            "{between:?}"
         );
     }
 
@@ -2526,8 +2718,87 @@ pub(crate) mod tests {
     #[test]
     fn every_frontend_unit_step_runs_whatever_a_sibling_reports() {
         let s = steps(job("frontend-unit").unwrap(), &root());
-        assert_eq!(s.len(), 1 + VITEST_PROJECTS.len());
+        assert_eq!(s.len(), 2 + VITEST_PROJECTS.len());
         assert!(s.iter().all(|x| x.independent));
+    }
+
+    /// Hosted CI runs the lanes declare and pair suites once, after vitest, as their own step.
+    #[test]
+    fn frontend_unit_runs_the_lanes_suites_after_vitest() {
+        let l = labels("frontend-unit");
+        let at = |want: &str| l.iter().position(|s| s == want);
+        let suites = at("lanes declare and pair suites").expect("the lanes suites step");
+        assert_eq!(suites, l.len() - 1, "{l:?}");
+        assert!(
+            l.iter().filter(|s| s.contains("/vitest ")).count() == VITEST_PROJECTS.len(),
+            "{l:?}"
+        );
+        assert_eq!(
+            LANES_SUITES,
+            [
+                ".claude/tools/lanes_declare_test.py",
+                ".claude/tools/lanes_pair_test.py"
+            ]
+        );
+        for suite in LANES_SUITES {
+            assert!(root().join(suite).is_file(), "{suite}");
+        }
+        assert!(LANES_SUITES_UNSET.contains(&crate::tool_suites::REQUIRE_VAR));
+    }
+
+    /// Each suite runs without the scratch root, the build dir, or the gate's demand for its real
+    /// tier, so it never reaches this Mac's real root.
+    #[test]
+    fn a_lanes_suite_never_sees_a_real_root_or_the_real_tier_demand() {
+        let command = lanes_suite_command(Path::new("/r"), PAIR);
+        let removed: BTreeSet<String> = command
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            removed,
+            BTreeSet::from([
+                "CASCADE_SCRATCH_ROOT".to_owned(),
+                "CARGO_TARGET_DIR".to_owned(),
+                "XTASK_TOOL_SUITES_REQUIRE_REAL".to_owned(),
+            ])
+        );
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, ["-B", PAIR]);
+        assert_eq!(command.get_current_dir(), Some(Path::new("/r")));
+    }
+
+    const PAIR: &str = ".claude/tools/lanes_pair_test.py";
+
+    #[test]
+    fn a_lanes_suite_that_passed_every_case_is_clean() {
+        let out = "ok one\nSKIP the real-desktop tier (every real case): no root\nlanes_pair: 12 case(s), 0 failure(s)\n";
+        assert_eq!(lanes_suite_problems(PAIR, true, out), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_lanes_suite_that_skipped_anything_else_is_red() {
+        let out = "SKIP the shared tier (every real shared-build case): stale\nlanes_pair: 12 case(s), 0 failure(s)\n";
+        let p = lanes_suite_problems(PAIR, true, out);
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(p[0].contains("skipped: SKIP the shared tier"), "{p:?}");
+    }
+
+    #[test]
+    fn a_lanes_suite_that_failed_or_never_summed_up_is_red() {
+        let failed = lanes_suite_problems(PAIR, false, "lanes_pair: 12 case(s), 0 failure(s)\n");
+        assert_eq!(failed, [format!("{PAIR} failed")]);
+        for out in [
+            "lanes_pair: 12 case(s), 1 failure(s)\n",
+            "lanes_declare: 12 case(s), 0 failure(s)\n",
+            "lanes_pair:  case(s), 0 failure(s)\n",
+            "",
+        ] {
+            let p = lanes_suite_problems(PAIR, true, out);
+            assert_eq!(p.len(), 1, "{out:?}: {p:?}");
+            assert!(p[0].contains("never said"), "{out:?}: {p:?}");
+        }
     }
 
     #[test]
@@ -2619,6 +2890,41 @@ pub(crate) mod tests {
         }
         let l = labels("tauri-suites");
         assert_eq!(unlinted(&l, &excluded), Vec::<String>::new(), "{l:?}");
+    }
+
+    /// `cargo fmt --all` stops at the workspace, so each Tauri crate's formatting is checked by
+    /// name, behind the rustfmt proof, before its clippy.
+    #[test]
+    fn every_workspace_excluded_manifest_is_format_checked_before_its_clippy() {
+        let l = labels("tauri-suites");
+        for m in workspace_excluded() {
+            let fmt = format!("cargo fmt --manifest-path {m} -- --check");
+            let at = l
+                .iter()
+                .position(|s| *s == fmt)
+                .unwrap_or_else(|| panic!("tauri-suites never runs `{fmt}`: {l:?}"));
+            let clippy = l
+                .iter()
+                .position(|s| s.starts_with("cargo clippy ") && s.contains(&m))
+                .expect("every manifest is linted");
+            assert!(at < clippy, "`{fmt}` runs after its clippy: {l:?}");
+        }
+    }
+
+    /// The workspace rustdoc check is as blind to the Tauri crates as its clippy, so each one is
+    /// documented by name under the same flags, in the job that already builds it.
+    #[test]
+    fn every_workspace_excluded_manifest_is_documented_by_name() {
+        let l = labels("tauri-suites");
+        for m in workspace_excluded() {
+            let wants = format!(
+                "RUSTDOCFLAGS=\"{RUSTDOC_FLAGS}\" cargo doc --locked --manifest-path {m} --no-deps"
+            );
+            assert!(
+                l.contains(&wants),
+                "tauri-suites never runs `{wants}`: {l:?}"
+            );
+        }
     }
 
     /// The pty daemon tests build `hylla-sessions` from the root workspace with `--frozen`, so

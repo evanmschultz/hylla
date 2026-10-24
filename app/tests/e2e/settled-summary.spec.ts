@@ -226,6 +226,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "client-routes.spec.ts": "not-readiness",
   "concept-groups.spec.ts": "not-readiness",
   "concept-pane.spec.ts": "not-readiness",
+  "concept-summary-missing.spec.ts": "not-readiness",
   "console-collectors.ts": "not-readiness",
   "console-errors.spec.ts": "not-readiness",
   "corpus-scope.ts": "not-readiness",
@@ -237,6 +238,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "fixtures/make-ask-first.py": "not-readiness",
   "fixtures/make-twelve-pages.py": "not-readiness",
   "fixtures/reload-control.html": "not-readiness",
+  // Builds a PDF naming the standard 14 fonts; it reads no renderer state.
+  "fixtures/standard14Pdf.ts": "not-readiness",
   "fixtures/twelve-pages.pdf": "not-readiness",
   "fold-bars.ts": "not-readiness",
   "fonts.spec.ts": "not-readiness",
@@ -263,6 +266,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "kanban.spec.ts": "not-readiness",
   "keyring-toast.spec.ts": "not-readiness",
   "launch-command-dialog.spec.ts": "not-readiness",
+  "listen-refused.spec.ts": "not-readiness",
   "mount/boardFinder.tsx": "not-readiness",
   // Mounts a card's files with a stand-in desk; it reads no renderer state.
   "mount/cardFiles.tsx": "not-readiness",

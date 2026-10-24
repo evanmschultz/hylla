@@ -2,6 +2,7 @@
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { usePhoneLaunchMirror } from "@/app/hooks/useTerminalTargets";
 import { FakeDesktop } from "@/lib/remote/fakeDesktop.test-support";
 import { CLOSE } from "@/lib/remote/frames";
 import {
@@ -19,6 +20,7 @@ import {
 } from "@/lib/remote/linkStatus";
 import { PhoneLinkSection } from "@/lib/remote/PhoneLinkSection";
 import { encodeDesktopFrame } from "@/lib/remote/rpcFrames";
+import { SESSIONS_UNREADABLE } from "@/modules/sidebar/lib/desktopSession";
 import { markLeafScreen } from "@/modules/terminal/lib/leafScreen";
 import {
   LinkLiveCover,
@@ -2043,14 +2045,6 @@ describe("the phone reconnects by itself", () => {
   it("says a terminal list it cannot read, at launch, in an alert on screen", async () => {
     desktop.sessions = { not: "a list" } as unknown as typeof desktop.sessions;
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-    // Loaded once the shell is mocked: the terminal modules it pulls in
-    // listen for desktop events as they load.
-    const { usePhoneLaunchMirror } = await import(
-      "@/app/hooks/useTerminalTargets"
-    );
-    const { SESSIONS_UNREADABLE } = await import(
-      "@/modules/sidebar/lib/desktopSession"
-    );
     function MirroringApp() {
       usePhoneLaunchMirror(
         true,

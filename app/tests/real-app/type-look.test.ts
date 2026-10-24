@@ -1,6 +1,15 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { STANDARD14, standard14Pdf } from "../e2e/fixtures/standard14Pdf";
 import { decodePng, inkRuns, type Pixels } from "./png";
 import { OPEN_PALETTE, WebDriver } from "./webdriver";
 
@@ -47,6 +56,8 @@ const KEYS = [
   "uiFontFamily",
   "codeFontFamily",
   "surfaceFontSizes",
+  "terminalFontOverride",
+  "editorFontOverride",
 ] as const;
 
 /** What a window reads for each of `KEYS` that nobody saved (`DEFAULT_PREFERENCES`). */
@@ -57,6 +68,8 @@ const SHIPPED: Record<string, unknown> = {
   uiFontFamily: "",
   codeFontFamily: "",
   surfaceFontSizes: {},
+  terminalFontOverride: false,
+  editorFontOverride: false,
 };
 
 type Probe = {
@@ -565,6 +578,375 @@ describe.skipIf(WEBDRIVER === undefined)(
           await settled("settings");
           await picture(PICTURES, `${label}-3-settings-general`);
           await wd.switchTo(main);
+        }
+      },
+      240_000,
+    );
+
+    it.skipIf(PICTURES === undefined)(
+      "pictures: shipped-default fonts on main, General, terminal, real code and PDF",
+      async () => {
+        if (!HOME)
+          throw new Error(
+            "shipped-default capture needs the isolated app HOME",
+          );
+        const require = createRequire(import.meta.url);
+        const axeSource = readFileSync(
+          require.resolve("axe-core/axe.min.js"),
+          "utf8",
+        );
+        mkdirSync(PICTURES as string, { recursive: true });
+        const evidence: Record<string, unknown> = {};
+        const prefs: Record<string, unknown> = {};
+        const terminals = async () => {
+          const got = await wd.invoke("pty_sessions");
+          expect(got, "terminal sessions read").toHaveProperty("ok");
+          return (got as { ok: { id: number }[] }).ok;
+        };
+        const a11y = async (name: string, selector: string) => {
+          await wd.until(`${name} accessibility root`, () => wd.find(selector));
+          await wd.run(`${axeSource}; return true;`);
+          const result = await wd.runAsync<{
+            violations: unknown[];
+            incomplete: unknown[];
+          }>(
+            `const done = arguments[arguments.length - 1];
+             window.axe.run(document.querySelector(arguments[0]), {
+               runOnly: ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]
+             }).then((r) => done({ violations: r.violations, incomplete: r.incomplete }))
+               .catch((e) => done({ violations: [{ error: String(e) }], incomplete: [] }));`,
+            selector,
+          );
+          evidence[name] = result;
+          // Keep every surface's pictures even if a later a11y assertion fails.
+          return result.violations;
+        };
+        for (const key of KEYS) {
+          const got = await wd.invoke("hylla_app_store_get", {
+            store: "settings",
+            key,
+          });
+          expect(got, `${key} read before default capture`).toHaveProperty(
+            "ok",
+          );
+          prefs[key] = (got as { ok: unknown }).ok;
+        }
+        const windows = await wd.windowHandles();
+        const existing = new Set((await terminals()).map((s) => s.id));
+        let terminal: number | undefined;
+        // A real file under the harness's isolated workspace, never an injected editor.
+        const folder = mkdtempSync(path.join(HOME, "font-capture-"));
+        const codePath = path.join(folder, "font-sample.ts");
+        const code = [
+          "// Read clearly: Il1 O0 {} [] () => != 0123456789",
+          "export function greeting(name: string): string {",
+          "  const count = 42;",
+          '  return "Hello, " + name + "! Total: " + count;',
+          "}",
+          "",
+        ].join("\n");
+        writeFileSync(codePath, code);
+        const pdfPath = path.join(folder, "standard14-fonts.pdf");
+        writeFileSync(pdfPath, standard14Pdf());
+        const violations: Record<string, unknown[]> = {};
+        try {
+          await wd.switchTo(main);
+          for (const key of KEYS) await save(key, SHIPPED[key]);
+          await look(12, "300", 100);
+          const row = (p: string) =>
+            `[role="tree"] [data-fs-path=${JSON.stringify(p)}]`;
+          await wd.until("the real fixture folder in Files", () =>
+            wd.find(row(folder)),
+          );
+          if (
+            (await wd.find(
+              '[data-font-surface="board"] [data-column-label]',
+            )) === null
+          )
+            await palette("Open the board");
+          await wd.until("the seeded board text", async () =>
+            (await wd.run<boolean>(
+              `return [...document.querySelectorAll("[data-board-card-id]")]
+                 .some((c) => c.textContent.includes(arguments[0]));`,
+              CARDS.quiet,
+            ))
+              ? true
+              : null,
+          );
+          await wd.until("the system UI declaration applied", async () =>
+            (await wd.run<boolean>(
+              `return getComputedStyle(document.body).fontFamily.startsWith("system-ui");`,
+            ))
+              ? true
+              : null,
+          );
+          await settled("shipped-default main");
+          await picture(PICTURES, "desktop-shipped-default-1-main");
+          violations.main = await a11y("main", "body");
+
+          expect(
+            await wd.invoke("open_settings_window", { tab: "general" }),
+          ).toHaveProperty("ok");
+          await wd.windowShowing(/settings\.html$/);
+          await wd.until("General font controls", () =>
+            wd.find('[data-testid="global-fonts"]'),
+          );
+          await wd.run(
+            `document.querySelector('[data-testid="global-fonts"]').scrollIntoView({ block: "start" });`,
+          );
+          await settled("shipped-default General");
+          await picture(PICTURES, "desktop-shipped-default-2-settings-general");
+          violations.general = await a11y("general", "body");
+
+          await palette("New terminal");
+          terminal = await wd.until(
+            "the capture terminal's shell",
+            async () =>
+              (await terminals()).find((s) => !existing.has(s.id))?.id ?? null,
+          );
+          await wd.until("the capture terminal active", async () =>
+            (
+              await wd.run<string | null>(
+                `return document.querySelector('[data-tab-activation][aria-pressed="true"]')?.getAttribute("title") ?? null;`,
+              )
+            )?.endsWith(` ${terminal}`)
+              ? true
+              : null,
+          );
+          await wd.until("the terminal input", () =>
+            wd.find(".xterm-helper-textarea"),
+          );
+          // The mouse request follows the sample in the real PTY byte stream.
+          // Seeing it enabled proves xterm consumed the text before the screenshot.
+          const typed = await wd.run<boolean>(
+            `const ta = [...document.querySelectorAll('.xterm-helper-textarea')]
+               .find((t) => t.closest('.xterm')?.offsetParent !== null);
+             if (!ta) return false;
+             ta.focus();
+             ta.dispatchEvent(new InputEvent('input', {
+               data: arguments[0], inputType: 'insertText', bubbles: true, cancelable: true
+             }));
+             for (const type of ['keydown', 'keyup']) ta.dispatchEvent(new KeyboardEvent(type, {
+               key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true
+             }));
+             return true;`,
+            "clear; printf 'Shipped default terminal\\nIl1 O0 {} [] () => != 0123456789\\nNormal text | \\033[1mBold text\\033[0m\\nHello, reader. Total: 42\\n\\033[?1000h'; sleep 600",
+          );
+          expect(typed, "sample typed into the visible terminal").toBe(true);
+          await wd.until("the terminal consumed the sample", async () =>
+            (await wd.run<boolean>(
+              `return [...document.querySelectorAll('.xterm')]
+                 .some((t) => t.offsetParent !== null && t.classList.contains('enable-mouse-events'));`,
+            ))
+              ? true
+              : null,
+          );
+          for (const name of ["graph", "board"]) {
+            const minimize = await wd.find(
+              `button[aria-label="Minimize ${name}"]`,
+            );
+            if (minimize !== null) {
+              await wd.click(minimize);
+            } else {
+              const more = await wd.find(
+                `button[aria-label="More for ${name}"]`,
+              );
+              if (more === null) continue;
+              await wd.nativeClick(
+                path.join(PICTURES as string, `minimize-${name}-click.json`),
+                more,
+              );
+              const item = await wd.until(
+                `Minimize ${name} menu item`,
+                async () =>
+                  (await wd.run<boolean>(
+                    `const items = [...document.querySelectorAll('[role="menuitem"]')]
+                     .filter((e) => e.getClientRects().length > 0 && e.textContent.trim() === 'Minimize');
+                   if (items.length !== 1) return false;
+                   items[0].setAttribute('data-capture-minimize', '');
+                   return true;`,
+                  ))
+                    ? wd.find("[data-capture-minimize]")
+                    : null,
+              );
+              await wd.click(item);
+            }
+          }
+          await settled("shipped-default terminal");
+          await picture(PICTURES, "desktop-shipped-default-3-terminal");
+          violations.terminal = await a11y(
+            "terminal",
+            '[data-font-surface="terminal"]',
+          );
+
+          const workspaceRow = await wd.find(row(HOME));
+          if (workspaceRow !== null) {
+            const expanded = await wd.run<string | null>(
+              `return document.querySelector(arguments[0])?.getAttribute("aria-expanded") ?? null;`,
+              row(HOME),
+            );
+            if (expanded !== "true") await wd.click(workspaceRow);
+          }
+          const folderRow = await wd.until("the fixture folder", () =>
+            wd.find(row(folder)),
+          );
+          const expanded = await wd.run<string | null>(
+            `return document.querySelector(arguments[0])?.getAttribute("aria-expanded") ?? null;`,
+            row(folder),
+          );
+          if (expanded !== "true") await wd.click(folderRow);
+          await wd.click(
+            await wd.until("the real TypeScript file", () =>
+              wd.find(row(codePath)),
+            ),
+          );
+          await wd.until("the real code editor active", () =>
+            wd.find('[data-tab-active="true"][data-tab-kind="editor"]'),
+          );
+          await wd.until("the file contents in CodeMirror", async () =>
+            (await wd.run<boolean>(
+              `return [...document.querySelectorAll('.cm-content')].some((e) =>
+                 e.getClientRects().length > 0 && e.textContent.includes('export function greeting') &&
+                 e.textContent.includes('Total:'));`,
+            ))
+              ? true
+              : null,
+          );
+          await settled("shipped-default code");
+          await picture(PICTURES, "desktop-shipped-default-4-code-editor");
+          violations.code = await a11y("code", '[data-font-surface="editor"]');
+
+          await wd.click(
+            await wd.until("the owned standard-font PDF in Files", () =>
+              wd.find(row(pdfPath)),
+            ),
+          );
+          const pdfCanvas =
+            '[data-testid="editor-pdf"] [data-pdf-page="1"][data-drawn="drawn"] canvas';
+          await wd.until("the real PDF page drawn", () => wd.find(pdfCanvas));
+          // Fit the whole page with the viewer's controls, not a CSS transform.
+          while (
+            !(await wd.run<boolean>(
+              `const c = document.querySelector(arguments[0]);
+               const s = document.querySelector('[data-testid="editor-pdf"]');
+               return c.getBoundingClientRect().height <= s.clientHeight - 16;`,
+              pdfCanvas,
+            ))
+          ) {
+            const zoom = await wd.run<string>(
+              `return document.querySelector('[data-testid="pdf-zoom"]').textContent;`,
+            );
+            const canvasWidth = await wd.run<number>(
+              `return document.querySelector(arguments[0]).width;`,
+              pdfCanvas,
+            );
+            const out = await wd.until("PDF Zoom out", () =>
+              wd.find(
+                'button[aria-label="Zoom out"]:not([aria-disabled="true"])',
+              ),
+            );
+            await wd.click(out);
+            await wd.until("the PDF redrawn at the smaller zoom", async () =>
+              (await wd.run<boolean>(
+                `return document.querySelector('[data-testid="pdf-zoom"]').textContent !== arguments[0] &&
+                   document.querySelector(arguments[1])?.width < arguments[2];`,
+                zoom,
+                pdfCanvas,
+                canvasWidth,
+              ))
+                ? true
+                : null,
+            );
+          }
+          await wd.run(
+            `const s = document.querySelector('[data-testid="editor-pdf"]');
+             s.scrollTop = 0; s.scrollLeft = 0;`,
+          );
+          await settled("shipped-default PDF");
+          await painted();
+          const pdf = await wd.run<{
+            visible: boolean;
+            rows: { font: string; ink: number; blank: number }[];
+          }>(
+            `const c = document.querySelector(arguments[0]);
+             const s = document.querySelector('[data-testid="editor-pdf"]');
+             const r = c.getBoundingClientRect(), v = s.getBoundingClientRect();
+             const ctx = c.getContext('2d');
+             const sx = c.width / 612, sy = c.height / 792;
+             const ink = (left, top, width, height) => {
+               const pixels = ctx.getImageData(Math.floor(left * sx), Math.floor(top * sy),
+                 Math.ceil(width * sx), Math.ceil(height * sy)).data;
+               let count = 0;
+               for (let i = 0; i < pixels.length; i += 4)
+                 if (pixels[i + 3] > 128 && Math.min(pixels[i], pixels[i + 1], pixels[i + 2]) < 160) count++;
+               return count;
+             };
+             return {
+               visible: r.left >= Math.max(0, v.left) && r.right <= Math.min(innerWidth, v.right) &&
+                 r.top >= Math.max(0, v.top) && r.bottom <= Math.min(innerHeight, v.bottom),
+               rows: arguments[1].map((font, i) => {
+                 // Only the sample glyph band, never the Helvetica row label above it.
+                 const top = 792 - (740 - i * 48) - 14;
+                 return { font, ink: ink(36, top, 180, 19), blank: ink(400, top, 180, 19) };
+               })
+             };`,
+            pdfCanvas,
+            [...STANDARD14],
+          );
+          evidence.pdfCanvas = pdf;
+          await picture(PICTURES, "desktop-shipped-default-5-pdf-standard14");
+          violations.pdf = await a11y("pdf", '[data-testid="editor-pdf"]');
+          expect(pdf.visible, "all 14 PDF rows fit in the actual window").toBe(
+            true,
+          );
+          expect(pdf.rows.map((r) => r.font)).toEqual([...STANDARD14]);
+          for (const r of pdf.rows) {
+            expect(
+              r.ink,
+              `${r.font}: sample glyphs painted on canvas`,
+            ).toBeGreaterThan(0);
+            expect(r.blank, `${r.font}: adjacent blank band has no ink`).toBe(
+              0,
+            );
+          }
+          // Computed stacks are declarations, not proof of which OS face drew a glyph.
+          evidence.fontEvidence =
+            "Real surface screenshots; no named-face claim from computed CSS.";
+          for (const [surface, found] of Object.entries(violations))
+            expect(found, `${surface}: WCAG A/AA findings`).toEqual([]);
+        } finally {
+          writeFileSync(
+            path.join(PICTURES as string, "desktop-shipped-default-a11y.json"),
+            JSON.stringify(evidence, null, 2),
+          );
+          await wd.switchTo(main);
+          for (const fixture of [codePath, pdfPath]) {
+            const selector = await wd.run<string | null>(
+              `const tab = [...document.querySelectorAll('[data-tab-id]')]
+                 .find((e) => e.querySelector('[data-tab-activation]')?.getAttribute('title') === arguments[0]);
+               return tab ? '[data-tab-id="' + tab.getAttribute('data-tab-id') + '"] button[aria-label="Close tab"]' : null;`,
+              path.basename(fixture),
+            );
+            if (selector !== null) {
+              const close = await wd.find(selector);
+              if (close !== null) await wd.click(close);
+            }
+          }
+          if (terminal !== undefined)
+            expect(
+              await wd.invoke("pty_end", { id: terminal }),
+              "capture terminal ended",
+            ).toHaveProperty("ok");
+          for (const key of KEYS) await save(key, prefs[key] ?? null);
+          if (
+            !windows.includes("settings") &&
+            (await wd.windowHandles()).includes("settings")
+          ) {
+            await wd.switchTo("settings");
+            await wd.closeWindow();
+            await wd.switchTo(main);
+          }
+          rmSync(folder, { recursive: true, force: true });
         }
       },
       240_000,

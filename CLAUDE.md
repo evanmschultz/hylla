@@ -67,6 +67,8 @@
 
 @HYLLA.md
 
+@.claude/constitution/shared.md
+
 > **THIS MACHINE'S BUILD SCRATCH AND ITS CLEANUP TOOLS: `.hylla/MACHINE.md`, loaded below.**
 > Untracked by design (`.gitignore:28`) — paths and volume sizes are per-host and never belong in a
 > tracked doc, so a clone without one simply loads nothing.

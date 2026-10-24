@@ -280,6 +280,17 @@ fn spoken_list(names: &[String]) -> String {
     }
 }
 
+/// A move's card state and whether it wrote a column change or an order.
+#[derive(Debug)]
+pub struct MoveOutcome {
+    /// The card version after the operation.
+    pub card: WorkNode,
+    /// Who requested this operation, not necessarily the card version's writer.
+    pub actor: Author,
+    /// False when the card was already where requested and nothing was written.
+    pub changed: bool,
+}
+
 /// The board in one work graph and one `settings.db`.
 pub struct Board<'a> {
     work: &'a WorkGraph,
@@ -383,6 +394,25 @@ impl<'a> Board<'a> {
         column: &str,
         position: Option<usize>,
     ) -> Result<WorkNode, BoardControlError> {
+        Ok(self.place_outcome(card, by, column, position).await?.card)
+    }
+
+    /// Moves a card without confusing an unchanged card version with a no-op.
+    ///
+    /// # Errors
+    /// The same declaration, drift and storage errors as [`Self::place`].
+    pub async fn place_outcome(
+        &self,
+        card: &WorkNode,
+        by: &Author,
+        column: &str,
+        position: Option<usize>,
+    ) -> Result<MoveOutcome, BoardControlError> {
+        let outcome = |card, changed| MoveOutcome {
+            card,
+            actor: by.clone(),
+            changed,
+        };
         let from = Self::column_of(card)?.to_owned();
         let columns = board_columns(self.settings).await?;
         columns.get(column)?;
@@ -396,15 +426,15 @@ impl<'a> Board<'a> {
         let mut orders = Vec::new();
         if from == column {
             let Some(position) = position else {
-                return Ok(self.work.node(&card.id).await?);
+                return Ok(outcome(self.work.current(card).await?, false));
             };
             if card.archived {
-                return Ok(self.work.node(&card.id).await?);
+                return Ok(outcome(self.work.current(card).await?, false));
             }
             let now = shown_in(column);
             let next = placed(&now, &card.id, position);
             if next == now {
-                return Ok(self.work.node(&card.id).await?);
+                return Ok(outcome(self.work.current(card).await?, false));
             }
             let at = next
                 .iter()
@@ -429,9 +459,10 @@ impl<'a> Board<'a> {
                 },
                 to: self.recipients(by, !private, card).await?,
             };
-            return self
+            let card = self
                 .write(card, CardChange::default(), orders, line, &columns)
-                .await;
+                .await?;
+            return Ok(outcome(card, true));
         }
         // The card leaves its place in the column it is leaving.
         if let Some(list) = head.order_node(&from)?
@@ -487,7 +518,8 @@ impl<'a> Board<'a> {
             column: Some(column.to_owned()),
             ..CardChange::default()
         };
-        self.write(card, change, orders, line, &columns).await
+        let card = self.write(card, change, orders, line, &columns).await?;
+        Ok(outcome(card, true))
     }
 
     /// Pins `card` to the top of its column, or unpins it. A card already as

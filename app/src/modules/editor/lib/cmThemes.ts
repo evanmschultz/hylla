@@ -332,7 +332,9 @@ export const catppuccinMocha = build({
   selection: "#45475a",
   lineHighlight: "#313244",
   gutterFg: "#6c7086",
-  comment: "#6c7086",
+  // Catppuccin's subtext0: overlay0 (#6c7086), its usual comment colour, reads
+  // at 2.57:1 on the highlighted line, under WCAG AA.
+  comment: "#a6adc8",
   keyword: "#cba6f7",
   string: "#a6e3a1",
   number: "#fab387",

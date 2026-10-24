@@ -308,12 +308,12 @@ pub const RULES: &[Rule] = &[
             T(Tier::ToolSuites),
             VitestFile(Project::App, "tests/self-pair/self-pair.test.ts"),
         ],
-        why: "dev tooling; the app's self-pair test runs two of its suites",
+        why: "dev tooling; the app's self-pair test drives it, and the frontend-unit job runs its declare and pair suites",
     },
     Rule {
         pat: Pat::Under(".claude/hooks/"),
         effects: &[T(Tier::Lint), T(Tier::ToolSuites)],
-        why: "hook guards; lint runs some suites, tool-suites the rest (build_nice_test.py)",
+        why: "hook guards; lint runs some suites, tool-suites the rest (lane_owner_test.py)",
     },
     Rule {
         pat: Pat::Under(".githooks/"),
@@ -487,6 +487,11 @@ pub const RULES: &[Rule] = &[
         why: "the Playwright setup process owner",
     },
     Rule {
+        pat: Pat::File("app/tests/nested-runner.ts"),
+        effects: &[T(Tier::FrontendStatic), T(Tier::E2e)],
+        why: "how a Playwright spec reads a nested runner's failure",
+    },
+    Rule {
         pat: Pat::Under("app/tests/fixtures/vite-warm-entry/"),
         effects: &[T(Tier::FrontendStatic), T(Tier::E2e)],
         why: "the Playwright warm-entry controls and expiry probes",
@@ -497,8 +502,21 @@ pub const RULES: &[Rule] = &[
             T(Tier::FrontendStatic),
             VitestRelated(Project::App),
             PackageAt("xtask/"),
+            T(Tier::RealApp),
+            PackageAt("app/src-tauri/"),
         ],
-        why: "the fixture timeout protocol shared by app tests and the compiled gate classifier",
+        why: "the fixture timeout protocol shared by app tests, the real-app harness and the \
+              compiled gate classifier",
+    },
+    Rule {
+        pat: Pat::File("app/tests/fixture-bound.ts"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRelated(Project::App),
+            T(Tier::E2e),
+            T(Tier::RealApp),
+        ],
+        why: "how the e2e setup and the real-app driver raise an owned deadline's expiry",
     },
     Rule {
         pat: Pat::Under("app/tests/"),
@@ -1772,19 +1790,28 @@ pub fn report(
     out
 }
 
-/// Every path that differs from `base`: committed, staged, unstaged, and untracked but not
-/// ignored. A lane's new file is never staged, so leaving untracked files out would under-test.
+/// Every tracked path that differs from `base`: committed, staged and unstaged. An untracked
+/// file is never pushed, so it never widens the plan; [`untracked_paths`] names it instead.
+/// Every gate runs on a committed tree, where a lane's new files are tracked.
 pub fn changed_paths(root: &Path, base: &str) -> Result<Vec<String>> {
-    let mut set: BTreeSet<String> = ci_job::changed_files(root, &[base])?.into_iter().collect();
+    let set: BTreeSet<String> = ci_job::changed_files(root, &[base])?.into_iter().collect();
+    Ok(set.into_iter().collect())
+}
+
+/// Every untracked file git does not ignore: not pushed, so not gated.
+pub fn untracked_paths(root: &Path) -> Result<Vec<String>> {
     let untracked = ci_job::git(root, &["ls-files", "--others", "--exclude-standard"])?
         .context("`git ls-files --others --exclude-standard` failed")?;
-    set.extend(
-        untracked
-            .lines()
-            .filter(|l| !l.is_empty())
-            .map(str::to_owned),
-    );
-    Ok(set.into_iter().collect())
+    Ok(untracked
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+/// The warning for one untracked file.
+fn untracked_warning(path: &str) -> String {
+    format!("gate-plan: untracked: {path}: not pushed, not gated; commit it to gate it")
 }
 
 const USAGE: &str = "usage: cargo xtask gate-plan [--base <rev>] [--path <p>...] \
@@ -2039,6 +2066,11 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             (label, changed.len(), p)
         }
     };
+    if paths.is_empty() && event.is_none() {
+        for path in untracked_paths(root)? {
+            eprintln!("{}", untracked_warning(&path));
+        }
+    }
     let mut scope = stamp_scope(&pkgs, &p, &resolved_base);
     // Only the shell plan executes shared binaries from the base tip, not its merge-base.
     let backend_commit = if shell_out {
@@ -2470,12 +2502,12 @@ mod tests {
         );
     }
 
-    /// A hook's own suite (`build_nice_test.py` for `build_nice.py`) runs in tool-suites, so a
+    /// A hook's own suite (`lane_owner_test.py` for `lane_owner.py`) runs in tool-suites, so a
     /// hooks-only change must select it as well as lint.
     #[test]
     fn a_hook_change_runs_lint_and_the_tool_suites() {
         let pkgs = real();
-        let p = of(&pkgs, &[".claude/hooks/build_nice.py"]);
+        let p = of(&pkgs, &[".claude/hooks/lane_owner.py"]);
         let runs = run_set(&p);
         for t in ["lint", "tool-suites"] {
             assert!(runs.contains(t), "{t}: {runs:?}");
@@ -2772,6 +2804,78 @@ mod tests {
         recipe[0].to_owned()
     }
 
+    /// The recipe's rustdoc check runs under the flags hosted CI's lint job uses, with the doctests
+    /// over the reached libraries, and beside each Tauri crate's clippy in that crate's own dir.
+    /// Each tier is asked once, since every `runs` call records its tier as run.
+    #[test]
+    fn the_recipe_runs_the_ruled_rustdoc_check_in_the_doc_and_tauri_tiers() {
+        let recipe = recipe();
+        let flags = crate::ci_job::RUSTDOC_FLAGS;
+        for (tier, dir, doc) in [
+            (
+                "doctests",
+                "GATE_TARGET",
+                "cargo doc --locked --all-features --no-deps \"${GATE_DOC_SCOPE[@]}\"".to_owned(),
+            ),
+            (
+                "tauri-clippy",
+                "GATE_TAURI",
+                "cargo doc --locked --manifest-path app/src-tauri/Cargo.toml --no-deps".to_owned(),
+            ),
+            (
+                "mobile-clippy",
+                "GATE_MOBILE",
+                "cargo doc --locked --manifest-path mobile/src-tauri/Cargo.toml --no-deps"
+                    .to_owned(),
+            ),
+        ] {
+            let open = format!("if runs {tier}; then\n");
+            let at = recipe
+                .find(&open)
+                .unwrap_or_else(|| panic!("no `{open}` block"));
+            let block = recipe[at + open.len()..].split("\nfi\n").next().unwrap();
+            let wants = format!("env CARGO_TARGET_DIR=\"${dir}\" RUSTDOCFLAGS=\"{flags}\" {doc}");
+            assert!(
+                block.contains(&wants),
+                "the `{tier}` block does not run `{wants}`:\n{block}"
+            );
+            assert_eq!(
+                recipe.matches(&format!("runs {tier} ")).count()
+                    + recipe.matches(&format!("runs {tier};")).count(),
+                1,
+                "`{tier}` is asked more than once"
+            );
+        }
+    }
+
+    /// The workspace fmt check in `lint` cannot reach a Tauri crate, so each Tauri clippy block
+    /// checks its crate's formatting first, through xtask's rustfmt proof.
+    #[test]
+    fn the_recipe_format_checks_each_tauri_crate_beside_its_clippy() {
+        let recipe = recipe();
+        for (tier, manifest) in [
+            ("tauri-clippy", "app/src-tauri/Cargo.toml"),
+            ("mobile-clippy", "mobile/src-tauri/Cargo.toml"),
+        ] {
+            let open = format!("if runs {tier}; then\n");
+            let at = recipe
+                .find(&open)
+                .unwrap_or_else(|| panic!("no `{open}` block"));
+            let block = recipe[at + open.len()..].split("\nfi\n").next().unwrap();
+            let wants = format!(
+                "env CARGO_TARGET_DIR=\"$GATE_TARGET\" cargo xtask fmt-manifest {manifest}"
+            );
+            let fmt = block
+                .find(&wants)
+                .unwrap_or_else(|| panic!("the `{tier}` block does not run `{wants}`:\n{block}"));
+            let clippy = block.find("cargo clippy").expect("the block runs clippy");
+            assert!(
+                fmt < clippy,
+                "the `{tier}` fmt check runs after clippy:\n{block}"
+            );
+        }
+    }
+
     /// DL-591 item 3 in the recipe: on a `shared` backend, real-app and e2e run through
     /// `lanes.py gate-tier` and compile nothing; any other backend compiles them. A recipe that
     /// always compiles passes every other suite, so this is what holds the branch.
@@ -2832,8 +2936,21 @@ mod tests {
             inventory.contains("binary(real_app_exit_failure_visual)"),
             "the exit-failure visual tests must run: {filter}"
         );
-        assert!(recipe.contains("--filter \"$GATE_REALAPP_FILTER\""));
-        assert!(recipe.contains("-E \"$GATE_REALAPP_FILTER\" --no-fail-fast"));
+        // Both branches run the filter through the load-flake step, which alone re-runs a
+        // timeout by id (DL-600); a bare nextest run of it would fail the gate on one.
+        assert_eq!(
+            recipe.matches("--filter \"$GATE_REALAPP_FILTER\"").count(),
+            2,
+            "{recipe}"
+        );
+        assert_eq!(
+            recipe
+                .matches("\"$GATE_XTASK\" gate-flakes real-app")
+                .count(),
+            2,
+            "{recipe}"
+        );
+        assert!(!recipe.contains("-E \"$GATE_REALAPP_FILTER\""), "{recipe}");
         let tier = recipe
             .split_once("if runs real-app; then\n")
             .unwrap()
@@ -3439,6 +3556,8 @@ mod tests {
         for file in [
             "app/tests/vite-warm-entry.ts",
             "app/tests/owned-process.ts",
+            "app/tests/nested-runner.ts",
+            "app/tests/fixtures/vite-warm-entry/nested-failure.config.ts",
             "app/tests/fixtures/vite-warm-entry/controls.config.ts",
             "app/tests/fixtures/vite-warm-entry/expiry.config.ts",
             "app/tests/fixtures/vite-warm-entry/controls.probe.ts",
@@ -4136,6 +4255,90 @@ mod tests {
         assert!(
             line.contains("${GATE_HEAVY:+--heavy \"$GATE_HEAVY\"}"),
             "{line}"
+        );
+    }
+
+    /// A repo on `main` with one commit, then a `work` branch: `git` runs in it with a fixed
+    /// identity, and fails the test on any error.
+    fn branch_repo() -> (tempfile::TempDir, impl Fn(&[&str])) {
+        let d = tempfile::tempdir().unwrap();
+        let repo = d.path().to_owned();
+        let git = move |args: &[&str]| {
+            let o = Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .output()
+                .unwrap();
+            assert!(
+                o.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&o.stderr)
+            );
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::create_dir(d.path().join("docs")).unwrap();
+        std::fs::write(d.path().join("docs/notes.md"), "a\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "one"]);
+        git(&["checkout", "-q", "-b", "work"]);
+        (d, git)
+    }
+
+    /// The guide no map rule names: tracked, it alone runs every tier.
+    const PASTED: &str = "OpenRouter Claude Code Guide.md";
+
+    /// A file pasted into the checkout and never added is never pushed, so it never widens
+    /// the plan: the plan is the one the pushed change makes alone.
+    #[test]
+    fn an_untracked_file_never_widens_the_plan() {
+        let (d, git) = branch_repo();
+        let repo = d.path();
+        std::fs::write(repo.join("docs/notes.md"), "b\n").unwrap();
+        git(&["commit", "-q", "-am", "docs"]);
+        std::fs::write(repo.join(PASTED), "pasted\n").unwrap();
+        let pkgs = real();
+        let (_, changed, p) = plan_since(repo, &pkgs, Some("main")).unwrap();
+        assert_eq!(changed, vec!["docs/notes.md".to_owned()]);
+        assert_eq!(p.everything, None, "{:?}", p.routes);
+        assert_eq!(p.everything, of(&pkgs, &["docs/notes.md"]).everything);
+    }
+
+    /// The untracked file is named, with what that means, and an ignored one is not.
+    #[test]
+    fn an_untracked_file_is_named_and_an_ignored_one_is_not() {
+        let (d, git) = branch_repo();
+        let repo = d.path();
+        std::fs::write(repo.join(".gitignore"), "*.log\n").unwrap();
+        git(&["add", ".gitignore"]);
+        git(&["commit", "-q", "-m", "ignore"]);
+        std::fs::write(repo.join(PASTED), "pasted\n").unwrap();
+        std::fs::write(repo.join("build.log"), "ignored\n").unwrap();
+        assert_eq!(untracked_paths(repo).unwrap(), vec![PASTED.to_owned()]);
+        assert_eq!(
+            untracked_warning(PASTED),
+            format!("gate-plan: untracked: {PASTED}: not pushed, not gated; commit it to gate it")
+        );
+    }
+
+    /// The control: the same file committed is in the push, and, named by no rule, it runs
+    /// every tier.
+    #[test]
+    fn a_tracked_file_no_rule_names_still_runs_every_tier() {
+        let (d, git) = branch_repo();
+        let repo = d.path();
+        std::fs::write(repo.join(PASTED), "pasted\n").unwrap();
+        git(&["add", PASTED]);
+        git(&["commit", "-q", "-m", "guide"]);
+        let (_, changed, p) = plan_since(repo, &real(), Some("main")).unwrap();
+        assert_eq!(changed, vec![PASTED.to_owned()]);
+        assert!(
+            p.everything.as_deref().is_some_and(|w| w.contains(PASTED)),
+            "{:?}",
+            p.everything
         );
     }
 

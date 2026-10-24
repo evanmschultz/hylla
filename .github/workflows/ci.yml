@@ -43,12 +43,14 @@
 #   (2026-07-20) · taiki-e/install-action v2.87.18
 #   (2026-09-22) · dtolnay/rust-toolchain: publishes no releases; master at
 #   2026-09-12 · cargo-nextest 0.9.146 (2026-09-21) · cargo-deny 0.20.2
-#   (2026-07-09) · cargo-shear 1.14.0 (2026-09-22) · Python 3.14.8 (CPython
-#   tag 2026-09-30, actions/python-versions build 2026-10-01).
+#   (2026-07-09) · cargo-shear 1.14.0 (2026-09-22) · Python 3.14.9 (CPython
+#   release 2026-10-21, actions/python-versions build 2026-10-21).
 #
 # WHY Python is installed by version (DL-533): the dev tooling is Python, and the
-# runner's own python3 is whatever the image shipped that week. 3.14.8 is the
-# newest stable CPython older than 72h (3.15 is still a release candidate), and
+# runner's own python3 is whatever the image shipped that week. 3.14.9 is the
+# newest stable CPython (3.15 is still a release candidate). It is younger than
+# 72h, which a named security patch allows: it is an expedited security release
+# whose bundled pip carries certifi 2026.10.19 for the emSign CA distrust. It is
 # the version `cargo xtask ci-job lint` and `cargo xtask tool-suites` require
 # locally (`PYTHON` in xtask/src/ci_job.rs). Every job that runs Python — the
 # hook suites in `lint`, the Rust tests that start python3 in `test` — installs
@@ -193,7 +195,7 @@ jobs:
             - name: Install Python
               uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
               with:
-                  python-version: 3.14.8
+                  python-version: 3.14.9
 
             # Duplicate crates (cargo-deny bans), every Cargo graph (DL-401).
             - name: Install cargo-deny
@@ -270,7 +272,7 @@ jobs:
             - name: Install Python
               uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
               with:
-                  python-version: 3.14.8
+                  python-version: 3.14.9
 
             # BEFORE the entry point: a test that needs a server must run where
             # the server is installed. Pins live in the action, shared with
@@ -430,7 +432,8 @@ jobs:
             - name: Checks
               run: cargo xtask ci-job frontend-static
 
-    # Frontend unit tier: the vitest suites of app/ and mobile/. Without it no
+    # Frontend unit tier: the vitest suites of app/ and mobile/, then the lanes
+    # declare and pair suites (`xtask/src/ci_job.rs`). Without it no hosted
     # gate runs them, so a red unit test ships. Binaries from node_modules/.bin
     # for the same exit-status reason as frontend-static.
     frontend-unit:
@@ -544,7 +547,7 @@ jobs:
             - name: Install Python
               uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
               with:
-                  python-version: 3.14.8
+                  python-version: 3.14.9
 
             # The seed ingest is language-server first: rust-analyzer must be
             # on PATH before the devserver starts.

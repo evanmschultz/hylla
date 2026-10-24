@@ -79,6 +79,12 @@ pub fn check(root: &Path) -> Result<()> {
     run(root, &["fmt", "--all", "--", "--check"])
 }
 
+/// `cargo fmt --manifest-path <manifest> -- --check`, behind the proof: `--all` stops at the
+/// workspace, so a workspace-excluded crate is checked by naming it.
+pub fn check_manifest(root: &Path, manifest: &str) -> Result<()> {
+    run(root, &["fmt", "--manifest-path", manifest, "--", "--check"])
+}
+
 /// `cargo fmt --all`, behind the same proof: a dead rustfmt rewrites nothing and still exits 0.
 pub fn format(root: &Path) -> Result<()> {
     run(root, &["fmt", "--all"])

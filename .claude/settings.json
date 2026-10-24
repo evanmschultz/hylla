@@ -47,7 +47,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py\" secret_guard.py tcc_guard.py lane_mint_guard.py subagent_gate.py rg_replace_guard.py cargo_target_guard.py queue_guard.py graph_query_guard.py app_control_guard.py build_nice.py || exit 2"
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py\" secret_guard.py tcc_guard.py lane_mint_guard.py subagent_gate.py rg_replace_guard.py cargo_target_guard.py queue_guard.py graph_query_guard.py app_control_guard.py || exit 2"
           }
         ]
       },
@@ -99,6 +99,14 @@
           {
             "type": "command",
             "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/tools/worktrees.py\" unlanded --hook session-start"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR/.claude/constitution/bin/constitution-hook\" constitution hook || printf '%s' '{\"systemMessage\":\"CONSTITUTION NOT LOADED: the hook is missing or failed in this checkout; run cargo xtask constitution install\",\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"CONSTITUTION NOT LOADED: the hook is missing or failed in this checkout. Tell the developer, and do no role duty until it is fixed.\"}}'"
           }
         ]
       }
