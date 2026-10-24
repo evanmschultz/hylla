@@ -21168,3 +21168,19 @@ An agent with a shell could run `hylla trust add`, and DL-428 says an agent neve
 
 Broken if: a non-interactive `hylla trust add` grants trust; a file in no trusted folder opens on an
 old per-file answer alone; a Valv elevation mechanism is built before he rules it.
+
+## DL-737 · AFTER A FIX, A BATCH RE-RUNS ONLY WHAT BROKE AND WHAT THE FIX TOUCHED; `land.py pr` ACCEPTS THE GATE-RUN CHAIN (dev-ruled 2026-10-24 00:18Z, on STATUS: "we don't run full gate again. we just run what is broken after we fix it. we don't need the full gate anymore right? especially not for this pr!"; the mechanism forks ruled by orch on card 6804537e: A, 1a, 2a; amends how DL-676 item 4 and DL-683 are applied)
+
+Any fix moved the tree, so the old stamp no longer matched and every tier ran again.
+
+1. **A gate run on a fixed commit runs only the tiers that failed before and the tiers the fix's
+   diff maps to** (gate-plan, DL-440). It records a chain back to the earlier run: the earlier
+   commit, its passed tiers and the fix diff.
+2. **`land.py pr --gate-run <digest>` lands on that chain** only when `cargo xtask gate-run accept`
+   passes it: the chain covers the whole plan, e2e included, its run is on the exact head, and its
+   base is `origin/main`. A stamp on the exact head still decides first.
+3. **Hosted CI on the pull request still runs in full.** The PR body names the chain, never "the
+   local gate", and lists its load flakes (DL-600; card land-pr-chain-lists-load-flakes-2026-10-24).
+
+Broken if: a fix re-runs every tier; a chain missing e2e or on another head lands; a chain landing
+hides its load flakes.

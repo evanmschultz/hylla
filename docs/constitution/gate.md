@@ -395,6 +395,16 @@ falls back to pushing main. Work never lands by a direct push, and CI on the pul
 only the jobs its changed paths need. The container run in the pre-push hook is retired (DL-440 item 3).
 Hosted CI is the second check, and it is watched.
 
+**AFTER A FIX, RE-RUN ONLY WHAT BROKE (DL-737).** A fix moves the tree, so the old stamp no longer
+matches. Do not re-run the whole gate. Re-run the tiers that failed and the tiers the fix's diff maps
+to, record them with `cargo xtask gate-run record` (it prints a `GATE_RUN=<digest>` line), then run
+`python3 -B .claude/tools/land.py pr --gate-run <digest>`. `land.py` then runs
+`cargo xtask gate-run accept --run <digest> --base origin/main --heavy e2e --head <sha>` through the
+load queue, from main, and lands only on its `GATE_RUN_ACCEPT: PASS` line with exit 0. The chain
+must cover the whole plan, e2e included, and its run must be on the exact head. A stamp on the exact
+head still decides first. Every refusal comes before any push or `gh` call. Hosted CI on the pull
+request still runs in full.
+
 **THE LOCAL GATE IS LIGHT; THE PULL REQUEST'S CI RUNS THE HEAVY TIERS (DL-676).** One change map
 serves both.
 - Locally: format, clippy and unit tests of the changed crates, the changed area's front-end unit
