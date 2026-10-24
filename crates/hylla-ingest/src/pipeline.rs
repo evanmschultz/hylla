@@ -2312,7 +2312,7 @@ where
             // holds back the rest (DL-603 item 2). The wall time until the
             // last one was ready is the warm-up; the rest is the pass's own.
             let phase = PhaseClock::start(timings, &artifact, "lsp.calls");
-            let calls = lsp_calls::build(
+            let (warm_up, calls) = lsp_calls::build(
                 lease.sessions(),
                 &root,
                 parallelism,
@@ -2326,8 +2326,17 @@ where
                 &cs.nodes,
                 &depth,
             )
-            .await?;
-            phase.finish_after("lsp.warmup", calls.warm_up, calls.edges.len());
+            .await;
+            let calls = match calls {
+                Ok(calls) => {
+                    phase.finish_after("lsp.warmup", warm_up, calls.edges.len());
+                    calls
+                }
+                Err(error) => {
+                    phase.end_after("lsp.warmup", warm_up);
+                    return Err(error.into());
+                }
+            };
             if !calls.unnamed_units.is_empty() {
                 tracing::info!(
                     artifact = %artifact,
@@ -3005,6 +3014,7 @@ struct PhaseClock<'t> {
     artifact: String,
     phase: &'static str,
     started: std::time::Instant,
+    recorded: bool,
 }
 
 impl<'t> PhaseClock<'t> {
@@ -3016,14 +3026,16 @@ impl<'t> PhaseClock<'t> {
             artifact,
             phase,
             started: std::time::Instant::now(),
+            recorded: false,
         }
     }
 
     /// `items` is the phase's own output count, so a finished phase can be
     /// told from one that finished having done nothing.
-    fn finish(self, items: usize) {
+    fn finish(mut self, items: usize) {
         let elapsed_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.timings.record(self.phase, elapsed_ms);
+        self.recorded = true;
         tracing::info!(
             artifact = %self.artifact,
             phase = self.phase,
@@ -3036,7 +3048,16 @@ impl<'t> PhaseClock<'t> {
     /// Finishes a phase whose first `head` of wall time belongs to the phase
     /// `before`: recorded as `before` for that span and as this phase for the
     /// rest, so the two sum to the wall time and neither is counted twice.
-    fn finish_after(self, before: &'static str, head: std::time::Duration, items: usize) {
+    fn finish_after(mut self, before: &'static str, head: std::time::Duration, items: usize) {
+        self.end_head(before, head);
+        self.finish(items);
+    }
+
+    fn end_after(mut self, before: &'static str, head: std::time::Duration) {
+        self.end_head(before, head);
+    }
+
+    fn end_head(&mut self, before: &'static str, head: std::time::Duration) {
         let elapsed = self.started.elapsed();
         let head = head.min(elapsed);
         let ms = |d: std::time::Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
@@ -3047,15 +3068,26 @@ impl<'t> PhaseClock<'t> {
             elapsed_ms = ms(head),
             "ingest phase finished"
         );
-        PhaseClock {
-            started: self.started + head,
-            ..self
-        }
-        .finish(items);
+        self.started += head;
     }
 }
 
-/// Every phase one ingest finished, and how long each took.
+impl Drop for PhaseClock<'_> {
+    fn drop(&mut self) {
+        if !self.recorded {
+            let elapsed_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            self.timings.record(self.phase, elapsed_ms);
+            tracing::info!(
+                artifact = %self.artifact,
+                phase = self.phase,
+                elapsed_ms,
+                "ingest phase ended before completion"
+            );
+        }
+    }
+}
+
+/// Every phase one ingest entered, and how long each took.
 ///
 /// Language-server time is reported apart from the structural work: a cold
 /// server's start and warm-up is the server loading its own project, not
@@ -3123,7 +3155,7 @@ struct TimingSummary {
     lsp_queries_ms: u64,
     /// Embedding provider calls.
     embedding_ms: u64,
-    /// Every phase, in the order it finished.
+    /// Every phase, in the order it ended.
     phases: Vec<(&'static str, u64)>,
 }
 
@@ -6023,6 +6055,77 @@ mod tests {
             .ingest(root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await;
         (storage, outcome)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn real_server_timing_covers_success_and_a_failed_calls_phase() {
+        for wired in [false, true] {
+            let (_dir, root) = helpers_crate(wired);
+            let artifact = ArtifactRef::new("github.com/me/failed-calls-timing", "main").unwrap();
+            let (_ws, workspace) = workspace_base();
+            let storage = vector_store(crate::testing::dimension()).await;
+            let (blobs, _bd) = blob_store();
+            let mut bounds = session_bounds(std::time::Duration::from_secs(60));
+            bounds.ready_deadline = if wired {
+                std::time::Duration::from_secs(120)
+            } else {
+                std::time::Duration::from_millis(1500)
+            };
+            let pipeline =
+                IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+                    .with_content_embedding(crate::testing::content_embedding_runtime())
+                    .with_embedding_units(crate::testing::shipped_embedding_units())
+                    .with_language_servers(
+                        rust_analyzer()
+                            .in_workspace_root(workspace)
+                            .with_session_bounds(bounds)
+                            .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+                    );
+            let timings = Timings::default();
+            let cancel = CancelToken::new();
+            let mut lease = None;
+            let outcome = pipeline
+                .ingest_in_sessions(
+                    &root,
+                    artifact.clone(),
+                    Snapshot::committed(1).unwrap(),
+                    IngestRunOptions {
+                        cancel: &cancel,
+                        concurrency: 1,
+                        allow_dirty: false,
+                        publication_mapping: None,
+                        operation_identity: None,
+                    },
+                    &mut lease,
+                    &mut LeftOut::default(),
+                    &timings,
+                )
+                .await;
+            if let Some(lease) = lease {
+                warn_close_failures(lease.release().await);
+            }
+            let summary = timings.summary();
+            if wired {
+                outcome.expect("the declared module opens the real server gate");
+                assert!(summary.lsp_warmup_ms > 0, "{summary:?}");
+                assert!(summary.lsp_queries_ms > 0, "{summary:?}");
+                assert!(Storage::get_artifact(&storage, &artifact).await.is_ok());
+            } else {
+                assert!(
+                    matches!(outcome, Err(IngestError::CallEdges(_))),
+                    "{outcome:?}"
+                );
+                assert!(summary.lsp_warmup_ms >= 1500, "{summary:?}");
+                assert_untouched(&storage, &artifact).await;
+            }
+            assert!(
+                summary
+                    .phases
+                    .iter()
+                    .any(|(phase, _)| *phase == "lsp.calls"),
+                "{summary:?}"
+            );
+        }
     }
 
     /// The real server whose gate can never open refuses by the declared
@@ -9022,6 +9125,115 @@ while True:
             self.0.fetch_add(1, Ordering::Relaxed);
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_failed_split_phase_logs_an_incomplete_end() {
+        #[derive(Default)]
+        struct Events(std::sync::Mutex<Vec<String>>);
+        impl tracing::Subscriber for Events {
+            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+                true
+            }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn event(&self, event: &tracing::Event<'_>) {
+                let mut fields = String::new();
+                event.record(
+                    &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                        use std::fmt::Write;
+                        write!(&mut fields, "{}={value:?};", field.name()).unwrap();
+                    },
+                );
+                self.0.lock().unwrap().push(fields);
+            }
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+        }
+        let events = std::sync::Arc::new(Events::default());
+        let timings = Timings::default();
+        let artifact = ArtifactRef::new("github.com/me/incomplete-phase", "main").unwrap();
+        tracing::subscriber::with_default(events.clone(), || {
+            let mut phase = PhaseClock::start(&timings, &artifact, "lsp.calls");
+            phase.started -= std::time::Duration::from_millis(300);
+            phase.end_after("lsp.warmup", std::time::Duration::from_millis(200));
+            PhaseClock::start(&timings, &artifact, "parse").finish(1);
+        });
+        let events = events.0.lock().unwrap();
+        let calls: Vec<_> = events
+            .iter()
+            .filter(|line| line.contains("phase=\"lsp.calls\""))
+            .collect();
+        assert!(
+            calls
+                .iter()
+                .any(|line| line.contains("ingest phase ended before completion")),
+            "{events:?}"
+        );
+        assert!(
+            !calls
+                .iter()
+                .any(|line| line.contains("ingest phase finished")),
+            "{events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|line| line.contains("phase=\"parse\"")
+                    && line.contains("ingest phase finished")),
+            "{events:?}"
+        );
+        assert!(
+            !events.iter().any(|line| line.contains("phase=\"parse\"")
+                && line.contains("ingest phase ended before completion")),
+            "{events:?}"
+        );
+        let summary = timings.summary();
+        assert_eq!(summary.phases.len(), 3);
+        assert_eq!(summary.lsp_warmup_ms, 200);
+        assert!(summary.lsp_queries_ms >= 100, "{summary:?}");
+    }
+
+    #[test]
+    fn finished_and_split_phases_are_recorded_once() {
+        let timings = Timings::default();
+        let artifact = ArtifactRef::new("github.com/me/finished-phase-timing", "main").unwrap();
+        PhaseClock::start(&timings, &artifact, "parse").finish(1);
+        let mut calls = PhaseClock::start(&timings, &artifact, "lsp.calls");
+        calls.started -= std::time::Duration::from_millis(300);
+        let started = calls.started;
+        calls.end_head("lsp.warmup", std::time::Duration::from_millis(200));
+        assert_eq!(
+            calls.started,
+            started + std::time::Duration::from_millis(200)
+        );
+        calls.finish(1);
+        let summary = timings.summary();
+        assert_eq!(summary.phases.len(), 3, "{summary:?}");
+        assert_eq!(summary.lsp_warmup_ms, 200);
+        assert!(summary.lsp_queries_ms >= 100, "{summary:?}");
+        assert_eq!(summary.phases[2].0, "lsp.calls");
+    }
+
+    #[test]
+    fn a_failed_phase_keeps_its_elapsed_time_in_the_totals() {
+        let timings = Timings::default();
+        let artifact = ArtifactRef::new("github.com/me/failed-phase-timing", "main").unwrap();
+        let failed = || -> Result<(), ()> {
+            let mut phase = PhaseClock::start(&timings, &artifact, "lsp.imports");
+            phase.started -= std::time::Duration::from_millis(250);
+            Err(())?;
+            phase.finish(0);
+            Ok(())
+        };
+        assert!(failed().is_err());
+        let summary = timings.summary();
+        assert_eq!(summary.phases.len(), 1);
+        assert_eq!(summary.phases[0].0, "lsp.imports");
+        assert!(summary.lsp_queries_ms >= 250, "{summary:?}");
     }
 
     /// A server's start and warm-up are reported apart from Hylla's own
