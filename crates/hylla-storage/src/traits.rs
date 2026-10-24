@@ -2709,6 +2709,19 @@ pub trait Storage: Send + Sync {
         }))
     }
 
+    /// Reads recipient-removal records on one card's pinned thread, without discussion bodies.
+    ///
+    /// # Errors
+    /// Invalid stored records, storage failure or unsupported projection.
+    async fn work_recipient_removals(
+        &self,
+        _scope: &Scope,
+        _card: &NodeId,
+        _at: Snapshot,
+    ) -> Result<Vec<Vec<String>>, StorageError> {
+        Err(StorageError::WorkBoardReadUnsupported)
+    }
+
     /// Reads compact card ordering facts at one pin, with activity grouped per card.
     ///
     /// # Errors

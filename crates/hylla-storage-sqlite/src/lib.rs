@@ -1818,6 +1818,17 @@ impl Storage for SqliteStorage {
         ))
     }
 
+    async fn work_recipient_removals(
+        &self,
+        scope: &Scope,
+        card: &NodeId,
+        at: Snapshot,
+    ) -> Result<Vec<Vec<String>>, StorageError> {
+        SqliteStorage::work_recipient_removals(self, scope, card, at)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn work_card_facts(
         &self,
         scope: &Scope,

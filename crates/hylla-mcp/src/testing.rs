@@ -578,6 +578,15 @@ impl Storage for Faulty {
         self.inner.get_node_at(scope, id, at).await
     }
 
+    async fn work_recipient_removals(
+        &self,
+        scope: &Scope,
+        card: &NodeId,
+        at: Snapshot,
+    ) -> Result<Vec<Vec<String>>, StorageError> {
+        self.inner.work_recipient_removals(scope, card, at).await
+    }
+
     async fn work_card_facts(
         &self,
         scope: &Scope,

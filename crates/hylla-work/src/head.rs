@@ -673,6 +673,17 @@ impl WorkGraph {
         self.head_at(self.high_water().await?).await
     }
 
+    /// Compact board identities and ordering facts at the caller's pin.
+    ///
+    /// # Errors
+    /// Invalid stored facts or storage failure.
+    pub async fn card_facts_at(
+        &self,
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardFacts>, WorkError> {
+        Ok(self.storage.work_card_facts(&self.scope, at).await?)
+    }
+
     /// Board order at a pin, using only card facts and manual order payloads.
     ///
     /// # Errors

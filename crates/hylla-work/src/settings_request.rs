@@ -189,10 +189,12 @@ async fn answer_to(
 }
 
 async fn answer_to_at(
+    work: &WorkGraph,
     head: &WorkHead,
     settings: &SettingsDb,
     decision: &DecidedRequest,
     asked: &WorkNode,
+    card_id: &NodeId,
 ) -> Result<Vec<String>, WorkError> {
     if let Some(to) = &decision.recipients {
         return Ok(to.clone());
@@ -202,19 +204,27 @@ async fn answer_to_at(
         .await
         .map_err(|e| WorkError::SettingsDecision(Box::new(e)))?;
     let mut off = Vec::new();
-    for edge in head.edges_from(&asked.id)? {
-        if edge.kind != WorkEdgeKind::On {
-            continue;
-        }
-        let card = head.node(&edge.to)?;
-        let mut thread = vec![card.clone()];
-        for id in head.sources_into(&card.id, WorkEdgeKind::On) {
-            thread.push(head.node(&id)?);
-            for answer in head.sources_into(&id, WorkEdgeKind::Answers) {
-                thread.push(head.node(&answer)?);
+    let card = crate::decode(
+        &work
+            .storage
+            .get_node_at(&work.scope, card_id, head.at())
+            .await?,
+    )?;
+    {
+        for removed in work
+            .storage
+            .work_recipient_removals(&work.scope, &card.id, head.at())
+            .await?
+        {
+            for name in removed {
+                let current = names.current(&name);
+                if !card.to.iter().any(|to| names.current(to) == current)
+                    && !off.iter().any(|name| name == current)
+                {
+                    off.push(current.to_owned());
+                }
             }
         }
-        off = crate::taken_off(&card.to, &thread, &names);
     }
     declared_recipients(
         settings,
@@ -601,13 +611,6 @@ impl DecisionsAhead {
             .try_collect()
             .await?;
         for id in ids {
-            let question = head.node(&id)?;
-            let Some(SettingsApproval::Request { shown, .. }) = &question.settings_approval else {
-                continue;
-            };
-            if !head.sources_into(&id, WorkEdgeKind::Answers).is_empty() {
-                continue;
-            }
             let Some(decision) = settings
                 .settings_request_decision(id.as_str())
                 .await
@@ -615,10 +618,31 @@ impl DecisionsAhead {
             else {
                 continue;
             };
-            let Some(card) = head
-                .edges_from(&id)?
+            let question = crate::decode(
+                &work
+                    .storage
+                    .get_node_at(&work.scope, &id, head.at())
+                    .await?,
+            )?;
+            let Some(SettingsApproval::Request { shown, .. }) = &question.settings_approval else {
+                continue;
+            };
+            if !head.sources_into(&id, WorkEdgeKind::Answers).is_empty() {
+                continue;
+            }
+            let question_edges: Vec<hylla_model::Edge> = work
+                .storage
+                .edges(hylla_model::EdgeQuery {
+                    scope: Some(work.scope.clone()),
+                    from: Some(id.clone()),
+                    snapshot: Some(hylla_model::SnapshotPredicate::At(head.at())),
+                    ..hylla_model::EdgeQuery::default()
+                })
+                .try_collect()
+                .await?;
+            let Some(card) = question_edges
                 .into_iter()
-                .find(|e| e.kind == WorkEdgeKind::On)
+                .find(|e| e.relation_kind.as_deref() == Some(WorkEdgeKind::On.as_str()))
                 .map(|e| e.to)
             else {
                 continue;
@@ -629,10 +653,18 @@ impl DecisionsAhead {
             ahead.by_question.insert(
                 id.clone(),
                 DecidedAhead {
-                    answer_id: work.id_for(WorkNodeKind::Answer, head.key(&id)?)?,
+                    answer_id: work.id_for(
+                        WorkNodeKind::Answer,
+                        work.storage
+                            .get_node_at(&work.scope, &id, head.at())
+                            .await?
+                            .core
+                            .name
+                            .as_str(),
+                    )?,
                     answer: decision_words(&decision, shown),
                     outcome: outcome_words(&decision, shown),
-                    to: answer_to_at(head, settings, &decision, &question).await?,
+                    to: answer_to_at(work, head, settings, &decision, &question, &card).await?,
                     asker: question.author.as_str().to_owned(),
                     question: id,
                     card,

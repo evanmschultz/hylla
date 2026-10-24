@@ -1537,6 +1537,23 @@ async fn an_unpicked_decision_leaves_out_a_default_its_card_took_off() {
         vec!["orch".to_owned(), "planner".to_owned()],
         "builder hears nothing more from this card"
     );
+    let scope = hylla_model::Scope::Artifact(hylla_model::ArtifactRef {
+        artifact_id: "hylla.work".into(),
+        branch: "main".into(),
+    });
+    let before = w.work.reader_payload_row_count().expect("observer");
+    let removed = w
+        .work
+        .storage()
+        .work_recipient_removals(&scope, &card.id, head.at())
+        .await
+        .expect("compact removal history");
+    assert_eq!(removed, vec![vec!["builder".to_owned()]]);
+    assert_eq!(
+        w.work.reader_payload_row_count(),
+        Some(before),
+        "removal projection maps no discussion payloads"
+    );
     let rejoined = board
         .set_recipients(
             &w.work.node(&card.id).await.expect("current card"),

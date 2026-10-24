@@ -2171,6 +2171,10 @@ mod tests {
             Inherited::Refuses("forward-write-unsupported"),
         ),
         ("node_ids", Inherited::PinnedByProjection),
+        (
+            "work_recipient_removals",
+            Inherited::Refuses("work-board-read-unsupported"),
+        ),
         // An explicit caller pin cannot replace this view's authority pin;
         // work-board projections also lie outside this corpus-only view.
         (
@@ -2262,6 +2266,14 @@ mod tests {
                         .await,
                 ),
                 "node-identity-read-unsupported",
+            ),
+            (
+                door(
+                    "work_recipient_removals",
+                    view.work_recipient_removals(&scope, &probe.core.id, band)
+                        .await,
+                ),
+                "work-board-read-unsupported",
             ),
             (
                 door("work_card_facts", view.work_card_facts(&scope, band).await),

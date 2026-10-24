@@ -480,6 +480,63 @@ impl SqliteStorage {
         ))
     }
 
+    /// Reads removal records without hydrating a card's discussion bodies.
+    ///
+    /// # Errors
+    /// Invalid removal lists or storage failure.
+    pub async fn work_recipient_removals(
+        &self,
+        scope: &Scope,
+        card: &NodeId,
+        at: Snapshot,
+    ) -> Result<Vec<Vec<String>>, SqliteError> {
+        let (nodes, mut params) = node_predicates(&NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::At(at)),
+            ..NodeQuery::default()
+        });
+        let (edges, edge_params) = edge_predicates(&EdgeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::At(at)),
+            ..EdgeQuery::default()
+        });
+        params.extend(edge_params);
+        params.push(Value::Text(card.to_string()));
+        let sql = format!(
+            "WITH n AS (SELECT rowid AS stored_row, node_id, kind, version_start FROM nodes WHERE {}),
+             e AS (SELECT from_id, to_id, relation_kind FROM edges WHERE {}),
+             thread AS (
+                 SELECT e.from_id AS id FROM e WHERE e.to_id = ? AND e.relation_kind = 'on'
+                 UNION
+                 SELECT answer.from_id FROM e answer JOIN e question ON answer.to_id = question.from_id
+                 JOIN n ON n.node_id = question.from_id AND n.kind = 'work.question'
+                 WHERE answer.relation_kind = 'answers' AND question.relation_kind = 'on' AND question.to_id = ?
+             )
+             SELECT CAST(json_extract(payload.content, '$.change.removed') AS BLOB)
+             FROM thread JOIN n ON n.node_id = thread.id JOIN nodes payload ON payload.rowid = n.stored_row
+             WHERE json_extract(payload.content, '$.change.action') = 'recipients'
+             ORDER BY n.version_start, n.node_id",
+            nodes.join(" AND "), edges.join(" AND ")
+        );
+        params.push(Value::Text(card.to_string()));
+        self.conn
+            .with_read(move |conn| {
+                let mut statement = conn.prepare(&sql)?;
+                let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+                let mut removals = Vec::new();
+                while let Some(row) = rows.next()? {
+                    if let Some(json) = crate::text::blob_text(row, 0, "removed recipients")? {
+                        let removed: Vec<String> = serde_json::from_str(&json)?;
+                        if !removed.is_empty() {
+                            removals.push(removed);
+                        }
+                    }
+                }
+                Ok(removals)
+            })
+            .await
+    }
+
     /// Reads board ordering fields without mapping unrelated discussion payloads.
     ///
     /// # Errors
