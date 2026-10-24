@@ -2421,7 +2421,7 @@ mod tests {
                 "docs/notes.md",
                 "docs/constitution/process.md",
                 "docs/evidence/run.json",
-                "docs/reference/benchmarks/golden-fusion/run.sh",
+                "docs/reference/benchmarks/graphify-h2h/key/qrels.txt",
                 "docs/reference/benchmarks/graphify-h2h/key/queries.tsv",
                 "fixtures/keys/hylla-fixture-docs.md",
                 "HYLLA.md",
