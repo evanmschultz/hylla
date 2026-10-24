@@ -102,6 +102,68 @@ class LaneTestError(RuntimeError):
     pass
 
 
+# Where a real-desktop suite writes how each of its cases ended, when the gate asks: the gate's
+# load-flake step (`xtask/src/tool_suites.rs`) re-runs a case alone only from this report.
+SUITE_REPORT_VAR = "XTASK_TOOL_SUITE_REPORT"
+
+
+class BoundExpired(AssertionError):
+    """A wait on the machine being slow ran out (an app starting, a window or page appearing, a
+    server answering): the one failure the gate may re-run alone (DL-600). Anything a case exists
+    to prove is a plain failure, even when it is checked by polling."""
+
+
+def run_cases(cases, failures, cases_var):
+    """Runs `cases` (those `cases_var` names, comma-separated, or all), each failure the suite's
+    `fail` adds while one runs counted as that case's. Returns how each ended, for
+    `finish_cases`: `timeout` only when its one failure was a raised BoundExpired with no other
+    error under it."""
+    only = [n for n in os.environ.get(cases_var, "").split(",") if n]
+    unknown = sorted(set(only) - {fn.__name__ for fn in cases})
+    if unknown:
+        failures.append(f"no case {unknown} in this suite ({cases_var})")
+    ended = []
+    for fn in cases:
+        if unknown or (only and fn.__name__ not in only):
+            continue
+        start = len(failures)
+        expired = False
+        try:
+            fn()
+        except BoundExpired as e:
+            # A deadline raised while another error was live (a teardown's wait over the case's
+            # own failure, or one raised from it) hides that error: only a lone one is a timeout.
+            under = e.__cause__ or (None if e.__suppress_context__ else e.__context__)
+            expired = under is None
+            failures.append(f"{fn.__name__} timed out: {e}" if expired else
+                            f"{fn.__name__} failed: {type(under).__name__}: {under}; then: {e}")
+        except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
+            failures.append(f"{fn.__name__} crashed: {type(e).__name__}: {e}")
+        mine = failures[start:]
+        outcome = "passed" if not mine else "timeout" if expired and len(mine) == 1 else "failed"
+        ended.append({"case": fn.__name__, "outcome": outcome, "detail": mine,
+                      "span": [start, len(failures)]})
+    return ended
+
+
+def finish_cases(suite, cases_var, ended, failures):
+    """The suite's exit code once its setup and teardown are done too: every failure no case
+    owns is `outside`. With SUITE_REPORT_VAR set, writes the report there, whole or not at all."""
+    owned = {i for c in ended for i in range(*c["span"])}
+    outside = [f for i, f in enumerate(failures) if i not in owned]
+    out = os.environ.get(SUITE_REPORT_VAR)
+    if out:
+        cases = [{k: v for k, v in c.items() if k != "span"} for c in ended]
+        with open(out + ".part", "w") as f:
+            json.dump({"suite": suite, "cases_var": cases_var, "cases": cases,
+                       "outside": outside, "complete": True}, f)
+        os.replace(out + ".part", out)
+    for f in failures:
+        print(f)
+    print(f"{suite}: {len(ended)} case(s), {len(failures)} failure(s)")
+    return 1 if failures or not ended else 0
+
+
 # The job names the lane's test dir and build dirs, and release deletes by that name, so the mapping
 # must be ONE-TO-ONE: `a.b`, `a_b` and `A-B` would all slug to `a-b`, and one lane's release would
 # delete another live lane's dir. Only names carried verbatim pass. `slot<k>` is a slot's identifier
