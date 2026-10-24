@@ -6,6 +6,12 @@
         "command": "gopls",
         "args": [],
         "install_hint": "go install golang.org/x/tools/gopls@latest",
+        "missing_executable_patterns": [
+          { "prefix": "exec: \"", "suffix": "\": executable file not found in $PATH" }
+        ],
+        "ready_failures": [
+          { "method": "window/showMessage", "when": { "type": 1 }, "message_pointer": "/message" }
+        ],
         "ready_signals": [
           {
             "method": "window/showMessage",
@@ -18,6 +24,20 @@
     ],
     "root_markers": ["go.mod", "go.work"],
     "previously_shipped": [
+      {
+        "candidates": [
+          {
+            "command": "gopls",
+            "args": [],
+            "install_hint": "go install golang.org/x/tools/gopls@latest",
+            "ready_signals": [
+              { "method": "window/showMessage", "when": { "message": "Finished loading packages." }, "mode": "once" }
+            ],
+            "workspace": { "restart_on": ["go.mod", "go.sum", "go.work", "go.work.sum"] }
+          }
+        ],
+        "root_markers": ["go.mod", "go.work"]
+      },
       {
         "candidates": [
           {

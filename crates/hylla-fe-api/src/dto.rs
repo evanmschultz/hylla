@@ -146,6 +146,9 @@ pub enum FeError {
     /// every candidate tried with its install hint. Zero nodes published.
     #[error(transparent)]
     LanguageServerMissing(hylla_ingest::LanguageServerMissing),
+    /// A running server lacks a required executable; no graph is published.
+    #[error(transparent)]
+    MissingServerExecutable(Box<hylla_ingest::MissingServerExecutable>),
     /// The walk found files Hylla cannot parse. Caller's to fix with the
     /// call's ignore list; zero nodes published.
     #[error(transparent)]

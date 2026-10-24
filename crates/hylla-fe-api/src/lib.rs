@@ -119,7 +119,9 @@ pub use hylla_ingest::{
 };
 /// Re-exported so a host names the refusal and builds declarations without a
 /// private `hylla-ingest` edge.
-pub use hylla_ingest::{LanguageServerMissing, LanguageServers, ServerCandidate};
+pub use hylla_ingest::{
+    LanguageServerMissing, LanguageServers, MissingServerExecutable, ServerCandidate,
+};
 /// The log seam both front ends install, re-exported so neither host needs its
 /// own dep edge to it.
 ///

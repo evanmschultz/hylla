@@ -15,6 +15,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import devices as dv  # noqa: E402
+import lanetest  # noqa: E402
 
 checks = []
 
@@ -274,7 +275,7 @@ PS = ("  501 /opt/homebrew/bin/idb_companion --udid " + GONE + " --grpc-domain-s
       "  506 /bin/zsh -c idb_companion --udid " + GONE + "\n")
 COMP_DEVICES = [dev(OWN_PHONE,"AAAA1111-0000-4000-8000-000000000001", "Booted"),
                 dev("cas-sim-phone-ui-111", "BBBB2222-0000-4000-8000-000000000002", "Booted")]
-found = dv.list_companions(Fake({("ps", "-Ao"): (0, PS, "")}))
+found = dv.list_companions(Fake({(lanetest.PS, "-Ao"): (0, PS, "")}))
 check("only processes whose program IS idb_companion are listed",
       [c["pid"] for c in found] == [501, 502, 503, 504], str(found))
 check("both `--udid X` and `--udid=X` are read",
@@ -315,7 +316,8 @@ check("only_udids naming no live companion reads no device list",
                          runner=Fake({}))["deleted"] == [], "")
 
 _, err = attempt(lambda: dv.companion_sweep(
-    runner=Fake({("ps", "-Ao"): (0, PS, ""), ("xcrun", "simctl"): (1, "", "simctl broke")})))
+    runner=Fake({(lanetest.PS, "-Ao"): (0, PS, ""),
+                 ("xcrun", "simctl"): (1, "", "simctl broke")})))
 check("an unusable device listing raises: with no list, every companion would look orphaned",
       isinstance(err, dv.DeviceError), repr(err))
 

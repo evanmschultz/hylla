@@ -21132,3 +21132,19 @@ sent a message the older phone app did not know.
 
 Broken if: the Mac is installed while the phones still run an older build; orch asks him for a go
 on any step of the stable update.
+
+## DL-735 · DEVIATION: CLIPBOARD-WIN 5.4.3 AND BODY-PARSER 2.4.0 TAKEN UNDER 72 HOURS OLD (orch, 2026-10-24, card deps-security-pr15-2026-10-24; under HYLLA.md §2 "only a named security patch skips the wait")
+
+PR #15's dependency check failed on advisory data published after the last nightly run.
+
+1. **clipboard-win 5.4.1 was yanked** with no stated reason. Every other release inside arboard's
+   `^5.3.1` is yanked too, so no version past 72 hours fits. 5.4.3 (published 2026-10-23 05:43Z)
+   was taken at 22 hours old. It compiles only for Windows, which Hylla does not ship yet.
+   Re-check its yank state on 2026-10-26.
+2. **body-parser 2.4.0** is the only fix for GHSA-27r3-jxmh-p828 (a denial of service). It is a named
+   security patch, so the wait does not apply. pnpm's strict release-age setting would refuse it,
+   so `minimumReleaseAgeExclude` lists that one exact version. It reaches only the dev-only shadcn
+   CLI.
+
+Broken if: either version is taken before its fix is needed, or the exclusion names a range
+instead of one exact version.

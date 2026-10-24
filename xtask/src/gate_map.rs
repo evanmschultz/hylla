@@ -235,6 +235,16 @@ pub const RULES: &[Rule] = &[
         why: "captured evidence",
     },
     Rule {
+        pat: Pat::Under("docs/reference/"),
+        effects: &[Prose],
+        why: "reference docs and benchmark baselines that rules cite; no test reads them",
+    },
+    Rule {
+        pat: Pat::UnderExt("fixtures/keys/", ".md"),
+        effects: &[Prose],
+        why: "the fixture repos' answer keys, prose no test reads",
+    },
+    Rule {
         pat: Pat::UnderExt("docs/", ".md"),
         effects: &[Prose],
         why: "Markdown prose under docs/",
@@ -394,6 +404,36 @@ pub const RULES: &[Rule] = &[
         pat: Pat::Under("crates/hylla-llm/tests/fixtures/"),
         effects: &[Owner, PackageAt("crates/hylla-test-support/")],
         why: "provider fixtures the shared fixture server compiles in",
+    },
+    Rule {
+        pat: Pat::File("crates/hylla-cli/tests/policy_mint_board.rs"),
+        effects: &[Owner, T(Tier::RealApp)],
+        why: "board mint acceptance runs the app host's gate and channel",
+    },
+    Rule {
+        pat: Pat::File("crates/hylla-cli/src/cmd/serve.rs"),
+        effects: &[Owner, T(Tier::RealApp)],
+        why: "board serving owns the app host's channel identity",
+    },
+    Rule {
+        pat: Pat::File("crates/hylla-cli/src/cmd/common.rs"),
+        effects: &[Owner, T(Tier::RealApp)],
+        why: "the mint resolves the canonical app executable here",
+    },
+    Rule {
+        pat: Pat::File("crates/hylla-cli/src/cmd/policy.rs"),
+        effects: &[Owner, T(Tier::RealApp)],
+        why: "policy mint records the app host and board identity",
+    },
+    Rule {
+        pat: Pat::File("crates/hylla-harness/src/gate.rs"),
+        effects: &[Owner, T(Tier::RealApp)],
+        why: "the app host serves the compiled board gate",
+    },
+    Rule {
+        pat: Pat::File("crates/hylla-harness/src/lagom_gate.rs"),
+        effects: &[Owner, T(Tier::RealApp)],
+        why: "the app host dispatches the persisted board gate",
     },
     Rule {
         pat: Pat::Under("crates/"),
@@ -1847,7 +1887,7 @@ pub fn plan_since(
 }
 
 /// The root delta, computed only when the root lock or manifest is among `changed`.
-fn delta_for(root: &Path, base: &str, pkgs: &Packages, changed: &[String]) -> RootDelta {
+pub(crate) fn delta_for(root: &Path, base: &str, pkgs: &Packages, changed: &[String]) -> RootDelta {
     if changed.iter().any(|c| c == ROOT_LOCK || c == ROOT_MANIFEST) {
         RootDelta::compute(root, base, pkgs)
     } else {
@@ -2138,7 +2178,7 @@ fn match_scope(stamp: &mut Option<gate_stamp::Stamp>, scope: &serde_json::Value)
 }
 
 /// Uses the recipe's own argument builder so scope and execution cannot disagree.
-fn stamp_scope(pkgs: &Packages, p: &Plan, merge_base: &str) -> serde_json::Value {
+pub(crate) fn stamp_scope(pkgs: &Packages, p: &Plan, merge_base: &str) -> serde_json::Value {
     let args: Vec<String> = shell(Path::new("/"), pkgs, p, &[], &Err(String::new()))
         .into_iter()
         .filter(|line| {
@@ -2381,6 +2421,9 @@ mod tests {
                 "docs/notes.md",
                 "docs/constitution/process.md",
                 "docs/evidence/run.json",
+                "docs/reference/benchmarks/golden-fusion/run.sh",
+                "docs/reference/benchmarks/graphify-h2h/key/queries.tsv",
+                "fixtures/keys/hylla-fixture-docs.md",
                 "HYLLA.md",
                 "PLANNING.md",
                 "graphify-out/graph.json",
@@ -2921,6 +2964,45 @@ mod tests {
                 "the compiling `{tier}` branch does not name a gate build dir:\n{compiled}"
             );
         }
+    }
+
+    #[test]
+    fn the_policy_host_proof_runs_only_with_the_lane_backend() {
+        let recipe = recipe();
+        let tier = recipe
+            .split_once("if runs real-app; then\n")
+            .unwrap()
+            .1
+            .split("\nfi\n")
+            .next()
+            .unwrap();
+        let branch = tier
+            .split_once("  if [ \"$GATE_BACKEND\" = shared ]; then\n")
+            .unwrap()
+            .1;
+        for backend in ["lane", "shared"] {
+            let script = format!(
+                "set -eu\nruns() {{ return 0; }}\nstep() {{ printf '%s\\n' \"$1\"; }}\nGATE_BACKEND={backend}\nGATE_TARGET=/owned/workspace\nGATE_TAURI=/owned/tauri\nGATE_XTASK=/owned/xtask\nGATE_FLAKES=/owned/flakes\nGATE_ROOT=/owned\nGATE_BACKEND_COMMIT=fixture\nGATE_REALAPP_FILTER=fixture\nif [ \"$GATE_BACKEND\" = shared ]; then\n{branch}"
+            );
+            let output = Command::new("bash")
+                .args(["-c", &script])
+                .output()
+                .expect("bash");
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let out = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(
+                out.lines().any(|line| line == "real-app-policy"),
+                backend == "lane",
+                "{out}"
+            );
+        }
+        assert!(tier.contains("env CARGO_TARGET_DIR=\"$GATE_TARGET\" \\\n      HYLLA_POLICY_APP_BIN=\"$GATE_TAURI/debug/hylla-app\""));
+        assert!(tier.contains("-p hylla-cli --test policy_mint_board --run-ignored only"));
+        assert!(tier.contains("test(=the_app_host_serves_the_board_gate_and_channel)"));
     }
 
     #[test]

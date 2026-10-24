@@ -318,6 +318,15 @@ pub(crate) enum CardToolError {
         prefix: String,
         matches: Vec<String>,
     },
+    /// A channel contributor can archive only its own cards, as itself.
+    #[error(
+        "`{tool}` refused: channel `{author}` may archive only its own cards as itself; card `{card_key}` is not authorized"
+    )]
+    ArchiveNotOwned {
+        tool: &'static str,
+        author: String,
+        card_key: String,
+    },
     /// An orchestrator-only tool was called on a card-pinned (agent) serve.
     #[error("`{tool}` is orchestrator-only; this serve is pinned to card `{pinned}`")]
     OrchOnly { tool: &'static str, pinned: String },
@@ -806,6 +815,7 @@ impl CardToolError {
             Self::CardNotFound { .. } => "card-not-found",
             Self::CardKeyIsNodeId { .. } => "card-key-is-node-id",
             Self::CardKeyAmbiguous { .. } => "card-key-ambiguous",
+            Self::ArchiveNotOwned { .. } => "archive-not-owned",
             Self::OrchOnly { tool, .. } if is_board_state_write(tool) => BOARD_WRITE_FORBIDDEN,
             Self::OrchOnly { .. } => "settings-admin-forbidden",
             Self::EscalateOrchOnly { .. } => "escalate-forbidden",
@@ -1380,6 +1390,14 @@ pub struct BoardColumnChangeOutput {
     pub columns: Vec<ColumnDto>,
 }
 
+/// A declared ownership boundary for archive and restore calls.
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ArchiveReach {
+    /// Only cards created by this channel's identity.
+    Own,
+}
+
 /// `hylla_card_archive` and `hylla_card_unarchive` input.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1388,6 +1406,9 @@ pub struct CardArchiveParams {
     pub card_key: String,
     /// Who archives or restores it.
     pub author: String,
+    /// An ownership limit pinned by the session's declared ceiling; absent means unrestricted.
+    #[serde(default)]
+    pub archive_reach: Option<ArchiveReach>,
 }
 
 /// `hylla_card_delete` input.
@@ -4163,13 +4184,46 @@ impl HyllaServer {
         plan: &mut BoardPlan,
         tool: &'static str,
         archived: bool,
-        author: &str,
-        card_key: String,
+        params: CardArchiveParams,
     ) -> Result<ArchiveStep, CardToolError> {
+        let CardArchiveParams {
+            card_key,
+            author,
+            archive_reach,
+        } = params;
         let refuse = |source| CardToolError::refused_or_work(tool, source);
         let card_key = self.reached(tool, Some(&card_key))?.to_owned();
-        let author = writer(tool, author)?;
+        let mut author = writer(tool, &author)?;
         let card = self.plan_card(work, plan, tool, &card_key).await?;
+        if archive_reach == Some(ArchiveReach::Own) {
+            let Some(channel) = &self.board_channel else {
+                return Err(CardToolError::ArchiveNotOwned {
+                    tool,
+                    author: author.as_str().to_owned(),
+                    card_key,
+                });
+            };
+            let mut bound = channel.author().clone();
+            if bound.id().is_none()
+                && let Some(names) = self.names_for_links(tool).await?
+                && let Some(id) = names.id_of(bound.as_str())
+            {
+                bound = bound.with_id(id);
+            }
+            let creator = work.maker(&card.id).await.map_err(refuse)?;
+            let owns = match (bound.id(), creator.id()) {
+                (Some(bound_id), Some(creator_id)) => bound_id == creator_id,
+                _ => bound.as_str() == creator.as_str(),
+            };
+            if !owns || author.as_str() != bound.as_str() {
+                return Err(CardToolError::ArchiveNotOwned {
+                    tool,
+                    author: bound.as_str().to_owned(),
+                    card_key,
+                });
+            }
+            author = bound.clone();
+        }
         if card.column.is_none() {
             return Err(refuse(WorkError::NotABoardCard { id: card.id }));
         }
@@ -4419,11 +4473,31 @@ impl HyllaServer {
                 .await
                 .map(BoardStep::Move),
             BoardBatchItem::Archive { card_key } => self
-                .plan_archive(work, plan, "hylla_card_archive", true, author, card_key)
+                .plan_archive(
+                    work,
+                    plan,
+                    "hylla_card_archive",
+                    true,
+                    CardArchiveParams {
+                        author: author.to_owned(),
+                        card_key,
+                        archive_reach: None,
+                    },
+                )
                 .await
                 .map(BoardStep::Archive),
             BoardBatchItem::Unarchive { card_key } => self
-                .plan_archive(work, plan, "hylla_card_unarchive", false, author, card_key)
+                .plan_archive(
+                    work,
+                    plan,
+                    "hylla_card_unarchive",
+                    false,
+                    CardArchiveParams {
+                        author: author.to_owned(),
+                        card_key,
+                        archive_reach: None,
+                    },
+                )
                 .await
                 .map(BoardStep::Archive),
             BoardBatchItem::Ask {
@@ -5139,14 +5213,7 @@ impl HyllaServer {
         let work = self.work_for(tool)?;
         let mut plan = BoardPlan::default();
         let step = self
-            .plan_archive(
-                work,
-                &mut plan,
-                tool,
-                archived,
-                &params.author,
-                params.card_key,
-            )
+            .plan_archive(work, &mut plan, tool, archived, params)
             .await?;
         self.apply_archive(work, step).await
     }
@@ -7503,6 +7570,7 @@ mod tests {
                     CardArchiveParams {
                         card_key: CARD.into(),
                         author: BY.into(),
+                        archive_reach: None,
                     },
                 )
                 .map(|r| r.map(drop))
@@ -7516,6 +7584,7 @@ mod tests {
                     CardArchiveParams {
                         card_key: CARD.into(),
                         author: BY.into(),
+                        archive_reach: None,
                     },
                 )
                 .map(|r| r.map(drop))
@@ -8190,6 +8259,196 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn bound_channel_archives_only_its_own_cards() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work_graph(&dir).await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).expect("columns");
+        for (key, name) in [("mine", "planner"), ("theirs", "builder")] {
+            work.create_card(
+                NewCard {
+                    key: key.into(),
+                    author: Author::new(name).expect("author"),
+                    title: key.into(),
+                    column: "todo".into(),
+                    body: "body".into(),
+                    to: Vec::new(),
+                },
+                &cols,
+            )
+            .await
+            .expect("card");
+        }
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        let bound = server(Some(work), None)
+            .await
+            .with_settings(settings)
+            .with_board_channel(crate::board_channel::BoardChannel::new(
+                std::time::Duration::from_secs(1),
+                Author::new("planner").expect("channel author"),
+                None,
+            ));
+        let params = |key: &str, author: &str| CardArchiveParams {
+            card_key: key.into(),
+            author: author.into(),
+            archive_reach: Some(ArchiveReach::Own),
+        };
+        let err = bound
+            .run_card_archive("hylla_card_archive", true, params("theirs", "builder"))
+            .await
+            .expect_err("a forged writer must not archive another contributor's card");
+        assert_eq!(err.code(), "archive-not-owned", "{err:?}");
+        assert!(
+            !bound
+                .existing_card(bound.work_for("test").unwrap(), "test", "theirs")
+                .await
+                .unwrap()
+                .archived,
+            "refusal leaves the foreign card unchanged"
+        );
+        bound
+            .run_card_archive("hylla_card_archive", true, params("mine", "planner"))
+            .await
+            .expect("own card");
+        let err = bound
+            .run_card_archive("hylla_card_archive", true, params("mine", "builder"))
+            .await
+            .expect_err("the bound channel cannot forge the archive writer");
+        assert_eq!(err.code(), "archive-not-owned", "{err:?}");
+        let pinned = bound.with_card_pin(pin());
+        assert_eq!(
+            pinned
+                .run_card_archive("hylla_card_archive", true, params("mine", "planner"))
+                .await
+                .unwrap_err()
+                .code(),
+            BOARD_WRITE_FORBIDDEN
+        );
+        let orch = server(Some(work_graph_reopen(&dir).await), None)
+            .await
+            .with_settings(hylla_settings::SettingsDb::open_in_memory().await.unwrap());
+        orch.run_card_archive(
+            "hylla_card_archive",
+            true,
+            CardArchiveParams {
+                card_key: "theirs".into(),
+                author: "orchestrator".into(),
+                archive_reach: None,
+            },
+        )
+        .await
+        .expect("truly unbound orchestrator keeps cross-author archive");
+    }
+
+    #[tokio::test]
+    async fn a_refused_own_archive_registers_no_author() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work_graph(&dir).await;
+        work.create_card(
+            NewCard {
+                key: "foreign".into(),
+                author: Author::new(hylla_work::DEVELOPER).unwrap(),
+                title: "Foreign card".into(),
+                column: "todo".into(),
+                body: "body".into(),
+                to: Vec::new(),
+            },
+            &hylla_work::DeclaredColumns::new(["todo"]).unwrap(),
+        )
+        .await
+        .unwrap();
+        let settings = hylla_settings::SettingsDb::open_in_memory().await.unwrap();
+        let bound = server(Some(work.with_author_ids(settings.clone())), None)
+            .await
+            .with_settings(settings.clone())
+            .with_board_channel(crate::board_channel::BoardChannel::new(
+                std::time::Duration::from_secs(1),
+                Author::new("unregistered-builder").unwrap(),
+                None,
+            ));
+        assert!(settings.board_authors().await.unwrap().is_empty());
+        let err = bound
+            .run_card_archive(
+                "hylla_card_archive",
+                true,
+                CardArchiveParams {
+                    card_key: "foreign".into(),
+                    author: "unregistered-builder".into(),
+                    archive_reach: Some(ArchiveReach::Own),
+                },
+            )
+            .await
+            .expect_err("foreign creator must be refused");
+        assert_eq!(err.code(), "archive-not-owned", "{err:?}");
+        assert!(
+            settings.board_authors().await.unwrap().is_empty(),
+            "a refused archive must not register its channel author"
+        );
+    }
+
+    #[tokio::test]
+    async fn bound_channel_archive_ownership_uses_stored_ids() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work_graph(&dir).await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).expect("columns");
+        for (key, name, id) in [
+            ("renamed", "old-planner", "planner-id"),
+            ("reused-name", "planner", "other-id"),
+        ] {
+            work.create_card(
+                NewCard {
+                    key: key.into(),
+                    author: Author::new(name).unwrap().with_id(id),
+                    title: key.into(),
+                    column: "todo".into(),
+                    body: "body".into(),
+                    to: Vec::new(),
+                },
+                &cols,
+            )
+            .await
+            .expect("card");
+        }
+        let bound = server(Some(work), None)
+            .await
+            .with_settings(hylla_settings::SettingsDb::open_in_memory().await.unwrap())
+            .with_board_channel(crate::board_channel::BoardChannel::new(
+                std::time::Duration::from_secs(1),
+                Author::new("planner").unwrap().with_id("planner-id"),
+                None,
+            ));
+        let params = |key: &str| CardArchiveParams {
+            card_key: key.into(),
+            author: "planner".into(),
+            archive_reach: Some(ArchiveReach::Own),
+        };
+        bound
+            .run_card_archive("hylla_card_archive", true, params("renamed"))
+            .await
+            .expect("the same stored identity owns its earlier name's card");
+        assert!(
+            bound
+                .existing_card(bound.work_for("test").unwrap(), "test", "renamed")
+                .await
+                .unwrap()
+                .archived
+        );
+        let err = bound
+            .run_card_archive("hylla_card_archive", true, params("reused-name"))
+            .await
+            .expect_err("the same name does not own another stored identity's card");
+        assert_eq!(err.code(), "archive-not-owned", "{err:?}");
+        assert!(
+            !bound
+                .existing_card(bound.work_for("test").unwrap(), "test", "reused-name")
+                .await
+                .unwrap()
+                .archived
+        );
+    }
+
     /// The default board read leaves an archived card out, including from the
     /// cap; `include_archived` returns it marked. A child names its parent.
     #[tokio::test]
@@ -8274,6 +8533,7 @@ mod tests {
         let own_card = || CardArchiveParams {
             card_key: CARD.into(),
             author: AGENT.into(),
+            archive_reach: None,
         };
         let moved = pinned
             .run_card_move(CardMoveParams {
@@ -10870,6 +11130,7 @@ mod tests {
                         CardArchiveParams {
                             card_key: "x".into(),
                             author: by(),
+                            archive_reach: None,
                         },
                     )
                     .map(|r| r.map(drop))

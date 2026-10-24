@@ -240,7 +240,7 @@ def _ancestry() -> set[int]:
     pids, pid = set(), os.getpid()
     while pid > 1 and pid not in pids:
         pids.add(pid)
-        parent = run(["ps", "-o", "ppid=", "-p", str(pid)], Path("/")).stdout.strip()
+        parent = run([lanetest.PS, "-o", "ppid=", "-p", str(pid)], Path("/")).stdout.strip()
         if not parent.isdigit():
             break
         pid = int(parent)
@@ -355,8 +355,8 @@ def lane_processes(lane: Path) -> tuple[list[int], list[int]]:
     """
     mine = _ancestry()
     try:
-        files = run(["lsof", "-n", "-P", "-w", "-Fpfan"], Path("/"))
-        procs = run(["ps", "-axo", "pid=,command="], Path("/"))
+        files = run([lanetest.LSOF, "-n", "-P", "-w", "-Fpfan"], Path("/"))
+        procs = run([lanetest.PS, "-axo", "pid=,command="], Path("/"))
     except OSError as e:
         raise Refusal(f"cannot list the processes working in {lane}: {e}") from e
     if not files.stdout or procs.returncode != 0:

@@ -96,7 +96,7 @@ const PATH_SEP: &str = "›";
 impl TestId {
     /// Why this test cannot be named alone, if it cannot. A ledger line or a test-list line that
     /// splits in the wrong place would re-run another test, or none.
-    fn unnameable(&self) -> Option<String> {
+    pub(crate) fn unnameable(&self) -> Option<String> {
         let parts: Vec<&str> = match self {
             TestId::Vitest { file, full_name } => vec![file, full_name],
             TestId::Playwright {
@@ -322,7 +322,8 @@ const TIMEOUT_TEARDOWN: &str = "Target page, context or browser has been closed"
 
 /// One Playwright attempt: a timeout only when its status says so or every error it raised is a
 /// timeout. A soft assertion's wrong value beside a timeout makes the attempt real. Under
-/// `timedOut`, the call the timeout's teardown cut short ([`TIMEOUT_TEARDOWN`]) is part of it.
+/// `timedOut`, the call the timeout's teardown cut short ([`TIMEOUT_TEARDOWN`]), and a press or
+/// an expect that names the same result's own `Test timeout of Nms exceeded.`, are part of it.
 pub fn classify_playwright(status: &str, errors: &[String]) -> Cause {
     let runner_budgets: Vec<String> = if status == "timedOut" {
         errors
@@ -348,12 +349,18 @@ pub fn classify_playwright(status: &str, errors: &[String]) -> Cause {
                 let line = first_line(&text);
                 let words = line.strip_prefix("Error: ").unwrap_or(&line);
                 let press_budget = words.strip_prefix("locator.press: ");
+                let is_runner = |budget: &str| runner_budgets.iter().any(|r| r == budget);
+                // An expect still waiting when the test's budget ran out names that budget on a
+                // line of its own, and has no `Timeout:` line of its own bound.
+                let cut_expect = words.starts_with("expect(")
+                    && text
+                        .lines()
+                        .any(|l| l.strip_prefix("Error: ").is_some_and(is_runner));
                 (status == "timedOut"
                     && (text.contains(TIMEOUT_TEARDOWN)
-                        || press_budget.is_some_and(|budget| {
-                            runner_budgets.iter().any(|runner| runner == budget)
-                        })))
-                .then_some(Signal::StatusTimedOut)
+                        || press_budget.is_some_and(is_runner)
+                        || cut_expect))
+                    .then_some(Signal::StatusTimedOut)
             })
         })
         .collect();
@@ -1572,7 +1579,10 @@ pub fn read_ledger(run: &Path) -> Result<Vec<Flake>> {
         .filter(|l| !l.is_empty())
         .map(|l| match l.split('\t').collect::<Vec<_>>().as_slice() {
             [suite, id, kept, load]
-                if Suite::parse(suite).is_some() && !id.is_empty() && !load.is_empty() =>
+                if (Suite::parse(suite).is_some()
+                    || *suite == crate::tool_suites::LEDGER_SUITE)
+                    && !id.is_empty()
+                    && !load.is_empty() =>
             {
                 Ok(Flake {
                     suite: (*suite).to_owned(),
@@ -1589,7 +1599,7 @@ pub fn read_ledger(run: &Path) -> Result<Vec<Flake>> {
         .collect()
 }
 
-fn append_ledger(run: &Path, f: &Flake) -> Result<()> {
+pub(crate) fn append_ledger(run: &Path, f: &Flake) -> Result<()> {
     use std::io::Write;
     let path = run.join(LEDGER);
     let mut fh = std::fs::OpenOptions::new()
@@ -1851,6 +1861,10 @@ fn step(
         kept: None,
     };
     let mut first_reports = Vec::new();
+    let mut read: Vec<Result<Report, String>> = Vec::new();
+    let mut keep = |r: &Result<Report>| {
+        read.push(r.as_ref().cloned().map_err(|e| format!("{e:#}")));
+    };
     let mut extras: Vec<(String, Vec<String>)> = Vec::new();
     let sampler = Sampler::start();
     let judged_all = match suite {
@@ -1859,6 +1873,7 @@ fn step(
             let (ok, report) = run_vitest(&p, args, &out)?;
             first_reports.push(out.with_extension("gate.json"));
             first_reports.push(out);
+            keep(&report);
             judged(suite.name(), ok, report)
         }
         Suite::E2e => {
@@ -1877,6 +1892,7 @@ fn step(
                 let out = p.work.join(format!("first-{}.json", stem(&config)));
                 let (ok, report) = run_playwright(&p, &config, &other, &out)?;
                 first_reports.push(out);
+                keep(&report);
                 merge(&mut all, judged(&config, ok, report));
                 extras.push((config, other));
             }
@@ -1887,6 +1903,7 @@ fn step(
             let out = p.work.join("first.xml");
             let (ok, report) = run_nextest(&p, real, &real.filter, &out)?;
             first_reports.push(out.clone());
+            keep(&report);
             // The specs' reports each failed test kept are its evidence too.
             if let Ok(kept) = std::fs::read_dir(out.with_extension("specs")) {
                 first_reports.extend(kept.filter_map(|e| e.ok().map(|e| e.path())));
@@ -2044,6 +2061,16 @@ fn step(
             kept.display()
         );
     }
+    // Written before a clean step's reports go, so the gate-run payload names every test.
+    let flaked: Vec<TestId> = settled.flakes.iter().flat_map(|u| u.ids.clone()).collect();
+    let evidence = p
+        .kept
+        .as_ref()
+        .map_or(String::new(), |k| k.display().to_string());
+    crate::gate_run::write_inventory(
+        &p.run,
+        &crate::gate_run::step_inventory(suite.name(), &read, &first_reports, &flaked, &evidence),
+    )?;
     if settled.failed.is_empty() {
         if p.kept.is_none() {
             // A clean step's reports are scratch; only a timeout's are evidence. One that cannot
@@ -2572,6 +2599,89 @@ mod tests {
                     "{real}"
                 );
             }
+        }
+    }
+
+    /// An expect the runner's test budget cut short, before its own bound fired, is part of that
+    /// timeout: the two errors of gate 6's ingest-wait result, verbatim. Only exact equality with
+    /// the same result's budget counts.
+    #[test]
+    fn an_expect_cut_short_by_the_runner_budget_is_part_of_the_timeout() {
+        let budget = "\u{1b}[31mTest timeout of 180000ms exceeded.\u{1b}[39m".to_owned();
+        let cut = |line: &str| {
+            format!(
+                "Error: \u{1b}[2mexpect(\u{1b}[22m\u{1b}[31mlocator\u{1b}[39m\u{1b}[2m).\u{1b}[22m\
+                 toBeEnabled\u{1b}[2m(\u{1b}[22m\u{1b}[2m)\u{1b}[22m failed\n\nLocator: \
+                 getByRole('combobox', {{ name: 'Type', exact: true }})\nExpected: enabled\n\
+                 {line}\n\nCall log:\n\u{1b}[2m  - Expect \"toBeEnabled\" getByRole('combobox', \
+                 {{ name: 'Type', exact: true }}) with timeout 30000ms\u{1b}[22m\n\u{1b}[2m  - \
+                 waiting for getByRole('combobox', {{ name: 'Type', exact: true }})\u{1b}[22m\n\
+                 \u{1b}[2m  - Test timeout of 180000ms exceeded.\u{1b}[22m\n\n\n  75 | async \
+                 function fillForm(page: Page, path: string): Promise<void> {{\n"
+            )
+        };
+        let expect = cut("Error: Test timeout of 180000ms exceeded.");
+        assert_eq!(
+            classify_playwright("timedOut", &[budget.clone(), expect.clone()]),
+            Cause::Timeout(Signal::StatusTimedOut)
+        );
+        for (why, status, errors) in [
+            (
+                "not timedOut",
+                "failed",
+                vec![budget.clone(), expect.clone()],
+            ),
+            (
+                "no runner budget in the result",
+                "timedOut",
+                vec![expect.clone()],
+            ),
+            (
+                "another budget",
+                "timedOut",
+                vec![
+                    budget.clone(),
+                    cut("Error: Test timeout of 30000ms exceeded."),
+                ],
+            ),
+            (
+                "not the exact line",
+                "timedOut",
+                vec![
+                    budget.clone(),
+                    cut("Error: Test timeout of 180000ms exceeded. Received: 3"),
+                ],
+            ),
+            (
+                "a budget with no count",
+                "timedOut",
+                vec![
+                    "Test timeout of ms exceeded.".to_owned(),
+                    cut("Error: Test timeout of ms exceeded."),
+                ],
+            ),
+            (
+                "a wrong value beside it",
+                "timedOut",
+                vec![
+                    budget.clone(),
+                    expect.clone(),
+                    "expect(received).toBe(expected)\nExpected: 3\nReceived: 2".to_owned(),
+                ],
+            ),
+            (
+                "not an expect",
+                "timedOut",
+                vec![
+                    budget.clone(),
+                    "Error: entry HTTP 503\nError: Test timeout of 180000ms exceeded.".to_owned(),
+                ],
+            ),
+        ] {
+            assert!(
+                matches!(classify_playwright(status, &errors), Cause::Real(_)),
+                "{why}"
+            );
         }
     }
 

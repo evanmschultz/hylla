@@ -294,6 +294,7 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> ServerCandidate 
         experimental_capabilities,
         ready_signals,
         ready_failures,
+        missing_executable_patterns,
         private_home,
         workspace,
         query_bounds,
@@ -324,6 +325,13 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> ServerCandidate 
                 message_pointer: f.message_pointer.clone(),
                 // A failure rule declares no mode, so each is read as a state.
                 mode: hylla_ingest::ReadyMode::Latest,
+            })
+            .collect(),
+        missing_executable_patterns: missing_executable_patterns
+            .iter()
+            .map(|p| hylla_ingest::MissingExecutablePattern {
+                prefix: p.prefix.clone(),
+                suffix: p.suffix.clone(),
             })
             .collect(),
         private_home: *private_home,
@@ -397,15 +405,13 @@ pub fn session_bounds(declared: &hylla_settings::LspSessionBounds) -> hylla_inge
         shutdown_timeout: ms(shutdown_timeout_ms),
         exit_deadline: ms(exit_deadline_ms),
         exit_poll: ms(exit_poll_ms),
-        // Placeholders. The handshake members and status notifications belong
-        // to the SERVER and are declared per candidate, so
-        // `ServerCandidate::handshake` overwrites all five before any session
-        // is configured; nothing reads what is set here.
+        // Per-candidate declarations replace these before configuration.
         process_id: None,
         initialization_options: None,
         experimental_capabilities: None,
         ready_failures: Vec::new(),
         ready_signals: Vec::new(),
+        missing_executable_patterns: Vec::new(),
         // Nothing declares these yet and no candidate overwrites them, so what
         // is set here IS what a session sends: no diagnostic stops one, and
         // bage's own default hover formats and stderr tail.
@@ -494,6 +500,14 @@ impl From<IngestToolError> for rmcp::ErrorData {
                 return rmcp::ErrorData::invalid_params(message, None);
             }
             _ => {}
+        }
+        if let IngestToolError::Ingest(inner) = &err
+            && let Some(missing) = inner.missing_server_executable()
+        {
+            return rmcp::ErrorData::invalid_params(
+                message,
+                Some(typed_data("missing_server_executable", missing)),
+            );
         }
         // An absent server is fixed by installing it, which the caller does.
         if let IngestToolError::Ingest(inner) = &err
@@ -2071,6 +2085,28 @@ mod tests {
     use super::*;
     use crate::ScopeBinding;
 
+    /// Protocol consumers must branch on data, not the human error text.
+    #[test]
+    fn missing_tool_protocol_error_keeps_server_and_hint() {
+        let missing = hylla_ingest::MissingServerExecutable {
+            language: "go".into(),
+            command: "gopls".into(),
+            executable: "go".into(),
+            install_hint: Some("install-gopls".into()),
+            remedy: "server hint".into(),
+            message: "missing go".into(),
+        };
+        let error: IngestError<DocLoadError> = IngestError::CallEdges(
+            hylla_ingest::lsp::calls::CallEdgeError::MissingExecutable(Box::new(missing)),
+        );
+        let wire = rmcp::ErrorData::from(IngestToolError::from(error));
+        let data = wire.data.expect("structured failure");
+        assert_eq!(data["type"], "missing_server_executable");
+        assert_eq!(data["command"], "gopls");
+        assert_eq!(data["executable"], "go");
+        assert_eq!(data["install_hint"], "install-gopls");
+    }
+
     /// Each declared ready signal reaches the server ingest launches with the
     /// mode it was declared with: gopls's shipped `once` signal read as
     /// `latest` holds every Go answer once gopls sends any other message.
@@ -2111,9 +2147,30 @@ mod tests {
         );
     }
 
-    /// A server's declared query limits reach the server ingest launches,
-    /// each in its own field; a server declaring none keeps the session-wide
-    /// ones. Shipped rust-analyzer declares its own.
+    #[test]
+    fn declared_missing_tool_patterns_reach_the_launched_server() {
+        let declared = hylla_settings::LspCandidate {
+            missing_executable_patterns: vec![hylla_settings::LspMissingExecutablePattern {
+                prefix: "needed [".into(),
+                suffix: "] absent".into(),
+            }],
+            ..hylla_settings::LspCandidate::new("srv", vec![])
+        };
+        assert_eq!(
+            server_candidate(&declared).missing_executable_patterns,
+            [hylla_ingest::MissingExecutablePattern {
+                prefix: "needed [".into(),
+                suffix: "] absent".into(),
+            }]
+        );
+        assert!(
+            server_candidate(&hylla_settings::LspCandidate::new("plain", vec![]))
+                .missing_executable_patterns
+                .is_empty()
+        );
+    }
+
+    /// Per-server limits must survive translation independently of shared bounds.
     #[test]
     fn declared_query_bounds_reach_the_launched_server() {
         let declared = hylla_settings::LspCandidate {

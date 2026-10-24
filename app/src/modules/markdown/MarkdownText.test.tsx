@@ -58,7 +58,7 @@ describe("MarkdownText", () => {
       container.querySelector('[data-streamdown="strong"]')?.textContent,
     ).toBe("one");
     expect(container.querySelector("code")?.textContent).toBe("two");
-    // A link asks before it leaves the app (Streamdown's link check).
+    // A link asks before it leaves the app (the external-link check).
     expect(screen.getByRole("button", { name: "docs" })).toBeTruthy();
     // The parse tree stays out of the page.
     expect(container.querySelector("[node]")).toBeNull();

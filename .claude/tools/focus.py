@@ -149,6 +149,12 @@ class FocusError(RuntimeError):
     pass
 
 
+class WaitExpired(FocusError):
+    """A wait this module owns ran out with nothing wrong seen: an app that did not start, or a
+    window that did not come, in time. Its suites read it as a load timeout (DL-600); every other
+    FocusError is a real failure."""
+
+
 def _run(argv, runner=None, env=None):
     """(code, stdout, stderr). `runner` replaces subprocess in tests; `env`, when given, is the
     whole environment of the command, and a runner is handed it too. A program that is not
@@ -649,8 +655,11 @@ def launch(app, env=None, log=None, runner=None, sleep=time.sleep, wait_s=LAUNCH
         if len(pids) > 1:
             raise FocusError(f"{len(pids)} apps run as {ident} after one launch: {pids}")
         if clock() >= deadline:
-            raise FocusError(f"{app} did not start within {wait_s:g}s" +
-                             (f"; see {log}" if log else ""))
+            # A crash at start shows here too: no pid exists before LaunchServices registers one,
+            # and matching by path is refused (the daemon shares it). A crash that repeats fails
+            # its re-runs; one that comes and goes is named in the flake ledger.
+            raise WaitExpired(f"{app} did not start within {wait_s:g}s" +
+                              (f"; see {log}" if log else ""))
         sleep(0.25)
 
 
@@ -677,7 +686,7 @@ def open_shared(app, runner=None, sleep=time.sleep, wait_s=LAUNCH_WAIT_S, clock=
             # Someone else opened one at the same moment: none of them is provably ours.
             return pids[0], False
         if clock() >= deadline:
-            raise FocusError(f"{app} did not start within {wait_s:g}s")
+            raise WaitExpired(f"{app} did not start within {wait_s:g}s")
         sleep(0.25)
 
 
@@ -777,7 +786,7 @@ def park(pid, bundle, sleep=time.sleep, clock=time.monotonic, wait_s=PARK_WAIT_S
                                  "never found them all parked: the park is not confirmed"
                                  + "".join(f"\n  {line}" for line in moved))
             # What tells a window slow to appear under load from one that never came.
-            raise FocusError(f"{hook} found no window of pid {pid} within {wait_s:g}s while it "
+            raise WaitExpired(f"{hook} found no window of pid {pid} within {wait_s:g}s while it "
                              f"ran: it was not parked ({clock() - start:g}s waited in all, asked "
                              f"{asked} times; load1 "
                              f"{os.getloadavg()[0]:.1f} at the deadline)")

@@ -1040,7 +1040,7 @@ developer's hope — recorded as a hope, not a requirement — is that a large s
 communication ends up happening in the board rather than in a terminal.
 
 **Why it is not merely a feature request:** the transport does not support it today. Measured
-2026-09-06 (`docs/evidence/INAPP_MCP_PATH.md`): the server is **stdio only**
+2026-09-06 (`docs/evidence/INAPP_MCP_PATH.md` at commit 54510fe6e): the server is **stdio only**
 (`crates/hylla-mcp/src/lib.rs:757`), request/response, spawned per harness. Pushing to a RUNNING agent
 and receiving from it is a different connection model, not a tool added to the existing one.
 
