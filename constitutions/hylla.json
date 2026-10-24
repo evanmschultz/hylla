@@ -44,7 +44,7 @@
         {
           "id": "shared-communicate-through-the-board-only",
           "title": "shared: communicate through the board only",
-          "body": "All agent communication uses Hylla's board, logged and auditable. Board data uses MCP only. SendMessage and ListAgents remain denied.\n\nChat is only 3–5 words plus a card's title and true column. Human-facing links name the title, not only an opaque id. Acknowledge addressed channel items after reading them.\n\nSource: CLAUDE.md “HOW WE WRITE AND TALK”; DL-729 item 4; board channel contract. Recovery belongs to the per-session handoff mechanism.",
+          "body": "All agent communication uses Hylla's board, logged and auditable. Board data uses MCP only. SendMessage and ListAgents remain denied.\n\nChat is only 3–5 words plus a card's title and true column. Every card, comment or file reference, by any agent and to anyone, is a structured link with its title. Plain ids do not count: links build the board's graph. Acknowledge addressed channel items after reading them.\n\nSource: CLAUDE.md “HOW WE WRITE AND TALK”; DL-729 item 4; board channel contract; developer on q-docs-cleanup-round2-2026-10-24 (links build the board graph). Recovery belongs to the per-session handoff mechanism.",
           "source": "card constitution-shared-board-draft; DL-729 item 4"
         },
         {
