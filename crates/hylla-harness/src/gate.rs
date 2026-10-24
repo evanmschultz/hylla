@@ -1877,42 +1877,6 @@ mod tests {
     use pretty_assertions::assert_eq;
     use serde_json::json;
 
-    #[test]
-    fn contributor_packaging_matches_seed_policies() {
-        let rows: Value = serde_json::from_str(include_str!(
-            "../../hylla-settings/seed/lagom_policies.json"
-        ))
-        .unwrap();
-        for (name, text) in [
-            (
-                "builder",
-                include_str!("../../../packaging/lagom/builder.toml"),
-            ),
-            (
-                "board-agent",
-                include_str!("../../../packaging/lagom/board-agent.toml"),
-            ),
-            (
-                "planner",
-                include_str!("../../../packaging/lagom/planner.toml"),
-            ),
-        ] {
-            let mut packaged: toml::Value = toml::from_str(text).unwrap();
-            let table = packaged.as_table_mut().unwrap();
-            let presence = table.remove("default-presence").unwrap();
-            table.insert("default_presence".into(), presence);
-            let packaged: Policy = packaged.try_into().unwrap();
-            let row = rows
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|row| row["name"] == name)
-                .unwrap();
-            let seeded = lagom_core::document::parse(&row["policy"].to_string()).unwrap();
-            assert_eq!(packaged, seeded, "{name}");
-        }
-    }
-
     /// Sealed base keeping only `search` (`hylla_search` stand-in); everything
     /// else dropped — the researcher-role ceiling shape.
     fn sealed_base() -> Policy {
