@@ -6,7 +6,32 @@
 //! only ignored tests, and its Tauri tier builds without `wdio` and runs only the rest. Each tier
 //! then runs this test once, on the binary it built.
 
+mod real_app;
+
 const SETTER: &[u8] = b"_setWindowOcclusionDetectionEnabled:";
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens parked windows: requires HYLLA_REALAPP_BIN"]
+async fn ten_parked_launches_remain_visible_and_paint() {
+    let bin = real_app::wdio_bin("ten_parked_launches_remain_visible_and_paint");
+    for launch in 1..=10 {
+        let data = tempfile::tempdir().expect("fresh launch data");
+        let app = real_app::RealApp::launch(&bin, data.path()).await;
+        let seen = app
+            .run_async(
+                "const done = arguments[arguments.length - 1];
+                 requestAnimationFrame(() => done({ visibility: document.visibilityState, painted: true }));
+                 setTimeout(() => done({ visibility: document.visibilityState, painted: false }), 2000);",
+            )
+            .await;
+        println!("parked launch {launch}/10: {seen}");
+        let owned = app.end().await;
+        drop(owned);
+        assert_eq!(seen["visibility"], "visible", "launch {launch}: {seen}");
+        assert_eq!(seen["painted"], true, "launch {launch}: {seen}");
+    }
+}
 
 /// The setter's name is in the app binary exactly when the build is the macOS `wdio` one, so the
 /// same test proves the shipped build lacks it and that the search finds it where it is.

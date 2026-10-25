@@ -249,6 +249,59 @@ describe("typing @ in the box", () => {
     expect(document.activeElement).toBe(box);
   });
 
+  it("a touch lift picks the mention and recipient without waiting for a click", () => {
+    const was = window.PointerEvent;
+    class TouchPointerEvent extends MouseEvent {
+      readonly pointerId: number;
+      readonly pointerType: string;
+      constructor(type: string, init: PointerEventInit = {}) {
+        super(type, init);
+        this.pointerId = init.pointerId ?? 0;
+        this.pointerType = init.pointerType ?? "";
+      }
+    }
+    window.PointerEvent = TouchPointerEvent as typeof PointerEvent;
+    try {
+      const { box, form } = panel();
+      typeKeys(box, "Ask @plan");
+      const option = within(list() as HTMLElement).getByRole("option", {
+        name: "planner",
+      });
+      const touch = {
+        pointerId: 1,
+        pointerType: "touch",
+        clientX: 20,
+        clientY: 20,
+      };
+      fireEvent.pointerDown(option, touch);
+      fireEvent.pointerUp(option, touch);
+      expect(box.value).toBe("Ask @planner ");
+      expect(chips(form)).toEqual(["lead", "planner"]);
+      expect(form.querySelectorAll("[data-mention-shown]")).toHaveLength(1);
+      fireEvent.click(option);
+      expect(box.value).toBe("Ask @planner ");
+      expect(chips(form)).toEqual(["lead", "planner"]);
+      expect(form.querySelectorAll("[data-mention-shown]")).toHaveLength(1);
+
+      typeKeys(box, "and @va");
+      const other = within(list() as HTMLElement).getByRole("option", {
+        name: "valv",
+      });
+      fireEvent.pointerDown(other, touch);
+      fireEvent.pointerMove(other, { ...touch, clientY: 50 });
+      fireEvent.pointerUp(other, { ...touch, clientY: 50 });
+      expect(box.value).toBe("Ask @planner and @va");
+      expect(chips(form)).toEqual(["lead", "planner"]);
+      fireEvent.pointerDown(other, touch);
+      fireEvent.pointerCancel(other, touch);
+      fireEvent.pointerUp(other, touch);
+      expect(box.value).toBe("Ask @planner and @va");
+      expect(chips(form)).toEqual(["lead", "planner"]);
+    } finally {
+      window.PointerEvent = was;
+    }
+  });
+
   it("closes on the first key that matches no one, takes no key, and stays closed for the rest of the word", () => {
     const { box } = panel();
     typeKeys(box, "@pl");
@@ -277,6 +330,26 @@ describe("typing @ in the box", () => {
       text: "Mail evan@example.com or a@b.c today",
       to: ["lead"],
     });
+    expect(sent()[0].links ?? []).toEqual([]);
+  });
+
+  it.each([
+    "“",
+    "‘",
+    '"',
+  ])("keeps @ followed by %s as plain text without adding a recipient", async (quote) => {
+    const { box, form, sent } = panel();
+    typeKeys(box, "testing with @");
+    expect(list()).not.toBeNull();
+    typeKeys(box, quote);
+    expect(list()).toBeNull();
+    typeKeys(box, " and keep typing");
+    const text = `testing with @${quote} and keep typing`;
+    expect(box.value).toBe(text);
+    expect(chips(form)).toEqual(["lead"]);
+    expect(form.querySelectorAll("[data-mention-shown]")).toHaveLength(0);
+    await send(form);
+    expect(sent()[0]).toMatchObject({ text, to: ["lead"] });
     expect(sent()[0].links ?? []).toEqual([]);
   });
 

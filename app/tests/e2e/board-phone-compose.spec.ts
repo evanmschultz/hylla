@@ -2,7 +2,12 @@ import { mkdirSync, realpathSync, rmSync } from "node:fs";
 import path from "node:path";
 import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { transitionsDone } from "./a11y-ipc";
-import { AxeBuilder } from "./a11y-scan";
+import {
+  AxeBuilder,
+  focusState,
+  hasVisibleIndicator,
+  snapshotRest,
+} from "./a11y-scan";
 import { openPinnedBox } from "./card-box";
 import { entryHeadClashes } from "./entry-head";
 import {
@@ -108,6 +113,63 @@ async function aboveKeyboard(page: Page, testId: string, role?: string) {
 }
 
 test.describe("the composer on a phone (live devserver)", () => {
+  for (const colorScheme of ["light", "dark"] as const) {
+    test(`Create card has a drawn keyboard focus ring inside its scroll body (${colorScheme})`, async ({
+      page,
+    }, info) => {
+      await page.emulateMedia({ colorScheme });
+      const { work } = repo(info);
+      await page.goto(`/kanban.html?dir=${encodeURIComponent(work)}`);
+      await page.getByTestId("kanban-new-card-open").click();
+      const form = page.getByTestId("kanban-new-card-form");
+      await form
+        .getByRole("textbox", { name: "Title" })
+        .fill("Keyboard focus proof");
+      await form.getByRole("textbox", { name: "Details" }).click();
+      await snapshotRest(page);
+      const create = form.getByRole("button", {
+        name: "Create card",
+        exact: true,
+      });
+      const stops = await page
+        .locator("button, input, textarea, select, a[href], [tabindex]")
+        .count();
+      for (let i = 0; i < stops; i += 1) {
+        await page.keyboard.press("Tab");
+        if (await create.evaluate((el) => document.activeElement === el)) break;
+      }
+      await expect(create).toBeFocused();
+      await expect
+        .poll(() =>
+          create.evaluate((el) => {
+            const body = el.closest("[data-new-card-body]");
+            if (!body) throw new Error("Create card has no scroll body");
+            const r = el.getBoundingClientRect(),
+              b = body.getBoundingClientRect();
+            return {
+              pageFocused: document.hasFocus(),
+              focusVisible: el.matches(":focus-visible"),
+              contained:
+                r.top >= b.top &&
+                r.bottom <= b.bottom &&
+                r.left >= b.left &&
+                r.right <= b.right,
+            };
+          }),
+        )
+        .toEqual({ pageFocused: true, focusVisible: true, contained: true });
+      await expect
+        .poll(async () => {
+          const state = await focusState(page);
+          return (
+            state !== null && state.focusVisible && hasVisibleIndicator(state)
+          );
+        })
+        .toBe(true);
+      await picture(page, info, `create-card-keyboard-focus-${colorScheme}`);
+    });
+  }
+
   test("a new card's form stays usable with the keyboard up, with no gap under it", async ({
     page,
   }, info) => {

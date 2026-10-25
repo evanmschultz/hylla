@@ -1,10 +1,11 @@
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cliEnv, serveFolder, workWrite, workWrites } from "../e2e/work-writes";
+import { Channel } from "./channel";
 import { type PagePoint, WebDriver } from "./webdriver";
 
 /**
@@ -36,7 +37,6 @@ const ORCH = "realapp-orchestrator";
 const PEER = "realapp-peer";
 /** A session that asks on a card and is never told: only a name here. */
 const WRITER = "realapp-writer";
-const CHANNEL_METHOD = "notifications/claude/channel";
 const POLL_MS = 200;
 const WCAG = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 const DETAIL = '[data-testid="kanban-card-detail"]';
@@ -90,82 +90,6 @@ const KVK_RETURN = 36;
 const KVK_DELETE = 51;
 const KVK_ESCAPE = 53;
 const KVK_UP = 126;
-
-interface ChannelEvent {
-  content: string;
-  meta: Record<string, string>;
-}
-
-/** A session on the board: the product's serve, watching it as `name`. */
-class Channel {
-  readonly events: ChannelEvent[] = [];
-  private readonly replies = new Map<number, Record<string, unknown>>();
-  private nextId = 1;
-  private constructor(private readonly child: ChildProcess) {
-    let buffered = "";
-    child.stdout?.setEncoding("utf8");
-    child.stdout?.on("data", (chunk: string) => {
-      buffered += chunk;
-      for (
-        let nl = buffered.indexOf("\n");
-        nl >= 0;
-        nl = buffered.indexOf("\n")
-      ) {
-        const line = buffered.slice(0, nl);
-        buffered = buffered.slice(nl + 1);
-        if (!line.startsWith("{")) continue;
-        const msg = JSON.parse(line) as {
-          id?: number;
-          method?: string;
-          params?: ChannelEvent;
-        };
-        if (msg.method === CHANNEL_METHOD && msg.params)
-          this.events.push(msg.params);
-        else if (typeof msg.id === "number") this.replies.set(msg.id, msg);
-      }
-    });
-  }
-
-  static async start(name: string): Promise<Channel> {
-    const child = spawn(CLI as string, ["serve", "--board-channel", name], {
-      env: cliEnv(),
-      cwd: serveFolder(),
-      stdio: ["pipe", "pipe", "inherit"],
-    });
-    const channel = new Channel(child);
-    const id = channel.nextId++;
-    channel.send({
-      jsonrpc: "2.0",
-      id,
-      method: "initialize",
-      params: {
-        protocolVersion: "2025-11-25",
-        capabilities: {},
-        clientInfo: { name: "realapp-atpicker", version: "0.1.0" },
-      },
-    });
-    const deadline = Date.now() + 60_000;
-    while (!channel.replies.has(id)) {
-      if (Date.now() > deadline) throw new Error("initialize: no reply in 60s");
-      await new Promise((r) => setTimeout(r, 50));
-    }
-    channel.send({ jsonrpc: "2.0", method: "notifications/initialized" });
-    return channel;
-  }
-
-  private send(msg: unknown): void {
-    this.child.stdin?.write(`${JSON.stringify(msg)}\n`);
-  }
-
-  about(cardKey: string): ChannelEvent[] {
-    return this.events.filter((e) => e.meta.card_id === cardKey);
-  }
-
-  stop(): void {
-    this.child.stdin?.end();
-    this.child.kill();
-  }
-}
 
 function settingsSet(key: string, value: unknown): void {
   const set = spawnSync(
@@ -415,6 +339,8 @@ describe.skipIf(!declared)(
 
     /** The card as the desktop reads it now, over the app's own IPC. */
     async function cardRead(id: string): Promise<{
+      title: string;
+      body: string;
       to?: string[];
       comments: {
         body: string;
@@ -447,7 +373,7 @@ describe.skipIf(!declared)(
       process.env.HYLLA_E2E_HYLLA_BIN = CLI;
       settingsSet("board.recipients", { default: [ORCH] });
       settingsSet("board.channel", { poll_interval_ms: POLL_MS });
-      peer = await Channel.start(PEER);
+      peer = await Channel.start(PEER, CLI as string, cliEnv(), serveFolder());
       wd = await WebDriver.open(WEBDRIVER as string);
       await wd.until("the IPC bridge in the page", async () =>
         (await wd.run<boolean>(
@@ -462,6 +388,125 @@ describe.skipIf(!declared)(
       peer?.stop();
       await wd?.close();
     });
+
+    it("a new card's picked person joins To and receives the created card", async () => {
+      await showBoard();
+      await wd.click(
+        await wd.until("New card", () =>
+          wd.find('[data-testid="kanban-new-card-open"]'),
+        ),
+      );
+      const form = '[data-testid="kanban-new-card-form"]';
+      const title = `Mention recipient ${stamp}`;
+      await wd.type(
+        await wd.until("the title", () => wd.find(`${form} input`)),
+        title,
+      );
+      await wd.click(
+        await wd.until("Details", () => wd.find(`${form} textarea`)),
+      );
+      await typeKeys("ask @realapp-p");
+      const option = `${form} [data-mention-name="${PEER}"]`;
+      await wd.until("the recipient option", () => wd.find(option));
+      await wd.nativeClick(
+        NATIVE_REPORT,
+        await wd.until("the recipient to pick", () => wd.find(option)),
+      );
+      const to = await wd.run<string[]>(
+        `return JSON.parse(document.querySelector(arguments[0] + " [data-recipients]").getAttribute("data-recipients"));`,
+        form,
+      );
+      expect(to).toEqual([ORCH, PEER]);
+      await shot("at-new-card-picked-to");
+      const scrollBox = await wd.run<{
+        x: number;
+        y: number;
+        distance: number;
+      }>(
+        `const body = document.querySelector('[data-new-card-body]');
+         const r = body.getBoundingClientRect();
+         return {x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2),
+           distance: body.scrollHeight};`,
+      );
+      await wd.wheel(scrollBox.x, scrollBox.y, scrollBox.distance);
+      await wd.until("Create card fully reachable by scrolling", async () =>
+        (await wd.run<boolean>(
+          `const body = document.querySelector('[data-new-card-body]');
+           const button = body.querySelector('button[type="submit"]');
+           const b = body.getBoundingClientRect(), r = button.getBoundingClientRect();
+           return r.height > 0 && r.top >= b.top && r.bottom <= b.bottom
+             && r.left >= b.left && r.right <= b.right;`,
+        ))
+          ? true
+          : null,
+      );
+      await shot("at-new-card-scrolled-action");
+      await wd.click(
+        await wd.until("Details for keyboard navigation", () =>
+          wd.find(`${form} textarea`),
+        ),
+      );
+      const tabStops = await wd.run<number>(
+        `return document.querySelectorAll('button, input, textarea, select, a[href], [tabindex]').length;`,
+      );
+      const focusTrace: unknown[] = [];
+      let createFocused = false;
+      for (let step = 0; step < tabStops && !createFocused; step++) {
+        await key("\t", 48);
+        createFocused = await wd.run<boolean>(
+          `return document.activeElement === document.querySelector(arguments[0] + ' button[type="submit"]');`,
+          form,
+        );
+        focusTrace.push(
+          await wd.run(
+            `const el = document.activeElement;
+           return {tag: el?.tagName, label: el?.getAttribute('aria-label'),
+             text: el?.textContent, tabIndex: el?.tabIndex,
+             documentFocused: document.hasFocus()};`,
+          ),
+        );
+      }
+      console.log("new card keyboard focus trace", focusTrace);
+      await shot("at-new-card-after-tabs");
+      expect(createFocused).toBe(true);
+      const focusedAction = await wd.run<{
+        focusVisible: boolean;
+        contained: boolean;
+      }>(
+        `const button = document.activeElement;
+         const body = button.closest('[data-new-card-body]');
+         const r = button.getBoundingClientRect(), b = body.getBoundingClientRect();
+         return {focusVisible: button.matches(':focus-visible'),
+           contained: r.top >= b.top && r.bottom <= b.bottom
+             && r.left >= b.left && r.right <= b.right};`,
+      );
+      console.log("new card focused action", focusedAction);
+      expect(focusedAction.contained).toBe(true);
+      console.log(
+        "NOT OBSERVED: Create card's drawn focus ring in the parked native page; focused-page composer coverage is required",
+        { focusVisible: focusedAction.focusVisible },
+      );
+      await shot("at-new-card-keyboard-action");
+      await wd.click(
+        await wd.until("Create card", () =>
+          wd.find(`${form} button[type="submit"]`),
+        ),
+      );
+      const delivered = await wd.until(
+        "the recipient receives the new card",
+        async () =>
+          peer.events.find((event) => event.content.includes(title)) ?? null,
+      );
+      expect(delivered.meta.card_id).toBeTruthy();
+      const read = await cardRead(
+        `hylla.work@main/card/${delivered.meta.card_id}`,
+      );
+      expect(read).not.toBeNull();
+      expect(read.title).toBe(title);
+      expect(read.to).toEqual([ORCH, PEER]);
+      expect(read.body).toBe(`ask [@${PEER}](./ref/r1) `);
+      await shot("at-new-card-delivered");
+    }, 240_000);
 
     it("typing @ offers who may be picked with focus kept in the box; a pick is a mention and a recipient, and the session is told once", async () => {
       const card = mint("pick", ["developer"]);
@@ -1307,12 +1352,44 @@ describe.skipIf(!declared)(
           `return document.querySelector(arguments[0] + ' [data-testid="composer-fold"]')?.getAttribute("aria-expanded") ?? null;`,
           DETAIL,
         )) === "false"
-      )
-        await wd.click(
-          await wd.until("the box's fold", () =>
-            wd.find(`${DETAIL} [data-testid="composer-fold"]`),
-          ),
+      ) {
+        await wd.run(
+          `window.__replyFoldProbe = {
+             fold: document.querySelector(arguments[0] + ' [data-testid="composer-fold"]'),
+             detail: document.querySelector(arguments[0]),
+             mutations: []
+           };
+           const probe = window.__replyFoldProbe;
+           probe.observer = new MutationObserver(() => {
+             if (!probe.fold?.isConnected || !probe.detail?.isConnected)
+               probe.mutations.push({
+                 foldConnected: probe.fold?.isConnected,
+                 detailConnected: probe.detail?.isConnected,
+                 currentCard: document.querySelector(arguments[0])?.dataset.cardId,
+                 currentQuestion: document.querySelector('[data-testid="kanban-answer-form"]')?.textContent
+               });
+           });
+           probe.observer.observe(document.body, { childList: true, subtree: true });`,
+          DETAIL,
         );
+        try {
+          await wd.click(
+            await wd.until("the box's fold", () =>
+              wd.find(`${DETAIL} [data-testid="composer-fold"]`),
+            ),
+          );
+        } finally {
+          console.log(
+            "reply fold lifecycle",
+            await wd.run(
+              `const probe = window.__replyFoldProbe;
+             probe.observer.disconnect();
+             return { foldConnected: probe.fold?.isConnected,
+               detailConnected: probe.detail?.isConnected, mutations: probe.mutations };`,
+            ),
+          );
+        }
+      }
       await wd.until("the reply box", () => wd.find(`${ANSWER_FORM} textarea`));
     }
 

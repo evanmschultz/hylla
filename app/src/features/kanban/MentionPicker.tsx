@@ -10,6 +10,7 @@
  * and typing goes on in the box as if it had never opened.
  */
 
+import { useTap } from "@/modules/terminal/lib/useTap";
 import { type ReactElement, useEffect, useRef } from "react";
 import { type Aliases, currentName } from "./recipients";
 
@@ -90,6 +91,38 @@ export function mentionOptionId(listId: string, index: number): string {
   return `${listId}-${index}`;
 }
 
+function MentionOption({
+  id,
+  name,
+  active,
+  phone,
+  onPick,
+}: {
+  id: string;
+  name: string;
+  active: boolean;
+  phone: boolean;
+  onPick: (name: string) => void;
+}): ReactElement {
+  const tap = useTap(() => onPick(name));
+  return (
+    // The box owns keyboard selection; touch must not wait for WebKit's click.
+    // biome-ignore lint/a11y/useKeyWithClickEvents: chosen by the box's keys, through aria-activedescendant.
+    <div
+      id={id}
+      role="option"
+      tabIndex={-1}
+      aria-selected={active}
+      data-mention-name={name}
+      onMouseDown={(e) => e.preventDefault()}
+      {...tap}
+      className={`flex cursor-pointer items-center rounded-xl px-3 text-body aria-selected:bg-accent aria-selected:text-accent-foreground ${phone ? "min-h-12" : "min-h-9"}`}
+    >
+      <span className="min-w-0 [overflow-wrap:anywhere]">{name}</span>
+    </div>
+  );
+}
+
 /**
  * The list of names under the box. A press keeps focus in the box, so the
  * phone's keyboard stays, and picks on its click.
@@ -138,22 +171,14 @@ export function MentionList({
         }
       >
         {names.map((name, i) => (
-          // The box keeps focus and names this row as the chosen one, so a
-          // key on the row itself is never needed; a press never takes focus.
-          // biome-ignore lint/a11y/useKeyWithClickEvents: chosen by the box's keys, through aria-activedescendant.
-          <div
+          <MentionOption
             key={name}
             id={mentionOptionId(id, i)}
-            role="option"
-            tabIndex={-1}
-            aria-selected={i === active}
-            data-mention-name={name}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => onPick(name)}
-            className={`flex cursor-pointer items-center rounded-xl px-3 text-body aria-selected:bg-accent aria-selected:text-accent-foreground ${phone ? "min-h-12" : "min-h-9"}`}
-          >
-            <span className="min-w-0 [overflow-wrap:anywhere]">{name}</span>
-          </div>
+            name={name}
+            active={i === active}
+            phone={phone}
+            onPick={onPick}
+          />
         ))}
       </div>
     </div>
