@@ -453,7 +453,7 @@ describe("a screenshot", () => {
   it.each([
     [{ visibility: "hidden" }, "hidden"],
     [{ visibility: "visible", painted: false }, "no frame"],
-  ])("is refused, and never taken, while the page is not painting %#", async (seen) => {
+  ])("is refused, and never taken, while the page is not painting (%#: %s)", async (seen, _why) => {
     const fetch = wire(reply(seen), reply("iVBORw0KGgo="));
     const wd = await WebDriver.open(BASE);
     const refused = await wd.screenshot().catch((e: unknown) => e);
