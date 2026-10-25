@@ -220,6 +220,75 @@ describe("a desktop pane whose shell ended with nobody closing it", () => {
     expect(document.activeElement).toBe(document.body);
   });
 
+  // Tab from the cover's button to its detail is still the cover.
+  it("gives the keyboard back after it moved around inside the cover", async () => {
+    const leafId = nextLeaf++;
+    session.claimEndedShell(leafId, {
+      kind: "unread",
+      error: "no answer",
+      running: true,
+    });
+    await renderPane({ leafId });
+    await waitFor(() => expect(pool.getSlotForLeaf(leafId)).not.toBeNull());
+    await settled();
+    screen.getByRole("button", { name: "Try again" }).focus();
+    const detail = screen.getByTestId("shell-ended").querySelector("summary");
+    detail?.focus();
+    expect(document.activeElement).toBe(detail);
+    await settled();
+
+    await act(() => session.respawnSession(leafId));
+    await settled();
+    const host = pool.getSlotForLeaf(leafId)?.host;
+    expect(host?.contains(document.activeElement)).toBe(true);
+  });
+
+  // The keyboard left the cover with nowhere to go (a click on an empty part
+  // of the window, another app), or the pane went out of sight: the cover
+  // going later pulls no focus.
+  it.each([
+    [
+      "the keyboard left it for nowhere",
+      async () => {
+        (document.activeElement as HTMLElement).blur();
+      },
+    ],
+    [
+      "its pane went out of sight",
+      async (rerender: (visible: boolean) => Promise<void>) => {
+        await rerender(false);
+      },
+    ],
+  ] as const)("pulls no focus when the cover goes after %s", async (_why, leave) => {
+    const leafId = nextLeaf++;
+    session.claimEndedShell(leafId, { kind: "ended", why: "stopped" });
+    const shown = await renderPane({ leafId });
+    const [{ createElement }, { ThemeProvider }, { TerminalPane }] =
+      await Promise.all([
+        import("react"),
+        import("@/modules/theme"),
+        import("./TerminalPane"),
+      ]);
+    const rerender = async (visible: boolean) => {
+      shown.rerender(
+        createElement(
+          ThemeProvider,
+          null,
+          createElement(TerminalPane, { leafId, visible }),
+        ),
+      );
+      await settled();
+    };
+    await waitFor(() => expect(pool.getSlotForLeaf(leafId)).not.toBeNull());
+    await settled();
+    screen.getByRole("button", { name: "Start a new shell" }).focus();
+    await leave(rerender);
+
+    await act(() => session.respawnSession(leafId));
+    await settled();
+    expect(document.activeElement).toBe(document.body);
+  });
+
   // Control: focus the person put somewhere else stays there.
   it("leaves focus elsewhere where it is when its cover goes", async () => {
     const leafId = nextLeaf++;

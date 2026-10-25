@@ -1193,7 +1193,7 @@ function surfaceSpawnFailure(leafId: number, s: Session, e: unknown): void {
   if (e instanceof ShellClosed) {
     s.shellExited = true;
     s.spawnFailed = true;
-    for (const cb of ptyGoneListeners) cb(leafId);
+    for (const cb of shellClosedListeners) cb(leafId);
     return;
   }
   if (e instanceof ShellGone) {
@@ -1784,6 +1784,19 @@ class ShellNotHere extends Error {
       notice.kind === "ended" ? `shell ended (${notice.why})` : notice.error,
     );
   }
+}
+
+const shellClosedListeners = new Set<(leafId: number) => void>();
+
+/**
+ * Hears of a restored pane whose shell a person closed, found when taking it
+ * back failed: whoever closes such panes closes it (DL-660 item 2).
+ */
+export function subscribeShellClosed(cb: (leafId: number) => void): () => void {
+  shellClosedListeners.add(cb);
+  return () => {
+    shellClosedListeners.delete(cb);
+  };
 }
 
 /** A restored leaf whose shell a person closed: its pane goes. */

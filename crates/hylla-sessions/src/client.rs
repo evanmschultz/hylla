@@ -867,6 +867,7 @@ mod tests {
             offset,
             resumed,
             sizes: Vec::new(),
+            input_timeout_ms: None,
         }
     }
 
@@ -906,12 +907,12 @@ mod tests {
         }));
         let mut writer = Writer { line: line.clone() };
         let big = vec![b'a'; 1024 * 1024];
-        let first = Instant::now();
         assert!(matches!(
             writer.send(&big),
             Err(ClientError::NoReply { .. })
         ));
-        // As a rejoin mends it.
+        // Mended as a rejoin mends it, half the wait later: the first cut's
+        // wait then ends half a wait before the second's can.
         thread::sleep(wait / 2);
         lock(&line).broken = None;
         let second = Instant::now();
@@ -920,15 +921,22 @@ mod tests {
             Err(ClientError::NoReply { .. })
         ));
 
-        // Past the first cut's wait, inside the second's.
-        thread::sleep((first + wait + wait / 4).saturating_duration_since(Instant::now()));
-        assert!(second + wait > Instant::now(), "the check came too late");
-        assert!(!ended(&mut peer), "the first cut's wait ended the line");
-        // Past the second cut's wait.
-        thread::sleep((second + wait + wait / 4).saturating_duration_since(Instant::now()));
+        // A wait never ends early, however loaded the machine: only the
+        // second cut's, begun after `second`, may end the line.
+        let ended_at = loop {
+            if ended(&mut peer) {
+                break Instant::now();
+            }
+            assert!(
+                second.elapsed() < wait * 10,
+                "the second cut's wait never ended the line"
+            );
+            thread::sleep(Duration::from_millis(10));
+        };
         assert!(
-            ended(&mut peer),
-            "the second cut's wait never ended the line"
+            ended_at >= second + wait,
+            "the line ended {:?} into the second cut's wait of {wait:?}",
+            ended_at - second
         );
     }
 

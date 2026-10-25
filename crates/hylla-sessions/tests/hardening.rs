@@ -425,6 +425,20 @@ fn second_paste_blocked(timeout: Duration) {
     );
 }
 
+/// A client learns the input bound the daemon actually runs with, so it can
+/// wait on the daemon's word of a stall for as long as the daemon waits.
+#[test]
+fn an_attach_says_the_input_bound_the_daemon_runs_with() {
+    let dir = socket_dir();
+    let daemon = Daemon::start(&dir.path().join("s.sock"), None);
+    let client =
+        Client::open(&daemon.socket, &shell("main"), Duration::from_secs(5)).expect("open");
+    assert_eq!(
+        client.attached().input_timeout_ms,
+        Some(u64::try_from(INPUT_TIMEOUT.as_millis()).unwrap())
+    );
+}
+
 /// The daemon this test spawned, stopped; it runs again however the test ends.
 struct Stopped(i32);
 
@@ -511,9 +525,14 @@ fn a_stall_heard_after_the_connection_was_let_go_never_attaches_it_again() {
     // The daemon gives up on the paste and says so while nobody reads.
     thread::sleep(INPUT_TIMEOUT * 2);
     parts.writer.disconnect().expect("let go");
+    // The stall word was already waiting: it is heard, and refused for the
+    // let-go, never read as the end of a connection that broke.
     let heard = reader.next_event();
     assert!(
-        heard.is_err(),
+        matches!(
+            &heard,
+            Err(ClientError::InputStalled { why, .. }) if why == "this connection was let go of"
+        ),
         "a connection let go of went on as {heard:?}"
     );
 }

@@ -1861,8 +1861,17 @@ describe("useTerminalSession desktop leaf", () => {
         return { live: [], closed: [57], ended: "restart" };
       return local(cmd, args);
     };
+    // What the desktop's App closes such a pane through (DL-660 item 2).
+    const { useCloseUnlistedTerminals } = await import(
+      "@/app/hooks/useTerminalNames"
+    );
     const gone: number[] = [];
-    const off = session.subscribePtyGone((leaf) => gone.push(leaf));
+    const app = renderHook(() =>
+      useCloseUnlistedTerminals(true, { current: [] }, (leaf) =>
+        gone.push(leaf),
+      ),
+    );
+    const off = () => app.unmount();
     try {
       const leafId = nextLeaf;
       session.claimRestoredPty(leafId, 57);

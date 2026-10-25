@@ -498,10 +498,11 @@ impl Link {
     }
 
     /// How long a write the daemon would not take waits for its word that the
-    /// input stalled: the daemon's own input bound, and one connect bound
-    /// over it for the word to travel. Past it, the daemon hangs.
-    pub(crate) fn stall_wait(&self) -> Duration {
-        Duration::from_millis(self.bounds.input_timeout_ms.get()) + self.timeout()
+    /// input stalled: `theirs`, the input bound the running daemon says it
+    /// started with, and one connect bound over it for the word to travel.
+    /// Past it, the daemon hangs.
+    pub(crate) fn stall_wait(&self, theirs: Option<u64>) -> Duration {
+        stall_wait(theirs, self.bounds.input_timeout_ms.get(), self.timeout())
     }
 
     /// Every session the daemon holds, starting it first if none is running.
@@ -755,6 +756,22 @@ impl Link {
 /// older build of `program`: the same path, now a different file. A daemon
 /// started from another program entirely is left alone, and one that cannot
 /// move is kept.
+/// The stall wait for a daemon whose input bound is `theirs`. A daemon that
+/// does not say its bound keeps whatever it started with, which can differ
+/// from `declared`: that wait is a guess, and the log says so.
+fn stall_wait(theirs: Option<u64>, declared: u64, margin: Duration) -> Duration {
+    let bound = theirs.unwrap_or_else(|| {
+        log::warn!(
+            "terminal sessions: the running terminal service does not say how long it waits on \
+             a shell that takes no input, so a stalled paste waits on this app's own setting \
+             ({declared} ms); if the service started with a longer one, a stall can show the \
+             terminal as lost before the service says the input was dropped"
+        );
+        declared
+    });
+    Duration::from_millis(bound) + margin
+}
+
 fn handover_from(
     identity: &hylla_sessions::Identity,
     exe: &Path,
@@ -961,6 +978,51 @@ mod tests {
 
     fn ms(n: u64) -> NonZeroU64 {
         NonZeroU64::new(n).expect("nonzero")
+    }
+
+    /// The setting changed while the terminal service ran on with the bound it
+    /// started with: a stalled paste waits on the service's bound, never the
+    /// app's new one, so the service's word of the stall still arrives in time.
+    #[test]
+    fn a_stall_waits_on_the_input_bound_the_running_service_started_with() {
+        let shipped = hylla_settings::shipped_terminal_sessions().expect("shipped bounds");
+        let theirs = TerminalSessionBounds {
+            input_timeout_ms: ms(4333),
+            ..shipped
+        };
+        let ours = TerminalSessionBounds {
+            input_timeout_ms: ms(60_000),
+            connect_timeout_ms: ms(700),
+            ..shipped
+        };
+        let dir = tempfile::Builder::new().prefix("hl").tempdir().unwrap();
+        let running = Link::new(dir.path(), Ok(Some(theirs))).expect("the running service's link");
+        super::test_support::serve(&running.socket, theirs);
+        let app = Link::new(dir.path(), Ok(Some(ours))).expect("the app's link now");
+        let attached = open_shell(&app.socket, hylla_sessions::PROTOCOL, "s");
+
+        assert_eq!(attached.input_timeout_ms, Some(4333));
+        assert_eq!(
+            app.stall_wait(attached.input_timeout_ms),
+            Duration::from_millis(4333 + 700)
+        );
+    }
+
+    /// An older service that does not say its bound: the app's own setting is
+    /// used, and the log says the wait is a guess.
+    #[test]
+    fn a_service_that_does_not_say_its_input_bound_is_waited_on_by_the_setting_loudly() {
+        crate::modules::remote::log_capture::install();
+        assert_eq!(
+            stall_wait(None, 4321, Duration::from_millis(700)),
+            Duration::from_millis(4321 + 700)
+        );
+        let said = crate::modules::remote::log_capture::take_containing("(4321 ms)");
+        assert!(
+            said.iter()
+                .any(|line| line.starts_with("WARN") && line.contains("does not say how long")),
+            "{said:?}"
+        );
     }
 
     /// A daemon that accepts and then says nothing costs the app exactly the

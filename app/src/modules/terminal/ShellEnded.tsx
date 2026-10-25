@@ -132,8 +132,9 @@ export function ShellEnded({
   );
   const [reading, setReading] = React.useState(false);
   // The keyboard was on the cover: once it goes, the person types on into
-  // the terminal it gave back, never into the page's body. A cover leaving
-  // takes no blur with it, so the mark stands until focus lands elsewhere.
+  // the terminal it gave back, never into the page's body. The mark stands
+  // while the cover is taken away with the keyboard on it; the keyboard
+  // leaving a cover still shown, for anywhere or nowhere, clears it.
   const keyboardOnCover = React.useRef(false);
   const coverRef = React.useRef<HTMLDivElement>(null);
   const covered = notice !== null;
@@ -141,8 +142,21 @@ export function ShellEnded({
     const moved = (e: FocusEvent) => {
       keyboardOnCover.current = !!coverRef.current?.contains(e.target as Node);
     };
+    const left = (e: FocusEvent) => {
+      if (!coverRef.current?.contains(e.target as Node)) return;
+      // Once the leaving is done: a cover taken away has dropped its ref.
+      queueMicrotask(() => {
+        const cover = coverRef.current;
+        if (cover?.isConnected && !cover.contains(document.activeElement))
+          keyboardOnCover.current = false;
+      });
+    };
     document.addEventListener("focusin", moved);
-    return () => document.removeEventListener("focusin", moved);
+    document.addEventListener("focusout", left);
+    return () => {
+      document.removeEventListener("focusin", moved);
+      document.removeEventListener("focusout", left);
+    };
   }, []);
   React.useEffect(() => {
     // The focus it hands over lands outside the cover, which clears the mark.
