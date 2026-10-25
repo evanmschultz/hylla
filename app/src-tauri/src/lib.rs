@@ -2466,8 +2466,6 @@ pub fn run() {
             log::info!("{launch_line}");
             #[cfg(all(feature = "wdio", target_os = "macos"))]
             wdio_native::install(_app.handle());
-            #[cfg(all(feature = "wdio", target_os = "macos"))]
-            wdio_native::keep_parked_page_visible(_app.handle())?;
             // Here, after the log plugin, so each removal is logged; before
             // the catcher, so no drop of this run is ever old enough to go.
             #[cfg(target_os = "macos")]
@@ -2577,6 +2575,12 @@ pub fn run() {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                 forget_pairing_page(webview.app_handle(), webview.label());
                 quit_guard::page_gone(webview.label());
+                // A test build's parked windows, each one, stay visible to
+                // their pages; a page left hidden would run no spec right.
+                #[cfg(all(feature = "wdio", target_os = "macos"))]
+                if let Err(e) = wdio_native::keep_parked_page_visible(webview) {
+                    panic!("{e}");
+                }
             }
         })
         .manage(shell::ShellState::default())

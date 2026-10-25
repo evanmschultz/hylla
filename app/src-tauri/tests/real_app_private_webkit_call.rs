@@ -11,7 +11,10 @@ const SETTER: &[u8] = b"_setWindowOcclusionDetectionEnabled:";
 /// The setter's name is in the app binary exactly when the build is the macOS `wdio` one, so the
 /// same test proves the shipped build lacks it and that the search finds it where it is.
 #[test]
-#[cfg_attr(feature = "wdio", ignore = "the real-app tier runs it on the wdio binary")]
+#[cfg_attr(
+    feature = "wdio",
+    ignore = "the real-app tier runs it on the wdio binary"
+)]
 fn only_the_wdio_build_carries_the_private_occlusion_setter() {
     let bin = std::fs::read(env!("CARGO_BIN_EXE_hylla-app")).expect("read the app binary");
     let carried = bin.windows(SETTER.len()).any(|w| w == SETTER);

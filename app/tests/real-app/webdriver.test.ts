@@ -443,6 +443,51 @@ describe("navigation reacquisition", () => {
   });
 });
 
+// A window WebKit counts hidden paints no frame: its pixels show an earlier
+// page than the one the test just asserted on, a Settings window's as much as
+// the main one's.
+describe("a screenshot", () => {
+  const routes = (fetch: ReturnType<typeof wire>) =>
+    fetch.mock.calls.map(([url]) => String(url).slice(BASE.length));
+
+  it.each([
+    [{ visibility: "hidden" }, "hidden"],
+    [{ visibility: "visible", painted: false }, "no frame"],
+  ])("is refused, and never taken, while the page is not painting %#", async (seen) => {
+    const fetch = wire(reply(seen), reply("iVBORw0KGgo="));
+    const wd = await WebDriver.open(BASE);
+    const refused = await wd.screenshot().catch((e: unknown) => e);
+    expect((refused as Error).message).toBe(
+      `the window is not painting (${JSON.stringify(seen)}); a screenshot now would show a ` +
+        "stale frame. Uncover some of its window and re-run; never bring it to the front.",
+    );
+    expect(routes(fetch)).toEqual(["/session", `${SESSION}/execute/async`]);
+  });
+
+  it("is taken once the page has painted a frame", async () => {
+    const png = Buffer.from("fixture png");
+    const fetch = wire(
+      reply({ visibility: "visible" }),
+      reply(png.toString("base64")),
+    );
+    const wd = await WebDriver.open(BASE);
+    expect(await wd.screenshot()).toEqual(png);
+    // The page answers after its next frame, or says it painted none.
+    const { script } = JSON.parse(fetch.mock.calls[1][1].body);
+    expect(script).toMatch(
+      /requestAnimationFrame\(\(\) => done\(\{ visibility: document\.visibilityState \}\)\)/,
+    );
+    expect(script).toMatch(
+      /setTimeout\(\(\) => done\(\{ visibility: document\.visibilityState, painted: false \}\), 2000\)/,
+    );
+    expect(routes(fetch)).toEqual([
+      "/session",
+      `${SESSION}/execute/async`,
+      `${SESSION}/screenshot`,
+    ]);
+  });
+});
+
 describe("a poll's deadline", () => {
   async function expiry(check: () => Promise<null>): Promise<unknown> {
     vi.useFakeTimers();
