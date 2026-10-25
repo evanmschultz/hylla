@@ -490,8 +490,8 @@ jobs:
     # The browser tier (DL-676 item 3), on a pull request ONE WebKit project:
     # `webkit-1280x800` (DL-716 item 3, E2E_PR_PROJECT in xtask/src/ci_job.rs).
     # Chromium, the other WebKit sizes and the quiet-board and stale-list runs
-    # are the whole matrix, in e2e-full.yml: weekly, on dispatch, and before a
-    # release.
+    # are the whole matrix, in e2e-full.yml: every other night (DL-741), on
+    # dispatch, and before a release.
     # app/playwright.config.ts builds the devserver, seeds `fixtures/e2e-seed`
     # through the real language-server-first ingest and starts it with Vite, so
     # a green run is the real backend's. It runs when the map selects the e2e
