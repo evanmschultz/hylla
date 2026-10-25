@@ -28,6 +28,29 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{IngestDigestError, StorageError};
 
+/// Compact stored card facts for pinned board ordering, without discussion payloads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkCardFacts {
+    /// Stable card identity.
+    pub id: NodeId,
+    /// Caller-facing key.
+    pub key: String,
+    /// Explicit board column.
+    pub column: Option<String>,
+    /// Run-card column, only when a step edge supplies its meaning.
+    pub step_column: Option<String>,
+    /// Whether the card is archived.
+    pub archived: bool,
+    /// Whether the card is pinned.
+    pub pinned: bool,
+    /// Current row's opening snapshot.
+    pub current_start: Snapshot,
+    /// Earliest committed version of this identity through the pin.
+    pub first_start: Snapshot,
+    /// Latest current card or thread row's opening snapshot.
+    pub thread_latest: Snapshot,
+}
+
 /// Metadata about an artifact tracked by storage, separate from the graph
 /// content itself.
 ///
@@ -2674,6 +2697,55 @@ pub trait Storage: Send + Sync {
     /// Returns [`StorageError::NodeNotFound`] if no row matches — never a
     /// default-constructed node.
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError>;
+
+    /// Streams request question identities with no answer at the pin, without bodies.
+    fn work_pending_request_ids(
+        &self,
+        _scope: Scope,
+        _at: Snapshot,
+    ) -> BoxStream<'_, Result<NodeId, StorageError>> {
+        Box::pin(futures::stream::once(async {
+            Err(StorageError::WorkBoardReadUnsupported)
+        }))
+    }
+
+    /// Reads recipient-removal records on one card's pinned thread, without discussion bodies.
+    ///
+    /// # Errors
+    /// Invalid stored records, storage failure or unsupported projection.
+    async fn work_recipient_removals(
+        &self,
+        _scope: &Scope,
+        _card: &NodeId,
+        _at: Snapshot,
+    ) -> Result<Vec<Vec<String>>, StorageError> {
+        Err(StorageError::WorkBoardReadUnsupported)
+    }
+
+    /// Reads compact card ordering facts at one pin, with activity grouped per card.
+    ///
+    /// # Errors
+    /// Storage failure or an adapter without the compact projection.
+    async fn work_card_facts(
+        &self,
+        _scope: &Scope,
+        _at: Snapshot,
+    ) -> Result<Vec<WorkCardFacts>, StorageError> {
+        Err(StorageError::WorkBoardReadUnsupported)
+    }
+
+    /// Reads one identity at a temporal pin without hydrating unrelated payloads.
+    ///
+    /// # Errors
+    /// Missing identity at the pin, storage failure, or an unsupported adapter.
+    async fn get_node_at(
+        &self,
+        _scope: &Scope,
+        _id: &NodeId,
+        _at: Snapshot,
+    ) -> Result<Node, StorageError> {
+        Err(StorageError::NodeIdentityReadUnsupported)
+    }
 
     /// Streams every node matching `q`, cursor-drained by the adapter
     /// internally — this is the DEFAULT read shape (SPEC §1.1.22 NO SILENT

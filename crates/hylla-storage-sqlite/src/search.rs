@@ -268,10 +268,11 @@ impl SqliteStorage {
         // check never depends on a second COUNT(*) round trip — same
         // over-fetch pattern `reads.rs`'s `nodes_page` uses.
         let fetch_limit = i64::from(DEFAULT_SEARCH_LIMIT) + 1;
+        // FTS must drive the join so temporal indexes cannot repeat MATCH for each node.
         let sql = format!(
             "SELECT n.node_id, n.kind, n.name, -bm25(nodes_fts) AS relevance, n.veracity
              FROM nodes_fts
-             JOIN nodes n ON n.rowid = nodes_fts.rowid
+             CROSS JOIN nodes n ON n.rowid = nodes_fts.rowid
              WHERE {}
              ORDER BY relevance DESC
              LIMIT ? OFFSET ?",
