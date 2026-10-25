@@ -1040,19 +1040,20 @@ mod tests {
             ..hylla_settings::shipped_terminal_sessions().expect("shipped bounds")
         };
         let (link, _dir) = test_support::private_with(bounds);
-        for name in ["one", "two"] {
+        // Said with the first shell, then never again.
+        for (name, expected) in [("one", 1), ("two", 0), ("three", 0)] {
             let client = hylla_sessions::Client::open(&link.socket, &sh_open(name), link.timeout())
                 .expect("open");
             let mut writer = client.into_parts().expect("split").writer;
             link.bound_stall_wait(&mut writer, None);
             assert_eq!(writer.stall_wait(), Some(Duration::from_millis(4321 + 700)));
+            let said = crate::modules::remote::log_capture::take_containing("(4321 ms)");
+            let warned = said
+                .iter()
+                .filter(|line| line.starts_with("WARN") && line.contains("does not say how long"))
+                .count();
+            assert_eq!(warned, expected, "shell {name}: {said:?}");
         }
-        let said = crate::modules::remote::log_capture::take_containing("(4321 ms)");
-        let warned = said
-            .iter()
-            .filter(|line| line.starts_with("WARN") && line.contains("does not say how long"))
-            .count();
-        assert_eq!(warned, 1, "{said:?}");
     }
 
     fn sh_open(name: &str) -> Open {
