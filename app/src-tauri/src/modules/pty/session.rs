@@ -915,6 +915,8 @@ fn start_daemon_session(
         reader,
         writer,
     } = client.into_parts().map_err(|e| e.to_string())?;
+    let mut writer = writer;
+    writer.set_stall_wait(link.stall_wait());
     let sizes = drawn_at(&attached);
     let mut reload = reload_ring_bytes.map(ReplayRing::new);
     if let Some(ring) = &mut reload {

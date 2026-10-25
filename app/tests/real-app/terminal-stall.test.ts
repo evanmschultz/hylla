@@ -130,8 +130,12 @@ describe.skipIf(WEBDRIVER === undefined || SHOTS === undefined)(
     async function type(text: string, enter: boolean): Promise<void> {
       await wd.switchTo(main);
       const typed = await wd.run<boolean>(
-        `const ta = [...document.querySelectorAll('.xterm-helper-textarea')]
-           .find((t) => t.closest('.xterm')?.offsetParent !== null);
+        `// A tab out of sight is only hidden, so it still has an offsetParent.
+         const ta = [...document.querySelectorAll('.xterm-helper-textarea')]
+           .find((t) => {
+             const x = t.closest('.xterm');
+             return x?.offsetParent != null && getComputedStyle(x).visibility === 'visible';
+           });
          if (!ta) return false;
          ta.focus();
          ta.dispatchEvent(new InputEvent('input',
@@ -295,11 +299,24 @@ describe.skipIf(WEBDRIVER === undefined || SHOTS === undefined)(
       // Reached from the keyboard, as a person without a pointer does: from
       // the cover's detail, one AppKit Tab lands on its button.
       const focusedFrom = await wd.run<string>(
-        `const c = [...document.querySelectorAll('[data-testid="shell-ended"]')]
-           .find((e) => e.offsetParent !== null);
+        `// The cover in sight: a tab behind keeps its own, only hidden.
+         const c = [...document.querySelectorAll('[data-testid="shell-ended"]')]
+           .find((e) => e.offsetParent !== null && getComputedStyle(e).visibility === 'visible');
          const s = c?.querySelector('summary');
          s?.focus();
-         return document.activeElement === s ? 'detail' : String(document.activeElement?.outerHTML).slice(0, 80);`,
+         if (document.activeElement === s) return 'detail';
+         return JSON.stringify({
+           summary: !!s,
+           active: String(document.activeElement?.outerHTML).slice(0, 80),
+           pageFocused: document.hasFocus(),
+           visibility: document.visibilityState,
+           inert: s?.closest('[inert]')?.outerHTML.slice(0, 120) ?? null,
+           covers: [...document.querySelectorAll('[data-testid="shell-ended"]')].map((e) => ({
+             ended: e.getAttribute('data-ended'),
+             shown: getComputedStyle(e).visibility,
+             text: e.textContent?.slice(0, 120),
+           })),
+         });`,
       );
       expect(focusedFrom, "the cover's detail takes focus").toBe("detail");
       await wd.nativeInput(NATIVE_REPORT, {

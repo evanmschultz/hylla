@@ -2,6 +2,7 @@ import { Button } from "@/components/ui/button";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import * as React from "react";
 import { askShellsAgain, type EndedNotice } from "./lib/reattach";
+import { focusSlotOnShow } from "./lib/rendererPool";
 import {
   endedNotice,
   readKeptAgain,
@@ -130,19 +131,38 @@ export function ShellEnded({
     endedNotice(leafId),
   );
   const [reading, setReading] = React.useState(false);
+  // The keyboard was on the cover: once it goes, the person types on into
+  // the terminal it gave back, never into the page's body. A cover leaving
+  // takes no blur with it, so the mark stands until focus lands elsewhere.
+  const keyboardOnCover = React.useRef(false);
+  const coverRef = React.useRef<HTMLDivElement>(null);
+  const covered = notice !== null;
+  React.useEffect(() => {
+    const moved = (e: FocusEvent) => {
+      keyboardOnCover.current = !!coverRef.current?.contains(e.target as Node);
+    };
+    document.addEventListener("focusin", moved);
+    return () => document.removeEventListener("focusin", moved);
+  }, []);
+  React.useEffect(() => {
+    // The focus it hands over lands outside the cover, which clears the mark.
+    if (!covered && keyboardOnCover.current) focusSlotOnShow(leafId);
+  }, [covered, leafId]);
   if (notice === null) return null;
   return (
-    <ShellEndedCover
-      notice={notice}
-      onStart={() => void respawnSession(leafId)}
-      // Only the computer can read its own shells: the phone asks it to,
-      // through the link.
-      onTryAgain={() => {
-        setReading(true);
-        const read = isPhoneBuild() ? readKeptAgain() : askShellsAgain();
-        void read.finally(() => setReading(false));
-      }}
-      reading={reading}
-    />
+    <div ref={coverRef} className="contents">
+      <ShellEndedCover
+        notice={notice}
+        onStart={() => void respawnSession(leafId)}
+        // Only the computer can read its own shells: the phone asks it to,
+        // through the link.
+        onTryAgain={() => {
+          setReading(true);
+          const read = isPhoneBuild() ? readKeptAgain() : askShellsAgain();
+          void read.finally(() => setReading(false));
+        }}
+        reading={reading}
+      />
+    </div>
   );
 }

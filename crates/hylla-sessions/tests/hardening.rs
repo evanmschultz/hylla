@@ -325,9 +325,22 @@ fn a_stalled_input_drops_only_that_input_and_the_connection_keeps_its_shell() {
 /// writer; that must cost only the input, never the terminal.
 #[test]
 fn a_second_paste_blocked_behind_the_stall_still_drops_only_the_input() {
+    // Short enough that the blocked write gives up well before the daemon
+    // says the input stalled: a write call that moved some bytes returns, so
+    // the bound can run twice over before the write fails.
+    second_paste_blocked(INPUT_TIMEOUT / 4);
+}
+
+/// As above, at the app's own ratio of write bound to input timeout, where
+/// the write gives up about when the daemon says the input stalled.
+#[test]
+fn a_second_paste_at_the_apps_bounds_still_drops_only_the_input() {
+    second_paste_blocked(INPUT_TIMEOUT / 2);
+}
+
+fn second_paste_blocked(timeout: Duration) {
     let dir = socket_dir();
     let daemon = Daemon::start(&dir.path().join("s.sock"), None);
-    let timeout = INPUT_TIMEOUT / 2;
     let mut client = Client::open(&daemon.socket, &shell("main"), timeout).expect("open");
     let pid = client.attached().pid;
     let busy = INPUT_TIMEOUT * 3;
@@ -345,16 +358,18 @@ fn a_second_paste_blocked_behind_the_stall_still_drops_only_the_input() {
     let parts = client.into_parts().expect("split");
     let mut reader = parts.reader;
     let mut writer = parts.writer;
+    writer.set_stall_wait(INPUT_TIMEOUT * 2);
     let stalled_from = Instant::now();
 
     // Two pastes: the daemon takes the first whole and waits on the shell;
-    // the second waits in the socket and blocks this writer.
+    // the second, larger than any socket buffer, blocks this writer.
     let typing = thread::spawn(move || {
-        let sent = [
-            writer.send(&[b'a'; 64 * 1024]).map_err(|e| e.to_string()),
-            writer.send(&[b'b'; 64 * 1024]).map_err(|e| e.to_string()),
-        ];
-        (writer, sent)
+        let first = writer.send(&[b'a'; 64 * 1024]).map_err(|e| e.to_string());
+        let from = Instant::now();
+        let second = writer
+            .send(&vec![b'b'; 1024 * 1024])
+            .map_err(|e| e.to_string());
+        (writer, [first, second], from.elapsed())
     });
 
     let (tx, rx) = std::sync::mpsc::channel();
@@ -384,7 +399,12 @@ fn a_second_paste_blocked_behind_the_stall_still_drops_only_the_input() {
         .recv_timeout(busy + Duration::from_secs(10))
         .expect("no word within the busy spell and the input timeout");
     assert_eq!(first, Ok(1), "{first:?}");
-    let (mut writer, sent) = typing.join().expect("the typing thread");
+    let (mut writer, sent, blocked) = typing.join().expect("the typing thread");
+    // The case under test: the second paste held the writer past its bound.
+    assert!(
+        blocked >= timeout && sent[1].is_err(),
+        "the second paste never blocked the writer: {blocked:?}, {sent:?}"
+    );
     let wait = (busy + INPUT_TIMEOUT).saturating_sub(stalled_from.elapsed());
     thread::sleep(wait);
     writer.send(b"zq9x\n").expect("typing after the stall");
@@ -402,6 +422,99 @@ fn a_second_paste_blocked_behind_the_stall_still_drops_only_the_input() {
     assert_eq!(
         (again.attached().pid, again.attached().created),
         (pid, false)
+    );
+}
+
+/// The daemon this test spawned, stopped; it runs again however the test ends.
+struct Stopped(i32);
+
+impl Stopped {
+    fn stop(daemon: &Daemon) -> Self {
+        let pid = i32::try_from(daemon.child.id()).expect("pid");
+        // SAFETY: a signal to this test's own child, by the pid its handle holds.
+        assert_eq!(
+            unsafe { libc::kill(pid, libc::SIGSTOP) },
+            0,
+            "stop the daemon"
+        );
+        Self(pid)
+    }
+}
+
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        // SAFETY: as in `stop`; the daemon's own guard then kills and reaps it.
+        unsafe { libc::kill(self.0, libc::SIGCONT) };
+    }
+}
+
+/// A daemon that hangs says nothing and keeps the socket open: a writer it
+/// blocked must not leave the terminal dark. Past the declared wait for word
+/// of a stall, the connection ends and the reading half hears it.
+#[test]
+fn a_write_blocked_by_a_hung_daemon_ends_the_connection_after_the_stall_wait() {
+    let dir = socket_dir();
+    let daemon = Daemon::start(&dir.path().join("s.sock"), None);
+    let timeout = INPUT_TIMEOUT / 2;
+    let mut client = Client::open(&daemon.socket, &shell("main"), timeout).expect("open");
+    client.send(b"echo ra$((1+1))w\n").expect("send");
+    read_until(&mut client, "ra2w");
+    let parts = client.into_parts().expect("split");
+    let mut reader = parts.reader;
+    let mut writer = parts.writer;
+    let stall_wait = INPUT_TIMEOUT * 2;
+    writer.set_stall_wait(stall_wait);
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let heard = loop {
+            match reader.next_event() {
+                Ok(Event::Output(_)) => {}
+                other => break other,
+            }
+        };
+        let _ = tx.send(format!("{heard:?}"));
+    });
+    let hung = Stopped::stop(&daemon);
+    let from = Instant::now();
+    let sent = writer.send(&vec![b'a'; 1024 * 1024]);
+    assert!(sent.is_err(), "a hung daemon took a whole paste: {sent:?}");
+
+    let heard = rx
+        .recv_timeout(timeout + stall_wait + Duration::from_secs(5))
+        .expect("the connection never ended under a hung daemon");
+    assert!(heard.starts_with("Err("), "{heard}");
+    // Never before the wait: a daemon that only took its time would say so.
+    assert!(
+        from.elapsed() >= timeout + stall_wait,
+        "ended {:?} after the write, inside the wait: {heard}",
+        from.elapsed()
+    );
+    drop(hung);
+}
+
+/// A connection the app let go of stays gone: word of a stalled input that
+/// reaches it after the let-go must not attach it to the session again.
+#[test]
+fn a_stall_heard_after_the_connection_was_let_go_never_attaches_it_again() {
+    let dir = socket_dir();
+    let daemon = Daemon::start(&dir.path().join("s.sock"), None);
+    let timeout = Duration::from_millis(500);
+    let mut client = Client::open(&daemon.socket, &shell("main"), timeout).expect("open");
+    client
+        .send(b"stty raw -echo; echo ra$((1+1))w; sleep 30\n")
+        .expect("send");
+    read_until(&mut client, "ra2w");
+    client.send(&[b'a'; 64 * 1024]).expect("send the paste");
+    let parts = client.into_parts().expect("split");
+    let mut reader = parts.reader;
+    // The daemon gives up on the paste and says so while nobody reads.
+    thread::sleep(INPUT_TIMEOUT * 2);
+    parts.writer.disconnect().expect("let go");
+    let heard = reader.next_event();
+    assert!(
+        heard.is_err(),
+        "a connection let go of went on as {heard:?}"
     );
 }
 

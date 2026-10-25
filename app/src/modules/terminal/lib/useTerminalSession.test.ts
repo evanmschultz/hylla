@@ -1850,6 +1850,93 @@ describe("useTerminalSession desktop leaf", () => {
     }
   });
 
+  // A shell a person closed never comes back (DL-660 item 2): its pane goes,
+  // with no new shell and no restart command run in one.
+  it("a restored shell a person closed, whose reattach fails, closes its pane and starts none", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    ipc.answer = (cmd, args) => {
+      if (cmd === "pty_reattach")
+        throw new Error("pty_reattach: no session 57");
+      if (cmd === "pty_shells_read")
+        return { live: [], closed: [57], ended: "restart" };
+      return local(cmd, args);
+    };
+    const gone: number[] = [];
+    const off = session.subscribePtyGone((leaf) => gone.push(leaf));
+    try {
+      const leafId = nextLeaf;
+      session.claimRestoredPty(leafId, 57);
+      session.claimRestoreLaunch(leafId, "claude --continue");
+      await mount();
+      await waitFor(() => expect(gone).toEqual([leafId]));
+      await microtasks();
+      expect(ipc.commands()).not.toContain("pty_open");
+      expect(typed()).toEqual([]);
+      expect(statsOf(session, leafId)?.shellExited).toBe(true);
+      expect(warn).toHaveBeenCalledWith(
+        "[hylla] reattach failed, its shell was closed:",
+        expect.any(Error),
+      );
+      // A new shell asked for in the pane before it goes never runs the
+      // closed shell's restart command.
+      await session.respawnSession(leafId);
+      await microtasks();
+      expect(typed()).not.toContain("claude --continue\r");
+    } finally {
+      off();
+      warn.mockRestore();
+    }
+  });
+
+  // A spawn can fail for a moment (the service busy); one more try, never two
+  // shells, and a pane closed in between asks for none.
+  it("a shell that fails to open once is tried again once", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    let opens = 0;
+    ipc.answer = (cmd, args) => {
+      if (cmd === "pty_open" && ++opens === 1) throw "pty_open: busy";
+      return local(cmd, args);
+    };
+    try {
+      const { mod, leafId } = await mount();
+      await waitFor(() => expect(mod.leafIdForPty(41)).toBe(leafId));
+      expect(opens).toBe(2);
+      expect(error).toHaveBeenCalledWith(
+        "[hylla] openPty failed, retrying once:",
+        "pty_open: busy",
+      );
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("a pane closed while its shell's open waits to be tried again asks for none", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    let opens = 0;
+    let failed: () => void = () => {};
+    const first = new Promise<void>((r) => {
+      failed = r;
+    });
+    ipc.answer = (cmd, args) => {
+      if (cmd === "pty_open" && ++opens === 1) {
+        failed();
+        throw "pty_open: busy";
+      }
+      return local(cmd, args);
+    };
+    try {
+      const leafId = nextLeaf;
+      const hook = mount();
+      await first;
+      session.disposeSession(leafId);
+      await new Promise((r) => setTimeout(r, 400));
+      expect(opens).toBe(1);
+      await hook.catch(() => {});
+    } finally {
+      error.mockRestore();
+    }
+  });
+
   // A list that cannot say whether the shell runs is no licence for a second
   // one: the pane keeps the shell it named, in the desktop's words.
   it("a restored shell whose reattach fails and whose list cannot be read starts none", async () => {

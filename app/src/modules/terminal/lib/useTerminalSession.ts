@@ -654,8 +654,15 @@ function onAgentRunExited(ptyId: number): void {
 function typingRefusal(leafId: number, s: Session): string | null {
   if (s.replyMute > 0)
     return "it is redrawing its screen; try again in a moment";
-  if (s.spawnFailed && endedNotices.get(leafId)?.kind === "unread")
-    return "Hylla could not read whether its shell runs; press Enter in it to read again";
+  // Under a cover the grid takes no typing: the words point at the cover's
+  // own button and say what the cover says.
+  const cover = endedNotices.get(leafId);
+  if (cover?.kind === "unread" && cover.running)
+    return "Hylla could not connect to its shell, which is still running; use Try again on it";
+  if (cover?.kind === "unread")
+    return "Hylla could not read whether its shell runs; use Try again on it";
+  if (cover !== undefined)
+    return "its shell is not running; use Start a new shell on it";
   if (s.spawnFailed)
     return "its shell is not running; press Enter in it for a new shell";
   if (s.shellExited) return "its shell has ended";
@@ -1151,6 +1158,7 @@ async function openPtyWithRetry(
     if (
       e instanceof ShellGone ||
       e instanceof ShellNotHere ||
+      e instanceof ShellClosed ||
       e instanceof StartedOnDesktop ||
       e instanceof StartRefused
     )
@@ -1180,6 +1188,12 @@ function surfaceSpawnFailure(leafId: number, s: Session, e: unknown): void {
     // The pane's cover says why and offers a new shell; Enter does too.
     s.shellExited = true;
     s.spawnFailed = true;
+    return;
+  }
+  if (e instanceof ShellClosed) {
+    s.shellExited = true;
+    s.spawnFailed = true;
+    for (const cb of ptyGoneListeners) cb(leafId);
     return;
   }
   if (e instanceof ShellGone) {
@@ -1772,6 +1786,13 @@ class ShellNotHere extends Error {
   }
 }
 
+/** A restored leaf whose shell a person closed: its pane goes. */
+class ShellClosed extends Error {
+  constructor() {
+    super("its shell was closed");
+  }
+}
+
 /** Restored leaves' declared launch commands, not yet run. */
 const restoreLaunch = new Map<number, string>();
 
@@ -1899,6 +1920,13 @@ async function openPtyForSession(
       // runs, or a list that cannot say, keeps the pane on it with Try
       // again: a second shell beside it would run its restart command again.
       const shells = await readShellsAgain();
+      // A shell a person closed never comes back (DL-660 item 2): its pane
+      // goes, with no new shell to run its restart command in.
+      if (shells.kind === "read" && shells.closed.has(live)) {
+        console.warn("[hylla] reattach failed, its shell was closed:", e);
+        restoreLaunch.delete(leafId);
+        throw new ShellClosed();
+      }
       if (shells.kind !== "read" || shells.live.has(live)) {
         console.warn("[hylla] reattach failed, the shell it names kept:", e);
         const error = String(e).replace(/[\x00-\x1f\x7f]/g, " ");

@@ -497,6 +497,13 @@ impl Link {
         Duration::from_millis(self.bounds.connect_timeout_ms.get())
     }
 
+    /// How long a write the daemon would not take waits for its word that the
+    /// input stalled: the daemon's own input bound, and one connect bound
+    /// over it for the word to travel. Past it, the daemon hangs.
+    pub(crate) fn stall_wait(&self) -> Duration {
+        Duration::from_millis(self.bounds.input_timeout_ms.get()) + self.timeout()
+    }
+
     /// Every session the daemon holds, starting it first if none is running.
     pub(crate) fn list(&self) -> Result<Vec<Listed>, String> {
         self.ensure()?;

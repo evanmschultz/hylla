@@ -145,6 +145,98 @@ describe("a desktop pane whose shell ended with nobody closing it", () => {
     await waitFor(() => expect(ipc.commands()).toContain("pty_write"));
   });
 
+  /**
+   * Past the frames a grid coming on screen waits before it takes focus, so
+   * focus seen after this was put there by what the test did next.
+   */
+  const settled = async () => {
+    for (let i = 0; i < 4; i++)
+      await act(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+  };
+
+  // The cover's button had the keyboard: once the cover goes with it, typing
+  // goes on in the terminal, never on the page's body.
+  it.each([
+    ["ended", { kind: "ended", why: "stopped" }, "Start a new shell"],
+    [
+      "unread",
+      { kind: "unread", error: "no answer", running: true },
+      "Try again",
+    ],
+  ] as const)("gives the keyboard back to the terminal when its cover goes (%s)", async (_kind, notice, action) => {
+    const leafId = nextLeaf++;
+    session.claimEndedShell(leafId, notice);
+    await renderPane({ leafId });
+    await waitFor(() => expect(pool.getSlotForLeaf(leafId)).not.toBeNull());
+    await settled();
+    const button = screen.getByRole("button", { name: action });
+    button.focus();
+    expect(document.activeElement).toBe(button);
+
+    await act(() => session.respawnSession(leafId));
+    expect(screen.queryByTestId("shell-ended")).toBeNull();
+    await settled();
+    const host = pool.getSlotForLeaf(leafId)?.host;
+    expect(host?.contains(document.activeElement)).toBe(true);
+  });
+
+  // Control: a cover the keyboard never reached moves no focus as it goes,
+  // the first time or any time after.
+  it("leaves focus where it is when a cover the keyboard never reached goes", async () => {
+    const leafId = nextLeaf++;
+    session.claimEndedShell(leafId, { kind: "ended", why: "stopped" });
+    await renderPane({ leafId });
+    await waitFor(() => expect(pool.getSlotForLeaf(leafId)).not.toBeNull());
+    await settled();
+    const coverAgain = async () => {
+      act(() =>
+        session.claimEndedShell(leafId, { kind: "ended", why: "stopped" }),
+      );
+      await waitFor(() =>
+        expect(screen.getByTestId("shell-ended")).toBeTruthy(),
+      );
+      (document.activeElement as HTMLElement | null)?.blur();
+    };
+    const goes = async () => {
+      await act(() => session.respawnSession(leafId));
+      await settled();
+    };
+    const onTerminal = () =>
+      !!pool.getSlotForLeaf(leafId)?.host.contains(document.activeElement);
+
+    // jsdom lets the grid's mount-time focus into an inert subtree, which a
+    // browser refuses: the keyboard starts on the page.
+    (document.activeElement as HTMLElement | null)?.blur();
+    await goes();
+    expect(document.activeElement).toBe(document.body);
+    // Control: the keyboard on its button comes back to the terminal.
+    await coverAgain();
+    screen.getByRole("button", { name: "Start a new shell" }).focus();
+    await goes();
+    expect(onTerminal()).toBe(true);
+    // And a cover after that one, never reached, moves nothing either.
+    await coverAgain();
+    await goes();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  // Control: focus the person put somewhere else stays there.
+  it("leaves focus elsewhere where it is when its cover goes", async () => {
+    const leafId = nextLeaf++;
+    session.claimEndedShell(leafId, { kind: "ended", why: "stopped" });
+    const { container } = await renderPane({ leafId });
+    await waitFor(() => expect(pool.getSlotForLeaf(leafId)).not.toBeNull());
+    await settled();
+    const elsewhere = document.createElement("button");
+    container.appendChild(elsewhere);
+    elsewhere.focus();
+
+    await act(() => session.respawnSession(leafId));
+    expect(screen.queryByTestId("shell-ended")).toBeNull();
+    await settled();
+    expect(document.activeElement).toBe(elsewhere);
+  });
+
   // Control: a pane with its shell is seen.
   it("leaves a pane with a shell seen", async () => {
     const leafId = nextLeaf++;

@@ -186,6 +186,16 @@ struct Line {
     timeout: Duration,
     /// Why this connection can no longer carry input.
     broken: Option<Broken>,
+    /// How long a write that timed out waits for the daemon to say the input
+    /// stalled; `None` ends the connection at once.
+    stall_wait: Option<Duration>,
+    /// The connection was let go of: it is never attached again.
+    let_go: bool,
+    /// Counts the cuts left waiting on word of a stall, so a wait that ends
+    /// after the line was mended, or cut again, ends nothing.
+    cuts: u64,
+    /// A cut just left waiting, for the writer to time.
+    waiting: Option<Duration>,
 }
 
 /// Why a connection carries no more input.
@@ -215,15 +225,24 @@ impl Line {
             let error = classify(e, self.timeout);
             // A frame cut part way would have the daemon read the next one
             // from its middle, and nothing typed would reach the shell
-            // again. The connection ends instead: the reading half hears
-            // the end, and the terminal is said to be lost.
+            // again: no later write goes on this connection.
             self.broken = Some(Broken::Cut {
                 waited: self.timeout,
                 gone: matches!(error, ClientError::DaemonGone),
             });
-            // A socket the failed write found closed is ended already; the
-            // mark above refuses every later write either way, and the
-            // write's own error is the one that says what happened.
+            // A write the daemon is too busy to take is most often one behind
+            // an input the shell does not read, and the daemon says so: the
+            // reading half then attaches again and only the input is lost.
+            // A daemon that hangs says nothing, so the wait is bounded.
+            if let (ClientError::NoReply { .. }, Some(wait)) = (&error, self.stall_wait) {
+                self.cuts += 1;
+                self.waiting = Some(wait);
+                return error;
+            }
+            // Otherwise the connection ends: the reading half hears the end,
+            // and the terminal is said to be lost. A socket the failed write
+            // found closed is ended already, and the write's own error is the
+            // one that says what happened.
             let _ = self.stream.shutdown(Shutdown::Both);
             error
         })
@@ -309,6 +328,10 @@ impl Client {
             stream: conn.stream,
             timeout: conn.timeout,
             broken: None,
+            stall_wait: None,
+            let_go: false,
+            cuts: 0,
+            waiting: None,
         }));
         Ok(Self {
             attached,
@@ -488,6 +511,10 @@ impl Reader {
     }
 
     fn move_line(&mut self, line: &mut Line, deadline: Instant) -> Result<Vec<u8>, String> {
+        // Attaching again would take the session from whoever holds it now.
+        if line.let_go {
+            return Err("this connection was let go of".to_owned());
+        }
         // The old daemon reads until this side closes, and writes every
         // input it read to the shell before the new daemon takes the
         // terminal over.
@@ -580,21 +607,60 @@ pub struct Writer {
 
 impl Writer {
     pub fn send(&mut self, input: &[u8]) -> Result<(), ClientError> {
-        lock(&self.line).write(Tag::Input, input)
+        self.write(|line| line.write(Tag::Input, input))
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) -> Result<(), ClientError> {
-        lock(&self.line).write_json(Tag::Resize, &Resize { cols, rows })
+        self.write(|line| line.write_json(Tag::Resize, &Resize { cols, rows }))
     }
 
     /// Ends the shell; its exit reaches the reading half.
     pub fn close(&mut self) -> Result<(), ClientError> {
-        lock(&self.line).write(Tag::Close, &[])
+        self.write(|line| line.write(Tag::Close, &[]))
     }
 
-    /// Ends this connection only, both halves; the session keeps running.
+    fn write(
+        &self,
+        write: impl FnOnce(&mut Line) -> Result<(), ClientError>,
+    ) -> Result<(), ClientError> {
+        let mut line = lock(&self.line);
+        let written = write(&mut line);
+        if let Some(wait) = line.waiting.take() {
+            let cut = line.cuts;
+            let shared = self.line.clone();
+            // No word of a stall within the wait: the daemon hangs, and the
+            // connection ends as any cut one does, so the terminal is said to
+            // be lost rather than left dark.
+            let watch = thread::Builder::new()
+                .name("hylla-sessions-stall-wait".into())
+                .spawn(move || {
+                    thread::sleep(wait);
+                    let line = lock(&shared);
+                    if line.cuts == cut && line.broken.is_some() {
+                        // Ended already when the daemon closed it.
+                        let _ = line.stream.shutdown(Shutdown::Both);
+                    }
+                });
+            // No thread to time the wait: end the connection now.
+            if watch.is_err() {
+                let _ = line.stream.shutdown(Shutdown::Both);
+            }
+        }
+        written
+    }
+
+    /// How long a write that timed out waits for the daemon to say the input
+    /// stalled before the connection ends; unset, it ends at once.
+    pub fn set_stall_wait(&mut self, wait: Duration) {
+        lock(&self.line).stall_wait = Some(wait);
+    }
+
+    /// Ends this connection only, both halves, for good; the session keeps
+    /// running.
     pub fn disconnect(&self) -> io::Result<()> {
-        match lock(&self.line).stream.shutdown(Shutdown::Both) {
+        let mut line = lock(&self.line);
+        line.let_go = true;
+        match line.stream.shutdown(Shutdown::Both) {
             Err(e) if e.kind() != io::ErrorKind::NotConnected => Err(e),
             _ => Ok(()),
         }
@@ -773,6 +839,7 @@ fn unexpected(expected: Tag, got: Tag) -> ClientError {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read;
     use std::os::unix::net::UnixListener;
 
     use super::*;
@@ -801,6 +868,68 @@ mod tests {
             resumed,
             sizes: Vec::new(),
         }
+    }
+
+    /// Whether `peer`'s other end has ended: past what it already sent, the
+    /// end reads as nothing, while an open end has nothing to read yet.
+    fn ended(peer: &mut UnixStream) -> bool {
+        peer.set_nonblocking(true).unwrap();
+        let mut buf = vec![0; 64 * 1024];
+        loop {
+            match peer.read(&mut buf) {
+                Ok(0) => return true,
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return false,
+                Err(e) => panic!("{e}"),
+            }
+        }
+    }
+
+    /// The wait for word of a stall belongs to one cut: once the line was
+    /// mended and cut again, the first cut's wait ends nothing, and only the
+    /// second cut's wait ends the connection.
+    #[test]
+    fn a_stall_wait_from_an_earlier_cut_never_ends_a_later_one() {
+        let wait = Duration::from_millis(1000);
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        let line = Arc::new(Mutex::new(Line {
+            stream,
+            timeout: Duration::from_millis(20),
+            broken: None,
+            stall_wait: Some(wait),
+            let_go: false,
+            cuts: 0,
+            waiting: None,
+        }));
+        let mut writer = Writer { line: line.clone() };
+        let big = vec![b'a'; 1024 * 1024];
+        let first = Instant::now();
+        assert!(matches!(
+            writer.send(&big),
+            Err(ClientError::NoReply { .. })
+        ));
+        // As a rejoin mends it.
+        thread::sleep(wait / 2);
+        lock(&line).broken = None;
+        let second = Instant::now();
+        assert!(matches!(
+            writer.send(&big),
+            Err(ClientError::NoReply { .. })
+        ));
+
+        // Past the first cut's wait, inside the second's.
+        thread::sleep((first + wait + wait / 4).saturating_duration_since(Instant::now()));
+        assert!(second + wait > Instant::now(), "the check came too late");
+        assert!(!ended(&mut peer), "the first cut's wait ended the line");
+        // Past the second cut's wait.
+        thread::sleep((second + wait + wait / 4).saturating_duration_since(Instant::now()));
+        assert!(
+            ended(&mut peer),
+            "the second cut's wait never ended the line"
+        );
     }
 
     /// A refusal after attaching carries the daemon's reason to the app, which
