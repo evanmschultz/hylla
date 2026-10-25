@@ -8,9 +8,11 @@ Every root is under BOX with CASCADE_REAP_CONFINE_ROOT set.
 
 import atexit
 import contextlib
+import fcntl
 import io
 import json
 import os
+import plistlib
 import shlex
 import shutil
 import subprocess
@@ -399,7 +401,7 @@ def release_survives_a_broken_queue():
     lanes = queued(root)
     saved = lanes.end_dead_runs_leftovers
 
-    def broken(*_):
+    def broken(*_, **__):
         raise OSError(28, "fixture: no space left on device")
 
     lanes.end_dead_runs_leftovers = broken
@@ -437,6 +439,21 @@ def hook_release_survives_a_queue_entry_it_refuses():
         fail(f"the hook's release kept the test dir: {ran.stdout} {ran.stderr[-300:]}")
 
 
+def lane_bundle(root, job, program=None, ident="app.hylla.test.slot0", suffix=reap.TAURI):
+    """A real executable `program` (the app itself by default) in a lane app's bundle in `job`'s
+    build dir, whose Info.plist names `ident`; its path."""
+    app = os.path.join(root, reap.LANE_PREFIX + job + suffix, "debug", "bundle", "macos",
+                       f"Hylla Test {job}.app")
+    os.makedirs(os.path.join(app, "Contents"), exist_ok=True)
+    plist = os.path.join(app, "Contents", "Info.plist")
+    # Once a bundle has run, macOS refuses any write to it.
+    if not os.path.exists(plist):
+        with open(plist, "wb") as fh:
+            plistlib.dump({"CFBundleIdentifier": ident}, fh)
+    return compiled_sleeper(os.path.join(app, "Contents", "MacOS",
+                                         program or f"Hylla Test {job}"))
+
+
 def release_ends_orphans_from_the_jobs_build_dirs():
     """An app or daemon a stopped run left from the job's own build dirs, parented to launchd
     and holding no run's lease, is ended by the release; one from elsewhere is kept. While a run
@@ -444,7 +461,7 @@ def release_ends_orphans_from_the_jobs_build_dirs():
     root = new_root("orph")
     lt.ensure("orph", root)
     queued(root)
-    mine = orphaned(lane_binary(root, "orph"))
+    mine = orphaned(lane_bundle(root, "orph"))
     other = orphaned(compiled_sleeper(os.path.join(tempfile.mkdtemp(dir=BOX, prefix="else-"),
                                                    "Hylla Test orph")))
     if ppid_of(mine) != 1:
@@ -459,7 +476,7 @@ def release_ends_orphans_from_the_jobs_build_dirs():
     # Control: with a run of the job live, the same orphan is kept and the release says why.
     lanes = queued(root)
     lt.ensure("orph", root)
-    again = orphaned(lane_binary(root, "orph"))
+    again = orphaned(lane_bundle(root, "orph"))
     lease = lanes.queue_slot(root, 3)
     try:
         with lanes.queue_state(root) as state:
@@ -474,6 +491,188 @@ def release_ends_orphans_from_the_jobs_build_dirs():
         lease.close()
         with lanes.queue_state(root) as state:
             state["holders"] = []
+
+
+def orphan_pass_ends_only_lane_app_bundles():
+    """Only what `open` launched from the job's build dirs is the orphan pass's: a lane app's
+    bundle, by its test identifier, and the sessions daemon beside it. Anything else run from
+    there (a builder's backgrounded `hylla serve`), or a bundle of another identity, is kept."""
+    root = new_root("wide")
+    lt.ensure("wide", root)
+    queued(root)
+    # Every program is built before any runs: once a bundle has run, macOS refuses writes to it.
+    exes = [lane_bundle(root, "wide"), lane_bundle(root, "wide", program="hylla-sessions"),
+            compiled_sleeper(os.path.join(root, reap.LANE_PREFIX + "wide", "debug", "hylla")),
+            lane_bundle(root, "wide", ident="app.hylla.dev", suffix="-rel")]
+    app, beside, serve, dev = (orphaned(exe) for exe in exes)
+    rep = lt.release("wide", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    time.sleep(0.2)
+    if alive(app) or alive(beside):
+        fail(f"release left a lane app or its daemon from the build dirs running: {rep}")
+    if not alive(serve):
+        fail(f"release ended a non-bundle process run from the job's build dirs: {rep}")
+    if not alive(dev):
+        fail(f"release ended a bundle whose identifier is not a test app's: {rep}")
+    for pid in (serve, dev):
+        if alive(pid):
+            os.kill(pid, 9)
+
+
+def orphan_pass_follows_the_releases_refusals():
+    """Every kill path stops at release's own refusals, and the orphan pass does too: no minted
+    test dir, a foreign marker, and `--keep-sims` each leave the orphan running."""
+    root = new_root("refuse")
+    queued(root)
+    exe = lane_bundle(root, "refuse")
+
+    def kept(why, **kwargs):
+        orphan = orphaned(exe)
+        rep = lt.release("refuse", root, sim_runner=FakeSim([]), lsof=lsof_now, **kwargs)
+        if not alive(orphan):
+            return fail(f"the orphan pass ran {why}: {rep}")
+        os.kill(orphan, 9)
+
+    kept("for a job with no minted test dir")
+    path, _ = lt.ensure("refuse", root)
+    with open(os.path.join(path, lt.MARKER), "w", encoding="utf-8") as fh:
+        fh.write("someone-else\n")
+    kept("for a test dir with a foreign marker")
+    with open(os.path.join(path, lt.MARKER), "w", encoding="utf-8") as fh:
+        fh.write("refuse\n")
+    kept("under --keep-sims", keep_sims=True)
+
+
+def orphan_pass_holds_the_queue_lock():
+    """No run is admitted between the live check, the process listing and the TERM: all three
+    run in one hold of the queue's lock."""
+    root = new_root("race")
+    lt.ensure("race", root)
+    lanes = queued(root)
+    orphan = orphaned(lane_bundle(root, "race"))
+    unheld = []
+
+    def watched(name):
+        real = getattr(lt, name)
+
+        def call(*args, **kwargs):
+            with open(os.path.join(root, lanes.QUEUE_LOCK), "a+") as fh:
+                try:
+                    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    unheld.append(name)
+                    fcntl.flock(fh, fcntl.LOCK_UN)
+                except BlockingIOError:
+                    pass
+            return real(*args, **kwargs)
+        return real, call
+
+    saved = {}
+    for name in ("build_dir_orphans", "_term_all"):
+        saved[name], call = watched(name)
+        setattr(lt, name, call)
+    try:
+        rep = lt.release("race", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    finally:
+        for name, real in saved.items():
+            setattr(lt, name, real)
+    if unheld:
+        fail(f"{sorted(set(unheld))} ran without the queue's lock held: {rep}")
+    if alive(orphan):
+        fail(f"control: the orphan was not ended: {rep}")
+        os.kill(orphan, 9)
+
+
+def orphan_pass_never_resolves_other_processes_paths():
+    """A process's name outside the scratch root is never resolved: resolving touches paths in
+    privacy-protected folders, and a stale mount can hang."""
+    root = new_root("paths")
+    lt.ensure("paths", root)
+    seen = []
+    real = os.path.realpath
+
+    def recording(p, *args, **kwargs):
+        seen.append(str(p))
+        return real(p, *args, **kwargs)
+
+    os.path.realpath = recording
+    try:
+        lt.build_dir_orphans("paths", root, {"killed": [], "kept": [], "failed": [], "notes": []})
+    finally:
+        os.path.realpath = real
+    mine = (root, real(root))
+    outside = sorted({p for p in seen if not p.startswith(mine)})
+    if outside:
+        fail(f"the orphan pass resolved {len(outside)} path(s) outside the scratch root, "
+             f"e.g. {outside[:3]}")
+
+
+def orphan_pass_guards():
+    """The rest of the orphan pass's guards, each watched firing: a pid whose identity changed is
+    never signalled; a launchd process that holds a slot's lease is the dead-run pass's; the
+    protected dev-phone dir and a sibling job's dirs are never the job's; an old stored name
+    ending in a build suffix never reaches another job's dir."""
+    root = new_root("guard")
+    lt.ensure("guard", root)
+    lanes = queued(root)
+    victim = orphaned(compiled_sleeper(os.path.join(BOX, "guard-victim")))
+    report = {"killed": [], "kept": [], "failed": [], "notes": []}
+    if lt._term_all([(victim, ("Thu Jan  1 00:00:00 1970", "/bin/sleep"), "reused")], report) \
+            or not alive(victim):
+        fail(f"_term_all signalled a pid whose identity had changed: {report}")
+    os.kill(victim, 9)
+
+    lease = lanes.queue_slot(root, 2)
+    exe = lane_bundle(root, "guard")
+    try:
+        out = subprocess.run(["/bin/sh", "-c", f"{shlex.quote(exe)} </dev/null >/dev/null 2>&1 & "
+                              "echo $!"], capture_output=True, text=True, check=True, cwd=BOX,
+                             pass_fds=(lease.fileno(),))
+    finally:
+        lease.close()
+    leased = int(out.stdout.strip())
+    spawned.append(leased)
+    deadline = time.monotonic() + 5
+    while ppid_of(leased) != 1 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    sibling = orphaned(lane_bundle(root, "guard2"))
+    protected = orphaned(lane_bundle(root, "dev-phone"))
+    aliased = orphaned(lane_bundle(root, "guard", suffix="-rel"))
+    rep = lt.release("guard", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    if not alive(leased):
+        fail(f"the orphan pass ended a launchd process that holds a slot's lease: {rep}")
+    if not alive(sibling):
+        fail(f"the orphan pass ended a sibling job's bundle: {rep}")
+    if alive(aliased):
+        fail(f"control: the job's own -rel bundle was not ended: {rep}")
+    lt.ensure("dev-phone", root)
+    rep = lt.release("dev-phone", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    if not alive(protected):
+        fail(f"the orphan pass ended a bundle in the protected dev-phone dir: {rep}")
+    aliased = orphaned(lane_bundle(root, "guard", suffix="-rel"))
+    err = _raises(lambda: lt.release("guard-rel", root, sim_runner=FakeSim([]), lsof=lsof_now))
+    if not isinstance(err, lt.LaneTestError) or not alive(aliased):
+        fail(f"a name ending in a build suffix reached another job's dir: {err!r}")
+    for pid in (leased, sibling, protected, aliased):
+        if alive(pid):
+            os.kill(pid, 9)
+
+
+def identity_is_bounded():
+    """`identity` runs under the queue's lock, so a `ps` that hangs fails loud within its bound
+    rather than holding every run."""
+    hang = os.path.join(BOX, "hanging-ps")
+    with open(hang, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\nexec /bin/sleep 5\n")
+    os.chmod(hang, 0o755)
+    saved = lt.PS, getattr(lt, "PS_TIMEOUT_S", None)
+    lt.PS, lt.PS_TIMEOUT_S = hang, 0.3
+    start = time.monotonic()
+    try:
+        err = _raises(lambda: lt.identity(os.getpid()))
+    finally:
+        lt.PS, lt.PS_TIMEOUT_S = saved
+    took = time.monotonic() - start
+    if not isinstance(err, lt.LaneTestError) or took > 3:
+        fail(f"identity under a hanging ps gave {err!r} after {took:.1f}s")
 
 
 def daemon(exe, holding=None):
@@ -1603,6 +1802,10 @@ def main():
                  release_keeps_dead_run_results_apart, release_survives_a_broken_queue,
                  hook_release_survives_a_queue_entry_it_refuses,
                  release_ends_orphans_from_the_jobs_build_dirs,
+                 orphan_pass_ends_only_lane_app_bundles, orphan_pass_follows_the_releases_refusals,
+                 orphan_pass_holds_the_queue_lock,
+                 orphan_pass_never_resolves_other_processes_paths, orphan_pass_guards,
+                 identity_is_bounded,
                  shared_backend_daemon_stopped, home_only_in_a_dir_minted_with_one, sweep_unmarked_leftovers, library_orphans,
                  sweep_reports_orphans, orphans_recheck_at_delete,
                  app_slots_are_reused_never_shared, slot_state_orphans):

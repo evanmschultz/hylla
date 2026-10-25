@@ -46,6 +46,7 @@ are never read.
 
 import json
 import os
+import plistlib
 import re
 import shlex
 import shutil
@@ -96,6 +97,8 @@ TERM_GRACE_S = 10.0
 # a hook's) may lack the system admin dirs, and lsof lives in one of them.
 PS = "/bin/ps"
 LSOF = "/usr/sbin/lsof" if sys.platform == "darwin" else "/usr/bin/lsof"
+# The longest one `ps` of one process may take before it is an error.
+PS_TIMEOUT_S = 10.0
 
 
 class LaneTestError(RuntimeError):
@@ -384,12 +387,21 @@ def refusal(path, job, root):
     return None
 
 
+def _ps(*args):
+    """`ps` with `args`, bounded by PS_TIMEOUT_S: a release can call it under the run queue's lock."""
+    try:
+        return subprocess.run([PS, *args], capture_output=True, text=True, timeout=PS_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise LaneTestError(f"cannot read process {args[-1]}: {PS}: {e}") from None
+
+
 def identity(pid):
     """(start, executable) `ps` reports for `pid`, or None when no such process, a zombie, or one
-    past exit and not yet a zombie (macOS: `<defunct>`, state E)."""
-    start = subprocess.run([PS, "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True)
-    comm = subprocess.run([PS, "-o", "comm=", "-p", str(pid)], capture_output=True, text=True)
-    stat = subprocess.run([PS, "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    past exit and not yet a zombie (macOS: `<defunct>`, state E). A `ps` that cannot run, or
+    outlasts PS_TIMEOUT_S, is a LaneTestError, never a guess."""
+    start = _ps("-o", "lstart=", "-p", str(pid))
+    comm = _ps("-o", "comm=", "-p", str(pid))
+    stat = _ps("-o", "stat=", "-p", str(pid))
     if start.returncode or comm.returncode or not start.stdout.strip():
         return None
     if stat.stdout.strip().startswith(("Z", "E")) or comm.stdout.strip() == "<defunct>":
@@ -921,17 +933,49 @@ def lease_leftovers(job, lock, root, report):
     return targets
 
 
-def build_dir_orphans(job, root, report):
-    """The `(pid, identity, label)` of every process parented to launchd that runs from the
-    job's own build dirs and holds no run slot's lease.
+TEST_BUNDLE_ID_PREFIX = "app.hylla.test."
 
-    WHY: an app `open` launched from a lane's build dirs (a gate's lane app, a test's app) is
-    parented to launchd and inherits no lease, so a run stopped under it leaves it running with
-    nothing that names it. Holding a lease means a run still owns it, or the dead-run pass does."""
+
+def _test_bundle(exe, builds):
+    """The `.app` bundle in one of `builds` whose own program dir holds `exe`, when that bundle's
+    Info.plist names a lane test app's identifier; else None. Reads only inside `builds`."""
+    for d in builds:
+        if not exe.startswith(d + os.sep):
+            continue
+        parts = exe[len(d) + 1:].split(os.sep)
+        if len(parts) < 4 or parts[-3:-1] != ["Contents", "MacOS"] or not parts[-4].endswith(".app"):
+            return None
+        bundle = os.path.join(d, *parts[:-3])
+        try:
+            with open(os.path.join(bundle, "Contents", "Info.plist"), "rb") as fh:
+                ident = plistlib.load(fh).get("CFBundleIdentifier")
+        except (OSError, plistlib.InvalidFileException, AttributeError):
+            return None
+        return bundle if isinstance(ident, str) and ident.startswith(TEST_BUNDLE_ID_PREFIX) else None
+    return None
+
+
+def build_dir_orphans(job, root, report):
+    """The `(pid, identity, label)` of every process parented to launchd that runs from a lane
+    test app's bundle in the job's own build dirs (`_test_bundle`) and holds no run slot's lease:
+    the app, and the sessions daemon it starts beside its own program.
+
+    WHY: a lane app `open` launched from a lane's build dirs (a gate's lane app) is parented to
+    launchd and inherits no lease, so a run stopped under it leaves it, and its daemon, running
+    with nothing that names them. Holding a lease means a run still owns it, or the dead-run pass
+    does. WHY a test bundle only: anything else run from the build dirs (a builder's backgrounded
+    `hylla serve`, a test's daemon) may be in use, and only a bundle `open` launched is known to
+    be a launch that outlived its run. The Tauri suites' apps run from the shared
+    `hylla-test-apps` dir, never a lane's build dirs, so this pass never covers them.
+    WHY the raw name is matched first: resolving every process's name would touch paths in
+    privacy-protected folders, and a stale mount can hang; only a name already inside the
+    scratch root is read further."""
     builds = _lane_build_dirs(job, root)
+    raw = [os.path.join(root, reap.LANE_PREFIX + job + s) for s in reap.LANE_BUILD_SUFFIXES]
+    named = tuple(d + os.sep for d in builds + raw)
     try:
         listed = subprocess.run([PS, "-axo", "pid=,ppid=,comm="], capture_output=True, text=True,
-                                timeout=10)
+                                timeout=PS_TIMEOUT_S)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise LaneTestError(f"cannot list processes: {PS}: {e}") from None
     if listed.returncode:
@@ -943,8 +987,7 @@ def build_dir_orphans(job, root, report):
             continue
         pid = int(parts[0])
         # The name narrows the list cheaply; the file it runs is what decides.
-        if pid == os.getpid() or not any(os.path.realpath(parts[2]).startswith(d + os.sep)
-                                         for d in builds):
+        if pid == os.getpid() or not parts[2].startswith(named):
             continue
         now = identity(pid)
         if now is None:
@@ -952,6 +995,9 @@ def build_dir_orphans(job, root, report):
         label = f"pid {pid} (orphan of {job}'s build dirs, {os.path.basename(now[1])})"
         exe = _readable_exe(pid, label, report)
         if exe is None or not any(exe.startswith(d + os.sep) for d in builds):
+            continue
+        if _test_bundle(exe, builds) is None:
+            report["kept"].append((label, f"runs from {exe}, not a lane test app's bundle"))
             continue
         if _holds_a_lease(pid):
             continue
@@ -970,11 +1016,12 @@ def _holds_a_lease(pid):
                for line in result.stdout.splitlines())
 
 
-def _end_leftovers(job, root, report, dry_run):
+def _end_leftovers(job, root, report, dry_run, orphans):
     """What the job's ended runs left behind, ended into `report["leftovers"]`: what still holds
-    a dead run's slot (`lanes.end_dead_runs_leftovers`), then, unless a run of the job lives,
-    every orphan of its build dirs (`build_dir_orphans`). Here, so every release path (the
-    command, the owner hook, land, reap, focus) does it.
+    a dead run's slot, then, when `orphans` and no run of the job lives, every orphan of its
+    build dirs (`build_dir_orphans`), all in one hold of the queue's lock
+    (`lanes.end_dead_runs_leftovers`). Here, so every release path (the command, the owner hook,
+    land, reap, focus) does it.
 
     WHY its own section: these processes are not the job's recorded ones, so they never decide
     whether the release keeps the test dir or fails. WHY every Exception is caught, by no class:
@@ -987,13 +1034,14 @@ def _end_leftovers(job, root, report, dry_run):
         return
     try:
         import lanes  # noqa: PLC0415 - lanes imports this module, so only once it is loaded
-        done = lanes.end_dead_runs_leftovers(job, root, lambda _: None)
+        done = lanes.end_dead_runs_leftovers(job, root, lambda _: None, orphans=orphans)
         for key in ("killed", "kept", "failed"):
             left[key] += done[key]
-        if done["live"]:
+        if not orphans:
+            left["notes"].append(f"orphans of {job}'s build dirs not checked: no minted test "
+                                 "dir, a recorded process not stopped, or the simulators kept")
+        elif done["live"]:
             left["notes"].append(f"a run of {job} is live: its build dirs' orphans left to it")
-            return
-        _term_all(build_dir_orphans(job, root, left), left)
     except Exception as e:  # noqa: BLE001 - see the docstring
         left["failed"].append((f"leftovers of {job}", f"{type(e).__name__}: {e}"))
 
@@ -1089,8 +1137,11 @@ def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None
             except LaneTestError as e:
                 report["kept"].append((path, str(e)))
                 minted = False
-    # After the recorded processes, which a record proves more strongly than this pass can.
-    _end_leftovers(job, root, report, dry_run)
+    # After the recorded processes, which a record proves more strongly than this pass can. The
+    # orphan pass stops where every other kill path here does: an unminted or foreign dir, a
+    # recorded process that did not stop, or a release that keeps the simulators.
+    _end_leftovers(job, root, report, dry_run,
+                   orphans=minted and not report["failed"] and not keep_sims)
     taken = lsof or reap.lsof_snapshot
     snapshot = taken if spare is None else (lambda: _without_pid(taken(), spare))
     if keep_sims:

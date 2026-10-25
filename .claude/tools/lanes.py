@@ -4940,21 +4940,36 @@ def _run_gone(root, holder):
     return _gone(command["pid"], command["identity"])
 
 
-def end_dead_runs_leftovers(job, root, out):
-    """End what the job's own build dirs left holding the slots of its ended runs (`_run_gone`),
-    then drop the free slots. Returns {"killed", "kept", "failed", "live"}: `live` when a run of
-    the job still holds a slot.
+@contextlib.contextmanager
+def _queue_held(root):
+    """The run queue's state under its lock, or None, still under the lock, when no queue was
+    ever written: then nothing holds a slot, and no run is admitted until the lock is let go."""
+    if os.path.exists(os.path.join(root, QUEUE_STATE)):
+        with queue_state(root) as state:
+            yield state
+        return
+    with open(os.path.join(root, QUEUE_LOCK), "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield None
 
-    WHY under the queue lock throughout: no run is admitted meanwhile, so none can take a slot
-    this pass frees and lose its own processes to the same pass. A slot free already is skipped.
+
+def end_dead_runs_leftovers(job, root, out, orphans=False):
+    """End what the job's own build dirs left holding the slots of its ended runs (`_run_gone`),
+    then drop the free slots; with `orphans`, and no run of the job live, end its build dirs'
+    orphans too (`lanetest.build_dir_orphans`). Returns {"killed", "kept", "failed", "live"}:
+    `live` when a run of the job still holds a slot.
+
+    WHY under the queue lock throughout, the live check, the listing and the TERM alike: no run
+    is admitted meanwhile, so none can take a slot this pass frees, or launch an app the listing
+    then finds, and lose its own processes to the same pass. A slot free already is skipped.
     Every leftover is signalled first and waited for together (`lanetest._term_all`), so the
     lock is held about one grace, never one per leftover."""
     report = {"killed": [], "kept": [], "failed": [], "live": False}
-    if not os.path.exists(os.path.join(root, QUEUE_STATE)):
+    if not orphans and not os.path.exists(os.path.join(root, QUEUE_STATE)):
         return report
-    with queue_state(root) as state:
+    with _queue_held(root) as state:
         targets = []
-        for holder in [h for h in state["holders"] if h["job"] == job]:
+        for holder in [h for h in (state or {"holders": []})["holders"] if h["job"] == job]:
             probe = queue_slot(root, holder["slot"])
             if probe is not None:
                 probe.close()
@@ -4967,8 +4982,15 @@ def end_dead_runs_leftovers(job, root, out):
                 targets += lanetest.lease_leftovers(job, lock, root, report)
             except Exception as e:  # noqa: BLE001 - one unreadable slot never stops the rest
                 report["failed"].append((lock, f"{type(e).__name__}: {e}"))
+        if orphans and not report["live"]:
+            try:
+                targets += lanetest.build_dir_orphans(job, root, report)
+            except Exception as e:  # noqa: BLE001 - the slots' leftovers are still ended
+                report["failed"].append((f"orphans of {job}'s build dirs",
+                                         f"{type(e).__name__}: {e}"))
         lanetest._term_all(targets, report)
-        queue_prune(state, root)
+        if state is not None:
+            queue_prune(state, root)
     for label in report["killed"]:
         out(f"run {job}: ended {label}")
     for label, why in report["kept"]:
