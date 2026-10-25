@@ -1982,6 +1982,14 @@ where
                     )
                     .await?,
             );
+            if let Some(session) = lease.as_ref() {
+                tracing::info!(
+                    artifact = %artifact,
+                    server_pids = ?session.server_pids(),
+                    reused = session.reused(),
+                    "ingest language-server lease"
+                );
+            }
             phase.finish(detected.len());
         }
 
