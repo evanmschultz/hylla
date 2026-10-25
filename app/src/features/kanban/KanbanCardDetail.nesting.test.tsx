@@ -194,6 +194,66 @@ describe("putting a card under another", () => {
     ]);
   });
 
+  // The board has not read either change yet: the card shows both, its new
+  // parent kept through the move made right after.
+  it("keeps a new parent shown through a move made before the board reads it", async () => {
+    const a = card("a", "ready");
+    const other = card("other", "ready");
+    desktop.hylla_card_reparent = () => ({
+      card_id: a.id,
+      version: "a-v2",
+      column: "ready",
+      archived: false,
+    });
+    desktop.hylla_card_move = () => ({
+      card_id: a.id,
+      version: "a-v3",
+      column: "done",
+      archived: false,
+    });
+    open(a, [a, other]);
+    fireEvent.click(
+      within(await menu()).getByRole("menuitem", { name: "Put under a card…" }),
+    );
+    const pick = await screen.findByTestId("kanban-card-parent-pick");
+    fireEvent.click(within(pick).getByRole("button", { name: /Card other/ }));
+    await waitFor(() =>
+      expect(description("Card a")).toBe("In Ready · under “Card other”"),
+    );
+    fireEvent.click(
+      within(await menu()).getByRole("menuitem", {
+        name: "Move right to Done",
+      }),
+    );
+    await waitFor(() =>
+      expect(description("Card a")).toBe("In Done · under “Card other”"),
+    );
+    expect(sent.map((s) => s.args)).toEqual([
+      { request: { card_id: a.id, card_version: "a-v1", parent_id: other.id } },
+      { request: { card_id: a.id, card_version: "a-v2", column: "done" } },
+    ]);
+  });
+
+  it("keeps its parent shown when it moves column", async () => {
+    const p = card("p", "ready");
+    const kid = card("kid", "ready", "p");
+    desktop.hylla_card_move = () => ({
+      card_id: kid.id,
+      version: "kid-v2",
+      column: "done",
+      archived: false,
+    });
+    open(kid, [p, kid]);
+    fireEvent.click(
+      within(await menu()).getByRole("menuitem", {
+        name: "Move right to Done",
+      }),
+    );
+    await waitFor(() =>
+      expect(description("Card kid")).toBe("In Done · under “Card p”"),
+    );
+  });
+
   it("shows a refusal in an alert with the desktop's words, and keeps the card as it was", async () => {
     const a = card("a", "ready");
     const b = card("b", "ready");

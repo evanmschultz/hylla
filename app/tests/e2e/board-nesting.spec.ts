@@ -528,6 +528,14 @@ test.describe("sub-cards under stress (live devserver)", () => {
     await expect
       .poll(() => thread.textContent(), { timeout: 30_000 })
       .toContain(`Taken out from under “${p.title}”`);
+    // The board behind the open card stays drawn. It shows the kid as a card
+    // of its own once it has the take-out.
+    const underP = page.locator(
+      `[data-board-tile="${p.id}"] [data-sub-card-id="${kid.id}"]`,
+    );
+    const own = page.locator(`[data-board-card-id="${kid.id}"]`);
+    await expect(own).toHaveCount(1, { timeout: 30_000 });
+    await expect(underP).toHaveCount(0);
     for (const h of held) {
       const landed = page.waitForResponse(
         (r) => r.url() === h.route.request().url(),
@@ -535,6 +543,16 @@ test.describe("sub-cards under stress (live devserver)", () => {
       await h.route.fulfill({ response: h.answer });
       await landed;
     }
+    // Two frames: the page has read the late answer and drawn what it chose.
+    // Read once, never retried: the older read must not put the kid back.
+    await page.evaluate(
+      () =>
+        new Promise<void>((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => done())),
+        ),
+    );
+    expect(await underP.count()).toBe(0);
+    expect(await own.count()).toBe(1);
     await attach(q);
     await expect(page.getByTestId("kanban-card-actions-error")).toHaveCount(0);
     await page.unrouteAll({ behavior: "ignoreErrors" });
