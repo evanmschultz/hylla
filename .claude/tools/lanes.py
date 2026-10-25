@@ -4856,9 +4856,10 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                 history_write(root, row)
             raise
         result = result if result >= 0 else 128 - result
-        end_leftovers(job, slot.name, root, out)
         row.update(ended_at=_stamp(wall()), exit=result)
         history_write(root, row)
+        # After the row: the command's exit is recorded and returned whatever ending them meets.
+        end_leftovers(job, slot.name, root, out)
         return result
     finally:
         if slot is not None:
@@ -4868,14 +4869,15 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
             queue_prune(state, root)
 
 
-def end_leftovers(job, lock, root, out, skip=()):
+def end_leftovers(job, lock, root, out):
     """End what the job's own build dirs left holding run-slot lock `lock` after its run, saying
-    each one ended or kept (`lanetest.stop_lease_leftovers`); the report."""
+    each one ended or kept (`lanetest.stop_lease_leftovers`); the report. A failure is said and
+    reported, never raised: the run's own exit stands."""
     report = {"killed": [], "kept": [], "failed": []}
     try:
-        lanetest.stop_lease_leftovers(job, lock, root, report, skip=skip)
-    except lanetest.LaneTestError as e:
-        report["failed"].append((lock, str(e)))
+        lanetest.stop_lease_leftovers(job, lock, root, report)
+    except Exception as e:  # noqa: BLE001 - see the docstring; an interrupt still propagates
+        report["failed"].append((lock, f"{type(e).__name__}: {e}"))
     for label in report["killed"]:
         out(f"run {job}: ended {label}")
     for label, why in report["kept"]:
@@ -4885,16 +4887,73 @@ def end_leftovers(job, lock, root, out, skip=()):
     return report
 
 
+def slot_command_path(root, slot):
+    """Where a run records the command it started in `slot`: beside the slot's lock, never in the
+    queue state, whose strict entries every older runner still checks."""
+    return os.path.join(root, f".hylla-run-slot-{slot}.command")
+
+
+def record_slot_command(root, slot, pid):
+    """Write which process is the command `slot`'s run started, by pid and identity."""
+    now = lanetest.identity(pid)
+    if now is None:
+        return
+    path = slot_command_path(root, slot)
+    with tempfile.NamedTemporaryFile(mode="w", dir=root, prefix=".run-command-",
+                                     delete=False) as fh:
+        json.dump({"pid": pid, "identity": list(now)}, fh)
+        temporary = fh.name
+    os.replace(temporary, path)
+
+
+def _gone(pid, identity):
+    """Whether the process recorded as `pid` with `identity` has ended. A process that exists but
+    cannot be read counts as running: a wrong "gone" would end a live run's processes."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    now = lanetest.identity(pid)
+    return now is not None and now != tuple(identity)
+
+
+def _run_gone(root, holder):
+    """Whether the run holding `holder`'s slot has ended: its wrapper AND the command it started.
+    A killed wrapper's command keeps its slot on purpose, and a slot with no command record (an
+    older runner's) is never judged gone."""
+    if not _gone(holder["pid"], holder["identity"]):
+        return False
+    try:
+        with open(slot_command_path(root, holder["slot"])) as fh:
+            command = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(command, dict) or type(command.get("pid")) is not int \
+            or not isinstance(command.get("identity"), list):
+        return False
+    return _gone(command["pid"], command["identity"])
+
+
 def end_dead_runs_leftovers(job, root, out):
-    """For each run slot the job's queue entries hold whose `lanes.py run` wrapper is gone, end
-    what its build dirs left holding the lease (`end_leftovers`), then drop the free slots; the
-    reports. A live run's slot is never touched: its wrapper ends its own."""
+    """For each run slot of the job whose run has ended (`_run_gone`), end what the job's build
+    dirs left holding the lease (`end_leftovers`), then drop the free slots; the reports.
+
+    WHY under the queue lock throughout: no run is admitted meanwhile, so none can take a slot
+    this pass frees and lose its own processes to the same pass. A slot free already is skipped."""
+    if not os.path.exists(os.path.join(root, QUEUE_STATE)):
+        return []
+    reports = []
     with queue_state(root) as state:
-        dead = [h for h in state["holders"] if h["job"] == job
-                and lanetest.identity(h["pid"]) != tuple(h["identity"])]
-    reports = [end_leftovers(job, os.path.join(root, f".hylla-run-slot-{h['slot']}.lock"), root,
-                             out) for h in dead]
-    with queue_state(root) as state:
+        for holder in [h for h in state["holders"] if h["job"] == job]:
+            probe = queue_slot(root, holder["slot"])
+            if probe is not None:
+                probe.close()
+                continue
+            if _run_gone(root, holder):
+                reports.append(end_leftovers(
+                    job, os.path.join(root, f".hylla-run-slot-{holder['slot']}.lock"), root, out))
         queue_prune(state, root)
     return reports
 
@@ -4917,6 +4976,8 @@ def _held_run(job, command, cwd, env, root, slot, row, boots, load, sleep, clock
             row.update(ended_at=_stamp(wall()), exit=f"not started: {e.strerror}")
             history_write(root, row)
             raise LaneError(f"run {job}: cannot start command ({e.strerror})") from None
+        # A release judges the run ended only once this command is gone too.
+        record_slot_command(root, row["slot"], child.pid)
         try:
             while True:
                 peaks = (row["peak_load1"], row["peak_load5"], row["peak_procs"])
@@ -5353,8 +5414,7 @@ def main(argv):
     if args.cmd == "release":
         report = lanetest.release(args.job, keep_sims=args.keep_sims)
         print(lanetest.format_release(report) or f"nothing recorded for {args.job}")
-        leftovers = end_dead_runs_leftovers(args.job, reap._root(None), print)
-        return 1 if report["failed"] or any(r["failed"] for r in leftovers) else 0
+        return 1 if report["failed"] else 0
     return 2
 
 

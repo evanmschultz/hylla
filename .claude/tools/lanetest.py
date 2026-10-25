@@ -173,16 +173,21 @@ LANE_JOB_MAX = 60
 SLOT_TAIL = re.compile(r"slot([1-9][0-9]{0,3})")
 
 
+# A job's build dirs are its name plus each of these; a job named with one would own another
+# job's dir (`foo` + `-rel` is job `foo-rel`'s main one).
+BUILD_SUFFIXES = tuple(s for s in reap.LANE_BUILD_SUFFIXES if s)
+
+
 def valid_job(job):
     return (isinstance(job, str) and len(job) <= LANE_JOB_MAX and bool(LANE_JOB.fullmatch(job))
-            and not job.endswith(reap.TAURI) and not SLOT_TAIL.fullmatch(job))
+            and not job.endswith(BUILD_SUFFIXES) and not SLOT_TAIL.fullmatch(job))
 
 
 def check_job(job):
     if not valid_job(job):
         raise LaneTestError(f"job {job!r} must be lowercase [a-z0-9] words joined by single dashes "
-                            f"(at most {LANE_JOB_MAX} chars, not ending -tauri, not slot<n>): its "
-                            "test and build dirs must carry it verbatim")
+                            f"(at most {LANE_JOB_MAX} chars, not ending {', '.join(BUILD_SUFFIXES)}, "
+                            "not slot<n>): its test and build dirs must carry it verbatim")
     reap._check_id("lane", job)
     return job
 
@@ -379,6 +384,26 @@ def identity(pid):
     if stat.stdout.strip().startswith(("Z", "E")) or comm.stdout.strip() == "<defunct>":
         return None
     return (start.stdout.strip(), comm.stdout.strip())
+
+
+def executable(pid):
+    """The file `pid` runs, resolved, as `lsof` lists its program text; None when it has none.
+
+    WHY not `ps -o comm=`: that is the name the process gives itself (argv[0]), which any process
+    can set to a path inside a build dir, or away from one, and a relative one would resolve
+    against our own folder."""
+    try:
+        result = subprocess.run([LSOF, "-a", "-p", str(pid), "-d", "txt", "-Fn"],
+                                capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise LaneTestError(f"cannot read what pid {pid} runs: {LSOF}: {e}") from None
+    if result.returncode not in (0, 1) or (result.returncode == 1 and result.stderr.strip()):
+        raise LaneTestError(f"cannot read what pid {pid} runs: {result.stderr.strip()}")
+    # The program comes first among the text rows, before the libraries it maps.
+    for line in result.stdout.splitlines():
+        if line.startswith("n/"):
+            return os.path.realpath(line[1:])
+    return None
 
 
 def records(path):
@@ -778,8 +803,8 @@ def _stop_strays(job, path, root, text, report, dry_run, skip=()):
         now = identity(pid) if pid > 1 and pid != os.getpid() else None
         if now is None:
             continue
-        exe = os.path.realpath(now[1])
-        if not any(exe.startswith(d + os.sep) for d in builds):
+        exe = executable(pid)
+        if exe is None or not any(exe.startswith(d + os.sep) for d in builds):
             continue
         label = f"pid {pid} (unrecorded, {os.path.basename(exe)})"
         if dry_run:
@@ -816,12 +841,13 @@ def lease_holders(lock):
         result = subprocess.run([LSOF, "-t", lock], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise LaneTestError(f"cannot list the holders of {lock}: {LSOF}: {e}") from None
-    if result.returncode not in (0, 1):
+    # Exit 1 is also lsof's "nothing holds it"; only a message on stderr makes it a failure.
+    if result.returncode not in (0, 1) or (result.returncode == 1 and result.stderr.strip()):
         raise LaneTestError(f"cannot list the holders of {lock}: {result.stderr.strip()}")
     return sorted({int(p) for p in result.stdout.split() if p.isdecimal()})
 
 
-def stop_lease_leftovers(job, lock, root, report, skip=()):
+def stop_lease_leftovers(job, lock, root, report):
     """TERM what still holds the job's run-slot lock `lock` once its run is over, when it runs
     from the job's own build dirs; name and keep anything else. Returns how many it signalled.
 
@@ -833,18 +859,36 @@ def stop_lease_leftovers(job, lock, root, report, skip=()):
     builds = _lane_build_dirs(job, root)
     signalled = 0
     for pid in lease_holders(lock):
-        if pid in skip or pid <= 1 or pid == os.getpid():
+        if pid <= 1 or pid == os.getpid():
             continue
         now = identity(pid)
         if now is None:
             continue
-        exe = os.path.realpath(now[1])
-        label = f"pid {pid} (left holding {os.path.basename(lock)}, {os.path.basename(exe)})"
-        if not any(exe.startswith(d + os.sep) for d in builds):
-            report["kept"].append((label, f"runs from {exe}, outside {job}'s build dirs"))
+        exe = executable(pid)
+        label = f"pid {pid} (left holding {os.path.basename(lock)}, " \
+                f"{os.path.basename(exe or now[1])})"
+        if exe is None or not any(exe.startswith(d + os.sep) for d in builds):
+            report["kept"].append((label, f"runs from {exe or 'no readable file'}, outside "
+                                          f"{job}'s build dirs"))
             continue
         signalled += _term(pid, now, label, report)
     return signalled
+
+
+def _end_dead_runs(job, root, report, dry_run):
+    """What the job's dead `lanes.py run`s left holding their slots, ended into `report`
+    (`lanes.end_dead_runs_leftovers`). Here, so every release path (the command, the owner hook,
+    land, reap) does it."""
+    if dry_run:
+        report["notes"].append(f"leftovers of {job}'s dead runs not checked in a dry run")
+        return
+    import lanes  # noqa: PLC0415 - lanes imports this module, so only once it is loaded
+    try:
+        for done in lanes.end_dead_runs_leftovers(job, root, lambda _: None):
+            for key in ("killed", "kept", "failed"):
+                report[key] += done[key]
+    except (lanes.LaneError, LaneTestError) as e:
+        report["failed"].append((f"run slots of {job}", str(e)))
 
 
 def _release_sims(job, report, dry_run, sim_runner):
@@ -917,6 +961,7 @@ def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None
     path = testdir(job, root)
     report = {"killed": [], "gone": [], "sims": [], "deleted": [], "kept": [], "failed": [],
               "notes": []}
+    _end_dead_runs(job, root, report, dry_run)
     minted = False
     if os.path.lexists(path):
         why = refusal(path, job, root)

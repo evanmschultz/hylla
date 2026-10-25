@@ -4319,23 +4319,31 @@ def leased_daemon(root, slot, exe):
     return p.pid
 
 
+def dead_run(root, job, slot):
+    """The queue entry of a run of `job` in `slot` whose wrapper and command have both ended,
+    with the command's record beside the slot's lock as a run writes it."""
+    ended = subprocess.Popen(["/usr/bin/true"])
+    ended.wait()
+    gone = ["Thu Jan  1 00:00:00 1970", "/usr/bin/true"]
+    write(lanes.slot_command_path(root, slot), json.dumps({"pid": ended.pid, "identity": gone}))
+    return {"pid": ended.pid, "identity": gone, "job": job, "token": f"dead-{slot}",
+            "slot": slot}
+
+
 def release_ends_the_leftovers_of_a_jobs_dead_runs():
     """`release <job>` ends what still holds a run slot of the job once that run's wrapper is gone,
     when it runs from the job's own build dirs. A live run's lease, and another job's, are never
     touched."""
     root = queue_root()
     lanes.show_queue(root, {"slots": 3, "load_limit": 1000000.0}, out=lambda _: None)
-    dead = subprocess.Popen(["/usr/bin/true"])
-    dead.wait()
-    gone = {"pid": dead.pid, "identity": ["Thu Jan  1 00:00:00 1970", "/usr/bin/true"]}
     live = {"pid": os.getpid(), "identity": list(lanetest.identity(os.getpid()))}
     pids = [leased_daemon(root, 0, build_dir_sleeper(root, "orphan")),
             leased_daemon(root, 1, build_dir_sleeper(root, "orphan", suffix="")),
             leased_daemon(root, 2, build_dir_sleeper(root, "bystander"))]
     with lanes.queue_state(root) as state:
-        state["holders"] = [{**gone, "job": "orphan", "token": "t0", "slot": 0},
+        state["holders"] = [dead_run(root, "orphan", 0),
                             {**live, "job": "orphan", "token": "t1", "slot": 1},
-                            {**gone, "job": "bystander", "token": "t2", "slot": 2}]
+                            dead_run(root, "bystander", 2)]
     try:
         said = io.StringIO()
         with contextlib.redirect_stdout(said):
@@ -4355,6 +4363,165 @@ def release_ends_the_leftovers_of_a_jobs_dead_runs():
                 os.kill(pid, 9)
         with lanes.queue_state(root) as state:
             state["holders"] = []
+
+
+def release_spares_a_killed_wrappers_live_command():
+    """A run whose wrapper was killed while its command lives keeps its slot on purpose; release
+    takes it for a live run and touches nothing it holds, the job's own test daemon included."""
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 1000000.0}, out=lambda _: None)
+    daemon_marker = os.path.join(root, "daemon")
+    command_marker = os.path.join(root, "command")
+    code = (detached(build_dir_sleeper(root, "busy"), daemon_marker) + "\n"
+            f"import os,time; pathlib.Path({command_marker!r}).write_text(str(os.getpid())); "
+            "time.sleep(60)")
+    wrapper = queue_process(root, "busy", code)
+    pids = []
+    try:
+        queue_wait(lambda: os.path.exists(command_marker) and os.path.exists(daemon_marker),
+                   "the command and its daemon")
+        for marker in (daemon_marker, command_marker):
+            with open(marker) as fh:
+                pids.append(int(fh.read()))
+        # Wait, never communicate: the live command still holds the wrapper's pipes open.
+        wrapper.kill()
+        wrapper.wait(timeout=5)
+        daemon, command = pids
+        assert lanetest.identity(command) is not None, "control: the command died with its wrapper"
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            lanes.main(["release", "busy"])
+        assert lanetest.identity(command) is not None, f"release ended a live command: {said}"
+        assert lanetest.identity(daemon) is not None, \
+            f"release ended the daemon of a run whose command still runs: {said.getvalue()}"
+    finally:
+        for pid in pids:
+            if lanetest.identity(pid):
+                os.kill(pid, 9)
+        if wrapper.poll() is None:
+            wrapper.kill()
+            wrapper.wait(timeout=5)
+    queue_wait(lambda: not queue_snapshot(root)["holders"], "busy lease released")
+
+
+def renamed(exe, argv0):
+    """`exe` started detached with `argv0` as the name it shows `ps`."""
+    p = subprocess.Popen([argv0], executable=exe, start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, close_fds=False)
+    return p.pid
+
+
+def leftovers_are_judged_by_the_binary_never_its_name():
+    """What decides is the file a process runs, never the name it gives itself: a binary from
+    elsewhere naming itself after the job's daemon is kept, and the job's daemon under another
+    name is ended."""
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 2, "load_limit": 1000000.0}, out=lambda _: None)
+    ours = build_dir_sleeper(root, "named")
+    outside = build_dir_sleeper(os.path.join(root, "elsewhere"), "named")
+    lease = lanes.queue_slot(root, 0)
+    try:
+        os.set_inheritable(lease.fileno(), True)
+        impostor = renamed(outside, ours)
+        disguised = renamed(ours, "/bin/sleep")
+    finally:
+        lease.close()
+    try:
+        assert lanetest.identity(impostor)[1] == ours, \
+            f"control: ps does not show the impostor under the job's name: {lanetest.identity(impostor)}"
+        notes = []
+        lanes.end_leftovers("named", os.path.join(root, ".hylla-run-slot-0.lock"), root,
+                            notes.append)
+        assert lanetest.identity(impostor) is not None, \
+            f"a binary from outside the job's build dirs was ended for its name: {notes}"
+        assert lanetest.identity(disguised) is None, \
+            f"the job's own binary under another name was kept: {notes}"
+    finally:
+        for pid in (impostor, disguised):
+            if lanetest.identity(pid):
+                os.kill(pid, 9)
+
+
+def a_leftover_that_cannot_be_ended_never_hides_the_runs_exit():
+    """A failure while ending leftovers is said, and the run still records and returns its
+    command's own exit."""
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 1000000.0}, out=lambda _: None)
+    saved = lanetest.stop_lease_leftovers
+
+    def broken(*_, **__):
+        raise OSError("fixture: ps unreadable")
+
+    lanetest.stop_lease_leftovers = broken
+    notes = []
+    try:
+        code = lanes.queued_run("exits", [sys.executable, "-c", "raise SystemExit(5)"], root=root,
+                                load=lambda: (0, 0, 0), out=notes.append,
+                                environ={"PATH": os.environ["PATH"]})
+    finally:
+        lanetest.stop_lease_leftovers = saved
+    assert code == 5, (code, notes)
+    assert any("could not end" in n and "ps unreadable" in n for n in notes), notes
+    with lanes.queue_history(root) as history:
+        rows = [r for r in history["rows"] if r["job"] == "exits"]
+    assert rows and rows[-1]["exit"] == 5, rows
+
+
+def ending_leftovers_holds_the_queue_so_no_run_takes_the_slot():
+    """While release ends a dead run's leftovers no run can be admitted: one admitted then could
+    take the slot just freed and lose its own processes to the same pass."""
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 2, "load_limit": 1000000.0}, out=lambda _: None)
+    leftover = leased_daemon(root, 0, build_dir_sleeper(root, "held"))
+    with lanes.queue_state(root) as state:
+        state["holders"] = [dead_run(root, "held", 0)]
+    seen = []
+    saved = lanetest._term
+
+    def watched(pid, now, label, report):
+        with open(os.path.join(root, lanes.QUEUE_LOCK), "a+") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                seen.append("free")
+                fcntl.flock(lock, fcntl.LOCK_UN)
+            except BlockingIOError:
+                seen.append("held")
+        return saved(pid, now, label, report)
+
+    lanetest._term = watched
+    try:
+        lanes.end_dead_runs_leftovers("held", root, lambda _: None)
+    finally:
+        lanetest._term = saved
+        if lanetest.identity(leftover):
+            os.kill(leftover, 9)
+    assert seen == ["held"], f"the queue lock was {seen} while a leftover was ended"
+
+
+def a_job_never_names_another_jobs_build_dir():
+    """Each job's build dirs are its own: no job name ends in a build-dir suffix, so job `foo`'s
+    `-rel` dir is never job `foo-rel`'s main one."""
+    for suffix in reap.LANE_BUILD_SUFFIXES:
+        if suffix:
+            assert not lanetest.valid_job("foo" + suffix), suffix
+    assert lanetest.valid_job("foo-real") and lanetest.valid_job("relay"), "control"
+
+
+def lanetest_release_ends_a_dead_runs_leftovers():
+    """Every release path ends a dead run's leftovers: `lanetest.release` itself, which the
+    owner hook, land and reap call, not only the `lanes.py release` command."""
+    root = queue_root()
+    leftover = leased_daemon(root, 0, build_dir_sleeper(root, "hooked"))
+    with lanes.queue_state(root) as state:
+        state["holders"] = [dead_run(root, "hooked", 0)]
+    try:
+        report = lanetest.release("hooked", root)
+        assert lanetest.identity(leftover) is None, f"lanetest.release left it running: {report}"
+        assert any(f"pid {leftover}" in k for k in report["killed"]), report
+    finally:
+        if lanetest.identity(leftover):
+            os.kill(leftover, 9)
 
 
 def queue_reads_the_system_without_the_callers_path():
@@ -4411,6 +4578,12 @@ def system_tools_are_declared_by_absolute_path():
 
 QUEUE_CASES = (queue_run_ends_its_own_build_dir_leftovers,
                release_ends_the_leftovers_of_a_jobs_dead_runs,
+               release_spares_a_killed_wrappers_live_command,
+               leftovers_are_judged_by_the_binary_never_its_name,
+               a_leftover_that_cannot_be_ended_never_hides_the_runs_exit,
+               ending_leftovers_holds_the_queue_so_no_run_takes_the_slot,
+               a_job_never_names_another_jobs_build_dir,
+               lanetest_release_ends_a_dead_runs_leftovers,
                queue_reads_the_system_without_the_callers_path,
                system_tools_are_declared_by_absolute_path,
                queue_head_ticket_blocks_a_free_slot, queue_names_background_descendants,
