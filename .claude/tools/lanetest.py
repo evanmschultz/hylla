@@ -785,21 +785,65 @@ def _stop_strays(job, path, root, text, report, dry_run, skip=()):
         if dry_run:
             report["killed"].append(label)
             continue
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
+        signalled += _term(pid, now, label, report)
+    return signalled
+
+
+def _term(pid, now, label, report):
+    """TERM `pid`, still `now` by identity, and wait out the grace; 1 when it was signalled.
+
+    WHY never forced: the pid is proven ours by what `ps` and `lsof` say now, not by a record."""
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return 0
+    except PermissionError as e:
+        report["failed"].append((label, str(e)))
+        return 0
+    deadline = time.monotonic() + TERM_GRACE_S
+    while identity(pid) == now and time.monotonic() < deadline:
+        time.sleep(0.1)
+    if identity(pid) == now:
+        report["failed"].append((label, "still running after SIGTERM; not forced"))
+    else:
+        report["killed"].append(label)
+    return 1
+
+
+def lease_holders(lock):
+    """The pids holding the run-slot lock file `lock` open, by `lsof -t`."""
+    try:
+        result = subprocess.run([LSOF, "-t", lock], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise LaneTestError(f"cannot list the holders of {lock}: {LSOF}: {e}") from None
+    if result.returncode not in (0, 1):
+        raise LaneTestError(f"cannot list the holders of {lock}: {result.stderr.strip()}")
+    return sorted({int(p) for p in result.stdout.split() if p.isdecimal()})
+
+
+def stop_lease_leftovers(job, lock, root, report, skip=()):
+    """TERM what still holds the job's run-slot lock `lock` once its run is over, when it runs
+    from the job's own build dirs; name and keep anything else. Returns how many it signalled.
+
+    WHY: a run's command hands its slot lease to every descendant, so a test daemon that detached
+    from a test the run started keeps the slot taken after the run ends, and nothing else ends
+    it: its data dir is a test's temp dir, never the job's test dir `_stop_strays` reads. Holding
+    the lease proves the run started it; running from the job's own build dirs proves it is the
+    job's binary. A holder outside them is not this tool's to judge."""
+    builds = _lane_build_dirs(job, root)
+    signalled = 0
+    for pid in lease_holders(lock):
+        if pid in skip or pid <= 1 or pid == os.getpid():
             continue
-        except PermissionError as e:
-            report["failed"].append((label, str(e)))
+        now = identity(pid)
+        if now is None:
             continue
-        signalled += 1
-        deadline = time.monotonic() + TERM_GRACE_S
-        while identity(pid) == now and time.monotonic() < deadline:
-            time.sleep(0.1)
-        if identity(pid) == now:
-            report["failed"].append((label, "still running after SIGTERM; not forced"))
-        else:
-            report["killed"].append(label)
+        exe = os.path.realpath(now[1])
+        label = f"pid {pid} (left holding {os.path.basename(lock)}, {os.path.basename(exe)})"
+        if not any(exe.startswith(d + os.sep) for d in builds):
+            report["kept"].append((label, f"runs from {exe}, outside {job}'s build dirs"))
+            continue
+        signalled += _term(pid, now, label, report)
     return signalled
 
 

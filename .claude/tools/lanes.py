@@ -4856,6 +4856,7 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                 history_write(root, row)
             raise
         result = result if result >= 0 else 128 - result
+        end_leftovers(job, slot.name, root, out)
         row.update(ended_at=_stamp(wall()), exit=result)
         history_write(root, row)
         return result
@@ -4865,6 +4866,37 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
         with queue_state(root) as state:
             state["waiters"] = [w for w in state["waiters"] if w["token"] != ticket["token"]]
             queue_prune(state, root)
+
+
+def end_leftovers(job, lock, root, out, skip=()):
+    """End what the job's own build dirs left holding run-slot lock `lock` after its run, saying
+    each one ended or kept (`lanetest.stop_lease_leftovers`); the report."""
+    report = {"killed": [], "kept": [], "failed": []}
+    try:
+        lanetest.stop_lease_leftovers(job, lock, root, report, skip=skip)
+    except lanetest.LaneTestError as e:
+        report["failed"].append((lock, str(e)))
+    for label in report["killed"]:
+        out(f"run {job}: ended {label}")
+    for label, why in report["kept"]:
+        out(f"run {job}: kept {label}: {why}")
+    for label, why in report["failed"]:
+        out(f"run {job}: could not end {label}: {why}")
+    return report
+
+
+def end_dead_runs_leftovers(job, root, out):
+    """For each run slot the job's queue entries hold whose `lanes.py run` wrapper is gone, end
+    what its build dirs left holding the lease (`end_leftovers`), then drop the free slots; the
+    reports. A live run's slot is never touched: its wrapper ends its own."""
+    with queue_state(root) as state:
+        dead = [h for h in state["holders"] if h["job"] == job
+                and lanetest.identity(h["pid"]) != tuple(h["identity"])]
+    reports = [end_leftovers(job, os.path.join(root, f".hylla-run-slot-{h['slot']}.lock"), root,
+                             out) for h in dead]
+    with queue_state(root) as state:
+        queue_prune(state, root)
+    return reports
 
 
 def _held_run(job, command, cwd, env, root, slot, row, boots, load, sleep, clock, out, procs,
@@ -5321,7 +5353,8 @@ def main(argv):
     if args.cmd == "release":
         report = lanetest.release(args.job, keep_sims=args.keep_sims)
         print(lanetest.format_release(report) or f"nothing recorded for {args.job}")
-        return 1 if report["failed"] else 0
+        leftovers = end_dead_runs_leftovers(args.job, reap._root(None), print)
+        return 1 if report["failed"] or any(r["failed"] for r in leftovers) else 0
     return 2
 
 

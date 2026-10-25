@@ -4248,6 +4248,115 @@ def queue_names_background_descendants():
     queue_wait(lambda: not queue_snapshot(root)["holders"], "background lease released")
 
 
+def build_dir_sleeper(root, job, suffix="-tauri", name="hylla-sessions"):
+    """A real executable inside `job`'s own build dir, where a lane's test daemon lives. Compiled:
+    macOS kills a COPY of a system binary on exec."""
+    exe = os.path.join(root, f"hylla-gate-lane-{job}{suffix}", "debug", name)
+    os.makedirs(os.path.dirname(exe), exist_ok=True)
+    if not os.path.exists(exe):
+        subprocess.run(["cc", "-x", "c", "-", "-o", exe], check=True, capture_output=True,
+                       text=True,
+                       input="#include <unistd.h>\nint main(void) { sleep(300); return 0; }\n")
+    return exe
+
+
+def detached(exe, marker):
+    """Python that starts `exe` detached as a sessions daemon is (its own session), keeping the
+    run's slot lease open as every inherited fd is, and writes its pid to `marker`."""
+    return ("import subprocess,pathlib; "
+            f"p=subprocess.Popen([{exe!r}], close_fds=False, start_new_session=True, "
+            "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+            f"pathlib.Path({marker!r}).write_text(str(p.pid))")
+
+
+def queue_run_ends_its_own_build_dir_leftovers():
+    """A test daemon a run started from the job's own build dir, still holding the run's slot
+    lease once the command exits, is ended by that run, and the slot is free. A leftover running
+    from anywhere else is named and kept, never signalled."""
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 1000000.0, "wait_s": 0.5}, out=lambda _: None)
+    ours = os.path.join(root, "ours")
+    theirs = os.path.join(root, "theirs")
+    code = (detached(build_dir_sleeper(root, "leftover"), ours) + "\n"
+            + detached(build_dir_sleeper(root, "other"), theirs))
+    process = queue_process(root, "leftover", code)
+    pids = []
+    try:
+        stdout, stderr = process.communicate(timeout=30)
+        assert process.returncode == 0, (stdout, stderr)
+        for marker in (ours, theirs):
+            with open(marker) as fh:
+                pids.append(int(fh.read()))
+        mine, other = pids
+        assert lanetest.identity(mine) is None, \
+            f"the run left its own build dir's daemon {mine} running: {stdout}"
+        assert f"pid {mine}" in stdout and "hylla-sessions" in stdout, stdout
+        assert lanetest.identity(other) is not None, \
+            "the run signalled a leftover running from another job's build dir"
+        assert f"pid {other}" in stdout and "kept" in stdout, stdout
+    finally:
+        for pid in pids:
+            if lanetest.identity(pid):
+                os.kill(pid, 9)
+        if process.poll() is None:
+            process.kill()
+            process.communicate(timeout=5)
+    queue_wait(lambda: not queue_snapshot(root)["holders"], "leftover lease released")
+
+
+def leased_daemon(root, slot, exe):
+    """`exe` started detached holding run slot `slot`'s lease, as a test daemon a run started
+    holds it after the run is gone. This process lets go of its own copy."""
+    lease = lanes.queue_slot(root, slot)
+    assert lease is not None, f"control: slot {slot} is already held"
+    try:
+        p = subprocess.Popen([exe], pass_fds=(lease.fileno(),), start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+    finally:
+        lease.close()
+    assert lanes.queue_slot(root, slot) is None, "control: the daemon does not hold the lease"
+    return p.pid
+
+
+def release_ends_the_leftovers_of_a_jobs_dead_runs():
+    """`release <job>` ends what still holds a run slot of the job once that run's wrapper is gone,
+    when it runs from the job's own build dirs. A live run's lease, and another job's, are never
+    touched."""
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 3, "load_limit": 1000000.0}, out=lambda _: None)
+    dead = subprocess.Popen(["/usr/bin/true"])
+    dead.wait()
+    gone = {"pid": dead.pid, "identity": ["Thu Jan  1 00:00:00 1970", "/usr/bin/true"]}
+    live = {"pid": os.getpid(), "identity": list(lanetest.identity(os.getpid()))}
+    pids = [leased_daemon(root, 0, build_dir_sleeper(root, "orphan")),
+            leased_daemon(root, 1, build_dir_sleeper(root, "orphan", suffix="")),
+            leased_daemon(root, 2, build_dir_sleeper(root, "bystander"))]
+    with lanes.queue_state(root) as state:
+        state["holders"] = [{**gone, "job": "orphan", "token": "t0", "slot": 0},
+                            {**live, "job": "orphan", "token": "t1", "slot": 1},
+                            {**gone, "job": "bystander", "token": "t2", "slot": 2}]
+    try:
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            code = lanes.main(["release", "orphan"])
+        orphan, running, bystander = pids
+        assert lanetest.identity(orphan) is None, \
+            f"release left a dead run's daemon holding its slot: {said.getvalue()}"
+        assert f"pid {orphan}" in said.getvalue(), said.getvalue()
+        assert lanetest.identity(running) is not None, "release ended a LIVE run's process"
+        assert lanetest.identity(bystander) is not None, "release ended ANOTHER job's leftover"
+        assert code == 0, (code, said.getvalue())
+        assert [h["slot"] for h in queue_snapshot(root)["holders"]] == [1, 2], \
+            queue_snapshot(root)
+    finally:
+        for pid in pids:
+            if lanetest.identity(pid):
+                os.kill(pid, 9)
+        with lanes.queue_state(root) as state:
+            state["holders"] = []
+
+
 def queue_reads_the_system_without_the_callers_path():
     """A caller whose PATH lacks the system admin dirs (a trimmed shell's, a hook's) still waits
     behind a holder and has it named: the queue finds its system tools by their own paths."""
@@ -4300,7 +4409,9 @@ def system_tools_are_declared_by_absolute_path():
         error
 
 
-QUEUE_CASES = (queue_reads_the_system_without_the_callers_path,
+QUEUE_CASES = (queue_run_ends_its_own_build_dir_leftovers,
+               release_ends_the_leftovers_of_a_jobs_dead_runs,
+               queue_reads_the_system_without_the_callers_path,
                system_tools_are_declared_by_absolute_path,
                queue_head_ticket_blocks_a_free_slot, queue_names_background_descendants,
                queue_uses_two_slots_and_recovers_killed_children_and_waiters,
