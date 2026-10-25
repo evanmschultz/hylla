@@ -862,6 +862,37 @@ mod tests {
         .expect("question")
     }
 
+    #[test]
+    fn channel_holds_its_name_until_the_last_clone_drops() {
+        let dir = tempfile::tempdir().expect("claim directory");
+        let claim =
+            hylla_settings::claim_board_name(dir.path(), "guard-reader").expect("initial claim");
+        let held = channel(None).holding(claim);
+        let clone = held.clone();
+        assert!(matches!(
+            hylla_settings::claim_board_name(dir.path(), "guard-reader"),
+            Err(hylla_settings::BoardNameClaimError::Taken { .. })
+        ));
+        drop(held);
+        assert!(matches!(
+            hylla_settings::claim_board_name(dir.path(), "guard-reader"),
+            Err(hylla_settings::BoardNameClaimError::Taken { .. })
+        ));
+        drop(clone);
+        let _released = hylla_settings::claim_board_name(dir.path(), "guard-reader")
+            .expect("last channel released claim");
+    }
+
+    #[test]
+    fn speaking_as_replaces_the_receipt_author_and_preserves_the_pin() {
+        let original = channel(Some("guard-card"));
+        let changed = original.clone().speaking_as(author("reviewer"));
+        assert_eq!(changed.author(), &author("reviewer"));
+        assert_eq!(original.author(), &author("orchestrator"));
+        assert_eq!(changed.card(), Some("guard-card"));
+        assert_eq!(changed.poll_interval, original.poll_interval);
+    }
+
     fn channel(card: Option<&str>) -> BoardChannel {
         BoardChannel::new(
             Duration::from_millis(1),
@@ -1720,6 +1751,33 @@ mod tests {
         assert_eq!(
             stages,
             vec![("orchestrator".to_owned(), ReceiptStage::Delivered)]
+        );
+    }
+
+    #[tokio::test]
+    async fn speaking_as_routes_delivery_and_receipts_to_the_new_author() {
+        let dir = tempfile::tempdir().expect("directory");
+        let work = work(&dir).await;
+        let on = card(&work, "speaker-card", "developer", &[]).await;
+        let said = comment(&work, &on, "speaker-note", "developer", &["reviewer"]).await;
+        let mut watcher = Watcher::start(
+            channel(None).speaking_as(author("reviewer")),
+            Arc::clone(&work),
+            None,
+        );
+        let events = take(&mut watcher).await;
+        assert!(events.iter().any(|event| event.item == said.id));
+        let receipts = work
+            .receipts_of(std::slice::from_ref(&said.id))
+            .await
+            .expect("receipts");
+        let stages: Vec<_> = receipts[&said.id]
+            .iter()
+            .map(|receipt| (receipt.to.clone(), receipt.stage))
+            .collect();
+        assert_eq!(
+            stages,
+            vec![("reviewer".to_owned(), ReceiptStage::Delivered)]
         );
     }
 

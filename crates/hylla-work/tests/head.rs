@@ -175,10 +175,67 @@ async fn refresh_preserves_its_pin_updates_versions_and_removes_both_edge_direct
         .create_card(card("later"), &columns())
         .await
         .expect("later card");
+    let late_question = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Question,
+                key: "later-question".into(),
+                author: who("orch"),
+                body: "outside captured pin".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, late.id.clone())],
+        )
+        .await
+        .expect("later question");
+    use futures::TryStreamExt;
+    use hylla_model::{ArtifactRef, EdgeQuery, NodeQuery, Scope, SnapshotPredicate};
+    let scope = Scope::Artifact(ArtifactRef {
+        artifact_id: "hylla.work".into(),
+        branch: "main".into(),
+    });
+    let mut counts = Vec::new();
+    for predicate in [
+        SnapshotPredicate::After(initial),
+        SnapshotPredicate::ClosedAfter(initial),
+    ] {
+        counts.push(
+            work.storage()
+                .nodes(NodeQuery {
+                    scope: Some(scope.clone()),
+                    snapshot: Some(predicate),
+                    ..NodeQuery::default()
+                })
+                .try_collect::<Vec<_>>()
+                .await
+                .expect("node windows")
+                .len(),
+        );
+        counts.push(
+            work.storage()
+                .edges(EdgeQuery {
+                    scope: Some(scope.clone()),
+                    snapshot: Some(predicate),
+                    ..EdgeQuery::default()
+                })
+                .try_collect::<Vec<_>>()
+                .await
+                .expect("edge windows")
+                .len(),
+        );
+    }
     let read = retained.refresh(&work, pin).await.expect("refresh");
+    assert_eq!(
+        read,
+        counts.into_iter().sum::<usize>(),
+        "all four fetched streams counted exactly"
+    );
+    assert!(retained.sources_into(&late.id, WorkEdgeKind::On).is_empty());
     assert!(
-        read > 1,
-        "the refresh reads the changed node and edge windows"
+        retained
+            .edges_from(&late_question.id)
+            .expect("future edge")
+            .is_empty()
     );
     assert_eq!(retained.at(), pin);
     assert_eq!(
@@ -215,10 +272,14 @@ async fn refresh_preserves_its_pin_updates_versions_and_removes_both_edge_direct
         .await
         .expect("delete card and question");
     let deleted = work.high_water().await.expect("delete mark");
-    retained
-        .refresh(&work, deleted)
-        .await
-        .expect("close windows");
+    assert_eq!(
+        retained
+            .refresh(&work, deleted)
+            .await
+            .expect("close windows"),
+        3,
+        "two closed nodes and one closed edge"
+    );
     assert!(retained.sources_into(&a.id, WorkEdgeKind::On).is_empty());
     assert!(
         retained
@@ -262,6 +323,19 @@ async fn refresh_keeps_rows_closed_after_its_pin_then_removes_them_at_the_close(
         .await
         .expect("question");
     let mut retained = work.head().await.expect("initial head");
+    let opened_before_pin = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "closing-comment".into(),
+                author: who("orch"),
+                body: "opened before pin, closes later".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, a.id.clone())],
+        )
+        .await
+        .expect("comment");
     let keep = work
         .create_card(card("keep"), &columns())
         .await
@@ -280,9 +354,16 @@ async fn refresh_keeps_rows_closed_after_its_pin_then_removes_them_at_the_close(
             head.node(&q.id).expect("question still visible").body,
             "keep until close"
         );
+        let mut incoming = head.sources_into(&a.id, WorkEdgeKind::On);
+        incoming.sort();
+        let mut expected = vec![q.id.clone(), opened_before_pin.id.clone()];
+        expected.sort();
+        assert_eq!(incoming, expected);
         assert_eq!(
-            head.sources_into(&a.id, WorkEdgeKind::On),
-            vec![q.id.clone()]
+            head.node(&opened_before_pin.id)
+                .expect("comment before close")
+                .body,
+            "opened before pin, closes later"
         );
         assert!(
             head.edges_from(&q.id)
@@ -359,6 +440,180 @@ async fn refresh_excludes_a_node_and_edge_created_and_closed_between_pins() {
         ));
     }
     assert_eq!(retained.at(), closed);
+}
+
+#[tokio::test]
+async fn refresh_does_not_reread_closed_history_before_its_pin() {
+    let dir = tempfile::tempdir().expect("directory");
+    let work = open(&dir).await;
+    let old = work
+        .create_card(card("old-history"), &columns())
+        .await
+        .expect("old");
+    work.move_card(&old, who("mover"), "doing", &columns())
+        .await
+        .expect("move");
+    let mut retained = work.head().await.expect("after move");
+    let keep = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "new-only".into(),
+                author: who("orch"),
+                body: "one new row".into(),
+                to: Vec::new(),
+            },
+            &[],
+        )
+        .await
+        .expect("new");
+    let at = work.high_water().await.expect("pin");
+    assert_eq!(retained.refresh(&work, at).await.expect("refresh"), 1);
+    assert_eq!(retained.ids_of(WorkNodeKind::Card), vec![old.id.clone()]);
+    assert_eq!(retained.ids_of(WorkNodeKind::Comment), vec![keep.id]);
+    assert_eq!(
+        retained
+            .node(&old.id)
+            .expect("current old")
+            .column
+            .as_deref(),
+        Some("doing")
+    );
+}
+
+#[tokio::test]
+async fn refresh_does_not_read_foreign_scope_windows() {
+    use futures::TryStreamExt;
+    use hylla_model::{ArtifactRef, EdgeQuery, Scope, Snapshot};
+    use hylla_test_support::fixtures::{make_changeset, make_node};
+
+    let dir = tempfile::tempdir().expect("directory");
+    let work = open(&dir).await;
+    let a = work
+        .create_card(card("local"), &columns())
+        .await
+        .expect("card");
+    let q = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Question,
+                key: "local-question".into(),
+                author: who("orch"),
+                body: "local".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, a.id.clone())],
+        )
+        .await
+        .expect("question");
+    let mut retained = work.head().await.expect("initial");
+    let old = retained.at();
+    let pin = Snapshot::new(old.value() + Snapshot::SCALE * 3);
+    let foreign = ArtifactRef {
+        artifact_id: "foreign".into(),
+        branch: "main".into(),
+    };
+    let mut first = make_node(&foreign, "first", old.value() + Snapshot::SCALE);
+    let second = make_node(&foreign, "second", old.value() + Snapshot::SCALE);
+    let mut edge = work
+        .storage()
+        .edges(EdgeQuery {
+            from: Some(q.id.clone()),
+            ..EdgeQuery::default()
+        })
+        .try_collect::<Vec<_>>()
+        .await
+        .expect("edge")
+        .remove(0);
+    edge.scope = Scope::Artifact(foreign.clone());
+    edge.from = first.core.id.clone();
+    edge.to = second.core.id.clone();
+    edge.version = hylla_model::SnapshotWindow::open(first.version.version_start)
+        .close(Snapshot::new(old.value() + Snapshot::SCALE * 2))
+        .expect("closed edge");
+    first.version = edge.version;
+    let mut changes = make_changeset(Scope::Artifact(foreign), vec![first, second]);
+    changes.edges.push(edge);
+    work.storage()
+        .apply(changes)
+        .await
+        .expect("foreign windows");
+    assert_eq!(retained.refresh(&work, pin).await.expect("refresh"), 0);
+    assert_eq!(retained.ids_of(WorkNodeKind::Card), vec![a.id.clone()]);
+    assert_eq!(retained.ids_of(WorkNodeKind::Question), vec![q.id.clone()]);
+    assert!(retained.ids_of(WorkNodeKind::Run).is_empty());
+    assert_eq!(retained.sources_into(&a.id, WorkEdgeKind::On), vec![q.id]);
+}
+
+#[tokio::test]
+async fn refresh_closing_one_edge_preserves_parallel_ownership_in_both_maps() {
+    use futures::TryStreamExt;
+    use hylla_model::{ArtifactRef, ChangeSet, EdgeQuery, Scope, Snapshot};
+
+    let dir = tempfile::tempdir().expect("directory");
+    let work = open(&dir).await;
+    let a = work
+        .create_card(card("edge-a"), &columns())
+        .await
+        .expect("a");
+    let b = work
+        .create_card(card("edge-b"), &columns())
+        .await
+        .expect("b");
+    let q = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Question,
+                key: "parallel-question".into(),
+                author: who("orch"),
+                body: "two ownership edges".into(),
+                to: Vec::new(),
+            },
+            &[
+                (WorkEdgeKind::On, a.id.clone()),
+                (WorkEdgeKind::On, b.id.clone()),
+            ],
+        )
+        .await
+        .expect("question");
+    let mut retained = work.head().await.expect("initial head");
+    let scope = Scope::Artifact(ArtifactRef {
+        artifact_id: "hylla.work".into(),
+        branch: "main".into(),
+    });
+    let mut edges: Vec<_> = work
+        .storage()
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            from: Some(q.id.clone()),
+            to: Some(a.id.clone()),
+            ..EdgeQuery::default()
+        })
+        .try_collect()
+        .await
+        .expect("owned edge");
+    assert_eq!(edges.len(), 1);
+    let close = Snapshot::new(retained.at().value() + Snapshot::SCALE);
+    edges[0].version = edges[0].version.close(close).expect("close edge");
+    work.storage()
+        .apply(ChangeSet {
+            scope,
+            nodes: Vec::new(),
+            edges,
+            evict_file_paths: Vec::new(),
+        })
+        .await
+        .expect("close exactly one edge");
+    assert_eq!(retained.refresh(&work, close).await.expect("refresh"), 1);
+    assert!(retained.sources_into(&a.id, WorkEdgeKind::On).is_empty());
+    assert_eq!(
+        retained.sources_into(&b.id, WorkEdgeKind::On),
+        vec![q.id.clone()]
+    );
+    let outgoing = retained.edges_from(&q.id).expect("outgoing");
+    assert_eq!(outgoing.len(), 1);
+    assert_eq!(outgoing[0].to, b.id);
+    assert_eq!(outgoing[0].kind, WorkEdgeKind::On);
 }
 
 #[tokio::test]

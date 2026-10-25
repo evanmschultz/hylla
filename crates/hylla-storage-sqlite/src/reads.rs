@@ -2477,11 +2477,28 @@ mod tests {
         let mut ordinary = make_node(&artifact, "ordinary", 1);
         ordinary.core.kind = "work.question".into();
         ordinary.core.content = Some("{}".into());
+        let mut impostor = make_node(&artifact, "not-a-question", 1);
+        impostor.core.content = request.core.content.clone();
         apply(
             &storage,
-            make_changeset(scope.clone(), vec![request.clone(), ordinary]),
+            make_changeset(scope.clone(), vec![request.clone(), ordinary, impostor]),
         )
         .await;
+        let mut foreign_artifact = artifact.clone();
+        foreign_artifact.branch = "other".into();
+        let mut foreign = make_node(&foreign_artifact, "foreign-request", 1);
+        foreign.core.kind = "work.question".into();
+        foreign.core.content = request.core.content.clone();
+        apply(
+            &storage,
+            make_changeset(Scope::Artifact(foreign_artifact), vec![foreign]),
+        )
+        .await;
+        let mut unrelated = edge_between(&artifact, "ordinary", "request", 1);
+        unrelated.relation_kind = Some("on".into());
+        let mut edge_changes = make_changeset(scope.clone(), Vec::new());
+        edge_changes.edges.push(unrelated);
+        apply(&storage, edge_changes).await;
         let before = storage.reader_payload_row_count();
         let port: &dyn hylla_storage::Storage = &storage;
         let ids: Vec<_> = port
@@ -2507,10 +2524,258 @@ mod tests {
             .try_collect()
             .await
             .expect("later pin");
-        let mut expected = vec![request.core.id, later.core.id];
+        let mut expected = vec![request.core.id.clone(), later.core.id.clone()];
         expected.sort();
         assert_eq!(current, expected);
         assert_eq!(storage.reader_payload_row_count(), before);
+        let mut answer = edge_between(&artifact, "ordinary", "request", 2);
+        answer.relation_kind = Some("answers".into());
+        answer.version = answer
+            .version
+            .close(Snapshot::new(3))
+            .expect("answer closes");
+        let mut changes = make_changeset(Scope::Artifact(artifact.clone()), Vec::new());
+        changes.edges.push(answer);
+        apply(&storage, changes).await;
+        let mut foreign_answer = edge_between(&artifact, "ordinary", "later-request", 1);
+        foreign_answer.relation_kind = Some("answers".into());
+        let mut foreign_scope = artifact.clone();
+        foreign_scope.branch = "foreign-edge".into();
+        foreign_answer.scope = Scope::Artifact(foreign_scope.clone());
+        let mut foreign_changes = make_changeset(Scope::Artifact(foreign_scope), Vec::new());
+        foreign_changes.edges.push(foreign_answer);
+        apply(&storage, foreign_changes).await;
+        for (pin, mut expected) in [
+            (1, vec![request.core.id.clone()]),
+            (2, vec![later.core.id.clone()]),
+            (3, vec![request.core.id.clone(), later.core.id.clone()]),
+        ] {
+            expected.sort();
+            let actual: Vec<_> = port
+                .work_pending_request_ids(Scope::Artifact(artifact.clone()), Snapshot::new(pin))
+                .try_collect()
+                .await
+                .expect("pinned answer membership");
+            assert_eq!(actual, expected, "pin {pin}");
+        }
+    }
+
+    #[tokio::test]
+    async fn removal_projection_returns_exact_nonempty_records_through_both_ports() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let card = make_node(&artifact, "removal-card", 1);
+        let mut nodes = vec![card.clone()];
+        let mut edges = Vec::new();
+        for (key, removed) in [
+            ("a", serde_json::json!(["builder", "reviewer"])),
+            ("b", serde_json::json!([])),
+            ("c", serde_json::json!(["planner"])),
+        ] {
+            let mut node = make_node(&artifact, key, 1);
+            node.core.kind = "work.comment".into();
+            node.core.content = Some(
+                serde_json::json!({
+                    "change": {"action": "recipients", "removed": removed}
+                })
+                .to_string(),
+            );
+            nodes.push(node);
+            let mut edge = edge_between(&artifact, key, "removal-card", 1);
+            edge.relation_kind = Some("on".into());
+            edges.push(edge);
+        }
+        let mut ordinary = make_node(&artifact, "ordinary-removal-control", 1);
+        ordinary.core.kind = "work.comment".into();
+        ordinary.core.content = Some(
+            serde_json::json!({
+                "change": {"action": "moved", "removed": ["not-a-removal"]}
+            })
+            .to_string(),
+        );
+        let mut ordinary_on =
+            edge_between(&artifact, "ordinary-removal-control", "removal-card", 1);
+        ordinary_on.relation_kind = Some("on".into());
+        nodes.push(ordinary);
+        edges.push(ordinary_on);
+        let mut later = make_node(&artifact, "later-removal", 2);
+        later.core.kind = "work.comment".into();
+        later.core.content = Some(
+            serde_json::json!({
+                "change": {"action": "recipients", "removed": ["later"]}
+            })
+            .to_string(),
+        );
+        let mut closed = make_node(&artifact, "closed-removal", 1);
+        closed.core.kind = "work.comment".into();
+        closed.core.content = Some(
+            serde_json::json!({
+                "change": {"action": "recipients", "removed": ["closed"]}
+            })
+            .to_string(),
+        );
+        let mut closed_edge = edge_between(&artifact, "closed-removal", "removal-card", 1);
+        closed_edge.relation_kind = Some("on".into());
+        closed_edge.version = closed_edge
+            .version
+            .close(Snapshot::new(2))
+            .expect("closed ownership");
+        let mut node_only = make_node(&artifact, "node-only-removal", 1);
+        node_only.core.kind = "work.comment".into();
+        node_only.core.content = Some(
+            serde_json::json!({
+                "change": {"action": "recipients", "removed": ["node-only"]}
+            })
+            .to_string(),
+        );
+        node_only.version = node_only
+            .version
+            .close(Snapshot::new(2))
+            .expect("closed node");
+        let mut node_only_edge = edge_between(&artifact, "node-only-removal", "removal-card", 1);
+        node_only_edge.relation_kind = Some("on".into());
+        let mut question = make_node(&artifact, "removal-question", 1);
+        question.core.kind = "work.question".into();
+        question.core.content = Some("{}".into());
+        let mut answer = make_node(&artifact, "z-answer", 1);
+        answer.core.kind = "work.answer".into();
+        answer.core.content = Some(
+            serde_json::json!({
+                "change": {"action": "recipients", "removed": ["answer-recipient"]}
+            })
+            .to_string(),
+        );
+        let mut question_on = edge_between(&artifact, "removal-question", "removal-card", 1);
+        question_on.relation_kind = Some("on".into());
+        let mut answer_on = edge_between(&artifact, "z-answer", "removal-question", 1);
+        answer_on.relation_kind = Some("answers".into());
+        nodes.extend([later, closed, node_only, question, answer]);
+        edges.extend([closed_edge, node_only_edge, question_on, answer_on]);
+        let mut later_edge = edge_between(&artifact, "later-removal", "removal-card", 2);
+        later_edge.relation_kind = Some("on".into());
+        edges.push(later_edge);
+        let other_card = make_node(&artifact, "other-removal-card", 1);
+        let mut unrelated = make_node(&artifact, "unrelated-removal", 1);
+        unrelated.core.kind = "work.comment".into();
+        unrelated.core.content = Some(
+            serde_json::json!({
+                "change": {"action": "recipients", "removed": ["unrelated"]}
+            })
+            .to_string(),
+        );
+        let mut unrelated_on =
+            edge_between(&artifact, "unrelated-removal", "other-removal-card", 1);
+        unrelated_on.relation_kind = Some("on".into());
+        nodes.extend([other_card, unrelated]);
+        edges.push(unrelated_on);
+        let mut changes = make_changeset(scope.clone(), nodes);
+        changes.edges = edges;
+        apply(&storage, changes).await;
+        let mut foreign_nodes = artifact.clone();
+        foreign_nodes.branch = "removal-node-other".into();
+        let mut foreign_node = make_node(&foreign_nodes, "foreign-removal", 1);
+        foreign_node.core.kind = "work.comment".into();
+        foreign_node.core.content = Some(
+            serde_json::json!({
+                "change": {"action": "recipients", "removed": ["foreign-node"]}
+            })
+            .to_string(),
+        );
+        let mut cross_on = edge_between(&artifact, "a", "removal-card", 1);
+        cross_on.from = foreign_node.core.id.clone();
+        cross_on.relation_kind = Some("on".into());
+        apply(
+            &storage,
+            make_changeset(Scope::Artifact(foreign_nodes), vec![foreign_node]),
+        )
+        .await;
+        let mut local_cross = make_changeset(scope.clone(), Vec::new());
+        local_cross.edges.push(cross_on);
+        apply(&storage, local_cross).await;
+        let mut foreign_scope = artifact.clone();
+        foreign_scope.branch = "removal-edge-other".into();
+        let mut foreign_on = edge_between(&artifact, "unrelated-removal", "removal-card", 1);
+        foreign_on.scope = Scope::Artifact(foreign_scope.clone());
+        foreign_on.relation_kind = Some("on".into());
+        let mut foreign_changes = make_changeset(Scope::Artifact(foreign_scope), Vec::new());
+        foreign_changes.edges.push(foreign_on);
+        apply(&storage, foreign_changes).await;
+        let expected = vec![
+            vec!["builder".to_owned(), "reviewer".to_owned()],
+            vec!["planner".to_owned()],
+            vec!["closed".to_owned()],
+            vec!["node-only".to_owned()],
+            vec!["answer-recipient".to_owned()],
+        ];
+        let before = storage.reader_payload_row_count();
+        assert_eq!(
+            storage
+                .work_recipient_removals(&Scope::Corpus, &card.core.id, Snapshot::new(1))
+                .await
+                .expect("wrong scope"),
+            Vec::<Vec<String>>::new()
+        );
+        assert_eq!(
+            storage
+                .work_recipient_removals(&scope, &card.core.id, Snapshot::new(1))
+                .await
+                .expect("concrete removals"),
+            expected
+        );
+        let port: &dyn hylla_storage::Storage = &storage;
+        assert_eq!(
+            port.work_recipient_removals(&scope, &card.core.id, Snapshot::new(1))
+                .await
+                .expect("trait removals"),
+            expected
+        );
+        assert_eq!(
+            port.work_recipient_removals(&scope, &card.core.id, Snapshot::new(2))
+                .await
+                .expect("after closure"),
+            vec![
+                vec!["builder".to_owned(), "reviewer".to_owned()],
+                vec!["planner".to_owned()],
+                vec!["answer-recipient".to_owned()],
+                vec!["later".to_owned()],
+            ]
+        );
+        assert_eq!(
+            storage
+                .work_recipient_removals(&scope, &card.core.id, Snapshot::new(0))
+                .await
+                .expect("before creation"),
+            Vec::<Vec<String>>::new()
+        );
+        assert_eq!(storage.reader_payload_row_count(), before);
+    }
+
+    #[tokio::test]
+    async fn removal_projection_refuses_malformed_lists() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let card = make_node(&artifact, "malformed-card", 1);
+        let mut removal = make_node(&artifact, "malformed-removal", 1);
+        removal.core.kind = "work.comment".into();
+        removal.core.content = Some(
+            serde_json::json!({
+                "change": {"action": "recipients", "removed": [7]}
+            })
+            .to_string(),
+        );
+        let mut edge = edge_between(&artifact, "malformed-removal", "malformed-card", 1);
+        edge.relation_kind = Some("on".into());
+        let mut changes = make_changeset(scope.clone(), vec![card.clone(), removal]);
+        changes.edges.push(edge);
+        apply(&storage, changes).await;
+        let port: &dyn hylla_storage::Storage = &storage;
+        assert!(
+            port.work_recipient_removals(&scope, &card.core.id, Snapshot::new(1))
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -2523,13 +2788,93 @@ mod tests {
         node.core.content =
             Some(serde_json::json!({"column": "to\u{0}do", "pinned": true}).to_string());
         apply(&storage, make_changeset(scope.clone(), vec![node.clone()])).await;
+        let mut foreign_artifact = artifact.clone();
+        foreign_artifact.branch = "facts-other".into();
+        let mut foreign = make_node(&foreign_artifact, "foreign-card", 1);
+        foreign.core.kind = "work.card".into();
+        foreign.core.content = Some(serde_json::json!({"column": "other"}).to_string());
+        apply(
+            &storage,
+            make_changeset(Scope::Artifact(foreign_artifact), vec![foreign]),
+        )
+        .await;
+        let mut revised = node.clone();
+        revised.version = SnapshotWindow::open(Snapshot::new(2));
+        revised.core.content = Some(
+            serde_json::json!({
+                "column": "doing", "archived": true, "pinned": false
+            })
+            .to_string(),
+        );
+        apply(&storage, make_changeset(scope.clone(), vec![revised])).await;
+        let mut activity = make_node(&artifact, "facts-activity", 3);
+        activity.core.kind = "work.comment".into();
+        activity.core.content = Some("{}".into());
+        let mut on = edge_between(&artifact, "facts-activity", "card", 3);
+        on.relation_kind = Some("on".into());
+        on.version = on
+            .version
+            .close(Snapshot::new(4))
+            .expect("closed activity edge");
+        let mut activity_changes = make_changeset(scope.clone(), vec![activity]);
+        activity_changes.edges.push(on);
+        apply(&storage, activity_changes).await;
+        let mut future = make_node(&artifact, "future-card", 2);
+        future.core.kind = "work.card".into();
+        future.core.content = Some(serde_json::json!({"column": "future"}).to_string());
+        apply(&storage, make_changeset(scope.clone(), vec![future])).await;
+        let mut foreign_scope = artifact.clone();
+        foreign_scope.branch = "facts-edge-other".into();
+        let mut foreign_on = edge_between(&artifact, "facts-activity", "card", 3);
+        foreign_on.scope = Scope::Artifact(foreign_scope.clone());
+        foreign_on.relation_kind = Some("on".into());
+        let mut foreign_changes = make_changeset(Scope::Artifact(foreign_scope), Vec::new());
+        foreign_changes.edges.push(foreign_on);
+        apply(&storage, foreign_changes).await;
         let facts = storage
             .work_card_facts(&scope, Snapshot::new(1))
             .await
             .expect("text facts");
+        let port: &dyn hylla_storage::Storage = &storage;
+        let forwarded = port
+            .work_card_facts(&scope, Snapshot::new(1))
+            .await
+            .expect("trait facts");
+        assert_eq!(forwarded.len(), 1);
+        assert_eq!(forwarded[0].id, node.core.id);
+        assert_eq!(forwarded[0].column.as_deref(), Some("to\u{0}do"));
+        assert_eq!(forwarded[0].key, node.core.name.as_str());
+        assert_eq!(forwarded[0].first_start, Snapshot::new(1));
+        assert_eq!(forwarded[0].current_start, Snapshot::new(1));
+        assert_eq!(forwarded[0].step_column, None);
+        assert!(!forwarded[0].archived);
+        assert!(forwarded[0].pinned);
         assert_eq!(facts.len(), 1);
         assert_eq!(facts[0].column.as_deref(), Some("to\u{0}do"));
         assert!(facts[0].pinned);
+        assert_eq!(facts[0].thread_latest, Snapshot::new(1));
+        assert!(
+            port.work_card_facts(&Scope::Corpus, Snapshot::new(1))
+                .await
+                .expect("wrong facts scope")
+                .is_empty()
+        );
+        for (pin, latest) in [(2, 2), (3, 3), (4, 2)] {
+            let pinned = port
+                .work_card_facts(&scope, Snapshot::new(pin))
+                .await
+                .expect("activity pin");
+            let held = pinned
+                .iter()
+                .find(|fact| fact.id == node.core.id)
+                .expect("target fact");
+            assert_eq!(held.thread_latest, Snapshot::new(latest), "pin {pin}");
+            assert_eq!(held.column.as_deref(), Some("doing"));
+            assert!(held.archived);
+            assert!(!held.pinned);
+            assert_eq!(held.first_start, Snapshot::new(1));
+            assert_eq!(held.current_start, Snapshot::new(2));
+        }
         for payload in [
             serde_json::json!({"column": 3}),
             serde_json::json!({"archived": "false"}),
@@ -2555,6 +2900,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn compact_run_card_facts_keep_step_column_and_archive_flags() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut card = make_node(&artifact, "run-card", 1);
+        card.core.kind = "work.card".into();
+        card.core.content = Some(
+            serde_json::json!({
+                "body": "running", "archived": true, "pinned": true
+            })
+            .to_string(),
+        );
+        let mut run = make_node(&artifact, "run", 1);
+        run.core.kind = "work.run".into();
+        let mut step = edge_between(&artifact, "run-card", "run", 1);
+        step.relation_kind = Some("step_of".into());
+        let mut changes = make_changeset(scope.clone(), vec![card.clone(), run]);
+        changes.edges.push(step);
+        apply(&storage, changes).await;
+        let port: &dyn hylla_storage::Storage = &storage;
+        let facts = port
+            .work_card_facts(&scope, Snapshot::new(1))
+            .await
+            .expect("run facts");
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0].id, card.core.id);
+        assert_eq!(facts[0].column, None);
+        assert_eq!(facts[0].step_column.as_deref(), Some("running"));
+        assert!(facts[0].archived);
+        assert!(facts[0].pinned);
+    }
+
+    #[tokio::test]
     async fn pinned_identity_read_returns_only_its_historical_payload() {
         let storage = store().await;
         let artifact = artifact();
@@ -2574,6 +2952,13 @@ mod tests {
             .await
             .expect("historical identity");
         assert_eq!(old.core.name.as_str(), "first");
+        assert_eq!(old.version.version_start, Snapshot::new(1));
+        assert_eq!(old.version.version_end, Some(Snapshot::new(2)));
+        assert!(matches!(
+            port.get_node_at(&Scope::Corpus, &first.core.id, Snapshot::new(1))
+                .await,
+            Err(hylla_storage::StorageError::NodeNotFound { .. })
+        ));
         assert_eq!(storage.reader_payload_row_count(), before + 1);
         assert!(matches!(
             port.get_node_at(&scope, &first.core.id, Snapshot::new(0))

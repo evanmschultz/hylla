@@ -2857,6 +2857,11 @@ fn check_card_key(tool: &'static str, field: &'static str, key: &str) -> Result<
     Ok(())
 }
 
+#[cfg(test)]
+fn card_read_timing_delta(before: (u64, u64, u64), after: (u64, u64, u64)) -> (u64, u64, u64) {
+    (after.0 - before.0, after.1 - before.1, after.2 - before.2)
+}
+
 /// Every card key at HEAD, archived ones included.
 async fn card_keys(work: &WorkGraph) -> Result<Vec<String>, WorkError> {
     let rows: Vec<hylla_model::Node> = work
@@ -3333,9 +3338,7 @@ impl HyllaServer {
         #[cfg(test)]
         if measured {
             let after = work.reader_timing();
-            let timing = before
-                .zip(after)
-                .map(|(a, b)| (b.0 - a.0, b.1 - a.1, b.2 - a.2));
+            let timing = before.zip(after).map(|(a, b)| card_read_timing_delta(a, b));
             eprintln!(
                 "CARD_MEASURE {}",
                 serde_json::json!({
@@ -7242,6 +7245,39 @@ mod tests {
         .await
         .expect("card");
         work
+    }
+
+    #[test]
+    fn card_read_timing_reports_exact_counter_differences() {
+        assert_eq!(
+            card_read_timing_delta((7, 13, 19), (18, 36, 66)),
+            (11, 23, 47)
+        );
+    }
+
+    #[tokio::test]
+    async fn card_keys_exclude_noncard_prefix_collisions() {
+        let dir = tempfile::tempdir().expect("directory");
+        let work = work_graph(&dir).await;
+        work.create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "card-an-unrelated-comment".into(),
+                author: Author::new("reviewer").expect("author"),
+                body: "not a card".into(),
+                to: Vec::new(),
+            },
+            &[],
+        )
+        .await
+        .expect("noncard");
+        let keys = card_keys(&work).await.expect("card keys");
+        assert_eq!(keys, vec![CARD.to_owned()]);
+        assert_eq!(
+            resolve_key("guard", keys.iter().map(String::as_str), "card-")
+                .expect("unique card prefix"),
+            CARD
+        );
     }
 
     async fn server(work: Option<WorkGraph>, pin: Option<CardPin>) -> HyllaServer {
