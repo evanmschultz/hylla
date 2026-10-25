@@ -928,9 +928,13 @@ def lane_apps_alive(job, root=None):
             recs = lanetest.records(lanetest.testdir(job, reap._root(root)))
         except (lanetest.LaneTestError, reap.ReapError):
             return False
-        return any(r.get("role") == "app" and isinstance(r.get("pid"), int)
-                   and lanetest.identity(r["pid"]) == (r.get("start"), r.get("comm"))
-                   for r in recs)
+        try:
+            return any(r.get("role") == "app" and isinstance(r.get("pid"), int)
+                       and lanetest.identity(r["pid"]) == (r.get("start"), r.get("comm"))
+                       for r in recs)
+        except lanetest.PsTimeout:
+            # A slow `ps` says nothing of the app: still served, asked again next poll.
+            return True
     return alive
 
 
@@ -1013,16 +1017,21 @@ def quit_with_owner(app_pid, owner_alive, runner=None, sleep=time.sleep, poll_s=
     if ready is not None:
         ready()
     while True:
-        if identity(app_pid) != ident:
-            return f"{_stamp()} pid {app_pid} ({bundle}) ended while its owner lived"
-        if not owner_alive():
-            if running_test_apps(runner).get(app_pid) != bundle or identity(app_pid) != ident:
-                return f"{_stamp()} pid {app_pid} ({bundle}) ended as its owner did"
-            report = stop(app_pid, ident)
-            if report["failed"] or report["kept"]:
-                raise FocusError(f"its owner ended, and pid {app_pid} ({bundle}) could not be "
-                                 f"quit: {report['failed'] or report['kept']}")
-            return f"{_stamp()} its owner ended; quit pid {app_pid} ({bundle})"
+        try:
+            if identity(app_pid) != ident:
+                return f"{_stamp()} pid {app_pid} ({bundle}) ended while its owner lived"
+            if not owner_alive():
+                if running_test_apps(runner).get(app_pid) != bundle or identity(app_pid) != ident:
+                    return f"{_stamp()} pid {app_pid} ({bundle}) ended as its owner did"
+                report = stop(app_pid, ident)
+                if report["failed"] or report["kept"]:
+                    raise FocusError(f"its owner ended, and pid {app_pid} ({bundle}) could not "
+                                     f"be quit: {report['failed'] or report['kept']}")
+                return f"{_stamp()} its owner ended; quit pid {app_pid} ({bundle})"
+        except lanetest.PsTimeout as e:
+            # A slow `ps` says nothing of the app or its owner; ending the watch on it would
+            # leave the app to outlive its owner. The next poll asks again.
+            print(f"{_stamp()} pid {app_pid} ({bundle}): {e}; asking again", flush=True)
         sleep(poll_s)
 
 

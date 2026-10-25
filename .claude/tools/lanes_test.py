@@ -4360,23 +4360,45 @@ def a_stale_command_record_never_marks_a_live_run_gone():
             os.kill(daemon, 9)
 
 
+class _SleepClock:
+    """`time` for lanetest, adding up how long it sleeps: the wait apart from the reads."""
+
+    def __init__(self):
+        self.slept = 0.0
+
+    def sleep(self, s):
+        self.slept += s
+        time.sleep(s)
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
 def leftovers_share_one_grace():
     """Every leftover a release ends is signalled first and waited for together, so the queue
-    lock is held about one grace, never one per leftover."""
+    lock is held about one grace, never one per leftover. The wait is timed apart from the `ps`
+    and `lsof` reads, whose cost rises with the machine's load and says nothing of the grace."""
     root = queue_root()
     lanes.show_queue(root, {"slots": 2, "load_limit": 1000000.0}, out=lambda _: None)
     stubborn = [ignores_term(root, "slow", 0), ignores_term(root, "slow", 1)]
     with lanes.queue_state(root) as state:
         state["holders"] = [dead_run(root, "slow", 0), dead_run(root, "slow", 1)]
-    saved = lanetest.TERM_GRACE_S
-    lanetest.TERM_GRACE_S = 1.0
+    grace = 1.0
+    saved, saved_time = lanetest.TERM_GRACE_S, lanetest.time
+    clock = _SleepClock()
+    lanetest.TERM_GRACE_S, lanetest.time = grace, clock
     try:
         began = time.monotonic()
-        lanes.end_dead_runs_leftovers("slow", root, lambda _: None)
+        report = lanes.end_dead_runs_leftovers("slow", root, lambda _: None)
         took = time.monotonic() - began
-        assert took < 1.7, f"two leftovers held the queue {took:.2f}s, a grace each"
+        print(f"MEASURE leftovers_share_one_grace: total {took:.2f}s, waiting {clock.slept:.2f}s, "
+              f"reads {took - clock.slept:.2f}s, os.getloadavg {os.getloadavg()[0]:.1f}")
+        assert len(report["failed"]) == 2, f"both leftovers were not tried: {report}"
+        # One shared grace waits at most one grace; one per leftover waits two.
+        assert clock.slept < 1.5 * grace, \
+            f"two leftovers waited {clock.slept:.2f}s, a grace each ({report})"
     finally:
-        lanetest.TERM_GRACE_S = saved
+        lanetest.TERM_GRACE_S, lanetest.time = saved, saved_time
         for pid in stubborn:
             if lanetest.identity(pid):
                 os.kill(pid, 9)
@@ -4645,6 +4667,21 @@ def system_tools_are_declared_by_absolute_path():
         error
 
 
+def a_named_case_runs_alone():
+    """`--case` runs exactly the cases named and no other, and refuses a name that is no case."""
+    here = os.path.abspath(__file__)
+    ran = subprocess.run([sys.executable, "-B", here, "--case",
+                          "system_tools_are_declared_by_absolute_path"],
+                         capture_output=True, text=True, timeout=300)
+    passed = [line for line in ran.stdout.splitlines() if line.startswith("PASS ")]
+    assert ran.returncode == 0 and passed == ["PASS system_tools_are_declared_by_absolute_path"], \
+        f"--case ran {passed} (exit {ran.returncode}): {ran.stderr[-400:]}"
+    bad = subprocess.run([sys.executable, "-B", here, "--case", "no_such_case"],
+                         capture_output=True, text=True, timeout=300)
+    assert bad.returncode == 2 and "no_such_case" in bad.stderr and "PASS" not in bad.stdout, \
+        f"an unknown case gave exit {bad.returncode}: {bad.stdout[-200:]} {bad.stderr[-200:]}"
+
+
 QUEUE_CASES = (queue_run_ends_its_own_build_dir_leftovers,
                release_ends_the_leftovers_of_a_jobs_dead_runs,
                release_spares_a_killed_wrappers_live_command,
@@ -4662,7 +4699,8 @@ QUEUE_CASES = (queue_run_ends_its_own_build_dir_leftovers,
                queue_uses_two_slots_and_recovers_killed_children_and_waiters,
                queue_rejects_bad_state_and_cleans_spawn_failure,
                queue_serializes_fifo_and_keeps_a_killed_wrappers_child,
-               queue_waits_for_load_and_reports_timeout, queue_cli_settings_and_real_load)
+               queue_waits_for_load_and_reports_timeout, queue_cli_settings_and_real_load,
+               a_named_case_runs_alone)
 
 
 REAL_QUEUE_CWD = lanes.queue_cwd
@@ -5356,7 +5394,32 @@ BUDGET_CASES = (budget_is_a_share_of_the_cores_by_holders, budget_caps_a_higher_
                 simulator_boots_take_the_one_boot_slot)
 
 
+def run_named(names):
+    """`--case NAME ...`: only the named queue and budget cases, each as the full run runs it, so
+    a suspected load flake is re-run alone. A name no such case has refuses, naming the ones there
+    are."""
+    known = {c.__name__: c for c in QUEUE_CASES + BUDGET_CASES}
+    unknown = [n for n in names if n not in known]
+    if not names or unknown:
+        print(f"lanes_test: --case names no queue or budget case: {unknown or 'none given'}; "
+              f"cases: {', '.join(sorted(known))}", file=sys.stderr)
+        return 2
+    from unittest.mock import patch
+    for name in names:
+        try:
+            with patch.object(lanes, "queue_cwd", return_value=BOX), no_target_env():
+                known[name]()
+            print(f"PASS {name}")
+        except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
+            fail(f"{name} crashed: {type(e).__name__}: {e}")
+    for failure in failures:
+        print(failure)
+    return 1 if failures else 0
+
+
 def main():
+    if sys.argv[1:2] == ["--case"]:
+        return run_named(sys.argv[2:])
     for case in LIGHT_REUSE_CASES:
         try:
             case()

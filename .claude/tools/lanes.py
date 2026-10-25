@@ -4042,6 +4042,8 @@ def refuse_unnamed_other_repo(cwd):
 
 QUEUE_STATE = ".hylla-run-queue.json"
 QUEUE_LOCK = ".hylla-run-queue.lock"
+# How many times a run reads its own identity before a `ps` that keeps timing out refuses it.
+RUN_IDENTITY_TRIES = 3
 QUEUE_DEFAULTS = {"load_limit": 36.0, "slots": 2, "wait_s": 7200.0, "poll_s": 5.0}
 QUEUE_POLICY = ".hylla-run-policy.json"
 # Its own file and lock: the state file's schema is read by older runners that refuse any field
@@ -4616,8 +4618,16 @@ def queue_prune(state, root):
         else:
             probe.close()
     state["holders"] = kept
-    state["waiters"] = [w for w in state["waiters"]
-                        if lanetest.identity(w["pid"]) == tuple(w["identity"])]
+    state["waiters"] = [w for w in state["waiters"] if _still_waiting(w)]
+
+
+def _still_waiting(waiter):
+    """Whether `waiter` is still the process that queued. A `ps` that times out says nothing of
+    it, so it keeps its place until the next look."""
+    try:
+        return lanetest.identity(waiter["pid"]) == tuple(waiter["identity"])
+    except lanetest.PsTimeout:
+        return True
 
 
 def queue_holder(root, holder):
@@ -4767,7 +4777,14 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
         raise LaneError(f"run {job}: refused before the wait: {why}")
     boots = boots_simulator(command)
     pid = os.getpid()
-    identity = lanetest.identity(pid)
+    for attempt in range(RUN_IDENTITY_TRIES):
+        try:
+            identity = lanetest.identity(pid)
+            break
+        except lanetest.PsTimeout:
+            # A slow `ps` once is load, not a fault; only every try timing out refuses the run.
+            if attempt == RUN_IDENTITY_TRIES - 1:
+                raise
     if identity is None:
         raise LaneError(f"cannot identify run queue owner pid {pid}")
     ticket = {"pid": pid, "identity": list(identity), "job": job,
@@ -4963,13 +4980,32 @@ def end_dead_runs_leftovers(job, root, out, orphans=False):
     is admitted meanwhile, so none can take a slot this pass frees, or launch an app the listing
     then finds, and lose its own processes to the same pass. A slot free already is skipped.
     Every leftover is signalled first and waited for together (`lanetest._term_all`), so the
-    lock is held about one grace, never one per leftover."""
+    lock is held about one grace, never one per leftover.
+    WHY one bound for the whole pass (`lanetest.LEFTOVER_PASS_S`): every admission waits on the
+    lock, and each candidate costs up to three `ps` and two `lsof`, each bounded on its own. Past
+    the bound no further candidate is judged; what is left is reported and nothing of it is
+    ended. So the lock is held at most the bound, plus the one candidate under way when it
+    passed (3 x PS_TIMEOUT_S + 2 x 10 s), plus one TERM grace."""
     report = {"killed": [], "kept": [], "failed": [], "live": False}
     if not orphans and not os.path.exists(os.path.join(root, QUEUE_STATE)):
         return report
     with _queue_held(root) as state:
+        deadline = time.monotonic() + lanetest.LEFTOVER_PASS_S
         targets = []
-        for holder in [h for h in (state or {"holders": []})["holders"] if h["job"] == job]:
+        stored = (state or {"holders": []})["holders"]
+        holders = [h for h in stored if h["job"] == job]
+        # An older runner's stored name such as `<job>-rel` builds into this job's `-rel` dir, so
+        # its live run counts as this job's: its apps look like this job's orphans.
+        aliases = {job + s for s in lanetest.BUILD_SUFFIXES}
+        for holder in (h for h in stored if h["job"] in aliases):
+            probe = queue_slot(root, holder["slot"])
+            if probe is not None:
+                probe.close()
+            elif not _run_gone(root, holder):
+                report["live"] = True
+        for i, holder in enumerate(holders):
+            if lanetest.past_bound(deadline, job, len(holders) - i, report):
+                break
             probe = queue_slot(root, holder["slot"])
             if probe is not None:
                 probe.close()
@@ -4979,12 +5015,13 @@ def end_dead_runs_leftovers(job, root, out, orphans=False):
                 continue
             lock = os.path.join(root, f".hylla-run-slot-{holder['slot']}.lock")
             try:
-                targets += lanetest.lease_leftovers(job, lock, root, report)
+                targets += lanetest.lease_leftovers(job, lock, root, report, deadline)
             except Exception as e:  # noqa: BLE001 - one unreadable slot never stops the rest
                 report["failed"].append((lock, f"{type(e).__name__}: {e}"))
-        if orphans and not report["live"]:
+        if orphans and not report["live"] \
+                and not lanetest.past_bound(deadline, job, "every build-dir orphan", report):
             try:
-                targets += lanetest.build_dir_orphans(job, root, report)
+                targets += lanetest.build_dir_orphans(job, root, report, deadline)
             except Exception as e:  # noqa: BLE001 - the slots' leftovers are still ended
                 report["failed"].append((f"orphans of {job}'s build dirs",
                                          f"{type(e).__name__}: {e}"))

@@ -99,6 +99,9 @@ PS = "/bin/ps"
 LSOF = "/usr/sbin/lsof" if sys.platform == "darwin" else "/usr/bin/lsof"
 # The longest one `ps` of one process may take before it is an error.
 PS_TIMEOUT_S = 10.0
+# The bound on looking through a release's leftover candidates under the run queue's lock: past it
+# the pass stops, ending none of what it has not yet judged (`lanes.end_dead_runs_leftovers`).
+LEFTOVER_PASS_S = 30.0
 
 
 class LaneTestError(RuntimeError):
@@ -387,11 +390,18 @@ def refusal(path, job, root):
     return None
 
 
+class PsTimeout(LaneTestError):
+    """`ps` outlasted PS_TIMEOUT_S. A release fails on it; a loop that polls (the owner watch, the
+    run queue's wait) asks again at its next poll, since a slow `ps` says nothing of the process."""
+
+
 def _ps(*args):
     """`ps` with `args`, bounded by PS_TIMEOUT_S: a release can call it under the run queue's lock."""
     try:
         return subprocess.run([PS, *args], capture_output=True, text=True, timeout=PS_TIMEOUT_S)
-    except (OSError, subprocess.TimeoutExpired) as e:
+    except subprocess.TimeoutExpired as e:
+        raise PsTimeout(f"cannot read process {args[-1]}: {PS}: {e}") from None
+    except OSError as e:
         raise LaneTestError(f"cannot read process {args[-1]}: {PS}: {e}") from None
 
 
@@ -905,7 +915,18 @@ def _readable_exe(pid, label, report):
         return None
 
 
-def lease_leftovers(job, lock, root, report):
+def past_bound(deadline, job, left, report):
+    """Whether `deadline` has passed; if so, says in `report["failed"]` that `left` candidates
+    were not judged."""
+    if deadline is None or time.monotonic() < deadline:
+        return False
+    what = f"{left} candidate(s)" if isinstance(left, int) else left
+    report["failed"].append((f"leftovers of {job}", f"stopped at the {LEFTOVER_PASS_S:g}s bound "
+                                                    f"with {what} not judged"))
+    return True
+
+
+def lease_leftovers(job, lock, root, report, deadline=None):
     """The `(pid, identity, label)` of what still holds the job's run-slot lock `lock` and runs
     from the job's own build dirs; anything else holding it is named in `report["kept"]`.
 
@@ -916,7 +937,10 @@ def lease_leftovers(job, lock, root, report):
     job's binary. A holder outside them is not this tool's to judge."""
     builds = _lane_build_dirs(job, root)
     targets = []
-    for pid in lease_holders(lock):
+    holders = lease_holders(lock)
+    for i, pid in enumerate(holders):
+        if past_bound(deadline, job, len(holders) - i, report):
+            break
         if pid <= 1 or pid == os.getpid():
             continue
         now = identity(pid)
@@ -946,8 +970,12 @@ def _test_bundle(exe, builds):
         if len(parts) < 4 or parts[-3:-1] != ["Contents", "MacOS"] or not parts[-4].endswith(".app"):
             return None
         bundle = os.path.join(d, *parts[:-3])
+        plist = os.path.join(bundle, "Contents", "Info.plist")
+        # A link could point anywhere, a privacy-protected folder included: never followed.
+        if os.path.islink(plist):
+            return None
         try:
-            with open(os.path.join(bundle, "Contents", "Info.plist"), "rb") as fh:
+            with open(plist, "rb") as fh:
                 ident = plistlib.load(fh).get("CFBundleIdentifier")
         except (OSError, plistlib.InvalidFileException, AttributeError):
             return None
@@ -955,14 +983,14 @@ def _test_bundle(exe, builds):
     return None
 
 
-def build_dir_orphans(job, root, report):
+def build_dir_orphans(job, root, report, deadline=None):
     """The `(pid, identity, label)` of every process parented to launchd that runs from a lane
     test app's bundle in the job's own build dirs (`_test_bundle`) and holds no run slot's lease:
     the app, and the sessions daemon it starts beside its own program.
 
-    WHY: a lane app `open` launched from a lane's build dirs (a gate's lane app) is parented to
-    launchd and inherits no lease, so a run stopped under it leaves it, and its daemon, running
-    with nothing that names them. Holding a lease means a run still owns it, or the dead-run pass
+    WHY: a lane app `open` launched from a lane's build dirs is parented to launchd and inherits
+    no lease, so an app whose job's records are gone, or a run stopped under it, leaves it, and
+    its daemon, running with nothing that names them. Holding a lease means a run still owns it, or the dead-run pass
     does. WHY a test bundle only: anything else run from the build dirs (a builder's backgrounded
     `hylla serve`, a test's daemon) may be in use, and only a bundle `open` launched is known to
     be a launch that outlived its run. The Tauri suites' apps run from the shared
@@ -980,15 +1008,17 @@ def build_dir_orphans(job, root, report):
         raise LaneTestError(f"cannot list processes: {PS}: {e}") from None
     if listed.returncode:
         raise LaneTestError(f"cannot list processes: {listed.stderr.strip()}")
-    targets = []
+    targets, candidates = [], []
     for line in listed.stdout.splitlines():
         parts = line.split(None, 2)
         if len(parts) != 3 or not parts[0].isdecimal() or parts[1] != "1":
             continue
-        pid = int(parts[0])
         # The name narrows the list cheaply; the file it runs is what decides.
-        if pid == os.getpid() or not parts[2].startswith(named):
-            continue
+        if int(parts[0]) != os.getpid() and parts[2].startswith(named):
+            candidates.append(int(parts[0]))
+    for i, pid in enumerate(candidates):
+        if past_bound(deadline, job, len(candidates) - i, report):
+            break
         now = identity(pid)
         if now is None:
             continue
@@ -1038,8 +1068,9 @@ def _end_leftovers(job, root, report, dry_run, orphans):
         for key in ("killed", "kept", "failed"):
             left[key] += done[key]
         if not orphans:
-            left["notes"].append(f"orphans of {job}'s build dirs not checked: no minted test "
-                                 "dir, a recorded process not stopped, or the simulators kept")
+            left["notes"].append(f"orphans of {job}'s build dirs not checked: its test dir is "
+                                 "foreign or refused, a recorded process was not stopped or "
+                                 "proven ours, or the simulators are kept")
         elif done["live"]:
             left["notes"].append(f"a run of {job} is live: its build dirs' orphans left to it")
     except Exception as e:  # noqa: BLE001 - see the docstring
@@ -1138,10 +1169,15 @@ def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None
                 report["kept"].append((path, str(e)))
                 minted = False
     # After the recorded processes, which a record proves more strongly than this pass can. The
-    # orphan pass stops where every other kill path here does: an unminted or foreign dir, a
-    # recorded process that did not stop, or a release that keeps the simulators.
+    # orphan pass stops where every other kill path here does: a test dir that is foreign or
+    # refused, a recorded process that did not stop or could not be proven ours (that same pid
+    # may be the orphan it would find), or a release that keeps the simulators. A job with no
+    # test dir at all refuses nothing: an app whose job's records are gone is what it is for.
+    absent = not os.path.lexists(path)
+    unproven = any(label.startswith("pid ") for label, _ in report["kept"])
     _end_leftovers(job, root, report, dry_run,
-                   orphans=minted and not report["failed"] and not keep_sims)
+                   orphans=(minted or absent) and not report["failed"] and not unproven
+                   and not keep_sims)
     taken = lsof or reap.lsof_snapshot
     snapshot = taken if spare is None else (lambda: _without_pid(taken(), spare))
     if keep_sims:

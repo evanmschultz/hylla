@@ -519,8 +519,9 @@ def orphan_pass_ends_only_lane_app_bundles():
 
 
 def orphan_pass_follows_the_releases_refusals():
-    """Every kill path stops at release's own refusals, and the orphan pass does too: no minted
-    test dir, a foreign marker, and `--keep-sims` each leave the orphan running."""
+    """Every kill path stops at release's own refusals, and the orphan pass does too: a foreign
+    marker and `--keep-sims` each leave the orphan running. A job with no test dir at all (never
+    minted, or its records gone) refuses nothing, so there the pass runs."""
     root = new_root("refuse")
     queued(root)
     exe = lane_bundle(root, "refuse")
@@ -532,7 +533,12 @@ def orphan_pass_follows_the_releases_refusals():
             return fail(f"the orphan pass ran {why}: {rep}")
         os.kill(orphan, 9)
 
-    kept("for a job with no minted test dir")
+    orphan = orphaned(exe)
+    rep = lt.release("refuse", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    time.sleep(0.2)
+    if alive(orphan):
+        fail(f"the orphan pass skipped a job with no test dir at all: {rep}")
+        os.kill(orphan, 9)
     path, _ = lt.ensure("refuse", root)
     with open(os.path.join(path, lt.MARKER), "w", encoding="utf-8") as fh:
         fh.write("someone-else\n")
@@ -654,6 +660,126 @@ def orphan_pass_guards():
     for pid in (leased, sibling, protected, aliased):
         if alive(pid):
             os.kill(pid, 9)
+
+
+def orphan_pass_stops_where_a_record_does():
+    """A recorded process the release could not prove ours (kept) or could not stop (failed)
+    stops the orphan pass too: it never TERMs what the record pass refused."""
+    root = new_root("rec")
+    queued(root)
+    exe = lane_bundle(root, "rec")
+    path, _ = lt.ensure("rec", root)
+    orphan = orphaned(exe)
+    # Recorded with an identity it no longer has: `_stop` keeps it as a reused pid.
+    with open(os.path.join(path, lt.PIDS), "w", encoding="utf-8") as fh:
+        json.dump([{"pid": orphan, "start": "Thu Jan  1 00:00:00 1970", "comm": exe,
+                    "role": "app"}], fh)
+    rep = lt.release("rec", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    if not alive(orphan):
+        fail(f"the orphan pass TERMed a recorded pid the release kept: {rep}")
+    else:
+        os.kill(orphan, 9)
+    orphan = orphaned(exe)
+    with open(os.path.join(path, lt.PIDS), "w", encoding="utf-8") as fh:
+        json.dump([{"pid": DEAD, "start": "x", "comm": "y", "role": "app"}], fh)
+    saved = lt._stop
+
+    def failing(rec, report, dry_run):
+        report["failed"].append((f"pid {rec.get('pid')} (app)", "fixture: could not stop"))
+
+    lt._stop = failing
+    try:
+        rep = lt.release("rec", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    finally:
+        lt._stop = saved
+    if not alive(orphan):
+        fail(f"the orphan pass ran after a recorded process failed to stop: {rep}")
+    os.kill(orphan, 9)
+
+
+def orphan_pass_has_one_deadline():
+    """The pass holds the queue's lock, so it has one bound for all its candidates: past it, it
+    stops, says how many it left, and ends none of them."""
+    root = new_root("bound")
+    lt.ensure("bound", root)
+    queued(root)
+    orphan = orphaned(lane_bundle(root, "bound"))
+    saved = getattr(lt, "LEFTOVER_PASS_S", None)
+    lt.LEFTOVER_PASS_S = 0.0
+    try:
+        rep = lt.release("bound", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    finally:
+        lt.LEFTOVER_PASS_S = saved
+    if not alive(orphan):
+        fail(f"the orphan pass went on past its bound: {rep}")
+    else:
+        os.kill(orphan, 9)
+    if not any("bound" in str(f) for f in rep.get("leftovers", {}).get("failed", [])):
+        fail(f"the pass did not say it stopped at its bound: {rep}")
+
+
+def orphan_pass_never_follows_a_symlinked_plist():
+    """A bundle whose Info.plist is a link is not read through it, and is not a test app."""
+    root = new_root("link")
+    lt.ensure("link", root)
+    queued(root)
+    app = os.path.join(root, reap.LANE_PREFIX + "link" + reap.TAURI, "debug", "bundle", "macos",
+                       "Hylla Test link.app")
+    os.makedirs(os.path.join(app, "Contents"), exist_ok=True)
+    real = os.path.join(BOX, "link-real.plist")
+    with open(real, "wb") as fh:
+        plistlib.dump({"CFBundleIdentifier": "app.hylla.test.slot0"}, fh)
+    os.symlink(real, os.path.join(app, "Contents", "Info.plist"))
+    orphan = orphaned(compiled_sleeper(os.path.join(app, "Contents", "MacOS", "Hylla Test link")))
+    rep = lt.release("link", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    if not alive(orphan):
+        fail(f"the orphan pass read a symlinked Info.plist and ended its app: {rep}")
+    else:
+        os.kill(orphan, 9)
+
+
+def an_old_suffix_named_run_counts_as_live():
+    """A live run stored under an older runner's name `<job>-rel` builds into the job's own `-rel`
+    dir, so while it lives the job's orphan pass leaves that dir's apps alone."""
+    root = new_root("alias")
+    lt.ensure("alias", root)
+    lanes = queued(root)
+    orphan = orphaned(lane_bundle(root, "alias", suffix="-rel"))
+    lease = lanes.queue_slot(root, 1)
+    try:
+        with lanes.queue_state(root) as state:
+            state["holders"] = [{"pid": os.getpid(), "identity": list(lt.identity(os.getpid())),
+                                 "job": "alias-rel", "token": "live", "slot": 1}]
+        rep = lt.release("alias", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    finally:
+        lease.close()
+        with lanes.queue_state(root) as state:
+            state["holders"] = []
+    if not alive(orphan):
+        fail(f"the orphan pass ended an app of a live run stored as alias-rel: {rep}")
+    else:
+        os.kill(orphan, 9)
+
+
+def queue_wait_survives_a_slow_ps():
+    """The run queue prunes its waiters under its lock while runs wait: a `ps` that times out
+    keeps the waiter for the next look, never ends the wait."""
+    root = new_root("slowps")
+    lanes = queued(root)
+    state = {"holders": [], "waiters": [{"pid": os.getpid(), "identity": ["s", "e"],
+                                          "job": "slowps", "token": "t"}]}
+    saved = lt.identity
+
+    def slow(pid):
+        raise lt.PsTimeout(f"fixture: ps of {pid} timed out")
+
+    lt.identity = slow
+    try:
+        err = _raises(lambda: lanes.queue_prune(state, root))
+    finally:
+        lt.identity = saved
+    if err is not None or len(state["waiters"]) != 1:
+        fail(f"a slow ps ended the queue's wait or dropped its waiter: {err!r} {state}")
 
 
 def identity_is_bounded():
@@ -1805,7 +1931,9 @@ def main():
                  orphan_pass_ends_only_lane_app_bundles, orphan_pass_follows_the_releases_refusals,
                  orphan_pass_holds_the_queue_lock,
                  orphan_pass_never_resolves_other_processes_paths, orphan_pass_guards,
-                 identity_is_bounded,
+                 identity_is_bounded, orphan_pass_stops_where_a_record_does,
+                 orphan_pass_has_one_deadline, orphan_pass_never_follows_a_symlinked_plist,
+                 queue_wait_survives_a_slow_ps, an_old_suffix_named_run_counts_as_live,
                  shared_backend_daemon_stopped, home_only_in_a_dir_minted_with_one, sweep_unmarked_leftovers, library_orphans,
                  sweep_reports_orphans, orphans_recheck_at_delete,
                  app_slots_are_reused_never_shared, slot_state_orphans):

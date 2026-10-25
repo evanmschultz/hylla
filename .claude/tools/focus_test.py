@@ -1141,6 +1141,36 @@ attempt(lambda: focus.quit_with_owner(98446, lambda: False, runner=fake, sleep=l
                                       identity=lambda p: ("s", "e"), ready=lambda: armed.append(1)))
 check("owner ARMS NEVER for an app it refuses to watch", armed == [], str(armed))
 
+# A slow `ps` mid-watch says nothing of the app or its owner: the watch asks again at its next
+# poll, and still quits the app once its owner ends. One ps call times out, by a stand-in that
+# hangs on its fourth call only (the watch's first look after reading the app's identity).
+hang_box = tempfile.mkdtemp(prefix="focus-slow-ps-")
+slow_ps = os.path.join(hang_box, "ps")
+with open(slow_ps, "w", encoding="utf-8") as fh:
+    fh.write("#!/bin/sh\nn=0\n[ -f \"$0.n\" ] && read n < \"$0.n\"\nn=$((n+1))\n"
+             "echo $n > \"$0.n\"\n[ \"$n\" -eq 4 ] && exec /bin/sleep 5\nexec /bin/ps \"$@\"\n")
+os.chmod(slow_ps, 0o755)
+watched = subprocess.Popen(["/bin/sleep", "30"])
+fake = FakeApps(None)
+fake.apps[watched.pid] = "app.hylla.test.slot9"
+owner_polls = []
+stopped = []
+saved_ps = focus.lanetest.PS, focus.lanetest.PS_TIMEOUT_S
+focus.lanetest.PS, focus.lanetest.PS_TIMEOUT_S = slow_ps, 0.3
+try:
+    got, err = attempt(lambda: focus.quit_with_owner(
+        watched.pid, lambda: owner_polls.append(1) or len(owner_polls) < 3, runner=fake,
+        sleep=lambda s: None,
+        stop=lambda p, i: stopped.append(p) or {"killed": [p], "gone": [], "kept": [],
+                                                "failed": []}))
+finally:
+    focus.lanetest.PS, focus.lanetest.PS_TIMEOUT_S = saved_ps
+    watched.kill()
+    watched.wait()
+    shutil.rmtree(hang_box)
+check("owner SLOW PS: a ps that times out mid-watch is asked again, and the app is still quit "
+      "when its owner ends", err is None and stopped == [watched.pid], f"{got!r} {err!r} {stopped}")
+
 # The job's stop: its owner ended, so the whole job goes, every process but the watch itself.
 seen, saved_release = {}, focus.lanetest.release
 focus.lanetest.release = lambda job, root=None, **kw: seen.update(job=job, root=root, **kw) or {
