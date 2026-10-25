@@ -2279,8 +2279,69 @@ def realapp_junit(crate):
     return os.path.join(crate, "target", "nextest", "gate-flakes", "junit.xml")
 
 
+def shared_realapp_filter(argv, crate, env, filter_expr, embedded_tests, out=None):
+    """Keep every selected test except declared checks the HTTP origin cannot prove."""
+    try:
+        requirements = json.loads(embedded_tests)
+    except (TypeError, ValueError) as e:
+        raise LaneError(f"embedded test requirements are not JSON: {e}") from e
+    if not isinstance(requirements, list) or any(
+            not isinstance(row, list) or len(row) != 2 or
+            not all(isinstance(value, str) and value for value in row) or
+            not re.fullmatch(r"[A-Za-z0-9_:]+", row[0]) for row in requirements):
+        raise LaneError("embedded test requirements must be [exact Rust test name, reason] pairs")
+    if len({name for name, _ in requirements}) != len(requirements):
+        raise LaneError("embedded test requirements contain duplicate names")
+
+    def selected(expression):
+        listing = [arg for arg in argv if arg != "--no-fail-fast"]
+        listing[2] = "list"
+        listing.extend(["--message-format", "json", "-E", expression])
+        result = subprocess.run(listing, cwd=crate, env=env, capture_output=True, text=True)
+        if result.returncode:
+            raise LaneError(f"cannot list shared real-app selection: {result.stderr}")
+        try:
+            suites = json.loads(result.stdout)["rust-suites"]
+            if not isinstance(suites, dict):
+                raise ValueError("rust-suites must be an object")
+            matches = set()
+            for binary, suite in suites.items():
+                if not isinstance(suite, dict) or not isinstance(suite.get("testcases"), dict):
+                    raise ValueError(f"{binary}: testcases must be an object")
+                for name, case in suite["testcases"].items():
+                    if not isinstance(case, dict) or type(case.get("ignored")) is not bool:
+                        raise ValueError(f"{binary}::{name}: ignored must be a boolean")
+                    match = case.get("filter-match")
+                    if not isinstance(match, dict) or match.get("status") not in (
+                            "matches", "mismatch"):
+                        raise ValueError(f"{binary}::{name}: unknown filter-match status")
+                    if match["status"] == "mismatch" and not isinstance(match.get("reason"), str):
+                        raise ValueError(f"{binary}::{name}: mismatch needs a reason")
+                    if match["status"] == "matches" and case["ignored"]:
+                        matches.add((binary, name))
+            return matches
+        except (ValueError, KeyError, TypeError, AttributeError) as e:
+            raise LaneError(f"cannot read shared real-app inventory: {e}") from e
+
+    before = selected(filter_expr)
+    if not before:
+        raise LaneError("shared real-app filter selected no ignored tests")
+    reasons = dict(requirements)
+    skipped = {(binary, name) for binary, name in before if name in reasons}
+    excluded = " | ".join(f"test(={name})" for name in sorted({name for _, name in skipped}))
+    routed = f"({filter_expr}) & !({excluded})" if excluded else filter_expr
+    after = selected(routed)
+    if after != before - skipped:
+        raise LaneError("shared real-app routing lost or added selected tests")
+    for binary, name in sorted(skipped):
+        print(f"SKIPPED {binary}::{name}: {reasons[name]}", file=out or sys.stdout, flush=True)
+    print(f"shared real-app selection: {len(before)} selected = {len(after)} run + "
+          f"{len(skipped)} SKIPPED", file=out or sys.stdout, flush=True)
+    return routed, len(after)
+
+
 def gate_tier(repo, checkout, tier, root=None, base="main", filter_expr=None, out=None,
-              command=None):
+              command=None, embedded_tests="[]"):
     """Run the gate's `real-app` or `e2e` tier for `checkout` on `base`'s shared prebuilt binaries,
     compiling no Rust. Refuses a checkout whose Rust differs from `base`'s tip. Returns the tier's
     exit code; each run works on its own clones of the shared outputs, so a rebuild for a newer
@@ -2320,12 +2381,18 @@ def gate_tier(repo, checkout, tier, root=None, base="main", filter_expr=None, ou
                 # The runner runs this once, then once per re-run, on the one archive: each run
                 # after the first extracts over the first's files, which nextest refuses unasked.
                 argv.insert(argv.index("--extract-to") + 2, "--extract-overwrite")
+            env = cargo_env(run, {"HYLLA_REALAPP_BIN": os.path.join(run, name), DEV_URL_VAR: url})
+            if "--extract-overwrite" not in argv:
+                argv.insert(argv.index("--extract-to") + 2, "--extract-overwrite")
+            filter_expr, count = shared_realapp_filter(
+                argv, crate, env, filter_expr, embedded_tests, out)
+            if not count:
+                return 0
             if command:
                 argv = [*command, "--filter", filter_expr, "--junit",
                         realapp_junit(crate), "--", *argv]
             else:
                 argv = [*argv, "-E", filter_expr]
-            env = cargo_env(run, {"HYLLA_REALAPP_BIN": os.path.join(run, name), DEV_URL_VAR: url})
             _say(f"real-app on {base}'s prebuilt wdio build and tests ({why}); front end at {url}")
             return subprocess.run(argv, cwd=crate, env=env, stdout=out,
                                   stderr=subprocess.STDOUT if out else None).returncode
@@ -4992,6 +5059,8 @@ def main(argv):
     gt.add_argument("--checkout", required=True)
     gt.add_argument("--base", default="main")
     gt.add_argument("--filter", help="real-app: the nextest filter the recipe runs")
+    gt.add_argument("--embedded-tests", default="[]",
+                    help="real-app: JSON test-name/reason pairs from the gate map")
     gt.add_argument("command", nargs="*", help="after `--`, the load-flake runner: e2e runs it "
                                                "in place of `pnpm test:e2e`; real-app hands it "
                                                "--filter, --junit and the nextest command")
@@ -5214,7 +5283,7 @@ def main(argv):
         return 0
     if args.cmd == "gate-tier":
         return gate_tier(repo, args.checkout, args.tier, base=args.base, filter_expr=args.filter,
-                         command=args.command)
+                         command=args.command, embedded_tests=args.embedded_tests)
     if args.cmd == "shared-e2e":
         print(shared_e2e(repo, base=args.base))
         return 0

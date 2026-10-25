@@ -2579,6 +2579,12 @@ pub fn run() {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                 forget_pairing_page(webview.app_handle(), webview.label());
                 quit_guard::page_gone(webview.label());
+                // A test build's parked windows, each one, stay visible to
+                // their pages; a page left hidden would run no spec right.
+                #[cfg(all(feature = "wdio", target_os = "macos"))]
+                if let Err(e) = wdio_native::keep_parked_page_visible(webview) {
+                    panic!("{e}");
+                }
             }
         })
         .manage(shell::ShellState::default())
