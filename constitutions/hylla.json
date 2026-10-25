@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "70e147edf3d3d17ecb3a07a803fac1fdf896daee136ae8aeab79d8c1c1e8f3b0",
+  "digest": "21db9523b1f11cad26696454d055039168fc855f321856446234a7882152e7dc",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -187,7 +187,7 @@
         {
           "id": "orch-pool-lanes-and-queue-heavy-work",
           "title": "Orch: pool lanes and queue heavy work",
-          "body": "Pool independent work in separate owned lanes. Heavy runs use the declared machine-wide load-aware queue. Waiting agents stay alive for terminal results.\n\nOrch tunes the declared queue threshold to keep useful capacity below the flake line. Admission and budgets are component data, not lane-count caps. Preserve warm caches. Honest-work budgets are not a hostile-shell security boundary.\n\nSource: DL-704 items 2–5; DL-715/723.",
+          "body": "Pool independent work in separate owned lanes. Heavy runs use the declared machine-wide load-aware queue. Waiting agents stay alive for terminal results.\n\nOrch tunes the declared queue threshold to keep useful capacity below the flake line. Admission and budgets are component data, not lane-count caps. Preserve warm caches. Honest-work budgets are not a hostile-shell security boundary.\n\nWhen the developer's window manager stops parking test apps (this host's manager and the no-park mode are in its local machine file), switch every launch to the agreed no-park mode at once: background, never focus. Do not wait for an answer. Tell the developer on the board to restart the manager. After he says it is restarted, run one parked control launch, then restore parking for every lane. Never restart or change his window manager yourself.\n\nSource: DL-704 items 2–5; DL-715/723; developer on q-restart-aerospace-2026-10-25 (\"make a standing constitutional rule\").",
           "source": "card constitution-orch-capacity-draft; DL-704 items 2-5, DL-715, DL-723"
         },
         {
