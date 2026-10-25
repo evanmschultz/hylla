@@ -33,13 +33,18 @@ pub enum ClientError {
     /// are healthy, so this is never a reason to restart the daemon.
     #[error("another client attached to this session")]
     TakenOver,
-    /// The shell took no input within the daemon's input timeout; the
-    /// session is still running and can be attached again.
+    /// The shell took no input within the daemon's input timeout, and this
+    /// client could not attach again; the session is still running and can
+    /// be attached again.
     #[error(
         "the shell took no input for {waited:?}; {undelivered} bytes of the pending frame, \
-         and every frame sent after it, never reached it"
+         and every frame sent after it, never reached it; attaching again failed: {why}"
     )]
-    InputStalled { undelivered: u64, waited: Duration },
+    InputStalled {
+        undelivered: u64,
+        waited: Duration,
+        why: String,
+    },
     /// The daemon cannot serve this connection, at open or later, and says
     /// why. It is still running, so this is never a reason to restart it.
     #[error("the session daemon refused: {0}")]
@@ -69,6 +74,14 @@ pub enum ClientError {
 pub enum Event {
     Output(Vec<u8>),
     Exit(Exited),
+    /// The shell took no input for `waited`, so the daemon dropped the input
+    /// it could not deliver, `undelivered` bytes of it and everything sent
+    /// after, and ended that connection. This client is attached again, from
+    /// the last byte of output it had; the shell never stopped.
+    InputDropped {
+        undelivered: u64,
+        waited: Duration,
+    },
 }
 
 /// One socket and the timeout its handshake runs under.
@@ -173,6 +186,28 @@ struct Line {
     timeout: Duration,
     /// Why this connection can no longer carry input.
     broken: Option<Broken>,
+    /// How a write that timed out waits for the daemon to say the input
+    /// stalled; `None` ends the connection at once.
+    stall: Option<Stall>,
+    /// The input bound the daemon now serving this connection said it runs
+    /// with; `None` from a daemon that does not say.
+    daemon_bound: Option<Duration>,
+    /// The connection was let go of: it is never attached again.
+    let_go: bool,
+    /// Counts the cuts left waiting on word of a stall, so a wait that ends
+    /// after the line was mended, or cut again, ends nothing.
+    cuts: u64,
+    /// A cut just left waiting, for the writer to time.
+    waiting: Option<Duration>,
+}
+
+/// The wait for word of a stall: the serving daemon's own input bound, or
+/// `fallback` where it does not say, and `margin` over it for the word to
+/// travel.
+#[derive(Clone, Copy)]
+struct Stall {
+    margin: Duration,
+    fallback: Duration,
 }
 
 /// Why a connection carries no more input.
@@ -194,6 +229,11 @@ impl Broken {
 }
 
 impl Line {
+    fn stall_wait(&self) -> Option<Duration> {
+        self.stall
+            .map(|s| self.daemon_bound.unwrap_or(s.fallback) + s.margin)
+    }
+
     fn write(&mut self, tag: Tag, payload: &[u8]) -> Result<(), ClientError> {
         if let Some(why) = &self.broken {
             return Err(why.error());
@@ -202,15 +242,24 @@ impl Line {
             let error = classify(e, self.timeout);
             // A frame cut part way would have the daemon read the next one
             // from its middle, and nothing typed would reach the shell
-            // again. The connection ends instead: the reading half hears
-            // the end, and the terminal is said to be lost.
+            // again: no later write goes on this connection.
             self.broken = Some(Broken::Cut {
                 waited: self.timeout,
                 gone: matches!(error, ClientError::DaemonGone),
             });
-            // A socket the failed write found closed is ended already; the
-            // mark above refuses every later write either way, and the
-            // write's own error is the one that says what happened.
+            // A write the daemon is too busy to take is most often one behind
+            // an input the shell does not read, and the daemon says so: the
+            // reading half then attaches again and only the input is lost.
+            // A daemon that hangs says nothing, so the wait is bounded.
+            if let (ClientError::NoReply { .. }, Some(wait)) = (&error, self.stall_wait()) {
+                self.cuts += 1;
+                self.waiting = Some(wait);
+                return error;
+            }
+            // Otherwise the connection ends: the reading half hears the end,
+            // and the terminal is said to be lost. A socket the failed write
+            // found closed is ended already, and the write's own error is the
+            // one that says what happened.
             let _ = self.stream.shutdown(Shutdown::Both);
             error
         })
@@ -296,6 +345,11 @@ impl Client {
             stream: conn.stream,
             timeout: conn.timeout,
             broken: None,
+            stall: None,
+            daemon_bound: attached.input_timeout_ms.map(Duration::from_millis),
+            let_go: false,
+            cuts: 0,
+            waiting: None,
         }));
         Ok(Self {
             attached,
@@ -308,6 +362,7 @@ impl Client {
                 socket: socket.to_owned(),
                 session: session.to_owned(),
                 offset,
+                missed: Vec::new(),
             },
             writer: Writer { line },
         })
@@ -381,10 +436,16 @@ pub struct Reader {
     /// Bytes of output the session printed up to the last one this client
     /// has, so a move resumes exactly there.
     offset: u64,
+    /// Output printed while this client attached again, after an input it
+    /// sent was dropped: the next event, so nothing printed is lost.
+    missed: Vec<u8>,
 }
 
 impl Reader {
     pub fn next_event(&mut self) -> Result<Event, ClientError> {
+        if !self.missed.is_empty() {
+            return Ok(Event::Output(std::mem::take(&mut self.missed)));
+        }
         loop {
             match read_frame(&mut self.stream, self.timeout)? {
                 (Tag::Output, bytes) => {
@@ -409,9 +470,11 @@ impl Reader {
                 (Tag::InputStalled, body) => {
                     let stalled: InputStalled =
                         proto::parse(Tag::InputStalled, &body).map_err(ClientError::Proto)?;
-                    return Err(ClientError::InputStalled {
+                    let waited = Duration::from_millis(stalled.waited_ms);
+                    self.missed = self.rejoin(stalled.undelivered, waited)?;
+                    return Ok(Event::InputDropped {
                         undelivered: stalled.undelivered,
-                        waited: Duration::from_millis(stalled.waited_ms),
+                        waited,
                     });
                 }
                 (got, _) => return Err(unexpected(Tag::Output, got)),
@@ -441,7 +504,35 @@ impl Reader {
         }
     }
 
+    /// Attaches again to the same daemon, from this client's offset, after
+    /// the daemon ended the connection over an input the shell never took:
+    /// the shell runs on, so only that input is lost. Returns the output
+    /// printed meanwhile. A writer cut by the same end takes input again.
+    fn rejoin(&mut self, undelivered: u64, waited: Duration) -> Result<Vec<u8>, ClientError> {
+        let shared = self.line.clone();
+        let mut line = lock(&shared);
+        let deadline = Instant::now() + self.timeout;
+        match self.move_line(&mut line, deadline) {
+            Ok(missed) => {
+                line.broken = None;
+                Ok(missed)
+            }
+            Err(why) => {
+                line.broken = Some(Broken::Moved(why.clone()));
+                Err(ClientError::InputStalled {
+                    undelivered,
+                    waited,
+                    why,
+                })
+            }
+        }
+    }
+
     fn move_line(&mut self, line: &mut Line, deadline: Instant) -> Result<Vec<u8>, String> {
+        // Attaching again would take the session from whoever holds it now.
+        if line.let_go {
+            return Err("this connection was let go of".to_owned());
+        }
         // The old daemon reads until this side closes, and writes every
         // input it read to the shell before the new daemon takes the
         // terminal over.
@@ -522,6 +613,8 @@ impl Reader {
             .and_then(|()| conn.stream.set_write_timeout(Some(line.timeout)))
             .map_err(|e| e.to_string())?;
         line.stream = conn.stream;
+        // The daemon now serving may be a newer one, with its own bound.
+        line.daemon_bound = attached.input_timeout_ms.map(Duration::from_millis);
         self.stream = read;
         self.offset = attached.offset;
         Ok(missed)
@@ -534,21 +627,67 @@ pub struct Writer {
 
 impl Writer {
     pub fn send(&mut self, input: &[u8]) -> Result<(), ClientError> {
-        lock(&self.line).write(Tag::Input, input)
+        self.write(|line| line.write(Tag::Input, input))
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) -> Result<(), ClientError> {
-        lock(&self.line).write_json(Tag::Resize, &Resize { cols, rows })
+        self.write(|line| line.write_json(Tag::Resize, &Resize { cols, rows }))
     }
 
     /// Ends the shell; its exit reaches the reading half.
     pub fn close(&mut self) -> Result<(), ClientError> {
-        lock(&self.line).write(Tag::Close, &[])
+        self.write(|line| line.write(Tag::Close, &[]))
     }
 
-    /// Ends this connection only, both halves; the session keeps running.
+    fn write(
+        &self,
+        write: impl FnOnce(&mut Line) -> Result<(), ClientError>,
+    ) -> Result<(), ClientError> {
+        let mut line = lock(&self.line);
+        let written = write(&mut line);
+        if let Some(wait) = line.waiting.take() {
+            let cut = line.cuts;
+            let shared = self.line.clone();
+            // No word of a stall within the wait: the daemon hangs, and the
+            // connection ends as any cut one does, so the terminal is said to
+            // be lost rather than left dark.
+            let watch = thread::Builder::new()
+                .name("hylla-sessions-stall-wait".into())
+                .spawn(move || {
+                    thread::sleep(wait);
+                    let line = lock(&shared);
+                    if line.cuts == cut && line.broken.is_some() {
+                        // Ended already when the daemon closed it.
+                        let _ = line.stream.shutdown(Shutdown::Both);
+                    }
+                });
+            // No thread to time the wait: end the connection now.
+            if watch.is_err() {
+                let _ = line.stream.shutdown(Shutdown::Both);
+            }
+        }
+        written
+    }
+
+    /// A write that timed out waits for the daemon to say the input stalled
+    /// before the connection ends: as long as the serving daemon says it
+    /// waits on a shell, or `fallback` where it does not say, and `margin`
+    /// over it. Unset, the connection ends at once.
+    pub fn set_stall_wait(&mut self, margin: Duration, fallback: Duration) {
+        lock(&self.line).stall = Some(Stall { margin, fallback });
+    }
+
+    /// How long a write that times out now waits for word of a stall.
+    pub fn stall_wait(&self) -> Option<Duration> {
+        lock(&self.line).stall_wait()
+    }
+
+    /// Ends this connection only, both halves, for good; the session keeps
+    /// running.
     pub fn disconnect(&self) -> io::Result<()> {
-        match lock(&self.line).stream.shutdown(Shutdown::Both) {
+        let mut line = lock(&self.line);
+        line.let_go = true;
+        match line.stream.shutdown(Shutdown::Both) {
             Err(e) if e.kind() != io::ErrorKind::NotConnected => Err(e),
             _ => Ok(()),
         }
@@ -727,6 +866,7 @@ fn unexpected(expected: Tag, got: Tag) -> ClientError {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read;
     use std::os::unix::net::UnixListener;
 
     use super::*;
@@ -754,7 +894,178 @@ mod tests {
             offset,
             resumed,
             sizes: Vec::new(),
+            input_timeout_ms: None,
         }
+    }
+
+    /// Whether `peer`'s other end has ended: past what it already sent, the
+    /// end reads as nothing, while an open end has nothing to read yet.
+    fn ended(peer: &mut UnixStream) -> bool {
+        peer.set_nonblocking(true).unwrap();
+        let mut buf = vec![0; 64 * 1024];
+        loop {
+            match peer.read(&mut buf) {
+                Ok(0) => return true,
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return false,
+                Err(e) => panic!("{e}"),
+            }
+        }
+    }
+
+    /// The wait for word of a stall belongs to one cut: once the line was
+    /// mended and cut again, the first cut's wait ends nothing, and only the
+    /// second cut's wait ends the connection.
+    #[test]
+    fn a_stall_wait_from_an_earlier_cut_never_ends_a_later_one() {
+        let wait = Duration::from_millis(3000);
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        let line = Arc::new(Mutex::new(Line {
+            stream,
+            timeout: Duration::from_millis(20),
+            broken: None,
+            stall: Some(Stall {
+                margin: wait,
+                fallback: Duration::ZERO,
+            }),
+            daemon_bound: None,
+            let_go: false,
+            cuts: 0,
+            waiting: None,
+        }));
+        let mut writer = Writer { line: line.clone() };
+        let big = vec![b'a'; 1024 * 1024];
+        assert!(matches!(
+            writer.send(&big),
+            Err(ClientError::NoReply { .. })
+        ));
+        // Mended as a rejoin mends it, most of a wait later: the first cut's
+        // wait ends after the mend, and nine tenths of a wait before the
+        // second's can, so only a scheduler that late could hide a stale end.
+        thread::sleep(wait * 9 / 10);
+        lock(&line).broken = None;
+        let second = Instant::now();
+        assert!(matches!(
+            writer.send(&big),
+            Err(ClientError::NoReply { .. })
+        ));
+
+        // A wait never ends early, however loaded the machine: only the
+        // second cut's, begun after `second`, may end the line.
+        let ended_at = loop {
+            if ended(&mut peer) {
+                break Instant::now();
+            }
+            assert!(
+                second.elapsed() < wait * 10,
+                "the second cut's wait never ended the line"
+            );
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert!(
+            ended_at >= second + wait,
+            "the line ended {:?} into the second cut's wait of {wait:?}",
+            ended_at - second
+        );
+    }
+
+    /// The daemon a connection attaches to again says its own input bound, as
+    /// a newer one taking over can: the stall wait follows it, never the
+    /// bound of the daemon first attached.
+    #[test]
+    fn the_stall_wait_follows_the_bound_of_the_daemon_attached_again() {
+        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (held, hold) = std::sync::mpsc::channel();
+        let (go, ready) = std::sync::mpsc::channel::<()>();
+        let daemon = thread::spawn(move || {
+            let (mut first, _) = listener.accept().unwrap();
+            for want in [Tag::Hello, Tag::Open] {
+                assert_eq!(proto::read_frame(&mut first).unwrap().unwrap().0, want);
+            }
+            let started = Attached {
+                input_timeout_ms: Some(100_000),
+                ..attached(0, 0, false)
+            };
+            proto::write_json(&mut first, Tag::Attached, &started).unwrap();
+            proto::write_replay(&mut first, b"").unwrap();
+            // Once the client has split: a socket both sides have shut can
+            // no longer be configured.
+            ready.recv().unwrap();
+            let stalled = InputStalled {
+                undelivered: 1,
+                waited_ms: 100_000,
+            };
+            proto::write_json(&mut first, Tag::InputStalled, &stalled).unwrap();
+            drop(first);
+            let (mut again, _) = listener.accept().unwrap();
+            for want in [Tag::Hello, Tag::Attach] {
+                assert_eq!(proto::read_frame(&mut again).unwrap().unwrap().0, want);
+            }
+            let newer = Attached {
+                input_timeout_ms: Some(2000),
+                ..attached(0, 0, true)
+            };
+            proto::write_json(&mut again, Tag::Attached, &newer).unwrap();
+            proto::write_replay(&mut again, b"").unwrap();
+            held.send(again).unwrap();
+        });
+        let margin = Duration::from_millis(300);
+        let client = Client::open(&socket, &shell(), Duration::from_secs(5)).unwrap();
+        let Parts {
+            mut reader,
+            mut writer,
+            ..
+        } = client.into_parts().unwrap();
+        writer.set_stall_wait(margin, Duration::from_secs(9));
+        assert_eq!(
+            writer.stall_wait(),
+            Some(Duration::from_millis(100_000) + margin)
+        );
+
+        go.send(()).unwrap();
+        let heard = reader.next_event();
+        assert!(matches!(heard, Ok(Event::InputDropped { .. })), "{heard:?}");
+        let _open = hold.recv().unwrap();
+        daemon.join().unwrap();
+        assert_eq!(
+            writer.stall_wait(),
+            Some(Duration::from_millis(2000) + margin)
+        );
+    }
+
+    /// An older daemon says nothing of its input bound: the stall wait is the
+    /// caller's fallback and margin.
+    #[test]
+    fn the_stall_wait_falls_back_where_the_daemon_does_not_say_its_bound() {
+        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (held, hold) = std::sync::mpsc::channel();
+        let daemon = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            for want in [Tag::Hello, Tag::Open] {
+                assert_eq!(proto::read_frame(&mut stream).unwrap().unwrap().0, want);
+            }
+            proto::write_json(&mut stream, Tag::Attached, &attached(0, 0, false)).unwrap();
+            proto::write_replay(&mut stream, b"").unwrap();
+            held.send(stream).unwrap();
+        });
+        let mut client = Client::open(&socket, &shell(), Duration::from_secs(5)).unwrap();
+        let _open = hold.recv().unwrap();
+        daemon.join().unwrap();
+        assert_eq!(client.attached().input_timeout_ms, None);
+        client
+            .writer
+            .set_stall_wait(Duration::from_millis(300), Duration::from_secs(9));
+        assert_eq!(
+            client.writer.stall_wait(),
+            Some(Duration::from_secs(9) + Duration::from_millis(300))
+        );
     }
 
     /// A refusal after attaching carries the daemon's reason to the app, which

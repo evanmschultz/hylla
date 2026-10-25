@@ -4453,6 +4453,7 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
 - **Answered since:** scoped keys (RM34). 6a, the binding: MVP, ruled (DL-624 item 3, your answer 5). 6b, short-lived minted keys: after MVP (DL-624 item 7).
   - **For orch:** RM34 still sits in DEFERRED.md as one roadmap item. Its 6a half is now MVP (DL-624 item 3); only 6b stays there.
 - **Missing to decide:** a written order. Valv's notes propose vault + gate → sandbox floor → broker for Claude → presence/length API → red-team test (valv's notes §2 item 13); not approved.
+  - **Trust authorization walkthrough:** discuss with the developer how Valv lets a person authorize CLI trust for a directory, repository or file without exporting authorization material into the terminal environment. The developer chose interactive CLI trust (A) on `q-trust-cli-and-old-file-answers-2026-10-24`, answer `a2dd9134-0b1c-4dc7-8781-1eabf605b53a`. Rotating copy/paste proof, temporary or persistent access for a specific agent, and an authorized bulk-corpus workflow are candidates to discuss, not settled mechanisms or blanket agent permission. Decide scope, revocation, audit and prerelease placement together; no candidate is deferred by this note. See [K8](#k8) for the approval boundary.
 - **Card:** 2173ecbb (Valv in Hylla: signing, one launcher, jail-deny for Hylla's sockets); 03fc4e1a (answered).
 - **Unblocks:** where valv sits in Hylla's build order.
 - **Shapes:** [K2](#k2), [K3](#k3), [K4](#k4), [K5](#k5), [K7](#k7), [K8](#k8), [K10](#k10), [P11](#p11)
@@ -6282,6 +6283,7 @@ The terminal lane does not wait on projects, except names, the project filter an
   - The six: one navigation store; one polling helper; one error and refusal helper; a graph that updates in place instead of rebuilding; board and graph tests on the app's real screen, not a separate test page; one trust prompt.
   - Why: otherwise new board screens add a fifth way back, more pollers, and 'Open as project' on top of today's two trust prompts.
   - The orchestrator may rule this one itself (DL-337 item 10).
+  - **CLI trust and Valv:** the developer chose interactive CLI trust (A) on `q-trust-cli-and-old-file-answers-2026-10-24`. This does not settle the future authorization mechanism. Discuss it with them in [K1](#k1): "a kind of valv sudo type thing" to trust directories, repositories or files, but "it doesn’t add that to the terminal env the way sudo does." Their candidates are a rotating copy/paste passkey, temporary or persistent access for a specific agent, or an authorized workflow for a large batch of trusted corpora. These are discussion candidates, not permission for agents to grant themselves trust. Decide prerelease placement with them; do not infer a deferral.
 - **Words used:**
   - *front-end-only lane*: A lane that changes no Rust; up to three may run beside two Rust lanes (DL-431).
   - *poller*: Code that asks 'anything new?' on a timer; there are five or more hand-written ones.

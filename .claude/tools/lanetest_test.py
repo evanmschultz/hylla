@@ -300,6 +300,32 @@ def shared_backend_daemon_stopped():
         fail("releasing one job deleted another job's test dir")
 
 
+def strays_go_when_the_app_ends():
+    """Once a lane app has ended while its owner lives, its sessions daemon goes too, and nothing
+    else of the job: the recorded processes, another lane's binary, an idle binary and the test
+    dir all stay for the release."""
+    root = new_root("gone")
+    app = sleeper("gone", root)
+    _, data = lt.ensure("gone", root)
+    mine = daemon(lane_binary(root, "gone"), data)
+    idle = daemon(lane_binary(root, "gone"))
+    sibling = daemon(lane_binary(root, "gone2"), data)
+    time.sleep(0.3)
+    rep = lt.stop_strays("gone", root, lsof=lsof_now)
+    time.sleep(0.2)
+    if alive(mine) or not any("unrecorded" in k for k in rep["killed"]):
+        fail(f"the ended app's sessions daemon still runs: {rep}")
+    if not alive(app):
+        fail(f"stopping the strays stopped a recorded process of the job: {rep}")
+    if not alive(idle) or not alive(sibling):
+        fail("stopping the strays stopped an idle binary or another lane's binary")
+    if not os.path.isdir(lt.testdir("gone", root)):
+        fail("stopping the strays deleted the test dir; that is the release's")
+    for pid in (idle, sibling):
+        os.kill(pid, 9)
+    lt.release("gone", root, sim_runner=FakeSim([]), lsof=lsof_now)
+
+
 def daemon(exe, holding=None):
     """`exe` detached as the sessions daemon is: its own session, cwd elsewhere, never recorded,
     and (with `holding`) a log open inside that dir."""
@@ -1423,6 +1449,7 @@ def main():
                  job_names_map_one_to_one, identifiers_are_exact,
                  unusable_pids_refused, truly_reused_pid_survives, library_symlinks_kept,
                  recheck_before_rmtree, ensure_refuses_existing, unrecorded_daemon_stopped,
+                 strays_go_when_the_app_ends,
                  shared_backend_daemon_stopped, home_only_in_a_dir_minted_with_one, sweep_unmarked_leftovers, library_orphans,
                  sweep_reports_orphans, orphans_recheck_at_delete,
                  app_slots_are_reused_never_shared, slot_state_orphans):

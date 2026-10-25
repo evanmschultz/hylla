@@ -20,6 +20,8 @@ mod terminal_env;
 pub mod trust;
 #[cfg(unix)]
 pub mod update_now;
+#[cfg(feature = "wdio")]
+mod wdio_fault;
 #[cfg(all(feature = "wdio", target_os = "macos"))]
 mod wdio_native;
 
@@ -2464,6 +2466,8 @@ pub fn run() {
         .setup(move |_app| {
             focus::release_after_launch(&*_app, &held)?;
             log::info!("{launch_line}");
+            #[cfg(feature = "wdio")]
+            wdio_fault::install(_app.handle());
             #[cfg(all(feature = "wdio", target_os = "macos"))]
             wdio_native::install(_app.handle());
             // Here, after the log plugin, so each removal is logged; before
@@ -2575,6 +2579,12 @@ pub fn run() {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                 forget_pairing_page(webview.app_handle(), webview.label());
                 quit_guard::page_gone(webview.label());
+                // A test build's parked windows, each one, stay visible to
+                // their pages; a page left hidden would run no spec right.
+                #[cfg(all(feature = "wdio", target_os = "macos"))]
+                if let Err(e) = wdio_native::keep_parked_page_visible(webview) {
+                    panic!("{e}");
+                }
             }
         })
         .manage(shell::ShellState::default())
