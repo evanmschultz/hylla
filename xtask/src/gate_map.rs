@@ -1713,10 +1713,17 @@ fn test_scope(p: &Plan, ws: &[&Package]) -> Vec<String> {
 
 type Decisions = [(Tier, Result<String, String>)];
 
+/// These checks need the embedded origin rather than a served frontend.
+pub const REAL_APP_EMBEDDED: &[(&str, &str)] = &[(
+    "real_app_files_local_pdf_draws_in_the_embedded_desktop",
+    "checks embedded origin, CSP and asset protocol; the shared frontend uses HTTP",
+)];
+
 /// The plan as bash assignments for the gate recipe to `eval`, with `decisions` (the local ones,
 /// [`local_decisions`]) deciding each tier. `GATE_TREE` is the clean tree the run starts on, empty
 /// when the checkout has changes, for the stamp a passing run records. `GATE_PLAN_DONE=1` is the
 /// last line, so a truncated plan is told apart from a complete one.
+/// `GATE_REALAPP_EMBEDDED` names checks the shared HTTP origin cannot prove.
 pub fn shell(
     root: &Path,
     pkgs: &Packages,
@@ -1728,6 +1735,10 @@ pub fn shell(
         "GATE_TREE={}",
         sh_quote(tree.as_deref().unwrap_or(""))
     )];
+    out.push(format!(
+        "GATE_REALAPP_EMBEDDED={}",
+        sh_quote(&serde_json::to_string(REAL_APP_EMBEDDED).expect("static test requirements"))
+    ));
     for (t, r) in decisions {
         let var = t.name().replace('-', "_");
         let (on, why) = match r {
@@ -2919,6 +2930,22 @@ mod tests {
         }
     }
 
+    /// Embedded-only requirements must reach the runner so shared checks cannot hide their skips.
+    #[test]
+    fn embedded_origin_requirements_reach_the_shared_runner() {
+        let pkgs = real();
+        let p = of(&pkgs, &["app/src/app/App.tsx"]);
+        let decisions = local_decisions(&p, &BTreeSet::new(), None);
+        let lines = shell(&root(), &pkgs, &p, &decisions, &Ok("tree".to_owned()));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("GATE_REALAPP_EMBEDDED="))
+        );
+        let recipe = std::fs::read_to_string(root().join("docs/constitution/gate.md")).unwrap();
+        assert!(recipe.contains("--embedded-tests \"$GATE_REALAPP_EMBEDDED\""));
+    }
+
     /// DL-591 item 3 in the recipe: on a `shared` backend, real-app and e2e run through
     /// `lanes.py gate-tier` and compile nothing; any other backend compiles them. A recipe that
     /// always compiles passes every other suite, so this is what holds the branch.
@@ -2982,7 +3009,7 @@ mod tests {
             .1;
         for backend in ["lane", "shared"] {
             let script = format!(
-                "set -eu\nruns() {{ return 0; }}\nstep() {{ printf '%s\\n' \"$1\"; }}\nGATE_BACKEND={backend}\nGATE_TARGET=/owned/workspace\nGATE_TAURI=/owned/tauri\nGATE_XTASK=/owned/xtask\nGATE_FLAKES=/owned/flakes\nGATE_ROOT=/owned\nGATE_BACKEND_COMMIT=fixture\nGATE_REALAPP_FILTER=fixture\nif [ \"$GATE_BACKEND\" = shared ]; then\n{branch}"
+                "set -eu\nruns() {{ return 0; }}\nstep() {{ printf '%s\\n' \"$1\"; }}\nGATE_BACKEND={backend}\nGATE_TARGET=/owned/workspace\nGATE_TAURI=/owned/tauri\nGATE_XTASK=/owned/xtask\nGATE_FLAKES=/owned/flakes\nGATE_ROOT=/owned\nGATE_BACKEND_COMMIT=fixture\nGATE_REALAPP_FILTER=fixture\nGATE_REALAPP_EMBEDDED='[]'\nif [ \"$GATE_BACKEND\" = shared ]; then\n{branch}"
             );
             let output = Command::new("bash")
                 .args(["-c", &script])

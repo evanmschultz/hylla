@@ -94,6 +94,21 @@ describe("a desktop pane whose shell ended with nobody closing it", () => {
     expect(gridUnseen(leafId)).toBe(false);
   });
 
+  // The cover's own button is the way on: pressed, the pane starts a new shell.
+  it("starts a new shell when the person presses Start a new shell", async () => {
+    const leafId = nextLeaf++;
+    session.claimEndedShell(leafId, { kind: "ended", why: "stopped" });
+    await renderPane({ leafId });
+    await waitFor(() => expect(pool.getSlotForLeaf(leafId)).not.toBeNull());
+    expect(ipc.commands()).not.toContain("pty_open");
+
+    act(() =>
+      screen.getByRole("button", { name: "Start a new shell" }).click(),
+    );
+    await waitFor(() => expect(ipc.commands()).toContain("pty_open"));
+    await waitFor(() => expect(screen.queryByTestId("shell-ended")).toBeNull());
+  });
+
   // A gone shell has no control for anyone to hold: the pane neither says a
   // phone has it nor keeps following that phone's size.
   it("drops who has control when its service stops under it", async () => {
