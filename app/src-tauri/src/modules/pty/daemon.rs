@@ -541,6 +541,15 @@ impl Link {
         }
     }
 
+    /// After the declared quiet spell, a terminal asks the daemon whether it
+    /// still answers, within one connect bound: one that does not is lost.
+    pub(crate) fn bound_liveness(&self, reader: &mut hylla_sessions::client::Reader) {
+        reader.set_liveness(
+            Duration::from_millis(self.bounds.liveness_check_ms.get()),
+            self.timeout(),
+        );
+    }
+
     /// Every session the daemon holds, starting it first if none is running.
     pub(crate) fn list(&self) -> Result<Vec<Listed>, String> {
         self.ensure()?;
@@ -1124,6 +1133,7 @@ mod tests {
             handover_timeout_ms: ms(4444),
             name_max_chars: ms(120),
             close_grace_ms: ms(1000),
+            liveness_check_ms: ms(5000),
         };
         let link = test_support::starting(
             dir.path(),
