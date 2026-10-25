@@ -278,6 +278,17 @@ impl Session {
         }
     }
 
+    /// How long a write the daemon will not take waits for its word that the
+    /// input stalled; `None` for a shell held by no daemon connection.
+    #[cfg(test)]
+    pub(super) fn stall_wait(&self) -> Option<std::time::Duration> {
+        match &self.control {
+            #[cfg(unix)]
+            Control::Daemon { conn, .. } => lock(conn).stall_wait(),
+            _ => None,
+        }
+    }
+
     /// Hands `tell` where terminal `id`'s agent stands. No signal is reported
     /// meanwhile, so a listener added before this call misses none after it.
     pub(super) fn tell_agent(&self, id: u32, tell: impl FnOnce(AgentNowSignal)) {
@@ -916,7 +927,7 @@ fn start_daemon_session(
         writer,
     } = client.into_parts().map_err(|e| e.to_string())?;
     let mut writer = writer;
-    writer.set_stall_wait(link.stall_wait(attached.input_timeout_ms));
+    link.bound_stall_wait(&mut writer, attached.input_timeout_ms);
     let sizes = drawn_at(&attached);
     let mut reload = reload_ring_bytes.map(ReplayRing::new);
     if let Some(ring) = &mut reload {

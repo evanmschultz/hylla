@@ -57,8 +57,21 @@ for (const { kind, lost, action } of COVERS)
       ...GRAPH_ROUTES,
     });
     // The first terminal's shell is pty 41, so the desktop's word about it
-    // reaches a pane.
-    await answerCommands(page, { pty_open: 41 });
+    // reaches a pane. Read again, the computer says it still runs, and it
+    // is taken back.
+    await answerCommands(page, {
+      pty_open: 41,
+      pty_shells_read: { live: [41], closed: [], ended: "restart" },
+      pty_reattach: {
+        cols: 80,
+        rows: 24,
+        replayed: "full",
+        replayBytes: 0,
+        exited: null,
+        lost: null,
+        sizes: [],
+      },
+    });
     // Which callback each event's listen handed the desktop, so the test can
     // speak as the desktop does.
     await page.addInitScript(() => {
@@ -160,4 +173,19 @@ for (const { kind, lost, action } of COVERS)
       await page.screenshot({
         path: `${SHOT}/terminal-cover-focus-${kind}-${info.project.name}.png`,
       });
+
+    // Pressed from the keyboard: the button may go disabled, then the cover
+    // goes as the shell comes back, and typing goes on in the terminal.
+    await page.keyboard.press("Enter");
+    await expect(cover).toBeHidden();
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const a = document.activeElement;
+          return a?.closest(".xterm")
+            ? "terminal"
+            : String(a?.outerHTML).slice(0, 80);
+        }),
+      )
+      .toBe("terminal");
   });

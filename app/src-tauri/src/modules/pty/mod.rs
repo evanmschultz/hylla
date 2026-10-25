@@ -4414,6 +4414,49 @@ mod tests {
             close_session(24, closed);
         }
 
+        /// The setting changed while the terminal service ran on with the
+        /// bound it started with: a shell this app opens waits on the
+        /// service's bound when a paste stalls, never on the new setting.
+        #[test]
+        fn a_shell_opened_waits_on_the_input_bound_the_running_service_started_with() {
+            let shipped = hylla_settings::shipped_terminal_sessions().expect("the shipped bounds");
+            let ms = |n| std::num::NonZeroU64::new(n).expect("nonzero");
+            let (link, _dir) = crate::modules::pty::daemon::test_support::private_changed(
+                hylla_settings::TerminalSessionBounds {
+                    input_timeout_ms: ms(4333),
+                    ..shipped
+                },
+                hylla_settings::TerminalSessionBounds {
+                    input_timeout_ms: ms(60_000),
+                    connect_timeout_ms: ms(700),
+                    ..shipped
+                },
+            );
+            let map = Sessions::default();
+            let (_, data) = recording();
+            let (_, exit) = quiet();
+            let session = session::spawn_daemon(
+                link,
+                42,
+                &hylla_config::Cascade::new(),
+                &sh(),
+                portable_pty::PtySize {
+                    rows: 24,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
+                host_telling(&map, 42, Lost::default()),
+                Some(1 << 20),
+                Some((data, exit)),
+            )
+            .expect("the daemon starts the shell");
+            assert_eq!(
+                session.stall_wait(),
+                Some(Duration::from_millis(4333 + 700))
+            );
+        }
+
         /// A program busy past the input timeout costs the typing sent while
         /// it was busy, never the terminal: the page is told once what was
         /// dropped, the shell is never said to be lost, and typing after the

@@ -358,7 +358,8 @@ fn second_paste_blocked(timeout: Duration) {
     let parts = client.into_parts().expect("split");
     let mut reader = parts.reader;
     let mut writer = parts.writer;
-    writer.set_stall_wait(INPUT_TIMEOUT * 2);
+    // The daemon's own bound, and as much again for its word to arrive.
+    writer.set_stall_wait(INPUT_TIMEOUT, INPUT_TIMEOUT);
     let stalled_from = Instant::now();
 
     // Two pastes: the daemon takes the first whole and waits on the shell;
@@ -476,8 +477,10 @@ fn a_write_blocked_by_a_hung_daemon_ends_the_connection_after_the_stall_wait() {
     let parts = client.into_parts().expect("split");
     let mut reader = parts.reader;
     let mut writer = parts.writer;
+    // The daemon says its bound, so the wait is that bound and the margin.
+    writer.set_stall_wait(INPUT_TIMEOUT, INPUT_TIMEOUT * 10);
     let stall_wait = INPUT_TIMEOUT * 2;
-    writer.set_stall_wait(stall_wait);
+    assert_eq!(writer.stall_wait(), Some(stall_wait));
 
     let (tx, rx) = std::sync::mpsc::channel();
     thread::spawn(move || {

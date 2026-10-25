@@ -6,6 +6,7 @@
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::Ordering;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -44,6 +45,8 @@ pub(crate) struct Link {
     /// Why the service before the one this app last started is gone, so a
     /// saved tab whose shell went with it can say so (DL-661 item 2).
     ended: Mutex<Option<super::ShellsEnded>>,
+    /// The log said once that the service does not say its input bound.
+    unsaid_bound: std::sync::atomic::AtomicBool,
 }
 
 /// What a notice about the terminal service says happened: its title says
@@ -146,6 +149,22 @@ pub(crate) mod test_support {
     /// static: a session holds its link for as long as it lives.
     pub(crate) fn private() -> (&'static Link, tempfile::TempDir) {
         private_with(hylla_settings::shipped_terminal_sessions().expect("the shipped bounds"))
+    }
+
+    /// A daemon serving `running`, and this app's link to it declaring
+    /// `ours`: the setting changed while the service ran on.
+    pub(crate) fn private_changed(
+        running: TerminalSessionBounds,
+        ours: TerminalSessionBounds,
+    ) -> (&'static Link, tempfile::TempDir) {
+        let dir = tempfile::Builder::new()
+            .prefix("hl")
+            .tempdir()
+            .expect("a socket dir");
+        let theirs = Link::new(dir.path(), Ok(Some(running))).expect("the service's link");
+        serve(&theirs.socket, running);
+        let link = Link::new(dir.path(), Ok(Some(ours))).expect("the app's link");
+        (Box::leak(Box::new(link)), dir)
     }
 
     /// A daemon of its own, serving `bounds`: a test that waits out one of
@@ -311,6 +330,7 @@ impl Link {
             checked: Mutex::new(false),
             notice: Mutex::new(None),
             ended: Mutex::new(None),
+            unsaid_bound: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -498,11 +518,27 @@ impl Link {
     }
 
     /// How long a write the daemon would not take waits for its word that the
-    /// input stalled: `theirs`, the input bound the running daemon says it
-    /// started with, and one connect bound over it for the word to travel.
-    /// Past it, the daemon hangs.
-    pub(crate) fn stall_wait(&self, theirs: Option<u64>) -> Duration {
-        stall_wait(theirs, self.bounds.input_timeout_ms.get(), self.timeout())
+    /// input stalled: the input bound the serving daemon says it runs with,
+    /// and one connect bound over it for the word to travel. Past it, the
+    /// daemon hangs. `theirs` is what the daemon just attached said.
+    pub(crate) fn bound_stall_wait(
+        &self,
+        writer: &mut hylla_sessions::client::Writer,
+        theirs: Option<u64>,
+    ) {
+        let declared = Duration::from_millis(self.bounds.input_timeout_ms.get());
+        writer.set_stall_wait(self.timeout(), declared);
+        // A daemon that does not say keeps whatever bound it started with,
+        // which can differ from this app's setting: the wait is a guess.
+        if theirs.is_none() && !self.unsaid_bound.swap(true, Ordering::Relaxed) {
+            log::warn!(
+                "terminal sessions: the running terminal service does not say how long it waits \
+                 on a shell that takes no input, so a stalled paste waits on this app's own \
+                 setting ({} ms); if the service started with a longer one, a stall can show \
+                 the terminal as lost before the service says the input was dropped",
+                declared.as_millis()
+            );
+        }
     }
 
     /// Every session the daemon holds, starting it first if none is running.
@@ -756,22 +792,6 @@ impl Link {
 /// older build of `program`: the same path, now a different file. A daemon
 /// started from another program entirely is left alone, and one that cannot
 /// move is kept.
-/// The stall wait for a daemon whose input bound is `theirs`. A daemon that
-/// does not say its bound keeps whatever it started with, which can differ
-/// from `declared`: that wait is a guess, and the log says so.
-fn stall_wait(theirs: Option<u64>, declared: u64, margin: Duration) -> Duration {
-    let bound = theirs.unwrap_or_else(|| {
-        log::warn!(
-            "terminal sessions: the running terminal service does not say how long it waits on \
-             a shell that takes no input, so a stalled paste waits on this app's own setting \
-             ({declared} ms); if the service started with a longer one, a stall can show the \
-             terminal as lost before the service says the input was dropped"
-        );
-        declared
-    });
-    Duration::from_millis(bound) + margin
-}
-
 fn handover_from(
     identity: &hylla_sessions::Identity,
     exe: &Path,
@@ -999,30 +1019,52 @@ mod tests {
         let running = Link::new(dir.path(), Ok(Some(theirs))).expect("the running service's link");
         super::test_support::serve(&running.socket, theirs);
         let app = Link::new(dir.path(), Ok(Some(ours))).expect("the app's link now");
-        let attached = open_shell(&app.socket, hylla_sessions::PROTOCOL, "s");
+        let client =
+            hylla_sessions::Client::open(&app.socket, &sh_open("s"), app.timeout()).expect("open");
+        let theirs_said = client.attached().input_timeout_ms;
+        let mut writer = client.into_parts().expect("split").writer;
+        app.bound_stall_wait(&mut writer, theirs_said);
 
-        assert_eq!(attached.input_timeout_ms, Some(4333));
-        assert_eq!(
-            app.stall_wait(attached.input_timeout_ms),
-            Duration::from_millis(4333 + 700)
-        );
+        assert_eq!(theirs_said, Some(4333));
+        assert_eq!(writer.stall_wait(), Some(Duration::from_millis(4333 + 700)));
     }
 
     /// An older service that does not say its bound: the app's own setting is
-    /// used, and the log says the wait is a guess.
+    /// used, and the log says once, for that service, that the wait is a guess.
     #[test]
-    fn a_service_that_does_not_say_its_input_bound_is_waited_on_by_the_setting_loudly() {
+    fn a_service_that_does_not_say_its_input_bound_is_waited_on_by_the_setting_loudly_once() {
         crate::modules::remote::log_capture::install();
-        assert_eq!(
-            stall_wait(None, 4321, Duration::from_millis(700)),
-            Duration::from_millis(4321 + 700)
-        );
+        let bounds = TerminalSessionBounds {
+            input_timeout_ms: ms(4321),
+            connect_timeout_ms: ms(700),
+            ..hylla_settings::shipped_terminal_sessions().expect("shipped bounds")
+        };
+        let (link, _dir) = test_support::private_with(bounds);
+        for name in ["one", "two"] {
+            let client = hylla_sessions::Client::open(&link.socket, &sh_open(name), link.timeout())
+                .expect("open");
+            let mut writer = client.into_parts().expect("split").writer;
+            link.bound_stall_wait(&mut writer, None);
+            assert_eq!(writer.stall_wait(), Some(Duration::from_millis(4321 + 700)));
+        }
         let said = crate::modules::remote::log_capture::take_containing("(4321 ms)");
-        assert!(
-            said.iter()
-                .any(|line| line.starts_with("WARN") && line.contains("does not say how long")),
-            "{said:?}"
-        );
+        let warned = said
+            .iter()
+            .filter(|line| line.starts_with("WARN") && line.contains("does not say how long"))
+            .count();
+        assert_eq!(warned, 1, "{said:?}");
+    }
+
+    fn sh_open(name: &str) -> Open {
+        Open {
+            session: name.into(),
+            argv: vec!["/bin/sh".into()],
+            cwd: None,
+            env: vec![("PS1".into(), "$ ".into())],
+            cols: 80,
+            rows: 24,
+            ring_bytes: 64 * 1024,
+        }
     }
 
     /// A daemon that accepts and then says nothing costs the app exactly the
