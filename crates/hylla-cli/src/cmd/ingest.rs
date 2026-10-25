@@ -291,6 +291,16 @@ pub struct IngestArgs {
     /// `.gitignore`. Repeat for more. Not saved: pass it every call.
     #[arg(long = "ignore")]
     pub ignore: Vec<String>,
+    /// Write LSP request events to this new JSONL file. No path disables the file.
+    #[arg(
+        long,
+        requires = "request_trace_capacity",
+        conflicts_with = "allow_dirty"
+    )]
+    pub request_trace_path: Option<Utf8PathBuf>,
+    /// Maximum queued trace events. Required with the trace path.
+    #[arg(long, requires = "request_trace_path")]
+    pub request_trace_capacity: Option<NonZeroUsize>,
 }
 
 /// A per-ingest `--split-max-chars` this run has nowhere to apply.
@@ -361,6 +371,18 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
     // indistinguishable from the silent partial ingest it exists to prevent.
     // Matched exhaustively so a fourth tier fails to COMPILE rather than
     // silently inheriting whichever behaviour a wildcard named.
+    let request_trace = match (&args.request_trace_path, args.request_trace_capacity) {
+        (Some(path), Some(capacity)) if !args.allow_dirty => {
+            Some(hylla_ingest::lsp::trace::TraceDeclaration {
+                path: path.clone(),
+                capacity,
+            })
+        }
+        (None, None) => None,
+        _ => anyhow::bail!(
+            "request trace requires a path and capacity, and cannot use --allow-dirty"
+        ),
+    };
     let embed_content = match args.mode {
         IngestMode::Full => return Err(EnrichmentUnavailable.into()),
         IngestMode::Embeddings => true,
@@ -526,7 +548,13 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
             args.release_label.clone(),
         )?;
         pipeline
-            .ingest_with_publication(&args.repo, artifact.clone(), snapshot, mapping)
+            .ingest_with_publication_and_trace(
+                &args.repo,
+                artifact.clone(),
+                snapshot,
+                mapping,
+                request_trace.as_ref(),
+            )
             .await
     };
     let report = ingested
@@ -967,6 +995,8 @@ mod tests {
                 allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
@@ -1025,6 +1055,8 @@ mod tests {
             allow_dirty: false,
             doi: None,
             split_max_chars: None,
+            request_trace_path: None,
+            request_trace_capacity: None,
             artifact_type: "code".into(),
             prompt_profile: "default".into(),
             ignore: Vec::new(),
@@ -1198,6 +1230,8 @@ mod tests {
                 allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
                 artifact_type: "paper".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
@@ -1276,6 +1310,8 @@ mod tests {
                 allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
                 artifact_type: "paper".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
@@ -1319,6 +1355,8 @@ mod tests {
                 allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
@@ -1380,6 +1418,8 @@ mod tests {
             allow_dirty: false,
             doi: None,
             split_max_chars: None,
+            request_trace_path: None,
+            request_trace_capacity: None,
             artifact_type: "code".into(),
             prompt_profile: "default".into(),
             ignore: Vec::new(),
@@ -1432,6 +1472,8 @@ mod tests {
                 allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
@@ -1478,6 +1520,8 @@ mod tests {
                 allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
@@ -1519,6 +1563,8 @@ mod tests {
                 allow_dirty: true,
                 doi: None,
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
@@ -1560,6 +1606,8 @@ mod tests {
                 allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
@@ -1621,6 +1669,8 @@ mod tests {
                 allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
@@ -2114,6 +2164,8 @@ mod tests {
                 allow_dirty: false,
                 doi: Some("10.5/z".to_string()),
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
@@ -2634,6 +2686,56 @@ mod tests {
         assert_eq!(args.prompt_profile, "math-books");
         assert_eq!(args.artifact_type, "code");
         assert_eq!(args.ignore, ["*.jl", "LICENSE"]);
+    }
+
+    #[test]
+    fn request_trace_arguments_require_a_positive_paired_declaration() {
+        let base = [
+            "hylla",
+            "ingest",
+            "repo",
+            "/fixture/repo",
+            "--artifact-id",
+            "trace-fixture",
+            "--type",
+            "code",
+            "--prompt-profile",
+            "default",
+        ];
+        for extra in [
+            vec!["--request-trace-path", "requests.jsonl"],
+            vec!["--request-trace-capacity", "64"],
+            vec![
+                "--request-trace-path",
+                "requests.jsonl",
+                "--request-trace-capacity",
+                "0",
+            ],
+        ] {
+            assert!(crate::cmd::Cli::try_parse_from(base.iter().copied().chain(extra)).is_err());
+        }
+        for extra in [
+            Vec::new(),
+            vec![
+                "--request-trace-path",
+                "requests.jsonl",
+                "--request-trace-capacity",
+                "64",
+            ],
+        ] {
+            let cli = crate::cmd::Cli::try_parse_from(base.iter().copied().chain(extra))
+                .expect("absent or complete declaration is accepted");
+            let crate::cmd::Commands::Ingest {
+                action: IngestAction::Repo(args),
+            } = cli.command
+            else {
+                panic!("expected ingest repo");
+            };
+            assert_eq!(
+                args.request_trace_path.is_some(),
+                args.request_trace_capacity.is_some()
+            );
+        }
     }
 
     /// Neither the type nor the prompt set is ever filled in: leaving either

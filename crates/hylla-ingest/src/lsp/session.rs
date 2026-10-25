@@ -18,7 +18,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bage::lsp::{Client, LspError};
+use bage::lsp::{Client, LspError, RequestTraceEvent, RequestTraceSink};
 use camino::{Utf8Path, Utf8PathBuf};
 use thiserror::Error;
 
@@ -353,10 +353,30 @@ impl SessionScope {
     }
 }
 
+struct RequestMetadata;
+
+impl RequestTraceSink for RequestMetadata {
+    fn record(&self, event: &RequestTraceEvent) {
+        tracing::debug!(
+            session = %event.session,
+            request_id = ?event.request_id,
+            method = %event.method,
+            path = ?event.path,
+            line = ?event.line,
+            character = ?event.character,
+            hop = ?event.hop,
+            "language server request"
+        );
+    }
+}
+
+static NEXT_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 struct Session {
     scope: SessionScope,
     server: ServerCandidate,
     client: Client,
+    trace_label: String,
 }
 
 /// The open sessions of one ingest — one per detected language, or one per
@@ -375,6 +395,15 @@ pub struct LspSessions {
 }
 
 impl LspSessions {
+    pub(crate) fn set_trace(&mut self, trace: Option<Arc<dyn RequestTraceSink>>) {
+        for session in &mut self.sessions {
+            session.client.set_request_trace(
+                session.trace_label.clone(),
+                Some(trace.clone().unwrap_or_else(|| Arc::new(RequestMetadata))),
+            );
+        }
+    }
+
     /// Copies `source` into a fresh workspace under `workspace_root`, then
     /// spawns one server per detected language there, each configured with
     /// `bounds` before any request. No handshake yet: [`Self::initialize`]
@@ -393,6 +422,28 @@ impl LspSessions {
         detected: &[DetectedServer],
         bounds: &SessionBounds,
         projects: &ProjectDirs,
+    ) -> Result<Self, LanguageServerSessionError> {
+        Self::start_traced(
+            source,
+            workspace_root,
+            key,
+            detected,
+            bounds,
+            projects,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn start_traced(
+        source: &SourceTree,
+        workspace_root: &Utf8Path,
+        key: &str,
+        detected: &[DetectedServer],
+        bounds: &SessionBounds,
+        projects: &ProjectDirs,
+        trace: Option<Arc<dyn RequestTraceSink>>,
     ) -> Result<Self, LanguageServerSessionError> {
         let mut linked: Vec<String> = detected
             .iter()
@@ -493,12 +544,20 @@ impl LspSessions {
             };
             match spawned {
                 Ok(mut client) => {
+                    let sequence = NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let trace_label =
+                        format!("{}:{}:{sequence}", std::process::id(), scope.label());
+                    client.set_request_trace(
+                        trace_label.clone(),
+                        Some(trace.clone().unwrap_or_else(|| Arc::new(RequestMetadata))),
+                    );
                     // Failed configuration still leaves a live child that needs owned cleanup.
                     let configured = client.configure(handshake);
                     started.sessions.push(Session {
                         scope,
                         server: server.clone(),
                         client,
+                        trace_label,
                     });
                     if let Err(cause) = configured {
                         let error = match cause {
@@ -1322,6 +1381,258 @@ mod tests {
             }
             assert_eq!(client.server_pid(), None);
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn real_gopls_initialize_timeout_names_session_and_hop() {
+        let (_source_dir, _base_dir, source, base) = world();
+        let mut sessions = LspSessions::start(
+            &source,
+            &base,
+            "trace-timeout",
+            &[detected("go", "gopls", &[])],
+            &short_bounds(Duration::from_nanos(1)),
+            &ProjectDirs::new(),
+        )
+        .await
+        .expect("installed gopls must spawn");
+        let outcome = sessions.initialize().await;
+        sessions.close().await;
+        let error = outcome.expect_err("the declared initialize bound must expire");
+        let LanguageServerSessionError::NotReady { servers, .. } = error else {
+            panic!("expected initialize refusal: {error}");
+        };
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].command, "gopls");
+        assert!(
+            servers[0].cause.contains("initialize"),
+            "{}",
+            servers[0].cause
+        );
+        assert!(servers[0].cause.contains("session"), "{}", servers[0].cause);
+        assert!(servers[0].cause.contains("Timeout"), "{}", servers[0].cause);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn real_gopls_initialize_with_declared_time_is_a_healthy_control() {
+        let (_source_dir, _base_dir, source, base) = world();
+        let mut sessions = LspSessions::start(
+            &source,
+            &base,
+            "trace-healthy",
+            &[detected("go", "gopls", &[])],
+            &short_bounds(Duration::from_secs(10)),
+            &ProjectDirs::new(),
+        )
+        .await
+        .expect("installed gopls must spawn");
+        let outcome = sessions.initialize().await;
+        let pids = sessions.server_pids();
+        sessions.close().await;
+        outcome.expect("gopls answers initialize within its declared bound");
+        assert_eq!(pids.len(), 1);
+        assert!(!alive(pids[0]), "close left gopls running");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn real_gopls_late_callback_keeps_its_original_trace_phase() {
+        use crate::lsp::trace::{TraceDeclaration, TraceWriter};
+
+        struct PausedReply {
+            sink: Arc<dyn RequestTraceSink>,
+            entered: std::sync::mpsc::SyncSender<()>,
+            release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+        }
+        impl RequestTraceSink for PausedReply {
+            fn record(&self, event: &RequestTraceEvent) {
+                if event.method == "initialize" && event.hop == bage::lsp::RequestTraceHop::Reply {
+                    self.entered.send(()).expect("callback observed");
+                    self.release
+                        .lock()
+                        .expect("release lock")
+                        .recv_timeout(Duration::from_secs(10))
+                        .expect("bounded callback release");
+                }
+                self.sink.record(event);
+            }
+        }
+
+        let (_source_dir, _base_dir, source, base) = world();
+        let evidence = tempfile::tempdir().expect("evidence");
+        let path = Utf8PathBuf::from_path_buf(evidence.path().join("late.jsonl")).unwrap();
+        let (writer, sender) = TraceWriter::open(&TraceDeclaration {
+            path: path.clone(),
+            capacity: std::num::NonZeroUsize::new(64).unwrap(),
+        })
+        .expect("trace");
+        let (entered_tx, entered) = std::sync::mpsc::sync_channel(1);
+        let (release, release_rx) = std::sync::mpsc::sync_channel(1);
+        let mut sessions = LspSessions::start_traced(
+            &source,
+            &base,
+            "late-callback",
+            &[detected("go", "gopls", &[])],
+            &short_bounds(Duration::from_secs(2)),
+            &ProjectDirs::new(),
+            Some(Arc::new(PausedReply {
+                sink: sender.sink("lsp.start"),
+                entered: entered_tx,
+                release: std::sync::Mutex::new(release_rx),
+            })),
+        )
+        .await
+        .expect("installed gopls");
+        let outcome = sessions.initialize().await;
+        let captured = entered.try_recv();
+        sessions.set_trace(Some(sender.sink("lsp.close")));
+        release.send(()).expect("release captured callback");
+        sessions.close().await;
+        drop(sender);
+        writer.finish().await.expect("captured callback drained");
+        captured.expect("real reply captured before timeout");
+        outcome.expect_err("paused reply cannot reach initialize caller before its bound");
+        let events: Vec<serde_json::Value> = std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let reply = events
+            .iter()
+            .find(|event| event["method"] == "initialize" && event["hop"] == "reply")
+            .expect("late reply remains durable");
+        assert_eq!(
+            reply["phase"], "lsp.start",
+            "late reply must not use the new phase"
+        );
+        assert!(
+            events
+                .iter()
+                .filter(|event| event["method"] == "shutdown")
+                .all(|event| event["phase"] == "lsp.close")
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn real_gopls_initialize_reaches_declared_jsonl_before_shutdown() {
+        use crate::lsp::trace::{TraceDeclaration, TraceWriter};
+
+        let (_source_dir, _base_dir, source, base) = world();
+        let evidence = tempfile::tempdir().expect("evidence");
+        let path = Utf8PathBuf::from_path_buf(evidence.path().join("requests.jsonl"))
+            .expect("UTF-8 evidence path");
+        let declaration = TraceDeclaration {
+            path: path.clone(),
+            capacity: std::num::NonZeroUsize::new(64).expect("positive declared capacity"),
+        };
+        let (writer, sender) = TraceWriter::open(&declaration).expect("declared destination");
+        let mut sessions = LspSessions::start_traced(
+            &source,
+            &base,
+            "trace-jsonl",
+            &[detected("go", "gopls", &[])],
+            &short_bounds(Duration::from_secs(10)),
+            &ProjectDirs::new(),
+            Some(sender.sink("lsp.start")),
+        )
+        .await
+        .expect("installed gopls must spawn");
+        let outcome = sessions.initialize().await;
+        sessions.set_trace(Some(sender.sink("lsp.close")));
+        sessions.close().await;
+        drop(sender);
+        writer.finish().await.expect("all callbacks drained");
+        outcome.expect("healthy initialize");
+        let lines: Vec<serde_json::Value> = std::fs::read_to_string(path)
+            .expect("declared evidence")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("JSONL event"))
+            .collect();
+        let initialize: Vec<_> = lines
+            .iter()
+            .filter(|line| line["method"] == "initialize")
+            .collect();
+        assert_eq!(initialize.len(), 2, "one send and one reply");
+        assert_eq!(initialize[0]["hop"], "send");
+        assert_eq!(initialize[1]["hop"], "reply");
+        assert_eq!(initialize[0]["request_id"], initialize[1]["request_id"]);
+        assert_eq!(initialize[0]["session"], initialize[1]["session"]);
+        assert!(initialize.iter().all(|event| event["phase"] == "lsp.start"));
+        let shutdown: Vec<_> = lines
+            .iter()
+            .filter(|event| event["method"] == "shutdown")
+            .collect();
+        assert_eq!(shutdown.len(), 2, "shutdown send and reply remain traced");
+        assert!(shutdown.iter().all(|event| event["phase"] == "lsp.close"));
+        assert!(
+            shutdown
+                .iter()
+                .all(|event| event["session"] == initialize[0]["session"])
+        );
+        assert!(
+            initialize[0]["session"]
+                .as_str()
+                .is_some_and(|label| !label.is_empty())
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn real_gopls_document_timeout_trace_names_path_and_position() {
+        let (source_dir, _base_dir, source, base) = world();
+        let content = "package example\nfunc target() int { return 1 }\nfunc caller() int { return target() }\n";
+        std::fs::write(
+            source_dir.path().join("go.mod"),
+            "module example\ngo 1.24\n",
+        )
+        .expect("Go module");
+        std::fs::write(source_dir.path().join("a.go"), content).expect("Go source");
+        let mut sessions = LspSessions::start(
+            &source,
+            &base,
+            "document-timeout",
+            &[detected("go", "gopls", &[])],
+            &short_bounds(Duration::from_secs(10)),
+            &ProjectDirs::new(),
+        )
+        .await
+        .expect("installed gopls");
+        let initialized = sessions.initialize().await;
+        if let Err(error) = initialized {
+            sessions.close().await;
+            panic!("healthy initialization required: {error}");
+        }
+        let document = sessions.root().join("a.go");
+        let expected_uri = bage::lsp::file_uri(document.as_str()).to_string();
+        let outcomes = sessions
+            .run_each(std::num::NonZeroUsize::MIN, move |_, client| {
+                let mut bounds = short_bounds(Duration::from_secs(10));
+                bounds.call_timeout = Duration::from_nanos(1);
+                bounds.query_deadline = Duration::from_millis(20);
+                bounds.query_retry = Duration::from_millis(1);
+                client.configure(bounds)?;
+                client.definition(document.as_str(), content, 2, 28)
+            })
+            .await;
+        sessions.close().await;
+        assert_eq!(outcomes.len(), 1);
+        let error = outcomes
+            .into_iter()
+            .next()
+            .unwrap()
+            .output
+            .expect_err("declared one-nanosecond document request must time out");
+        let LspError::QueryDeadline {
+            method, path, last, ..
+        } = &error
+        else {
+            panic!("expected query deadline retaining timeout metadata: {error}");
+        };
+        assert_eq!(method, "textDocument/definition");
+        assert_eq!(bage::lsp::file_uri(path).to_string(), expected_uri);
+        assert!(last.contains(&expected_uri), "{last}");
+        assert!(last.contains("line 2"), "{last}");
+        assert!(last.contains("character 28"), "{last}");
+        assert!(last.contains("Timeout"), "{last}");
+        assert!(last.contains("session"), "{last}");
     }
 
     fn alive(pid: u32) -> bool {

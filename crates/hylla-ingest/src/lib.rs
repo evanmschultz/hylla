@@ -27,6 +27,7 @@ pub mod lsp {
     pub mod ready;
     pub mod session;
     pub mod symbols;
+    pub mod trace;
     pub mod workspace;
 }
 pub mod parser;

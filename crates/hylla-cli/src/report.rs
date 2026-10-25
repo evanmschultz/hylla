@@ -273,6 +273,10 @@ impl Report {
                         r.ingest.carried_summary_vectors
                     ));
                 }
+                match &r.ingest.request_trace_path {
+                    Some(path) => line.push_str(&format!("\nLSP request trace: {path}")),
+                    None => line.push_str("\nLSP request trace disabled: no path declared."),
+                }
                 if !r.ingest.not_read.is_empty() {
                     line.push('\n');
                     line.push_str(&r.ingest.not_read.to_string());
@@ -1079,6 +1083,28 @@ mod tests {
             !line.contains("reconcile"),
             "clean sweep stays quiet: {line}"
         );
+    }
+
+    #[test]
+    fn request_trace_status_is_rendered_once() {
+        for path in [
+            None,
+            Some(camino::Utf8PathBuf::from("evidence/requests.jsonl")),
+        ] {
+            let report = ingest_report(crate::cmd::ingest::IngestRunReport {
+                ingest: hylla_ingest::IngestReport {
+                    request_trace_path: path.clone(),
+                    ..Default::default()
+                },
+                doi_bind_error: None,
+            });
+            let human = report.human();
+            assert_eq!(human.matches("LSP request trace").count(), 1);
+            match path {
+                Some(path) => assert!(human.contains(path.as_str()), "{human}"),
+                None => assert!(human.contains("disabled: no path declared"), "{human}"),
+            }
+        }
     }
 
     /// Every file the walk left out is named on the human output too.
