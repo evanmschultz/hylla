@@ -3798,6 +3798,27 @@ def shared_bundle_carries_its_variants_daemon():
             fail(f"the wdio bundle does not carry the wdio app and its own daemon: {ran}")
 
 
+def shared_realapp_refuses_malformed_inventory():
+    good = {"ignored": True, "filter-match": {"status": "matches"}}
+    bad_cases = [
+        {"ignored": True, "filter-match": {"status": "match"}},
+        {"ignored": "true", "filter-match": {"status": "matches"}},
+        {"ignored": True, "filter-match": {"status": "mismatch"}},
+    ]
+    saved = lanes.subprocess.run
+    try:
+        for bad in bad_cases:
+            inventory = {"rust-suites": {"probe": {"testcases": {"good": good, "bad": bad}}}}
+            lanes.subprocess.run = lambda *a, **kw: subprocess.CompletedProcess(
+                a, 0, json.dumps(inventory), "")
+            _, err = attempt(lambda: lanes.shared_realapp_filter(
+                ["cargo", "nextest", "run"], BOX, {}, "all()", "[]", io.StringIO()))
+            if not isinstance(err, lanes.LaneError):
+                fail(f"malformed inventory was accepted: {bad}")
+    finally:
+        lanes.subprocess.run = saved
+
+
 PROBE_TEST = r'''use std::io::{Read, Write};
 
 #[test]
@@ -3820,6 +3841,12 @@ fn real_app_probe() {
         String::from_utf8_lossy(&ran.stdout).trim(), held, page.contains("lane-front-end"));
     std::fs::File::create(std::env::var("PROBE_OUT").unwrap()).unwrap()
         .write_all(facts.as_bytes()).unwrap();
+}
+
+#[test]
+#[ignore]
+fn real_app_embedded_probe() {
+    panic!("HTTP cannot prove the embedded origin");
 }
 '''
 
@@ -3871,6 +3898,24 @@ def gate_tiers_run_on_mains_prebuilt_binaries():
                 fail(f"the archived test did not run on the lane's checkout with main's wdio app, "
                      f"its daemon beside it, and the lane's front end: {facts} (want {want})")
             os.remove(probe)
+            with open(log_path, "w") as log:
+                rc = lanes.gate_tier(repo, lane, "real-app", root,
+                                     filter_expr="all()", out=log)
+            text = open(log_path).read()
+            if rc == 0 or "HTTP cannot prove the embedded origin" not in text:
+                fail(f"an undeclared test was silently excluded ({rc}):\n{text}")
+            with open(log_path, "w") as log:
+                rc = lanes.gate_tier(repo, lane, "real-app", root,
+                                     filter_expr="all()", out=log,
+                                     embedded_tests=json.dumps([
+                                         ["real_app_embedded_probe", "needs embedded origin"]]))
+            text = open(log_path).read()
+            if rc != 0 or "1 passed" not in text or \
+                    "SKIPPED hylla-app::real_app_probe::real_app_embedded_probe: needs embedded origin" not in text or \
+                    "2 selected = 1 run + 1 SKIPPED" not in text:
+                fail(f"shared routing lost a test or hid the embedded skip ({rc}):\n{text}")
+            if os.path.isfile(probe):
+                os.remove(probe)
             # The plain variant built since leaves its daemon in cargo's one uplifted
             # `debug/hylla-sessions`; the wdio app still runs beside the wdio variant's own.
             lanes.shared_app(repo, False, root)
@@ -5076,6 +5121,7 @@ def main():
                  shared_bundle_carries_its_variants_daemon, fe_lane_app_never_builds_rust,
                  shared_app_verb_builds_once_and_prints_its_dir,
                  gate_tiers_run_on_mains_prebuilt_binaries,
+                 shared_realapp_refuses_malformed_inventory,
                  e2e_bins_match_the_playwright_declaration,
                  refresh_builds_from_empty,
                  failed_refresh_keeps_seed, seed_keeps_local_units,
