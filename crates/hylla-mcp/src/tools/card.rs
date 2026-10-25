@@ -221,6 +221,15 @@ pub(crate) fn reach<'a>(
     Ok(card)
 }
 
+/// Whether a test run asked `hylla_card_get` to print its board-size timings.
+#[cfg(test)]
+mod board_size_measure {
+    /// True when `HYLLA_MEASURE_BOARD_SIZES` is set; only its presence counts.
+    pub(super) fn enabled() -> bool {
+        std::env::var_os("HYLLA_MEASURE_BOARD_SIZES").is_some()
+    }
+}
+
 /// A rule a test places inside [`reach`] where a level rule would go, so a test
 /// can prove that every card write asks it: a write that skips [`reach`] is not
 /// refused by it.
@@ -3267,7 +3276,7 @@ impl HyllaServer {
         let work = self.work_for(TOOL)?;
         let include_threads = params.include_threads != Some(false);
         #[cfg(test)]
-        let measured = std::env::var_os("HYLLA_MEASURE_BOARD_SIZES").is_some();
+        let measured = board_size_measure::enabled();
         #[cfg(test)]
         let started = std::time::Instant::now();
         #[cfg(test)]
