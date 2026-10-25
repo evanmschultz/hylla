@@ -70,6 +70,13 @@ function desk(
 /** Whom the board says a new card goes to unless picked otherwise. */
 const DEFAULT_TO = ["lead", "reviewer"];
 
+/** A board with two columns that are the person's alone, Drafts first. */
+const WITH_DRAFTS: KanbanColumn[] = [
+  ...COLUMNS,
+  { name: "ideas", label: "Ideas", position: 50, private: true },
+  { name: "drafts", label: "Drafts", position: 40, private: true },
+];
+
 function open(
   c: HyllaClient,
   defaults: readonly string[] = DEFAULT_TO,
@@ -77,13 +84,14 @@ function open(
     participants?: readonly string[];
     aliases?: Record<string, string>;
   } = {},
+  columns: KanbanColumn[] = COLUMNS,
 ) {
   const onCreated = vi.fn();
   const onClose = vi.fn();
   render(
     <NewCardPanel
       client={c}
-      columns={COLUMNS}
+      columns={columns}
       person="developer"
       recipientsDefault={defaults}
       participants={known.participants}
@@ -316,6 +324,92 @@ describe("a new card", () => {
       expect(d.calls("hylla_card_create")).toEqual([
         { request: expect.objectContaining({ to: ["reviewer"] }) },
       ]),
+    );
+  });
+
+  it("saves a draft for no one into the board's first private column, while Create still waits for a pick (DL-738 item 4)", async () => {
+    const d = desk();
+    const { form, onCreated } = open(d.client, DEFAULT_TO, {}, WITH_DRAFTS);
+    const save = within(form).getByRole("button", { name: "Save draft" });
+    // A draft needs a title, as any card does.
+    expect(save.hasAttribute("aria-disabled")).toBe(true);
+    fireEvent.click(save);
+    expect(d.calls("hylla_card_create")).toEqual([]);
+    // Spaces are no title.
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "   " },
+    });
+    expect(save.hasAttribute("aria-disabled")).toBe(true);
+    expect(
+      within(form)
+        .getByRole("button", { name: "Create card" })
+        .hasAttribute("aria-disabled"),
+    ).toBe(true);
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "An idea" },
+    });
+    fireEvent.change(within(form).getByLabelText("Details"), {
+      target: { value: "first words" },
+    });
+    for (const name of DEFAULT_TO) {
+      fireEvent.click(
+        within(form).getByRole("button", { name: `Remove ${name}` }),
+      );
+    }
+    const create = within(form).getByRole("button", { name: "Create card" });
+    expect(create.hasAttribute("aria-disabled")).toBe(true);
+    expect(save.hasAttribute("aria-disabled")).toBe(false);
+    // Said under the buttons, so the person knows where it goes.
+    expect(save.getAttribute("aria-describedby")).toBeTruthy();
+    expect(
+      document.getElementById(save.getAttribute("aria-describedby") ?? "")
+        ?.textContent,
+    ).toBe("Save draft keeps it in Drafts, for you alone, until you send it.");
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(d.calls("hylla_card_create")).toEqual([
+        {
+          request: {
+            key: expect.stringMatching(/^[0-9a-f-]{36}$/),
+            title: "An idea",
+            body: "first words",
+            column: "drafts",
+            to: [],
+          },
+        },
+      ]),
+    );
+    await waitFor(() =>
+      expect(onCreated).toHaveBeenCalledWith(
+        "An idea",
+        "hylla.work@main/card/new",
+      ),
+    );
+  });
+
+  it("keeps whoever was picked on a saved draft, whatever column is chosen", async () => {
+    const d = desk();
+    const { form } = open(d.client, DEFAULT_TO, {}, WITH_DRAFTS);
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "Later" },
+    });
+    fireEvent.click(within(form).getByRole("button", { name: "Save draft" }));
+    await waitFor(() =>
+      expect(d.calls("hylla_card_create")).toEqual([
+        {
+          request: expect.objectContaining({
+            column: "drafts",
+            to: DEFAULT_TO,
+          }),
+        },
+      ]),
+    );
+  });
+
+  it("offers no Save draft where the board has no private column", () => {
+    const { form } = open(desk().client);
+    expect(within(form).queryByRole("button", { name: "Save draft" })).toBe(
+      null,
     );
   });
 

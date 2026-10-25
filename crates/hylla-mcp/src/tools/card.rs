@@ -538,6 +538,14 @@ pub(crate) enum CardToolError {
         #[source]
         source: Box<BoardControlError>,
     },
+    /// A card's title or text changed by someone other than its maker, or a
+    /// card leaving the person's own column that names no one.
+    #[error("`{tool}` refused: {source}")]
+    NotAllowed {
+        tool: &'static str,
+        #[source]
+        source: Box<BoardControlError>,
+    },
 }
 
 /// The writer a board call names, refused when it is the person: every MCP
@@ -772,6 +780,11 @@ impl CardToolError {
                 tool,
                 source: Box::new(not_approved),
             },
+            not_allowed @ (BoardControlError::NoRecipients { .. }
+            | BoardControlError::NotTheAuthor { .. }) => Self::NotAllowed {
+                tool,
+                source: Box::new(not_allowed),
+            },
         }
     }
 }
@@ -851,6 +864,10 @@ impl CardToolError {
             Self::NotApproved { source, .. } => match **source {
                 BoardControlError::ApprovalUsed { .. } => "approval-used",
                 _ => "not-approved",
+            },
+            Self::NotAllowed { source, .. } => match **source {
+                BoardControlError::NoRecipients { .. } => "no-recipients",
+                _ => "not-the-author",
             },
         }
     }
@@ -11312,6 +11329,41 @@ mod tests {
             said.contains("escalation") && said.contains("Note"),
             "{said}"
         );
+    }
+
+    /// A card's words are its maker's: another writer's edit is refused with
+    /// its own code, and a send naming no one has a code of its own too.
+    #[tokio::test]
+    async fn a_refused_edit_or_send_names_its_own_code() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let orch = board_server(&dir).await;
+        orch_card(&orch, "x", "Board tidy").await;
+        let err = orch
+            .run_card_edit(CardEditParams {
+                card_key: "x".into(),
+                author: "builder".into(),
+                version: None,
+                title: Some("Taken over".into()),
+                body: None,
+                links: None,
+                to: None,
+            })
+            .await
+            .expect_err("not the maker");
+        assert_eq!(err.code(), "not-the-author", "{err}");
+        assert!(
+            err.to_string()
+                .contains("Only orchestrator, who made this card"),
+            "{err}"
+        );
+        let none = CardToolError::NotAllowed {
+            tool: "hylla_card_move",
+            source: Box::new(BoardControlError::NoRecipients {
+                title: "Board tidy".into(),
+                column: "Drafts".into(),
+            }),
+        };
+        assert_eq!(none.code(), "no-recipients");
     }
 
     /// The orchestrator changes a column only with the person's yes to that

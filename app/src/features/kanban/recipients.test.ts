@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   type BoardNames,
   boardNamesOf,
+  cardRecipients,
   currentName,
   DELIVERY_LINE,
   DELIVERY_WORDS,
@@ -35,6 +36,38 @@ const BOARD: BoardNames = {
   participants: ["orch", "planner", "valv", ME],
   aliases: { orchestrator: "orch", "hylla-main": "orch" },
 };
+
+describe("who a reply on a card starts addressed to (card 98ade94c item 4)", () => {
+  const card = (to: string[] | undefined) =>
+    ({
+      id: "card",
+      author: "planner",
+      body: "",
+      ...(to === undefined ? {} : { to }),
+      comments: [],
+    }) as unknown as Parameters<typeof cardRecipients>[0];
+
+  it("is the card's own recipients, by their current names, never the board defaults or the reader", () => {
+    expect(
+      cardRecipients(
+        card(["valv", ME, "orchestrator", "orch"]),
+        ME,
+        BOARD.aliases,
+      ),
+    ).toEqual(["valv", "orch"]);
+  });
+
+  it("is no one where the card names no one but the reader, so the reader must choose", () => {
+    expect(cardRecipients(card([ME]), ME, BOARD.aliases)).toEqual([]);
+    expect(cardRecipients(card([]), ME, BOARD.aliases)).toEqual([]);
+    expect(cardRecipients(card(undefined), ME, BOARD.aliases)).toEqual([]);
+    // A card whose `to` the wire left empty names no one either.
+    const unset = { ...card(undefined), to: undefined } as Parameters<
+      typeof cardRecipients
+    >[0];
+    expect(cardRecipients(unset, ME, BOARD.aliases)).toEqual([]);
+  });
+});
 
 describe("who a write goes to (DL-554, DL-555 item 3)", () => {
   it("a new card or comment goes to the default recipients, never to the person", () => {

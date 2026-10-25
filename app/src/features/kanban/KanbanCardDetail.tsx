@@ -151,6 +151,7 @@ import {
   questionText,
 } from "./board";
 import { BoardNamesContext } from "./boardNames";
+import { CardEditText } from "./CardEditText";
 import { CardRecipients } from "./CardRecipients";
 import {
   CardText,
@@ -165,6 +166,7 @@ import {
   COMPOSER_MAX_LINES,
   Composer,
   focusComposerBox,
+  namesInWords,
   newKey,
   type SendFailure,
   SendRefused,
@@ -211,6 +213,8 @@ import {
 import { canMarkUp } from "./markup/phoneMarkup";
 import {
   type Aliases,
+  cardRecipients,
+  currentName,
   defaultRecipients,
   keptOnCard,
   lastRecipientsChange,
@@ -220,6 +224,7 @@ import {
   respondAllDiffers,
   respondAllTo,
   respondTo,
+  sentTo,
 } from "./recipients";
 import {
   decidedAs,
@@ -2401,9 +2406,33 @@ function CardActions({
       onWorking(null);
     }
   };
+  // A card leaving the person's own column for one that is not is sent to
+  // whom it names, so the move says so before and after (DL-720 item 2).
+  const ownColumn = (name: string) =>
+    columns.some((c) => c.name === name && c.private === true);
+  const sends = (to: string) => ownColumn(card.column) && !ownColumn(to);
+  const whoGets = sentTo(card);
+  const moveLabel = (way: "left" | "right", to: KanbanColumn): string =>
+    sends(to.name)
+      ? `Send to ${label(to)}: ${
+          whoGets.length === 0
+            ? "no one picked yet"
+            : `goes to ${namesInWords(whoGets)}`
+        }`
+      : `Move ${way} to ${label(to)}`;
   const move = (column: string) =>
     void run("move", async () => {
-      onMoved(await client.kanbanCardMove(card.id, card.version, column));
+      const outcome = await client.kanbanCardMove(
+        card.id,
+        card.version,
+        column,
+      );
+      onMoved(
+        outcome,
+        sends(column)
+          ? `Sent to ${namesInWords(whoGets)}. It is in ${columnLabel(columns, outcome.column)} now.`
+          : undefined,
+      );
     });
   // Pinning keeps the card at the top of its column, and nowhere else
   // (DL-619 item 3).
@@ -2484,14 +2513,14 @@ function CardActions({
         onSelect={() => left !== null && move(left.name)}
       >
         <HugeiconsIcon icon={MoveLeftIcon} aria-hidden="true" />
-        {left === null ? "Move left" : `Move left to ${label(left)}`}
+        {left === null ? "Move left" : moveLabel("left", left)}
       </DropdownMenuItem>
       <DropdownMenuItem
         disabled={right === null}
         onSelect={() => right !== null && move(right.name)}
       >
         <HugeiconsIcon icon={MoveRightIcon} aria-hidden="true" />
-        {right === null ? "Move right" : `Move right to ${label(right)}`}
+        {right === null ? "Move right" : moveLabel("right", right)}
       </DropdownMenuItem>
       {/* Every declared column, in a window of its own: listed in the
           menu or beside it, they run off a phone's screen. */}
@@ -3352,10 +3381,15 @@ export function KanbanCardDetail({
   );
   const choices = recipientChoices(names, writers, person);
   const kept = card === null ? null : readKept(commentToKey(card.id));
+  // A reply on a board card starts with the card's own recipients (card
+  // 98ade94c item 4); a run's step card names no one, so its replies start
+  // from the board's defaults.
+  const startTo =
+    card !== null && isBoardCard(card)
+      ? cardRecipients(card, person, aliases)
+      : defaultRecipients(names, person, card);
   const commentRecipients =
-    kept === null
-      ? defaultRecipients(names, person, card)
-      : keptOnCard(kept, names, card);
+    kept === null ? startTo : keptOnCard(kept, names, card);
   // Only on what someone else wrote: the reader does not respond to themself.
   // A desktop that names no reader cannot say which entries are someone
   // else's, nor leave the reader out of Respond all, so it offers neither.
@@ -3518,6 +3552,9 @@ export function KanbanCardDetail({
     parent?: string | null,
   ): void => {
     if (card === null || !isBoardCard(card)) return;
+    // A change that landed makes an earlier refusal stale: it may name a
+    // reason the person has just put right.
+    setActionFailure(null);
     setMoved({ from: card.version, outcome, parent });
     setSaved({
       cardId: card.id,
@@ -4001,8 +4038,23 @@ export function KanbanCardDetail({
               id={`${detailsId}-routing`}
               data-card-head-routing=""
               hidden={head.hidden}
-              className="pb-2"
+              className="flex flex-wrap gap-2 pb-2"
             >
+              {/* Only who made a card changes its words (the desktop checks
+                  it too); a reader no board names cannot be told apart. */}
+              {isBoardCard(card) &&
+                !removed &&
+                person !== null &&
+                currentName(card.author, { aliases }) ===
+                  currentName(person, { aliases }) && (
+                  <CardEditText
+                    key={card.id}
+                    card={card}
+                    client={client}
+                    phone={isPhoneBuild()}
+                    onChanged={afterMove}
+                  />
+                )}
               {isBoardCard(card) && !removed && (
                 <CardRecipients
                   key={`${card.id}\n${card.version}`}
@@ -4367,15 +4419,9 @@ export function KanbanCardDetail({
                   choices={choices}
                   onSending={() => setSaved(null)}
                   onSaved={(nodeId, sentTo) => {
-                    // The next comment starts from the defaults again, in
+                    // The next comment starts where a reply starts again, in
                     // the order the person put them in.
-                    setCommentTo(
-                      card,
-                      nextAfterSend(
-                        defaultRecipients(names, person, card),
-                        sentTo,
-                      ),
-                    );
+                    setCommentTo(card, nextAfterSend(startTo, sentTo));
                     setSaved({ cardId: card.id, text: "Comment saved." });
                     // Said in the header, which a short window folded for the
                     // writing.

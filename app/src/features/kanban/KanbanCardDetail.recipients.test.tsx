@@ -72,6 +72,8 @@ function boardCard(over: Partial<KanbanFreeCard> = {}): KanbanFreeCard {
     questions: [],
     outcomes: [],
     writers: ["lead", "builder", ME, "planner"],
+    // Made for the defaults, as a card made with no one else picked is.
+    to: [...DEFAULT_TO],
     ...over,
   };
 }
@@ -229,9 +231,14 @@ describe("the comment box's recipients", () => {
     // After the send, the next comment still starts without lead.
     expect(chips()).toEqual(["planner"]);
     cleanup();
-    panel({ ...boardCard(), id: "hylla.work@main/card/other" }, client(), {
-      defaults: ["lead", "planner"],
-    });
+    panel(
+      {
+        ...boardCard({ to: ["lead", "planner"] }),
+        id: "hylla.work@main/card/other",
+      },
+      client(),
+      { defaults: ["lead", "planner"] },
+    );
     expect(chips()).toEqual(["lead", "planner"]);
   });
 
@@ -341,7 +348,31 @@ describe("the comment box's recipients", () => {
       client(),
       { defaults: ["lead", "planner"] },
     );
-    expect(chips()).toEqual(["lead", "planner"]);
+    // In the order the card names them.
+    expect(chips()).toEqual(["planner", "lead"]);
+  });
+
+  it("start as the card's own recipients, never the board's defaults, and again after a send (card 98ade94c item 4)", async () => {
+    const c = panel(boardCard({ to: ["planner"] }), client(), {
+      defaults: ["lead"],
+    });
+    expect(chips()).toEqual(["planner"]);
+    await sendComment("To planner.");
+    expect(c.comment).toHaveBeenLastCalledWith(
+      CARD,
+      expect.any(String),
+      "To planner.",
+      ["planner"],
+      [],
+    );
+    expect(chips()).toEqual(["planner"]);
+  });
+
+  it("start with no one where the card names only the reader, and Send waits for a pick", async () => {
+    const c = panel(boardCard({ to: [ME] }));
+    expect(chips()).toEqual([]);
+    await sendComment("Who gets this?");
+    expect(c.comment).not.toHaveBeenCalled();
   });
 
   it("offer the default recipients and the card's writers, never the reader", async () => {
@@ -474,9 +505,11 @@ describe("the comment box's recipients", () => {
   });
 
   it("keep the order the person put them in once a comment is sent", async () => {
-    const c = panel(boardCard(), client(), {
-      defaults: ["lead", "builder", "planner"],
-    });
+    const c = panel(
+      boardCard({ to: ["lead", "builder", "planner"] }),
+      client(),
+      { defaults: ["lead", "builder", "planner"] },
+    );
     expect(chips()).toEqual(["lead", "builder", "planner"]);
     // Taken off and put back: last now.
     fireEvent.click(screen.getByRole("button", { name: "Remove lead" }));
@@ -508,7 +541,7 @@ describe("the comment box's recipients", () => {
   // reads the aliases.
   it("keep an older name's place once a comment is sent, by the name it goes by now", async () => {
     keepRecipients(commentToKey(CARD), ["planner", "orchestrator", "lead"]);
-    const c = panel(boardCard(), client(), {
+    const c = panel(boardCard({ to: ["orch", "lead", "planner"] }), client(), {
       defaults: ["orch", "lead", "planner"],
       participants: ["orch", ME],
       aliases: { orchestrator: "orch" },

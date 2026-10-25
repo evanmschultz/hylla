@@ -1026,9 +1026,10 @@ fn every_card_change_is_a_line_in_its_thread_on_every_surface() {
         true,
     );
     cli(&env.data_dir, &["card", "pin", "c"], true);
+    // Only a card's maker changes its words: the orchestrator made it.
     cli(
         &env.data_dir,
-        &["card", "edit", "b", "--title", "Sharper"],
+        &["card", "edit", "b", "--title", "Sharper", "--author", ORCH],
         true,
     );
     cli(
@@ -1055,10 +1056,16 @@ fn every_card_change_is_a_line_in_its_thread_on_every_surface() {
     assert_eq!(b["colour"], json!("teal"));
     let lines = changes(b);
     assert_eq!(lines.len(), 3, "{lines:?}");
-    assert_eq!(lines[0]["author"], json!("developer"));
-    assert_eq!(lines[0]["to"], json!(["orchestrator"]));
+    assert_eq!(lines[0]["author"], json!(ORCH));
+    assert!(
+        lines[0].get("to").is_none(),
+        "an agent's edit reaches no one"
+    );
     assert_eq!(lines[0]["change"]["action"], json!("edited"));
-    assert!(lines[0]["sent_at"].is_string(), "when");
+    assert_eq!(lines[1]["author"], json!("developer"));
+    assert_eq!(lines[1]["to"], json!(["orchestrator"]));
+    assert_eq!(lines[1]["change"]["action"], json!("styled"));
+    assert!(lines[1]["sent_at"].is_string(), "when");
     assert_eq!(lines[2]["author"], json!(ORCH));
     assert!(
         lines[2].get("to").is_none(),
@@ -1140,6 +1147,16 @@ fn an_agent_never_sees_or_writes_a_draft() {
                 json!({"card_key": "secret", "author": ORCH, "pinned": true}),
             ),
             ("hylla_board_search", json!({"query": "secret"})),
+            (
+                "hylla_card_edit",
+                json!({"card_key": "secret", "author": ORCH, "title": "read it"}),
+            ),
+            (
+                "hylla_card_comment",
+                json!({"card_key": "open", "author": ORCH, "body": "see [it](./ref/s)",
+                    "links": [{"key": "s", "target": {"kind": "card", "card_id": "secret"}}]}),
+            ),
+            ("hylla_card_history", json!({"card_key": "secret"})),
         ],
     );
     refused(&calls[0], "card-not-found");
@@ -1149,6 +1166,84 @@ fn an_agent_never_sees_or_writes_a_draft() {
     let found = &calls[4]["result"]["structuredContent"];
     assert_eq!(found["cards"], json!([]), "{found}");
     assert_eq!(found["filtered"]["on_board"], json!(1), "{found}");
+    refused(&calls[5], "card-not-found");
+    // A link to a draft names a card no agent can find.
+    refused(&calls[6], "card-not-found");
+    assert_eq!(calls[6]["error"]["data"]["card_id"], json!("secret"));
+    refused(&calls[7], "card-not-found");
+}
+
+/// A draft the person saves for no one, straight into Drafts, is as private
+/// as one moved there: no agent lists, reads, searches or links it, and no
+/// session is sent a line about it.
+#[test]
+fn a_draft_saved_for_no_one_reaches_no_agent() {
+    let env = env();
+    create(&env.data_dir, "open", None);
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let mut cascade = hylla_config::Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+                .expect("shipped definition"),
+        );
+        cascade.push(hylla_config::Layer::from_pairs(std::iter::once((
+            "HYLLA_DATA_DIR".to_owned(),
+            env.data_dir.to_str().expect("utf8").to_owned(),
+        ))));
+        let dirs = hylla_config::resolve_data_dirs(&cascade, None).expect("data dirs");
+        let settings = hylla_settings::SettingsDb::open(&dirs.settings_db.path)
+            .await
+            .expect("settings.db");
+        let work = hylla_work::WorkGraph::open(&dirs, &cascade)
+            .await
+            .expect("work.db");
+        // Saved as the desktop's Save draft saves it: the person, Drafts, no one.
+        hylla_fe_api::card_write::card_create(
+            &work,
+            &settings,
+            &hylla_work::Author::new(hylla_work::DEVELOPER).expect("author"),
+            hylla_fe_api::dto::CardCreateRequest {
+                key: "idea".to_owned(),
+                title: "idea for later".to_owned(),
+                body: String::new(),
+                column: "drafts".to_owned(),
+                to: Some(Vec::new()),
+                attachments: Vec::new(),
+                links: Vec::new(),
+            },
+        )
+        .await
+        .expect("a draft for no one is saved");
+        let id = work
+            .id_for(hylla_work::WorkNodeKind::Card, "idea")
+            .expect("card id");
+        assert!(work.node(&id).await.expect("the draft").to.is_empty());
+    });
+    let listed = ok(
+        &env.data_dir,
+        "hylla_board_get",
+        json!({"include_archived": true}),
+    );
+    assert!(card(listed["cards"].as_array().expect("cards"), "idea").is_none());
+    let calls = serve(
+        &env.data_dir,
+        &[],
+        &[
+            ("hylla_card_get", json!({"card_id": "idea"})),
+            ("hylla_board_search", json!({"query": "later"})),
+            (
+                "hylla_card_comment",
+                json!({"card_key": "open", "author": ORCH, "body": "see [it](./ref/s)",
+                    "links": [{"key": "s", "target": {"kind": "card", "card_id": "idea"}}]}),
+            ),
+        ],
+    );
+    refused(&calls[0], "card-not-found");
+    let found = &calls[1]["result"]["structuredContent"];
+    assert_eq!(found["cards"], json!([]), "{found}");
+    refused(&calls[2], "card-not-found");
+    assert_eq!(calls[2]["error"]["data"]["card_id"], json!("idea"));
 }
 
 /// The board's declarations as an agent reads them, and the new tools listed

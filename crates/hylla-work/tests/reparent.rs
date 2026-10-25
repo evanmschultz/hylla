@@ -297,11 +297,12 @@ async fn the_stored_line_names_no_parent_and_each_read_names_it_afresh() {
     assert!(!line.body.contains("Card secret"), "{}", line.body);
     assert!(!line.body.contains(secret.id.as_str()), "{}", line.body);
     assert_eq!(read_as_person(&s, &line).await, "Put under “Card secret”.");
-    // Retitled after the line was written: a read names it as it is now.
+    // Retitled by its maker after the line was written: a read names it as
+    // it is now.
     board
         .edit(
             &now(&s, &secret).await,
-            &developer(),
+            &agent(),
             Some("Renamed".to_owned()),
             None,
             &WorkLimits::resolve(&cascade()).expect("limits"),

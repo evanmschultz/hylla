@@ -1822,9 +1822,9 @@ impl From<CardChangeError> for SettingsHttpError {
                 SettingsHttpError::Bad(crate::card_write::recipient_refusal(&inner).error)
             }
             CardChangeError::RecipientsWithText => SettingsHttpError::Bad(e.to_string()),
-            CardChangeError::Refused(_) | CardChangeError::NotApproved(_) => {
-                SettingsHttpError::Bad(e.to_string())
-            }
+            CardChangeError::Refused(_)
+            | CardChangeError::NotApproved(_)
+            | CardChangeError::NotAllowed(_) => SettingsHttpError::Bad(e.to_string()),
             CardChangeError::Board(inner) => inner.into(),
             CardChangeError::Work(_) | CardChangeError::SessionUnknown { .. } => {
                 SettingsHttpError::Internal(e.to_string())
@@ -5466,12 +5466,13 @@ mod tests {
             .declared()
             .expect("declared");
         let mut made = Vec::new();
-        for key in ["a", "b"] {
+        // The person made B, so the person may change its words.
+        for (key, maker) in [("a", "agent"), ("b", "developer")] {
             made.push(
                 work.create_card(
                     hylla_work::NewCard {
                         key: key.into(),
-                        author: hylla_work::Author::new("agent").expect("author"),
+                        author: hylla_work::Author::new(maker).expect("author"),
                         title: key.into(),
                         column: "backlog".into(),
                         body: "b".into(),
@@ -6175,6 +6176,41 @@ mod tests {
             .expect("body");
         let body: serde_json::Value = serde_json::from_slice(&bytes).expect("json body");
         assert_eq!(body["error"], "declare data_dir to answer cards", "{body}");
+    }
+
+    /// A change only the card's maker may make, and a send that names no one,
+    /// are the caller's to put right: 400, in the board's own words.
+    #[test]
+    fn a_card_change_not_allowed_is_the_callers_to_put_right() {
+        use hylla_work::BoardControlError as B;
+
+        for (refusal, words) in [
+            (
+                B::NotTheAuthor {
+                    maker: "orchestrator".into(),
+                },
+                "Only orchestrator, who made this card",
+            ),
+            (
+                B::NoRecipients {
+                    title: "Idea".into(),
+                    column: "Drafts".into(),
+                },
+                "goes to no one yet, so it stays in Drafts",
+            ),
+        ] {
+            let change = CardChangeError::of("c", refusal);
+            assert!(
+                matches!(change, CardChangeError::NotAllowed(_)),
+                "{change:?}"
+            );
+            let http = SettingsHttpError::from(change);
+            assert!(
+                matches!(&http, SettingsHttpError::Bad(said) if said.contains(words)),
+                "{http:?}"
+            );
+            assert_eq!(http.into_response().status(), StatusCode::BAD_REQUEST);
+        }
     }
 
     /// Every refusal an answer can meet reaches the wire at its own status: the caller's blank

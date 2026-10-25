@@ -300,7 +300,17 @@ async fn only_what_changed_since_arrives_and_rebuilds_the_board() {
     let work = work_on_disk(dir.path()).await;
     let settings = settings().await;
     let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
-    let a = work.create_card(new_card("a"), &cols).await.unwrap();
+    // The person's own card: only a card's maker edits its words.
+    let a = work
+        .create_card(
+            hylla_work::NewCard {
+                author: evan(),
+                ..new_card("a")
+            },
+            &cols,
+        )
+        .await
+        .unwrap();
     let b = work.create_card(new_card("b"), &cols).await.unwrap();
     let c = work.create_card(new_card("c"), &cols).await.unwrap();
     let said = work

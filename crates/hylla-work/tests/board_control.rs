@@ -701,7 +701,8 @@ async fn archived_placement_noop_keeps_actor_and_writes_nothing() {
 }
 
 /// Drafts are the person's: moving into Drafts sends one line, moving among
-/// private cards sends nothing, and moving out reveals the card.
+/// private cards sends nothing, and moving out reveals the card to the people
+/// it names and no one else (DL-720 item 1): no board default rides along.
 #[tokio::test]
 async fn drafts_send_one_line_in_nothing_inside_and_the_card_on_the_way_out() {
     let s = stores().await;
@@ -716,11 +717,19 @@ async fn drafts_send_one_line_in_nothing_inside_and_the_card_on_the_way_out() {
         .await
         .expect("pin in drafts");
     board
+        .set_recipients(&now(&s, &a).await, &developer(), vec!["planner".to_owned()])
+        .await
+        .expect("pick who gets it, inside drafts");
+    board
         .place(&now(&s, &a).await, &developer(), "ready", None)
         .await
         .expect("out of drafts");
     let seen = lines(&s, &a).await;
-    assert_eq!(seen.len(), 3);
+    assert_eq!(seen.len(), 4);
+    assert!(
+        seen[2].to.is_empty(),
+        "a recipients change inside Drafts reaches no one"
+    );
     assert!(matches!(
         seen[0].change,
         Some(BoardChange::Moved {
@@ -735,14 +744,87 @@ async fn drafts_send_one_line_in_nothing_inside_and_the_card_on_the_way_out() {
         "a change inside Drafts reaches no one"
     );
     assert!(matches!(
-        seen[2].change,
+        seen[3].change,
         Some(BoardChange::Moved {
             revealed: true,
             concealed: false,
             ..
         })
     ));
-    assert_eq!(seen[2].to, ["orchestrator"]);
+    assert_eq!(
+        seen[3].to,
+        ["planner"],
+        "sent to whom the card names, never the board's default"
+    );
+    assert_eq!(now(&s, &a).await.to, ["planner"]);
+}
+
+/// A draft that names no one stays a draft (DL-720 item 2): the move out is
+/// refused naming why, writes nothing, and the same card leaves once someone
+/// is picked. A move among the person's own columns still needs no one.
+#[tokio::test]
+async fn a_draft_that_names_no_one_cannot_leave_drafts() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let a = card_by(&s, "lonely", "drafts", developer()).await;
+    assert!(a.to.is_empty());
+    let before = s.work.high_water().await.expect("mark before");
+    let refused = board
+        .place(&now(&s, &a).await, &developer(), "ready", None)
+        .await
+        .expect_err("a draft for no one stays a draft");
+    assert!(
+        matches!(&refused, BoardControlError::NoRecipients { title, column }
+            if title == "Card lonely" && column == "Drafts"),
+        "{refused:?}"
+    );
+    let words = refused.to_string();
+    assert!(
+        words.contains("“Card lonely” goes to no one yet, so it stays in Drafts")
+            && words.contains("Pick who gets it")
+            && words.contains("Nothing was sent"),
+        "{words}"
+    );
+    assert_eq!(s.work.high_water().await.expect("mark after"), before);
+    assert_eq!(now(&s, &a).await.column.as_deref(), Some("drafts"));
+    board
+        .set_recipients(&now(&s, &a).await, &developer(), vec!["planner".to_owned()])
+        .await
+        .expect("pick someone");
+    let sent = board
+        .place(&now(&s, &a).await, &developer(), "ready", None)
+        .await
+        .expect("now it goes");
+    assert_eq!(sent.column.as_deref(), Some("ready"));
+    assert_eq!(
+        lines(&s, &a).await.last().map(|l| l.to.clone()),
+        Some(vec!["planner".to_owned()])
+    );
+}
+
+/// A draft an agent moves out, as the command line lets one, still goes
+/// only to whom it names: the card itself reaches them, and the agent's
+/// line reaches no one (DL-574 item 4).
+#[tokio::test]
+async fn an_agent_sending_a_draft_adds_no_line_for_anyone() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let a = card_by(&s, "picked", "drafts", developer()).await;
+    board
+        .set_recipients(&now(&s, &a).await, &developer(), vec!["planner".to_owned()])
+        .await
+        .expect("pick someone");
+    board
+        .place(&now(&s, &a).await, &agent(), "ready", None)
+        .await
+        .expect("sent");
+    let last = lines(&s, &a).await.pop().expect("the move's line");
+    assert!(
+        matches!(last.change, Some(BoardChange::Moved { revealed: true, .. })),
+        "{last:?}"
+    );
+    assert!(last.to.is_empty(), "{:?}", last.to);
+    assert_eq!(now(&s, &a).await.to, ["planner"]);
 }
 
 /// Archive and Restore, and an edit of title and text: each a new version
@@ -833,6 +915,114 @@ async fn archive_restore_and_edit_are_versioned_lines() {
         .await
         .expect("same title");
     assert_eq!(s.work.high_water().await.expect("mark"), unchanged);
+}
+
+/// Only who made a card changes its title or text: the person their own
+/// cards, an agent its own. Anyone else is refused naming the maker, and
+/// nothing is written; the text with its links goes the same way.
+#[tokio::test]
+async fn only_the_cards_maker_changes_its_title_or_text() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let limits = WorkLimits::resolve(&cascade()).expect("limits");
+    let mine = card_by(&s, "mine", "drafts", developer()).await;
+    let theirs = card(&s, "theirs", "ready").await;
+    let before = s.work.high_water().await.expect("mark before");
+    for (shown, by, maker) in [
+        (&theirs, developer(), "orchestrator"),
+        (&mine, agent(), hylla_work::DEVELOPER),
+    ] {
+        let refused = board
+            .edit(
+                &now(&s, shown).await,
+                &by,
+                Some("Taken over".to_owned()),
+                Some("Other words".to_owned()),
+                &limits,
+            )
+            .await
+            .expect_err("not the maker");
+        assert!(
+            matches!(&refused, BoardControlError::NotTheAuthor { maker: m } if m == maker),
+            "{refused:?}"
+        );
+        assert!(
+            refused.to_string().contains(&format!(
+                "Only {maker}, who made this card, can change its title or text"
+            )),
+            "{refused}"
+        );
+        let with_links = board
+            .edit_with_links(
+                &now(&s, shown).await,
+                &by,
+                None,
+                Some("Other words".to_owned()),
+                Some(hylla_work::ItemLinks::default()),
+                &limits,
+            )
+            .await
+            .expect_err("not the maker, links or not");
+        assert!(
+            matches!(with_links, BoardControlError::NotTheAuthor { .. }),
+            "{with_links:?}"
+        );
+    }
+    assert_eq!(s.work.high_water().await.expect("mark after"), before);
+    let edited = board
+        .edit(
+            &now(&s, &mine).await,
+            &developer(),
+            Some("My own idea".to_owned()),
+            Some("Written further".to_owned()),
+            &limits,
+        )
+        .await
+        .expect("the maker edits");
+    assert_eq!(edited.title.as_deref(), Some("My own idea"));
+    assert_eq!(edited.body, "Written further");
+    assert!(
+        lines(&s, &mine)
+            .await
+            .last()
+            .is_some_and(|l| l.to.is_empty()),
+        "an edit inside Drafts reaches no one"
+    );
+}
+
+/// A name taken over by a new session after the maker's ended is someone
+/// else: one name with a different id is refused, the same id is the maker.
+#[tokio::test]
+async fn a_new_session_under_the_makers_name_is_not_the_maker() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let limits = WorkLimits::resolve(&cascade()).expect("limits");
+    let made = card_by(&s, "made", "ready", agent().with_id("session-one")).await;
+    let refused = board
+        .edit(
+            &now(&s, &made).await,
+            &agent().with_id("session-two"),
+            Some("Taken over".to_owned()),
+            None,
+            &limits,
+        )
+        .await
+        .expect_err("another session under the same name");
+    assert!(
+        matches!(&refused, BoardControlError::NotTheAuthor { maker } if maker == "orchestrator"),
+        "{refused:?}"
+    );
+    let edited = board
+        .edit(
+            &now(&s, &made).await,
+            &agent().with_id("session-one"),
+            Some("Still mine".to_owned()),
+            None,
+            &limits,
+        )
+        .await
+        .expect("the maker's own session");
+    assert_eq!(edited.title.as_deref(), Some("Still mine"));
 }
 
 /// A kind and a colour must be declared; an undeclared one is refused naming
@@ -1805,7 +1995,8 @@ async fn a_clash_names_what_the_other_writer_changed() {
         .expect_err("pinned what was styled since");
     assert_eq!(what(e), "another writer changed its kind or colour first");
 
-    let read = card(&s, "pinned", "backlog").await;
+    // The person's own card: only its maker edits its text.
+    let read = card_by(&s, "pinned", "backlog", developer()).await;
     board.pin(&read, &agent(), true).await.expect("pin");
     let e = board
         .edit(&read, &developer(), Some("New".to_owned()), None, &limits)
@@ -2141,7 +2332,8 @@ async fn the_persons_changes_inside_a_private_column_reach_no_one() {
         ("p", "drafts", Vec::<&str>::new()),
         ("o", "backlog", vec!["orchestrator"]),
     ] {
-        let c = card(&s, key, column).await;
+        // The person's own card: only its maker edits its text.
+        let c = card_by(&s, key, column, developer()).await;
         // Made after it, the other card is on top: moving it up reorders.
         card(&s, &format!("{key}-beside"), column).await;
         board

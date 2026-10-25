@@ -2216,6 +2216,11 @@ pub enum CardChangeError {
     /// surfaces never ask for one; only an agent's change does.
     #[error(transparent)]
     NotApproved(Box<hylla_work::BoardControlError>),
+    /// A draft that names no one asked to leave Drafts, or someone other
+    /// than its maker asked to change a card's title or text. Said in the
+    /// person's words; nothing was changed.
+    #[error(transparent)]
+    NotAllowed(Box<hylla_work::BoardControlError>),
     /// The session asked to be taken off the board is connected now. Taken
     /// off, its next sign of life would put it back under a new id, so one
     /// session would write under two. Said short, as the person reads it
@@ -2296,6 +2301,9 @@ impl CardChangeError {
             B::ColumnNotEmpty { column, cards, .. } => Self::ColumnNotEmpty { column, cards },
             other @ (B::NotApproved { .. } | B::ApprovalUsed { .. }) => {
                 Self::NotApproved(Box::new(other))
+            }
+            other @ (B::NoRecipients { .. } | B::NotTheAuthor { .. }) => {
+                Self::NotAllowed(Box::new(other))
             }
         }
     }

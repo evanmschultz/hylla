@@ -1717,7 +1717,8 @@ mod tests {
                     title: "Title c1".to_owned(),
                     column: "drafts".to_owned(),
                     body: "the draft text".to_owned(),
-                    to: Vec::new(),
+                    // A draft leaves Drafts only for whom it names (DL-720).
+                    to: names(&["orchestrator"]),
                 },
                 &declared,
             )

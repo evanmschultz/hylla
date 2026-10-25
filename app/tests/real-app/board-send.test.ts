@@ -297,8 +297,9 @@ describe.skipIf(!declared)(
         wd.find('[data-testid="kanban-card-detail"]'),
       );
       // Its box opens folded (DL-605 item 3): opened, as the person opens it
-      // to write.
-      const fold = await wd.until("the box's fold", () =>
+      // to write. A card's question can arrive as it opens and draw its box
+      // again, so a fold found before that is found anew.
+      await wd.until("the box's fold", () =>
         wd.find(
           '[data-testid="kanban-card-detail"] [data-testid="composer-fold"]',
         ),
@@ -308,7 +309,11 @@ describe.skipIf(!declared)(
           `return document.querySelector('[data-testid="kanban-card-detail"] [data-testid="composer-fold"]')?.getAttribute("aria-expanded") ?? null;`,
         )) === "false"
       )
-        await wd.click(fold);
+        await wd.findAndClick("the box's fold", () =>
+          wd.find(
+            '[data-testid="kanban-card-detail"] [data-testid="composer-fold"]',
+          ),
+        );
       await wd.until("the box open", async () =>
         (await wd.run<string | null>(
           `return document.querySelector('[data-testid="kanban-card-detail"] [data-testid="composer-fold"]')?.getAttribute("aria-expanded") ?? null;`,
@@ -338,6 +343,38 @@ describe.skipIf(!declared)(
       const pressed = Date.now();
       await wd.click(button);
       return pressed;
+    }
+
+    /**
+     * Picks the orchestrator in the comment box. The orchestrator's cards
+     * name no one, so a reply starts with no one (card 98ade94c item 4).
+     * Radix opens the list on the pointer's press, which the driver's click
+     * does not send.
+     */
+    async function pickOrchestrator(): Promise<void> {
+      await wd.until("Add", () =>
+        wd.run<boolean | null>(
+          `const b = document.querySelector('[data-testid="kanban-comment-form"] [data-testid="composer-to-add"], [data-testid="kanban-comment-form"] [data-testid="composer-to-folded"]');
+           b?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerType: "mouse" }));
+           return b ? true : null;`,
+        ),
+      );
+      await wd.click(
+        await mark(
+          "the orchestrator in the list",
+          `return [...document.querySelectorAll('[role="menu"] [role="menuitemcheckbox"]')].find((i) => i.textContent.trim() === arguments[0]);`,
+          ORCH,
+        ),
+      );
+      await wd.run(
+        `document.querySelector('[role="menu"]')?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); return true;`,
+      );
+      await wd.until("one chip", async () =>
+        JSON.stringify(await chips("kanban-comment-form")) ===
+        JSON.stringify([ORCH])
+          ? true
+          : null,
+      );
     }
 
     /** A card the orchestrator made, which the builder then commented on. */
@@ -385,10 +422,14 @@ describe.skipIf(!declared)(
       console.log(`send-to-event ms: ${JSON.stringify(timings)}`);
     });
 
-    it("starts the comment box at the default recipient, and the card says Delivered, then Received once acknowledged", async () => {
+    it("starts the comment box at the card's own recipients, and the card says Delivered, then Received once acknowledged", async () => {
       const card = mint("comment");
       await openCard(card.id);
-      expect(await chips("kanban-comment-form")).toEqual([ORCH]);
+      // The orchestrator's card names no one, so a reply starts with no one
+      // and the person picks (card 98ade94c item 4). Radix opens the list on
+      // the pointer's press, which the driver's click does not send.
+      expect(await chips("kanban-comment-form")).toEqual([]);
+      await pickOrchestrator();
       await shot("send-1-to-chip");
 
       const TEXT = `Does this reach you? ${stamp}`;
@@ -458,6 +499,7 @@ describe.skipIf(!declared)(
       try {
         const card = mint("accent");
         await openCard(card.id);
+        await pickOrchestrator();
         const inThread = (text: string) =>
           wd.until(`"${text}" in the thread`, () =>
             wd.run<boolean | null>(

@@ -172,6 +172,13 @@ test.describe("a new file (live devserver)", () => {
     await files
       .getByRole("textbox", { name: "Comment" })
       .fill("This is the layout I mean.");
+    // The card names no one but the person, so the reply starts with no
+    // one and the person picks (card 98ade94c item 4).
+    await expect(files.getByTestId("composer-to-none")).toBeVisible();
+    await files.getByRole("button", { name: "Add recipient" }).click();
+    await page.getByRole("menuitemcheckbox", { name: ORCH }).click();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
     await picture(page, info, "comment-with-file-before-send");
     await files.getByRole("button", { name: "Send comment" }).click();
     await expect(detail.getByTestId("kanban-answer-status")).toHaveText(

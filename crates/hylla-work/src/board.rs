@@ -7,7 +7,8 @@
 //! (DL-574 item 4). The person's own changes are sent to the declared default
 //! recipients; an agent's are recorded and sent to no one. A card in a column
 //! whose cards are the person's alone is sent nowhere until it leaves, and its
-//! leaving sends the whole card (DL-574 item 3).
+//! leaving sends the whole card (DL-574 item 3) to the people it names and no
+//! one else; a card naming no one cannot leave (DL-720).
 //!
 //! Columns, card kinds, colours and entry labels are the user's declarations
 //! in `settings.db`; a change naming one the board lacks is refused with the
@@ -76,6 +77,26 @@ pub enum BoardControlError {
         answer: NodeId,
         /// The thread line recording the change it approved.
         used_by: NodeId,
+    },
+    /// A card leaving the person's own column goes only to the people it
+    /// names (DL-720), so one that names no one stays where it is.
+    #[error(
+        "“{title}” goes to no one yet, so it stays in {column}. Pick who gets it first, then send it. Nothing was sent"
+    )]
+    NoRecipients {
+        /// The card's title.
+        title: String,
+        /// The column it stays in, as the board shows it.
+        column: String,
+    },
+    /// A card's title and text are its maker's words; no one else rewrites
+    /// them.
+    #[error(
+        "Only {maker}, who made this card, can change its title or text. Add a comment instead. Nothing was changed"
+    )]
+    NotTheAuthor {
+        /// Who made the card, by the name it goes by now.
+        maker: String,
     },
 }
 
@@ -348,6 +369,27 @@ impl<'a> Board<'a> {
             .collect())
     }
 
+    /// Refuses `by` unless they made `card`: a card's title and text are its
+    /// maker's words. One name is one writer unless both carry ids, read
+    /// without minting one, that differ: a name taken over by a new session
+    /// after the maker's ended is someone else.
+    async fn check_maker(&self, card: &WorkNode, by: &Author) -> Result<(), BoardControlError> {
+        let maker = self.work.maker(&card.id).await?;
+        let names = self.settings.board_names().await?;
+        let same_name = names.current(maker.as_str()) == names.current(by.as_str());
+        let by_id = by.id().or_else(|| names.id_of(by.as_str()));
+        let same_id = match (maker.id(), by_id) {
+            (Some(made), Some(now)) => made == now,
+            _ => true,
+        };
+        if same_name && same_id {
+            return Ok(());
+        }
+        Err(BoardControlError::NotTheAuthor {
+            maker: names.current(maker.as_str()).to_owned(),
+        })
+    }
+
     async fn write(
         &self,
         card: &WorkNode,
@@ -383,10 +425,15 @@ impl<'a> Board<'a> {
     /// changes column arrives on top, and one that stays where it is changes
     /// nothing. A card put back where it already is writes nothing either.
     ///
+    /// A card leaving the person's own column for one that is not is sent to
+    /// the people it names and no one else (DL-720).
+    ///
     /// # Errors
     /// [`SettingsError::UnknownBoardDeclaration`] for an undeclared column,
-    /// [`WorkError::NotABoardCard`] for a run's card, [`WorkError::Drift`]
-    /// when the card or an order changed since it was read; storage failure.
+    /// [`BoardControlError::NoRecipients`] for a card leaving the person's
+    /// own column that names no one, [`WorkError::NotABoardCard`] for a run's
+    /// card, [`WorkError::Drift`] when the card or an order changed since it
+    /// was read; storage failure.
     pub async fn place(
         &self,
         card: &WorkNode,
@@ -490,6 +537,27 @@ impl<'a> Board<'a> {
         let (was_private, now_private) = (columns.is_private(&from), columns.is_private(column));
         let revealed = was_private && !now_private;
         let concealed = !was_private && now_private;
+        // Leaving the person's own column sends the card to whom it names and
+        // no one else (DL-720 item 1); naming no one, it stays (item 2).
+        let named = if revealed {
+            let names = self.settings.board_names().await?;
+            let mut own: Vec<String> = Vec::new();
+            for name in &card.to {
+                let name = names.current(name).to_owned();
+                if !own.contains(&name) {
+                    own.push(name);
+                }
+            }
+            if own.is_empty() {
+                return Err(BoardControlError::NoRecipients {
+                    title: card.title.clone().unwrap_or_default(),
+                    column: columns.shown(&from),
+                });
+            }
+            Some(own)
+        } else {
+            None
+        };
         let mut body = format!(
             "Moved from {} to {}.",
             columns.shown(&from),
@@ -509,10 +577,16 @@ impl<'a> Board<'a> {
                 concealed,
             },
             // Leaving the person's own column sends the card; entering one
-            // sends this line; moving among them sends nothing.
-            to: self
-                .recipients(by, !(was_private && now_private), card)
-                .await?,
+            // sends this line; moving among them sends nothing. An agent's
+            // change is sent to no one (DL-574 item 4).
+            to: match named {
+                Some(own) if by.is_developer() => own,
+                Some(_) => Vec::new(),
+                None => {
+                    self.recipients(by, !(was_private && now_private), card)
+                        .await?
+                }
+            },
         };
         let change = CardChange {
             column: Some(column.to_owned()),
@@ -644,11 +718,12 @@ impl<'a> Board<'a> {
         Ok(self.work.reparent_card(card, parent, line).await?)
     }
 
-    /// Changes `card`'s title, its text, or both. The card's earlier text
-    /// stays in its history, and the thread line says what changed. Giving
-    /// what the card already holds writes nothing.
+    /// Changes `card`'s title, its text, or both. Only who made the card may.
+    /// The card's earlier text stays in its history, and the thread line says
+    /// what changed. Giving what the card already holds writes nothing.
     ///
     /// # Errors
+    /// [`BoardControlError::NotTheAuthor`] for anyone but the card's maker,
     /// [`WorkError::EmptyTitle`], [`WorkError::BadTitle`] or
     /// [`WorkError::TooLong`] under `limits`, [`WorkError::NotABoardCard`],
     /// [`WorkError::Drift`], or storage failure.
@@ -681,6 +756,7 @@ impl<'a> Board<'a> {
         limits: &WorkLimits,
     ) -> Result<WorkNode, BoardControlError> {
         let column = Self::column_of(card)?.to_owned();
+        self.check_maker(card, by).await?;
         let title = title.filter(|t| card.title.as_deref() != Some(t.as_str()));
         let body = body.filter(|b| *b != card.body);
         if let Some(title) = &title {
