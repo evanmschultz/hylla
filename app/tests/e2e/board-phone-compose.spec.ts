@@ -118,8 +118,15 @@ test.describe("the composer on a phone (live devserver)", () => {
       page,
     }, info) => {
       await page.emulateMedia({ colorScheme });
+      await page.addInitScript((mode) => {
+        localStorage.setItem("hylla-ui-theme-shadow", mode);
+      }, colorScheme);
       const { work } = repo(info);
       await page.goto(`/kanban.html?dir=${encodeURIComponent(work)}`);
+      await expect(page.locator("html")).toHaveClass(
+        new RegExp(`\\b${colorScheme}\\b`),
+      );
+      await expect(page.locator("html")).toHaveCSS("color-scheme", colorScheme);
       await page.getByTestId("kanban-new-card-open").click();
       const form = page.getByTestId("kanban-new-card-form");
       await form
