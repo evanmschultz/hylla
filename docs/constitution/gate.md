@@ -121,8 +121,8 @@ CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job> CARGO_BUILD_JOBS=4 \
 - The heavy tiers that a hosted job runs are skipped locally, each named "on the pull request's CI"
   with the job that runs it: `tauri-test` and `mobile-test` (`tauri-suites`), `foundation`
   (`test`), and `e2e` (`e2e`: on a pull request the Playwright project `webkit-1280x800` plus the
-  warm-entry setup controls, on Linux; the whole browser matrix runs weekly in `e2e-full`,
-  DL-716 item 3). Coverage runs weekly.
+  warm-entry setup controls, on Linux; the whole browser matrix runs every other night
+  in `e2e-full`, DL-716 item 3, DL-741). Coverage runs weekly.
 - `real-app` is heavy too, but it drives the macOS desktop app, which no hosted Linux job can run.
   It stays in the local gate and says so, because a check no gate runs is not one.
 - To run a heavy tier locally on demand: `GATE_HEAVY=tauri-test,foundation` (or `all`) before the
@@ -222,8 +222,8 @@ keeps the slot; queue output and timeout errors name the PIDs with that slot fil
   timeout to hide it.
 - The pull request's CI runs one browser project, `webkit-1280x800`, in the hosted `e2e` job
   (DL-676 item 3, DL-716 item 3), when the map selects the e2e tier. Chromium, the other WebKit
-  sizes and the quiet-board and stale-list runs are the whole matrix, in `e2e-full.yml`: weekly,
-  on dispatch, and before a release publishes. **Before a batch's pull request opens, the full set runs locally
+  sizes and the quiet-board and stale-list runs are the whole matrix, in `e2e-full.yml`: every
+  other night (DL-741), on dispatch, and before a release publishes. **Before a batch's pull request opens, the full set runs locally
   once on that exact commit and must pass (DL-683):** `GATE_HEAVY=e2e` on the batch's gate run.
   Hosted CI then confirms rather than discovers.
   There, a test that passes only on Playwright's CI retry fails the job and is named "flaky"
@@ -339,8 +339,8 @@ and runs only what it selects.
   (`-E 'package(=a) | package(=b)'`). `doctests` take `-p` for the reached libraries.
   The app's vitest takes `vitest related` when only app code and tests changed.
 - **Coverage never runs on a push (DL-591 item 2):** it reruns every Rust test instrumented, so the
-  push gate would run them twice. The plan always names it SKIP, "nightly on GitHub and before a
-  release". It runs in `.github/workflows/coverage.yml` nightly, and in `cargo xtask ci`, the
+  push gate would run them twice. The plan always names it SKIP, "weekly on GitHub and before a
+  release". It runs in `.github/workflows/coverage.yml` weekly (DL-716), and in `cargo xtask ci`, the
   before-a-release run. `the_push_gate_runs_the_rust_tests_once` holds the map to this.
 - **A front-end-only change compiles no Rust, and still runs real-app and e2e (DL-591 item 3).**
   When the checkout differs from the base's tip only in paths the map calls prose or front end
@@ -410,7 +410,8 @@ serves both.
 - Locally: format, clippy and unit tests of the changed crates, the changed area's front-end unit
   tests, and typecheck.
 - On the pull request: the same, plus the macOS Tauri suites, the e2e project `webkit-1280x800`,
-  foundation and security. The whole e2e matrix runs weekly and before a release (`e2e-full`).
+  foundation and security. The whole e2e matrix runs every other night and before a release
+  (`e2e-full`, DL-741).
 - Tests a lane's check already ran on its tree are not re-run.
 - A lock change selects only the crates whose resolved dependencies changed.
 - Until it is built, today's gate stands.
@@ -551,7 +552,7 @@ if runs doctests; then
   step doctests env CARGO_TARGET_DIR="$GATE_TARGET" cargo test --doc "${GATE_DOC_SCOPE[@]}"
   step rustdoc env CARGO_TARGET_DIR="$GATE_TARGET" RUSTDOCFLAGS="-D warnings --document-private-items -A rustdoc::private_intra_doc_links" cargo doc --locked --all-features --no-deps "${GATE_DOC_SCOPE[@]}"
 fi
-# The plan always skips coverage (DL-591): `cargo xtask ci` and the nightly workflow run it.
+# The plan always skips coverage (DL-591): `cargo xtask ci` and the weekly workflow run it.
 runs coverage && step coverage env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask coverage
 runs size && step size env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask size
 # The partitions above skip crates/hylla-foundation (nextest default-filter): it is red BY DESIGN
@@ -791,7 +792,7 @@ selector that fails runs them all. The `test` job runs only the map's packages
 (`XTASK_CI_TEST_PACKAGES`), the whole workspace when everything is selected. `e2e` runs the
 Playwright project `webkit-1280x800` against the real devserver, seeded as the local tier seeds
 it (DL-716 item 3). `e2e-full.yml` runs the whole matrix of every config, split across shard jobs
-(`XTASK_CI_E2E_SHARD`): weekly, on dispatch, and called by `release.yml`, whose every other job
+(`XTASK_CI_E2E_SHARD`): every other night (DL-741), on dispatch, and called by `release.yml`, whose every other job
 needs it, so nothing publishes past a red matrix.
 `ci-result` needs every job and fails on any failure or cancellation, a failed `changes` included:
 it is the one required check a skipped job cannot block (DL-676 item 6). `cache-warm.yml` is all a
