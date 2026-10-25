@@ -237,51 +237,7 @@ impl SqliteStorage {
             None => 0,
         };
 
-        let mut clauses = vec!["nodes_fts MATCH ?1".to_string()];
-        let mut params: Vec<Value> = vec![Value::Text(fts5_match_expr(&q.query))];
-
-        // The temporal filter: `None` = HEAD (open window), `Some(pred)` =
-        // typed time-travel with the SAME comparator + working-band exclusion
-        // the node/edge reads apply. Pushed right after the MATCH operand so the
-        // positional param order stays MATCH → snapshot → scope → kind → limit.
-        push_snapshot_predicate(&mut clauses, &mut params, q.snapshot);
-
-        if let Some(scope) = &q.scope {
-            let (scope_kind, artifact_id, branch) = scope_columns(scope);
-            clauses.push("n.scope_kind = ?".to_string());
-            params.push(Value::Text(scope_kind.to_string()));
-            clauses.push("n.artifact_id = ?".to_string());
-            params.push(Value::Text(artifact_id.to_string()));
-            clauses.push("n.branch = ?".to_string());
-            params.push(Value::Text(branch.to_string()));
-        }
-
-        if let Some(kind) = &q.kind {
-            // Strict exact-match filter, not a ranking boost — a
-            // kind-filtered query must only ever return that exact kind (see
-            // this module's doc comment for the bake-off bug this fixes).
-            clauses.push("n.kind = ?".to_string());
-            params.push(Value::Text(kind.to_string()));
-        }
-
-        // Fetch one more than the default limit so a real "more rows exist"
-        // check never depends on a second COUNT(*) round trip — same
-        // over-fetch pattern `reads.rs`'s `nodes_page` uses.
-        let fetch_limit = i64::from(DEFAULT_SEARCH_LIMIT) + 1;
-        // FTS must drive the join so temporal indexes cannot repeat MATCH for each node.
-        let sql = format!(
-            "SELECT n.node_id, n.kind, n.name, -bm25(nodes_fts) AS relevance, n.veracity
-             FROM nodes_fts
-             CROSS JOIN nodes n ON n.rowid = nodes_fts.rowid
-             WHERE {}
-             ORDER BY relevance DESC
-             LIMIT ? OFFSET ?",
-            clauses.join(" AND ")
-        );
-        params.push(Value::Integer(fetch_limit));
-        #[allow(clippy::cast_possible_wrap)]
-        params.push(Value::Integer(offset as i64));
-
+        let (sql, params) = search_sql(&q, offset);
         self.conn
             .with_read(move |conn| {
                 let mut stmt = conn.prepare(&sql)?;
@@ -294,6 +250,54 @@ impl SqliteStorage {
             })
             .await
     }
+}
+
+fn search_sql(q: &SearchQuery, offset: usize) -> (String, Vec<Value>) {
+    let mut clauses = vec!["nodes_fts MATCH ?1".to_string()];
+    let mut params: Vec<Value> = vec![Value::Text(fts5_match_expr(&q.query))];
+
+    // The temporal filter: `None` = HEAD (open window), `Some(pred)` =
+    // typed time-travel with the SAME comparator + working-band exclusion
+    // the node/edge reads apply. Pushed right after the MATCH operand so the
+    // positional param order stays MATCH → snapshot → scope → kind → limit.
+    push_snapshot_predicate(&mut clauses, &mut params, q.snapshot);
+
+    if let Some(scope) = &q.scope {
+        let (scope_kind, artifact_id, branch) = scope_columns(scope);
+        clauses.push("n.scope_kind = ?".to_string());
+        params.push(Value::Text(scope_kind.to_string()));
+        clauses.push("n.artifact_id = ?".to_string());
+        params.push(Value::Text(artifact_id.to_string()));
+        clauses.push("n.branch = ?".to_string());
+        params.push(Value::Text(branch.to_string()));
+    }
+
+    if let Some(kind) = &q.kind {
+        // Strict exact-match filter, not a ranking boost — a
+        // kind-filtered query must only ever return that exact kind (see
+        // this module's doc comment for the bake-off bug this fixes).
+        clauses.push("n.kind = ?".to_string());
+        params.push(Value::Text(kind.to_string()));
+    }
+
+    // Fetch one more than the default limit so a real "more rows exist"
+    // check never depends on a second COUNT(*) round trip — same
+    // over-fetch pattern `reads.rs`'s `nodes_page` uses.
+    let fetch_limit = i64::from(DEFAULT_SEARCH_LIMIT) + 1;
+    // FTS must drive the join so temporal indexes cannot repeat MATCH for each node.
+    let sql = format!(
+        "SELECT n.node_id, n.kind, n.name, -bm25(nodes_fts) AS relevance, n.veracity
+             FROM nodes_fts
+             CROSS JOIN nodes n ON n.rowid = nodes_fts.rowid
+             WHERE {}
+             ORDER BY relevance DESC
+             LIMIT ? OFFSET ?",
+        clauses.join(" AND ")
+    );
+    params.push(Value::Integer(fetch_limit));
+    #[allow(clippy::cast_possible_wrap)]
+    params.push(Value::Integer(offset as i64));
+    (sql, params)
 }
 
 /// Shared HEAD-vs-typed-[`SnapshotPredicate`] filter for the FTS join (SPEC
@@ -636,6 +640,61 @@ mod tests {
             .await
             .expect("ensure_search_schema");
         storage
+    }
+
+    #[tokio::test]
+    async fn search_plan_drives_fts_before_node_filters_at_every_pin() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let pin = Snapshot::new(Snapshot::SCALE * 3);
+        let predicates = [
+            None,
+            Some(SnapshotPredicate::At(pin)),
+            Some(SnapshotPredicate::At(Snapshot::new(pin.value() + 1))),
+            Some(SnapshotPredicate::Before(pin)),
+            Some(SnapshotPredicate::AtOrBefore(pin)),
+            Some(SnapshotPredicate::After(pin)),
+            Some(SnapshotPredicate::AtOrAfter(pin)),
+            Some(SnapshotPredicate::ClosedAfter(pin)),
+        ];
+        for snapshot in predicates {
+            for scoped in [false, true] {
+                for kind in [None, Some("work.card".into())] {
+                    let query = SearchQuery {
+                        query: "wave wind".into(),
+                        scope: scoped.then(|| Scope::Artifact(artifact.clone())),
+                        snapshot,
+                        kind,
+                        ..SearchQuery::default()
+                    };
+                    let (sql, params) = search_sql(&query, 20);
+                    let plan: Vec<String> = storage
+                        .conn
+                        .with_read(move |conn| {
+                            let mut statement =
+                                conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                            let rows = statement
+                                .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                                    row.get::<_, String>(3)
+                                })?;
+                            rows.collect::<Result<Vec<_>, _>>()
+                                .map_err(SqliteError::from)
+                        })
+                        .await
+                        .expect("query plan");
+                    assert!(
+                        plan.first()
+                            .is_some_and(|step| step.starts_with("SCAN nodes_fts VIRTUAL TABLE")),
+                        "FTS must drive snapshot={snapshot:?} scoped={scoped}: {plan:?}"
+                    );
+                    assert!(
+                        plan.iter()
+                            .any(|step| step == "SEARCH n USING INTEGER PRIMARY KEY (rowid=?)"),
+                        "node lookup must use FTS rowid: {plan:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// The acceptance test this unit exists for: PROVE the
