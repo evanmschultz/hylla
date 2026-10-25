@@ -74,7 +74,9 @@
 //!              `(N flakes re-run: ...)`; `load` prints the machine's load (gate_flakes.rs)
 //!   gate-run record ... | fix-plan --after <digest> | accept --run <digest>: the schema-3 gate-run
 //!              payload; `record` writes one per run, `fix-plan` says what a fix run on top of one
-//!              must re-run, `accept` checks a run and its whole chain cover this tree (gate_run.rs)
+//!              must re-run, `accept` checks a run and its whole chain cover this tree;
+//!              `prune [--dry-run]` removes the payloads and stamps no live commit reaches
+//!              (gate_run.rs)
 //!   constitution <check|seal|install|hook> [--root <dir>]: the contributor constitutions and
 //!              skills from constitutions/hylla.json; `install` writes only on a typed `yes`, and
 //!              `hook` is the SessionStart hook that loads the role XTASK_ROLE names (constitution.rs)
@@ -226,7 +228,8 @@ fn main() -> Result<()> {
                  -- <nextest command> | gate-flakes load <label>\
                  |gate-run <record --run <dir> --gate <name> --tree <id> --passed <tiers> --failed <tiers> \
                  [--after <digest>] [--heavy <tiers|all>] [--base <rev>] | fix-plan --after <digest> \
-                 [--heavy <tiers|all>] [--base <rev>] | accept --run <digest> [--base <rev>]>|constitution <check|seal|install|hook> [--root <dir>]>",
+                 [--heavy <tiers|all>] [--base <rev>] | accept --run <digest> [--base <rev>] \
+                 [--heavy <tiers|all>] [--head <commit>] | prune [--dry-run]>|constitution <check|seal|install|hook> [--root <dir>]>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);
