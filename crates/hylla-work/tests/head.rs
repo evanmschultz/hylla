@@ -111,7 +111,7 @@ async fn head_is_the_graph_at_one_write_and_a_later_write_does_not_reach_it() {
     assert_eq!(head.key(&a.id).expect("key"), "a");
     assert_eq!(head.node(&q.id).expect("question").body, "which?");
 
-    // A delete after the view: the view still holds the card and its thread
+    // A delete that follows the view: the view still holds the card and its thread
     // as they stood; the next view holds neither.
     work.delete_card(&a).await.expect("delete");
     assert_eq!(
