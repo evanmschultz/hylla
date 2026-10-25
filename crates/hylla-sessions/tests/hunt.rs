@@ -89,6 +89,7 @@ fn until_end(client: &mut Client, limit: Duration) -> Result<(), ClientError> {
         match client.next_event() {
             Ok(Event::Exit(_)) => return Ok(()),
             Ok(Event::Output(_)) | Err(ClientError::NoReply { .. }) => {}
+            Ok(dropped @ Event::InputDropped { .. }) => panic!("waiting for the end: {dropped:?}"),
             Err(e) => return Err(e),
         }
     }
@@ -169,6 +170,9 @@ fn input_that_races_the_shells_exit_still_ends_with_the_exit_not_daemon_gone() {
             match client.next_event() {
                 Ok(Event::Exit(_)) => break Ok(()),
                 Ok(Event::Output(_)) | Err(ClientError::NoReply { .. }) => {}
+                Ok(dropped @ Event::InputDropped { .. }) => {
+                    panic!("round {round}: {dropped:?}")
+                }
                 Err(e) => break Err(e),
             }
         };

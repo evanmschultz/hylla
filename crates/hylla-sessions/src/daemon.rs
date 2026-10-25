@@ -1253,6 +1253,7 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             offset,
             resumed,
             sizes,
+            input_timeout_ms: Some(u64::try_from(timeouts.input.as_millis()).unwrap_or(u64::MAX)),
         };
         proto::write_json(&mut stream, Tag::Attached, &attached)?;
         // The client reads frames until the declared length, so an empty ring
