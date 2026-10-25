@@ -278,6 +278,11 @@ describe("typing @ in the box", () => {
       expect(box.value).toBe("Ask @planner ");
       expect(chips(form)).toEqual(["lead", "planner"]);
       expect(form.querySelectorAll("[data-mention-shown]")).toHaveLength(1);
+      expect(option.isConnected).toBe(false);
+      expect(
+        fireEvent.touchEnd(option, { touches: [], changedTouches: [] }),
+      ).toBe(false);
+      expect(document.activeElement).toBe(box);
       fireEvent.click(option);
       expect(box.value).toBe("Ask @planner ");
       expect(chips(form)).toEqual(["lead", "planner"]);

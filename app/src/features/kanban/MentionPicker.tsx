@@ -80,9 +80,9 @@ export function mentionMatches(
     return null;
   };
   return choices
-    .map((name, i) => ({ name, i, at: rank(name) }))
-    .filter((r): r is { name: string; i: number; at: number } => r.at !== null)
-    .sort((a, b) => a.at - b.at || a.i - b.i)
+    .map((name) => ({ name, at: rank(name) }))
+    .filter((r): r is { name: string; at: number } => r.at !== null)
+    .sort((a, b) => a.at - b.at)
     .map((r) => r.name);
 }
 
@@ -107,7 +107,6 @@ function MentionOption({
   const tap = useTap(() => onPick(name));
   return (
     // The box owns keyboard selection; touch must not wait for WebKit's click.
-    // biome-ignore lint/a11y/useKeyWithClickEvents: chosen by the box's keys, through aria-activedescendant.
     <div
       id={id}
       role="option"
