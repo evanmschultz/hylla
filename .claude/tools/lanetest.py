@@ -192,6 +192,17 @@ def check_job(job):
     return job
 
 
+def check_stored_job(job):
+    """`check_job` for a name already stored (a queue entry, a priority), under the rule it was
+    stored by: one ending in a build-dir suffix other than -tauri was allowed then, and refusing
+    it now would stop every queue read, not only that name."""
+    if not (isinstance(job, str) and len(job) <= LANE_JOB_MAX and LANE_JOB.fullmatch(job)
+            and not job.endswith(reap.TAURI) and not SLOT_TAIL.fullmatch(job)):
+        raise LaneTestError(f"stored job {job!r} is not a job name")
+    reap._check_id("lane", job)
+    return job
+
+
 # A lane app runs as its lane's SLOT, never its job: macOS keeps a Dock tile and LaunchServices
 # record per bundle identifier, so an identifier per job left one dead tile for every job ever run.
 # A slot is a small number held by one live lane's test dir (`SLOT` file) and reused once that dir
@@ -803,7 +814,12 @@ def _stop_strays(job, path, root, text, report, dry_run, skip=()):
         now = identity(pid) if pid > 1 and pid != os.getpid() else None
         if now is None:
             continue
-        exe = executable(pid)
+        try:
+            exe = executable(pid)
+        except LaneTestError as e:
+            # Not proven ours; it still holds the dir, which the held check then keeps.
+            report["notes"].append(f"pid {pid} holds {path}, its file unreadable: {e}")
+            continue
         if exe is None or not any(exe.startswith(d + os.sep) for d in builds):
             continue
         label = f"pid {pid} (unrecorded, {os.path.basename(exe)})"
@@ -815,24 +831,39 @@ def _stop_strays(job, path, root, text, report, dry_run, skip=()):
 
 
 def _term(pid, now, label, report):
-    """TERM `pid`, still `now` by identity, and wait out the grace; 1 when it was signalled.
+    """`_term_all` for one process; 1 when it was signalled."""
+    return _term_all([(pid, now, label)], report)
 
+
+def _term_all(targets, report):
+    """TERM every `(pid, now, label)` still `now` by identity, then wait ONE grace for them all;
+    how many were signalled.
+
+    WHY one grace: a caller may hold the run queue's lock meanwhile, and a grace per process
+    would stall every waiting run. WHY the identity again right before the signal: the pid was
+    read a moment ago, and in between it may have ended and been given to another process.
     WHY never forced: the pid is proven ours by what `ps` and `lsof` say now, not by a record."""
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except ProcessLookupError:
-        return 0
-    except PermissionError as e:
-        report["failed"].append((label, str(e)))
-        return 0
+    sent = []
+    for pid, now, label in targets:
+        if identity(pid) != now:
+            continue
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            continue
+        except PermissionError as e:
+            report["failed"].append((label, str(e)))
+            continue
+        sent.append((pid, now, label))
     deadline = time.monotonic() + TERM_GRACE_S
-    while identity(pid) == now and time.monotonic() < deadline:
+    while any(identity(pid) == now for pid, now, _ in sent) and time.monotonic() < deadline:
         time.sleep(0.1)
-    if identity(pid) == now:
-        report["failed"].append((label, "still running after SIGTERM; not forced"))
-    else:
-        report["killed"].append(label)
-    return 1
+    for pid, now, label in sent:
+        if identity(pid) == now:
+            report["failed"].append((label, "still running after SIGTERM; not forced"))
+        else:
+            report["killed"].append(label)
+    return len(sent)
 
 
 def lease_holders(lock):
@@ -849,7 +880,22 @@ def lease_holders(lock):
 
 def stop_lease_leftovers(job, lock, root, report):
     """TERM what still holds the job's run-slot lock `lock` once its run is over, when it runs
-    from the job's own build dirs; name and keep anything else. Returns how many it signalled.
+    from the job's own build dirs (`lease_leftovers`), waiting one grace; how many it signalled."""
+    return _term_all(lease_leftovers(job, lock, root, report), report)
+
+
+def _readable_exe(pid, label, report):
+    """`executable(pid)`, or None with why in `report["kept"]` when it cannot be read."""
+    try:
+        return executable(pid)
+    except LaneTestError as e:
+        report["kept"].append((label, str(e)))
+        return None
+
+
+def lease_leftovers(job, lock, root, report):
+    """The `(pid, identity, label)` of what still holds the job's run-slot lock `lock` and runs
+    from the job's own build dirs; anything else holding it is named in `report["kept"]`.
 
     WHY: a run's command hands its slot lease to every descendant, so a test daemon that detached
     from a test the run started keeps the slot taken after the run ends, and nothing else ends
@@ -857,38 +903,99 @@ def stop_lease_leftovers(job, lock, root, report):
     the lease proves the run started it; running from the job's own build dirs proves it is the
     job's binary. A holder outside them is not this tool's to judge."""
     builds = _lane_build_dirs(job, root)
-    signalled = 0
+    targets = []
     for pid in lease_holders(lock):
         if pid <= 1 or pid == os.getpid():
             continue
         now = identity(pid)
         if now is None:
             continue
-        exe = executable(pid)
-        label = f"pid {pid} (left holding {os.path.basename(lock)}, " \
-                f"{os.path.basename(exe or now[1])})"
-        if exe is None or not any(exe.startswith(d + os.sep) for d in builds):
-            report["kept"].append((label, f"runs from {exe or 'no readable file'}, outside "
-                                          f"{job}'s build dirs"))
+        label = f"pid {pid} (left holding {os.path.basename(lock)}, {os.path.basename(now[1])})"
+        exe = _readable_exe(pid, label, report)
+        if exe is None:
             continue
-        signalled += _term(pid, now, label, report)
-    return signalled
+        if not any(exe.startswith(d + os.sep) for d in builds):
+            report["kept"].append((label, f"runs from {exe}, outside {job}'s build dirs"))
+            continue
+        targets.append((pid, now, label))
+    return targets
 
 
-def _end_dead_runs(job, root, report, dry_run):
-    """What the job's dead `lanes.py run`s left holding their slots, ended into `report`
-    (`lanes.end_dead_runs_leftovers`). Here, so every release path (the command, the owner hook,
-    land, reap) does it."""
-    if dry_run:
-        report["notes"].append(f"leftovers of {job}'s dead runs not checked in a dry run")
-        return
-    import lanes  # noqa: PLC0415 - lanes imports this module, so only once it is loaded
+def build_dir_orphans(job, root, report):
+    """The `(pid, identity, label)` of every process parented to launchd that runs from the
+    job's own build dirs and holds no run slot's lease.
+
+    WHY: an app `open` launched from a lane's build dirs (a gate's lane app, a test's app) is
+    parented to launchd and inherits no lease, so a run stopped under it leaves it running with
+    nothing that names it. Holding a lease means a run still owns it, or the dead-run pass does."""
+    builds = _lane_build_dirs(job, root)
     try:
-        for done in lanes.end_dead_runs_leftovers(job, root, lambda _: None):
-            for key in ("killed", "kept", "failed"):
-                report[key] += done[key]
-    except (lanes.LaneError, LaneTestError) as e:
-        report["failed"].append((f"run slots of {job}", str(e)))
+        listed = subprocess.run([PS, "-axo", "pid=,ppid=,comm="], capture_output=True, text=True,
+                                timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise LaneTestError(f"cannot list processes: {PS}: {e}") from None
+    if listed.returncode:
+        raise LaneTestError(f"cannot list processes: {listed.stderr.strip()}")
+    targets = []
+    for line in listed.stdout.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) != 3 or not parts[0].isdecimal() or parts[1] != "1":
+            continue
+        pid = int(parts[0])
+        # The name narrows the list cheaply; the file it runs is what decides.
+        if pid == os.getpid() or not any(os.path.realpath(parts[2]).startswith(d + os.sep)
+                                         for d in builds):
+            continue
+        now = identity(pid)
+        if now is None:
+            continue
+        label = f"pid {pid} (orphan of {job}'s build dirs, {os.path.basename(now[1])})"
+        exe = _readable_exe(pid, label, report)
+        if exe is None or not any(exe.startswith(d + os.sep) for d in builds):
+            continue
+        if _holds_a_lease(pid):
+            continue
+        targets.append((pid, now, label))
+    return targets
+
+
+def _holds_a_lease(pid):
+    """Whether `pid` holds any run slot's lock file open."""
+    try:
+        result = subprocess.run([LSOF, "-a", "-p", str(pid), "-Fn"], capture_output=True,
+                                text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    return any(line.startswith("n") and "/.hylla-run-slot-" in line
+               for line in result.stdout.splitlines())
+
+
+def _end_leftovers(job, root, report, dry_run):
+    """What the job's ended runs left behind, ended into `report["leftovers"]`: what still holds
+    a dead run's slot (`lanes.end_dead_runs_leftovers`), then, unless a run of the job lives,
+    every orphan of its build dirs (`build_dir_orphans`). Here, so every release path (the
+    command, the owner hook, land, reap, focus) does it.
+
+    WHY its own section: these processes are not the job's recorded ones, so they never decide
+    whether the release keeps the test dir or fails. WHY every Exception is caught, by no class:
+    run as a program (the owner hook) this module is `__main__` and `lanes` loads its own copy
+    of it, so a class named here is not the one raised; and a full disk or too many open files
+    must not stop the release of everything else."""
+    left = report["leftovers"]
+    if dry_run:
+        left["notes"].append(f"leftovers of {job}'s ended runs not checked in a dry run")
+        return
+    try:
+        import lanes  # noqa: PLC0415 - lanes imports this module, so only once it is loaded
+        done = lanes.end_dead_runs_leftovers(job, root, lambda _: None)
+        for key in ("killed", "kept", "failed"):
+            left[key] += done[key]
+        if done["live"]:
+            left["notes"].append(f"a run of {job} is live: its build dirs' orphans left to it")
+            return
+        _term_all(build_dir_orphans(job, root, left), left)
+    except Exception as e:  # noqa: BLE001 - see the docstring
+        left["failed"].append((f"leftovers of {job}", f"{type(e).__name__}: {e}"))
 
 
 def _release_sims(job, report, dry_run, sim_runner):
@@ -960,8 +1067,7 @@ def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None
     root = reap._root(root)
     path = testdir(job, root)
     report = {"killed": [], "gone": [], "sims": [], "deleted": [], "kept": [], "failed": [],
-              "notes": []}
-    _end_dead_runs(job, root, report, dry_run)
+              "notes": [], "leftovers": {"killed": [], "kept": [], "failed": [], "notes": []}}
     minted = False
     if os.path.lexists(path):
         why = refusal(path, job, root)
@@ -983,6 +1089,8 @@ def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None
             except LaneTestError as e:
                 report["kept"].append((path, str(e)))
                 minted = False
+    # After the recorded processes, which a record proves more strongly than this pass can.
+    _end_leftovers(job, root, report, dry_run)
     taken = lsof or reap.lsof_snapshot
     snapshot = taken if spare is None else (lambda: _without_pid(taken(), spare))
     if keep_sims:
@@ -1037,6 +1145,11 @@ def format_release(report, dry_run=False):
     lines += [f"kept {p}: {why}" for p, why in report["kept"]]
     lines += [f"FAILED {p}: {why}" for p, why in report["failed"]]
     lines += [f"NOTE {n}" for n in report["notes"]]
+    left = report.get("leftovers", {})
+    lines += [f"left over: {verb or 'ok'} kill {x}" for x in left.get("killed", [])]
+    lines += [f"left over: kept {p}: {why}" for p, why in left.get("kept", [])]
+    lines += [f"left over: FAILED {p}: {why}" for p, why in left.get("failed", [])]
+    lines += [f"left over: NOTE {n}" for n in left.get("notes", [])]
     return "\n".join(lines)
 
 

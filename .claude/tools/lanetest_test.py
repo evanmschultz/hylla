@@ -326,6 +326,156 @@ def strays_go_when_the_app_ends():
     lt.release("gone", root, sim_runner=FakeSim([]), lsof=lsof_now)
 
 
+def queued(root):
+    """lanes.py, its queue rooted at `root`. Imported here only: lanes imports lanetest."""
+    import lanes  # noqa: PLC0415
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, out=lambda _: None)
+    return lanes
+
+
+def dead_run_holding(root, job, slot, argv):
+    """`argv` started holding run slot `slot`'s lease as a leftover of a run of `job` whose
+    wrapper and command have both ended, recorded as a run records them; its pid."""
+    lanes = queued(root)
+    lease = lanes.queue_slot(root, slot)
+    try:
+        p = subprocess.Popen(argv, pass_fds=(lease.fileno(),), start_new_session=True, cwd=BOX,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+    finally:
+        lease.close()
+    spawned.append(p.pid)
+    ended = subprocess.Popen(["/usr/bin/true"])
+    ended.wait()
+    gone = ["Thu Jan  1 00:00:00 1970", "/usr/bin/true"]
+    token = f"dead-{job}-{slot}"
+    with open(lanes.slot_command_path(root, slot), "w") as fh:
+        json.dump({"pid": ended.pid, "identity": gone, "token": token}, fh)
+    with lanes.queue_state(root) as state:
+        state["holders"].append({"pid": ended.pid, "identity": gone, "job": job,
+                                 "token": token, "slot": slot})
+    return p.pid
+
+
+def ppid_of(pid):
+    out = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True)
+    return int(out.stdout.strip()) if out.stdout.strip() else None
+
+
+def orphaned(exe):
+    """`exe` started so its parent is launchd, as an app `open` launched is; its pid."""
+    out = subprocess.run(["/bin/sh", "-c", f"{shlex.quote(exe)} </dev/null >/dev/null 2>&1 & "
+                          "echo $!"], capture_output=True, text=True, check=True, cwd=BOX)
+    pid = int(out.stdout.strip())
+    spawned.append(pid)
+    deadline = time.monotonic() + 5
+    while ppid_of(pid) != 1 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return pid
+
+
+def release_keeps_dead_run_results_apart():
+    """What a dead run left that is not the job's to end is reported on its own: it never keeps
+    the test dir, which the job's own processes alone decide."""
+    root = new_root("apart")
+    lt.ensure("apart", root)
+    leftover = dead_run_holding(root, "apart", 0, ["/bin/sleep", "300"])
+    rep = lt.release("apart", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    if os.path.lexists(lt.testdir("apart", root)):
+        fail(f"a dead run's foreign leftover kept the test dir: {rep}")
+    if any(str(leftover) in str(k) for k in rep["kept"]):
+        fail(f"a dead run's leftover was put among the release's own kept: {rep}")
+    if not any(str(leftover) in str(k) for k in rep.get("leftovers", {}).get("kept", [])):
+        fail(f"the dead run's foreign leftover is not named under leftovers: {rep}")
+    if not alive(leftover):
+        fail("release ended a leftover that runs from outside the job's build dirs")
+
+
+def release_survives_a_broken_queue():
+    """A queue that cannot be read (a full disk, too many open files) is said, and the release
+    still ends the job's processes and deletes its test dir."""
+    root = new_root("broken")
+    lt.ensure("broken", root)
+    lanes = queued(root)
+    saved = lanes.end_dead_runs_leftovers
+
+    def broken(*_):
+        raise OSError(28, "fixture: no space left on device")
+
+    lanes.end_dead_runs_leftovers = broken
+    try:
+        rep = lt.release("broken", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    except Exception as e:  # noqa: BLE001 - the release raising is the failure under test
+        return fail(f"a broken queue aborted the release: {type(e).__name__}: {e}")
+    finally:
+        lanes.end_dead_runs_leftovers = saved
+    if os.path.lexists(lt.testdir("broken", root)):
+        fail(f"a broken queue kept the test dir: {rep}")
+    if not any("no space" in str(f) for f in rep.get("leftovers", {}).get("failed", [])):
+        fail(f"the broken queue is not said: {rep}")
+
+
+def hook_release_survives_a_queue_entry_it_refuses():
+    """The owner hook runs this module as a program, so the queue's errors are another copy's
+    classes: a stored entry the queue refuses still lets the release finish."""
+    root = new_root("hookcopy")
+    lt.ensure("hookcopy", root)
+    lanes = queued(root)
+    with open(os.path.join(root, lanes.QUEUE_STATE)) as fh:
+        state = json.load(fh)
+    state["holders"] = [{"pid": DEAD, "identity": ["x", "y"], "job": "Not_A_Job", "token": "t",
+                         "slot": 0}]
+    with open(os.path.join(root, lanes.QUEUE_STATE), "w") as fh:
+        json.dump(state, fh)
+    env = {**os.environ, reap.SCRATCH_VAR: root}
+    ran = subprocess.run([sys.executable, "-B", os.path.join(os.path.dirname(__file__),
+                                                             "lanetest.py"), "release", "hookcopy"],
+                         env=env, capture_output=True, text=True, timeout=120)
+    if "Traceback" in ran.stderr:
+        fail(f"the hook's release died on the queue's error: {ran.stderr[-600:]}")
+    if os.path.lexists(lt.testdir("hookcopy", root)):
+        fail(f"the hook's release kept the test dir: {ran.stdout} {ran.stderr[-300:]}")
+
+
+def release_ends_orphans_from_the_jobs_build_dirs():
+    """An app or daemon a stopped run left from the job's own build dirs, parented to launchd
+    and holding no run's lease, is ended by the release; one from elsewhere is kept. While a run
+    of the job lives, none is touched: that run's own test apps look the same."""
+    root = new_root("orph")
+    lt.ensure("orph", root)
+    queued(root)
+    mine = orphaned(lane_binary(root, "orph"))
+    other = orphaned(compiled_sleeper(os.path.join(tempfile.mkdtemp(dir=BOX, prefix="else-"),
+                                                   "Hylla Test orph")))
+    if ppid_of(mine) != 1:
+        return fail(f"control: the orphan's parent is {ppid_of(mine)}, not launchd")
+    rep = lt.release("orph", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    time.sleep(0.2)
+    if alive(mine):
+        fail(f"release left an orphan of the job's build dirs running: {rep}")
+    if not alive(other):
+        fail("release ended an orphan that runs from outside the job's build dirs")
+
+    # Control: with a run of the job live, the same orphan is kept and the release says why.
+    lanes = queued(root)
+    lt.ensure("orph", root)
+    again = orphaned(lane_binary(root, "orph"))
+    lease = lanes.queue_slot(root, 3)
+    try:
+        with lanes.queue_state(root) as state:
+            state["holders"] = [{"pid": os.getpid(), "identity": list(lt.identity(os.getpid())),
+                                 "job": "orph", "token": "live", "slot": 3}]
+        rep = lt.release("orph", root, sim_runner=FakeSim([]), lsof=lsof_now)
+        if not alive(again):
+            fail(f"release ended a build-dir process while a run of the job lives: {rep}")
+        if not any("live" in n for n in rep.get("leftovers", {}).get("notes", [])):
+            fail(f"release did not say why it left the orphans alone: {rep}")
+    finally:
+        lease.close()
+        with lanes.queue_state(root) as state:
+            state["holders"] = []
+
+
 def daemon(exe, holding=None):
     """`exe` detached as the sessions daemon is: its own session, cwd elsewhere, never recorded,
     and (with `holding`) a log open inside that dir."""
@@ -1450,6 +1600,9 @@ def main():
                  unusable_pids_refused, truly_reused_pid_survives, library_symlinks_kept,
                  recheck_before_rmtree, ensure_refuses_existing, unrecorded_daemon_stopped,
                  strays_go_when_the_app_ends,
+                 release_keeps_dead_run_results_apart, release_survives_a_broken_queue,
+                 hook_release_survives_a_queue_entry_it_refuses,
+                 release_ends_orphans_from_the_jobs_build_dirs,
                  shared_backend_daemon_stopped, home_only_in_a_dir_minted_with_one, sweep_unmarked_leftovers, library_orphans,
                  sweep_reports_orphans, orphans_recheck_at_delete,
                  app_slots_are_reused_never_shared, slot_state_orphans):

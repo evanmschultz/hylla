@@ -1830,6 +1830,13 @@ def _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report, now=
         report["deleted"].append((p, size, "no registered lane worktree owns it"))
     report["kept"] += rel["kept"]
     report["failed"] += rel["failed"]
+    # What the dead lane's ended runs left: said, never a reason to keep or fail the sweep.
+    left = rel.get("leftovers", {})
+    for label in left.get("killed", []):
+        report["notes"].append(f"stopped {label}, left by dead lane {job}'s runs")
+    for label, why in left.get("kept", []) + left.get("failed", []):
+        report["notes"].append(f"left {label} of dead lane {job}: {why}")
+    report["notes"] += [f"dead lane {job}: {n}" for n in left.get("notes", [])]
 
 
 def _unknown_entry(path, root_real, held, du):

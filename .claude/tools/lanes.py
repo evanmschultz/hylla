@@ -4540,7 +4540,7 @@ def queue_policy(root):
             or not isinstance(policy["priorities"], dict):
         raise LaneError("invalid run policy")
     for job, value in policy["priorities"].items():
-        lanetest.check_job(job)
+        lanetest.check_stored_job(job)
         if type(value) is not int:
             raise LaneError("run queue priorities must be integers")
     return policy
@@ -4584,7 +4584,7 @@ def queue_state(root):
                         or not isinstance(entry["job"], str) \
                         or not isinstance(entry["token"], str) or not entry["token"]:
                     raise LaneError(f"invalid run queue {kind} entry in {path}")
-                lanetest.check_job(entry["job"])
+                lanetest.check_stored_job(entry["job"])
                 if kind == "holders" and (type(entry["slot"]) is not int
                                            or entry["slot"] < 0):
                     raise LaneError(f"invalid run queue slot in {path}")
@@ -4893,15 +4893,17 @@ def slot_command_path(root, slot):
     return os.path.join(root, f".hylla-run-slot-{slot}.command")
 
 
-def record_slot_command(root, slot, pid):
-    """Write which process is the command `slot`'s run started, by pid and identity."""
+def record_slot_command(root, slot, pid, token):
+    """Write which process is the command `slot`'s run (queue `token`) started, by pid and
+    identity. The token ties the record to that run: a slot outlives its runs, and a record a
+    later run leaves unwritten must never stand for it."""
     now = lanetest.identity(pid)
     if now is None:
         return
     path = slot_command_path(root, slot)
     with tempfile.NamedTemporaryFile(mode="w", dir=root, prefix=".run-command-",
                                      delete=False) as fh:
-        json.dump({"pid": pid, "identity": list(now)}, fh)
+        json.dump({"pid": pid, "identity": list(now), "token": token}, fh)
         temporary = fh.name
     os.replace(temporary, path)
 
@@ -4921,8 +4923,9 @@ def _gone(pid, identity):
 
 def _run_gone(root, holder):
     """Whether the run holding `holder`'s slot has ended: its wrapper AND the command it started.
-    A killed wrapper's command keeps its slot on purpose, and a slot with no command record (an
-    older runner's) is never judged gone."""
+    A killed wrapper's command keeps its slot on purpose. Only a command record carrying this
+    holder's token speaks for it: one missing (an older runner's run, a wrapper that died before
+    writing it) or left by an earlier run in the slot means not gone."""
     if not _gone(holder["pid"], holder["identity"]):
         return False
     try:
@@ -4930,32 +4933,49 @@ def _run_gone(root, holder):
             command = json.load(fh)
     except (OSError, ValueError):
         return False
-    if not isinstance(command, dict) or type(command.get("pid")) is not int \
+    if not isinstance(command, dict) or command.get("token") != holder["token"] \
+            or type(command.get("pid")) is not int \
             or not isinstance(command.get("identity"), list):
         return False
     return _gone(command["pid"], command["identity"])
 
 
 def end_dead_runs_leftovers(job, root, out):
-    """For each run slot of the job whose run has ended (`_run_gone`), end what the job's build
-    dirs left holding the lease (`end_leftovers`), then drop the free slots; the reports.
+    """End what the job's own build dirs left holding the slots of its ended runs (`_run_gone`),
+    then drop the free slots. Returns {"killed", "kept", "failed", "live"}: `live` when a run of
+    the job still holds a slot.
 
     WHY under the queue lock throughout: no run is admitted meanwhile, so none can take a slot
-    this pass frees and lose its own processes to the same pass. A slot free already is skipped."""
+    this pass frees and lose its own processes to the same pass. A slot free already is skipped.
+    Every leftover is signalled first and waited for together (`lanetest._term_all`), so the
+    lock is held about one grace, never one per leftover."""
+    report = {"killed": [], "kept": [], "failed": [], "live": False}
     if not os.path.exists(os.path.join(root, QUEUE_STATE)):
-        return []
-    reports = []
+        return report
     with queue_state(root) as state:
+        targets = []
         for holder in [h for h in state["holders"] if h["job"] == job]:
             probe = queue_slot(root, holder["slot"])
             if probe is not None:
                 probe.close()
                 continue
-            if _run_gone(root, holder):
-                reports.append(end_leftovers(
-                    job, os.path.join(root, f".hylla-run-slot-{holder['slot']}.lock"), root, out))
+            if not _run_gone(root, holder):
+                report["live"] = True
+                continue
+            lock = os.path.join(root, f".hylla-run-slot-{holder['slot']}.lock")
+            try:
+                targets += lanetest.lease_leftovers(job, lock, root, report)
+            except Exception as e:  # noqa: BLE001 - one unreadable slot never stops the rest
+                report["failed"].append((lock, f"{type(e).__name__}: {e}"))
+        lanetest._term_all(targets, report)
         queue_prune(state, root)
-    return reports
+    for label in report["killed"]:
+        out(f"run {job}: ended {label}")
+    for label, why in report["kept"]:
+        out(f"run {job}: kept {label}: {why}")
+    for label, why in report["failed"]:
+        out(f"run {job}: could not end {label}: {why}")
+    return report
 
 
 def _held_run(job, command, cwd, env, root, slot, row, boots, load, sleep, clock, out, procs,
@@ -4977,7 +4997,7 @@ def _held_run(job, command, cwd, env, root, slot, row, boots, load, sleep, clock
             history_write(root, row)
             raise LaneError(f"run {job}: cannot start command ({e.strerror})") from None
         # A release judges the run ended only once this command is gone too.
-        record_slot_command(root, row["slot"], child.pid)
+        record_slot_command(root, row["slot"], child.pid, row["token"])
         try:
             while True:
                 peaks = (row["peak_load1"], row["peak_load5"], row["peak_procs"])

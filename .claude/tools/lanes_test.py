@@ -4325,9 +4325,78 @@ def dead_run(root, job, slot):
     ended = subprocess.Popen(["/usr/bin/true"])
     ended.wait()
     gone = ["Thu Jan  1 00:00:00 1970", "/usr/bin/true"]
-    write(lanes.slot_command_path(root, slot), json.dumps({"pid": ended.pid, "identity": gone}))
-    return {"pid": ended.pid, "identity": gone, "job": job, "token": f"dead-{slot}",
-            "slot": slot}
+    token = f"dead-{slot}"
+    write(lanes.slot_command_path(root, slot),
+          json.dumps({"pid": ended.pid, "identity": gone, "token": token}))
+    return {"pid": ended.pid, "identity": gone, "job": job, "token": token, "slot": slot}
+
+
+def ignores_term(root, job, slot):
+    """A leftover in `job`'s build dir that ignores SIGTERM, holding slot `slot`'s lease."""
+    exe = os.path.join(root, f"hylla-gate-lane-{job}-tauri", "debug", "stubborn")
+    os.makedirs(os.path.dirname(exe), exist_ok=True)
+    subprocess.run(["cc", "-x", "c", "-", "-o", exe], check=True, capture_output=True, text=True,
+                   input="#include <signal.h>\n#include <unistd.h>\n"
+                         "int main(void) { signal(SIGTERM, SIG_IGN); sleep(300); return 0; }\n")
+    return leased_daemon(root, slot, exe)
+
+
+def a_stale_command_record_never_marks_a_live_run_gone():
+    """A command record left by an EARLIER run in the slot says nothing of the run holding it now:
+    an older runner writes none, and a wrapper can die before it writes its own. Only a record
+    carrying the holder's own token judges the run."""
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 2, "load_limit": 1000000.0}, out=lambda _: None)
+    earlier = dead_run(root, "stale", 0)
+    daemon = leased_daemon(root, 0, build_dir_sleeper(root, "stale"))
+    with lanes.queue_state(root) as state:
+        state["holders"] = [{**earlier, "token": "the-run-holding-it-now"}]
+    try:
+        lanes.end_dead_runs_leftovers("stale", root, lambda _: None)
+        assert lanetest.identity(daemon) is not None, \
+            "an earlier run's record made the run holding the slot now look gone"
+    finally:
+        if lanetest.identity(daemon):
+            os.kill(daemon, 9)
+
+
+def leftovers_share_one_grace():
+    """Every leftover a release ends is signalled first and waited for together, so the queue
+    lock is held about one grace, never one per leftover."""
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 2, "load_limit": 1000000.0}, out=lambda _: None)
+    stubborn = [ignores_term(root, "slow", 0), ignores_term(root, "slow", 1)]
+    with lanes.queue_state(root) as state:
+        state["holders"] = [dead_run(root, "slow", 0), dead_run(root, "slow", 1)]
+    saved = lanetest.TERM_GRACE_S
+    lanetest.TERM_GRACE_S = 1.0
+    try:
+        began = time.monotonic()
+        lanes.end_dead_runs_leftovers("slow", root, lambda _: None)
+        took = time.monotonic() - began
+        assert took < 1.7, f"two leftovers held the queue {took:.2f}s, a grace each"
+    finally:
+        lanetest.TERM_GRACE_S = saved
+        for pid in stubborn:
+            if lanetest.identity(pid):
+                os.kill(pid, 9)
+
+
+def a_stored_entry_from_an_older_name_rule_still_loads():
+    """A queue entry or priority stored under a name the older rule allowed (one ending in a
+    build-dir suffix) never stops the queue: only new names meet the stricter rule."""
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 1000000.0}, out=lambda _: None)
+    with lanes.queue_state(root) as state:
+        state["holders"] = [dead_run(root, "old-rel", 0)]
+    code = lanes.queued_run("fresh", [sys.executable, "-c", "pass"], root=root,
+                            load=lambda: (0, 0, 0), out=lambda _: None,
+                            environ={"PATH": os.environ["PATH"]})
+    assert code == 0, code
+    _, error = attempt(lambda: lanes.queued_run("new-rel", [sys.executable, "-c", "pass"],
+                       root=root, load=lambda: (0, 0, 0), out=lambda _: None,
+                       environ={"PATH": os.environ["PATH"]}))
+    assert error is not None and "-rel" in str(error), f"a new -rel job was let run: {error}"
 
 
 def release_ends_the_leftovers_of_a_jobs_dead_runs():
@@ -4477,9 +4546,9 @@ def ending_leftovers_holds_the_queue_so_no_run_takes_the_slot():
     with lanes.queue_state(root) as state:
         state["holders"] = [dead_run(root, "held", 0)]
     seen = []
-    saved = lanetest._term
+    saved = lanetest._term_all
 
-    def watched(pid, now, label, report):
+    def watched(targets, report):
         with open(os.path.join(root, lanes.QUEUE_LOCK), "a+") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -4487,13 +4556,13 @@ def ending_leftovers_holds_the_queue_so_no_run_takes_the_slot():
                 fcntl.flock(lock, fcntl.LOCK_UN)
             except BlockingIOError:
                 seen.append("held")
-        return saved(pid, now, label, report)
+        return saved(targets, report)
 
-    lanetest._term = watched
+    lanetest._term_all = watched
     try:
         lanes.end_dead_runs_leftovers("held", root, lambda _: None)
     finally:
-        lanetest._term = saved
+        lanetest._term_all = saved
         if lanetest.identity(leftover):
             os.kill(leftover, 9)
     assert seen == ["held"], f"the queue lock was {seen} while a leftover was ended"
@@ -4518,7 +4587,7 @@ def lanetest_release_ends_a_dead_runs_leftovers():
     try:
         report = lanetest.release("hooked", root)
         assert lanetest.identity(leftover) is None, f"lanetest.release left it running: {report}"
-        assert any(f"pid {leftover}" in k for k in report["killed"]), report
+        assert any(f"pid {leftover}" in k for k in report["leftovers"]["killed"]), report
     finally:
         if lanetest.identity(leftover):
             os.kill(leftover, 9)
@@ -4584,6 +4653,9 @@ QUEUE_CASES = (queue_run_ends_its_own_build_dir_leftovers,
                ending_leftovers_holds_the_queue_so_no_run_takes_the_slot,
                a_job_never_names_another_jobs_build_dir,
                lanetest_release_ends_a_dead_runs_leftovers,
+               a_stale_command_record_never_marks_a_live_run_gone,
+               leftovers_share_one_grace,
+               a_stored_entry_from_an_older_name_rule_still_loads,
                queue_reads_the_system_without_the_callers_path,
                system_tools_are_declared_by_absolute_path,
                queue_head_ticket_blocks_a_free_slot, queue_names_background_descendants,
