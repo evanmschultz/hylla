@@ -338,6 +338,87 @@ describe("a desktop pane whose shells could not be read", () => {
   });
 });
 
+/** `term`'s lines as written, a line the grid wrapped joined back to its start. */
+function writtenLines(term: Terminal): string[] {
+  const buffer = term.buffer.active;
+  const out: string[] = [];
+  for (let i = 0; i < buffer.length; i++) {
+    const line = buffer.getLine(i);
+    if (!line) continue;
+    const text = line.translateToString(!buffer.getLine(i + 1)?.isWrapped);
+    if (line.isWrapped && out.length > 0) out[out.length - 1] += text;
+    else out.push(text);
+  }
+  return out;
+}
+
+// A program busy past the input timeout once cost the pane its shell: the
+// desktop now drops only that typing, and the pane says so where it was typed.
+describe("a pane whose program did not read its typing", () => {
+  const notices = (leafId: number) =>
+    writtenLines(termOf(leafId).term).filter((l) => l.includes("[hylla]"));
+
+  it("says once that the typing was lost, and the shell takes typing again", async () => {
+    const { leafId } = await mount();
+    await waitFor(() => expect(session.ptyIdForLeaf(leafId)).toBe(41));
+    // A word for a shell no pane holds says nothing anywhere.
+    ipc.emit(session.PTY_INPUT_DROPPED_EVENT, {
+      id: 99,
+      undelivered: 3,
+      waited_ms: 10000,
+    });
+    ipc.emit(session.PTY_INPUT_DROPPED_EVENT, {
+      id: 41,
+      undelivered: 12,
+      waited_ms: 10000,
+    });
+    await waitFor(() => expect(notices(leafId)).toHaveLength(1));
+    expect(notices(leafId)).toEqual([
+      "[hylla] The program in this terminal did not read your typing for 10 s, so what you typed then was lost. Type it again when the program answers.",
+    ]);
+    expect(session.endedNotice(leafId)).toBe(null);
+
+    termOf(leafId).type("ls\r");
+    await waitFor(() => expect(typed().join("")).toContain("ls\r"));
+  });
+
+  // A phone's pane mirrors a desktop shell: the desktop's own pane says the
+  // drop, and the page hears the word once however many panes it has.
+  it("is said by the desktop's pane alone, on one subscription", async () => {
+    // `src-tauri/src/modules/pty/session.rs`'s `INPUT_DROPPED_EVENT`.
+    expect(session.PTY_INPUT_DROPPED_EVENT).toBe("hylla:pty-input-dropped");
+    const local = await mount();
+    await waitFor(() => expect(session.ptyIdForLeaf(local.leafId)).toBe(41));
+    const other = await mount();
+    await waitFor(() => expect(session.ptyIdForLeaf(other.leafId)).toBe(41));
+    const remote = await mountRemote();
+    await waitFor(() => expect(session.leafIdForPty(3)).toBe(remote.leafId));
+    expect(ipc.listening(session.PTY_INPUT_DROPPED_EVENT)).toBe(1);
+
+    ipc.emit(session.PTY_INPUT_DROPPED_EVENT, {
+      id: 3,
+      undelivered: 5,
+      waited_ms: 10000,
+    });
+    ipc.emit(session.PTY_INPUT_DROPPED_EVENT, {
+      id: 41,
+      undelivered: 5,
+      waited_ms: 10000,
+    });
+    await waitFor(() => expect(notices(local.leafId)).toHaveLength(1));
+    await termOf(remote.leafId).flush();
+    expect(notices(remote.leafId)).toEqual([]);
+  });
+
+  it("names the wait in whole seconds, never zero", () => {
+    expect(
+      [400, 1499, 1500, 10000].map(
+        (ms) => /for (\d+) s,/.exec(session.inputDroppedWords(ms))?.[1],
+      ),
+    ).toEqual(["1", "1", "2", "10"]);
+  });
+});
+
 // Proof 5 (K2): a paused service lost a shown pane's connection, unchecked.
 // Its Try again found the shell running, but the pane closed the terminal it
 // was about to take back: closing a pane's shell ends it.
@@ -1683,6 +1764,9 @@ describe("useTerminalSession desktop leaf", () => {
     ipc.answer = (cmd, args) => {
       if (cmd === "pty_reattach")
         throw new Error("pty_reattach: no session 57");
+      // The computer's list says the shell is not there.
+      if (cmd === "pty_shells_read")
+        return { live: [], closed: [], ended: "restart" };
       return local(cmd, args);
     };
     try {
@@ -1690,7 +1774,104 @@ describe("useTerminalSession desktop leaf", () => {
       session.claimRestoredPty(leafId, 57);
       const { mod } = await mount();
       await waitFor(() => expect(mod.leafIdForPty(41)).toBe(leafId));
-      expect(ipc.commands().slice(0, 2)).toEqual(["pty_reattach", "pty_open"]);
+      expect(ipc.commands().slice(0, 3)).toEqual([
+        "pty_reattach",
+        "pty_shells_read",
+        "pty_open",
+      ]);
+      expect(warn).toHaveBeenCalledWith(
+        "[hylla] reattach failed, its shell is gone:",
+        expect.any(Error),
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  // A reattach can fail while the shell runs on: a second shell then would
+  // stand beside the first, and its restart command could start a second
+  // agent. The pane keeps the shell it named, says so, and Try again takes it.
+  it("a restored shell still running when its reattach fails starts none, and Try again takes it back", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let attaches = 0;
+    const back = {
+      cols: 80,
+      rows: 24,
+      replayed: "full",
+      replayBytes: 0,
+      exited: null,
+      lost: null,
+      sizes: [],
+    };
+    ipc.answer = (cmd, args) => {
+      if (cmd === "pty_reattach") {
+        attaches += 1;
+        // A command's error crosses IPC as its string.
+        if (attaches === 1) throw "pty_reattach: pty 57 size unreadable";
+        return back;
+      }
+      if (cmd === "pty_shells_read")
+        return { live: [57], closed: [], ended: "restart" };
+      return local(cmd, args);
+    };
+    try {
+      const leafId = nextLeaf;
+      session.claimRestoredPty(leafId, 57);
+      session.claimRestoreLaunch(leafId, "claude --continue");
+      await mount();
+      await waitFor(() =>
+        expect(session.endedNotice(leafId)).toEqual({
+          kind: "unread",
+          error: "pty_reattach: pty 57 size unreadable",
+          running: true,
+        }),
+      );
+      await microtasks();
+      expect(ipc.commands()).not.toContain("pty_open");
+      expect(typed()).toEqual([]);
+
+      // What Try again's read settles a pane whose shell runs to.
+      session.fillKeptLeaf(leafId, 57);
+      await waitFor(() => expect(session.ptyIdForLeaf(leafId)).toBe(57));
+      expect(session.endedNotice(leafId)).toBe(null);
+      termOf(leafId).type("ls\r");
+      await waitFor(() => expect(typed()).toEqual(["ls\r"]));
+      expect({
+        attaches,
+        opened: ipc.commands().includes("pty_open"),
+        closed: ipc.commands().includes("pty_close"),
+      }).toEqual({ attaches: 2, opened: false, closed: false });
+      expect(warn).toHaveBeenCalledWith(
+        "[hylla] reattach failed, the shell it names kept:",
+        "pty_reattach: pty 57 size unreadable",
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  // A list that cannot say whether the shell runs is no licence for a second
+  // one: the pane keeps the shell it named, in the desktop's words.
+  it("a restored shell whose reattach fails and whose list cannot be read starts none", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    ipc.answer = (cmd, args) => {
+      if (cmd === "pty_reattach") throw "pty_reattach: no answer\x07\x1b[2J";
+      if (cmd === "pty_shells_read")
+        throw "pty_shells_read: the service did not answer";
+      return local(cmd, args);
+    };
+    try {
+      const leafId = nextLeaf;
+      session.claimRestoredPty(leafId, 57);
+      await mount();
+      await waitFor(() =>
+        expect(session.endedNotice(leafId)).toEqual({
+          kind: "unread",
+          error: "pty_reattach: no answer  [2J",
+        }),
+      );
+      await microtasks();
+      expect(ipc.commands()).not.toContain("pty_open");
     } finally {
       warn.mockRestore();
     }
@@ -1960,6 +2141,8 @@ describe("useTerminalSession desktop leaf", () => {
       ipc.answer = (cmd, args) => {
         if (cmd === "pty_reattach")
           throw new Error("pty_reattach: no session 57");
+        if (cmd === "pty_shells_read")
+          return { live: [], closed: [], ended: "restart" };
         return local(cmd, args);
       };
       try {

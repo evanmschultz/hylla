@@ -70,6 +70,13 @@ function gridUnseen(leafId: number): boolean {
   return false;
 }
 
+/** Whether anything around the leaf's grid takes it out of focus and reach. */
+function gridInert(leafId: number): boolean {
+  const host = pool.getSlotForLeaf(leafId)?.host;
+  if (!host) throw new Error(`leaf ${leafId} has no grid`);
+  return host.closest("[inert]") !== null;
+}
+
 // Proof 4 (d24): the desktop's kept tab drew an empty cursor box at its top
 // left, under the words saying its shell ended. No shell is there to show.
 describe("a desktop pane whose shell ended with nobody closing it", () => {
@@ -111,6 +118,31 @@ describe("a desktop pane whose shell ended with nobody closing it", () => {
     // A late word about the gone shell takes nothing back.
     phoneHolds(41);
     expect(ownsSize(leafId)).toBe(true);
+  });
+
+  // A covered pane's own input sat under the cover, focusable and unseen, and
+  // the terminal keeps Tab: a keyboard never reached the cover's button.
+  it.each([
+    ["ended", { kind: "ended", why: "stopped" }, "Start a new shell"],
+    [
+      "unread",
+      { kind: "unread", error: "no answer", running: true },
+      "Try again",
+    ],
+  ] as const)("takes its grid out of reach while covered (%s), and gives it back with a shell", async (_kind, notice, action) => {
+    const leafId = nextLeaf++;
+    session.claimEndedShell(leafId, notice);
+    await renderPane({ leafId });
+    await waitFor(() => expect(pool.getSlotForLeaf(leafId)).not.toBeNull());
+    expect(screen.getByRole("button", { name: action })).toBeTruthy();
+    expect(gridInert(leafId)).toBe(true);
+
+    await act(() => session.respawnSession(leafId));
+    expect(screen.queryByTestId("shell-ended")).toBeNull();
+    expect(gridInert(leafId)).toBe(false);
+    // And the new shell takes typing from it.
+    pool.getSlotForLeaf(leafId)?.term.input("x", true);
+    await waitFor(() => expect(ipc.commands()).toContain("pty_write"));
   });
 
   // Control: a pane with its shell is seen.

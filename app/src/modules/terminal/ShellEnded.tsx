@@ -68,12 +68,25 @@ export function ShellEndedCover({
         </>
       ) : (
         <>
-          <span className="text-body font-bold text-foreground">
-            Hylla could not read which shells are still running.
-          </span>
-          <span className="text-small text-muted-foreground">
-            This tab is kept as it was.
-          </span>
+          {notice.running ? (
+            <>
+              <span className="text-body font-bold text-foreground">
+                Hylla could not connect to this terminal's shell.
+              </span>
+              <span className="text-small text-muted-foreground">
+                It is still running.
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="text-body font-bold text-foreground">
+                Hylla could not read which shells are still running.
+              </span>
+              <span className="text-small text-muted-foreground">
+                This tab is kept as it was.
+              </span>
+            </>
+          )}
           <details className="text-small text-muted-foreground">
             <summary className="cursor-pointer">Show the detail</summary>
             <span className="select-text break-words">{notice.error}</span>

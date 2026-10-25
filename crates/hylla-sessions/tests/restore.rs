@@ -255,6 +255,7 @@ fn close_hangs_up_the_shell_and_its_exit_reaches_the_client() {
         match client.next_event() {
             Ok(Event::Output(_)) | Err(ClientError::NoReply { .. }) => {}
             Ok(Event::Exit(exit)) => break exit,
+            Ok(dropped @ Event::InputDropped { .. }) => panic!("{dropped:?}"),
             Err(e) => panic!("{e}"),
         }
     };
@@ -292,6 +293,7 @@ fn a_shell_whose_exit_a_client_heard_is_still_listed_ended() {
         match client.next_event() {
             Ok(Event::Output(_)) | Err(ClientError::NoReply { .. }) => {}
             Ok(Event::Exit(exit)) => break exit,
+            Ok(dropped @ Event::InputDropped { .. }) => panic!("{dropped:?}"),
             Err(e) => panic!("{e}"),
         }
     };
@@ -331,6 +333,9 @@ fn a_dismissed_running_shell_is_hung_up_and_its_holder_hears_the_exit() {
         match holder.next_event() {
             Ok(Event::Output(_)) | Err(ClientError::NoReply { .. }) => {}
             Ok(Event::Exit(exit)) => break exit,
+            Ok(dropped @ Event::InputDropped { .. }) => {
+                panic!("the holder was not told the exit: {dropped:?}")
+            }
             Err(e) => panic!("the holder was not told the exit: {e}"),
         }
     };

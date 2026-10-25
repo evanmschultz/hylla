@@ -82,6 +82,36 @@ describe("a saved terminal whose shell is gone", () => {
     expect(detail.closest("details")?.open).toBe(true);
   });
 
+  // The computer's list says the shell runs and only joining it failed: the
+  // words say that, never that the shells could not be read.
+  it("says a shell that still runs could not be joined, with Try again", () => {
+    const onTryAgain = vi.fn();
+    render(
+      <ShellEndedCover
+        notice={{
+          kind: "unread",
+          error: "pty_reattach: pty 3: size unreadable",
+          running: true,
+        }}
+        onStart={() => {}}
+        onTryAgain={onTryAgain}
+      />,
+    );
+    const status = screen.getByRole("status");
+    expect(status.textContent).toContain(
+      "Hylla could not connect to this terminal's shell.",
+    );
+    expect(status.textContent).toContain("It is still running.");
+    expect(status.textContent).not.toContain("could not read");
+    expect(
+      screen
+        .getByText("pty_reattach: pty 3: size unreadable")
+        .closest("details"),
+    ).not.toBe(null);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(onTryAgain).toHaveBeenCalledTimes(1);
+  });
+
   // Unread is not ended: its old shell may still be running, so the way on
   // is to read again, never a new shell beside one that may live.
   it("offers to read the shells again, never a new shell", () => {
@@ -115,6 +145,39 @@ describe("a saved terminal whose shell is gone", () => {
     );
     const button = screen.getByRole("button", { name: "Reading…" });
     expect((button as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  // The desktop's Try again reads the shells once at a time, and says so until
+  // that read ends; the cover says which kind it is for whoever reads the page.
+  it("on the desktop, says it is reading until the window's read ends", async () => {
+    const { onShellsAgain } = await import("./lib/reattach");
+    let done = () => {};
+    const stop = onShellsAgain(
+      () =>
+        new Promise<void>((r) => {
+          done = r;
+        }),
+    );
+    const leafId = 9102;
+    session.claimEndedShell(leafId, {
+      kind: "unread",
+      error: "pty_reattach: pty 3: size unreadable",
+      running: true,
+    });
+    try {
+      render(<ShellEnded leafId={leafId} />);
+      expect(screen.getByTestId("shell-ended").getAttribute("data-ended")).toBe(
+        "unread",
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      const reading = await screen.findByRole("button", { name: "Reading…" });
+      expect((reading as HTMLButtonElement).disabled).toBe(true);
+      done();
+      await screen.findByRole("button", { name: "Try again" });
+    } finally {
+      stop();
+      session.disposeSession(leafId);
+    }
   });
 
   // The phone's view of a desktop tab whose shells the desktop could not read:

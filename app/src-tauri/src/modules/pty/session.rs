@@ -506,6 +506,23 @@ pub(super) struct SessionHost {
     /// lost without an exit: the page keeps the pane and says so, where an
     /// exit would close it.
     pub on_lost: Box<dyn FnOnce(Lost) + Send>,
+    /// Runs each time the shell took no input for the declared input timeout,
+    /// so typing was dropped while the terminal itself carried on.
+    pub on_input_dropped: Box<dyn Fn(InputDropped) + Send>,
+}
+
+/// What the page hears when typing was dropped because the program in the
+/// terminal took none of it for the declared input timeout.
+pub(crate) const INPUT_DROPPED_EVENT: &str = "hylla:pty-input-dropped";
+
+/// [`INPUT_DROPPED_EVENT`]'s payload.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct InputDropped {
+    pub id: u32,
+    /// Bytes of the input being written when it stalled; everything typed
+    /// after them until the terminal was reached again is dropped too.
+    pub undelivered: u64,
+    pub waited_ms: u64,
 }
 
 /// What the page hears when its shell was lost without an exit.
@@ -665,8 +682,14 @@ fn app_host<R: Runtime>(app: AppHandle<R>, id: u32) -> SessionHost {
     let app_lost = app.clone();
     let app_exited = app.clone();
     let app_program = app.clone();
+    let app_dropped = app.clone();
     let settling = Arc::new(AtomicBool::new(false));
     SessionHost {
+        on_input_dropped: Box::new(move |dropped| {
+            if let Err(e) = app_dropped.emit(INPUT_DROPPED_EVENT, dropped) {
+                log::warn!("pty id={id}: telling the page its typing was dropped: {e}");
+            }
+        }),
         on_exited: Box::new(move || {
             crate::modules::remote::terminal_ended(id);
             super::close_exited(&app_exited, id);
@@ -1095,6 +1118,7 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
         on_lost,
         on_exited,
         on_program,
+        on_input_dropped,
     } = host;
     let agent_now = session.agent.clone();
     let on_agent = move |signal: AgentSignal| {
@@ -1168,6 +1192,21 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
                         Ok(hylla_sessions::Event::Output(bytes)) => take(&bytes),
                         Ok(hylla_sessions::Event::Exit(exit)) => {
                             break Ended::Exit(exit_code(exit))
+                        }
+                        // The connection is back; only the typing is gone.
+                        Ok(hylla_sessions::Event::InputDropped {
+                            undelivered,
+                            waited,
+                        }) => {
+                            log::warn!(
+                                "pty id={id}: its program took no input for {waited:?}; \
+                                 {undelivered} bytes and the input after them were dropped"
+                            );
+                            on_input_dropped(InputDropped {
+                                id,
+                                undelivered,
+                                waited_ms: u64::try_from(waited.as_millis()).unwrap_or(u64::MAX),
+                            });
                         }
                         Err(e) if let_go.load(Ordering::Acquire) => {
                             log::debug!("pty id={id}: let go of its session: {e}");
@@ -1545,6 +1584,7 @@ mod tests {
             on_lost: Box::new(|_| {}),
             on_exited: Box::new(|| {}),
             on_program: Box::new(|| {}),
+            on_input_dropped: Box::new(|_| {}),
         };
         let (session, _) = spawn_command(
             7001,
@@ -1641,6 +1681,7 @@ mod tests {
             on_lost: Box::new(|_| {}),
             on_exited: Box::new(|| {}),
             on_program: Box::new(|| {}),
+            on_input_dropped: Box::new(|_| {}),
         };
         let mut cmd = CommandBuilder::new("/bin/sh");
         cmd.arg("-c");

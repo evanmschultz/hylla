@@ -33,13 +33,18 @@ pub enum ClientError {
     /// are healthy, so this is never a reason to restart the daemon.
     #[error("another client attached to this session")]
     TakenOver,
-    /// The shell took no input within the daemon's input timeout; the
-    /// session is still running and can be attached again.
+    /// The shell took no input within the daemon's input timeout, and this
+    /// client could not attach again; the session is still running and can
+    /// be attached again.
     #[error(
         "the shell took no input for {waited:?}; {undelivered} bytes of the pending frame, \
-         and every frame sent after it, never reached it"
+         and every frame sent after it, never reached it; attaching again failed: {why}"
     )]
-    InputStalled { undelivered: u64, waited: Duration },
+    InputStalled {
+        undelivered: u64,
+        waited: Duration,
+        why: String,
+    },
     /// The daemon cannot serve this connection, at open or later, and says
     /// why. It is still running, so this is never a reason to restart it.
     #[error("the session daemon refused: {0}")]
@@ -69,6 +74,14 @@ pub enum ClientError {
 pub enum Event {
     Output(Vec<u8>),
     Exit(Exited),
+    /// The shell took no input for `waited`, so the daemon dropped the input
+    /// it could not deliver, `undelivered` bytes of it and everything sent
+    /// after, and ended that connection. This client is attached again, from
+    /// the last byte of output it had; the shell never stopped.
+    InputDropped {
+        undelivered: u64,
+        waited: Duration,
+    },
 }
 
 /// One socket and the timeout its handshake runs under.
@@ -308,6 +321,7 @@ impl Client {
                 socket: socket.to_owned(),
                 session: session.to_owned(),
                 offset,
+                missed: Vec::new(),
             },
             writer: Writer { line },
         })
@@ -381,10 +395,16 @@ pub struct Reader {
     /// Bytes of output the session printed up to the last one this client
     /// has, so a move resumes exactly there.
     offset: u64,
+    /// Output printed while this client attached again, after an input it
+    /// sent was dropped: the next event, so nothing printed is lost.
+    missed: Vec<u8>,
 }
 
 impl Reader {
     pub fn next_event(&mut self) -> Result<Event, ClientError> {
+        if !self.missed.is_empty() {
+            return Ok(Event::Output(std::mem::take(&mut self.missed)));
+        }
         loop {
             match read_frame(&mut self.stream, self.timeout)? {
                 (Tag::Output, bytes) => {
@@ -409,9 +429,11 @@ impl Reader {
                 (Tag::InputStalled, body) => {
                     let stalled: InputStalled =
                         proto::parse(Tag::InputStalled, &body).map_err(ClientError::Proto)?;
-                    return Err(ClientError::InputStalled {
+                    let waited = Duration::from_millis(stalled.waited_ms);
+                    self.missed = self.rejoin(stalled.undelivered, waited)?;
+                    return Ok(Event::InputDropped {
                         undelivered: stalled.undelivered,
-                        waited: Duration::from_millis(stalled.waited_ms),
+                        waited,
                     });
                 }
                 (got, _) => return Err(unexpected(Tag::Output, got)),
@@ -437,6 +459,30 @@ impl Reader {
                     return Err(ClientError::MoveFailed(format!("{why}; and closing: {e}")));
                 }
                 Err(ClientError::MoveFailed(why))
+            }
+        }
+    }
+
+    /// Attaches again to the same daemon, from this client's offset, after
+    /// the daemon ended the connection over an input the shell never took:
+    /// the shell runs on, so only that input is lost. Returns the output
+    /// printed meanwhile. A writer cut by the same end takes input again.
+    fn rejoin(&mut self, undelivered: u64, waited: Duration) -> Result<Vec<u8>, ClientError> {
+        let shared = self.line.clone();
+        let mut line = lock(&shared);
+        let deadline = Instant::now() + self.timeout;
+        match self.move_line(&mut line, deadline) {
+            Ok(missed) => {
+                line.broken = None;
+                Ok(missed)
+            }
+            Err(why) => {
+                line.broken = Some(Broken::Moved(why.clone()));
+                Err(ClientError::InputStalled {
+                    undelivered,
+                    waited,
+                    why,
+                })
             }
         }
     }

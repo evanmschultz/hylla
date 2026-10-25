@@ -145,7 +145,14 @@ pub(crate) mod test_support {
     /// every session never touches another test's. Leaked, as the app's is
     /// static: a session holds its link for as long as it lives.
     pub(crate) fn private() -> (&'static Link, tempfile::TempDir) {
-        let bounds = hylla_settings::shipped_terminal_sessions().expect("the shipped bounds");
+        private_with(hylla_settings::shipped_terminal_sessions().expect("the shipped bounds"))
+    }
+
+    /// A daemon of its own, serving `bounds`: a test that waits out one of
+    /// them declares it short.
+    pub(crate) fn private_with(
+        bounds: TerminalSessionBounds,
+    ) -> (&'static Link, tempfile::TempDir) {
         let dir = tempfile::Builder::new()
             .prefix("hl")
             .tempdir()

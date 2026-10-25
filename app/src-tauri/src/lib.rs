@@ -20,6 +20,8 @@ mod terminal_env;
 pub mod trust;
 #[cfg(unix)]
 pub mod update_now;
+#[cfg(feature = "wdio")]
+mod wdio_fault;
 #[cfg(all(feature = "wdio", target_os = "macos"))]
 mod wdio_native;
 
@@ -2464,6 +2466,8 @@ pub fn run() {
         .setup(move |_app| {
             focus::release_after_launch(&*_app, &held)?;
             log::info!("{launch_line}");
+            #[cfg(feature = "wdio")]
+            wdio_fault::install(_app.handle());
             #[cfg(all(feature = "wdio", target_os = "macos"))]
             wdio_native::install(_app.handle());
             // Here, after the log plugin, so each removal is logged; before
