@@ -907,7 +907,7 @@ impl Plan {
 
 /// Why the push gate never runs coverage: it reruns every Rust test instrumented, so a push would
 /// run them twice (DL-591 item 2). `cargo xtask ci` and `.github/workflows/coverage.yml` keep it.
-pub const COVERAGE_OFF_PUSH: &str = "nightly on GitHub and before a release (`cargo xtask ci`); \
+pub const COVERAGE_OFF_PUSH: &str = "weekly on GitHub and before a release (`cargo xtask ci`); \
      the push gate runs the Rust tests once (DL-591)";
 
 const FOUNDATION: &str = "hylla-foundation";
@@ -1017,8 +1017,8 @@ pub const NOT_MAPPED: &[(&str, &str)] = &[
     ),
     (
         "e2e-full",
-        "weekly, on dispatch, and before a release publishes: the whole browser matrix \
-         (DL-716 item 3)",
+        "every other night (DL-741), on dispatch, and before a release publishes: the whole \
+         browser matrix (DL-716 item 3)",
     ),
 ];
 
@@ -1134,7 +1134,7 @@ pub fn local_decisions(
                         if job == ci_job::E2E {
                             format!(
                                 "; the pull request runs {} only, and the whole matrix runs \
-                                 locally once per batch (DL-683) and weekly in {}",
+                                 locally once per batch (DL-683) and every other night in {} (DL-741)",
                                 ci_job::E2E_PR_PROJECT,
                                 ci_job::E2E_FULL
                             )
@@ -2403,7 +2403,7 @@ mod tests {
             );
             assert!(run_set(&p).contains("tests"), "{files:?}: no test tier ran");
         }
-        assert!(COVERAGE_OFF_PUSH.contains("nightly on GitHub and before a release"));
+        assert!(COVERAGE_OFF_PUSH.contains("weekly on GitHub and before a release"));
         // `cargo xtask ci`, the before-a-release run, still owns coverage.
         let main = std::fs::read_to_string(root().join("xtask/src/main.rs")).unwrap();
         assert!(

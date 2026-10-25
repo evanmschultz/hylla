@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "70e147edf3d3d17ecb3a07a803fac1fdf896daee136ae8aeab79d8c1c1e8f3b0",
+  "digest": "21db9523b1f11cad26696454d055039168fc855f321856446234a7882152e7dc",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -44,13 +44,13 @@
         {
           "id": "shared-communicate-through-the-board-only",
           "title": "shared: communicate through the board only",
-          "body": "All agent communication uses Hylla's board, logged and auditable. Board data uses MCP only. SendMessage and ListAgents remain denied.\n\nChat is only 3–5 words plus a card's title and true column. Human-facing links name the title, not only an opaque id. Acknowledge addressed channel items after reading them.\n\nSource: CLAUDE.md “HOW WE WRITE AND TALK”; DL-729 item 4; board channel contract. Recovery belongs to the per-session handoff mechanism.",
+          "body": "All agent communication uses Hylla's board, logged and auditable. Board data uses MCP only. SendMessage and ListAgents remain denied.\n\nChat is only 3–5 words plus a card's title and true column. Every card, comment or file reference, by any agent and to anyone, is a structured link with its title. Plain ids do not count: links build the board's graph. Acknowledge addressed channel items after reading them.\n\nSource: CLAUDE.md “HOW WE WRITE AND TALK”; DL-729 item 4; board channel contract; developer on q-docs-cleanup-round2-2026-10-24 (links build the board graph). Recovery belongs to the per-session handoff mechanism.",
           "source": "card constitution-shared-board-draft; DL-729 item 4"
         },
         {
           "id": "shared-keep-owned-work-in-its-true-state",
           "title": "shared: keep owned work in its true state",
-          "body": "Every agreed step, finding or promise becomes a card with an owner in the same turn. The newest order and actual work determine its state. Running means active work; Ready means specified and startable; Backlog means owed but not ready; Blocked names its dependency; Done records completed purpose and proof; Deferred requires a post-MVP ruling. Move state in the same turn as the event.\n\nArchive preserves history, never proves completion or hides owed work. Name replacements. Do not rewrite the developer's title/body without approval; comment instead.\n\nSource: CLAUDE.md “EVERY CARD”, “EVERY AGREED STEP”; DL-703; direct 0bcc1782 settlement. Temporary orders stay on order cards.",
+          "body": "Every agreed step, finding or promise becomes a card with an owner in the same turn. The newest order and actual work determine its state. Running means active work; Ready means specified and startable; Backlog means owed but not ready; Blocked names its dependency; Done records completed purpose and proof; Deferred requires a post-MVP ruling. Move state in the same turn as the event.\n\nNo agent sits idle behind a block. Tell orch the exact block at once. Orch reads the ledger and board, then dispatches the blocking work to that agent or another builder. A block does not grant permission to change scope, bypass a guard or start unauthorized work.\n\nArchive a Done card once all connected work is finished. Check that it has no open question; every child and linked card is Done, Archived or Deferred; and no live lane, unlanded branch or Running card names it. Whoever closes the last connected item checks these conditions and archives the completed parent in the same turn. Unknown or truncated connection or lane evidence does not establish that the check passed.\n\nArchive preserves history, never proves completion, deletes content or hides owed work. Name replacements. Do not rewrite the developer's title/body without approval; comment instead.\n\nSource: CLAUDE.md “EVERY CARD”, “EVERY AGREED STEP”; DL-703; direct 0bcc1782 settlement; developer's INGESTION ruling “archiving things when all the things connected to it are done”, relayed on done-column-archive-sweep-2026-10-23; developer ruling “Agents don’t stay idle from blocks”. Temporary orders stay on order cards.",
           "source": "card constitution-shared-state-draft; DL-703"
         },
         {
@@ -181,13 +181,13 @@
         {
           "id": "orch-dispatch-with-current-premises-and-explicit-limits",
           "title": "Orch: dispatch with current premises and explicit limits",
-          "body": "Derive dispatch premises from the current checkout, available dependencies, accepted rules and board. Name owner, write scope, task dependencies, model/effort, impact and checks. Isolate mutation; require independent verification for costly mistakes and entropy for surfaces.\n\nRequired related children: model routing and effect comparison. Current staffing and work order live on order cards.\n\nSource: process §6/§7; preamble §4; DL-702/705.",
+          "body": "Derive dispatch premises from the current checkout, available dependencies, accepted rules and board. Name owner, write scope, task dependencies, model/effort, impact and checks. Isolate mutation; require independent verification for costly mistakes and entropy for surfaces.\n\nDo not leave an agent idle behind a block. Require it to name the exact block at once. Read the ledger and board to identify the blocking work and its current owner, then dispatch it to that agent or another builder. Keep the blocked card and the blocking work in their true states. Existing role, scope, approval and load-queue limits still apply.\n\nRequired related children: model routing and effect comparison. Current staffing and work order live on order cards.\n\nSource: process §6/§7; preamble §4; DL-702/705; developer ruling “Agents don’t stay idle from blocks”.",
           "source": "card constitution-orch-dispatch-draft; DL-702, DL-705"
         },
         {
           "id": "orch-pool-lanes-and-queue-heavy-work",
           "title": "Orch: pool lanes and queue heavy work",
-          "body": "Pool independent work in separate owned lanes. Heavy runs use the declared machine-wide load-aware queue. Waiting agents stay alive for terminal results.\n\nOrch tunes the declared queue threshold to keep useful capacity below the flake line. Admission and budgets are component data, not lane-count caps. Preserve warm caches. Honest-work budgets are not a hostile-shell security boundary.\n\nSource: DL-704 items 2–5; DL-715/723.",
+          "body": "Pool independent work in separate owned lanes. Heavy runs use the declared machine-wide load-aware queue. Waiting agents stay alive for terminal results.\n\nOrch tunes the declared queue threshold to keep useful capacity below the flake line. Admission and budgets are component data, not lane-count caps. Preserve warm caches. Honest-work budgets are not a hostile-shell security boundary.\n\nWhen the developer's window manager stops parking test apps (this host's manager and the no-park mode are in its local machine file), switch every launch to the agreed no-park mode at once: background, never focus. Do not wait for an answer. Tell the developer on the board to restart the manager. After he says it is restarted, run one parked control launch, then restore parking for every lane. Never restart or change his window manager yourself.\n\nSource: DL-704 items 2–5; DL-715/723; developer on q-restart-aerospace-2026-10-25 (\"make a standing constitutional rule\").",
           "source": "card constitution-orch-capacity-draft; DL-704 items 2-5, DL-715, DL-723"
         },
         {

@@ -302,9 +302,9 @@ what hosted CI does and does not run.
   request is watched at its exact SHA (`docs/constitution/gate.md`, "LAND THROUGH A PULL REQUEST").
 - **THE LOCAL GATE IS LIGHT; THE PULL REQUEST'S CI RUNS THE HEAVY TIERS (DL-676).** **Until
   release, a batch runs only the browser specs the gate map links to its changed paths, in WebKit;
-  the full set runs every night in hosted CI, and a red night is a card at once. Before MVP an
-  automated accessibility finding is a card, never a block. At release every pull request runs the
-  full set and accessibility findings block again (DL-732, amending DL-683).**
+  the full set runs every other night in hosted CI (DL-741), and a red night is a card at once.
+  Before MVP an automated accessibility finding is a card, never a block. At release every pull
+  request runs the full set and accessibility findings block again (DL-732, amending DL-683).**
 - Quiet tree only. `GATE_TARGET` is ONE standing path, reused, never `mktemp -d` (DL-167), exported
   to every Cargo step including `xtask`; `PATH` starts with `$HOME/.cargo/bin`.
 - **`GATE_RESULT: PASS` with exit 0 is the ONLY pass.** Never `|| echo`, never pipe to `tail`.
