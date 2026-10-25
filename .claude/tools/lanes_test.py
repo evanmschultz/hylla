@@ -3807,6 +3807,15 @@ def shared_realapp_refuses_malformed_inventory():
     ]
     saved = lanes.subprocess.run
     try:
+        inventory = {"rust-suites": {"probe": {"testcases": {"only": good}}}}
+        lanes.subprocess.run = lambda *a, **kw: subprocess.CompletedProcess(
+            a, 0, json.dumps(inventory if "!(" not in a[0][-1] else {
+                "rust-suites": {"probe": {"testcases": {}}}}), "")
+        _, err = attempt(lambda: lanes.shared_realapp_filter(
+            ["cargo", "nextest", "run"], BOX, {}, "all()",
+            json.dumps([["only", "needs embedded origin"]]), io.StringIO()))
+        if not isinstance(err, lanes.LaneError):
+            fail("all selected tests skipped was accepted as a passing run")
         for bad in bad_cases:
             inventory = {"rust-suites": {"probe": {"testcases": {"good": good, "bad": bad}}}}
             lanes.subprocess.run = lambda *a, **kw: subprocess.CompletedProcess(
@@ -3904,12 +3913,19 @@ def gate_tiers_run_on_mains_prebuilt_binaries():
             text = open(log_path).read()
             if rc == 0 or "HTTP cannot prove the embedded origin" not in text:
                 fail(f"an undeclared test was silently excluded ({rc}):\n{text}")
+            report_path = os.path.join(BOX, "shared-embedded-skips.txt")
             with open(log_path, "w") as log:
                 rc = lanes.gate_tier(repo, lane, "real-app", root,
-                                     filter_expr="all()", out=log,
+                                     filter_expr="all()", out=log, skip_report=report_path,
                                      embedded_tests=json.dumps([
-                                         ["real_app_embedded_probe", "needs embedded origin"]]))
+                                         ["real_app_embedded_probe", "needs embedded origin"],
+                                         ["not_selected", "unmatched control"]]))
+            report = open(report_path).read()
+            if report != "SKIPPED hylla-app::real_app_probe::real_app_embedded_probe: needs embedded origin\n":
+                fail(f"skip report did not preserve exact identity and reason: {report!r}")
             text = open(log_path).read()
+            if "WARNING embedded declaration matches no selected test: not_selected" not in text:
+                fail("an unmatched embedded declaration gave no warning")
             if rc != 0 or "1 passed" not in text or \
                     "SKIPPED hylla-app::real_app_probe::real_app_embedded_probe: needs embedded origin" not in text or \
                     "2 selected = 1 run + 1 SKIPPED" not in text:
