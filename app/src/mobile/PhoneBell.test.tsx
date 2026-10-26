@@ -64,6 +64,7 @@ let heldOpen: Promise<void> | null = null;
 let openWaiting = false;
 let onHeldOpen: (() => void) | null = null;
 let omitLinkIdentity = false;
+let rejectOpenWithNull = false;
 let channel: number | null = null;
 let channelEvents: unknown[] = [];
 
@@ -120,6 +121,7 @@ beforeEach(() => {
   openWaiting = false;
   onHeldOpen = null;
   omitLinkIdentity = false;
+  rejectOpenWithNull = false;
   channel = null;
   channelEvents = [];
   const deliver = desktop.link.deliver.bind(desktop.link);
@@ -172,6 +174,8 @@ beforeEach(() => {
           });
         }
       }
+      if (cmd === "link_open" && rejectOpenWithNull)
+        return Promise.reject(null);
       if (cmd === "link_open" && omitLinkIdentity) {
         desktop.link.handle(cmd, args);
         return { max_frame: desktop.link.maxFrame };
@@ -492,6 +496,115 @@ describe("the phone's bell across a dropped link", { timeout: 20_000 }, () => {
         release();
       });
     }
+  });
+
+  it("Reconnect during the last redial cannot restart the spent retry budget", async () => {
+    const { phoneStore } = await import("./phoneStore");
+    await phoneStore().set(RETRY_KEYS.firstMs, 100);
+    await phoneStore().set(RETRY_KEYS.maxMs, 100);
+    await phoneStore().set(RETRY_KEYS.attempts, 3);
+    let slow = false;
+    let opens = 0;
+    boot({
+      openLink: (path) => {
+        opens += 1;
+        if (!slow) return openNativeLink(path);
+        const socket = openNativeLink(path);
+        const listen = socket.addEventListener.bind(socket);
+        socket.addEventListener = ((kind, callback) => {
+          if (kind !== "close") return listen(kind, callback);
+          return listen(kind, (event) => {
+            setTimeout(() => callback(event), 150);
+          });
+        }) as typeof socket.addEventListener;
+        return socket;
+      },
+    });
+    await live();
+    const initial = opens;
+    slow = true;
+    desktop.link.unreachable = true;
+    act(() => desktop.link.end(BROKEN_PIPE));
+    await waitFor(() => expect(opens).toBe(initial + 3), BUSY);
+    act(() => requestRedial());
+    await waitFor(
+      () =>
+        expect(linkPanel()?.actions.some((a) => a.label === "Pause")).toBe(
+          true,
+        ),
+      BUSY,
+    );
+    await sleep(700);
+    expect(opens).toBe(initial + 3);
+  });
+
+  it("a stale local-network refusal cannot add a warning after Pause", async () => {
+    let release!: () => void;
+    heldOpen = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    desktop.link.refuseOpen = {
+      kind: "unreachable",
+      hint: "local-network",
+      message: "LAN permission denied",
+    };
+    const view = boot();
+    try {
+      await waitFor(() => expect(openWaiting).toBe(true));
+      const pause = linkPanel()?.actions.find((a) => a.label === "Pause");
+      if (pause === undefined) throw new Error("Pause action is unavailable");
+      act(() => pause.onClick());
+      heldOpen = null;
+      await act(async () => {
+        release();
+      });
+      await sleep(50);
+      expect(linkPanel()?.label).toBe("Paused");
+      expect(view.container.textContent).not.toContain("Local Network");
+      expect(linkPanel()?.detail.join("\n")).not.toContain("Local Network");
+    } finally {
+      heldOpen = null;
+      release();
+    }
+  });
+
+  it("a null open rejection leaves connecting and offers recovery", async () => {
+    boot({
+      openLink: () => {
+        throw null;
+      },
+    });
+    await waitFor(
+      () => expect(linkPanel()?.detail.join("\n")).toContain("null"),
+      BUSY,
+    );
+    await waitFor(() => expect(linkStatus()).toBe("lost"), BUSY);
+  });
+
+  it("a null native rejection leaves connecting and offers recovery", async () => {
+    rejectOpenWithNull = true;
+    boot();
+    await waitFor(
+      () => expect(linkPanel()?.detail.join("\n")).toContain("null"),
+      BUSY,
+    );
+    await waitFor(() => expect(linkStatus()).toBe("lost"), BUSY);
+  });
+
+  it("a locked first mount dials exactly once after unlock", async () => {
+    const phone = (locked: boolean) => (
+      <PhoneDesktop
+        desktop={PINNED}
+        locked={locked}
+        loadApp={async () => Stub}
+      />
+    );
+    const view = render(phone(true));
+    await waitFor(() => expect(linkPanel()?.label).toBe("Locked"));
+    expect(desktop.dials).toBe(0);
+    view.rerender(phone(false));
+    await live();
+    expect(desktop.dials).toBe(1);
   });
 
   it("a setup rejection releases the dial mark so terminal Reconnect can recover", async () => {

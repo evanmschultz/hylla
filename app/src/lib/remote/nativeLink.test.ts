@@ -240,6 +240,35 @@ describe("native link", () => {
   });
 
   it.each([
+    "x",
+    1.5,
+    Number.MAX_SAFE_INTEGER + 1,
+  ])("an invalid native frame bound %s closes only its opened identity", async (maxFrame) => {
+    const closes: unknown[] = [];
+    mockIPC((cmd, args) => {
+      if (cmd === "link_open") return { link_id: "7", max_frame: maxFrame };
+      if (cmd === "link_close") {
+        closes.push(args);
+        return null;
+      }
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+    const socket = openNativeLink("/rpc");
+    const errors: unknown[] = [];
+    const ended: unknown[] = [];
+    socket.addEventListener("error", (event) => errors.push(event));
+    socket.addEventListener("close", (event) => ended.push(event));
+    await settle();
+    await settle();
+    expect(errors).toHaveLength(1);
+    expect(String(errors[0])).toContain("frame bound");
+    expect(ended).toEqual([
+      { code: LINK_FAILED, reason: expect.stringContaining("frame bound") },
+    ]);
+    expect(closes).toEqual([{ linkId: "7" }]);
+  });
+
+  it.each([
     undefined,
     null,
     "",
