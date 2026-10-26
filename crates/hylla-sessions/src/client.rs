@@ -285,6 +285,17 @@ impl Ends {
     }
 }
 
+/// macOS refuses to configure a socket its peer already closed, as the daemon
+/// does straight after telling a client of an exit. No call on such a socket
+/// can block: a read returns what the peer sent before closing, then the end,
+/// and a write fails at once. So that refusal leaves nothing to bound.
+fn unless_peer_closed(set: io::Result<()>) -> io::Result<()> {
+    match set {
+        Err(e) if e.raw_os_error() == Some(libc::EINVAL) => Ok(()),
+        other => other,
+    }
+}
+
 /// Ends a socket's both halves; one ended already is not an error.
 fn shut(stream: &UnixStream) -> io::Result<()> {
     match stream.shutdown(Shutdown::Both) {
@@ -469,9 +480,7 @@ impl Client {
     /// the socket.
     pub fn into_parts(self) -> Result<Parts, ClientError> {
         let mut reader = self.reader;
-        reader
-            .stream
-            .set_read_timeout(None)
+        unless_peer_closed(reader.stream.set_read_timeout(None))
             .map_err(|e| ClientError::Proto(e.into()))?;
         reader.read_timeout = None;
         Ok(Parts {
@@ -760,8 +769,10 @@ impl Reader {
             ));
         }
         let read = conn.stream.try_clone().map_err(|e| e.to_string())?;
-        read.set_read_timeout(self.read_timeout)
-            .and_then(|()| conn.stream.set_write_timeout(Some(line.timeout)))
+        // A session that ended meanwhile is told of its exit, and the daemon
+        // closes this connection straight after.
+        unless_peer_closed(read.set_read_timeout(self.read_timeout))
+            .and_then(|()| unless_peer_closed(conn.stream.set_write_timeout(Some(line.timeout))))
             .map_err(|e| e.to_string())?;
         Ok((attached, missed, conn.stream, read))
     }
@@ -1688,6 +1699,45 @@ mod tests {
         assert_eq!(reader.next_event().unwrap(), Event::Output(b"jk".to_vec()));
         writer.send(b"after").unwrap();
         daemon.join().unwrap();
+    }
+
+    /// A session that ended during a move is told of its exit by the new
+    /// daemon, which closes the connection straight after: the follow still
+    /// lands, and the exit reaches the caller.
+    #[test]
+    fn a_session_that_ended_during_a_move_is_followed_to_its_exit() {
+        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let exit = Exited {
+            code: Some(5),
+            signal: None,
+        };
+        let daemon = thread::spawn(move || {
+            let (mut old, _) = listener.accept().unwrap();
+            proto::read_frame(&mut old).unwrap().unwrap();
+            proto::read_frame(&mut old).unwrap().unwrap();
+            proto::write_json(&mut old, Tag::Attached, &attached(0, 0, false)).unwrap();
+            proto::write_replay(&mut old, b"").unwrap();
+            let moving = Moving {
+                offset: 0,
+                wait_ms: 5000,
+            };
+            proto::write_json(&mut old, Tag::Moving, &moving).unwrap();
+            old.shutdown(Shutdown::Write).unwrap();
+            assert_eq!(proto::read_frame(&mut old).unwrap(), None);
+            let (mut new, _) = listener.accept().unwrap();
+            proto::read_frame(&mut new).unwrap().unwrap();
+            proto::read_frame(&mut new).unwrap().unwrap();
+            proto::write_json(&mut new, Tag::Attached, &attached(0, 0, true)).unwrap();
+            proto::write_replay(&mut new, b"").unwrap();
+            proto::write_json(&mut new, Tag::Exit, &exit).unwrap();
+        });
+        let client = Client::open(&socket, &shell(), Duration::from_secs(5)).unwrap();
+        let mut reader = client.into_parts().unwrap().reader;
+        let heard = reader.next_event();
+        daemon.join().unwrap();
+        assert_eq!(heard.unwrap(), Event::Exit(exit));
     }
 
     /// Seen with the service paused (SIGSTOP): an input timed out part way
