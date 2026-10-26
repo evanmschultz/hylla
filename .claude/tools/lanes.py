@@ -3206,8 +3206,21 @@ def _holds(listed, met):
     box = _box(listed)
     if box is None or listed.get("AXLabel") != met.get("AXLabel") or not met.get("frame"):
         return False
-    x, y = _centre(met)
-    return box[0] <= x < box[2] and box[1] <= y < box[3]
+    return _inside(_centre(met), box)
+
+
+def _inside(point, box):
+    return box[0] <= point[0] < box[2] and box[1] <= point[1] < box[3]
+
+
+# What idb's type, AX role or role description reads for a web view, lower case.
+WEB_VIEW_KINDS = frozenset({"webview", "web view", "axwebarea", "web area"})
+
+
+def _is_web_view(el):
+    """Whether idb names `el` a web view: the container web content is drawn in."""
+    return any(str(el.get(k) or "").strip().lower() in WEB_VIEW_KINDS
+               for k in ("type", "role", "role_description"))
 
 
 def _box(el):
@@ -3328,13 +3341,20 @@ class Phone:
 
     def matches(self, label, role=None):
         """Every element labelled exactly `label`, and of `role` when it is named, that
-        describe-all lists or the whole frame's walk (`_grid`) meets: describe-all sees native
-        views (a system prompt), only the walk sees web content, which may sit anywhere (the
-        iPad's Sidebar is at the left of its bottom rail). One element both meet is one match."""
+        describe-all lists or the whole frame's walk (`_grid`) meets. One element both meet is
+        one match. describe-all reads only the frontmost app's native views and never web
+        content; the walk's hit test meets whatever is drawn, web content anywhere (the iPad's
+        Sidebar is at the left of its bottom rail) and also native views describe-all left out,
+        as the Home screen's icons are while SpringBoard takes the front. So an element is "web"
+        only when the walk alone meets it inside a web view (`_is_web_view`) that describe-all
+        lists or the walk meets; every other element is "native"."""
         listed = self.describe_all()
         native = [el for el in listed[1:] if isinstance(el, dict) and el.get("AXLabel")]
+        walked = self._grid(listed)
+        views = [b for el in [*listed[1:], *walked] if isinstance(el, dict) and _is_web_view(el)
+                 for b in [_box(el)] if b]
         found, seen = {}, set()
-        for el in [*native, *self._grid(listed)]:
+        for el in [*native, *walked]:
             if not isinstance(el, dict) or not el.get("AXLabel"):
                 continue
             seen.add(str(el["AXLabel"]))
@@ -3343,8 +3363,10 @@ class Phone:
             elif any(_holds(n, el) for n in native):
                 # describe-point meets iOS views too: this is a listed element, met again.
                 continue
-            else:
+            elif el.get("frame") and any(_inside(_centre(el), b) for b in views):
                 source = "web"
+            else:
+                source = "native"
             if el["AXLabel"] == label and (role is None or _is_role(el, role)):
                 found.setdefault(_frame_key(el), {**el, "source": source})
         # For a refusal to name what is there instead.
@@ -3534,9 +3556,10 @@ class TapRefused(LaneError):
 
 def tap(job, label, role=None, udid=None, root=None, out=_say, source=None):
     """Tap the one element labelled exactly `label` (of `role`, and from `source`, when named)
-    on `job`'s lane simulator, at its centre, and say what was tapped. `source` is "native", an
-    iOS view describe-all lists, or "web", what only the walk meets inside the web view. Zero or
-    several matches tap nothing: a tap is verifiable only when its target is one named element."""
+    on `job`'s lane simulator, at its centre, and say what was tapped. `source` is "web", what
+    only the walk meets inside a web view, or "native", every other element (`Phone.matches`).
+    Zero or several matches tap nothing: a tap is verifiable only when its target is one named
+    element."""
     try:
         lanetest.check_job(job)
     except (lanetest.LaneTestError, reap.ReapError) as e:
@@ -5147,8 +5170,8 @@ def main(argv):
     t.add_argument("--role", help="its kind, e.g. button: idb's type, AX role or role description")
     t.add_argument("--udid", help="the lane simulator, when the job has more than one")
     t.add_argument("--source", choices=("native", "web"),
-                   help="native: an iOS view describe-all lists (a keyboard key, a system "
-                        "prompt); web: what the walk meets inside the app's web view")
+                   help="web: what only the walk meets, inside a web view; native: every "
+                        "other element (a keyboard key, a system prompt, a Home-screen icon)")
     c = sub.add_parser("click", help="click the one element a CSS selector matches in the job's "
                                      "own lane test app, by AppKit's own mouse")
     c.add_argument("job")
