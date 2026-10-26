@@ -718,6 +718,180 @@ def orphan_pass_has_one_deadline():
         fail(f"the pass did not say it stopped at its bound: {rep}")
 
 
+def bundle_app(debug, name, ident, wrapper=False):
+    """A real executable as the program of bundle `<name>.app` in build dir folder `debug`, its
+    Info.plist naming `ident`; with `wrapper`, marked as `focus.py open-binary` marks the bundles
+    it makes. Its path."""
+    app = os.path.join(debug, f"{name}.app")
+    os.makedirs(os.path.join(app, "Contents"), exist_ok=True)
+    with open(os.path.join(app, "Contents", "Info.plist"), "wb") as fh:
+        plistlib.dump({"CFBundleIdentifier": ident}, fh)
+    if wrapper:
+        with open(os.path.join(app, "Contents", ".focus-wrap"), "w", encoding="utf-8") as fh:
+            fh.write(os.path.join(debug, name) + "\n")
+    return compiled_sleeper(os.path.join(app, "Contents", "MacOS", name))
+
+
+def orphan_pass_spares_another_jobs_desktop():
+    """A self-pair desktop for tag `pair`, built into job `host`'s build dir, is `pair`'s:
+    `focus.py open-binary` wrapped it (`hylla-app.bg.app`) as `pair`'s slot, recorded it under
+    `pair`, and `open` parented it to launchd with no lease. `release host`, with no test dir for
+    `host`, never ends it. Each mark alone keeps a bundle too: an open-binary wrapper, a slot
+    another job's test dir holds, a pid another job's records name. A bundle with none of them is
+    ended, so the pass did run."""
+    import focus
+    root = new_root("pairhost")
+    queued(root)
+    ident = lt.slot_identity(lt.app_slot("pair", root))[0]
+    debug = os.path.join(root, reap.LANE_PREFIX + "host" + reap.TAURI, "debug")
+    # Every program is built before any runs: once a bundle has run, macOS refuses writes to it.
+    wrapped_app = focus.wrap_binary(compiled_sleeper(os.path.join(debug, "hylla-app")), ident)
+    exes = [bundle_app(debug, "wrapped", "app.hylla.test.slot0", wrapper=True),
+            bundle_app(debug, "held", ident),
+            bundle_app(debug, "named", "app.hylla.test.slot0"),
+            bundle_app(debug, "plain", "app.hylla.test.slot0")]
+    desktop = orphaned(os.path.join(wrapped_app, "Contents", "MacOS", "hylla-app"))
+    wrapped, held, named, plain = (orphaned(exe) for exe in exes)
+    lt.record("pair", desktop, "app", root)
+    lt.record("pair", named, "app", root)
+    if os.path.lexists(lt.testdir("host", root)) or ppid_of(desktop) != 1:
+        return fail(f"control: host has a test dir, or the desktop's parent is {ppid_of(desktop)}")
+    rep = lt.release("host", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    time.sleep(0.2)
+    for pid, what in ((desktop, "another job's self-pair desktop"),
+                      (wrapped, "an open-binary wrapper no record names"),
+                      (held, "a bundle named for a slot another job's test dir holds"),
+                      (named, "a bundle whose pid another job's records name")):
+        if not alive(pid):
+            fail(f"release of a job with no test dir ended {what}: {rep}")
+    if alive(plain):
+        fail(f"control: a bundle with no mark of another job was not ended: {rep}")
+    for pid in (desktop, wrapped, held, named, plain):
+        if alive(pid):
+            os.kill(pid, 9)
+
+
+class JumpClock:
+    """`time` for lanetest whose clock jumps `by` seconds when asked (`jump`): a bound passing
+    mid-pass, with no real wait."""
+
+    def __init__(self):
+        self.offset = 0.0
+
+    def jump(self, by):
+        self.offset += by
+
+    def monotonic(self):
+        return time.monotonic() + self.offset
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+def bound_passing_on_first_read(candidates, run):
+    """`run()` with lanetest's clock jumping past any bound the moment the first of `candidates`
+    is read by `identity`; (its result, every candidate pid read, in order)."""
+    clock, reads, saved = JumpClock(), [], (lt.time, lt.identity)
+
+    def identity(pid):
+        if pid in candidates:
+            reads.append(pid)
+            if len(reads) == 1:
+                clock.jump(10_000)
+        return saved[1](pid)
+
+    lt.time, lt.identity = clock, identity
+    try:
+        return run(), reads
+    finally:
+        lt.time, lt.identity = saved
+
+
+def orphan_pass_bound_stops_between_candidates():
+    """The bound is checked before every candidate, not only before the pass: once it passes while
+    one candidate is judged, no other is read, and nothing is signalled past it. Both kinds: the
+    build dirs' orphans, and the processes left holding a dead run's slot."""
+    root = new_root("between")
+    lt.ensure("between", root)
+    queued(root)
+    exes = [lane_bundle(root, "between", program=f"p{i}") for i in range(3)]
+    orphans = [orphaned(exe) for exe in exes]
+    rep, reads = bound_passing_on_first_read(set(orphans), lambda: lt.release(
+        "between", root, sim_runner=FakeSim([]), lsof=lsof_now))
+    if len(set(reads)) != 1:
+        fail(f"the orphan pass read {len(set(reads))} candidates after its bound passed: {reads}")
+    if not all(alive(pid) for pid in orphans):
+        fail(f"the orphan pass ended a candidate after its bound passed: {rep}")
+    bound = [f for f in rep["leftovers"]["failed"]
+             if f[0] == "leftovers of between" and "bound" in f[1]]
+    if len(bound) != 1:
+        fail(f"the passed bound is said {len(bound)} times, not once: {rep['leftovers']}")
+    for pid in orphans:
+        if alive(pid):
+            os.kill(pid, 9)
+
+    root = new_root("betweenlease")
+    lanes = queued(root)
+    exe = compiled_sleeper(os.path.join(root, reap.LANE_PREFIX + "betweenlease" + reap.TAURI,
+                                        "debug", "hylla-sessions"))
+    lease = lanes.queue_slot(root, 0)
+    held = []
+    try:
+        for _ in range(3):
+            p = subprocess.Popen([exe], pass_fds=(lease.fileno(),), start_new_session=True,
+                                 cwd=BOX, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+            spawned.append(p.pid)
+            held.append(p.pid)
+    finally:
+        lease.close()
+    ended = subprocess.Popen(["/usr/bin/true"])
+    ended.wait()
+    gone = ["Thu Jan  1 00:00:00 1970", "/usr/bin/true"]
+    with open(lanes.slot_command_path(root, 0), "w") as fh:
+        json.dump({"pid": ended.pid, "identity": gone, "token": "dead"}, fh)
+    with lanes.queue_state(root) as state:
+        state["holders"] = [{"pid": ended.pid, "identity": gone, "job": "betweenlease",
+                             "token": "dead", "slot": 0}]
+    report, reads = bound_passing_on_first_read(set(held), lambda: lanes.end_dead_runs_leftovers(
+        "betweenlease", root, lambda _: None))
+    if len(set(reads)) != 1:
+        fail(f"the dead-run pass read {len(set(reads))} lease holders after its bound passed: "
+             f"{reads}")
+    if not all(alive(pid) for pid in held):
+        fail(f"the dead-run pass ended a lease holder after its bound passed: {report}")
+    for pid in held:
+        if alive(pid):
+            os.kill(pid, 9)
+
+
+def orphan_pass_says_an_unreadable_lease_check():
+    """An orphan whose open files `lsof` cannot list is kept, and the release says why: an
+    unread lease check is never silently taken for a lease."""
+    root = new_root("lsoffail")
+    lt.ensure("lsoffail", root)
+    queued(root)
+    orphan = orphaned(lane_bundle(root, "lsoffail"))
+    stub = os.path.join(BOX, "lsof-fails-without-d")
+    with open(stub, "w", encoding="utf-8") as fh:
+        fh.write(f"#!/bin/sh\ncase \" $* \" in *\" -d \"*) exec {lt.LSOF} \"$@\";; esac\n"
+                 "echo 'lsof: fixture: cannot list' >&2\nexit 1\n")
+    os.chmod(stub, 0o755)
+    saved = lt.LSOF
+    lt.LSOF = stub
+    try:
+        rep = lt.release("lsoffail", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    finally:
+        lt.LSOF = saved
+    if not alive(orphan):
+        fail(f"control: an orphan whose lease check failed was ended: {rep}")
+    elif not any(str(orphan) in str(k) and "cannot list" in str(k)
+                 for k in rep["leftovers"]["kept"]):
+        fail(f"an orphan kept on a failed lease check is not said: {rep['leftovers']}")
+    if alive(orphan):
+        os.kill(orphan, 9)
+
+
 def orphan_pass_never_follows_a_symlinked_plist():
     """A bundle whose Info.plist is a link is not read through it, and is not a test app."""
     root = new_root("link")
@@ -1598,6 +1772,32 @@ def lane_apps_alive_follows_the_records():
         fail("a released lane reads as running")
 
 
+def lane_apps_alive_holds_on_a_slow_ps():
+    """A `ps` that times out says nothing of the lane's app: the watcher keeps serving, and asks
+    again at its next poll."""
+    import focus
+    root = new_root("slowserve")
+    app = sleeper("slowserve", root)
+    alive_now = focus.lane_apps_alive("slowserve", root)
+    if not alive_now():
+        fail("control: a lane whose recorded app runs reads as not running")
+    saved = lt.identity
+
+    def slow(pid):
+        raise lt.PsTimeout(f"fixture: ps of {pid} timed out")
+
+    lt.identity = slow
+    try:
+        got = alive_now()
+    except Exception as e:  # noqa: BLE001 - the watcher dying on it is the failure under test
+        got = e
+    finally:
+        lt.identity = saved
+    if got is not True:
+        fail(f"a slow ps made the lane's running app read as {got!r}: its watcher would end")
+    os.kill(app, 9)
+
+
 def one_watcher_per_lane():
     """spawn_parker stops the lane's previous watcher before it starts the next, and refuses a
     second while the first cannot be stopped. The watcher is a stand-in `sleep`: the real one
@@ -1909,13 +2109,13 @@ def suite_case_runs_alone_by_name():
 
 
 def main():
-    for case in (suite_cases_end_as_what_they_are, suite_failure_outside_any_case_is_reported,
+    cases = (suite_cases_end_as_what_they_are, suite_failure_outside_any_case_is_reported,
                  suite_case_runs_alone_by_name,
                  keep_sims_releases_the_desktop_and_keeps_the_simulator,
                  exiting_process_is_gone, exiting_state_alone_is_gone,
                  freed_arguments_are_the_same_process, release_from_inside_the_job,
                  stop_role_stops_only_that_role, lane_apps_alive_follows_the_records,
-                 one_watcher_per_lane,
+                 lane_apps_alive_holds_on_a_slow_ps, one_watcher_per_lane,
                  release_stops_exactly_its_own, release_stops_companions_of_deleted_sims,
                  reused_pid_survives, refuses_unminted,
                  held_dir_kept, library_state_cleared, user_dir_state_cleared,
@@ -1933,10 +2133,22 @@ def main():
                  orphan_pass_never_resolves_other_processes_paths, orphan_pass_guards,
                  identity_is_bounded, orphan_pass_stops_where_a_record_does,
                  orphan_pass_has_one_deadline, orphan_pass_never_follows_a_symlinked_plist,
+                 orphan_pass_spares_another_jobs_desktop,
+                 orphan_pass_bound_stops_between_candidates,
+                 orphan_pass_says_an_unreadable_lease_check,
                  queue_wait_survives_a_slow_ps, an_old_suffix_named_run_counts_as_live,
                  shared_backend_daemon_stopped, home_only_in_a_dir_minted_with_one, sweep_unmarked_leftovers, library_orphans,
                  sweep_reports_orphans, orphans_recheck_at_delete,
-                 app_slots_are_reused_never_shared, slot_state_orphans):
+                 app_slots_are_reused_never_shared, slot_state_orphans)
+    if sys.argv[1:2] == ["--case"]:
+        # A suspected load flake, or one red, re-run alone by name; a name no case has refuses.
+        known = {c.__name__: c for c in cases}
+        unknown = [n for n in sys.argv[2:] if n not in known]
+        if not sys.argv[2:] or unknown:
+            print(f"lanetest: --case names no case: {unknown or 'none given'}", file=sys.stderr)
+            return 2
+        cases = tuple(known[n] for n in sys.argv[2:])
+    for case in cases:
         try:
             case()
         except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip

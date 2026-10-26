@@ -100,8 +100,11 @@ LSOF = "/usr/sbin/lsof" if sys.platform == "darwin" else "/usr/bin/lsof"
 # The longest one `ps` of one process may take before it is an error.
 PS_TIMEOUT_S = 10.0
 # The bound on looking through a release's leftover candidates under the run queue's lock: past it
-# the pass stops, ending none of what it has not yet judged (`lanes.end_dead_runs_leftovers`).
+# the pass judges nothing more and signals nothing (`PassBound`, `lanes.end_dead_runs_leftovers`).
 LEFTOVER_PASS_S = 30.0
+# The file `focus.py open-binary` puts in every bundle it wraps: such a launch is recorded under
+# the job that made it, wherever the bundle sits.
+WRAPPER_MARK = ".focus-wrap"
 
 
 class LaneTestError(RuntimeError):
@@ -857,17 +860,33 @@ def _term(pid, now, label, report):
     return _term_all([(pid, now, label)], report)
 
 
-def _term_all(targets, report):
+def _term_all(targets, report, bound=None):
     """TERM every `(pid, now, label)` still `now` by identity, then wait ONE grace for them all;
-    how many were signalled.
+    how many were signalled. Each target signalled, or not signalled for a reason, is in the
+    report: killed, or failed with why. Nothing is raised once a signal has gone out.
 
     WHY one grace: a caller may hold the run queue's lock meanwhile, and a grace per process
     would stall every waiting run. WHY the identity again right before the signal: the pid was
     read a moment ago, and in between it may have ended and been given to another process.
-    WHY never forced: the pid is proven ours by what `ps` and `lsof` say now, not by a record."""
+    WHY never forced: the pid is proven ours by what `ps` and `lsof` say now, not by a record.
+    WHY a failed read stops the signals: no signal follows a read that failed, and what was
+    signalled before it is still waited for and said.
+    WHY `bound` (`PassBound`): no signal goes out past it, and every read after the signals
+    stops at the grace's end, so the time this takes is the grace plus one read in flight, never
+    a read per target."""
     sent = []
-    for pid, now, label in targets:
-        if identity(pid) != now:
+    for i, (pid, now, label) in enumerate(targets):
+        if bound is not None and bound.past(f"{len(targets) - i} leftover(s) found but not "
+                                            "signalled"):
+            report["failed"] += [(rest, "not signalled: past the pass's bound")
+                                 for _, _, rest in targets[i:]]
+            break
+        try:
+            current = identity(pid)
+        except LaneTestError as e:
+            report["failed"] += [(rest, f"not signalled: {e}") for _, _, rest in targets[i:]]
+            break
+        if current != now:
             continue
         try:
             os.kill(pid, signal.SIGTERM)
@@ -877,14 +896,26 @@ def _term_all(targets, report):
             report["failed"].append((label, str(e)))
             continue
         sent.append((pid, now, label))
-    deadline = time.monotonic() + TERM_GRACE_S
-    while any(identity(pid) == now for pid, now, _ in sent) and time.monotonic() < deadline:
+    running = {pid: (now, label) for pid, now, label in sent}
+    grace = time.monotonic() + TERM_GRACE_S
+    while running:
+        for pid, (now, label) in list(running.items()):
+            if time.monotonic() >= grace:
+                break
+            try:
+                ended = identity(pid) != now
+            except LaneTestError as e:
+                report["failed"].append((label, f"signalled; its end not read: {e}"))
+                del running[pid]
+                continue
+            if ended:
+                report["killed"].append(label)
+                del running[pid]
+        if not running or time.monotonic() >= grace:
+            break
         time.sleep(0.1)
-    for pid, now, label in sent:
-        if identity(pid) == now:
-            report["failed"].append((label, "still running after SIGTERM; not forced"))
-        else:
-            report["killed"].append(label)
+    report["failed"] += [(label, "still running after SIGTERM; not forced")
+                         for _, label in running.values()]
     return len(sent)
 
 
@@ -915,18 +946,31 @@ def _readable_exe(pid, label, report):
         return None
 
 
-def past_bound(deadline, job, left, report):
-    """Whether `deadline` has passed; if so, says in `report["failed"]` that `left` candidates
-    were not judged."""
-    if deadline is None or time.monotonic() < deadline:
-        return False
-    what = f"{left} candidate(s)" if isinstance(left, int) else left
-    report["failed"].append((f"leftovers of {job}", f"stopped at the {LEFTOVER_PASS_S:g}s bound "
-                                                    f"with {what} not judged"))
-    return True
+class PassBound:
+    """The one bound of a leftover pass, LEFTOVER_PASS_S from when it is made: the pass holds the
+    run queue's lock, which every admission waits on. Checked before each step that reads a
+    process; once passed, every check says so, and only the first puts in `report["failed"]`
+    what the pass left, so a bound is said once."""
+
+    def __init__(self, job, report):
+        self.job, self.report, self.seconds = job, report, LEFTOVER_PASS_S
+        self.deadline = time.monotonic() + self.seconds
+        self.passed = False
+
+    def past(self, left):
+        """Whether the bound has passed; the first time, says that `left` was not done."""
+        if self.passed:
+            return True
+        if time.monotonic() < self.deadline:
+            return False
+        self.passed = True
+        self.report["failed"].append((f"leftovers of {self.job}",
+                                      f"stopped at the {self.seconds:g}s bound: {left}, and the "
+                                      "rest of the pass, not done"))
+        return True
 
 
-def lease_leftovers(job, lock, root, report, deadline=None):
+def lease_leftovers(job, lock, root, report, bound=None):
     """The `(pid, identity, label)` of what still holds the job's run-slot lock `lock` and runs
     from the job's own build dirs; anything else holding it is named in `report["kept"]`.
 
@@ -939,7 +983,8 @@ def lease_leftovers(job, lock, root, report, deadline=None):
     targets = []
     holders = lease_holders(lock)
     for i, pid in enumerate(holders):
-        if past_bound(deadline, job, len(holders) - i, report):
+        if bound is not None and bound.past(f"{len(holders) - i} holder(s) of "
+                                            f"{os.path.basename(lock)} not judged"):
             break
         if pid <= 1 or pid == os.getpid():
             continue
@@ -961,8 +1006,9 @@ TEST_BUNDLE_ID_PREFIX = "app.hylla.test."
 
 
 def _test_bundle(exe, builds):
-    """The `.app` bundle in one of `builds` whose own program dir holds `exe`, when that bundle's
-    Info.plist names a lane test app's identifier; else None. Reads only inside `builds`."""
+    """(bundle, identifier) of the `.app` bundle in one of `builds` whose own program dir holds
+    `exe`, when that bundle's Info.plist names a lane test app's identifier; else None. Reads only
+    inside `builds`."""
     for d in builds:
         if not exe.startswith(d + os.sep):
             continue
@@ -979,11 +1025,50 @@ def _test_bundle(exe, builds):
                 ident = plistlib.load(fh).get("CFBundleIdentifier")
         except (OSError, plistlib.InvalidFileException, AttributeError):
             return None
-        return bundle if isinstance(ident, str) and ident.startswith(TEST_BUNDLE_ID_PREFIX) else None
+        if isinstance(ident, str) and ident.startswith(TEST_BUNDLE_ID_PREFIX):
+            return bundle, ident
+        return None
     return None
 
 
-def build_dir_orphans(job, root, report, deadline=None):
+def _claims_of_other_jobs(job, root):
+    """(pids, slots): every pid another job's test dir records, and every slot another job's test
+    dir holds. One that cannot be read raises: what it would name is unknown."""
+    pids, slots = set(), set()
+    for name in sorted(os.listdir(root)):
+        other = name[len(TESTDIR_PREFIX):]
+        if not name.startswith(TESTDIR_PREFIX) or other == job or not valid_job(other):
+            continue
+        path = os.path.join(root, name)
+        if refusal(path, other, root):
+            continue
+        pids |= {r.get("pid") for r in records(path) if isinstance(r, dict)}
+        slot = _read_slot(path)
+        if slot is not None:
+            slots.add(slot)
+    return pids, slots
+
+
+def _claimed_elsewhere(pid, bundle, ident, claims):
+    """Why the launch `pid` of `bundle` (identifier `ident`) is another job's, or None.
+
+    WHY: a job's build dirs can hold another job's launch. self-pair.sh builds into any cargo
+    target dir it is given, and `focus.py open-binary` wraps that build (`<name>.bg.app`), names
+    it the slot of the job it launches for, and records it under that job; `open` parents it to
+    launchd with no lease. So a wrapper, a slot another job holds, or a pid another job records
+    marks a launch whose own job's release ends it."""
+    pids, slots = claims
+    if pid in pids:
+        return "another job's test dir records this pid"
+    tail = SLOT_TAIL.fullmatch(ident[len(TEST_BUNDLE_ID_PREFIX):])
+    if tail and int(tail.group(1)) in slots:
+        return f"its identifier {ident} is a slot another job's test dir holds"
+    if os.path.lexists(os.path.join(bundle, "Contents", WRAPPER_MARK)):
+        return "a `focus.py open-binary` wrapper: its launch is recorded under the job that made it"
+    return None
+
+
+def build_dir_orphans(job, root, report, bound=None):
     """The `(pid, identity, label)` of every process parented to launchd that runs from a lane
     test app's bundle in the job's own build dirs (`_test_bundle`) and holds no run slot's lease:
     the app, and the sessions daemon it starts beside its own program.
@@ -1016,8 +1101,12 @@ def build_dir_orphans(job, root, report, deadline=None):
         # The name narrows the list cheaply; the file it runs is what decides.
         if int(parts[0]) != os.getpid() and parts[2].startswith(named):
             candidates.append(int(parts[0]))
+    if not candidates:
+        return targets
+    claims = _claims_of_other_jobs(job, root)
     for i, pid in enumerate(candidates):
-        if past_bound(deadline, job, len(candidates) - i, report):
+        if bound is not None and bound.past(f"{len(candidates) - i} build-dir orphan(s) not "
+                                            "judged"):
             break
         now = identity(pid)
         if now is None:
@@ -1026,22 +1115,35 @@ def build_dir_orphans(job, root, report, deadline=None):
         exe = _readable_exe(pid, label, report)
         if exe is None or not any(exe.startswith(d + os.sep) for d in builds):
             continue
-        if _test_bundle(exe, builds) is None:
+        found = _test_bundle(exe, builds)
+        if found is None:
             report["kept"].append((label, f"runs from {exe}, not a lane test app's bundle"))
             continue
-        if _holds_a_lease(pid):
+        why = _claimed_elsewhere(pid, *found, claims)
+        if why:
+            report["kept"].append((label, why))
+            continue
+        try:
+            if _holds_a_lease(pid):
+                continue
+        except LaneTestError as e:
+            report["kept"].append((label, str(e)))
             continue
         targets.append((pid, now, label))
     return targets
 
 
 def _holds_a_lease(pid):
-    """Whether `pid` holds any run slot's lock file open."""
+    """Whether `pid` holds any run slot's lock file open. An `lsof` that cannot say is a
+    LaneTestError, never a guess either way."""
     try:
         result = subprocess.run([LSOF, "-a", "-p", str(pid), "-Fn"], capture_output=True,
                                 text=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired):
-        return True
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise LaneTestError(f"cannot list the files of pid {pid}: {LSOF}: {e}") from None
+    # Exit 1 with nothing on stderr is lsof's "nothing listed"; anything else says it failed.
+    if result.returncode not in (0, 1) or (result.returncode == 1 and result.stderr.strip()):
+        raise LaneTestError(f"cannot list the files of pid {pid}: {result.stderr.strip()}")
     return any(line.startswith("n") and "/.hylla-run-slot-" in line
                for line in result.stdout.splitlines())
 
@@ -1173,6 +1275,7 @@ def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None
     # refused, a recorded process that did not stop or could not be proven ours (that same pid
     # may be the orphan it would find), or a release that keeps the simulators. A job with no
     # test dir at all refuses nothing: an app whose job's records are gone is what it is for.
+    # Another job's launch built into these dirs is still never this job's (`_claimed_elsewhere`).
     absent = not os.path.lexists(path)
     unproven = any(label.startswith("pid ") for label, _ in report["kept"])
     _end_leftovers(job, root, report, dry_run,

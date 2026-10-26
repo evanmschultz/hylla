@@ -4044,6 +4044,10 @@ QUEUE_STATE = ".hylla-run-queue.json"
 QUEUE_LOCK = ".hylla-run-queue.lock"
 # How many times a run reads its own identity before a `ps` that keeps timing out refuses it.
 RUN_IDENTITY_TRIES = 3
+# How many looks in a row a waiting run lets `ps` time out on the queue's waiters before it stops
+# waiting: a waiter that cannot be read keeps its place, and with no deadline one at place 1
+# would hold every run behind it forever.
+QUEUE_PS_TRIES = 3
 QUEUE_DEFAULTS = {"load_limit": 36.0, "slots": 2, "wait_s": 7200.0, "poll_s": 5.0}
 QUEUE_POLICY = ".hylla-run-policy.json"
 # Its own file and lock: the state file's schema is read by older runners that refuse any field
@@ -4609,7 +4613,14 @@ def queue_slot(root, slot):
     return fh
 
 
-def queue_prune(state, root):
+def queue_prune(state, root, waiters=True):
+    """Drop the holders whose slot is free and, with `waiters`, the waiters that are no longer the
+    process that queued. Returns the waiters kept unread because `ps` timed out.
+
+    WHY no waiter is read after one timeout: this runs under the queue's lock, so a `ps` that
+    hangs costs one `identity` bound per prune, never one per waiter. A waiter kept unread keeps
+    its place for this look only: the wait that keeps meeting it says so and gives up
+    (`queued_run`, QUEUE_PS_TRIES)."""
     kept = []
     for holder in state["holders"]:
         probe = queue_slot(root, holder["slot"])
@@ -4618,16 +4629,21 @@ def queue_prune(state, root):
         else:
             probe.close()
     state["holders"] = kept
-    state["waiters"] = [w for w in state["waiters"] if _still_waiting(w)]
-
-
-def _still_waiting(waiter):
-    """Whether `waiter` is still the process that queued. A `ps` that times out says nothing of
-    it, so it keeps its place until the next look."""
-    try:
-        return lanetest.identity(waiter["pid"]) == tuple(waiter["identity"])
-    except lanetest.PsTimeout:
-        return True
+    if not waiters:
+        return []
+    kept, unread = [], []
+    for waiter in state["waiters"]:
+        if unread:
+            unread.append(waiter)
+        else:
+            try:
+                if lanetest.identity(waiter["pid"]) != tuple(waiter["identity"]):
+                    continue
+            except lanetest.PsTimeout:
+                unread.append(waiter)
+        kept.append(waiter)
+    state["waiters"] = kept
+    return unread
 
 
 def queue_holder(root, holder):
@@ -4801,12 +4817,13 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
             if queue_policy(root)["no_deadline"]:
                 settings["wait_s"] = None
         out("Queue policy applies to new runners only; old runners retain FIFO and finite waits.")
+        slow_looks = 0
         while slot is None:
             now = clock()
             loads = tuple(load())
             current_load = loads[1]
             with queue_state(root) as state:
-                queue_prune(state, root)
+                unread = queue_prune(state, root)
                 settings["slots"] = state["settings"]["slots"]
                 settings["load_limit"] = state["settings"]["load_limit"]
                 position = next(i for i, w in enumerate(queue_order(state, queue_policy(root)), 1)
@@ -4837,6 +4854,15 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                     history_write(root, row)
             if slot is not None:
                 break
+            slow_looks = slow_looks + 1 if unread else 0
+            if unread:
+                jobs = ", ".join(sorted({w["job"] for w in unread}))
+                out(f"run {job}: ps timed out reading the queue's waiters (jobs {jobs}); they keep "
+                    f"their places, look {slow_looks} of {QUEUE_PS_TRIES} in a row")
+                if slow_looks >= QUEUE_PS_TRIES:
+                    raise LaneError(f"run {job}: ps timed out on {slow_looks} looks in a row "
+                                    f"reading the queue's waiters (jobs {jobs}); whether they "
+                                    "still wait is unknown, so this run stops waiting")
             seen = (f"load1 {loads[0]:.2f}, load5 {loads[1]:.2f} (admission reads load5), "
                     f"limit {settings['load_limit']:g}"
                     + (f"; the newest holder started under {ADMIT_GAP_S}s ago, next admission in "
@@ -4970,6 +4996,22 @@ def _queue_held(root):
         yield None
 
 
+def _slot_run(root, holder, report):
+    """The state of `holder`'s slot: "free" when nothing holds it, else whether its run is "live"
+    or "ended" (`_run_gone`). A run `ps` cannot read is taken as live, and said in `report["failed"]`: a
+    wrong "ended" would end a live run's processes."""
+    probe = queue_slot(root, holder["slot"])
+    if probe is not None:
+        probe.close()
+        return "free"
+    try:
+        return "ended" if _run_gone(root, holder) else "live"
+    except lanetest.LaneTestError as e:
+        report["failed"].append((f"run slot {holder['slot']} of {holder['job']}",
+                                 f"cannot tell whether its run ended, so it is taken as live: {e}"))
+        return "live"
+
+
 def end_dead_runs_leftovers(job, root, out, orphans=False):
     """End what the job's own build dirs left holding the slots of its ended runs (`_run_gone`),
     then drop the free slots; with `orphans`, and no run of the job live, end its build dirs'
@@ -4981,53 +5023,55 @@ def end_dead_runs_leftovers(job, root, out, orphans=False):
     then finds, and lose its own processes to the same pass. A slot free already is skipped.
     Every leftover is signalled first and waited for together (`lanetest._term_all`), so the
     lock is held about one grace, never one per leftover.
-    WHY one bound for the whole pass (`lanetest.LEFTOVER_PASS_S`): every admission waits on the
-    lock, and each candidate costs up to three `ps` and two `lsof`, each bounded on its own. Past
-    the bound no further candidate is judged; what is left is reported and nothing of it is
-    ended. So the lock is held at most the bound, plus the one candidate under way when it
-    passed (3 x PS_TIMEOUT_S + 2 x 10 s), plus one TERM grace."""
+    WHY one bound for the whole pass (`lanetest.PassBound`, LEFTOVER_PASS_S): every admission
+    waits on the lock. It is checked before every step that reads a process: each run slot (an
+    older name's too), each candidate, and each TERM. Past it nothing more is judged or
+    signalled; what is left is reported, once. Each read is bounded on its own: an `identity` is
+    three `ps` of PS_TIMEOUT_S, an `lsof` 10 s. So the lock is held at most LEFTOVER_PASS_S plus
+    70 s: either the costliest step under way when the bound passed (a slot whose run is read as
+    ended, two `identity`, then its lease listed, one `lsof`), after which nothing is signalled;
+    or, every step done before it, the last `identity` before a TERM (30 s), one TERM_GRACE_S,
+    and one `identity` under way when that grace ends (30 s). The waiters are not read here: the
+    queue's own wait prunes them."""
     report = {"killed": [], "kept": [], "failed": [], "live": False}
     if not orphans and not os.path.exists(os.path.join(root, QUEUE_STATE)):
         return report
     with _queue_held(root) as state:
-        deadline = time.monotonic() + lanetest.LEFTOVER_PASS_S
+        bound = lanetest.PassBound(job, report)
         targets = []
         stored = (state or {"holders": []})["holders"]
         holders = [h for h in stored if h["job"] == job]
         # An older runner's stored name such as `<job>-rel` builds into this job's `-rel` dir, so
         # its live run counts as this job's: its apps look like this job's orphans.
         aliases = {job + s for s in lanetest.BUILD_SUFFIXES}
-        for holder in (h for h in stored if h["job"] in aliases):
-            probe = queue_slot(root, holder["slot"])
-            if probe is not None:
-                probe.close()
-            elif not _run_gone(root, holder):
+        aliased = [h for h in stored if h["job"] in aliases]
+        for i, holder in enumerate(aliased):
+            if bound.past(f"{len(aliased) - i} run slot(s) of an older name of {job} not judged"):
+                break
+            if _slot_run(root, holder, report) == "live":
                 report["live"] = True
         for i, holder in enumerate(holders):
-            if lanetest.past_bound(deadline, job, len(holders) - i, report):
+            if bound.past(f"{len(holders) - i} run slot(s) of {job} not judged"):
                 break
-            probe = queue_slot(root, holder["slot"])
-            if probe is not None:
-                probe.close()
-                continue
-            if not _run_gone(root, holder):
+            run = _slot_run(root, holder, report)
+            if run == "live":
                 report["live"] = True
+            if run != "ended":
                 continue
             lock = os.path.join(root, f".hylla-run-slot-{holder['slot']}.lock")
             try:
-                targets += lanetest.lease_leftovers(job, lock, root, report, deadline)
+                targets += lanetest.lease_leftovers(job, lock, root, report, bound)
             except Exception as e:  # noqa: BLE001 - one unreadable slot never stops the rest
                 report["failed"].append((lock, f"{type(e).__name__}: {e}"))
-        if orphans and not report["live"] \
-                and not lanetest.past_bound(deadline, job, "every build-dir orphan", report):
+        if orphans and not report["live"] and not bound.past("every build-dir orphan not judged"):
             try:
-                targets += lanetest.build_dir_orphans(job, root, report, deadline)
+                targets += lanetest.build_dir_orphans(job, root, report, bound)
             except Exception as e:  # noqa: BLE001 - the slots' leftovers are still ended
                 report["failed"].append((f"orphans of {job}'s build dirs",
                                          f"{type(e).__name__}: {e}"))
-        lanetest._term_all(targets, report)
+        lanetest._term_all(targets, report, bound)
         if state is not None:
-            queue_prune(state, root)
+            queue_prune(state, root, waiters=False)
     for label in report["killed"]:
         out(f"run {job}: ended {label}")
     for label, why in report["kept"]:

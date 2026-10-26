@@ -4374,19 +4374,53 @@ class _SleepClock:
         return getattr(time, name)
 
 
+class _SignalLog:
+    """`os` for lanetest that logs each signal it sends as ("term", pid), and passes every other
+    use, and the signal itself, through to the real `os`."""
+
+    def __init__(self, events):
+        self.events = events
+
+    def kill(self, pid, sig):
+        if sig:
+            self.events.append(("term", pid))
+        return os.kill(pid, sig)
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+
+class _EventClock(_SleepClock):
+    """`_SleepClock` that also logs each wait in `events`."""
+
+    def __init__(self, events):
+        super().__init__()
+        self.events = events
+
+    def sleep(self, s):
+        self.events.append(("sleep", s))
+        super().sleep(s)
+
+
+def grace_windows(events):
+    """How many waits began after a signal: one per grace the leftovers were given."""
+    return sum(1 for before, after in zip(events, events[1:])
+               if before[0] == "term" and after[0] == "sleep")
+
+
 def leftovers_share_one_grace():
     """Every leftover a release ends is signalled first and waited for together, so the queue
-    lock is held about one grace, never one per leftover. The wait is timed apart from the `ps`
-    and `lsof` reads, whose cost rises with the machine's load and says nothing of the grace."""
+    lock is held about one grace, never one per leftover. Counted, never timed: how many waits
+    begin after a signal, whatever each `ps` and `lsof` read costs under the machine's load."""
     root = queue_root()
     lanes.show_queue(root, {"slots": 2, "load_limit": 1000000.0}, out=lambda _: None)
     stubborn = [ignores_term(root, "slow", 0), ignores_term(root, "slow", 1)]
     with lanes.queue_state(root) as state:
         state["holders"] = [dead_run(root, "slow", 0), dead_run(root, "slow", 1)]
-    grace = 1.0
-    saved, saved_time = lanetest.TERM_GRACE_S, lanetest.time
-    clock = _SleepClock()
-    lanetest.TERM_GRACE_S, lanetest.time = grace, clock
+    grace, events = 1.0, []
+    saved = lanetest.TERM_GRACE_S, lanetest.time, lanetest.os
+    clock = _EventClock(events)
+    lanetest.TERM_GRACE_S, lanetest.time, lanetest.os = grace, clock, _SignalLog(events)
     try:
         began = time.monotonic()
         report = lanes.end_dead_runs_leftovers("slow", root, lambda _: None)
@@ -4394,14 +4428,170 @@ def leftovers_share_one_grace():
         print(f"MEASURE leftovers_share_one_grace: total {took:.2f}s, waiting {clock.slept:.2f}s, "
               f"reads {took - clock.slept:.2f}s, os.getloadavg {os.getloadavg()[0]:.1f}")
         assert len(report["failed"]) == 2, f"both leftovers were not tried: {report}"
-        # One shared grace waits at most one grace; one per leftover waits two.
-        assert clock.slept < 1.5 * grace, \
-            f"two leftovers waited {clock.slept:.2f}s, a grace each ({report})"
+        terms = [pid for kind, pid in events if kind == "term"]
+        assert sorted(terms) == sorted(stubborn), f"not each leftover signalled once: {events}"
+        assert grace_windows(events) == 1, \
+            f"{grace_windows(events)} graces opened for two leftovers, not one: {events}"
     finally:
-        lanetest.TERM_GRACE_S, lanetest.time = saved, saved_time
+        lanetest.TERM_GRACE_S, lanetest.time, lanetest.os = saved
         for pid in stubborn:
             if lanetest.identity(pid):
                 os.kill(pid, 9)
+
+
+def the_bound_covers_every_run_slot_and_is_said_once():
+    """The pass's one bound is checked before each run slot it judges, an older name's slot
+    (`<job>-rel`) as much as the job's own: past it no run is read for whether it ended (each such
+    read costs up to two `identity` bounds), and the bound is said once, naming what it left."""
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 3, "load_limit": 1000000.0}, out=lambda _: None)
+    leases = [lanes.queue_slot(root, n) for n in range(3)]
+    with lanes.queue_state(root) as state:
+        state["holders"] = [dead_run(root, "bnd-rel", 0), dead_run(root, "bnd-rel", 1),
+                            dead_run(root, "bnd", 2)]
+    asked = []
+    saved = lanetest.LEFTOVER_PASS_S, lanes._run_gone
+    lanetest.LEFTOVER_PASS_S = 0.0
+    lanes._run_gone = lambda root, holder: asked.append(holder["slot"]) or saved[1](root, holder)
+    try:
+        report = lanes.end_dead_runs_leftovers("bnd", root, lambda _: None, orphans=True)
+    finally:
+        lanetest.LEFTOVER_PASS_S, lanes._run_gone = saved
+        for lease in leases:
+            lease.close()
+        with lanes.queue_state(root) as state:
+            state["holders"] = []
+    assert not asked, f"run slots {asked} were judged past the bound"
+    said = [f for f in report["failed"] if f[0] == "leftovers of bnd" and "bound" in f[1]]
+    assert len(said) == 1, f"the bound is said {len(said)} times, not once: {report}"
+    assert "slot" in str(said[0]), f"the bound does not say what it left: {said}"
+
+
+def a_ps_timeout_after_a_term_keeps_what_was_signalled():
+    """A `ps` that times out after one leftover is signalled never loses it: the signalled one is
+    waited for and said, the next is not signalled on a failed read and is said too, and the
+    pass returns its report rather than raising it away."""
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 2, "load_limit": 1000000.0}, out=lambda _: None)
+    pids = [leased_daemon(root, 0, build_dir_sleeper(root, "tto")),
+            leased_daemon(root, 1, build_dir_sleeper(root, "tto", name="hylla-app"))]
+    with lanes.queue_state(root) as state:
+        state["holders"] = [dead_run(root, "tto", 0), dead_run(root, "tto", 1)]
+    events = []
+    real = lanetest.identity
+
+    def once_after_a_term(pid):
+        if any(kind == "term" for kind, _ in events) and "timed out" not in events:
+            events.append("timed out")
+            raise lanetest.PsTimeout(f"fixture: ps of {pid} timed out")
+        return real(pid)
+
+    saved = lanetest.os, lanetest.identity
+    lanetest.os, lanetest.identity = _SignalLog(events), once_after_a_term
+    try:
+        report, error = attempt(lambda: lanes.end_dead_runs_leftovers("tto", root, lambda _: None))
+    finally:
+        lanetest.os, lanetest.identity = saved
+        for pid in pids:
+            if real(pid):
+                os.kill(pid, 9)
+    assert error is None, f"the pass raised and lost its report: {error!r} {events}"
+    named = str(report["killed"]) + str(report["failed"])
+    for pid in pids:
+        assert f"pid {pid}" in named, f"pid {pid} is neither ended nor failed: {report} {events}"
+
+
+def stuck_ps(reads, stuck=(7, 8, 9)):
+    """`identity` whose `ps` times out on every pid in `stuck`, logging each in `reads`."""
+    real = lanetest.identity
+
+    def identity(pid):
+        if pid in stuck:
+            reads.append(pid)
+            raise lanetest.PsTimeout(f"fixture: ps of {pid} timed out")
+        return real(pid)
+    return identity
+
+
+def a_prune_reads_no_waiter_after_a_ps_timeout():
+    """A waiter `ps` cannot read keeps its place for a look, and one prune under the queue's lock
+    reads no waiter after a timeout: it costs one `identity` bound, not one per waiter."""
+    root = queue_root()
+    state = {"holders": [], "waiters": [
+        {"pid": n, "identity": ["s", "e"], "job": "stuck", "token": f"t{n}"} for n in (7, 8, 9)]}
+    reads, real = [], lanetest.identity
+    lanetest.identity = stuck_ps(reads)
+    try:
+        lanes.queue_prune(state, root)
+    finally:
+        lanetest.identity = real
+    assert len(state["waiters"]) == 3, f"a waiter ps could not read lost its place: {state}"
+    assert len(reads) == 1, f"one prune read {len(reads)} waiters after a ps timed out"
+
+
+def a_ps_that_never_answers_ends_the_wait():
+    """Look after look of a waiter `ps` cannot read ends the wait loud, saying each, even with no
+    deadline: that waiter would hold place 1 forever."""
+    root = queue_root()
+    reads, real = [], lanetest.identity
+    lanetest.identity = stuck_ps(reads)
+    try:
+        lanes.show_queue(root, {"wait_s": None, "load_limit": 1000000.0}, out=lambda _: None)
+        with lanes.queue_state(root) as queue:
+            queue["waiters"].append({"pid": 7, "identity": ["s", "e"], "job": "stuck",
+                                     "token": "priority-v1:stuck"})
+        notes, polls = [], []
+
+        def bounded(s):
+            polls.append(s)
+            if len(polls) > 200:
+                raise AssertionError(f"still waiting after {len(polls)} polls")
+
+        _, error = attempt(lambda: lanes.queued_run(
+            "behind", [sys.executable, "-c", "pass"], root=root, load=lambda: (0, 0, 0),
+            sleep=bounded, out=notes.append, environ={"PATH": os.environ["PATH"]}))
+    finally:
+        lanetest.identity = real
+        with lanes.queue_state(root) as queue:
+            queue["waiters"] = []
+    assert isinstance(error, lanes.LaneError) and "timed out" in str(error), \
+        f"a waiter ps never answers for was waited on: {error!r} after {len(polls)} polls"
+    missed = [n for n in notes if "timed out" in n]
+    assert missed, f"the run never said ps timed out: {notes[-5:]}"
+
+
+def a_slow_ps_at_the_start_is_asked_again():
+    """A run reads its own identity before it queues: a `ps` that times out once is load, asked
+    again; one that times out every try refuses the run, loud."""
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 1000000.0}, out=lambda _: None)
+    real = lanetest.identity
+
+    def slow_first(times):
+        calls = []
+
+        def identity(pid):
+            calls.append(pid)
+            if len(calls) <= times:
+                raise lanetest.PsTimeout(f"fixture: ps of {pid} timed out")
+            return real(pid)
+        return identity
+
+    def run():
+        return lanes.queued_run("slowstart", [sys.executable, "-c", "pass"], root=root,
+                                load=lambda: (0, 0, 0), out=lambda _: None,
+                                environ={"PATH": os.environ["PATH"]})
+
+    try:
+        lanetest.identity = slow_first(1)
+        code, error = attempt(run)
+        assert error is None and code == 0, f"a ps slow once refused the run: {code} {error!r}"
+        lanetest.identity = slow_first(lanes.RUN_IDENTITY_TRIES)
+        code, error = attempt(run)
+        assert isinstance(error, lanetest.PsTimeout), \
+            f"a ps that timed out every try did not refuse the run: {code} {error!r}"
+    finally:
+        lanetest.identity = real
 
 
 def a_stored_entry_from_an_older_name_rule_still_loads():
@@ -4570,7 +4760,7 @@ def ending_leftovers_holds_the_queue_so_no_run_takes_the_slot():
     seen = []
     saved = lanetest._term_all
 
-    def watched(targets, report):
+    def watched(targets, report, *rest):
         with open(os.path.join(root, lanes.QUEUE_LOCK), "a+") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -4578,7 +4768,7 @@ def ending_leftovers_holds_the_queue_so_no_run_takes_the_slot():
                 fcntl.flock(lock, fcntl.LOCK_UN)
             except BlockingIOError:
                 seen.append("held")
-        return saved(targets, report)
+        return saved(targets, report, *rest)
 
     lanetest._term_all = watched
     try:
@@ -4692,6 +4882,10 @@ QUEUE_CASES = (queue_run_ends_its_own_build_dir_leftovers,
                lanetest_release_ends_a_dead_runs_leftovers,
                a_stale_command_record_never_marks_a_live_run_gone,
                leftovers_share_one_grace,
+               the_bound_covers_every_run_slot_and_is_said_once,
+               a_ps_timeout_after_a_term_keeps_what_was_signalled,
+               a_prune_reads_no_waiter_after_a_ps_timeout,
+               a_ps_that_never_answers_ends_the_wait, a_slow_ps_at_the_start_is_asked_again,
                a_stored_entry_from_an_older_name_rule_still_loads,
                queue_reads_the_system_without_the_callers_path,
                system_tools_are_declared_by_absolute_path,

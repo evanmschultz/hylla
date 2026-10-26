@@ -804,6 +804,12 @@ TEST_APP_ID = lanetest.TEST_ID
 PARK_POLL_S = 0.25
 # How often the watcher asks whether what it serves still runs: three `ps` calls per process.
 ALIVE_POLL_S = 1.0
+# How many polls in a row the owner watch lets `ps` time out before it stops, loud. Each poll then
+# costs up to two `identity` bounds (60 s), so this is about ten minutes of a `ps` that never
+# answers; waiting on past it would hide the hang and still quit nothing.
+OWNER_PS_TRIES = 10
+# How many times the owner watch runs a release that a slow `ps` cut short (`job_stop`).
+RELEASE_TRIES = 3
 # `lsappinfo list` numbers each app's record: ` 12) "Name" ASN:...`.
 _APP_RECORD = re.compile(r"^\s*\d+\) ", re.M)
 
@@ -1016,22 +1022,40 @@ def quit_with_owner(app_pid, owner_alive, runner=None, sleep=time.sleep, poll_s=
         return f"{_stamp()} pid {app_pid} ({bundle}) had already ended"
     if ready is not None:
         ready()
+    slow = 0
     while True:
         try:
             if identity(app_pid) != ident:
                 return f"{_stamp()} pid {app_pid} ({bundle}) ended while its owner lived"
-            if not owner_alive():
-                if running_test_apps(runner).get(app_pid) != bundle or identity(app_pid) != ident:
-                    return f"{_stamp()} pid {app_pid} ({bundle}) ended as its owner did"
-                report = stop(app_pid, ident)
-                if report["failed"] or report["kept"]:
-                    raise FocusError(f"its owner ended, and pid {app_pid} ({bundle}) could not "
-                                     f"be quit: {report['failed'] or report['kept']}")
-                return f"{_stamp()} its owner ended; quit pid {app_pid} ({bundle})"
+            owner_ended = not owner_alive()
+            if owner_ended and (running_test_apps(runner).get(app_pid) != bundle
+                                or identity(app_pid) != ident):
+                return f"{_stamp()} pid {app_pid} ({bundle}) ended as its owner did"
         except lanetest.PsTimeout as e:
             # A slow `ps` says nothing of the app or its owner; ending the watch on it would
-            # leave the app to outlive its owner. The next poll asks again.
-            print(f"{_stamp()} pid {app_pid} ({bundle}): {e}; asking again", flush=True)
+            # leave the app to outlive its owner. The next poll asks again, up to the bound.
+            slow += 1
+            print(f"{_stamp()} pid {app_pid} ({bundle}): {e}; poll {slow} of {OWNER_PS_TRIES} "
+                  "in a row", flush=True)
+            if slow >= OWNER_PS_TRIES:
+                raise FocusError(f"ps timed out on {slow} polls in a row, so the watch cannot "
+                                 f"tell whether pid {app_pid} ({bundle}) or its owner still "
+                                 f"runs; it stops, and the app is NOT quit: {e}") from e
+            sleep(poll_s)
+            continue
+        slow = 0
+        if owner_ended:
+            # Outside the poll's catch: a stop that a slow `ps` interrupted may have ended part
+            # of what it stops, so the next poll would misread that end as the app's own.
+            try:
+                report = stop(app_pid, ident)
+            except lanetest.PsTimeout as e:
+                raise FocusError(f"its owner ended, and quitting pid {app_pid} ({bundle}) was cut "
+                                 f"short by a slow ps: {e}") from e
+            if report["failed"] or report["kept"]:
+                raise FocusError(f"its owner ended, and pid {app_pid} ({bundle}) could not "
+                                 f"be quit: {report['failed'] or report['kept']}")
+            return f"{_stamp()} its owner ended; quit pid {app_pid} ({bundle})"
         sleep(poll_s)
 
 
@@ -1039,9 +1063,24 @@ def job_stop(job, root=None):
     """The owner watch's stop for a lane job: its owner ended, so nothing needs any of the job, and
     the whole job is released (`lanetest.release`): app, front end, watcher, the daemons its
     binaries left, its slot. The watch runs the release and is itself a record of the job, so it is
-    spared. Returns the release's report; a refusal there is in `kept` or `failed`."""
+    spared. Returns the release's report; a refusal there is in `kept` or `failed`.
+
+    WHY a release a slow `ps` cut short is run again: it may have ended the app and stopped before
+    the daemon, the simulators, the test dir and the slot. A release ends only what is still the
+    process recorded, so a second one finishes the first. Each cut is said; RELEASE_TRIES cuts are
+    a failed report, never raised."""
     def stop(app_pid, ident):
-        return lanetest.release(job, root, spare=os.getpid())
+        for attempt in range(1, RELEASE_TRIES + 1):
+            try:
+                return lanetest.release(job, root, spare=os.getpid())
+            except lanetest.PsTimeout as e:
+                cut = e
+                print(f"{_stamp()} release of job {job} cut short by a slow ps (try {attempt} of "
+                      f"{RELEASE_TRIES}): {e}", flush=True)
+        return {"killed": [], "gone": [], "sims": [], "deleted": [], "kept": [],
+                "failed": [(f"job {job}", f"its release was cut short by a slow ps "
+                                          f"{RELEASE_TRIES} times: {cut}")],
+                "notes": []}
     return stop
 
 
@@ -1183,12 +1222,13 @@ def wrap_binary(exe, bundle_id, name=None, dest_dir=None):
     name = name or os.path.basename(exe)
     app = os.path.join(dest_dir or os.path.dirname(exe), f"{name}.bg.app")
     if os.path.lexists(app):
-        if os.path.islink(app) or not os.path.isfile(os.path.join(app, "Contents", ".focus-wrap")):
+        if os.path.islink(app) or not os.path.isfile(os.path.join(app, "Contents",
+                                                                  lanetest.WRAPPER_MARK)):
             raise FocusError(f"{app} exists and is not a wrapper this tool made; refusing")
         shutil.rmtree(app)
     macos = os.path.join(app, "Contents", "MacOS")
     os.makedirs(macos)
-    with open(os.path.join(app, "Contents", ".focus-wrap"), "w", encoding="utf-8") as fh:
+    with open(os.path.join(app, "Contents", lanetest.WRAPPER_MARK), "w", encoding="utf-8") as fh:
         fh.write(exe + "\n")
     os.link(exe, os.path.join(macos, name))
     with open(os.path.join(app, "Contents", "Info.plist"), "wb") as fh:
