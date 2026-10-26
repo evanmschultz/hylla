@@ -323,7 +323,8 @@ const TIMEOUT_TEARDOWN: &str = "Target page, context or browser has been closed"
 /// One Playwright attempt: a timeout only when its status says so or every error it raised is a
 /// timeout. A soft assertion's wrong value beside a timeout makes the attempt real. Under
 /// `timedOut`, the call the timeout's teardown cut short ([`TIMEOUT_TEARDOWN`]), and a press or
-/// an expect that names the same result's own `Test timeout of Nms exceeded.`, are part of it.
+/// an expect or single-method locator/page call that names the same result's own
+/// `Test timeout of Nms exceeded.`, are part of it.
 pub fn classify_playwright(status: &str, errors: &[String]) -> Cause {
     let runner_budgets: Vec<String> = if status == "timedOut" {
         errors
@@ -348,7 +349,16 @@ pub fn classify_playwright(status: &str, errors: &[String]) -> Cause {
                 let text = strip_ansi(e);
                 let line = first_line(&text);
                 let words = line.strip_prefix("Error: ").unwrap_or(&line);
-                let press_budget = words.strip_prefix("locator.press: ");
+                let call_budget = words.split_once(": ").and_then(|(call, budget)| {
+                    let method = call
+                        .strip_prefix("locator.")
+                        .or_else(|| call.strip_prefix("page."))?;
+                    (!method.is_empty()
+                        && method
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+                    .then_some(budget)
+                });
                 let is_runner = |budget: &str| runner_budgets.iter().any(|r| r == budget);
                 // An expect still waiting when the test's budget ran out names that budget on a
                 // line of its own, and has no `Timeout:` line of its own bound.
@@ -358,7 +368,7 @@ pub fn classify_playwright(status: &str, errors: &[String]) -> Cause {
                         .any(|l| l.strip_prefix("Error: ").is_some_and(is_runner));
                 (status == "timedOut"
                     && (text.contains(TIMEOUT_TEARDOWN)
-                        || press_budget.is_some_and(is_runner)
+                        || call_budget.is_some_and(is_runner)
                         || cut_expect))
                     .then_some(Signal::StatusTimedOut)
             })
@@ -2770,6 +2780,44 @@ mod tests {
         })
     }
 
+    /// A pending page call carries the runner's timeout, not an independent assertion failure.
+    #[test]
+    fn captured_page_call_test_timeouts_survive_report_classification() {
+        for message in [
+            "Error: page.goto: Test timeout of 30000ms exceeded.",
+            "Error: page.screenshot: Test timeout of 30000ms exceeded.",
+            "Error: page.evaluate: Test timeout of 30000ms exceeded.",
+        ] {
+            for wrong in [false, true] {
+                let mut errors = vec![
+                    serde_json::json!({"message": "\u{1b}[31mTest timeout of 30000ms exceeded.\u{1b}[39m"}),
+                    serde_json::json!({"message": message}),
+                ];
+                if wrong {
+                    errors.push(serde_json::json!({"message":
+                        "Error: expect(received).toBeGreaterThan(expected)\nExpected: > 3\nReceived: 2"}));
+                }
+                let doc = pw_report(serde_json::json!([{
+                    "projectName": "desktop-1280x800", "status": "unexpected", "results": [{
+                        "status": "timedOut", "retry": 0, "errors": errors
+                    }]
+                }]));
+                let report = read_playwright(&doc, "playwright.config.ts").unwrap();
+                let judged = judge("e2e", false, &report);
+                assert_eq!(
+                    judged.timeouts.len(),
+                    usize::from(!wrong),
+                    "{message}, wrong={wrong}"
+                );
+                assert_eq!(
+                    judged.real.len(),
+                    usize::from(wrong),
+                    "{message}, wrong={wrong}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn fixture_marker_survives_report_reading_without_hiding_real_errors() {
         let marker = "Error: HYLLA_FIXTURE_BOUND_EXPIRED: phone setup";
@@ -2796,6 +2844,51 @@ mod tests {
             let judged = judge("e2e", false, &report);
             assert_eq!(judged.timeouts.len(), usize::from(timeout));
             assert_eq!(judged.real.is_empty(), timeout);
+        }
+    }
+
+    /// API errors need the matching runner signal; similar text must not enable retries.
+    #[test]
+    fn page_call_budget_requires_matching_runner_and_status() {
+        let runner = "\u{1b}[31mTest timeout of 30000ms exceeded.\u{1b}[39m".to_owned();
+        for message in [
+            "Error: page.goto: net::ERR_ABORTED",
+            "Error: page.goto: Timeout 5000ms exceeded.",
+            "Error: page.goto: Test timeout of ms exceeded.",
+            "Error: page.goto: Test timeout of 30000ms exceeded. trailing",
+            "Error: page.mouse.click: Test timeout of 30000ms exceeded.",
+            "Error: page.goto: Test timeout of 5000ms exceeded.",
+        ] {
+            assert_eq!(playwright_signal(message), None, "{message}");
+            assert!(
+                matches!(
+                    classify_playwright("timedOut", &[runner.clone(), message.to_owned()]),
+                    Cause::Real(_)
+                ),
+                "{message}"
+            );
+        }
+        let malformed_runner = "Test timeout of 30000ms extra ms exceeded.".to_owned();
+        let malformed_page = format!("page.goto: {malformed_runner}");
+        assert!(matches!(
+            classify_playwright("timedOut", &[malformed_runner, malformed_page]),
+            Cause::Real(_)
+        ));
+        for prefix in ["Error: ", ""] {
+            let page = format!("{prefix}page.goto: Test timeout of 30000ms exceeded.");
+            assert_eq!(playwright_signal(&page), None);
+            assert!(matches!(
+                classify_playwright("timedOut", std::slice::from_ref(&page)),
+                Cause::Real(_)
+            ));
+            assert!(matches!(
+                classify_playwright("failed", &[runner.clone(), page.clone()]),
+                Cause::Real(_)
+            ));
+            assert_eq!(
+                classify_playwright("timedOut", &[runner.clone(), page]),
+                Cause::Timeout(Signal::StatusTimedOut)
+            );
         }
     }
 

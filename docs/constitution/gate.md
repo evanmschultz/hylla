@@ -33,8 +33,8 @@ target dir — they write no artefacts, and the guard lets them through. Machine
 ## Python for the dev tooling (DL-533)
 
 - The hooks and tools under `.claude/` and `.githooks/` are Python. Its version is pinned exactly.
-- **CI and locally: `3.14.9`.** CI installs it with `actions/setup-python`; the WHY is in
-  `.github/workflows/ci.yml`'s header. Locally, `python3 --version` must print `Python 3.14.9`.
+- **CI and locally: `3.14.10`.** CI installs it with `actions/setup-python`; the WHY is in
+  `.github/workflows/ci.yml`'s header. Locally, `python3 --version` must print `Python 3.14.10`.
 - **Enforced:** `PYTHON` in `xtask/src/ci_job.rs` is the one pin. `cargo xtask ci-job lint`,
   `cargo xtask tool-suites` and `cargo xtask doctor` refuse another interpreter, and a test fails
   when ci.yml installs a different version.
@@ -503,6 +503,7 @@ eval "$GATE_PLAN"
 # A tier the plan does not decide RUNS: only the map skips a tier, and each skip is named. Every tier
 # that runs is listed in GATE_RAN, which a passing gate records against GATE_TREE at the end.
 GATE_RAN=""
+GATE_REALAPP_SKIP_NOTE=""
 runs() {
   local run="GATE_RUN_${1//-/_}" why="GATE_WHY_${1//-/_}"
   if [ "${!run:-1}" != 0 ]; then GATE_RAN="${GATE_RAN:+$GATE_RAN,}$1"; return 0; fi
@@ -639,6 +640,11 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # screenshots and axe results under HYLLA_REALAPP_SHOT_DIR for review.
 # `real_app_settings_request` asks for a settings change through `hylla serve`, quits the app
 # through its own exit, relaunches it and approves in the UI: the change applies exactly once.
+# `real_app_private_webkit_call` reads the WebDriver build's binary for the private WebKit setter
+# that keeps a parked test window's page visible; the Tauri tier reads the plain build for it, and
+# a shipped build must lack it.
+# `real_app_parked_frames` paints the parked main and Settings windows a new colour each round and
+# checks the screenshot shows it, with AppKit's occlusion read beside each round.
 # The binary embeds the front end, so the front end is built first. The WebDriver build shares
 # the Tauri dir: features are part of cargo's unit hash, so neither build evicts the other's
 # artifacts, and this step runs after `tauri-test` so its binary is the one at the path.
@@ -647,7 +653,7 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # `shared` here, else `lane`. The map's xtask builds in the gate's own dir.
 GATE_BACKEND="$(env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-backend --checkout . --base "$GATE_BACKEND_COMMIT")" \
   || { echo "GATE_RESULT: FAIL (no backend decision)"; exit 1; }
-GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_terminal_paste) | binary(real_app_card_drop) | binary(real_app_card_drop_entropy) | binary(real_app_board_control) | binary(real_app_board_specs) | binary(real_app_settings_request) | binary(real_app_update_keeps_shells) | binary(real_app_every_quit_asks) | binary(real_app_exit_failure_visual)'
+GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_terminal_paste) | binary(real_app_card_drop) | binary(real_app_card_drop_entropy) | binary(real_app_board_control) | binary(real_app_board_specs) | binary(real_app_settings_request) | binary(real_app_update_keeps_shells) | binary(real_app_every_quit_asks) | binary(real_app_exit_failure_visual) | binary(real_app_private_webkit_call) | binary(real_app_parked_frames)'
 if runs real-app; then
   export HYLLA_REALAPP_SHOT_DIR="${HYLLA_REALAPP_SHOT_DIR:-$GATE_ROOT/hylla-evidence-exit-failure/$GATE_NAME}"
   step real-app-evidence mkdir -p "$HYLLA_REALAPP_SHOT_DIR"
@@ -656,9 +662,23 @@ if runs real-app; then
   # JUnit report, then re-runs only a timeout alone, twice, by its binary id and name. It is the
   # xtask the plan built in "$GATE_TARGET", so no xtask build lands in the Tauri dir.
   if [ "$GATE_BACKEND" = shared ]; then
+    GATE_REALAPP_SKIP_REPORT="$GATE_FLAKES/real-app-skipped.txt"
+    step real-app-skip-report mkdir -p "$GATE_FLAKES"
     step real-app-files env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-tier real-app --checkout . \
-      --base "$GATE_BACKEND_COMMIT" --filter "$GATE_REALAPP_FILTER" \
+      --base "$GATE_BACKEND_COMMIT" --filter "$GATE_REALAPP_FILTER" --embedded-tests "$GATE_REALAPP_EMBEDDED" --skip-report "$GATE_REALAPP_SKIP_REPORT" \
       -- "$GATE_XTASK" gate-flakes real-app --run "$GATE_FLAKES" --keep-in "$GATE_ROOT"
+    if [ ! -f "$GATE_REALAPP_SKIP_REPORT" ]; then
+      GATE_FAILURES="$GATE_FAILURES\n  FAILED: missing shared real-app skip report"
+    elif [ -s "$GATE_REALAPP_SKIP_REPORT" ]; then
+      GATE_RAN=",$GATE_RAN,"
+      GATE_RAN="${GATE_RAN/,real-app,/,real-app-shared-partial,}"
+      GATE_RAN="${GATE_RAN#,}"
+      GATE_RAN="${GATE_RAN%,}"
+      while IFS= read -r skipped; do
+        GATE_SKIPS="$GATE_SKIPS\n  $skipped"
+        GATE_REALAPP_SKIP_NOTE="$GATE_REALAPP_SKIP_NOTE [$skipped]"
+      done < "$GATE_REALAPP_SKIP_REPORT"
+    fi
   else
     step real-app-files env CARGO_TARGET_DIR="$GATE_TAURI" \
       HYLLA_REALAPP_BIN="$GATE_TAURI/debug/hylla-app" "$GATE_XTASK" gate-flakes real-app \
@@ -721,7 +741,7 @@ GATE_DONE=1
 if [ -n "$GATE_FAILURES" ]; then
   printf 'GATE_RESULT: FAIL%b\n' "$GATE_FAILURES"; false
 else
-  echo "GATE_RESULT: PASS$GATE_FLAKE_NOTE"
+  echo "GATE_RESULT: PASS$GATE_FLAKE_NOTE$GATE_REALAPP_SKIP_NOTE"
 fi
 ```
 

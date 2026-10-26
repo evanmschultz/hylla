@@ -102,7 +102,9 @@
 //! asked for, then [`LSP_QUERY_BOUNDS_STEP`] `lsp_servers.query_bounds`, a
 //! server's own limits on a code-navigation query, then
 //! [`FILE_TRUST_OWN_ATTACH_STEP`] `file_trust.own_attach`, whether a per-file
-//! "trusted" came from the person attaching the file themselves). Each
+//! "trusted" came from the person attaching the file themselves, then
+//! [`TERMINAL_LIVENESS_STEP`] the shipped `liveness_check_ms` into a
+//! `terminal.sessions` row that predates it). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -117,7 +119,12 @@ use crate::db::{Connection, Query, Transaction, TransactionBehavior, Value};
 use crate::{SealDriverError, SettingsError, retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = LSP_MISSING_EXECUTABLE_PATTERNS_STEP;
+pub const SCHEMA_VERSION: i64 = TERMINAL_LIVENESS_STEP;
+
+/// The version the step writing the shipped `liveness_check_ms` into a
+/// `terminal.sessions` row that predates it stamps. ONE constant, so its place
+/// in the sequence moves in one place.
+pub(crate) const TERMINAL_LIVENESS_STEP: i64 = LSP_MISSING_EXECUTABLE_PATTERNS_STEP + 1;
 
 /// The primary candidate's missing-tool grammar must survive settings storage.
 pub(crate) const LSP_MISSING_EXECUTABLE_PATTERNS_STEP: i64 = FILE_TRUST_OWN_ATTACH_STEP + 1;
@@ -2848,6 +2855,27 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
             {
                 tx.execute_batch(DDL_LSP_MISSING_EXECUTABLE_PATTERNS)
                     .seal()?;
+            }
+        }
+        from if from == TERMINAL_LIVENESS_STEP - 1 => {
+            // As on the `TERMINAL_SESSIONS_STEP` arm, whose field SQL it reuses.
+            if table_exists(tx, "settings")? {
+                let shipped = crate::shipped_terminal_sessions()?;
+                let value = i64::try_from(shipped.liveness_check_ms.get()).map_err(|e| {
+                    SettingsError::CorruptRow(format!(
+                        "shipped terminal.sessions $.liveness_check_ms {}: {e}",
+                        shipped.liveness_check_ms
+                    ))
+                })?;
+                tx.execute(
+                    DDL_TERMINAL_SESSIONS_FIELD,
+                    [
+                        Value::Text("$.liveness_check_ms".to_owned()),
+                        Value::Integer(value),
+                        Value::Text(util::now_rfc3339()?),
+                    ],
+                )
+                .seal()?;
             }
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
@@ -6604,11 +6632,12 @@ mod tests {
                 SETTINGS_DECISIONS_STEP,
                 LSP_QUERY_BOUNDS_STEP,
                 FILE_TRUST_OWN_ATTACH_STEP,
+                LSP_MISSING_EXECUTABLE_PATTERNS_STEP,
                 SCHEMA_VERSION,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
-                56, 57, 58, 59, 60, 61
+                56, 57, 58, 59, 60, 61, 62
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -6852,7 +6881,7 @@ mod tests {
     /// A newer build's schema must not be opened with incomplete readers.
     #[tokio::test]
     async fn the_last_step_and_a_later_version_are_refused() {
-        assert_eq!(SCHEMA_VERSION, LSP_MISSING_EXECUTABLE_PATTERNS_STEP);
+        assert_eq!(SCHEMA_VERSION, TERMINAL_LIVENESS_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
         let past_last = run_step(&conn, SCHEMA_VERSION)
             .await

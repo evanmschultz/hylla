@@ -437,15 +437,12 @@ async fn real_app_the_update_notice_says_what_happens_and_is_announced() {
     let bin = bin("real_app_the_update_notice_says_what_happens_and_is_announced");
     let data = short_dir("un");
     let app = RealApp::launch(&bin.display().to_string(), data.path()).await;
-    let raised = app
-        .run_async(
-            "const done = arguments[arguments.length - 1];
-             window.__TAURI_INTERNALS__.invoke('plugin:event|emit',
-               { event: 'hylla:updating', payload: 'update notice test' })
-               .then(() => done({ ok: true }), (e) => done({ ok: false, error: String(e) }));",
-        )
-        .await;
-    assert_eq!(raised["ok"], true, "{raised}");
+    // Raised again on every look until the notice shows: the page loads
+    // before React mounts the notice and it starts to listen, and an event
+    // sent before then reaches no one. The notice takes only the first it
+    // hears. The app's own path does not need the first event heard: an
+    // update asked for before the page listens goes on with no notice, as no
+    // page holds a file yet (`settle` in `src/update_now.rs`).
     let seen = app
         .until_ok(
             "the update notice",
@@ -453,7 +450,12 @@ async fn real_app_the_update_notice_says_what_happens_and_is_announced() {
             "const done = arguments[arguments.length - 1];
              const notice = document.querySelector('[data-testid=\"updating-notice\"]');
              const status = notice?.querySelector('[role=\"status\"]');
-             if (!status) { done({ ok: false }); return; }
+             if (!status) {
+               window.__TAURI_INTERNALS__.invoke('plugin:event|emit',
+                 { event: 'hylla:updating', payload: 'update notice test' })
+                 .then(() => done({ ok: false }), (e) => done({ ok: false, error: String(e) }));
+               return;
+             }
              const box = notice.getBoundingClientRect();
              done({ ok: true, text: status.textContent, live: status.getAttribute('aria-live'),
                     covers: box.width >= innerWidth && box.height >= innerHeight });",
