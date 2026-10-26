@@ -3102,6 +3102,27 @@ mod tests {
     }
 
     #[test]
+    fn the_real_app_filter_does_not_repeat_cases_in_the_board_suite() {
+        let recipe = recipe();
+        let filter = recipe
+            .lines()
+            .find_map(|line| line.strip_prefix("GATE_REALAPP_FILTER='"))
+            .and_then(|line| line.strip_suffix('\''))
+            .expect("one declared real-app filter");
+        for diagnostic in [
+            "real_app_board_column_readiness_passes_against_the_real_desktop",
+            "real_app_links_pass_against_the_real_desktop",
+            "real_app_links_show_more_passes_against_the_real_desktop",
+        ] {
+            assert!(
+                filter.contains(&format!("not test(={diagnostic})")),
+                "the full board suite already runs this diagnostic's cases: {diagnostic}; {filter}"
+            );
+        }
+        assert!(filter.contains("binary(real_app_board_specs)"));
+    }
+
+    #[test]
     fn the_real_app_filter_runs_the_exit_failure_visual_binary() {
         let recipe = recipe();
         let filter = recipe
@@ -3173,6 +3194,7 @@ mod tests {
         let named: Vec<&str> = filter
             .split(" | ")
             .map(|term| {
+                let term = term.split(" & ").next().expect("a selection term");
                 term.strip_prefix("binary(")
                     .or_else(|| term.strip_prefix("test("))
                     .and_then(|t| t.strip_suffix(')'))
