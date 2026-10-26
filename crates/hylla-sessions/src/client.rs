@@ -522,6 +522,17 @@ impl Reader {
         self.liveness = Some((quiet, answer_within));
     }
 
+    /// Whether an event, or the connection's end, waits to be read within
+    /// `within`. It reads nothing, so [`Reader::next_event`] still has it: a
+    /// caller can learn that the daemon has spoken before it acts, without
+    /// taking the word.
+    pub fn waiting(&self, within: Duration) -> Result<bool, ClientError> {
+        if !self.missed.is_empty() {
+            return Ok(true);
+        }
+        readable(&self.stream, within).map_err(|e| ClientError::Proto(e.into()))
+    }
+
     /// Waits until the connection has something to read, checking the daemon
     /// at each quiet spell.
     fn await_frame(&self) -> Result<(), ClientError> {
