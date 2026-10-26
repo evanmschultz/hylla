@@ -176,4 +176,65 @@ describe("a comment someone else writes", () => {
     await vi.waitFor(() => expect(reads).toBeGreaterThan(again));
     expect(posted).toHaveLength(1);
   });
+
+  // A card in the person's own column is a draft: nothing about it leaves
+  // the desktop, so no notice can carry its title to a phone's lock screen
+  // (DL-574 item 3, DL-648).
+  it("raises no notice for a card that is in Drafts when the comment is read", async () => {
+    // A new mark, so this bridge's first read happens here.
+    write(board([EARLIER]));
+    render(
+      <NoticesBridge
+        tabs={[]}
+        activeId={1}
+        onActivate={vi.fn()}
+        onShowTab={vi.fn()}
+        loadBoard={loadNoticeBoard}
+      />,
+    );
+    await vi.waitFor(() => expect(reads).toBeGreaterThan(0));
+    const drafted = board([EARLIER, NEW]);
+    drafted.columns = [
+      ...drafted.columns,
+      { name: "drafts", position: 1, private: true },
+    ];
+    drafted.free_cards = drafted.free_cards.map((c) => ({
+      ...c,
+      column: "drafts",
+    }));
+    write(drafted);
+    // The control: a comment on an open card, read after it, is noticed, so
+    // the read of the draft's comment is over by then.
+    const LATER: KanbanEntry = {
+      id: "hylla.work@main/comment/later",
+      author: "builder",
+      body: "On an open card.",
+    };
+    const open = board([LATER]);
+    const opened = {
+      ...open.free_cards[0],
+      id: "hylla.work@main/card/open",
+      title: "Open card",
+    } as KanbanBoard["free_cards"][number];
+    write({
+      ...drafted,
+      free_cards: [...drafted.free_cards, opened],
+    });
+    await vi.waitFor(() =>
+      expect(
+        posted.some(
+          (p) =>
+            (p.target as { questionId?: string } | undefined)?.questionId ===
+            LATER.id,
+        ),
+      ).toBe(true),
+    );
+    expect(
+      posted.filter(
+        (p) =>
+          (p.target as { questionId?: string } | undefined)?.questionId ===
+          NEW.id,
+      ),
+    ).toEqual([]);
+  });
 });

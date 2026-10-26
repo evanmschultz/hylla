@@ -406,6 +406,34 @@ describe("a new card", () => {
     );
   });
 
+  it("saves one draft however fast Save draft and Create are pressed while it is on its way", async () => {
+    let answer: (v: unknown) => void = () => undefined;
+    const d = desk(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const { form, onCreated } = open(d.client, DEFAULT_TO, {}, WITH_DRAFTS);
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "Quick" },
+    });
+    const save = within(form).getByRole("button", { name: "Save draft" });
+    fireEvent.click(save);
+    fireEvent.click(save);
+    fireEvent.click(
+      within(form).getByRole("button", { name: /Create card|Creating…/ }),
+    );
+    await waitFor(() => expect(d.calls("hylla_card_create")).toHaveLength(1));
+    answer({
+      node_id: "hylla.work@main/card/new",
+      card_id: "hylla.work@main/card/new",
+      attached: 0,
+    });
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
+    expect(d.calls("hylla_card_create")).toHaveLength(1);
+  });
+
   it("offers no Save draft where the board has no private column", () => {
     const { form } = open(desk().client);
     expect(within(form).queryByRole("button", { name: "Save draft" })).toBe(

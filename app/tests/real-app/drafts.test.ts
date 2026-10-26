@@ -314,6 +314,13 @@ describe.skipIf(!declared)("drafts on the real desktop app", () => {
         ? true
         : null,
     );
+    // The refusal named a reason the pick just put right, so it is gone.
+    await wd.until("the old refusal gone", async () =>
+      (await wd.find('[data-testid="kanban-card-actions-error"]')) === null
+        ? true
+        : null,
+    );
+    await shot("drafts-6b-refusal-cleared");
     await clickWords(
       '[data-testid="kanban-card-detail"] button[aria-label="Card actions"]',
     );

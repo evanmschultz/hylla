@@ -1763,6 +1763,45 @@ mod tests {
         );
     }
 
+    /// The person's own draft, saved for someone and then sent, reaches that
+    /// someone once: the send arrives whole, so the card is not told again.
+    #[tokio::test]
+    async fn a_sent_draft_reaches_its_recipient_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        let declared = hylla_work::board_columns(&settings)
+            .await
+            .expect("columns")
+            .declared()
+            .expect("declared");
+        let developer = author(hylla_work::DEVELOPER);
+        let draft = work
+            .create_card(
+                NewCard {
+                    key: "idea".to_owned(),
+                    author: developer.clone(),
+                    title: "An idea".to_owned(),
+                    column: "drafts".to_owned(),
+                    body: "the draft text".to_owned(),
+                    to: names(&["orchestrator"]),
+                },
+                &declared,
+            )
+            .await
+            .expect("draft");
+        hylla_work::Board::new(&work, &settings)
+            .place(&draft, &developer, "ready", None)
+            .await
+            .expect("sent");
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        let events = take(&mut watcher).await;
+        let kinds: Vec<&str> = events.iter().map(|e| e.meta["kind"].as_str()).collect();
+        assert_eq!(events.len(), 1, "told more than once: {kinds:?} {events:?}");
+    }
+
     /// A recipient added to a card later is told exactly once, by the card
     /// itself, naming who added them, and is not sent the change line too
     /// (DL-688 item 1). Removed, they hear nothing more: not the line, not

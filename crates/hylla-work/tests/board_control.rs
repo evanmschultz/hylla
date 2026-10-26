@@ -2374,3 +2374,69 @@ async fn the_persons_changes_inside_a_private_column_reach_no_one() {
         }
     }
 }
+
+/// The rule in force for agents ("Do not rewrite the developer's title/body
+/// without approval; comment instead"; only the librarian edits the almanac,
+/// whose cards the orchestrator made): an agent may change another agent's
+/// card text, never the person's.
+#[tokio::test]
+async fn an_agent_edits_another_agents_card_text_but_never_the_persons() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let limits = WorkLimits::resolve(&cascade()).expect("limits");
+    let almanac = card(&s, "almanac-x", "ready").await;
+    let edited = board
+        .edit(
+            &now(&s, &almanac).await,
+            &Author::new("librarian").expect("author"),
+            None,
+            Some("Boundary, rewritten by the librarian".to_owned()),
+            &limits,
+        )
+        .await
+        .expect("an agent edits another agent's card");
+    assert_eq!(edited.body, "Boundary, rewritten by the librarian");
+    let persons = card_by(&s, "his", "ready", developer()).await;
+    let refused = board
+        .edit(
+            &now(&s, &persons).await,
+            &agent(),
+            Some("Taken over".to_owned()),
+            None,
+            &limits,
+        )
+        .await
+        .expect_err("never the person's words");
+    assert!(
+        matches!(refused, BoardControlError::NotTheAuthor { .. }),
+        "{refused:?}"
+    );
+}
+
+/// A draft sent to the people picked goes to them and no one else (DL-720
+/// item 1), after the send too: the person's next move of that card reaches
+/// no board default the person never picked for it.
+#[tokio::test]
+async fn a_sent_draft_never_reaches_a_default_the_person_did_not_pick() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let a = card_by(&s, "picked-only", "drafts", developer()).await;
+    board
+        .set_recipients(&now(&s, &a).await, &developer(), vec!["planner".to_owned()])
+        .await
+        .expect("pick planner");
+    board
+        .place(&now(&s, &a).await, &developer(), "ready", None)
+        .await
+        .expect("sent");
+    board
+        .place(&now(&s, &a).await, &developer(), "done", None)
+        .await
+        .expect("moved on");
+    let last = lines(&s, &a).await.pop().expect("the second move");
+    assert!(
+        !last.to.iter().any(|n| n == "orchestrator"),
+        "the board default nobody picked hears the sent draft: {:?}",
+        last.to
+    );
+}
