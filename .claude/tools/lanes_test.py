@@ -4529,12 +4529,23 @@ def a_prune_reads_no_waiter_after_a_ps_timeout():
     assert len(reads) == 1, f"one prune read {len(reads)} waiters after a ps timed out"
 
 
-def a_ps_that_never_answers_ends_the_wait():
-    """Look after look of a waiter `ps` cannot read ends the wait loud, saying each, even with no
-    deadline: that waiter would hold place 1 forever."""
+def slow_ps_looks_never_end_the_wait():
+    """Slow `ps` looks at another waiter never end a waiting run, even with no deadline: each look
+    is said loud, with its count, and the run is admitted once `ps` answers. Under load, ending
+    the wait would turn slowness into failed runs."""
     root = queue_root()
+    slow_reads = 6
     reads, real = [], lanetest.identity
-    lanetest.identity = stuck_ps(reads)
+
+    def identity(pid):
+        if pid == 7:
+            reads.append(pid)
+            if len(reads) <= slow_reads:
+                raise lanetest.PsTimeout(f"fixture: ps of {pid} timed out")
+            return ("another start", "another program")
+        return real(pid)
+
+    lanetest.identity = identity
     try:
         lanes.show_queue(root, {"wait_s": None, "load_limit": 1000000.0}, out=lambda _: None)
         with lanes.queue_state(root) as queue:
@@ -4547,17 +4558,48 @@ def a_ps_that_never_answers_ends_the_wait():
             if len(polls) > 200:
                 raise AssertionError(f"still waiting after {len(polls)} polls")
 
-        _, error = attempt(lambda: lanes.queued_run(
+        code, error = attempt(lambda: lanes.queued_run(
             "behind", [sys.executable, "-c", "pass"], root=root, load=lambda: (0, 0, 0),
             sleep=bounded, out=notes.append, environ={"PATH": os.environ["PATH"]}))
     finally:
         lanetest.identity = real
         with lanes.queue_state(root) as queue:
             queue["waiters"] = []
-    assert isinstance(error, lanes.LaneError) and "timed out" in str(error), \
-        f"a waiter ps never answers for was waited on: {error!r} after {len(polls)} polls"
-    missed = [n for n in notes if "timed out" in n]
-    assert missed, f"the run never said ps timed out: {notes[-5:]}"
+    assert error is None and code == 0, \
+        f"slow ps looks ended the wait: {error!r} after {len(polls)} polls; {notes[-3:]}"
+    said = [n for n in notes if "ps timed out" in n]
+    for look in range(1, slow_reads):
+        assert any(f"slow look {look} " in n for n in said), \
+            f"slow look {look} is not said with its count: {said}"
+
+
+def a_waiter_ps_cannot_read_as_itself_fails_at_once():
+    """A waiting run whose own pid `ps` cannot read is a defect, not load: it fails loud at once,
+    naming its own pid, with no further look."""
+    root = queue_root()
+    me, calls, real = os.getpid(), [], lanetest.identity
+
+    def identity(pid):
+        if pid == me:
+            calls.append(pid)
+            if len(calls) > 1:
+                raise lanetest.PsTimeout(f"fixture: ps of {pid} timed out")
+        return real(pid)
+
+    lanetest.identity = identity
+    polls = []
+    try:
+        lanes.show_queue(root, {"wait_s": None, "load_limit": 1000000.0}, out=lambda _: None)
+        _, error = attempt(lambda: lanes.queued_run(
+            "self", [sys.executable, "-c", "pass"], root=root, load=lambda: (0, 0, 0),
+            sleep=polls.append, out=lambda _: None, environ={"PATH": os.environ["PATH"]}))
+    finally:
+        lanetest.identity = real
+        with lanes.queue_state(root) as queue:
+            queue["waiters"] = []
+    assert isinstance(error, lanes.LaneError) and f"own pid {me}" in str(error), \
+        f"a run ps cannot read as itself did not fail loud naming its own pid: {error!r}"
+    assert not polls, f"a run ps cannot read as itself looked again {len(polls)} times"
 
 
 def a_slow_ps_at_the_start_is_asked_again():
@@ -4885,7 +4927,9 @@ QUEUE_CASES = (queue_run_ends_its_own_build_dir_leftovers,
                the_bound_covers_every_run_slot_and_is_said_once,
                a_ps_timeout_after_a_term_keeps_what_was_signalled,
                a_prune_reads_no_waiter_after_a_ps_timeout,
-               a_ps_that_never_answers_ends_the_wait, a_slow_ps_at_the_start_is_asked_again,
+               slow_ps_looks_never_end_the_wait,
+               a_waiter_ps_cannot_read_as_itself_fails_at_once,
+               a_slow_ps_at_the_start_is_asked_again,
                a_stored_entry_from_an_older_name_rule_still_loads,
                queue_reads_the_system_without_the_callers_path,
                system_tools_are_declared_by_absolute_path,

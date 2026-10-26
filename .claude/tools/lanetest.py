@@ -860,10 +860,21 @@ def _term(pid, now, label, report):
     return _term_all([(pid, now, label)], report)
 
 
+def _ended_unsignalled(report, label, why):
+    """Say a target that ended before its signal: `gone` where the report has it (a release's,
+    where `failed` would keep the test dir for a process that is no more), else `failed`, why
+    named."""
+    if "gone" in report:
+        report["gone"].append(label)
+    else:
+        report["failed"].append((label, f"not signalled: {why}"))
+
+
 def _term_all(targets, report, bound=None):
     """TERM every `(pid, now, label)` still `now` by identity, then wait ONE grace for them all;
-    how many were signalled. Each target signalled, or not signalled for a reason, is in the
-    report: killed, or failed with why. Nothing is raised once a signal has gone out.
+    how many were signalled. Each target is in the report: killed; gone, or failed with why,
+    when it ended before its signal (`_ended_unsignalled`); or failed with why. Nothing is raised
+    once a signal has gone out.
 
     WHY one grace: a caller may hold the run queue's lock meanwhile, and a grace per process
     would stall every waiting run. WHY the identity again right before the signal: the pid was
@@ -887,10 +898,13 @@ def _term_all(targets, report, bound=None):
             report["failed"] += [(rest, f"not signalled: {e}") for _, _, rest in targets[i:]]
             break
         if current != now:
+            _ended_unsignalled(report, label, "it is no longer the process judged (it ended, or "
+                                              "its pid now names another process)")
             continue
         try:
             os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
+            _ended_unsignalled(report, label, "it ended before the signal")
             continue
         except PermissionError as e:
             report["failed"].append((label, str(e)))
@@ -1050,13 +1064,17 @@ def _claims_of_other_jobs(job, root):
 
 
 def _claimed_elsewhere(pid, bundle, ident, claims):
-    """Why the launch `pid` of `bundle` (identifier `ident`) is another job's, or None.
+    """Why the launch `pid` of `bundle` (identifier `ident`) is left running, or None: it may be
+    another job's.
 
     WHY: a job's build dirs can hold another job's launch. self-pair.sh builds into any cargo
     target dir it is given, and `focus.py open-binary` wraps that build (`<name>.bg.app`), names
     it the slot of the job it launches for, and records it under that job; `open` parents it to
-    launchd with no lease. So a wrapper, a slot another job holds, or a pid another job records
-    marks a launch whose own job's release ends it."""
+    launchd with no lease. So a slot another job holds, or a pid another job records, marks a
+    launch whose own job's release ends it.
+    WHY EVERY wrapper is left, this job's own included: a wrapper's owner cannot be proven from
+    the job alone, since its records may be gone, and a wrong TERM costs more than a leftover.
+    The release names each one it leaves on its own line, so it is seen, not ended."""
     pids, slots = claims
     if pid in pids:
         return "another job's test dir records this pid"
@@ -1064,14 +1082,17 @@ def _claimed_elsewhere(pid, bundle, ident, claims):
     if tail and int(tail.group(1)) in slots:
         return f"its identifier {ident} is a slot another job's test dir holds"
     if os.path.lexists(os.path.join(bundle, "Contents", WRAPPER_MARK)):
-        return "a `focus.py open-binary` wrapper: its launch is recorded under the job that made it"
+        return ("a `focus.py open-binary` wrapper, left running, not ended: its owner cannot be "
+                "proven from this job alone, and a wrong TERM costs more than a leftover")
     return None
 
 
 def build_dir_orphans(job, root, report, bound=None):
     """The `(pid, identity, label)` of every process parented to launchd that runs from a lane
     test app's bundle in the job's own build dirs (`_test_bundle`) and holds no run slot's lease:
-    the app, and the sessions daemon it starts beside its own program.
+    the app, and the sessions daemon it starts beside its own program. A launch that may be
+    another job's, and every `focus.py open-binary` wrapper, is left running and named in
+    `report["kept"]` (`_claimed_elsewhere`).
 
     WHY: a lane app `open` launched from a lane's build dirs is parented to launchd and inherits
     no lease, so an app whose job's records are gone, or a run stopped under it, leaves it, and
@@ -1275,7 +1296,8 @@ def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None
     # refused, a recorded process that did not stop or could not be proven ours (that same pid
     # may be the orphan it would find), or a release that keeps the simulators. A job with no
     # test dir at all refuses nothing: an app whose job's records are gone is what it is for.
-    # Another job's launch built into these dirs is still never this job's (`_claimed_elsewhere`).
+    # Another job's launch built into these dirs is still never this job's, and no open-binary
+    # wrapper is ended: each is left running and named (`_claimed_elsewhere`).
     absent = not os.path.lexists(path)
     unproven = any(label.startswith("pid ") for label, _ in report["kept"])
     _end_leftovers(job, root, report, dry_run,

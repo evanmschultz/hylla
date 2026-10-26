@@ -4044,10 +4044,6 @@ QUEUE_STATE = ".hylla-run-queue.json"
 QUEUE_LOCK = ".hylla-run-queue.lock"
 # How many times a run reads its own identity before a `ps` that keeps timing out refuses it.
 RUN_IDENTITY_TRIES = 3
-# How many looks in a row a waiting run lets `ps` time out on the queue's waiters before it stops
-# waiting: a waiter that cannot be read keeps its place, and with no deadline one at place 1
-# would hold every run behind it forever.
-QUEUE_PS_TRIES = 3
 QUEUE_DEFAULTS = {"load_limit": 36.0, "slots": 2, "wait_s": 7200.0, "poll_s": 5.0}
 QUEUE_POLICY = ".hylla-run-policy.json"
 # Its own file and lock: the state file's schema is read by older runners that refuse any field
@@ -4615,12 +4611,12 @@ def queue_slot(root, slot):
 
 def queue_prune(state, root, waiters=True):
     """Drop the holders whose slot is free and, with `waiters`, the waiters that are no longer the
-    process that queued. Returns the waiters kept unread because `ps` timed out.
+    process that queued. Returns the waiters kept unread because `ps` timed out, the one whose
+    read timed out first, then those not read after it.
 
     WHY no waiter is read after one timeout: this runs under the queue's lock, so a `ps` that
     hangs costs one `identity` bound per prune, never one per waiter. A waiter kept unread keeps
-    its place for this look only: the wait that keeps meeting it says so and gives up
-    (`queued_run`, QUEUE_PS_TRIES)."""
+    its place for this look only; the wait that meets it says so and looks again (`queued_run`)."""
     kept = []
     for holder in state["holders"]:
         probe = queue_slot(root, holder["slot"])
@@ -4824,6 +4820,11 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
             current_load = loads[1]
             with queue_state(root) as state:
                 unread = queue_prune(state, root)
+                # WHY loud at once: this run is alive, so a `ps` that cannot read its own pid is
+                # a defect of the reader, not load, and no later look would answer it either.
+                if unread and unread[0]["token"] == ticket["token"]:
+                    raise LaneError(f"run {job}: ps cannot read this run's own pid {pid} in the "
+                                    "queue; it stops here, before admission")
                 settings["slots"] = state["settings"]["slots"]
                 settings["load_limit"] = state["settings"]["load_limit"]
                 position = next(i for i, w in enumerate(queue_order(state, queue_policy(root)), 1)
@@ -4854,15 +4855,13 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                     history_write(root, row)
             if slot is not None:
                 break
+            # WHY a slow look never ends the wait: under load that would turn slowness into failed
+            # runs. Only the run's own deadline ends it, and under no-deadline nothing does.
             slow_looks = slow_looks + 1 if unread else 0
             if unread:
                 jobs = ", ".join(sorted({w["job"] for w in unread}))
                 out(f"run {job}: ps timed out reading the queue's waiters (jobs {jobs}); they keep "
-                    f"their places, look {slow_looks} of {QUEUE_PS_TRIES} in a row")
-                if slow_looks >= QUEUE_PS_TRIES:
-                    raise LaneError(f"run {job}: ps timed out on {slow_looks} looks in a row "
-                                    f"reading the queue's waiters (jobs {jobs}); whether they "
-                                    "still wait is unknown, so this run stops waiting")
+                    f"their places; slow look {slow_looks} in a row, still waiting")
             seen = (f"load1 {loads[0]:.2f}, load5 {loads[1]:.2f} (admission reads load5), "
                     f"limit {settings['load_limit']:g}"
                     + (f"; the newest holder started under {ADMIT_GAP_S}s ago, next admission in "

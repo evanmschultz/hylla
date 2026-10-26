@@ -956,6 +956,180 @@ def queue_wait_survives_a_slow_ps():
         fail(f"a slow ps ended the queue's wait or dropped its waiter: {err!r} {state}")
 
 
+class SignalLog:
+    """`os` for lanetest that logs each signal it sends, as ("term", pid), in `events`."""
+
+    def __init__(self, events):
+        self.events = events
+
+    def kill(self, pid, sig):
+        if sig:
+            self.events.append(("term", pid))
+        return os.kill(pid, sig)
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+
+def build_debug(root, job):
+    return os.path.join(root, reap.LANE_PREFIX + job + reap.TAURI, "debug")
+
+
+def ps_times_out_in_the_grace():
+    """A `ps` that times out on every read in the grace after the TERMs never loses a signalled
+    leftover: each is named in the report, and the pass returns its report, never raising it."""
+    root = new_root("gracets")
+    queued(root)
+    debug = build_debug(root, "gt")
+    exes = [bundle_app(debug, f"o{i}", f"app.hylla.test.slot{70 + i}") for i in range(2)]
+    pids = [orphaned(exe) for exe in exes]
+    events, real = [], lt.identity
+
+    def identity(pid):
+        if sum(1 for e in events if e[0] == "term") >= 2:
+            raise lt.PsTimeout(f"fixture: ps of {pid} timed out")
+        return real(pid)
+
+    saved = lt.identity, lt.os
+    lt.identity, lt.os = identity, SignalLog(events)
+    try:
+        rep, err = lt.release("gt", root, sim_runner=FakeSim([]), lsof=lsof_now), None
+    except Exception as e:  # noqa: BLE001 - a raise is the failure under test
+        rep, err = None, e
+    finally:
+        lt.identity, lt.os = saved
+    for pid in pids:
+        if alive(pid):
+            os.kill(pid, 9)
+    if err is not None:
+        return fail(f"a ps timing out in the grace raised out of the release: {err!r} {events}")
+    if [e for e in events if e[0] == "term"] != [("term", p) for p in pids]:
+        return fail(f"control: the two orphans were not each signalled once: {events}")
+    failed = rep["leftovers"]["failed"]
+    for pid in pids:
+        if not any(f"pid {pid}" in label and "not read" in why for label, why in failed):
+            fail(f"signalled pid {pid}, its end unread in the grace, is not said: {rep['leftovers']}")
+
+
+def unread_run_is_live():
+    """A run holding a slot is alive, but `ps` times out reading it: it is taken as live, said,
+    and what holds its slot from the job's build dir, that live run's own process, is never
+    signalled."""
+    root = new_root("unreadrun")
+    lanes = queued(root)
+    wrapper = subprocess.Popen(["/bin/sleep", "300"], start_new_session=True)
+    spawned.append(wrapper.pid)
+    exe = compiled_sleeper(os.path.join(build_debug(root, "ul"), "hylla-sessions"))
+    lease = lanes.queue_slot(root, 0)
+    try:
+        child = subprocess.Popen([exe], pass_fds=(lease.fileno(),), start_new_session=True,
+                                 cwd=BOX, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+    finally:
+        lease.close()
+    spawned.append(child.pid)
+    with lanes.queue_state(root) as state:
+        state["holders"] = [{"pid": wrapper.pid, "identity": list(lt.identity(wrapper.pid)),
+                             "job": "ul", "token": "live", "slot": 0}]
+    events, real = [], lt.identity
+
+    def identity(pid):
+        if pid == wrapper.pid:
+            raise lt.PsTimeout(f"fixture: ps of {pid} timed out")
+        return real(pid)
+
+    saved = lt.identity, lt.os
+    lt.identity, lt.os = identity, SignalLog(events)
+    try:
+        rep = lanes.end_dead_runs_leftovers("ul", root, lambda _: None)
+    finally:
+        lt.identity, lt.os = saved
+        with lanes.queue_state(root) as state:
+            state["holders"] = []
+    ended = not alive(child.pid)
+    for pid in (child.pid, wrapper.pid):
+        if alive(pid):
+            os.kill(pid, 9)
+    if events or ended:
+        fail(f"a run ps could not read was taken as ended; its own process was signalled: "
+             f"{events} {rep}")
+    if not rep["live"] or not any("taken as live" in why for _, why in rep["failed"]):
+        fail(f"a run ps could not read is not said to be taken as live: {rep}")
+
+
+def a_target_not_signalled_is_said():
+    """A target `_term_all` does not signal because it is no longer the process judged (another
+    start time on its pid, or gone by the signal) is named in the report, never dropped."""
+    root = new_root("termsaid")
+    pid = orphaned(compiled_sleeper(os.path.join(build_debug(root, "ts"), "x")))
+    real = lt.identity(pid)
+    events, saved = [], lt.os
+    report = {"killed": [], "kept": [], "failed": []}
+    lt.os = SignalLog(events)
+    try:
+        sent = lt._term_all([(pid, ("Thu Jan  1 00:00:00 1970", real[1]), f"pid {pid} (moved)")],
+                            report)
+    finally:
+        lt.os = saved
+    if events or sent or not alive(pid):
+        fail(f"a target whose identity changed was signalled: {events} {report}")
+    elif not any(label == f"pid {pid} (moved)" and "not signalled" in why
+                 for label, why in report["failed"]):
+        fail(f"a target whose identity changed is dropped from the report: {report}")
+
+    class Gone:
+        def kill(self, p, sig):
+            raise ProcessLookupError(p)
+
+        def __getattr__(self, name):
+            return getattr(os, name)
+
+    report = {"killed": [], "kept": [], "failed": []}
+    lt.os = Gone()
+    try:
+        sent = lt._term_all([(pid, real, f"pid {pid} (gone)")], report)
+    finally:
+        lt.os = saved
+    if sent or not any(label == f"pid {pid} (gone)" and "not signalled" in why
+                       for label, why in report["failed"]):
+        fail(f"a target gone by its signal is dropped from the report: {sent} {report}")
+    # A release's report has `gone`: an ended target is said there, never as a failure that
+    # would keep the test dir.
+    report = {"killed": [], "gone": [], "kept": [], "failed": []}
+    lt.os = SignalLog(events)
+    try:
+        lt._term_all([(pid, ("Thu Jan  1 00:00:00 1970", real[1]), f"pid {pid} (moved)")], report)
+    finally:
+        lt.os = saved
+    if report["gone"] != [f"pid {pid} (moved)"] or report["failed"] or events:
+        fail(f"a release's ended target is not said as gone: {events} {report}")
+    os.kill(pid, 9)
+
+
+def own_wrapper_orphan_is_reported_not_ended():
+    """A `focus.py open-binary` wrapper launched from the job's own build dir, its records gone,
+    is left running: whose launch a wrapper is cannot be proven from the job alone. The pass
+    names it in the release on its own line, saying it was not ended and why."""
+    import focus
+    root = new_root("ownwrap")
+    queued(root)
+    app = focus.wrap_binary(compiled_sleeper(os.path.join(build_debug(root, "ow"), "hylla-app")),
+                            "app.hylla.test.slot92")
+    pid = orphaned(os.path.join(app, "Contents", "MacOS", "hylla-app"))
+    rep = lt.release("ow", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    time.sleep(0.2)
+    still = alive(pid)
+    if still:
+        os.kill(pid, 9)
+    if not still:
+        return fail(f"the job's own open-binary wrapper orphan was ended: {rep['leftovers']}")
+    lines = [line for line in lt.format_release(rep).splitlines() if f"pid {pid} " in line]
+    if not any(line.startswith("left over: kept ") and "not ended" in line
+               and "cannot be proven" in line for line in lines):
+        fail(f"the wrapper orphan left running is not named as not ended, with why: {lines} "
+             f"{rep['leftovers']}")
+
+
 def identity_is_bounded():
     """`identity` runs under the queue's lock, so a `ps` that hangs fails loud within its bound
     rather than holding every run."""
@@ -2137,6 +2311,8 @@ def main():
                  orphan_pass_bound_stops_between_candidates,
                  orphan_pass_says_an_unreadable_lease_check,
                  queue_wait_survives_a_slow_ps, an_old_suffix_named_run_counts_as_live,
+                 ps_times_out_in_the_grace, unread_run_is_live, a_target_not_signalled_is_said,
+                 own_wrapper_orphan_is_reported_not_ended,
                  shared_backend_daemon_stopped, home_only_in_a_dir_minted_with_one, sweep_unmarked_leftovers, library_orphans,
                  sweep_reports_orphans, orphans_recheck_at_delete,
                  app_slots_are_reused_never_shared, slot_state_orphans)
