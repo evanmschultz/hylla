@@ -11,13 +11,17 @@
 
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import { FakeDesktop } from "@/lib/remote/fakeDesktop.test-support";
-import { linkStatus } from "@/lib/remote/linkStatus";
+import { linkPanel, linkStatus, requestRedial } from "@/lib/remote/linkStatus";
+import { openNativeLink } from "@/lib/remote/nativeLink";
+import { decodeDesktopFrame, decodePhoneFrame } from "@/lib/remote/rpcFrames";
 import { bellSettled, useAgentStore } from "@/modules/agents/store/agentStore";
 import { BellBridge } from "@/modules/notices/BellBridge";
+import { forgetDesktopName } from "@/modules/terminal/lib/desktopName";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DialOptions } from "./desktopLink";
 import { PhoneDesktop } from "./PhoneDesktop";
 import { mockPhoneShell, PHONE_STORE } from "./phoneShell.test-support";
 import { ALIVE_KEY, RETRY_KEYS } from "./reconnect";
@@ -56,6 +60,11 @@ const NOTICE = {
 
 let desktop: FakeDesktop;
 let toastError: ReturnType<typeof vi.spyOn>;
+let heldOpen: Promise<void> | null = null;
+let openWaiting = false;
+let onHeldOpen: (() => void) | null = null;
+let channel: number | null = null;
+let channelEvents: unknown[] = [];
 
 /** The desktop's App, as far as the bell goes: the bridge that keeps it read. */
 function Stub() {
@@ -66,9 +75,14 @@ function Stub() {
   );
 }
 
-function boot() {
+function boot(dialOptions?: DialOptions) {
   return render(
-    <PhoneDesktop desktop={PINNED} locked={false} loadApp={async () => Stub} />,
+    <PhoneDesktop
+      desktop={PINNED}
+      locked={false}
+      loadApp={async () => Stub}
+      dialOptions={dialOptions}
+    />,
   );
 }
 
@@ -101,6 +115,25 @@ const toldErrors = () =>
 
 beforeEach(() => {
   desktop = new FakeDesktop();
+  heldOpen = null;
+  openWaiting = false;
+  onHeldOpen = null;
+  channel = null;
+  channelEvents = [];
+  const deliver = desktop.link.deliver.bind(desktop.link);
+  vi.spyOn(desktop.link, "deliver").mockImplementation((bytes) => {
+    const reply = decodeDesktopFrame(bytes, desktop.link.maxFrame);
+    if (reply.kind === "OK_JSON" && Array.isArray(reply.value)) {
+      channelEvents.push({
+        kind: "reply",
+        channel,
+        id: reply.id,
+        length: reply.value.length,
+        live: desktop.link.live,
+      });
+    }
+    deliver(bytes);
+  });
   desktop.bell = [{ ...NOTICE }];
   useAgentStore.setState({ notifications: [], notificationsBarred: false });
   // WKWebView keeps a held bell change in localStorage; jsdom here has none.
@@ -116,6 +149,33 @@ beforeEach(() => {
           message: "not an iPhone",
         });
       }
+      if (cmd === "link_open") {
+        channel = (args as { channel: { id: number } }).channel.id;
+        channelEvents.push({ kind: "open", channel });
+      }
+      if (cmd === "link_close") {
+        channelEvents.push({ kind: "close", channel, requested: args });
+      }
+      if (cmd === "link_send") {
+        const call = decodePhoneFrame(
+          args as Uint8Array,
+          desktop.link.maxFrame,
+        );
+        if (call.cmd === "hylla_bell_list") {
+          channelEvents.push({
+            kind: "list",
+            channel,
+            id: call.id,
+            live: desktop.link.live,
+          });
+        }
+      }
+      if (cmd === "link_open" && heldOpen !== null) {
+        openWaiting = true;
+        const pending = heldOpen;
+        onHeldOpen?.();
+        return pending.then(() => desktop.link.handle(cmd, args));
+      }
       return desktop.link.handle(cmd, args);
     },
   });
@@ -126,6 +186,11 @@ afterEach(async ({ task }) => {
     console.error("phone bell failure diagnostic", {
       link: linkStatus(),
       asked: desktop.asked,
+      dials: desktop.dials,
+      nativeCalls: desktop.link.calls,
+      channelEvents,
+      heldCommands: [...desktop.holds],
+      keptNotices: desktop.bell.map((notice) => notice.id),
       notices: shown().map((notice) => notice.id),
       told: toldErrors(),
       visible: document.visibilityState,
@@ -187,6 +252,545 @@ describe("the phone's bell across a dropped link", { timeout: 20_000 }, () => {
     await live();
     await waitFor(() => expect(shown()).toHaveLength(2), BUSY);
     expect(toldErrors()).toEqual([]);
+  });
+
+  it("a visibility read during a held reconnect loads the current list when the dial completes", async () => {
+    boot();
+    await live();
+    await waitFor(() => expect(shown()).toHaveLength(1));
+
+    let release!: () => void;
+    heldOpen = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      act(() => desktop.link.end(BROKEN_PIPE));
+      await waitFor(() => expect(openWaiting).toBe(true));
+      act(() => setVisibility("visible"));
+      desktop.bell.push({
+        ...NOTICE,
+        id: "0b6f7a52-3f0e-4d43-9d1c-4c3f6ad7e004",
+      });
+      heldOpen = null;
+      await act(async () => {
+        release();
+      });
+      await live();
+      await waitFor(() => expect(shown()).toHaveLength(2), BUSY);
+      expect(toldErrors()).toEqual([]);
+    } finally {
+      heldOpen = null;
+      release();
+    }
+  });
+
+  it("a list reply held on the old link cannot hide a new notice after reconnect", async () => {
+    boot();
+    await live();
+    await waitFor(() => expect(shown()).toHaveLength(1));
+
+    desktop.holds.add("hylla_bell_list");
+    const before = asked("hylla_bell_list");
+    act(() => setVisibility("visible"));
+    await waitFor(() =>
+      expect(asked("hylla_bell_list")).toBeGreaterThan(before),
+    );
+    desktop.bell.push({
+      ...NOTICE,
+      id: "0b6f7a52-3f0e-4d43-9d1c-4c3f6ad7e005",
+    });
+    desktop.holds.delete("hylla_bell_list");
+    act(() => desktop.link.end(BROKEN_PIPE));
+    await live();
+    await waitFor(() => expect(shown()).toHaveLength(2), BUSY);
+    expect(toldErrors()).toEqual([]);
+  });
+
+  it("a wake in the retry timer's render gap keeps the new bell link open", async () => {
+    boot();
+    await live();
+    await waitFor(() => expect(shown()).toHaveLength(1));
+
+    let retry: (() => void) | undefined;
+    const realTimeout = globalThis.setTimeout;
+    const timers = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      callback: () => void,
+      ms?: number,
+      ...args: unknown[]
+    ) => {
+      if (ms === STORE[RETRY_KEYS.firstMs] && retry === undefined) {
+        retry = callback;
+        return realTimeout(() => {}, 0);
+      }
+      return realTimeout(callback, ms, ...args);
+    }) as typeof setTimeout);
+    let release!: () => void;
+    heldOpen = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      act(() => desktop.link.end(BROKEN_PIPE));
+      await waitFor(() => expect(retry).toBeTypeOf("function"));
+      const dials = desktop.dials;
+      desktop.bell.push({
+        ...NOTICE,
+        id: "0b6f7a52-3f0e-4d43-9d1c-4c3f6ad7e006",
+      });
+      act(() => {
+        if (retry === undefined)
+          throw new Error("retry timer was not captured");
+        retry();
+        setVisibility("visible");
+      });
+      await waitFor(() => expect(openWaiting).toBe(true));
+      heldOpen = null;
+      await act(async () => {
+        release();
+      });
+      await live();
+      await waitFor(() => expect(shown()).toHaveLength(2), BUSY);
+      expect(desktop.dials - dials).toBe(1);
+      expect(desktop.link.live).toBe(true);
+    } finally {
+      heldOpen = null;
+      release();
+      timers.mockRestore();
+    }
+  });
+
+  it("a wake delivered as the held native retry starts preserves its channel", async () => {
+    boot();
+    await live();
+    await waitFor(() => expect(shown()).toHaveLength(1));
+    let release!: () => void;
+    heldOpen = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let wakes = 0;
+    onHeldOpen = () => {
+      onHeldOpen = null;
+      wakes += 1;
+      setVisibility("visible");
+      release();
+    };
+    const dials = desktop.dials;
+    desktop.bell.push({
+      ...NOTICE,
+      id: "0b6f7a52-3f0e-4d43-9d1c-4c3f6ad7e007",
+    });
+    try {
+      act(() => desktop.link.end(BROKEN_PIPE));
+      await waitFor(() => expect(wakes).toBe(1));
+      await live();
+      await waitFor(() => expect(shown()).toHaveLength(2), BUSY);
+      expect(desktop.dials - dials).toBe(1);
+      expect(desktop.link.live).toBe(true);
+    } finally {
+      onHeldOpen = null;
+      heldOpen = null;
+      release();
+    }
+  });
+
+  it("a wake inside the retry socket open cannot close the superseding channel", async () => {
+    let opens = 0;
+    boot({
+      openLink: (path) => {
+        const socket = openNativeLink(path);
+        opens += 1;
+        if (opens === 2) setVisibility("visible");
+        return socket;
+      },
+    });
+    await live();
+    await waitFor(() => expect(shown()).toHaveLength(1));
+    let release!: () => void;
+    heldOpen = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    desktop.bell.push({
+      ...NOTICE,
+      id: "0b6f7a52-3f0e-4d43-9d1c-4c3f6ad7e008",
+    });
+    try {
+      act(() => desktop.link.end(BROKEN_PIPE));
+      await waitFor(() => expect(openWaiting).toBe(true));
+      heldOpen = null;
+      await act(async () => {
+        release();
+      });
+      await live();
+      await waitFor(() => expect(shown()).toHaveLength(2), BUSY);
+      expect(desktop.link.live).toBe(true);
+    } finally {
+      heldOpen = null;
+      release();
+    }
+  });
+
+  it("terminal Reconnect while a native dial is held does not open another link", async () => {
+    let opens = 0;
+    boot({
+      openLink: (path) => {
+        opens += 1;
+        return openNativeLink(path);
+      },
+    });
+    await live();
+    await waitFor(() => expect(shown()).toHaveLength(1));
+    let release!: () => void;
+    heldOpen = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      act(() => desktop.link.end(BROKEN_PIPE));
+      await waitFor(() => expect(openWaiting).toBe(true));
+      expect(opens).toBe(2);
+      await act(async () => {
+        requestRedial();
+      });
+      expect(opens).toBe(2);
+    } finally {
+      heldOpen = null;
+      await act(async () => {
+        release();
+      });
+    }
+  });
+
+  it("a setup rejection releases the dial mark so terminal Reconnect can recover", async () => {
+    let loads = 0;
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        locked={false}
+        loadApp={async () => {
+          loads += 1;
+          if (loads === 1) throw new Error("held app setup failed");
+          return Stub;
+        }}
+      />,
+    );
+    await waitFor(() => expect(loads).toBeGreaterThan(1), BUSY);
+    await waitFor(() => expect(shown()).toHaveLength(1), BUSY);
+    const before = desktop.dials;
+    act(() => requestRedial());
+    await waitFor(() => expect(desktop.dials).toBe(before + 1), BUSY);
+    await live();
+    quiet.mockRestore();
+  });
+
+  it("unlock after a held dial cleanup can open a replacement", async () => {
+    let release!: () => void;
+    heldOpen = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const view = boot();
+    try {
+      await waitFor(() => expect(openWaiting).toBe(true));
+      view.rerender(
+        <PhoneDesktop
+          desktop={PINNED}
+          locked={true}
+          loadApp={async () => Stub}
+        />,
+      );
+      heldOpen = null;
+      await act(async () => {
+        release();
+      });
+      view.rerender(
+        <PhoneDesktop
+          desktop={PINNED}
+          locked={false}
+          loadApp={async () => Stub}
+        />,
+      );
+      await live();
+      await waitFor(() => expect(shown()).toHaveLength(1), BUSY);
+      expect(desktop.link.live).toBe(true);
+    } finally {
+      heldOpen = null;
+      release();
+    }
+  });
+
+  it("pause cleanup releases the dial mark when Resume runs while locked", async () => {
+    let release!: () => void;
+    heldOpen = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const view = boot();
+    const pick = (label: string) => {
+      const action = linkPanel()?.actions.find((item) => item.label === label);
+      expect(action, `${label} action is available`).toBeDefined();
+      if (action === undefined)
+        throw new Error(`${label} action is unavailable`);
+      action.onClick();
+    };
+    try {
+      await waitFor(() => expect(openWaiting).toBe(true));
+      act(() => pick("Pause"));
+      await waitFor(() =>
+        expect(
+          linkPanel()?.actions.some((item) => item.label === "Resume"),
+        ).toBe(true),
+      );
+      view.rerender(
+        <PhoneDesktop
+          desktop={PINNED}
+          locked={true}
+          loadApp={async () => Stub}
+        />,
+      );
+      act(() => pick("Resume"));
+      heldOpen = null;
+      await act(async () => {
+        release();
+      });
+      const before = desktop.dials;
+      view.rerender(
+        <PhoneDesktop
+          desktop={PINNED}
+          locked={false}
+          loadApp={async () => Stub}
+        />,
+      );
+      await waitFor(() => expect(desktop.dials).toBe(before + 1), BUSY);
+      await live();
+      await waitFor(() => expect(shown()).toHaveLength(1), BUSY);
+    } finally {
+      heldOpen = null;
+      release();
+    }
+  });
+
+  it("unlock during a dial recovers when that old dial reports a late lock refusal", async () => {
+    let release!: () => void;
+    heldOpen = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    desktop.link.refuseOpen = {
+      kind: "locked",
+      message: "the phone was locked during this dial",
+    };
+    const view = boot();
+    try {
+      await waitFor(() => expect(openWaiting).toBe(true));
+      view.rerender(
+        <PhoneDesktop
+          desktop={PINNED}
+          locked={true}
+          loadApp={async () => Stub}
+        />,
+      );
+      view.rerender(
+        <PhoneDesktop
+          desktop={PINNED}
+          locked={false}
+          loadApp={async () => Stub}
+        />,
+      );
+      heldOpen = null;
+      await act(async () => {
+        release();
+      });
+      await waitFor(() => expect(desktop.dials).toBe(2), BUSY);
+      await live();
+      await waitFor(() => expect(shown()).toHaveLength(1), BUSY);
+    } finally {
+      heldOpen = null;
+      release();
+    }
+  });
+
+  it("a hung first name lookup releases setup so a later link can recover", async () => {
+    forgetDesktopName();
+    desktop.holdName = true;
+    boot();
+    await waitFor(
+      () =>
+        expect(linkPanel()?.detail.join("\n")).toContain(
+          "did not say its name within",
+        ),
+      BUSY,
+    );
+    await waitFor(() => expect(desktop.dials).toBeGreaterThan(1), BUSY);
+    desktop.holdName = false;
+    desktop.sayName();
+    await live();
+    await waitFor(() => expect(shown()).toHaveLength(1), BUSY);
+    expect(desktop.link.live).toBe(true);
+  });
+
+  it("unlock while the native link remains live does not replace that link", async () => {
+    const view = boot();
+    await live();
+    await waitFor(() => expect(shown()).toHaveLength(1));
+    const before = desktop.dials;
+    view.rerender(
+      <PhoneDesktop
+        desktop={PINNED}
+        locked={true}
+        loadApp={async () => Stub}
+      />,
+    );
+    view.rerender(
+      <PhoneDesktop
+        desktop={PINNED}
+        locked={false}
+        loadApp={async () => Stub}
+      />,
+    );
+    await act(async () => {});
+    expect(desktop.dials).toBe(before);
+    expect(desktop.link.live).toBe(true);
+  });
+
+  it("an unlock does not retry a late identity refusal as a stale lock fault", async () => {
+    let release!: () => void;
+    heldOpen = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    desktop.link.refuseOpen = {
+      kind: "identity",
+      message: "device identity unavailable",
+    };
+    const view = boot();
+    try {
+      await waitFor(() => expect(openWaiting).toBe(true));
+      view.rerender(
+        <PhoneDesktop
+          desktop={PINNED}
+          locked={true}
+          loadApp={async () => Stub}
+        />,
+      );
+      view.rerender(
+        <PhoneDesktop
+          desktop={PINNED}
+          locked={false}
+          loadApp={async () => Stub}
+        />,
+      );
+      heldOpen = null;
+      await act(async () => {
+        release();
+      });
+      await waitFor(
+        () =>
+          expect(linkPanel()?.detail.join("\n")).toContain(
+            "device identity unavailable",
+          ),
+        BUSY,
+      );
+      expect(desktop.dials).toBe(1);
+      act(() => requestRedial());
+      await waitFor(() => expect(desktop.dials).toBe(2), BUSY);
+      await live();
+    } finally {
+      heldOpen = null;
+      release();
+    }
+  });
+
+  it("an unlock followed by an unreachable dial keeps normal retry recovery", async () => {
+    let release!: () => void;
+    heldOpen = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    desktop.link.refuseOpen = {
+      kind: "unreachable",
+      message: "desktop is away",
+    };
+    const view = boot();
+    try {
+      await waitFor(() => expect(openWaiting).toBe(true));
+      view.rerender(
+        <PhoneDesktop
+          desktop={PINNED}
+          locked={true}
+          loadApp={async () => Stub}
+        />,
+      );
+      view.rerender(
+        <PhoneDesktop
+          desktop={PINNED}
+          locked={false}
+          loadApp={async () => Stub}
+        />,
+      );
+      heldOpen = null;
+      await act(async () => {
+        release();
+      });
+      await waitFor(() => expect(desktop.dials).toBe(2), BUSY);
+      await live();
+      await waitFor(() => expect(shown()).toHaveLength(1), BUSY);
+    } finally {
+      heldOpen = null;
+      release();
+    }
+  });
+
+  it("a remembered unlock is spent when an earlier dial fails for another reason", async () => {
+    let release!: () => void;
+    heldOpen = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    desktop.link.refuseOpen = {
+      kind: "identity",
+      message: "first identity refusal",
+    };
+    const view = boot();
+    try {
+      await waitFor(() => expect(openWaiting).toBe(true));
+      view.rerender(
+        <PhoneDesktop
+          desktop={PINNED}
+          locked={true}
+          loadApp={async () => Stub}
+        />,
+      );
+      view.rerender(
+        <PhoneDesktop
+          desktop={PINNED}
+          locked={false}
+          loadApp={async () => Stub}
+        />,
+      );
+      heldOpen = null;
+      await act(async () => {
+        release();
+      });
+      await waitFor(
+        () =>
+          expect(linkPanel()?.detail.join("\n")).toContain(
+            "first identity refusal",
+          ),
+        BUSY,
+      );
+      desktop.link.refuseOpen = {
+        kind: "locked",
+        message: "second lock refusal without an unlock",
+      };
+      act(() => requestRedial());
+      await waitFor(
+        () =>
+          expect(linkPanel()?.detail.join("\n")).toContain(
+            "second lock refusal without an unlock",
+          ),
+        BUSY,
+      );
+      expect(desktop.dials).toBe(2);
+      act(() => requestRedial());
+      await waitFor(() => expect(desktop.dials).toBe(3), BUSY);
+      await live();
+    } finally {
+      heldOpen = null;
+      release();
+    }
   });
 
   it("a desktop that refuses the read over a live link is told, in plain words", async () => {

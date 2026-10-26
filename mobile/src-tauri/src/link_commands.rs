@@ -230,6 +230,7 @@ pub struct Paired {
 /// desktop's networks it runs over, so the link dot can say so.
 #[derive(Debug, serde::Serialize, PartialEq, Eq)]
 pub struct LinkOpened {
+    pub link_id: String,
     pub max_frame: usize,
     /// `ip:port` the link reached.
     pub via: String,
@@ -360,16 +361,22 @@ enum Outgoing {
 /// The one live link. Its sender is the only handle on the pump task; dropping it closes the link.
 #[derive(Default)]
 pub struct LinkSession {
-    live: Mutex<Option<Sender<Outgoing>>>,
+    live: Mutex<Option<LiveLink>>,
+    next_id: std::sync::atomic::AtomicU64,
     /// The pairing waiting for the owner, if any; dropping it ends that wait.
     pairing: Mutex<Option<Sender<()>>>,
+}
+
+struct LiveLink {
+    id: String,
+    sender: Sender<Outgoing>,
 }
 
 impl LinkSession {
     /// A sender whose pump has ended is a closed link, not an open one.
     async fn open_sender(&self) -> Result<Sender<Outgoing>, LinkCommandError> {
         match self.live.lock().await.as_ref() {
-            Some(tx) if !tx.is_closed() => Ok(tx.clone()),
+            Some(link) if !link.sender.is_closed() => Ok(link.sender.clone()),
             _ => Err(LinkCommandError::NotOpen),
         }
     }
@@ -478,7 +485,12 @@ pub async fn link_open(
     let client = SealedClient::resume(&pin, &device, &path)
         .await
         .map_err(LinkCommandError::Client)?;
+    let link_id = session
+        .next_id
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .to_string();
     let opened = LinkOpened {
+        link_id: link_id.clone(),
         max_frame: client.bounds().max_frame,
         via: client.reached().to_string(),
         route: route_of(client.reached()),
@@ -487,7 +499,10 @@ pub async fn link_open(
     // backpressure instead of queueing unboundedly in this process.
     let (tx, commands) = async_runtime::channel(1);
     async_runtime::spawn(pump(client, commands, channel));
-    *live = Some(tx);
+    *live = Some(LiveLink {
+        id: link_id,
+        sender: tx,
+    });
     Ok(opened)
 }
 
@@ -565,13 +580,22 @@ pub async fn link_send(
 }
 
 #[tauri::command]
-pub async fn link_close(session: State<'_, LinkSession>) -> Result<(), LinkCommandError> {
-    let tx = session.open_sender().await?;
+pub async fn link_close(
+    session: State<'_, LinkSession>,
+    link_id: String,
+) -> Result<(), LinkCommandError> {
+    let link = {
+        let mut live = session.live.lock().await;
+        if live.as_ref().is_none_or(|link| link.id != link_id) {
+            return Ok(());
+        }
+        live.take().expect("matching live link")
+    };
     let (reply, mut closed) = async_runtime::channel(1);
-    tx.send(Outgoing::Close(reply))
+    link.sender
+        .send(Outgoing::Close(reply))
         .await
         .map_err(|_| LinkCommandError::NotOpen)?;
-    session.live.lock().await.take();
     match closed.recv().await {
         Some(result) => result.map_err(LinkCommandError::Client),
         None => Err(LinkCommandError::NotOpen),
@@ -784,6 +808,7 @@ mod tests {
         assert_eq!(
             opened.deserialize::<Value>().expect("a JSON answer"),
             json!({
+                "link_id": "0",
                 "max_frame": declared_bounds().max_frame,
                 "via": desktop.addr().to_string(),
                 "route": "other",
@@ -974,6 +999,61 @@ mod tests {
             block_on(second.link.next()),
             Some(Inbound::Frame(b"after the redial".to_vec()))
         );
+    }
+
+    #[test]
+    fn a_stale_close_leaves_the_replacement_link_usable() {
+        let store = Arc::new(MemoryStore::default());
+        let (_app, webview, _frames) = link_app(store, shipped_lock());
+        let mut desktop = owner_allows(block_on(InProcessDesktop::start(
+            PATH,
+            declared_bounds(),
+            Some(PSK),
+        )));
+        pair(&webview, &desktop);
+        block_on(desktop.next_admitted());
+        invoke(&webview, "phone_unlock", InvokeBody::default()).expect("unlock");
+        let first = json_of(invoke(&webview, "link_open", open_body()).expect("first open"));
+        let _first_link = block_on(desktop.next_admitted());
+        let second = json_of(invoke(&webview, "link_open", open_body()).expect("second open"));
+        let mut second_link = block_on(desktop.next_admitted());
+        invoke(
+            &webview,
+            "link_close",
+            InvokeBody::Json(json!({ "linkId": first["link_id"] })),
+        )
+        .expect("stale close is harmless");
+        invoke(
+            &webview,
+            "link_send",
+            InvokeBody::Raw(b"still the replacement".to_vec()),
+        )
+        .expect("replacement stayed open");
+        assert_eq!(
+            block_on(second_link.link.next()),
+            Some(Inbound::Frame(b"still the replacement".to_vec()))
+        );
+        assert!(first["link_id"].is_string(), "open must name its link");
+        assert_ne!(first["link_id"], second["link_id"]);
+        invoke(
+            &webview,
+            "link_close",
+            InvokeBody::Json(json!({ "linkId": second["link_id"] })),
+        )
+        .expect("matching close");
+        assert_eq!(
+            block_on(second_link.link.next()),
+            Some(Inbound::Close {
+                code: PHONE_CLOSE_CODE,
+                reason: String::new()
+            })
+        );
+        invoke(
+            &webview,
+            "link_close",
+            InvokeBody::Json(json!({ "linkId": second["link_id"] })),
+        )
+        .expect("repeated close is harmless");
     }
 
     /// The webview keeps redialling a desktop it cannot reach and stops for one that answered

@@ -205,6 +205,29 @@ describe("native link", () => {
     ]);
   });
 
+  it.each([
+    undefined,
+    null,
+    "",
+    7,
+  ])("refuses an open with invalid link identity %s without closing another link", async (identity) => {
+    const calls: string[] = [];
+    mockIPC((cmd) => {
+      calls.push(cmd);
+      if (cmd === "link_open") return { max_frame: 1024, link_id: identity };
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+    const socket = openNativeLink("/rpc");
+    const errors: string[] = [];
+    socket.addEventListener("error", (error) => errors.push(String(error)));
+    await settle();
+    expect(errors).toEqual([
+      "Error: the native link opened without its link identity",
+    ]);
+    expect(calls).toEqual(["link_open"]);
+    expect(() => socket.send(Uint8Array.from([1]))).toThrow(/not open/);
+  });
+
   it("closing from the phone calls link_close and then reports the close", async () => {
     const socket = openNativeLink("/rpc");
     const closes: unknown[] = [];

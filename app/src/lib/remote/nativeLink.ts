@@ -141,6 +141,12 @@ type Listeners = {
 export function openNativeLink(path: string): WebSocketLike {
   const listeners: Listeners = { open: [], message: [], close: [], error: [] };
   let phase: "opening" | "open" | "closing" | "closed" = "opening";
+  let linkId: string | null = null;
+  const endOwnLink = () => {
+    if (linkId === null) return Promise.resolve();
+    const id = linkId;
+    return queued(() => invoke("link_close", { linkId: id }));
+  };
   // The native pump starts before `link_open` resolves, so the desktop's first
   // frame can overtake the reply; it waits here until `open` has fired.
   let early: unknown[] = [];
@@ -192,13 +198,13 @@ export function openNativeLink(path: string): WebSocketLike {
       "the native link delivered a message that is neither a frame nor its end",
     );
     // The native side still holds a live link this side can no longer read.
-    void queued(() => invoke("link_close")).catch(() => undefined);
+    void endOwnLink().catch(() => undefined);
   };
 
   const channel = new Channel<unknown>(receive);
 
   const closeNative = (code: number, reason: string) => {
-    void queued(() => invoke("link_close"))
+    void endOwnLink()
       // A link the desktop already ended has nothing left to close; the phone's
       // close still completes.
       .catch(() => undefined)
@@ -211,6 +217,15 @@ export function openNativeLink(path: string): WebSocketLike {
 
   queued(() => invoke<unknown>("link_open", { path, channel })).then(
     (opened) => {
+      const identity =
+        typeof opened === "object" && opened !== null
+          ? (opened as Record<string, unknown>).link_id
+          : undefined;
+      if (typeof identity !== "string" || identity.length === 0) {
+        fail("the native link opened without its link identity");
+        return;
+      }
+      linkId = identity;
       const declared =
         typeof opened === "object" && opened !== null
           ? (opened as Record<string, unknown>).max_frame
@@ -221,7 +236,7 @@ export function openNativeLink(path: string): WebSocketLike {
         fail(
           `the native link opened without the desktop's frame bound (got ${JSON.stringify(opened)})`,
         );
-        void queued(() => invoke("link_close")).catch(() => undefined);
+        void endOwnLink().catch(() => undefined);
         return;
       }
       maxFrame = declared;

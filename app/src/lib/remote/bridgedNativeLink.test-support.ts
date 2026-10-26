@@ -22,6 +22,8 @@ async function bytes(data: unknown): Promise<ArrayBuffer> {
 
 export class BridgedNativeLink {
   private socket: WebSocket | null = null;
+  private linkId: string | null = null;
+  private nextLinkId = 0;
 
   constructor(private readonly url: string) {}
 
@@ -38,8 +40,11 @@ export class BridgedNativeLink {
         this.socket.send(Uint8Array.from(args));
         return null;
       case "link_close":
-        this.socket?.close();
-        this.socket = null;
+        if ((args as { linkId: string }).linkId === this.linkId) {
+          this.socket?.close();
+          this.socket = null;
+          this.linkId = null;
+        }
         return null;
       default:
         throw `unanswered command: ${cmd}`;
@@ -52,7 +57,8 @@ export class BridgedNativeLink {
   }: {
     path: string;
     channel: { id: number };
-  }): Promise<{ max_frame: unknown }> {
+  }): Promise<{ link_id: string; max_frame: unknown }> {
+    const linkId = String(this.nextLinkId++);
     const socket = new WebSocket(`${this.url}${path}`);
     socket.binaryType = "arraybuffer";
     let index = 0;
@@ -71,9 +77,11 @@ export class BridgedNativeLink {
           max_frame?: unknown;
         };
         if (said.kind === "open") {
+          this.socket?.close();
           this.socket = socket;
+          this.linkId = linkId;
           // What `link_open` answers: the bound the desktop sealed in ADMIT.
-          resolve({ max_frame: said.max_frame });
+          resolve({ link_id: linkId, max_frame: said.max_frame });
         } else if (this.socket !== socket) {
           reject(said);
         } else {

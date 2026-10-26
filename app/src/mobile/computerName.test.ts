@@ -14,6 +14,68 @@ afterEach(() => {
 });
 
 describe("the computer name kept on the phone", () => {
+  it("a first name lookup that hangs fails within the declared link check bound", async () => {
+    mockPhoneShell();
+    const { setRemoteInvoker } = await import("./ipc/routes");
+    setRemoteInvoker(() => new Promise(() => {}));
+    const { keepDesktopName } = await import(
+      "@/modules/terminal/lib/desktopName"
+    );
+    keepDesktopName(null);
+    const { learnComputerNameWithin } = await import("./computerName");
+    const result = learnComputerNameWithin("paired", { ok: true, ms: 20 }).then(
+      () => "resolved",
+      (error: unknown) => error,
+    );
+    const observed = await Promise.race([
+      result,
+      new Promise<string>((resolve) =>
+        setTimeout(() => resolve("still waiting"), 100),
+      ),
+    ]);
+    expect(observed).toBeInstanceOf(Error);
+    expect((observed as Error).message).toMatch(/name.*20|20.*name/);
+  });
+
+  it("a missing name-wait declaration does not hold setup on an unanswered name", async () => {
+    mockPhoneShell();
+    const { setRemoteInvoker } = await import("./ipc/routes");
+    setRemoteInvoker(() => new Promise(() => {}));
+    const { forgetDesktopName } = await import(
+      "@/modules/terminal/lib/desktopName"
+    );
+    forgetDesktopName();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { learnComputerNameWithin } = await import("./computerName");
+    expect(
+      await learnComputerNameWithin("paired", {
+        ok: false,
+        problem: "the time a link check may take is not set",
+      }),
+    ).toBe(false);
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining("the time a link check may take is not set"),
+    );
+  });
+
+  it("an answered name clears its deadline and does not report a late answer", async () => {
+    mockPhoneShell();
+    const { setRemoteInvoker } = await import("./ipc/routes");
+    setRemoteInvoker(async () => "Studio Mac" as never);
+    const { forgetDesktopName } = await import(
+      "@/modules/terminal/lib/desktopName"
+    );
+    forgetDesktopName();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const clear = vi.spyOn(globalThis, "clearTimeout");
+    const { learnComputerNameWithin } = await import("./computerName");
+    expect(await learnComputerNameWithin("paired", { ok: true, ms: 20 })).toBe(
+      true,
+    );
+    expect(clear).toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalled();
+  });
+
   it.each([
     null,
     "Mac",

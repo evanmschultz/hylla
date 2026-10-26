@@ -446,8 +446,15 @@ export function PhoneDesktop({
   // no after a string of drops still reads as a desktop out of reach.
   const run = React.useRef(FRESH_RUN);
   const client = React.useRef<RpcClient | null>(null);
-  const reconnect = React.useCallback(() => setGeneration((g) => g + 1), []);
+  const dialInFlight = React.useRef(false);
+  const unlockedDuringDial = React.useRef(false);
+  const reconnect = React.useCallback(() => {
+    if (dialInFlight.current) return;
+    dialInFlight.current = true;
+    setGeneration((g) => g + 1);
+  }, []);
   const dialNow = React.useCallback(() => {
+    if (dialInFlight.current) return;
     run.current = FRESH_RUN;
     reconnect();
   }, [reconnect]);
@@ -495,6 +502,7 @@ export function PhoneDesktop({
       setState({ kind: "held" });
       return;
     }
+    dialInFlight.current = true;
     let live = true;
     let dialled: DesktopClient | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -519,7 +527,14 @@ export function PhoneDesktop({
       phone?: PhoneLinkError,
     ) => {
       if (!live) return;
+      dialInFlight.current = false;
       if (client.current === dialled) client.current = null;
+      const unlocked = unlockedDuringDial.current;
+      unlockedDuringDial.current = false;
+      if (unlocked && phone?.kind === "locked" && !lockedRef.current) {
+        dialNow();
+        return;
+      }
       // A Try again is spent by the one dial it asked for, whatever ends it.
       const once = asked.current;
       asked.current = false;
@@ -668,6 +683,8 @@ export function PhoneDesktop({
         setApp(() => DesktopApp);
       }
       if (live && !link.closed) {
+        dialInFlight.current = false;
+        unlockedDuringDial.current = false;
         asked.current = false;
         run.current = FRESH_RUN;
         noteFault(null);
@@ -693,6 +710,7 @@ export function PhoneDesktop({
     });
     return () => {
       live = false;
+      dialInFlight.current = false;
       if (timer !== null) clearTimeout(timer);
       if (client.current === dialled) client.current = null;
       dialled?.close();
@@ -757,7 +775,10 @@ export function PhoneDesktop({
   React.useEffect(() => {
     const unlocked = wasLocked.current && !locked;
     wasLocked.current = locked;
-    if (unlocked && stateRef.current.kind !== "live") dialNow();
+    if (unlocked && stateRef.current.kind !== "live") {
+      if (dialInFlight.current) unlockedDuringDial.current = true;
+      else dialNow();
+    }
   }, [locked, dialNow]);
 
   /**

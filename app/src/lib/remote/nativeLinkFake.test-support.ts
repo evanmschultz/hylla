@@ -79,6 +79,8 @@ export class FakeNativeLink {
   /** Set to make `phone_lock_state` reject with this declaration error. */
   refuseLockState: string | null = null;
   private channel: number | null = null;
+  private linkId: string | null = null;
+  private nextLinkId = 0;
   private index = 0;
 
   /** The `mockIPC` handler for `link_*` and `phone_*`; `undefined` for any other command. */
@@ -115,11 +117,13 @@ export class FakeNativeLink {
         const a = args as { path: string; channel: { id: number } };
         this.opened.push(a.path);
         this.channel = a.channel.id;
+        this.linkId = String(this.nextLinkId++);
         this.index = 0;
         // `LinkOpened` in `mobile/src-tauri/src/link_commands.rs`.
         return this.route === null
-          ? { max_frame: this.maxFrame }
+          ? { link_id: this.linkId, max_frame: this.maxFrame }
           : {
+              link_id: this.linkId,
               max_frame: this.maxFrame,
               via: (this.paired ?? this.pairAnswer).host,
               route: this.route,
@@ -143,7 +147,10 @@ export class FakeNativeLink {
       }
       case "link_close":
         this.closes += 1;
-        this.channel = null;
+        if ((args as { linkId: string }).linkId === this.linkId) {
+          this.channel = null;
+          this.linkId = null;
+        }
         return null;
       case "link_status":
         if (this.refuseStatus !== null) throw this.refuseStatus;
