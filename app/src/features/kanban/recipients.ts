@@ -180,7 +180,8 @@ export function defaultRecipients(
  * Who a reply on `card` starts addressed to: the card's own recipients now,
  * by current names, never the board's defaults and never the reader. A name
  * taken off the card is not on it, so it stays off. Where that leaves no one,
- * the reader picks (card 98ade94c item 4).
+ * the card's author, whom the reader can untick; on the reader's own card,
+ * no one, and the reader picks (card 98ade94c item 4).
  */
 export function cardRecipients(
   card: AnyCard,
@@ -188,7 +189,8 @@ export function cardRecipients(
   aliases: Aliases,
 ): string[] {
   const own = "to" in card ? (card.to ?? []) : [];
-  return onceEach(own, person, aliases);
+  const named = onceEach(own, person, aliases);
+  return named.length > 0 ? named : onceEach([card.author], person, aliases);
 }
 
 /**

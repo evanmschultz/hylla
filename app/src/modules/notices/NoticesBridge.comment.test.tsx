@@ -237,4 +237,60 @@ describe("a comment someone else writes", () => {
       ),
     ).toEqual([]);
   });
+
+  // A question an agent asks on a draft is held to the same rule: its notice
+  // would carry the draft's title off the desktop.
+  it("raises no notice for a question on a card that is in Drafts", async () => {
+    write(board([EARLIER]));
+    render(
+      <NoticesBridge
+        tabs={[]}
+        activeId={1}
+        onActivate={vi.fn()}
+        onShowTab={vi.fn()}
+        loadBoard={loadNoticeBoard}
+      />,
+    );
+    await vi.waitFor(() => expect(reads).toBeGreaterThan(0));
+    const asked = (
+      id: string,
+    ): KanbanBoard["free_cards"][number]["questions"][number] => ({
+      id,
+      author: "builder",
+      title: null,
+      body: "Which name?",
+      caused_by: null,
+      answers: [],
+    });
+    const DRAFTED_Q = "hylla.work@main/question/on-draft";
+    const OPEN_Q = "hylla.work@main/question/on-open";
+    const drafted = board([EARLIER]);
+    drafted.columns = [
+      ...drafted.columns,
+      { name: "drafts", position: 1, private: true },
+    ];
+    drafted.free_cards = drafted.free_cards.map((c) => ({
+      ...c,
+      column: "drafts",
+      questions: [asked(DRAFTED_Q)],
+    }));
+    write(drafted);
+    // The control: a question on an open card, read after it, is noticed,
+    // so the read of the draft's question is over by then.
+    const opened = {
+      ...board([]).free_cards[0],
+      id: "hylla.work@main/card/open",
+      title: "Open card",
+      questions: [asked(OPEN_Q)],
+    } as KanbanBoard["free_cards"][number];
+    write({ ...drafted, free_cards: [...drafted.free_cards, opened] });
+    const about = (id: string) =>
+      posted.filter(
+        (p) =>
+          (p.target as { questionId?: string } | undefined)?.questionId === id,
+      );
+    await vi.waitFor(() => expect(about(OPEN_Q)).toHaveLength(1));
+    expect(about(DRAFTED_Q)).toEqual([]);
+    expect(posted.map((p) => p.body)).not.toContain(CARD);
+  });
 });

@@ -2206,6 +2206,12 @@ pub enum CardChangeError {
         "Change who the card goes to on its own, not with its title, text or links. Nothing was changed."
     )]
     RecipientsWithText,
+    /// Who may edit the card was changed in the same edit as anything else;
+    /// each needs its own line in the thread.
+    #[error(
+        "Change who may edit the card on its own, not with its title, text, links or recipients. Nothing was changed."
+    )]
+    EditorsWithOther,
     /// Reading the declared columns failed.
     #[error(transparent)]
     Board(KanbanBoardError),
@@ -2216,9 +2222,10 @@ pub enum CardChangeError {
     /// surfaces never ask for one; only an agent's change does.
     #[error(transparent)]
     NotApproved(Box<hylla_work::BoardControlError>),
-    /// A draft that names no one asked to leave Drafts, or someone other
-    /// than its maker asked to change a card's title or text. Said in the
-    /// person's words; nothing was changed.
+    /// A draft that names no one asked to leave Drafts, someone the card does
+    /// not allow asked to change its title or text, or its editors were
+    /// named by someone other than its author. Said in the person's words;
+    /// nothing was changed.
     #[error(transparent)]
     NotAllowed(Box<hylla_work::BoardControlError>),
     /// The session asked to be taken off the board is connected now. Taken
@@ -2302,7 +2309,8 @@ impl CardChangeError {
             other @ (B::NotApproved { .. } | B::ApprovalUsed { .. }) => {
                 Self::NotApproved(Box::new(other))
             }
-            other @ (B::NoRecipients { .. } | B::NotTheAuthor { .. }) => {
+            other
+            @ (B::NoRecipients { .. } | B::NotTheAuthor { .. } | B::EditorsRefused { .. }) => {
                 Self::NotAllowed(Box::new(other))
             }
         }

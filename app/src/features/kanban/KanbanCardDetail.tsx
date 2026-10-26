@@ -150,6 +150,11 @@ import {
   linkTargetWhat,
   questionText,
 } from "./board";
+import {
+  DraftClashNotice,
+  DraftUnsavedNotice,
+  useBoardDraft,
+} from "./boardDraft";
 import { BoardNamesContext } from "./boardNames";
 import { CardEditText } from "./CardEditText";
 import { CardRecipients } from "./CardRecipients";
@@ -796,6 +801,23 @@ function AnswerForm({
     keepRecipients(toKey, names, seen);
     setKept({ names, seen });
   };
+  // Kept on the board too, so every device the person uses opens it (DL-738).
+  const target = useMemo(
+    () => ({ card_id: cardId, question_id: question.id }),
+    [cardId, question.id],
+  );
+  const board = useBoardDraft({
+    client,
+    // A closed question's reply is kept to copy, never sent: not the board's.
+    target: closed ? null : target,
+    key: answerDraftKey(cardId, question.id),
+    text,
+    setText,
+    to,
+    setTo,
+    links,
+    setLinks,
+  });
 
   // The board keeps polling through a slow send, so the counts that matter are
   // the ones when the send gave up, not when it began.
@@ -859,6 +881,7 @@ function AnswerForm({
       // Sent: the one moment the kept copy goes, and the text with it, so
       // the answered question never reads as still holding text to send.
       draftSent();
+      void board.sent();
       keepRecipients(toKey, null);
       setText("");
       setFiles([]);
@@ -885,6 +908,7 @@ function AnswerForm({
           : null;
       if (decision !== undefined && decided !== null) {
         draftSent();
+        void board.sent();
         keepRecipients(toKey, null);
         setText("");
         setState({ kind: "answered" });
@@ -1082,8 +1106,20 @@ function AnswerForm({
       // A settings decision carries words only.
       linking={asks ? undefined : { links, setLinks, cardId, cardTitle }}
       boxRef={boxRef}
-      notices={notices}
-      refused={refused}
+      notices={
+        <>
+          {notices}
+          <DraftUnsavedNotice draft={board} />
+        </>
+      }
+      refused={
+        (refused || board.clash !== null) && (
+          <>
+            <DraftClashNotice draft={board} />
+            {refused}
+          </>
+        )
+      }
       footer={
         closed ? (
           <>
@@ -1771,6 +1807,19 @@ function CommentForm({
   const [text, setText, draftSent] = useFieldDraft(commentDraftKey(cardId));
   const [files, setFiles] = useState<SavedAttachment[]>([]);
   const [links, setLinks] = useKeptLinks(commentDraftKey(cardId));
+  // Kept on the board too, so every device the person uses opens it (DL-738).
+  const target = useMemo(() => ({ card_id: cardId }), [cardId]);
+  const board = useBoardDraft({
+    client,
+    target,
+    key: commentDraftKey(cardId),
+    text,
+    setText,
+    to,
+    setTo,
+    links,
+    setLinks,
+  });
   // Kept until the comment is saved, so sending again never saves it twice.
   const [key, setKey] = useState(newKey);
   const [sending, setSending] = useState(false);
@@ -1796,6 +1845,7 @@ function CommentForm({
         linksInText(text, links),
       );
       draftSent();
+      void board.sent();
       setText("");
       setFiles([]);
       setLinks([]);
@@ -1834,14 +1884,20 @@ function CommentForm({
       maxLines={COMPOSER_MAX_LINES}
       linking={{ links, setLinks, cardId, cardTitle }}
       refused={
-        failure !== null && (
-          <SendRefused
-            what="Comment"
-            failure={failure}
-            onDismiss={() => setFailure(null)}
-          />
+        (failure !== null || board.clash !== null) && (
+          <>
+            <DraftClashNotice draft={board} />
+            {failure !== null && (
+              <SendRefused
+                what="Comment"
+                failure={failure}
+                onDismiss={() => setFailure(null)}
+              />
+            )}
+          </>
         )
       }
+      notices={<DraftUnsavedNotice draft={board} />}
     />
   );
 }

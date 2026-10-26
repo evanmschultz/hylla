@@ -20,6 +20,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DraftBoard } from "./boardDraft.test-support";
 import { pickCardAction } from "./cardActions.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
 
@@ -47,8 +48,13 @@ beforeEach(() => {
   mockWindows("main");
   // Event listens (the card's file drop zone) go to Tauri's own event mock,
   // as in the app; everything else is a command the desktop answers.
+  // The box's draft, kept as the desktop keeps it, is no card action: kept
+  // apart from what the card sent.
+  const drafts = new DraftBoard().answers();
   mockIPC(
     (cmd, args) => {
+      const draft = drafts[cmd];
+      if (draft !== undefined) return draft(args as Record<string, unknown>);
       sent.push({ cmd, args });
       const answer = desktop[cmd];
       if (answer === undefined) throw `the test's desktop has no ${cmd}`;

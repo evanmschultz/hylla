@@ -387,6 +387,7 @@ async fn only_what_changed_since_arrives_and_rebuilds_the_board() {
             body: None,
             links: None,
             to: None,
+            editors: None,
         },
         evan(),
     )

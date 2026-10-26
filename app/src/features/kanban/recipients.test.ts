@@ -57,15 +57,29 @@ describe("who a reply on a card starts addressed to (card 98ade94c item 4)", () 
     ).toEqual(["valv", "orch"]);
   });
 
-  it("is no one where the card names no one but the reader, so the reader must choose", () => {
-    expect(cardRecipients(card([ME]), ME, BOARD.aliases)).toEqual([]);
-    expect(cardRecipients(card([]), ME, BOARD.aliases)).toEqual([]);
-    expect(cardRecipients(card(undefined), ME, BOARD.aliases)).toEqual([]);
+  it("is the card's author where the card names no one but the reader", () => {
+    expect(cardRecipients(card([ME]), ME, BOARD.aliases)).toEqual(["planner"]);
+    expect(cardRecipients(card([]), ME, BOARD.aliases)).toEqual(["planner"]);
+    expect(cardRecipients(card(undefined), ME, BOARD.aliases)).toEqual([
+      "planner",
+    ]);
     // A card whose `to` the wire left empty names no one either.
     const unset = { ...card(undefined), to: undefined } as Parameters<
       typeof cardRecipients
     >[0];
-    expect(cardRecipients(unset, ME, BOARD.aliases)).toEqual([]);
+    expect(cardRecipients(unset, ME, BOARD.aliases)).toEqual(["planner"]);
+    // By the name the author goes by now.
+    const older = { ...card([]), author: "orchestrator" } as Parameters<
+      typeof cardRecipients
+    >[0];
+    expect(cardRecipients(older, ME, BOARD.aliases)).toEqual(["orch"]);
+  });
+
+  it("is no one on the reader's own card that names no one, so the reader picks", () => {
+    const mine = { ...card([]), author: ME } as Parameters<
+      typeof cardRecipients
+    >[0];
+    expect(cardRecipients(mine, ME, BOARD.aliases)).toEqual([]);
   });
 });
 

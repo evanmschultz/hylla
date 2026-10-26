@@ -66,6 +66,18 @@ let kept: Storage;
 beforeEach(() => {
   kept = stubDraftStorage();
 });
+
+/**
+ * How many typed texts the device keeps; the same store holds its place
+ * with the board's copy too, which is no typed text.
+ */
+function keptTexts(): number {
+  let n = 0;
+  for (let i = 0; i < kept.length; i++) {
+    if (kept.key(i)?.startsWith("hylla:field-draft:")) n += 1;
+  }
+  return n;
+}
 afterEach(() => {
   cleanup();
   clearMocks();
@@ -781,7 +793,7 @@ describe("an unsent answer is kept", () => {
     fireEvent.change(screen.getByLabelText(Q_BOX), {
       target: { value: "Fjord" },
     });
-    expect(kept.length).toBe(1);
+    expect(keptTexts()).toBe(1);
     await act(async () => {
       fireEvent.keyDown(screen.getByLabelText(Q_BOX), {
         key: "Enter",
@@ -792,7 +804,7 @@ describe("an unsent answer is kept", () => {
       "orchestrator",
       ...DEFAULT_TO,
     ]);
-    expect(kept.length).toBe(0);
+    expect(keptTexts()).toBe(0);
     // The board has not re-read yet: the same open question holds no old text.
     cleanup();
     renderPanel(vi.fn(), boardCard());
@@ -804,7 +816,7 @@ describe("an unsent answer is kept", () => {
     const box = screen.getByLabelText(Q_BOX);
     fireEvent.change(box, { target: { value: "Fjord" } });
     fireEvent.change(box, { target: { value: "" } });
-    expect(kept.length).toBe(0);
+    expect(keptTexts()).toBe(0);
   });
 
   it("under the card and the question it answers", () => {
@@ -1660,7 +1672,7 @@ describe("an answer that fails", () => {
     expect(item.textContent).toContain("Closed");
     expect(item.textContent).toContain("late");
     // Landed: the kept copy goes.
-    await waitFor(() => expect(kept.length).toBe(0));
+    await waitFor(() => expect(keptTexts()).toBe(0));
   });
 
   it("an answer sent again after no reply leaves nothing kept once it is saved", async () => {
@@ -1671,14 +1683,14 @@ describe("an answer that fails", () => {
     const { show } = mount(answer);
     await sendUnanswered("late");
     // Only the answer itself is kept: nothing notes the send beside it.
-    expect(kept.length).toBe(1);
+    expect(keptTexts()).toBe(1);
     act(() => show(card()));
 
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
     expect(answer).toHaveBeenCalledTimes(2);
-    expect(kept.length).toBe(0);
+    expect(keptTexts()).toBe(0);
   });
 
   it("a timed-out answer the board does not show turns red and keeps the text", async () => {

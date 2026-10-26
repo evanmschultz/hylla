@@ -9,6 +9,7 @@ import {
   revealRefusal,
   revealTyping,
   SendRefused,
+  saidLeastOf,
 } from "./Composer";
 
 afterEach(() => {
@@ -46,6 +47,38 @@ function laidOut(p: PinnedParts, fit: PinnedFit) {
     foot: p.row + said + p.gap + box + p.send,
   };
 }
+
+describe("what is said over a pinned box that must show whole", () => {
+  // The draft clash holds two texts the person chooses between: each is
+  // read whole, so the thread gives way rather than the words scrolling in
+  // a small box of their own (Rule Zero).
+  const parts = {
+    said: 360,
+    titleFoot: 0,
+    edgeTop: 1,
+    gap: 6,
+    lastBottom: 0,
+    edgeBottom: 1,
+    whoRoom: 44 + 6,
+  };
+
+  it("is never capped, at every height from a phone's to a desktop's", () => {
+    for (const area of [120, 200, 349, 500, 649]) {
+      const p = {
+        ...measured(area, parts.said),
+        saidLeast: saidLeastOf({ ...parts, whole: true }),
+      };
+      expect(fitPinned(p).saidMax, `area ${area}`).toBeNull();
+    }
+  });
+
+  it("while a refusal that may scroll keeps its title and Dismiss as its least", () => {
+    expect(saidLeastOf({ ...parts, whole: false, titleFoot: 49 })).toBe(
+      Math.ceil(1 + 49 + 6 + 0 + 1),
+    );
+    expect(saidLeastOf({ ...parts, whole: false })).toBe(44 + 6);
+  });
+});
 
 describe("a refusal in a pinned box, at every size the desktop window allows", () => {
   // The pinned area's height, as the real app laid it out at each window

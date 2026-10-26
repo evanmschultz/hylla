@@ -9,6 +9,7 @@ mod address;
 mod attachment;
 mod board;
 mod declared;
+mod draft;
 mod embed;
 mod head;
 mod link;
@@ -35,6 +36,10 @@ pub use declared::{
     board_search_setting, check_board_search, declare_board_search, declare_board_search_unready,
     offered_modes, ready_board_search, ready_declared_board_search, search_board_as_declared,
     search_board_withholding,
+};
+pub use draft::{
+    Draft, DraftError, DraftLines, DraftLink, DraftLinkTarget, DraftRecord, DraftTarget, DraftText,
+    DraftVersion, draft_version,
 };
 pub use embed::{BoardEmbedder, BoardVectors};
 pub use head::{BoardOrder, WorkHead, added_order};
@@ -110,10 +115,14 @@ pub enum WorkNodeKind {
     /// with, so two such changes that would together put a card under
     /// itself cannot both succeed.
     Nesting,
+    /// The person's unsent comment on one card, or answer to one question,
+    /// kept so every device the person uses opens it (DL-738). No edge ties
+    /// it to the card, so no thread, board or search read meets it.
+    Draft,
 }
 
 impl WorkNodeKind {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::Run,
         Self::Card,
         Self::Comment,
@@ -127,6 +136,7 @@ impl WorkNodeKind {
         Self::Column,
         Self::Notice,
         Self::Nesting,
+        Self::Draft,
     ];
 
     /// Whether a node of this kind is something written for someone to read,
@@ -166,7 +176,14 @@ impl WorkNodeKind {
             Self::Column => "work.column",
             Self::Notice => "work.notice",
             Self::Nesting => "work.nesting",
+            Self::Draft => "work.draft",
         }
+    }
+
+    /// Whether a node of this kind may name who it is for: an item, and the
+    /// person's draft of one, which keeps whom they picked.
+    fn takes_recipients(self) -> bool {
+        self.is_item() || self == Self::Draft
     }
 
     /// Id path segment; distinct per kind so equal keys of different kinds
@@ -426,6 +443,9 @@ fn what_changed(read: &WorkNode, now: Option<&WorkNode>) -> String {
     if read.kind == WorkNodeKind::Card && read.to != now.to {
         said.push("changed who it goes to".to_owned());
     }
+    if read.editors != now.editors {
+        said.push("changed who may edit it".to_owned());
+    }
     if said.is_empty() {
         "another writer changed it first".to_owned()
     } else {
@@ -576,6 +596,12 @@ pub struct WorkNode {
     /// What the item's text links to, by key; empty on every kind that is
     /// not a card or a thread entry.
     pub links: Vec<Link>,
+    /// Who besides a board card's author may change its title and text, by
+    /// current name, as its author named them; empty on every other kind.
+    pub editors: Vec<String>,
+    /// What a draft node is for and its picked links; `None` on every other
+    /// kind.
+    pub draft: Option<DraftRecord>,
 }
 
 impl WorkNode {
@@ -610,6 +636,8 @@ impl WorkNode {
             notice: None,
             settings_approval: None,
             links: Vec::new(),
+            editors: Vec::new(),
+            draft: None,
         }
     }
 
@@ -703,6 +731,16 @@ pub enum BoardChange {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         removed: Vec<String>,
     },
+    /// The card's author changed who besides them may edit its title and
+    /// text.
+    Editors {
+        /// Each name that may edit it now and could not, by current name.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        added: Vec<String>,
+        /// Each name that may no longer edit it, by current name.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        removed: Vec<String>,
+    },
 }
 
 impl BoardChange {
@@ -720,6 +758,7 @@ impl BoardChange {
             Self::Styled { .. } => "styled",
             Self::Reparented { .. } => "reparented",
             Self::Recipients { .. } => "recipients",
+            Self::Editors { .. } => "editors",
         }
     }
 
@@ -817,6 +856,8 @@ pub struct CardChange {
     pub colour: Option<Option<String>>,
     /// Who the card itself goes to now, by current name.
     pub to: Option<Vec<String>>,
+    /// Who besides its author may edit the card now, by current name.
+    pub editors: Option<Vec<String>>,
 }
 
 impl CardChange {
@@ -850,6 +891,9 @@ impl CardChange {
         }
         if let Some(to) = self.to {
             card.to = to;
+        }
+        if let Some(editors) = self.editors {
+            card.editors = editors;
         }
     }
 }
@@ -1378,6 +1422,12 @@ pub enum WorkError {
         /// What is wrong with it, in words.
         reason: String,
     },
+    /// A draft that could not say what it is written for.
+    #[error("draft refused: {reason}")]
+    BadDraft {
+        /// What is wrong with it, in words.
+        reason: String,
+    },
     /// `create` targeted an id that already exists; it never overwrites.
     #[error("work node already exists: {id}")]
     AlreadyExists {
@@ -1840,6 +1890,10 @@ struct Payload {
     settings_approval: Option<SettingsApproval>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     links: Vec<Link>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    editors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    draft: Option<DraftRecord>,
 }
 
 impl Payload {
@@ -1871,6 +1925,8 @@ impl Payload {
             notice: node.notice.clone(),
             settings_approval: node.settings_approval.clone(),
             links: node.links.clone(),
+            editors: node.editors.clone(),
+            draft: node.draft.clone(),
         }
     }
 }
@@ -2206,7 +2262,7 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
     if payload.escalated && kind != WorkNodeKind::Comment {
         return Err(corrupt(format!("{kind:?} node is marked an escalation")));
     }
-    if !kind.is_item() && !payload.to.is_empty() {
+    if !kind.takes_recipients() && !payload.to.is_empty() {
         return Err(corrupt(format!("{kind:?} node names recipients")));
     }
     check_recipients(&payload.to).map_err(|e| corrupt(e.to_string()))?;
@@ -2242,6 +2298,10 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
     {
         return Err(corrupt(format!("{kind:?} node carries a card's look")));
     }
+    if kind != WorkNodeKind::Card && !payload.editors.is_empty() {
+        return Err(corrupt(format!("{kind:?} node names editors")));
+    }
+    check_recipients(&payload.editors).map_err(|e| corrupt(e.to_string()))?;
     if !kind.is_entry() && payload.label.is_some() {
         return Err(corrupt(format!("{kind:?} node carries an entry label")));
     }
@@ -2294,6 +2354,12 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
             )));
         }
     }
+    match (&payload.draft, kind == WorkNodeKind::Draft) {
+        (Some(record), true) => record.check().map_err(|e| corrupt(e.to_string()))?,
+        (None, false) => {}
+        (None, true) => return Err(corrupt("draft node carries no record".to_owned())),
+        (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries a draft"))),
+    }
     if !payload.links.is_empty() && !carries_links(kind) {
         return Err(corrupt(format!("{kind:?} node carries links")));
     }
@@ -2327,6 +2393,8 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         notice: payload.notice,
         settings_approval: payload.settings_approval,
         links: payload.links,
+        editors: payload.editors,
+        draft: payload.draft,
     })
 }
 
@@ -3821,7 +3889,7 @@ impl WorkGraph {
         mut riders: Vec<Rider>,
         guard: Option<(&ColumnGuard, &Author)>,
     ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
-        if !fresh.kind.is_item() && !fresh.to.is_empty() {
+        if !fresh.kind.takes_recipients() && !fresh.to.is_empty() {
             return Err(WorkError::RecipientsNotTaken { kind: fresh.kind });
         }
         check_recipients(&fresh.to)?;
@@ -4226,9 +4294,11 @@ impl WorkGraph {
         self.current(expected).await?;
 
         let mut doomed = vec![expected.id.clone()];
+        let mut questions = Vec::new();
         for on in self.sources_into(&expected.id, WorkEdgeKind::On).await? {
             if self.read_node(&on).await?.kind == WorkNodeKind::Question {
                 doomed.extend(self.sources_into(&on, WorkEdgeKind::Answers).await?);
+                questions.push(on.clone());
             }
             doomed.push(on);
         }
@@ -4249,6 +4319,11 @@ impl WorkGraph {
             }
         }
         doomed.extend(satellites);
+        // The person's unsent comment and answers are written for this card
+        // alone and no edge ties them to it, so they are found by what they
+        // are for. Anchored like the rest, a save over one of them that lands
+        // meanwhile refuses the delete rather than being lost unseen.
+        doomed.extend(self.drafts_on(&expected.id, &questions).await?);
         let in_thread: std::collections::BTreeSet<&NodeId> = doomed.iter().collect();
 
         let mut edges = Vec::new();
@@ -4957,6 +5032,9 @@ impl WorkGraph {
         check_recipients(&line.to)?;
         if let Some(to) = &change.to {
             check_recipients(to)?;
+        }
+        if let Some(editors) = &change.editors {
+            check_recipients(editors)?;
         }
         for write in &orders {
             columns.admit(&write.column)?;
@@ -5867,6 +5945,20 @@ impl WorkGraph {
         let thread = self.card_thread(&card.id).await?;
         let to = thread.first().map_or(&card.to, |now| &now.to);
         Ok(board::taken_off(to, &thread, names))
+    }
+
+    /// Whether `card` has left one of the person's own columns at any time:
+    /// a line in its thread records it sent whole.
+    ///
+    /// # Errors
+    /// Malformed row or storage failure.
+    pub async fn sent_from_private(&self, card: &NodeId) -> Result<bool, WorkError> {
+        Ok(self.card_thread(card).await?.iter().any(|entry| {
+            matches!(
+                entry.change,
+                Some(BoardChange::Moved { revealed: true, .. })
+            )
+        }))
     }
 
     /// The id to link each name on `card` by now: see [`person_ids_on`].

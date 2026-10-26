@@ -45,6 +45,7 @@ afterEach(() => {
   cleanup();
   clearMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 const CARD = "hylla.work@main/card/send";
@@ -368,8 +369,26 @@ describe("the comment box's recipients", () => {
     expect(chips()).toEqual(["planner"]);
   });
 
-  it("start with no one where the card names only the reader, and Send waits for a pick", async () => {
-    const c = panel(boardCard({ to: [ME] }));
+  for (const build of ["desktop", "phone"] as const) {
+    it(`start with the card's author where the card names no one, which the reader can untick (${build})`, async () => {
+      if (build === "phone") vi.stubEnv("MODE", "mobile");
+      const c = panel(boardCard({ to: [ME] }));
+      expect(chips()).toEqual(["lead"]);
+      fireEvent.click(screen.getByRole("button", { name: "Remove lead" }));
+      expect(chips()).toEqual([]);
+      await sendComment("Who gets this?");
+      expect(c.comment).not.toHaveBeenCalled();
+    });
+
+    it(`start with exactly whom the card names, its author not added (${build})`, () => {
+      if (build === "phone") vi.stubEnv("MODE", "mobile");
+      panel(boardCard({ to: ["planner", "builder"] }));
+      expect(chips()).toEqual(["planner", "builder"]);
+    });
+  }
+
+  it("start with no one on the reader's own card that names no one, and Send waits for a pick", async () => {
+    const c = panel(boardCard({ author: ME, to: [] }));
     expect(chips()).toEqual([]);
     await sendComment("Who gets this?");
     expect(c.comment).not.toHaveBeenCalled();

@@ -395,6 +395,32 @@ export interface PinnedFit {
 }
 
 /**
+ * The least of what is said over a pinned box that may show. Something the
+ * person must read whole to choose (`whole`, as the draft clash) takes all
+ * of its room, so the thread gives way rather than it scrolling in a small
+ * box. A refusal keeps its title and Dismiss with a little of what follows,
+ * which says what went wrong and that there is more; unmeasured, as much as
+ * the "To" row takes.
+ */
+export function saidLeastOf(m: {
+  whole: boolean;
+  said: number;
+  titleFoot: number;
+  edgeTop: number;
+  gap: number;
+  lastBottom: number;
+  edgeBottom: number;
+  whoRoom: number;
+}): number {
+  if (m.whole) return Math.ceil(m.said);
+  return Math.ceil(
+    m.titleFoot > 0
+      ? m.edgeTop + m.titleFoot + m.gap + m.lastBottom + m.edgeBottom
+      : m.whoRoom,
+  );
+}
+
+/**
  * Where a refusal shows in a pinned box, what is held at the area's top, and
  * how much of the refusal and the box shows, so the "To" row, the words, the
  * kept text and Send are all in sight at once.
@@ -2187,17 +2213,23 @@ export function Composer({
         const edgeTop = edgeAt(said.parentElement, "Top");
         const edgeBottom = edgeAt(said.parentElement, "Bottom");
         const lastBottom = edgeAt(said.lastElementChild, "Bottom");
+        const saidWhole = said.scrollHeight + edgeTop + edgeBottom;
         fit = fitPinned({
           room,
           gap,
           head: restRoom,
           row: whoRoom,
-          said: said.scrollHeight + edgeTop + edgeBottom,
-          saidLeast: Math.ceil(
-            titleFoot > 0
-              ? edgeTop + titleFoot + gap + lastBottom + edgeBottom
-              : whoRoom,
-          ),
+          said: saidWhole,
+          saidLeast: saidLeastOf({
+            whole: said.querySelector("[data-composer-whole]") !== null,
+            said: saidWhole,
+            titleFoot,
+            edgeTop,
+            gap,
+            lastBottom,
+            edgeBottom,
+            whoRoom,
+          }),
           box: Math.max(box?.offsetHeight ?? 0, boxTall.current),
           boxLeast: boxRoom.current - gap,
           send: sendFoot(form, gap),
@@ -2845,8 +2877,12 @@ export function Composer({
             data-composer-send-row=""
             className={`flex flex-wrap items-center gap-x-3 gap-y-1 ${pinned ? SEND_ROW_AWAY_AT_REST : ""}`}
           >
+            {/* Its own part of the row, so in a narrow pane it takes a line
+                above Send rather than pushing Send past the pane's edge. */}
+            {beforeSend ? (
+              <span className="flex shrink-0 items-center">{beforeSend}</span>
+            ) : null}
             <span className="flex shrink-0 items-center gap-x-3">
-              {beforeSend}
               <Button
                 ref={setSendButton}
                 type="submit"

@@ -5,6 +5,7 @@ import {
   type KanbanBoard,
 } from "@/lib/hylla";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { DraftBoard } from "./boardDraft.test-support";
 import { answering } from "./boardSearch.test-support";
 
 /** One desktop command's answer: what the Rust side returns, or throws. */
@@ -21,8 +22,9 @@ export interface TestDesktop {
  * The desktop behind Hylla's own client, at the true boundary: Tauri's IPC
  * mock answers each command, so the page, its hooks and the client run for
  * real. The board mark moves on every poll, as after a write, the workflow
- * feed is empty, and the board search offers keyword alone and finds
- * nothing, unless the test answers them. A command the test did not answer
+ * feed is empty, the board search offers keyword alone and finds nothing,
+ * and the person's drafts are kept as the desktop keeps them, unless the
+ * test answers them. A command the test did not answer
  * is refused, so a page that starts asking for something new fails loud.
  * With `events`, Tauri's own event mock carries the app's events, such as a
  * file dropped on the window.
@@ -34,6 +36,8 @@ export function desktop(
   const sent: { cmd: string; args: Record<string, unknown> }[] = [];
   let mark = 0;
   const all: Record<string, Answer> = {
+    // The person's drafts, kept as the desktop keeps them, empty at first.
+    ...new DraftBoard().answers(),
     hylla_kanban_board_mark: () => ({ mark: String(++mark) }),
     hylla_workflow_events: () => ({ items: [], truncated: false }),
     hylla_board_search: answering(),

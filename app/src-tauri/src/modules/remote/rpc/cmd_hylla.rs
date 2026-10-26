@@ -226,6 +226,11 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_board_sub_cards("request"),
         settings_cmds::hylla_board_session_remove("request"),
         settings_cmds::hylla_board_tag("request"),
+        // The person's drafts, so the phone and the iPad open what the Mac
+        // or each other started (DL-738).
+        settings_cmds::hylla_draft_get("request"),
+        settings_cmds::hylla_draft_save("request"),
+        settings_cmds::hylla_draft_clear("request"),
         settings_cmds::hylla_workflow_upsert("definition"),
         settings_cmds::hylla_workflow_list(),
         settings_cmds::hylla_workflow_get("id"),
@@ -1719,6 +1724,25 @@ mod tests {
             "{r:?}"
         );
         pairs.push(("hylla_board_tag", r, d));
+        let none = json!({"card_id": "hylla.work@main/card/no-such-card"});
+        let r = p.call("hylla_draft_get", json!({"request": none})).await;
+        let d = seen(settings_cmds::hylla_draft_get(st(), from(&none)).await);
+        assert_eq!(r, Ok(json!(null)));
+        pairs.push(("hylla_draft_get", r, d));
+        let save = json!({"card_id": "hylla.work@main/card/no-such-card", "text": "x", "to": []});
+        let r = p.call("hylla_draft_save", json!({"request": save})).await;
+        let d = seen(settings_cmds::hylla_draft_save(st(), from(&save)).await);
+        assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
+        pairs.push(("hylla_draft_save", r, d));
+        let clear =
+            json!({"card_id": "hylla.work@main/card/no-such-card", "base": "no-such-version"});
+        let r = p.call("hylla_draft_clear", json!({"request": clear})).await;
+        let d = seen(settings_cmds::hylla_draft_clear(st(), from(&clear)).await);
+        assert!(
+            matches!(&r, Err(m) if m.contains("no-such-version")),
+            "{r:?}"
+        );
+        pairs.push(("hylla_draft_clear", r, d));
 
         // A new attachment's place, and its refusals, read the same on both.
         let open = || handle.state::<WorkspaceRegistry>();
@@ -3768,6 +3792,154 @@ mod tests {
             work.node(&theirs.id).await.expect("read").title.as_deref(),
             Some("Agent's card")
         );
+
+        // Who may edit is the author's to name: the person names none on an
+        // agent's card, and the person's own cards name none at all; alike on
+        // both, and nothing is written.
+        for (on, version, words) in [
+            (
+                theirs.id.as_str().to_owned(),
+                theirs.uuid.to_string(),
+                "Only builder, who made this card, names who may edit it",
+            ),
+            (
+                card.clone(),
+                work.node(&id_of(&card))
+                    .await
+                    .expect("read")
+                    .uuid
+                    .to_string(),
+                "Nobody but the person edits the person's own cards",
+            ),
+        ] {
+            let naming = json!({"card_id": on, "card_version": version, "editors": ["librarian"]});
+            let r = p.call("hylla_card_edit", json!({"request": naming})).await;
+            let d = seen(settings_cmds::hylla_card_edit(st(), open(), from(&naming)).await);
+            assert!(matches!(&r, Err(m) if m.contains(words)), "{r:?}");
+            assert_eq!(r, d, "the phone and the desktop refuse alike");
+            assert!(work
+                .node(&id_of(&on))
+                .await
+                .expect("read")
+                .editors
+                .is_empty());
+        }
+    }
+
+    /// A comment draft the desktop saved with no one picked opens on the
+    /// phone, is written further there over the version it read, and a save
+    /// over a version the other device replaced is answered stale with that
+    /// text, alike on both; the phone then removes it once sent (DL-738).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_comment_draft_opens_and_continues_on_the_phone() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+        let work = hylla::test_runner_work(root.path()).await;
+        let server = testing::serve(
+            &declaration("hylla_draft_get,hylla_draft_save,hylla_draft_clear"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+        let card = work
+            .create_card(
+                hylla_fe_api::NewCard {
+                    key: "plan".to_owned(),
+                    author: hylla_fe_api::Author::new("planner").expect("author"),
+                    title: "Plan".to_owned(),
+                    column: "ready".to_owned(),
+                    body: "its words".to_owned(),
+                    to: Vec::new(),
+                },
+                &hylla_fe_api::DeclaredColumns::new(["ready"]).expect("columns"),
+            )
+            .await
+            .expect("an agent's card");
+        let target = json!({"card_id": card.id.as_str()});
+        let save = |text: &str, base: Option<&str>| {
+            let mut request = json!({"card_id": card.id.as_str(), "text": text, "to": []});
+            if let Some(base) = base {
+                request["base"] = json!(base);
+            }
+            request
+        };
+
+        // Started on the desktop for no one; the phone opens it.
+        let made = settings_cmds::hylla_draft_save(st(), from(&save("Begun on the Mac", None)))
+            .await
+            .expect("the desktop saves");
+        let hylla_fe_api::drafts::DraftSaveOutcome::Saved { draft: made } = made else {
+            panic!("not saved: {made:?}");
+        };
+        let opened = p
+            .call("hylla_draft_get", json!({"request": target}))
+            .await
+            .expect("the phone reads it");
+        assert_eq!(opened["text"], json!("Begun on the Mac"));
+        assert_eq!(opened["to"], json!([]));
+        assert_eq!(opened["version"], json!(made.version));
+
+        // Written further on the phone, over the version it read.
+        let further = p
+            .call(
+                "hylla_draft_save",
+                json!({"request": save("Finished on the phone", Some(&made.version))}),
+            )
+            .await
+            .expect("the phone saves");
+        assert_eq!(further["outcome"], json!("saved"));
+        let version = further["draft"]["version"]
+            .as_str()
+            .expect("version")
+            .to_owned();
+
+        // A save over the version the phone replaced: stale, alike on both,
+        // carrying the phone's text; nothing is written.
+        let stale = save("The Mac's late words", Some(&made.version));
+        let r = p
+            .call("hylla_draft_save", json!({"request": stale}))
+            .await
+            .expect("answered");
+        let d = settings_cmds::hylla_draft_save(st(), from(&stale))
+            .await
+            .expect("answered");
+        assert_eq!(r["outcome"], json!("stale"));
+        assert_eq!(r["current"]["text"], json!("Finished on the phone"));
+        assert_eq!(r, serde_json::to_value(&d).expect("wire"), "alike on both");
+        let kept = settings_cmds::hylla_draft_get(st(), from(&target))
+            .await
+            .expect("read")
+            .expect("kept");
+        assert_eq!(kept.text, "Finished on the phone");
+
+        // Sent on the phone: its copy goes, and both read none.
+        let cleared = p
+            .call(
+                "hylla_draft_clear",
+                json!({"request": {"card_id": card.id.as_str(), "base": version}}),
+            )
+            .await
+            .expect("the phone removes it");
+        assert_eq!(cleared["outcome"], json!("cleared"));
+        let r = p
+            .call("hylla_draft_get", json!({"request": target}))
+            .await
+            .expect("read");
+        assert_eq!(r, json!(null));
+        assert!(settings_cmds::hylla_draft_get(st(), from(&target))
+            .await
+            .expect("read")
+            .is_none());
     }
 
     /// Bytes no file in these tests holds by chance.

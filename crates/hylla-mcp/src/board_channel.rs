@@ -320,6 +320,12 @@ fn due_events(
                 continue;
             }
             let card = head.node(&card_id)?;
+            // A card sent out of the person's own column reaches each reader
+            // as the line that sent it, which carries the whole card; the card
+            // itself would tell them twice.
+            if item.kind == WorkNodeKind::Card && sent_whole_to(head, &card_id, &me)? {
+                continue;
+            }
             let hidden = card.column.as_ref().is_some_and(|c| private.contains(c));
             let went_in = matches!(
                 item.change,
@@ -372,6 +378,24 @@ fn due_events(
     }
     events.sort_by(|a, b| a.order.cmp(&b.order));
     Ok(events)
+}
+
+/// Whether a line sent `card` whole, out of the person's own column, to a
+/// reader going by `me`.
+fn sent_whole_to(
+    head: &WorkHead,
+    card: &NodeId,
+    me: &impl Fn(&str) -> bool,
+) -> Result<bool, WorkError> {
+    for id in head.sources_into(card, WorkEdgeKind::On) {
+        let line = head.node(&id)?;
+        if matches!(line.change, Some(BoardChange::Moved { revealed: true, .. }))
+            && line.to.iter().any(|to| me(to))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Who last added a reader going by `me` to `card`'s own recipients, from
@@ -1800,6 +1824,81 @@ mod tests {
         let events = take(&mut watcher).await;
         let kinds: Vec<&str> = events.iter().map(|e| e.meta["kind"].as_str()).collect();
         assert_eq!(events.len(), 1, "told more than once: {kinds:?} {events:?}");
+    }
+
+    /// The person's unsent comment, naming the orchestrator, is the person's
+    /// alone (DL-738 item 1): its channel hears nothing of it, while a comment
+    /// sent beside it is heard.
+    #[tokio::test]
+    async fn an_unsent_comment_draft_reaches_no_channel() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        let declared = hylla_work::board_columns(&settings)
+            .await
+            .expect("columns")
+            .declared()
+            .expect("declared");
+        let on = work
+            .create_card(
+                NewCard {
+                    key: "plan".to_owned(),
+                    author: author("planner"),
+                    title: "Plan".to_owned(),
+                    column: "ready".to_owned(),
+                    body: "the plan".to_owned(),
+                    to: Vec::new(),
+                },
+                &declared,
+            )
+            .await
+            .expect("card");
+        let limits = hylla_work::WorkLimits::resolve(&{
+            let mut cascade = hylla_config::Cascade::new();
+            cascade.push(
+                hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML)
+                    .expect("limits definition"),
+            );
+            cascade
+        })
+        .expect("limits");
+        work.draft_save(
+            &hylla_work::DraftTarget::Comment {
+                card: on.id.clone(),
+            },
+            hylla_work::DraftText {
+                text: "not yet, orchestrator".to_owned(),
+                to: names(&["orchestrator"]),
+                links: Vec::new(),
+            },
+            None,
+            &limits,
+        )
+        .await
+        .expect("draft");
+        work.create_entry(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "sent".to_owned(),
+                author: author(hylla_work::DEVELOPER),
+                body: "this one is sent".to_owned(),
+                to: names(&["orchestrator"]),
+            },
+            &[(WorkEdgeKind::On, on.id.clone())],
+            hylla_work::EntryMeta::default(),
+        )
+        .await
+        .expect("sent comment");
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        let events = take(&mut watcher).await;
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert!(events[0].content.contains("this one is sent"), "{events:?}");
+        assert!(
+            events.iter().all(|e| !e.content.contains("not yet")),
+            "{events:?}"
+        );
     }
 
     /// A recipient added to a card later is told exactly once, by the card

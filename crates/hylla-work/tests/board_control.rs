@@ -943,7 +943,7 @@ async fn only_the_cards_maker_changes_its_title_or_text() {
             .await
             .expect_err("not the maker");
         assert!(
-            matches!(&refused, BoardControlError::NotTheAuthor { maker: m } if m == maker),
+            matches!(&refused, BoardControlError::NotTheAuthor { maker: m, .. } if m == maker),
             "{refused:?}"
         );
         assert!(
@@ -1009,7 +1009,7 @@ async fn a_new_session_under_the_makers_name_is_not_the_maker() {
         .await
         .expect_err("another session under the same name");
     assert!(
-        matches!(&refused, BoardControlError::NotTheAuthor { maker } if maker == "orchestrator"),
+        matches!(&refused, BoardControlError::NotTheAuthor { maker, .. } if maker == "orchestrator"),
         "{refused:?}"
     );
     let edited = board
@@ -2375,38 +2375,321 @@ async fn the_persons_changes_inside_a_private_column_reach_no_one() {
     }
 }
 
-/// The rule in force for agents ("Do not rewrite the developer's title/body
-/// without approval; comment instead"; only the librarian edits the almanac,
-/// whose cards the orchestrator made): an agent may change another agent's
-/// card text, never the person's.
+fn librarian() -> Author {
+    Author::new("librarian").expect("author")
+}
+
+/// A card's text is its author's, and an editor's the card itself names (the
+/// almanac cards name the librarian); everyone else comments. The author
+/// edits; the named editor edits; another agent is refused naming both, and
+/// nothing is written.
 #[tokio::test]
-async fn an_agent_edits_another_agents_card_text_but_never_the_persons() {
+async fn an_agent_edits_another_agents_card_text_only_when_the_card_names_it() {
     let s = stores().await;
     let board = Board::new(&s.work, &s.settings);
     let limits = WorkLimits::resolve(&cascade()).expect("limits");
     let almanac = card(&s, "almanac-x", "ready").await;
+    // Before the card names an editor, the librarian is refused as anyone is.
+    let refused = board
+        .edit(
+            &now(&s, &almanac).await,
+            &librarian(),
+            None,
+            Some("Boundary, rewritten".to_owned()),
+            &limits,
+        )
+        .await
+        .expect_err("named by no one yet");
+    assert!(
+        matches!(&refused, BoardControlError::NotTheAuthor { maker, editors }
+            if maker == "orchestrator" && editors.is_empty()),
+        "{refused:?}"
+    );
+    let named = board
+        .set_editors(
+            &now(&s, &almanac).await,
+            &agent(),
+            vec!["librarian".to_owned()],
+        )
+        .await
+        .expect("the author names its editor");
+    assert_eq!(named.editors, ["librarian"]);
+    let line = lines(&s, &almanac).await.pop().expect("the naming's line");
+    assert_eq!(
+        line.change,
+        Some(BoardChange::Editors {
+            added: vec!["librarian".to_owned()],
+            removed: Vec::new(),
+        })
+    );
+    assert!(line.to.is_empty(), "an agent's change reaches no one");
+    assert_eq!(
+        line.change.as_ref().map(BoardChange::action),
+        Some("editors"),
+        "the line's word for the change, as every reader acts on it"
+    );
+    assert_eq!(line.body, "librarian may edit it now.");
     let edited = board
         .edit(
             &now(&s, &almanac).await,
-            &Author::new("librarian").expect("author"),
+            &librarian(),
             None,
             Some("Boundary, rewritten by the librarian".to_owned()),
             &limits,
         )
         .await
-        .expect("an agent edits another agent's card");
+        .expect("the named editor edits");
     assert_eq!(edited.body, "Boundary, rewritten by the librarian");
+    let by_author = board
+        .edit(
+            &now(&s, &almanac).await,
+            &agent(),
+            Some("Almanac x".to_owned()),
+            None,
+            &limits,
+        )
+        .await
+        .expect("the author still edits");
+    assert_eq!(by_author.title.as_deref(), Some("Almanac x"));
+    let before = s.work.high_water().await.expect("mark before");
+    let refused = board
+        .edit(
+            &now(&s, &almanac).await,
+            &Author::new("builder").expect("author"),
+            Some("Taken over".to_owned()),
+            None,
+            &limits,
+        )
+        .await
+        .expect_err("another agent, named nowhere");
+    assert!(
+        matches!(&refused, BoardControlError::NotTheAuthor { maker, editors }
+            if maker == "orchestrator" && *editors == ["librarian"]),
+        "{refused:?}"
+    );
+    assert!(
+        refused.to_string().contains(
+            "Only orchestrator, who made this card, or librarian, whom it names to edit it, can change its title or text"
+        ),
+        "{refused}"
+    );
+    assert_eq!(s.work.high_water().await.expect("mark after"), before);
+}
+
+/// Nobody but the person edits the person's own cards: an agent is refused,
+/// and the person's card names no editor, so none can be named on it.
+#[tokio::test]
+async fn nobody_but_the_person_edits_the_persons_card() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let limits = WorkLimits::resolve(&cascade()).expect("limits");
     let persons = card_by(&s, "his", "ready", developer()).await;
+    let before = s.work.high_water().await.expect("mark before");
     let refused = board
         .edit(
             &now(&s, &persons).await,
-            &agent(),
+            &librarian(),
             Some("Taken over".to_owned()),
             None,
             &limits,
         )
         .await
         .expect_err("never the person's words");
+    assert!(
+        matches!(&refused, BoardControlError::NotTheAuthor { maker, editors }
+            if maker == hylla_work::DEVELOPER && editors.is_empty()),
+        "{refused:?}"
+    );
+    let naming = board
+        .set_editors(
+            &now(&s, &persons).await,
+            &developer(),
+            vec!["librarian".to_owned()],
+        )
+        .await
+        .expect_err("the person's card names no editor");
+    assert!(
+        matches!(&naming, BoardControlError::EditorsRefused { .. }),
+        "{naming:?}"
+    );
+    assert!(
+        naming
+            .to_string()
+            .contains("Nobody but the person edits the person's own cards"),
+        "{naming}"
+    );
+    assert_eq!(s.work.high_water().await.expect("mark after"), before);
+    assert!(now(&s, &persons).await.editors.is_empty());
+    let mine = board
+        .edit(
+            &now(&s, &persons).await,
+            &developer(),
+            Some("Still his".to_owned()),
+            None,
+            &limits,
+        )
+        .await
+        .expect("the person edits his own");
+    assert_eq!(mine.title.as_deref(), Some("Still his"));
+}
+
+/// The person's card stays the person's alone even where a row names an
+/// editor on it, as no write path does but a stored row could; and the
+/// person named on an agent's card is no editor of it either.
+#[tokio::test]
+async fn an_editor_a_row_names_on_the_persons_card_still_cannot_edit_it() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let limits = WorkLimits::resolve(&cascade()).expect("limits");
+    let declared = board_columns(&s.settings)
+        .await
+        .expect("columns")
+        .declared()
+        .expect("declared");
+    let named = |by: Author, who: &str| ChangeLine {
+        author: by,
+        body: format!("{who} may edit it now."),
+        change: BoardChange::Editors {
+            added: vec![who.to_owned()],
+            removed: Vec::new(),
+        },
+        to: Vec::new(),
+    };
+    let persons = card_by(&s, "his-named", "ready", developer()).await;
+    let persons = s
+        .work
+        .change_card(
+            &now(&s, &persons).await,
+            CardChange {
+                editors: Some(vec!["librarian".to_owned()]),
+                ..CardChange::default()
+            },
+            Vec::new(),
+            named(developer(), "librarian"),
+            &declared,
+        )
+        .await
+        .expect("a row naming an editor");
+    assert_eq!(persons.editors, ["librarian"]);
+    let theirs = card(&s, "agents-named", "ready").await;
+    let theirs = s
+        .work
+        .change_card(
+            &now(&s, &theirs).await,
+            CardChange {
+                editors: Some(vec![hylla_work::DEVELOPER.to_owned()]),
+                ..CardChange::default()
+            },
+            Vec::new(),
+            named(agent(), hylla_work::DEVELOPER),
+            &declared,
+        )
+        .await
+        .expect("a row naming the person");
+    assert_eq!(theirs.editors, [hylla_work::DEVELOPER]);
+    let before = s.work.high_water().await.expect("mark before");
+    let mut refused = Vec::new();
+    for (on, by) in [(&persons, librarian()), (&theirs, developer())] {
+        let edited = board
+            .edit(
+                &now(&s, on).await,
+                &by,
+                Some("Taken over".to_owned()),
+                None,
+                &limits,
+            )
+            .await;
+        refused.push((
+            by.as_str().to_owned(),
+            matches!(edited, Err(BoardControlError::NotTheAuthor { .. })),
+        ));
+    }
+    assert_eq!(
+        refused,
+        [
+            ("librarian".to_owned(), true),
+            (hylla_work::DEVELOPER.to_owned(), true)
+        ],
+        "each refused as not the author"
+    );
+    assert_eq!(s.work.high_water().await.expect("mark after"), before);
+}
+
+/// Only the author names a card's editors: an editor naming another, or
+/// taking itself or another off, is refused; so is anyone else, and nothing
+/// is written. The author takes an editor off, and the editor is refused
+/// after.
+#[tokio::test]
+async fn an_editor_cannot_name_further_editors() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let limits = WorkLimits::resolve(&cascade()).expect("limits");
+    let almanac = card(&s, "almanac-y", "ready").await;
+    board
+        .set_editors(
+            &now(&s, &almanac).await,
+            &agent(),
+            vec!["librarian".to_owned()],
+        )
+        .await
+        .expect("named by its author");
+    let before = s.work.high_water().await.expect("mark before");
+    for (by, editors) in [
+        (
+            librarian(),
+            vec!["librarian".to_owned(), "builder".to_owned()],
+        ),
+        (librarian(), Vec::new()),
+        (
+            Author::new("builder").expect("author"),
+            vec!["builder".to_owned()],
+        ),
+    ] {
+        let refused = board
+            .set_editors(&now(&s, &almanac).await, &by, editors)
+            .await
+            .expect_err("only the author names editors");
+        assert!(
+            matches!(&refused, BoardControlError::EditorsRefused { .. }),
+            "{}: {refused:?}",
+            by.as_str()
+        );
+        assert!(
+            refused
+                .to_string()
+                .contains("Only orchestrator, who made this card, names who may edit it"),
+            "{refused}"
+        );
+    }
+    assert_eq!(s.work.high_water().await.expect("mark after"), before);
+    assert_eq!(now(&s, &almanac).await.editors, ["librarian"]);
+    // The author names neither itself nor the person.
+    for name in ["orchestrator", hylla_work::DEVELOPER] {
+        let refused = board
+            .set_editors(&now(&s, &almanac).await, &agent(), vec![name.to_owned()])
+            .await
+            .expect_err("no editor that is the author or the person");
+        assert!(
+            matches!(&refused, BoardControlError::EditorsRefused { .. }),
+            "{name}: {refused:?}"
+        );
+    }
+    board
+        .set_editors(&now(&s, &almanac).await, &agent(), Vec::new())
+        .await
+        .expect("the author takes its editor off");
+    let line = lines(&s, &almanac).await.pop().expect("the removal's line");
+    assert_eq!(line.body, "librarian may no longer edit it.");
+    let refused = board
+        .edit(
+            &now(&s, &almanac).await,
+            &librarian(),
+            None,
+            Some("After".to_owned()),
+            &limits,
+        )
+        .await
+        .expect_err("no longer named");
     assert!(
         matches!(refused, BoardControlError::NotTheAuthor { .. }),
         "{refused:?}"
@@ -2439,4 +2722,5 @@ async fn a_sent_draft_never_reaches_a_default_the_person_did_not_pick() {
         "the board default nobody picked hears the sent draft: {:?}",
         last.to
     );
+    assert_eq!(last.to, ["planner"], "the one picked still hears it");
 }
