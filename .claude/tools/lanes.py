@@ -4731,7 +4731,9 @@ def show_queue(root=None, changes=None, out=_say):
 
     WHY every line is printed only after the state is saved: a reader that closes stdout early
     (`| head`) makes the next print raise, and a raise inside `queue_state` skips its write, so
-    the change would be lost while the screen shows it."""
+    the change would be lost while the screen shows it. The holders' lookup (`queue_holder`,
+    `lsof`) runs after the save for the same reason: its failure is said and exits non-zero, and
+    never undoes a change."""
     root = reap._root(root)
     lines = []
     with queue_state(root) as state:
@@ -4755,13 +4757,25 @@ def show_queue(root=None, changes=None, out=_say):
         for kind in ("holders", "waiters"):
             entries = queue_order(state, policy) if kind == "waiters" else state[kind]
             for position, entry in enumerate(entries, 1):
-                detail = queue_holder(root, entry) if kind == "holders" else (
+                detail = dict(entry) if kind == "holders" else (
                     f"job {entry['job']} pid {entry['pid']}")
-                lines.append(f"{kind} {position}: {detail}")
+                lines.append((f"{kind} {position}: ", detail))
         if not state["holders"] and not state["waiters"]:
             lines.append("queue empty")
+    failed = None
     for line in lines:
+        if isinstance(line, tuple):
+            head, detail = line
+            if isinstance(detail, dict):
+                try:
+                    detail = queue_holder(root, detail)
+                except LaneError as e:
+                    failed = failed or e
+                    detail = f"job {detail['job']} slot {detail['slot']} pids unknown: {e}"
+            line = head + detail
         out(line)
+    if failed:
+        raise failed
 
 
 def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,

@@ -1267,9 +1267,9 @@ def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None
 
     `leftovers` also ends what the job's ended runs left, and its build dirs' orphans
     (`_end_leftovers`). WHY opt-in, set only by the commands that release a job (`lanes.py
-    release`, `lanetest.py release`, land, the owner watch): that pass holds the run queue's lock
-    and ends processes no record names, so no library call, a test's included, reaches it by
-    default.
+    release`, `lanetest.py release`, land, the owner watch, `reap.py sweep`): that pass holds
+    the run queue's lock and ends processes no record names, so no library call, a test's
+    included, reaches it by default.
 
     `keep_sims` ends only the desktop: every recorded process outside SIM_ROLES, and the strays.
     The simulators, the SIM_ROLES processes and the test dir that records them stay, so the device

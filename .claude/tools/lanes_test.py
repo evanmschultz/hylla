@@ -4736,6 +4736,33 @@ def slots_change_is_saved_before_anything_is_printed():
             state["holders"] = []
 
 
+def slots_change_is_saved_when_the_holder_lookup_fails():
+    """A settings change is saved whatever the holder lookup does: `lsof` failing while the queue
+    lists a holder is said loudly, and the saved state still holds the new value."""
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 1000000.0}, out=lambda _: None)
+    leases = held_by(root, 1)
+    real = lanetest.LSOF
+    printed = []
+    lanetest.LSOF = "/nonexistent/lsof"
+    try:
+        _, error = attempt(lambda: lanes.show_queue(root, {"slots": 4}, out=printed.append))
+    finally:
+        lanetest.LSOF = real
+        for lease in leases:
+            lease.close()
+    with open(os.path.join(root, lanes.QUEUE_STATE)) as fh:
+        saved = json.load(fh)["settings"]["slots"]
+    with lanes.queue_state(root) as state:
+        state["holders"] = []
+    assert saved == 4, f"a failed holder lookup lost the slots change: saved {saved}, {error!r}"
+    assert isinstance(error, lanes.LaneError) and \
+        "cannot identify run queue slot holders" in str(error), \
+        f"a failed holder lookup was not said loudly: {error!r}, printed {printed}"
+    assert any('"slots": 4' in line for line in printed), \
+        f"the saved settings were not printed beside the failure: {printed}"
+
+
 def a_slow_ps_at_the_start_is_asked_again():
     """A run reads its own identity before it queues: a `ps` that times out once is load, asked
     again; one that times out every try refuses the run, loud."""
@@ -5070,6 +5097,7 @@ QUEUE_CASES = (queue_run_ends_its_own_build_dir_leftovers,
                a_run_whose_own_pid_reads_gone_fails_naming_it,
                a_slow_ps_at_the_command_record_keeps_the_runs_exit,
                slots_change_is_saved_before_anything_is_printed,
+               slots_change_is_saved_when_the_holder_lookup_fails,
                a_slow_ps_at_the_start_is_asked_again,
                a_stored_entry_from_an_older_name_rule_still_loads,
                queue_reads_the_system_without_the_callers_path,

@@ -1818,7 +1818,9 @@ def _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report, now=
     size = du(path) if os.path.isdir(path) and not os.path.islink(path) else -1
     try:
         # The listing, not the snapshot: the processes release stops held the dir a moment ago.
-        rel = lanetest.release(job, root_real, dry_run=dry_run, lsof=lsof or lsof_snapshot)
+        # The leftover pass too: the sweep is the backstop for a job killed before its release.
+        rel = lanetest.release(job, root_real, dry_run=dry_run, lsof=lsof or lsof_snapshot,
+                               leftovers=True)
     except (ReapError, lanetest.LaneTestError, OSError) as e:
         report["failed"].append((path, str(e)))
         return

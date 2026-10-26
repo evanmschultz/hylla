@@ -1166,6 +1166,41 @@ def a_library_release_never_runs_the_leftover_pass():
         fail(f"control: `lanetest.py release` did not run the leftover pass: {calls} (exit {code})")
 
 
+def the_real_tier_never_asks_for_the_leftover_pass():
+    """lanes_declare_test's real tier releases its holder on the real scratch root
+    (`real_desktops`), and lanes_pair_test reaches that tier only through it. Neither file may ask
+    a release for the leftover pass: it holds the real run queue's lock and ends processes no
+    record names. Read from the suites' source, as the tier runs only beside a real build."""
+    import ast
+    here = os.path.dirname(os.path.abspath(__file__))
+    trees = {}
+    for name in ("lanes_declare_test.py", "lanes_pair_test.py"):
+        with open(os.path.join(here, name), encoding="utf-8") as fh:
+            trees[name] = ast.parse(fh.read(), name)
+        for call in (n for n in ast.walk(trees[name]) if isinstance(n, ast.Call)):
+            callee = ast.unparse(call.func)
+            for kw in call.keywords:
+                if kw.arg == "leftovers" and not (isinstance(kw.value, ast.Constant)
+                                                  and kw.value.value is False):
+                    fail(f"{name}:{call.lineno} {callee} asks for the leftover pass: "
+                         f"leftovers={ast.unparse(kw.value)}")
+                elif kw.arg is None and callee.endswith("release"):
+                    fail(f"{name}:{call.lineno} {callee} passes **{ast.unparse(kw.value)}, "
+                         "which may ask for the leftover pass")
+            if callee == "lanetest.release" and len(call.args) > 8:
+                fail(f"{name}:{call.lineno} lanetest.release passes leftovers by position")
+    # Controls: the calls this pins are where the tier makes them.
+    def calls(tree, callee):
+        return any(isinstance(n, ast.Call) and ast.unparse(n.func) == callee
+                   for n in ast.walk(tree))
+    tier = next((f for f in ast.walk(trees["lanes_declare_test.py"])
+                 if isinstance(f, ast.FunctionDef) and f.name == "real_desktops"), None)
+    if tier is None or not calls(tier, "lanetest.release"):
+        fail("control: lanes_declare_test's real_desktops no longer calls lanetest.release")
+    if not calls(trees["lanes_pair_test.py"], "dt.real_desktops"):
+        fail("control: lanes_pair_test no longer reaches the tier through dt.real_desktops")
+
+
 def only_the_commands_ask_for_the_leftover_pass():
     """Each command that releases a job asks for the leftover pass: `lanes.py release`,
     `lanetest.py release` (the owner hook's), land's release of a reaped lane's runtime, and the
@@ -1682,6 +1717,36 @@ def sweep_keeps_an_unowned_test_dir_until_idle():
              f"{rep['kept']}")
     if os.path.lexists(stale):
         fail(f"sweep kept an unowned test dir untouched past the window: {rep['kept']}")
+
+
+def sweep_runs_the_leftover_pass_for_a_dead_lane():
+    """The sweep is the backstop for a killed job, so its release of a dead lane's test runtime
+    asks for the leftover pass: an app the job's build dirs left, parented to launchd, is ended.
+    A library release does not ask (control: the same orphan survives one)."""
+    root = new_root("sweepleft")
+    repo = lane_repo()
+    queued(root)
+    lt.ensure("gone", root)
+    orphan = orphaned(lane_bundle(root, "gone"))
+    if ppid_of(orphan) != 1:
+        return fail(f"control: the orphan's parent is {ppid_of(orphan)}, not launchd")
+    lt.SIM_RUNNER = FakeSim([])
+    try:
+        lt.release("gone", root, sim_runner=FakeSim([]), lsof=lsof_now)
+        time.sleep(0.2)
+        if not alive(orphan):
+            return fail("control: a library release ended the orphan without asking for the pass")
+        lt.ensure("gone", root)
+        env = dict(os.environ, **{reap.IDLE_VAR: "0"})
+        rep = reap.sweep(root=root, repo=repo, env=env, now=4e9, lsof=lsof_now,
+                         registry=os.path.join(root, "none.json"), session_scratch=None)
+    finally:
+        lt.SIM_RUNNER = None
+    time.sleep(0.2)
+    if alive(orphan):
+        fail(f"the sweep left a dead lane's orphan running: {rep['notes']} {rep['failed']}")
+    elif not any("left by dead lane gone's runs" in n for n in rep["notes"]):
+        fail(f"the sweep ended the orphan without saying so: {rep['notes']}")
 
 
 def lane_repo(*lanes):
@@ -2432,6 +2497,7 @@ def main():
                  held_dir_kept, library_state_cleared, user_dir_state_cleared,
                  user_dirs_follow_only_the_real_library, keeper_needs_ttl,
                  sweep_releases_only_dead_lanes, sweep_keeps_an_unowned_test_dir_until_idle,
+                 sweep_runs_the_leftover_pass_for_a_dead_lane,
                  job_names_map_one_to_one, identifiers_are_exact,
                  unusable_pids_refused, truly_reused_pid_survives, library_symlinks_kept,
                  recheck_before_rmtree, ensure_refuses_existing, unrecorded_daemon_stopped,
@@ -2452,6 +2518,7 @@ def main():
                  own_wrapper_orphan_is_reported_not_ended,
                  a_library_release_never_runs_the_leftover_pass,
                  only_the_commands_ask_for_the_leftover_pass,
+                 the_real_tier_never_asks_for_the_leftover_pass,
                  a_refused_foreign_claim_stops_the_orphan_pass,
                  a_bundle_named_for_a_live_job_is_kept,
                  shared_backend_daemon_stopped, home_only_in_a_dir_minted_with_one, sweep_unmarked_leftovers, library_orphans,
