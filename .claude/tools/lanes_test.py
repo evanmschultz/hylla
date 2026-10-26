@@ -4573,33 +4573,167 @@ def slow_ps_looks_never_end_the_wait():
             f"slow look {look} is not said with its count: {said}"
 
 
-def a_waiter_ps_cannot_read_as_itself_fails_at_once():
-    """A waiting run whose own pid `ps` cannot read is a defect, not load: it fails loud at once,
-    naming its own pid, with no further look."""
+def waiting_run_with(root, job, identity, command=None, out=None):
+    """(exit, error, polls, notes) of a queued run of `command` while `identity` stands in for
+    `ps`; the queue is emptied after, whatever the run did."""
+    notes = [] if out is None else out
+    polls, real = [], lanetest.identity
+
+    def bounded(s):
+        polls.append(s)
+        if len(polls) > 200:
+            raise AssertionError(f"still waiting after {len(polls)} polls")
+
+    lanetest.identity = identity
+    try:
+        try:
+            code, error = attempt(lambda: lanes.queued_run(
+                job, command or [sys.executable, "-c", "pass"], root=root,
+                load=lambda: (0, 0, 0), sleep=bounded, out=notes.append,
+                environ={"PATH": os.environ["PATH"]}))
+        except BaseException as e:  # noqa: BLE001 - a raw raise past attempt is what is judged
+            code, error = None, e
+    finally:
+        lanetest.identity = real
+        with lanes.queue_state(root) as queue:
+            queue["waiters"] = []
+    return code, error, polls, notes
+
+
+def a_slow_ps_on_the_runs_own_pid_is_a_slow_look():
+    """The run is the only waiter, so its own pid is read first on every look. A `ps` that times
+    out on it is load, not a defect: each such look is said with its count, and the run keeps
+    waiting until `ps` answers, then is admitted."""
     root = queue_root()
+    lanes.show_queue(root, {"wait_s": None, "load_limit": 1000000.0}, out=lambda _: None)
     me, calls, real = os.getpid(), [], lanetest.identity
 
     def identity(pid):
         if pid == me:
             calls.append(pid)
-            if len(calls) > 1:
+            if 2 <= len(calls) <= 4:
                 raise lanetest.PsTimeout(f"fixture: ps of {pid} timed out")
         return real(pid)
 
-    lanetest.identity = identity
-    polls = []
-    try:
+    code, error, polls, notes = waiting_run_with(root, "headslow", identity)
+    assert error is None and code == 0, \
+        f"a slow ps on the run's own pid ended the run: {error!r} after {len(polls)} polls"
+    said = [n for n in notes if "ps timed out" in n]
+    for look in (1, 2, 3):
+        assert any(f"slow look {look} " in n and f"own pid {me}" in n for n in said), \
+            f"slow look {look} on the run's own pid is not said with its count: {said}"
+
+
+def a_run_whose_own_pid_reads_gone_fails_naming_it():
+    """A run is alive, so `ps` answering that its own pid is no process, or another process,
+    is a defect no later look answers: the run fails loud at once with a LaneError naming its
+    pid, never a bare StopIteration, and looks no more."""
+    me = os.getpid()
+    for how, answer in (("absent", None), ("changed", ("another start", "another program"))):
+        root = queue_root()
         lanes.show_queue(root, {"wait_s": None, "load_limit": 1000000.0}, out=lambda _: None)
-        _, error = attempt(lambda: lanes.queued_run(
-            "self", [sys.executable, "-c", "pass"], root=root, load=lambda: (0, 0, 0),
-            sleep=polls.append, out=lambda _: None, environ={"PATH": os.environ["PATH"]}))
+        calls, real = [], lanetest.identity
+
+        def identity(pid, answer=answer, calls=calls, real=real):
+            if pid == me:
+                calls.append(pid)
+                if len(calls) >= 2:
+                    return answer
+            return real(pid)
+
+        code, error, polls, _ = waiting_run_with(root, "vanish", identity)
+        assert isinstance(error, lanes.LaneError) and str(me) in str(error), \
+            f"own pid read {how}: not a LaneError naming pid {me}: " \
+            f"{type(error).__name__}: {error!r} (exit {code})"
+        assert not polls, f"own pid read {how}: the run looked again {len(polls)} times"
+
+
+def a_slow_ps_at_the_command_record_keeps_the_runs_exit():
+    """Once admitted, the run reads its command's pid to record it for a later release. A `ps`
+    that times out there must not fail the run while its command runs on holding the slot: the
+    run waits for the command, returns and records its exit, and the slot is free after."""
+    root = queue_root()
+    lanes.show_queue(root, {"wait_s": None, "load_limit": 1000000.0}, out=lambda _: None)
+    me, admitted, hit, real = os.getpid(), [], [], lanetest.identity
+
+    class Notes(list):
+        def append(self, line):
+            if "admitted" in line:
+                admitted.append(line)
+            list.append(self, line)
+
+    def identity(pid):
+        if admitted and not hit and pid != me:
+            hit.append(pid)
+            raise lanetest.PsTimeout(f"fixture: ps of {pid} timed out")
+        return real(pid)
+
+    code, error, _, notes = waiting_run_with(
+        root, "record", identity, command=[sys.executable, "-c",
+                                           "import time; time.sleep(0.5); raise SystemExit(3)"],
+        out=Notes())
+    child = hit[0] if hit else None
+    running = child is not None and lanetest.identity(child) is not None
+    if child is not None:
+        # The command is this case's own child: wait for its sleep to end, never signal it.
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                if os.waitpid(child, os.WNOHANG)[0]:
+                    break
+            except ChildProcessError:
+                break
+            time.sleep(0.05)
+    assert hit, f"control: no ps read of the command's pid was made slow: {notes}"
+    assert error is None and code == 3, \
+        f"one slow ps at the command record failed the run: {type(error).__name__}: " \
+        f"{error!r}; its command {child} still running then: {running}"
+    with lanes.queue_history(root) as history:
+        rows = [r for r in history["rows"] if r["job"] == "record"]
+    assert rows and rows[-1]["exit"] == 3, f"the run's exit is not recorded: {rows}"
+    assert not queue_snapshot(root)["holders"], f"the slot is still held: {queue_snapshot(root)}"
+    assert any("record" in n and str(child) in n for n in notes), \
+        f"the unrecorded command pid is not said: {notes}"
+
+
+def slots_change_is_saved_before_anything_is_printed():
+    """A settings change is saved before the queue prints a line, so a reader that closes stdout
+    early (`| head`) can never lose it while the screen showed the new value."""
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 1000000.0}, out=lambda _: None)
+    leases = held_by(root, 1)
+    try:
+        printed = []
+
+        def closed(line):
+            if printed:
+                raise BrokenPipeError(32, "Broken pipe")
+            printed.append(line)
+
+        _, error = attempt(lambda: lanes.show_queue(root, {"slots": 3}, out=closed))
+        with open(os.path.join(root, lanes.QUEUE_STATE)) as fh:
+            saved = json.load(fh)["settings"]["slots"]
+        assert saved == 3, \
+            f"a closed stdout lost the slots change: saved {saved}, printed {printed}, {error!r}"
+        # The real command, its stdout a pipe nobody reads.
+        reader, writer = os.pipe()
+        os.close(reader)
+        try:
+            ran = subprocess.run([sys.executable, "-B", os.path.join(TOOLS, "lanes.py"), "queue",
+                                  "--slots", "4"], env={**os.environ, reap.SCRATCH_VAR: root},
+                                 stdout=writer, stderr=subprocess.PIPE, text=True, timeout=120)
+        finally:
+            os.close(writer)
+        with open(os.path.join(root, lanes.QUEUE_STATE)) as fh:
+            saved = json.load(fh)["settings"]["slots"]
+        assert saved == 4, \
+            f"`queue --slots 4` with a closed stdout saved {saved} (exit {ran.returncode}): " \
+            f"{ran.stderr[-400:]}"
     finally:
-        lanetest.identity = real
-        with lanes.queue_state(root) as queue:
-            queue["waiters"] = []
-    assert isinstance(error, lanes.LaneError) and f"own pid {me}" in str(error), \
-        f"a run ps cannot read as itself did not fail loud naming its own pid: {error!r}"
-    assert not polls, f"a run ps cannot read as itself looked again {len(polls)} times"
+        for lease in leases:
+            lease.close()
+        with lanes.queue_state(root) as state:
+            state["holders"] = []
 
 
 def a_slow_ps_at_the_start_is_asked_again():
@@ -4832,14 +4966,18 @@ def a_job_never_names_another_jobs_build_dir():
 
 
 def lanetest_release_ends_a_dead_runs_leftovers():
-    """Every release path ends a dead run's leftovers: `lanetest.release` itself, which the
-    owner hook, land and reap call, not only the `lanes.py release` command."""
+    """The leftover pass holds the run queue's lock and ends processes, so it is opt-in: a
+    library `lanetest.release` (a test's, on any root) leaves a dead run's leftover alone, and a
+    release that asks for it, as every release command does, ends it."""
     root = queue_root()
     leftover = leased_daemon(root, 0, build_dir_sleeper(root, "hooked"))
     with lanes.queue_state(root) as state:
         state["holders"] = [dead_run(root, "hooked", 0)]
     try:
         report = lanetest.release("hooked", root)
+        assert lanetest.identity(leftover) is not None, \
+            f"a library release ran the leftover pass and ended it: {report}"
+        report = lanetest.release("hooked", root, leftovers=True)
         assert lanetest.identity(leftover) is None, f"lanetest.release left it running: {report}"
         assert any(f"pid {leftover}" in k for k in report["leftovers"]["killed"]), report
     finally:
@@ -4928,7 +5066,10 @@ QUEUE_CASES = (queue_run_ends_its_own_build_dir_leftovers,
                a_ps_timeout_after_a_term_keeps_what_was_signalled,
                a_prune_reads_no_waiter_after_a_ps_timeout,
                slow_ps_looks_never_end_the_wait,
-               a_waiter_ps_cannot_read_as_itself_fails_at_once,
+               a_slow_ps_on_the_runs_own_pid_is_a_slow_look,
+               a_run_whose_own_pid_reads_gone_fails_naming_it,
+               a_slow_ps_at_the_command_record_keeps_the_runs_exit,
+               slots_change_is_saved_before_anything_is_printed,
                a_slow_ps_at_the_start_is_asked_again,
                a_stored_entry_from_an_older_name_rule_still_loads,
                queue_reads_the_system_without_the_callers_path,

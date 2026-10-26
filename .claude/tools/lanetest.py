@@ -1046,21 +1046,25 @@ def _test_bundle(exe, builds):
 
 
 def _claims_of_other_jobs(job, root):
-    """(pids, slots): every pid another job's test dir records, and every slot another job's test
-    dir holds. One that cannot be read raises: what it would name is unknown."""
-    pids, slots = set(), set()
+    """(pids, slots, jobs): every pid another job's test dir records, every slot one holds, and
+    every other job that has one. One that cannot be read, or that `refusal` refuses, raises:
+    what it would name is unknown, and ending a process another job may own is the risk."""
+    pids, slots, jobs = set(), set(), set()
     for name in sorted(os.listdir(root)):
         other = name[len(TESTDIR_PREFIX):]
         if not name.startswith(TESTDIR_PREFIX) or other == job or not valid_job(other):
             continue
         path = os.path.join(root, name)
-        if refusal(path, other, root):
-            continue
+        why = refusal(path, other, root)
+        if why:
+            raise LaneTestError(f"test dir {path} is refused ({why}), so the processes it may "
+                                "record are unknown; no orphan is judged")
         pids |= {r.get("pid") for r in records(path) if isinstance(r, dict)}
         slot = _read_slot(path)
         if slot is not None:
             slots.add(slot)
-    return pids, slots
+        jobs.add(other)
+    return pids, slots, jobs
 
 
 def _claimed_elsewhere(pid, bundle, ident, claims):
@@ -1074,13 +1078,18 @@ def _claimed_elsewhere(pid, bundle, ident, claims):
     launch whose own job's release ends it.
     WHY EVERY wrapper is left, this job's own included: a wrapper's owner cannot be proven from
     the job alone, since its records may be gone, and a wrong TERM costs more than a leftover.
-    The release names each one it leaves on its own line, so it is seen, not ended."""
-    pids, slots = claims
+    The release names each one it leaves on its own line, so it is seen, not ended.
+    WHY a per-job identifier (`app.hylla.test.<job>`) counts: it names the job it was built for,
+    and while that job's test dir lives, the launch may be that job's."""
+    pids, slots, jobs = claims
     if pid in pids:
         return "another job's test dir records this pid"
-    tail = SLOT_TAIL.fullmatch(ident[len(TEST_BUNDLE_ID_PREFIX):])
+    named = ident[len(TEST_BUNDLE_ID_PREFIX):]
+    tail = SLOT_TAIL.fullmatch(named)
     if tail and int(tail.group(1)) in slots:
         return f"its identifier {ident} is a slot another job's test dir holds"
+    if named in jobs:
+        return f"its identifier {ident} names job {named}, whose test dir lives"
     if os.path.lexists(os.path.join(bundle, "Contents", WRAPPER_MARK)):
         return ("a `focus.py open-binary` wrapper, left running, not ended: its owner cannot be "
                 "proven from this job alone, and a wrong TERM costs more than a leftover")
@@ -1173,8 +1182,8 @@ def _end_leftovers(job, root, report, dry_run, orphans):
     """What the job's ended runs left behind, ended into `report["leftovers"]`: what still holds
     a dead run's slot, then, when `orphans` and no run of the job lives, every orphan of its
     build dirs (`build_dir_orphans`), all in one hold of the queue's lock
-    (`lanes.end_dead_runs_leftovers`). Here, so every release path (the command, the owner hook,
-    land, reap, focus) does it.
+    (`lanes.end_dead_runs_leftovers`). Run only for a release that asks (`release`'s
+    `leftovers`).
 
     WHY its own section: these processes are not the job's recorded ones, so they never decide
     whether the release keeps the test dir or fails. WHY every Exception is caught, by no class:
@@ -1252,9 +1261,15 @@ SIM_ROLES = ("keeper", "viewer", "owner")
 
 
 def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None, spare=None,
-            keep_sims=False):
+            keep_sims=False, leftovers=False):
     """Kill the job's recorded processes, delete its simulators, stop what its own binaries left
     holding the test dir (`_stop_strays`), then delete the dir.
+
+    `leftovers` also ends what the job's ended runs left, and its build dirs' orphans
+    (`_end_leftovers`). WHY opt-in, set only by the commands that release a job (`lanes.py
+    release`, `lanetest.py release`, land, the owner watch): that pass holds the run queue's lock
+    and ends processes no record names, so no library call, a test's included, reaches it by
+    default.
 
     `keep_sims` ends only the desktop: every recorded process outside SIM_ROLES, and the strays.
     The simulators, the SIM_ROLES processes and the test dir that records them stay, so the device
@@ -1300,9 +1315,10 @@ def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None
     # wrapper is ended: each is left running and named (`_claimed_elsewhere`).
     absent = not os.path.lexists(path)
     unproven = any(label.startswith("pid ") for label, _ in report["kept"])
-    _end_leftovers(job, root, report, dry_run,
-                   orphans=(minted or absent) and not report["failed"] and not unproven
-                   and not keep_sims)
+    if leftovers:
+        _end_leftovers(job, root, report, dry_run,
+                       orphans=(minted or absent) and not report["failed"] and not unproven
+                       and not keep_sims)
     taken = lsof or reap.lsof_snapshot
     snapshot = taken if spare is None else (lambda: _without_pid(taken(), spare))
     if keep_sims:
@@ -1373,7 +1389,8 @@ def main(argv):
                   file=sys.stderr)
             return 2
         dry = "--dry-run" in argv[2:]
-        report = release(argv[1], dry_run=dry, keep_sims="--keep-sims" in argv[2:])
+        report = release(argv[1], dry_run=dry, keep_sims="--keep-sims" in argv[2:],
+                         leftovers=True)
         print(format_release(report, dry) or f"nothing recorded for {argv[1]}")
         return 1 if report["failed"] else 0
     if argv[:1] == ["orphans"] and argv[1:] in ([], ["--execute"]):

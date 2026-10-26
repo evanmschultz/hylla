@@ -4727,7 +4727,13 @@ def queue_order(state, policy=None):
 
 
 def show_queue(root=None, changes=None, out=_say):
+    """Apply `changes` to the queue's settings and policy, then print the queue.
+
+    WHY every line is printed only after the state is saved: a reader that closes stdout early
+    (`| head`) makes the next print raise, and a raise inside `queue_state` skips its write, so
+    the change would be lost while the screen shows it."""
     root = reap._root(root)
+    lines = []
     with queue_state(root) as state:
         queue_prune(state, root)
         changes = dict(changes or {})
@@ -4743,17 +4749,19 @@ def show_queue(root=None, changes=None, out=_say):
             policy["no_deadline"] = no_deadline
             write_queue_policy(root, policy)
         state["settings"] = settings
-        out("queue settings: " + json.dumps(settings, sort_keys=True))
-        out("queue policy: " + json.dumps(policy, sort_keys=True))
-        out("Old runners ignore policy: FIFO and captured finite deadline remain in force.")
+        lines.append("queue settings: " + json.dumps(settings, sort_keys=True))
+        lines.append("queue policy: " + json.dumps(policy, sort_keys=True))
+        lines.append("Old runners ignore policy: FIFO and captured finite deadline remain in force.")
         for kind in ("holders", "waiters"):
             entries = queue_order(state, policy) if kind == "waiters" else state[kind]
             for position, entry in enumerate(entries, 1):
                 detail = queue_holder(root, entry) if kind == "holders" else (
                     f"job {entry['job']} pid {entry['pid']}")
-                out(f"{kind} {position}: {detail}")
+                lines.append(f"{kind} {position}: {detail}")
         if not state["holders"] and not state["waiters"]:
-            out("queue empty")
+            lines.append("queue empty")
+    for line in lines:
+        out(line)
 
 
 def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
@@ -4820,11 +4828,13 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
             current_load = loads[1]
             with queue_state(root) as state:
                 unread = queue_prune(state, root)
-                # WHY loud at once: this run is alive, so a `ps` that cannot read its own pid is
-                # a defect of the reader, not load, and no later look would answer it either.
-                if unread and unread[0]["token"] == ticket["token"]:
-                    raise LaneError(f"run {job}: ps cannot read this run's own pid {pid} in the "
-                                    "queue; it stops here, before admission")
+                # WHY loud at once: this run is alive, so `ps` answering that its own pid is no
+                # process, or another one, is a defect no later look answers. A `ps` that times
+                # out on it is load: that look is slow, and the run keeps waiting.
+                if all(w["token"] != ticket["token"] for w in state["waiters"]):
+                    raise LaneError(f"run {job}: ps reads this run's own pid {pid} as absent or "
+                                    "another process; it stops here, before admission")
+                self_unread = any(w["token"] == ticket["token"] for w in unread)
                 settings["slots"] = state["settings"]["slots"]
                 settings["load_limit"] = state["settings"]["load_limit"]
                 position = next(i for i, w in enumerate(queue_order(state, queue_policy(root)), 1)
@@ -4832,7 +4842,7 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                 expired = settings["wait_s"] is not None and now - began >= settings["wait_s"]
                 at = wall()
                 gap = admit_gap_left(root, state["holders"], at)
-                if not expired and position == 1 \
+                if not expired and position == 1 and not self_unread \
                         and len(state["holders"]) < settings["slots"] \
                         and current_load < settings["load_limit"] and not gap:
                     for number in range(settings["slots"]):
@@ -4860,8 +4870,9 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
             slow_looks = slow_looks + 1 if unread else 0
             if unread:
                 jobs = ", ".join(sorted({w["job"] for w in unread}))
-                out(f"run {job}: ps timed out reading the queue's waiters (jobs {jobs}); they keep "
-                    f"their places; slow look {slow_looks} in a row, still waiting")
+                own = f", this run's own pid {pid} among them" if self_unread else ""
+                out(f"run {job}: ps timed out reading the queue's waiters (jobs {jobs}{own}); they "
+                    f"keep their places; slow look {slow_looks} in a row, still waiting")
             seen = (f"load1 {loads[0]:.2f}, load5 {loads[1]:.2f} (admission reads load5), "
                     f"limit {settings['load_limit']:g}"
                     + (f"; the newest holder started under {ADMIT_GAP_S}s ago, next admission in "
@@ -5098,9 +5109,16 @@ def _held_run(job, command, cwd, env, root, slot, row, boots, load, sleep, clock
             row.update(ended_at=_stamp(wall()), exit=f"not started: {e.strerror}")
             history_write(root, row)
             raise LaneError(f"run {job}: cannot start command ({e.strerror})") from None
-        # A release judges the run ended only once this command is gone too.
-        record_slot_command(root, row["slot"], child.pid, row["token"])
         try:
+            # A release judges the run ended only once this command is gone too.
+            # WHY a failed read here is said and the wait goes on: the command already runs and
+            # holds the slot, so failing the run would lose its exit and leave the slot held. With
+            # no record, a release takes the run as live, the safe side.
+            try:
+                record_slot_command(root, row["slot"], child.pid, row["token"])
+            except lanetest.LaneTestError as e:
+                out(f"run {job}: could not record command pid {child.pid} for slot "
+                    f"{row['slot']} ({e}); a release takes this run as live until its slot is free")
             while True:
                 peaks = (row["peak_load1"], row["peak_load5"], row["peak_procs"])
                 now_load = tuple(round(v, 2) for v in load())
@@ -5534,7 +5552,7 @@ def main(argv):
               f"{got['exe']}")
         return 0
     if args.cmd == "release":
-        report = lanetest.release(args.job, keep_sims=args.keep_sims)
+        report = lanetest.release(args.job, keep_sims=args.keep_sims, leftovers=True)
         print(lanetest.format_release(report) or f"nothing recorded for {args.job}")
         return 1 if report["failed"] else 0
     return 2

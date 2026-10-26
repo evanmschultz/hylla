@@ -961,7 +961,7 @@ def watch_cli(watch_stops, owner_for, job="dock", newer_after=None, polls=None,
             return "quit"
         return "ended"
 
-    def job_stop(job, root=None):
+    def job_stop(job, root=None, leftovers=False):
         return lambda pid, ident: releases.append(ticks["owner"]) or {
             "killed": [], "gone": [], "sims": [], "deleted": [], "kept": [], "failed": [],
             "notes": []}

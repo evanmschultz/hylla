@@ -1059,11 +1059,12 @@ def quit_with_owner(app_pid, owner_alive, runner=None, sleep=time.sleep, poll_s=
         sleep(poll_s)
 
 
-def job_stop(job, root=None):
+def job_stop(job, root=None, leftovers=False):
     """The owner watch's stop for a lane job: its owner ended, so nothing needs any of the job, and
     the whole job is released (`lanetest.release`): app, front end, watcher, the daemons its
     binaries left, its slot. The watch runs the release and is itself a record of the job, so it is
-    spared. Returns the release's report; a refusal there is in `kept` or `failed`.
+    spared. Returns the release's report; a refusal there is in `kept` or `failed`. `leftovers`
+    is `lanetest.release`'s: only the watch command asks for it.
 
     WHY a release a slow `ps` cut short is run again: it may have ended the app and stopped before
     the daemon, the simulators, the test dir and the slot. A release ends only what is still the
@@ -1072,7 +1073,7 @@ def job_stop(job, root=None):
     def stop(app_pid, ident):
         for attempt in range(1, RELEASE_TRIES + 1):
             try:
-                return lanetest.release(job, root, spare=os.getpid())
+                return lanetest.release(job, root, spare=os.getpid(), leftovers=leftovers)
             except lanetest.PsTimeout as e:
                 cut = e
                 print(f"{_stamp()} release of job {job} cut short by a slow ps (try {attempt} of "
@@ -1260,7 +1261,7 @@ def lane_env(job, extra=None, root=None):
     return {**(extra or {}), **home}, [workspace]
 
 
-def quit_with_owner_cli(app_pid, owner, job=None, root=None):
+def quit_with_owner_cli(app_pid, owner, job=None, root=None, leftovers=False):
     """The detached watch. Prints its armed line, then waits. With `job`, the owner's end releases
     the whole job (`job_stop`), also when the app had already gone: quit from the Dock or crashed
     while the owner lived, the app takes its sessions daemon with it (`lanetest.stop_strays`) and
@@ -1274,7 +1275,7 @@ def quit_with_owner_cli(app_pid, owner, job=None, root=None):
         print(quit_with_owner(app_pid, owner_alive, ready=ready), flush=True)
         return 0
     lanetest.check_job(job)
-    reports, release = [], job_stop(job, root)
+    reports, release = [], job_stop(job, root, leftovers=leftovers)
 
     def stop(pid, ident):
         reports.append(release(pid, ident))
@@ -1347,7 +1348,7 @@ def main(argv):
                         "process above this one")
     args = ap.parse_args(argv)
     if args.cmd == "quit-with-owner":
-        return quit_with_owner_cli(args.app, args.owner, args.job, args.root)
+        return quit_with_owner_cli(args.app, args.owner, args.job, args.root, leftovers=True)
     if args.cmd == "keep-parked":
         # `release` stops the watcher with SIGTERM; it holds nothing that needs closing.
         def stop(signum, frame):
