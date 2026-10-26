@@ -13,6 +13,7 @@ import io
 import json
 import os
 import plistlib
+import re
 import shlex
 import shutil
 import subprocess
@@ -1166,6 +1167,46 @@ def a_library_release_never_runs_the_leftover_pass():
         fail(f"control: `lanetest.py release` did not run the leftover pass: {calls} (exit {code})")
 
 
+RELEASE_COMMAND = re.compile(r"\b(lanes|lanetest)\.py\b.*\brelease\b")
+
+
+def leftover_pass_asks(name, tree):
+    """Each place in the parsed suite `tree` that asks, or may ask, a release for the leftover
+    pass, as one message each; [] when none does."""
+    import ast
+    found = []
+    for node in ast.walk(tree):
+        # A command release (`lanes.py release`, `lanetest.py release`) asks for the pass by
+        # default, so the word as its own argv item, or in a command line, may start one.
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) \
+                and (node.value == "release" or RELEASE_COMMAND.search(node.value)):
+            found.append(f"{name}:{node.lineno} names a command release ({node.value[:80]!r}), "
+                         "which asks for the leftover pass")
+    for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
+        callee = ast.unparse(call.func)
+        for kw in call.keywords:
+            if kw.arg == "leftovers" and not (isinstance(kw.value, ast.Constant)
+                                              and kw.value.value is False):
+                found.append(f"{name}:{call.lineno} {callee} asks for the leftover pass: "
+                             f"leftovers={ast.unparse(kw.value)}")
+            elif kw.arg is None and callee.endswith("release"):
+                found.append(f"{name}:{call.lineno} {callee} passes **{ast.unparse(kw.value)}, "
+                             "which may ask for the leftover pass")
+        # A starred tuple or list literal is counted as its items; any other starred value
+        # may be long enough to reach `leftovers`, so it fails.
+        positional = 0
+        for arg in call.args:
+            literal = isinstance(arg, ast.Starred) and isinstance(arg.value, (ast.Tuple, ast.List)) \
+                and not any(isinstance(e, ast.Starred) for e in arg.value.elts)
+            if isinstance(arg, ast.Starred) and not literal and callee.endswith("release"):
+                found.append(f"{name}:{call.lineno} {callee} passes *{ast.unparse(arg.value)}, "
+                             "which may ask for the leftover pass")
+            positional += len(arg.value.elts) if literal else 1
+        if callee == "lanetest.release" and positional > 8:
+            found.append(f"{name}:{call.lineno} lanetest.release passes leftovers by position")
+    return found
+
+
 def the_real_tier_never_asks_for_the_leftover_pass():
     """lanes_declare_test's real tier releases its holder on the real scratch root
     (`real_desktops`), and lanes_pair_test reaches that tier only through it. Neither file may ask
@@ -1177,28 +1218,27 @@ def the_real_tier_never_asks_for_the_leftover_pass():
     for name in ("lanes_declare_test.py", "lanes_pair_test.py"):
         with open(os.path.join(here, name), encoding="utf-8") as fh:
             trees[name] = ast.parse(fh.read(), name)
-        for call in (n for n in ast.walk(trees[name]) if isinstance(n, ast.Call)):
-            callee = ast.unparse(call.func)
-            for kw in call.keywords:
-                if kw.arg == "leftovers" and not (isinstance(kw.value, ast.Constant)
-                                                  and kw.value.value is False):
-                    fail(f"{name}:{call.lineno} {callee} asks for the leftover pass: "
-                         f"leftovers={ast.unparse(kw.value)}")
-                elif kw.arg is None and callee.endswith("release"):
-                    fail(f"{name}:{call.lineno} {callee} passes **{ast.unparse(kw.value)}, "
-                         "which may ask for the leftover pass")
-            # A starred tuple or list literal is counted as its items; any other starred value
-            # may be long enough to reach `leftovers`, so it fails.
-            positional = 0
-            for arg in call.args:
-                literal = isinstance(arg, ast.Starred) and isinstance(arg.value, (ast.Tuple, ast.List)) \
-                    and not any(isinstance(e, ast.Starred) for e in arg.value.elts)
-                if isinstance(arg, ast.Starred) and not literal and callee.endswith("release"):
-                    fail(f"{name}:{call.lineno} {callee} passes *{ast.unparse(arg.value)}, "
-                         "which may ask for the leftover pass")
-                positional += len(arg.value.elts) if literal else 1
-            if callee == "lanetest.release" and positional > 8:
-                fail(f"{name}:{call.lineno} lanetest.release passes leftovers by position")
+        for found in leftover_pass_asks(name, trees[name]):
+            fail(found)
+    # Controls: the guard itself finds each way in, so a weaker guard fails here, not only on a
+    # mutated copy of the suites. Each source is parsed only, never run.
+    asks = {
+        "a 9-item starred tuple": "lanetest.release(*('j', r, 1, 2, 3, 4, 5, 6, True))\n",
+        "a starred name": "lanetest.release('j', r, *args)\n",
+        "a starred call": "lanetest.release(*parts())\n",
+        "leftovers=True": "lanetest.release('j', r, leftovers=True)\n",
+        "a ** mapping": "lanetest.release('j', r, **kw)\n",
+        "a command release argv": "subprocess.run([sys.executable, LANES, 'release', job])\n",
+        "a command release line": "subprocess.run('python3 -B lanes.py release x', shell=True)\n",
+    }
+    for what, source in asks.items():
+        if not leftover_pass_asks("control", ast.parse(source)):
+            fail(f"control: the leftover-pass guard passes {what}: {source.strip()}")
+    for source in ("lanetest.release('j', r, *('a', 'b'))\n",
+                   "lanetest.release('j', r, sims=False, leftovers=False)\n"):
+        found = leftover_pass_asks("control", ast.parse(source))
+        if found:
+            fail(f"control: the leftover-pass guard refuses a safe call {source.strip()}: {found}")
     # Controls: the calls this pins are where the tier makes them.
     def calls(tree, callee):
         return any(isinstance(n, ast.Call) and ast.unparse(n.func) == callee

@@ -145,6 +145,8 @@ def _ensure_free(repo, paths, env, tmp_root, free, sweep):
         kept = "\n".join(f"  kept {p}: {why}" for p, why in report["kept"]) or "  (nothing kept)"
         notes = "".join(f"\n  NOTE {n}" for n in report["notes"])
         fails = "".join(f"\n  FAILED delete {p}: {err}" for p, err in failed)
+        fails += "".join(f"\n  FAILED leftover pass {label}: {err}"
+                         for label, err in report.get("leftover_failed", []))
         raise reap.DiskGuardError(f"{e}\nstill short after an automatic sweep that deleted "
                                   f"{len(report['deleted'])} paths{notes}{fails}\n{kept}") from None
 

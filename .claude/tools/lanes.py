@@ -4752,18 +4752,10 @@ def queue_holder(root, holder):
                                 timeout=10)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise LaneError(f"cannot identify run queue slot holders: {lanetest.LSOF}: {e}") from None
-    why = lanetest.lsof_failure(result)
-    words = result.stdout.split()
-    # WHY garbage is a failed read: `-t` prints only pids, so anything else means the output is
-    # not lsof's answer, and reading it as "no pid" would say a live holder's lease ended.
-    if not why and not all(w.isdecimal() and int(w) > 0 for w in words):
-        why = f"output is not a pid list: {result.stdout.strip()[:120]!r}"
-    # Exit 0 from `-t` promises a pid; with none listed, the answer is not lsof's.
-    if not why and result.returncode == 0 and not words:
-        why = "exited 0 but listed no pid"
+    # The orphan pass reads the same lock with the same rule, so the two never disagree.
+    pids, why = lanetest.lsof_pids(result)
     if why:
         raise LaneError(f"cannot identify run queue slot holders: {lanetest.LSOF}: {why}")
-    pids = sorted({int(w) for w in words})
     return f"job {holder['job']} slot {holder['slot']} pids " + (
         ",".join(map(str, pids)) if pids else "none (lease ended during inspection)")
 

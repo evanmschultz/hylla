@@ -4910,9 +4910,11 @@ def every_queue_line_prints_before_a_failed_lookup_is_raised():
 LSOF_FAKES = {
     # (script, what the holder line must say)
     "garbage": ("printf 'abc\\n-5\\n\\001\\n12x\\n \\n'\nexit 0\n", "not a pid list"),
+    "zero": ("echo 0\nexit 0\n", "not a pid list"),
+    "pid-plus-garbage": ("echo 4242\necho junk\nexit 0\n", "not a pid list"),
     "exit1-stderr": ("echo 'lsof: WARNING odd' >&2\nexit 1\n", "exit 1: lsof: WARNING odd"),
-    "empty-exit0": ("exit 0\n", "exited 0 but listed no pid"),
-    "empty-exit0-stderr": ("echo 'lsof: odd' >&2\nexit 0\n", "exited 0 but listed no pid"),
+    "empty-exit0": ("exit 0\n", "exited 0 but listed nothing"),
+    "empty-exit0-stderr": ("echo 'lsof: odd' >&2\nexit 0\n", "exited 0 but listed nothing"),
     "empty-with-error": ("echo 'lsof: cannot stat' >&2\nexit 2\n", "exit 2: lsof: cannot stat"),
 }
 
@@ -4920,11 +4922,26 @@ LSOF_FAKES = {
 def a_garbled_lsof_answer_says_the_read_failed():
     """`lsof` that prints garbage, exits 1 with a message, or exits 0 listing nothing has not
     said who holds a slot: the holder line says the read failed, naming lsof, never "lease
-    ended", and the failure is raised. Controls: lsof's own "nothing listed" (exit 1, no stderr)
-    is "lease ended"; the real lsof names the holder's pid."""
+    ended", and the failure is raised. The orphan pass's reader of the same lock
+    (`lanetest.lease_holders`) raises on each one too, never "no holder", so the two readers
+    agree. Controls: lsof's own "nothing listed" (exit 1, no stderr) is "lease ended" and no
+    holder; the real lsof names the holder's pid to both."""
     root = queue_root()
     lanes.show_queue(root, {"load_limit": 1000000.0}, out=lambda _: None)
     real = lanetest.LSOF
+    lock = os.path.join(root, ".hylla-run-slot-0.lock")
+
+    def leased(lsof):
+        leases = held_by(root, 1)
+        lanetest.LSOF = lsof
+        try:
+            return attempt(lambda: lanetest.lease_holders(lock))
+        finally:
+            lanetest.LSOF = real
+            for lease in leases:
+                lease.close()
+            with lanes.queue_state(root) as state:
+                state["holders"] = []
 
     def shown(lsof):
         leases = held_by(root, 1)
@@ -4955,12 +4972,66 @@ def a_garbled_lsof_answer_says_the_read_failed():
         assert "lease ended" not in lines[0], f"lsof {name}: a live holder's lease said ended: {lines}"
         assert isinstance(error, lanes.LaneError) and path in str(error), \
             f"lsof {name}: the failed read was not raised naming lsof: {error!r}"
-    lines, error = shown(fake("nothing", "exit 1\n"))
+        pids, error = leased(path)
+        assert isinstance(error, lanetest.LaneTestError) and path in str(error) \
+            and says in str(error), \
+            f"lsof {name}: lease_holders did not raise naming lsof and {says!r}: {pids} {error!r}"
+    nothing = fake("nothing", "exit 1\n")
+    lines, error = shown(nothing)
     assert error is None and lines and lines[0].endswith("pids none (lease ended during inspection)"), \
         f"control: lsof's own 'nothing listed' is not 'lease ended': {lines} {error!r}"
+    pids, error = leased(nothing)
+    assert error is None and pids == [], \
+        f"control: lsof's own 'nothing listed' is not 'no holder' to lease_holders: {pids} {error!r}"
     lines, error = shown(real)
     assert error is None and lines and lines[0].endswith(f"pids {os.getpid()}"), \
         f"control: the real lsof does not name the holder's pid {os.getpid()}: {lines} {error!r}"
+    pids, error = leased(real)
+    assert error is None and pids == [os.getpid()], \
+        f"control: the real lsof does not name holder {os.getpid()} to lease_holders: {pids} {error!r}"
+
+
+def a_failed_holder_lookup_never_ends_a_wait():
+    """A run waiting behind a held slot while `lsof` answers garbage keeps waiting, and its wait
+    line says the read failed ("pids unknown", naming lsof), never "lease ended": a waiting run
+    only reports its holders."""
+    root = queue_root()
+    lanes.show_queue(root, {"wait_s": None, "slots": 1, "load_limit": 1000000.0},
+                     out=lambda _: None)
+    lsof = os.path.join(BOX, "fake-lsof-wait-garbage")
+    with open(lsof, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\nprintf 'abc\\n'\nexit 0\n")
+    os.chmod(lsof, 0o755)
+
+    class Waited(Exception):
+        pass
+
+    polls, notes = [], []
+
+    def sleep(_):
+        polls.append(1)
+        if len(polls) >= 3:
+            raise Waited()
+
+    leases = held_by(root, 1)
+    real = lanetest.LSOF
+    lanetest.LSOF = lsof
+    try:
+        code, error = attempt(lambda: lanes.queued_run(
+            "waitsgarbage", [sys.executable, "-c", "pass"], root=root, load=lambda: (0, 0, 0),
+            sleep=sleep, out=notes.append, environ={"PATH": os.environ["PATH"]}))
+    finally:
+        lanetest.LSOF = real
+        for lease in leases:
+            lease.close()
+        with lanes.queue_state(root) as state:
+            state["holders"], state["waiters"] = [], []
+    assert isinstance(error, Waited) and len(polls) >= 3, \
+        f"a failed holder lookup ended the wait: {code} {error!r} after {len(polls)} poll(s)"
+    lines = [n for n in notes if "holders:" in n]
+    assert lines and all("pids unknown" in n and lsof in n and "not a pid list" in n
+                         for n in lines), f"the wait line does not say the read failed: {lines}"
+    assert not any("lease ended" in n for n in lines), f"a live holder said ended: {lines}"
 
 
 def a_slow_ps_at_the_start_is_asked_again():
@@ -5301,6 +5372,7 @@ QUEUE_CASES = (queue_run_ends_its_own_build_dir_leftovers,
                slots_change_is_saved_when_the_holder_lookup_fails,
                every_queue_line_prints_before_a_failed_lookup_is_raised,
                a_garbled_lsof_answer_says_the_read_failed,
+               a_failed_holder_lookup_never_ends_a_wait,
                a_slow_ps_at_the_start_is_asked_again,
                a_stored_entry_from_an_older_name_rule_still_loads,
                queue_reads_the_system_without_the_callers_path,

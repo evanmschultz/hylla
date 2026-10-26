@@ -934,15 +934,19 @@ def _term_all(targets, report, bound=None):
 
 
 def lease_holders(lock):
-    """The pids holding the run-slot lock file `lock` open, by `lsof -t`."""
+    """The pids holding the run-slot lock file `lock` open, by `lsof -t` (`lsof_pids`).
+
+    WHY a read that cannot say raises LaneTestError, never returns []: [] is "no holder", and a
+    live holder read as none is the lease said ended. The orphan pass then judges nothing of
+    that slot and names the failure, as it does for a refused claim."""
     try:
         result = subprocess.run([LSOF, "-t", lock], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise LaneTestError(f"cannot list the holders of {lock}: {LSOF}: {e}") from None
-    # Exit 1 is also lsof's "nothing holds it"; only a message on stderr makes it a failure.
-    if result.returncode not in (0, 1) or (result.returncode == 1 and result.stderr.strip()):
-        raise LaneTestError(f"cannot list the holders of {lock}: {result.stderr.strip()}")
-    return sorted({int(p) for p in result.stdout.split() if p.isdecimal()})
+    pids, why = lsof_pids(result)
+    if why:
+        raise LaneTestError(f"cannot list the holders of {lock}: {LSOF}: {why}")
+    return pids
 
 
 def stop_lease_leftovers(job, lock, root, report):
@@ -1188,14 +1192,39 @@ def _holds_a_lease(pid):
 
 
 def lsof_failure(result):
-    """Why a finished `lsof` run failed, or None. The one rule every lease reader shares, so no
-    two of them disagree on whether a holder is known.
+    """Why a finished `lsof` run failed, or None. Every reader of a run slot's lease uses it:
+    `_holds_a_lease` directly, `lease_holders` and `lanes.queue_holder` through `lsof_pids`. So
+    no two of them disagree on whether a holder is known.
 
     WHY exit 1 with stderr fails: exit 1 with nothing on stderr is lsof's "nothing listed";
-    with a message, lsof could not look, and "nothing listed" would be a guess."""
+    with a message, lsof could not look, and "nothing listed" would be a guess.
+    WHY exit 0 with nothing listed fails: lsof exits 0 only when it lists something, so an
+    empty answer is not lsof's."""
     if result.returncode not in (0, 1) or (result.returncode == 1 and result.stderr.strip()):
         return f"exit {result.returncode}: {result.stderr.strip() or '(no stderr)'}"
+    if result.returncode == 0 and not result.stdout.split():
+        return "exited 0 but listed nothing"
     return None
+
+
+PID_WORD = re.compile(r"[1-9][0-9]*")
+
+
+def lsof_pids(result):
+    """(pids, None) from a finished `lsof -t` run, sorted, or (None, why) when it failed
+    (`lsof_failure`) or its output is not a pid list. Exit 1 with no stderr is ([], None): no
+    holder.
+
+    WHY every word must be a positive pid: `-t` prints only pids, so anything else, a 0
+    included, means the output is not lsof's answer. Reading only the words that look like pids
+    would turn garbage into "no holder", or a pid plus garbage into that pid alone."""
+    why = lsof_failure(result)
+    if why:
+        return None, why
+    words = result.stdout.split()
+    if not all(PID_WORD.fullmatch(w) for w in words):
+        return None, f"output is not a pid list: {result.stdout.strip()[:120]!r}"
+    return sorted({int(w) for w in words}), None
 
 
 def _end_leftovers(job, root, report, dry_run, orphans):
