@@ -2279,7 +2279,7 @@ def realapp_junit(crate):
     return os.path.join(crate, "target", "nextest", "gate-flakes", "junit.xml")
 
 
-def shared_realapp_filter(argv, crate, env, filter_expr, embedded_tests, out=None):
+def shared_realapp_filter(argv, crate, env, filter_expr, embedded_tests, out=None, skip_report=None):
     """Keep every selected test except declared checks the HTTP origin cannot prove."""
     try:
         requirements = json.loads(embedded_tests)
@@ -2333,15 +2333,24 @@ def shared_realapp_filter(argv, crate, env, filter_expr, embedded_tests, out=Non
     after = selected(routed)
     if after != before - skipped:
         raise LaneError("shared real-app routing lost or added selected tests")
-    for binary, name in sorted(skipped):
-        print(f"SKIPPED {binary}::{name}: {reasons[name]}", file=out or sys.stdout, flush=True)
+    for name in sorted(set(reasons) - {name for _, name in before}):
+        print(f"WARNING embedded declaration matches no selected test: {name}",
+              file=out or sys.stdout, flush=True)
+    lines = [f"SKIPPED {binary}::{name}: {reasons[name]}" for binary, name in sorted(skipped)]
+    if skip_report is not None:
+        with open(skip_report, "w", encoding="utf-8") as report:
+            report.write("".join(f"{line}\n" for line in lines))
+    for line in lines:
+        print(line, file=out or sys.stdout, flush=True)
     print(f"shared real-app selection: {len(before)} selected = {len(after)} run + "
           f"{len(skipped)} SKIPPED", file=out or sys.stdout, flush=True)
+    if not after:
+        raise LaneError("all selected real-app tests require the embedded origin; no tests ran")
     return routed, len(after)
 
 
 def gate_tier(repo, checkout, tier, root=None, base="main", filter_expr=None, out=None,
-              command=None, embedded_tests="[]"):
+              command=None, embedded_tests="[]", skip_report=None):
     """Run the gate's `real-app` or `e2e` tier for `checkout` on `base`'s shared prebuilt binaries,
     compiling no Rust. Refuses a checkout whose Rust differs from `base`'s tip. Returns the tier's
     exit code; each run works on its own clones of the shared outputs, so a rebuild for a newer
@@ -2384,10 +2393,8 @@ def gate_tier(repo, checkout, tier, root=None, base="main", filter_expr=None, ou
             env = cargo_env(run, {"HYLLA_REALAPP_BIN": os.path.join(run, name), DEV_URL_VAR: url})
             if "--extract-overwrite" not in argv:
                 argv.insert(argv.index("--extract-to") + 2, "--extract-overwrite")
-            filter_expr, count = shared_realapp_filter(
-                argv, crate, env, filter_expr, embedded_tests, out)
-            if not count:
-                return 0
+            filter_expr, _count = shared_realapp_filter(
+                argv, crate, env, filter_expr, embedded_tests, out, skip_report)
             if command:
                 argv = [*command, "--filter", filter_expr, "--junit",
                         realapp_junit(crate), "--", *argv]
@@ -5059,6 +5066,7 @@ def main(argv):
     gt.add_argument("--checkout", required=True)
     gt.add_argument("--base", default="main")
     gt.add_argument("--filter", help="real-app: the nextest filter the recipe runs")
+    gt.add_argument("--skip-report", help="real-app: write named skips for the gate verdict")
     gt.add_argument("--embedded-tests", default="[]",
                     help="real-app: JSON test-name/reason pairs from the gate map")
     gt.add_argument("command", nargs="*", help="after `--`, the load-flake runner: e2e runs it "
@@ -5283,7 +5291,8 @@ def main(argv):
         return 0
     if args.cmd == "gate-tier":
         return gate_tier(repo, args.checkout, args.tier, base=args.base, filter_expr=args.filter,
-                         command=args.command, embedded_tests=args.embedded_tests)
+                         command=args.command, embedded_tests=args.embedded_tests,
+                         skip_report=args.skip_report)
     if args.cmd == "shared-e2e":
         print(shared_e2e(repo, base=args.base))
         return 0

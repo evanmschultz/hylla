@@ -503,6 +503,7 @@ eval "$GATE_PLAN"
 # A tier the plan does not decide RUNS: only the map skips a tier, and each skip is named. Every tier
 # that runs is listed in GATE_RAN, which a passing gate records against GATE_TREE at the end.
 GATE_RAN=""
+GATE_REALAPP_SKIP_NOTE=""
 runs() {
   local run="GATE_RUN_${1//-/_}" why="GATE_WHY_${1//-/_}"
   if [ "${!run:-1}" != 0 ]; then GATE_RAN="${GATE_RAN:+$GATE_RAN,}$1"; return 0; fi
@@ -661,9 +662,23 @@ if runs real-app; then
   # JUnit report, then re-runs only a timeout alone, twice, by its binary id and name. It is the
   # xtask the plan built in "$GATE_TARGET", so no xtask build lands in the Tauri dir.
   if [ "$GATE_BACKEND" = shared ]; then
+    GATE_REALAPP_SKIP_REPORT="$GATE_FLAKES/real-app-skipped.txt"
+    step real-app-skip-report mkdir -p "$GATE_FLAKES"
     step real-app-files env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-tier real-app --checkout . \
-      --base "$GATE_BACKEND_COMMIT" --filter "$GATE_REALAPP_FILTER" --embedded-tests "$GATE_REALAPP_EMBEDDED" \
+      --base "$GATE_BACKEND_COMMIT" --filter "$GATE_REALAPP_FILTER" --embedded-tests "$GATE_REALAPP_EMBEDDED" --skip-report "$GATE_REALAPP_SKIP_REPORT" \
       -- "$GATE_XTASK" gate-flakes real-app --run "$GATE_FLAKES" --keep-in "$GATE_ROOT"
+    if [ ! -f "$GATE_REALAPP_SKIP_REPORT" ]; then
+      GATE_FAILURES="$GATE_FAILURES\n  FAILED: missing shared real-app skip report"
+    elif [ -s "$GATE_REALAPP_SKIP_REPORT" ]; then
+      GATE_RAN=",$GATE_RAN,"
+      GATE_RAN="${GATE_RAN/,real-app,/,real-app-shared-partial,}"
+      GATE_RAN="${GATE_RAN#,}"
+      GATE_RAN="${GATE_RAN%,}"
+      while IFS= read -r skipped; do
+        GATE_SKIPS="$GATE_SKIPS\n  $skipped"
+        GATE_REALAPP_SKIP_NOTE="$GATE_REALAPP_SKIP_NOTE [$skipped]"
+      done < "$GATE_REALAPP_SKIP_REPORT"
+    fi
   else
     step real-app-files env CARGO_TARGET_DIR="$GATE_TAURI" \
       HYLLA_REALAPP_BIN="$GATE_TAURI/debug/hylla-app" "$GATE_XTASK" gate-flakes real-app \
@@ -726,7 +741,7 @@ GATE_DONE=1
 if [ -n "$GATE_FAILURES" ]; then
   printf 'GATE_RESULT: FAIL%b\n' "$GATE_FAILURES"; false
 else
-  echo "GATE_RESULT: PASS$GATE_FLAKE_NOTE"
+  echo "GATE_RESULT: PASS$GATE_FLAKE_NOTE$GATE_REALAPP_SKIP_NOTE"
 fi
 ```
 

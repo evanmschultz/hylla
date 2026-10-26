@@ -2944,6 +2944,75 @@ mod tests {
         );
         let recipe = std::fs::read_to_string(root().join("docs/constitution/gate.md")).unwrap();
         assert!(recipe.contains("--embedded-tests \"$GATE_REALAPP_EMBEDDED\""));
+        let emitted = lines
+            .iter()
+            .find(|line| line.starts_with("GATE_REALAPP_EMBEDDED="))
+            .unwrap();
+        assert!(emitted.contains("real_app_files_local_pdf_draws_in_the_embedded_desktop"));
+    }
+
+    /// Partial shared coverage must not claim the embedded checks in the verdict or stamp.
+    #[test]
+    fn shared_embedded_skips_reach_verdict_and_partial_stamp() {
+        let recipe = recipe();
+        assert!(recipe.contains("--skip-report \"$GATE_REALAPP_SKIP_REPORT\""));
+        assert!(recipe.contains("real-app-shared-partial"));
+        assert!(recipe.contains("GATE_REALAPP_SKIP_NOTE"));
+        assert!(recipe.contains("GATE_RESULT: PASS$GATE_FLAKE_NOTE$GATE_REALAPP_SKIP_NOTE"));
+        let stamp = stamp_of(&["real-app-shared-partial"]);
+        assert!(stamp.passed("real-app").is_none());
+        let accounting = recipe
+            .split_once("    if [ ! -f \"$GATE_REALAPP_SKIP_REPORT\" ]; then\n")
+            .unwrap()
+            .1
+            .split_once("\n  else\n")
+            .unwrap()
+            .0;
+        let work = tempfile::tempdir().unwrap();
+        let report = work.path().join("skips.txt");
+        std::fs::write(&report, "SKIPPED binary::pdf: embedded origin required\n").unwrap();
+        let script = format!(
+            "set -eu\nGATE_REALAPP_SKIP_REPORT={}\nGATE_RAN=lint,real-app,tests\nGATE_SKIPS=''\nGATE_FAILURES=''\nGATE_REALAPP_SKIP_NOTE=''\nif [ ! -f \"$GATE_REALAPP_SKIP_REPORT\" ]; then\n{accounting}\nprintf '%s\\n' \"$GATE_RAN\" \"$GATE_SKIPS\" \"$GATE_REALAPP_SKIP_NOTE\"",
+            sh_quote(&report.display().to_string())
+        );
+        let output = Command::new("bash").args(["-c", &script]).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(
+            text.lines().next(),
+            Some("lint,real-app-shared-partial,tests")
+        );
+        assert_eq!(
+            text.matches("SKIPPED binary::pdf: embedded origin required")
+                .count(),
+            2
+        );
+    }
+
+    /// A renamed embedded test must not leave a stale declaration that hides missing coverage.
+    #[test]
+    fn declared_embedded_tests_exist() {
+        assert!(!REAL_APP_EMBEDDED.is_empty());
+        let tests = root().join("app/src-tauri/tests");
+        for (name, _) in REAL_APP_EMBEDDED {
+            let declaration = format!("fn {name}(");
+            assert!(
+                std::fs::read_dir(&tests)
+                    .unwrap()
+                    .filter_map(Result::ok)
+                    .any(|entry| {
+                        entry.path().extension().is_some_and(|ext| ext == "rs")
+                            && std::fs::read_to_string(entry.path())
+                                .unwrap()
+                                .contains(&declaration)
+                    }),
+                "declared embedded test {name} does not exist"
+            );
+        }
     }
 
     /// DL-591 item 3 in the recipe: on a `shared` backend, real-app and e2e run through
@@ -3009,7 +3078,7 @@ mod tests {
             .1;
         for backend in ["lane", "shared"] {
             let script = format!(
-                "set -eu\nruns() {{ return 0; }}\nstep() {{ printf '%s\\n' \"$1\"; }}\nGATE_BACKEND={backend}\nGATE_TARGET=/owned/workspace\nGATE_TAURI=/owned/tauri\nGATE_XTASK=/owned/xtask\nGATE_FLAKES=/owned/flakes\nGATE_ROOT=/owned\nGATE_BACKEND_COMMIT=fixture\nGATE_REALAPP_FILTER=fixture\nGATE_REALAPP_EMBEDDED='[]'\nif [ \"$GATE_BACKEND\" = shared ]; then\n{branch}"
+                "set -eu\nruns() {{ return 0; }}\nstep() {{ printf '%s\\n' \"$1\"; }}\nGATE_BACKEND={backend}\nGATE_TARGET=/owned/workspace\nGATE_TAURI=/owned/tauri\nGATE_XTASK=/owned/xtask\nGATE_FLAKES=/owned/flakes\nGATE_ROOT=/owned\nGATE_BACKEND_COMMIT=fixture\nGATE_REALAPP_FILTER=fixture\nGATE_REALAPP_EMBEDDED='[]'\nGATE_FAILURES=''\nif [ \"$GATE_BACKEND\" = shared ]; then\n{branch}"
             );
             let output = Command::new("bash")
                 .args(["-c", &script])
