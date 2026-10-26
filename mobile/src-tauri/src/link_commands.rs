@@ -1033,7 +1033,12 @@ mod tests {
             block_on(second_link.link.next()),
             Some(Inbound::Frame(b"still the replacement".to_vec()))
         );
-        assert!(first["link_id"].is_string(), "open must name its link");
+        for opened in [&first, &second] {
+            assert!(
+                opened["link_id"].as_str().is_some_and(|id| !id.is_empty()),
+                "a successful open must return a nonempty link identity"
+            );
+        }
         assert_ne!(first["link_id"], second["link_id"]);
         invoke(
             &webview,

@@ -222,6 +222,9 @@ export function openNativeLink(path: string): WebSocketLike {
           ? (opened as Record<string, unknown>).link_id
           : undefined;
       if (typeof identity !== "string" || identity.length === 0) {
+        console.error(
+          "hylla: the native link opened without its link identity",
+        );
         fail("the native link opened without its link identity");
         return;
       }

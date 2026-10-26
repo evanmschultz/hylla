@@ -34,7 +34,9 @@ describe("the computer name kept on the phone", () => {
       ),
     ]);
     expect(observed).toBeInstanceOf(Error);
-    expect((observed as Error).message).toMatch(/name.*20|20.*name/);
+    expect((observed as Error).message).toBe(
+      "The computer did not say its name within 20 ms (the time a link check may take).",
+    );
   });
 
   it("a missing name-wait declaration does not hold setup on an unanswered name", async () => {
@@ -68,11 +70,14 @@ describe("the computer name kept on the phone", () => {
     forgetDesktopName();
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const clear = vi.spyOn(globalThis, "clearTimeout");
+    const schedule = vi.spyOn(globalThis, "setTimeout");
     const { learnComputerNameWithin } = await import("./computerName");
     expect(await learnComputerNameWithin("paired", { ok: true, ms: 20 })).toBe(
       true,
     );
-    expect(clear).toHaveBeenCalled();
+    const deadline = schedule.mock.calls.findIndex(([, ms]) => ms === 20);
+    expect(deadline).toBeGreaterThanOrEqual(0);
+    expect(clear).toHaveBeenCalledWith(schedule.mock.results[deadline].value);
     expect(log).not.toHaveBeenCalled();
   });
 

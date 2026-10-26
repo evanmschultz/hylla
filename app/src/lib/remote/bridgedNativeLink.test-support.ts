@@ -58,6 +58,9 @@ export class BridgedNativeLink {
     path: string;
     channel: { id: number };
   }): Promise<{ link_id: string; max_frame: unknown }> {
+    this.socket?.close();
+    this.socket = null;
+    this.linkId = null;
     const linkId = String(this.nextLinkId++);
     const socket = new WebSocket(`${this.url}${path}`);
     socket.binaryType = "arraybuffer";

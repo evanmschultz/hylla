@@ -97,6 +97,8 @@ export class FakeNativeLink {
             message: "the phone is locked; unlock it to reach the desktop",
           } satisfies FakeLinkError;
         }
+        this.channel = null;
+        this.linkId = null;
         if (this.refuseOpen !== null) {
           const why = this.refuseOpen;
           this.refuseOpen = null;
@@ -146,8 +148,8 @@ export class FakeNativeLink {
         return null;
       }
       case "link_close":
-        this.closes += 1;
         if ((args as { linkId: string }).linkId === this.linkId) {
+          this.closes += 1;
           this.channel = null;
           this.linkId = null;
         }

@@ -85,7 +85,7 @@ export async function learnComputerNameWithin(
   clearTimeout(timer);
   if (!answered && firstName) {
     throw new Error(
-      `The computer did not say its name within ${wait.ms} ms (${ALIVE_KEY}).`,
+      `The computer did not say its name within ${wait.ms} ms (${SETTING_WORDS[ALIVE_KEY]}).`,
     );
   }
   if (!answered) {

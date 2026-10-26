@@ -504,6 +504,7 @@ export function PhoneDesktop({
     }
     dialInFlight.current = true;
     let live = true;
+    let downHandled = false;
     let dialled: DesktopClient | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const dialStarted = Date.now();
@@ -526,7 +527,8 @@ export function PhoneDesktop({
       close: CloseInfo | undefined,
       phone?: PhoneLinkError,
     ) => {
-      if (!live) return;
+      if (!live || downHandled) return;
+      downHandled = true;
       dialInFlight.current = false;
       if (client.current === dialled) client.current = null;
       const unlocked = unlockedDuringDial.current;
@@ -704,13 +706,14 @@ export function PhoneDesktop({
       // says so, as it does after a link drops.
       if (live && dialled === null) setLinkStatus("lost");
       if (live) setBlocked(e instanceof LocalNetworkDialError);
-      return e instanceof PhoneDialError
-        ? down(message(e), e.close, e.phoneFault)
-        : down(message(e), e instanceof ConnectionError ? e.close : undefined);
+      if (e instanceof PhoneDialError) down(message(e), e.close, e.phoneFault);
+      else down(message(e), e instanceof ConnectionError ? e.close : undefined);
+      dialled?.close();
     });
     return () => {
       live = false;
       dialInFlight.current = false;
+      unlockedDuringDial.current = false;
       if (timer !== null) clearTimeout(timer);
       if (client.current === dialled) client.current = null;
       dialled?.close();

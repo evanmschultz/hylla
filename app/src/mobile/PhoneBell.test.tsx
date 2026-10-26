@@ -63,6 +63,7 @@ let toastError: ReturnType<typeof vi.spyOn>;
 let heldOpen: Promise<void> | null = null;
 let openWaiting = false;
 let onHeldOpen: (() => void) | null = null;
+let omitLinkIdentity = false;
 let channel: number | null = null;
 let channelEvents: unknown[] = [];
 
@@ -118,6 +119,7 @@ beforeEach(() => {
   heldOpen = null;
   openWaiting = false;
   onHeldOpen = null;
+  omitLinkIdentity = false;
   channel = null;
   channelEvents = [];
   const deliver = desktop.link.deliver.bind(desktop.link);
@@ -169,6 +171,10 @@ beforeEach(() => {
             live: desktop.link.live,
           });
         }
+      }
+      if (cmd === "link_open" && omitLinkIdentity) {
+        desktop.link.handle(cmd, args);
+        return { max_frame: desktop.link.maxFrame };
       }
       if (cmd === "link_open" && heldOpen !== null) {
         openWaiting = true;
@@ -304,6 +310,36 @@ describe("the phone's bell across a dropped link", { timeout: 20_000 }, () => {
     await live();
     await waitFor(() => expect(shown()).toHaveLength(2), BUSY);
     expect(toldErrors()).toEqual([]);
+  });
+
+  it("pause cancels the exact pending retry timer", async () => {
+    boot();
+    await live();
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const realTimeout = globalThis.setTimeout;
+    const schedule = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      callback: () => void,
+      ms?: number,
+      ...args: unknown[]
+    ) => {
+      if (ms === STORE[RETRY_KEYS.firstMs] && retryTimer === undefined) {
+        retryTimer = realTimeout(() => {}, 60_000);
+        return retryTimer;
+      }
+      return realTimeout(callback, ms, ...args);
+    }) as typeof setTimeout);
+    const clear = vi.spyOn(globalThis, "clearTimeout");
+    try {
+      act(() => desktop.link.end(BROKEN_PIPE));
+      await waitFor(() => expect(retryTimer).toBeDefined());
+      const pause = linkPanel()?.actions.find((item) => item.label === "Pause");
+      if (pause === undefined) throw new Error("Pause action is unavailable");
+      act(() => pause.onClick());
+      expect(clear).toHaveBeenCalledWith(retryTimer);
+    } finally {
+      if (retryTimer !== undefined) clearTimeout(retryTimer);
+      schedule.mockRestore();
+    }
   });
 
   it("a wake in the retry timer's render gap keeps the new bell link open", async () => {
@@ -566,6 +602,65 @@ describe("the phone's bell across a dropped link", { timeout: 20_000 }, () => {
     }
   });
 
+  it("pause cleanup does not lend an earlier unlock to a replacement dial", async () => {
+    let release!: () => void;
+    heldOpen = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const view = boot();
+    const pick = (label: string) => {
+      const action = linkPanel()?.actions.find((item) => item.label === label);
+      if (action === undefined)
+        throw new Error(`${label} action is unavailable`);
+      action.onClick();
+    };
+    try {
+      await waitFor(() => expect(openWaiting).toBe(true));
+      view.rerender(
+        <PhoneDesktop
+          desktop={PINNED}
+          locked={true}
+          loadApp={async () => Stub}
+        />,
+      );
+      view.rerender(
+        <PhoneDesktop
+          desktop={PINNED}
+          locked={false}
+          loadApp={async () => Stub}
+        />,
+      );
+      act(() => pick("Pause"));
+      await waitFor(() =>
+        expect(
+          linkPanel()?.actions.some((item) => item.label === "Resume"),
+        ).toBe(true),
+      );
+      heldOpen = null;
+      await act(async () => {
+        release();
+      });
+      const before = desktop.dials;
+      desktop.link.refuseOpen = {
+        kind: "locked",
+        message: "replacement refused without a new unlock",
+      };
+      act(() => pick("Resume"));
+      await waitFor(
+        () =>
+          expect(linkPanel()?.detail.join("\n")).toContain(
+            "replacement refused without a new unlock",
+          ),
+        BUSY,
+      );
+      await sleep(200);
+      expect(desktop.dials).toBe(before + 1);
+    } finally {
+      heldOpen = null;
+      release();
+    }
+  });
+
   it("unlock during a dial recovers when that old dial reports a late lock refusal", async () => {
     let release!: () => void;
     heldOpen = new Promise<void>((resolve) => {
@@ -603,6 +698,60 @@ describe("the phone's bell across a dropped link", { timeout: 20_000 }, () => {
       heldOpen = null;
       release();
     }
+  });
+
+  it("a missing native identity is refused on the band and in the log without an unscoped close", async () => {
+    omitLinkIdentity = true;
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { phoneStore } = await import("./phoneStore");
+    await phoneStore().set(RETRY_KEYS.attempts, null);
+    const view = boot();
+    await waitFor(
+      () =>
+        expect(linkPanel()?.detail.join("\n")).toContain(
+          "the native link opened without its link identity",
+        ),
+      BUSY,
+    );
+    const band = view.container.querySelector(
+      '[data-link-band][role="alert"][data-tone="error"]',
+    );
+    expect(band).not.toBeNull();
+    const detail = band?.querySelector<HTMLButtonElement>(
+      "button[aria-expanded]",
+    );
+    if (detail === undefined || detail === null)
+      throw new Error("link band detail is unavailable");
+    act(() => detail.click());
+    expect(band?.textContent).toContain(
+      "the native link opened without its link identity",
+    );
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "the native link opened without its link identity",
+      ),
+    );
+    expect(desktop.link.calls).not.toContain("link_close");
+  });
+
+  it("a first-name deadline closes its native link when no redial is declared", async () => {
+    forgetDesktopName();
+    desktop.holdName = true;
+    const { phoneStore } = await import("./phoneStore");
+    await phoneStore().set(RETRY_KEYS.attempts, null);
+    boot();
+    await waitFor(
+      () =>
+        expect(linkPanel()?.detail.join("\n")).toContain(
+          "did not say its name within",
+        ),
+      BUSY,
+    );
+    expect(desktop.dials).toBe(1);
+    expect(desktop.link.live).toBe(false);
+    expect(linkStatus()).toBe("lost");
+    await sleep(200);
+    expect(desktop.dials).toBe(1);
   });
 
   it("a hung first name lookup releases setup so a later link can recover", async () => {
