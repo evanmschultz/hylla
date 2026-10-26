@@ -776,6 +776,14 @@ impl Storage for StorageAdapter {
         self.0.get_node_at(scope, id, at).await
     }
 
+    async fn get_node_pairs(
+        &self,
+        scope: &Scope,
+        pairs: &[(NodeId, hylla_model::Snapshot)],
+    ) -> Result<Vec<Result<Node, StorageError>>, StorageError> {
+        self.0.get_node_pairs(scope, pairs).await
+    }
+
     async fn work_recipient_removals(
         &self,
         scope: &Scope,

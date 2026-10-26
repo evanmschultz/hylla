@@ -1378,13 +1378,15 @@ export function questionShown(
   question: KanbanQuestion,
   card: { title: string; body: string | null },
 ): { headline: string | null; detail: string | null } {
+  if (question.error) return { headline: null, detail: null };
   const { headline, detail } = questionText(question);
-  if (question.title === null && sameWords(question.body, card.body)) {
+  const body = card.body?.trim() ? card.body : card.title;
+  if (question.title === null && sameWords(question.body, body)) {
     return { headline: null, detail: null };
   }
   return {
     headline: sameWords(headline, card.title) ? null : headline,
-    detail: sameWords(detail, card.body) ? null : detail,
+    detail: sameWords(detail, body) ? null : detail,
   };
 }
 
@@ -1532,7 +1534,12 @@ function QuestionItem({
           : `rounded-md border px-4 py-3 ${linked || replying ? "border-primary" : ""}`
       }`}
     >
-      {headline !== null ? (
+      {question.error ? (
+        <Alert role="alert" data-tone="error">
+          <AlertDescription>{question.error}</AlertDescription>
+        </Alert>
+      ) : null}
+      {headline !== null && !question.error ? (
         // A heading of the card's own, as its sections' are: the questions
         // lead the card, under no section of their own.
         <h3 id={headingId} className="text-section break-words">
@@ -1565,7 +1572,8 @@ function QuestionItem({
         // Nothing under the line to fold: the line is only words.
         foldable={hasBody}
       >
-        Question · {open ? "Open" : "Closed"} · asked by {question.author}
+        Question · {question.error ? "Unreadable" : open ? "Open" : "Closed"} ·
+        asked by {question.author}
       </EntryHead>
       {/* Folded, as a comment is: what it asks and who asked stay. */}
       <div
@@ -3024,9 +3032,11 @@ function replyTarget(
   linked: string | null,
   sent: Readonly<Record<string, KanbanEntry>>,
 ): KanbanQuestion | null {
-  const open = (q: KanbanQuestion) => q.answers.length === 0 && !(q.id in sent);
+  const open = (q: KanbanQuestion) =>
+    !q.error && q.answers.length === 0 && !(q.id in sent);
   const takes = (q: KanbanQuestion | undefined): q is KanbanQuestion =>
     q !== undefined &&
+    !q.error &&
     (open(q) || strandedOn(q, readFieldDraft(answerDraftKey(card.id, q.id))));
   const find = (id: string) => card.questions.find((q) => q.id === id);
   const here = (on: BoxOn | null): on is BoxOn =>
@@ -3527,8 +3537,9 @@ export function KanbanCardDetail({
   };
   // Whether the card still holds a question this reader could answer.
   const answerable =
-    card?.questions.some((q) => q.answers.length === 0 && !(q.id in sent)) ??
-    false;
+    card?.questions.some(
+      (q) => !q.error && q.answers.length === 0 && !(q.id in sent),
+    ) ?? false;
   // Back on the board, as an unarchive puts it: a later leaving is told anew.
   useEffect(() => {
     if (!gone) setKeptId(null);

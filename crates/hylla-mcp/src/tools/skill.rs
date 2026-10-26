@@ -2182,6 +2182,10 @@ mod tests {
             Inherited::Refuses("node-identity-read-unsupported"),
         ),
         (
+            "get_node_pairs",
+            Inherited::Refuses("node-identity-read-unsupported"),
+        ),
+        (
             "work_card_facts",
             Inherited::Refuses("work-board-read-unsupported"),
         ),
@@ -2259,6 +2263,17 @@ mod tests {
             futures::TryStreamExt::try_collect(view.work_pending_request_ids(scope.clone(), band))
                 .await;
         let inherited = vec![
+            (
+                door(
+                    "get_node_pairs",
+                    view.get_node_pairs(
+                        &scope,
+                        &[(probe.core.id.clone(), Snapshot::committed(9).unwrap())],
+                    )
+                    .await,
+                ),
+                "node-identity-read-unsupported",
+            ),
             (
                 door(
                     "get_node_at",

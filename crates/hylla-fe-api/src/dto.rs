@@ -1388,6 +1388,9 @@ pub struct KanbanSettingsDecision {
 /// One question on a card with the answers that settle it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KanbanQuestion {
+    /// A scoped read failure; absent only when the question was read successfully.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     /// Work-graph node id, as [`CardAnswerRequest::question_id`] takes it.
     pub id: String,
     /// Who asked.

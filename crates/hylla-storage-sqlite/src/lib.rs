@@ -1850,6 +1850,21 @@ impl Storage for SqliteStorage {
             .map_err(StorageError::from)
     }
 
+    async fn get_node_pairs(
+        &self,
+        scope: &Scope,
+        pairs: &[(NodeId, Snapshot)],
+    ) -> Result<Vec<Result<Node, StorageError>>, StorageError> {
+        SqliteStorage::get_node_pairs(self, scope, pairs)
+            .await
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|row| row.map_err(StorageError::from))
+                    .collect()
+            })
+            .map_err(StorageError::from)
+    }
+
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
         Box::pin(futures::StreamExt::map(
             SqliteStorage::nodes(self, q),

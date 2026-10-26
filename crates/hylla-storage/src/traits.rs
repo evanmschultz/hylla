@@ -2747,6 +2747,16 @@ pub trait Storage: Send + Sync {
         Err(StorageError::NodeIdentityReadUnsupported)
     }
 
+    /// Reads exactly the requested identity/pin pairs, preserving input order and duplicates.
+    /// Each pair retains its own read error; a failed batch never returns partial success.
+    async fn get_node_pairs(
+        &self,
+        _scope: &Scope,
+        _pairs: &[(NodeId, Snapshot)],
+    ) -> Result<Vec<Result<Node, StorageError>>, StorageError> {
+        Err(StorageError::NodeIdentityReadUnsupported)
+    }
+
     /// Streams every node matching `q`, cursor-drained by the adapter
     /// internally — this is the DEFAULT read shape (SPEC §1.1.22 NO SILENT
     /// CAPS): a caller iterating this stream to completion sees every

@@ -43,6 +43,7 @@ import {
   keptOn,
   lostThread,
   refusalReason,
+  questionShown,
   threadIds,
   threadSummary,
 } from "./KanbanCardDetail";
@@ -881,6 +882,62 @@ describe("a card shows its header and its details once", () => {
       ],
     };
   }
+
+  it("shows an unreadable question as a named alert without substitute words", () => {
+    const card = askedInItsOwnWords();
+    Object.assign(card.questions[0], {
+      title: null,
+      body: "",
+      error: `Cannot read question ${FIRST_Q}.`,
+    });
+    renderPanel(vi.fn(), card);
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain(FIRST_Q);
+    expect(alert.textContent).not.toContain(BODY);
+    expect(screen.queryByTestId("kanban-answer-form")).toBeNull();
+  });
+
+  it("suppresses both words of an unreadable question even when stale words remain", () => {
+    const card = askedInItsOwnWords();
+    Object.assign(card.questions[0], {
+      title: "Unreadable old title",
+      body: "Unreadable old body",
+      error: "Cannot read this question.",
+    });
+    expect(questionShown(card.questions[0], card)).toEqual({
+      headline: null,
+      detail: null,
+    });
+  });
+
+  it("suppresses an untitled question whose whole body is the card body", () => {
+    const card = askedInItsOwnWords();
+    card.questions[0].title = null;
+    expect(questionShown(card.questions[0], card)).toEqual({
+      headline: null,
+      detail: null,
+    });
+  });
+
+  it("uses the title fallback for whitespace-only card bodies", () => {
+    const card = askedInItsOwnWords();
+    card.body = " \n\t ";
+    card.questions[0].body = TITLE;
+    expect(questionShown(card.questions[0], card)).toEqual({
+      headline: null,
+      detail: null,
+    });
+  });
+
+  it("draws a blank-body automatic question title once", async () => {
+    const card = askedInItsOwnWords();
+    card.body = "";
+    card.questions[0].body = TITLE;
+    renderPanel(vi.fn(), card);
+    const panel = screen.getByRole("region", { name: TITLE });
+    expect(within(panel).getAllByText(TITLE)).toHaveLength(1);
+    expect(within(panel).queryByText("Full question")).toBeNull();
+  });
 
   it("draws one header, one title and one Details", async () => {
     renderPanel(vi.fn(), askedInItsOwnWords());

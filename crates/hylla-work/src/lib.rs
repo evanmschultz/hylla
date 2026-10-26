@@ -1542,6 +1542,15 @@ pub enum WorkError {
         /// Target kind.
         to: WorkNodeKind,
     },
+    /// A reached question's prepared historical read failed.
+    #[error("cannot read question {question}: {source}")]
+    QuestionRead {
+        /// The question whose words cannot be shown.
+        question: NodeId,
+        /// The original typed read failure.
+        #[source]
+        source: std::sync::Arc<WorkError>,
+    },
     /// A stored row is not a well-formed work node or edge.
     #[error("row {id} is not a well-formed work row: {reason}")]
     Corrupt {
