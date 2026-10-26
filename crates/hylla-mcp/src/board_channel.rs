@@ -749,8 +749,9 @@ impl Watcher {
         Ok(())
     }
 
-    /// Polls until the client goes away. A closed transport is the client
-    /// leaving, which ends the serve on its own; every other failure is loud.
+    /// Polls until the transport closes, which the pinned rmcp reports only
+    /// once the session's service loop has ended; the serve then decides how
+    /// the session ended. Every other failure is loud.
     ///
     /// A change to the person's columns is sent as a changed tool list, never
     /// as a message (DL-574 item 5): the tools that take a column name them.

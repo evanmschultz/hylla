@@ -1666,6 +1666,20 @@ pub enum ServeStdioError {
     /// The declared board channel could not start or stopped with an error.
     #[error(transparent)]
     BoardChannel(#[from] board_channel::BoardChannelError),
+    /// The board channel stopped while the session still served tools. A session left with its
+    /// tools and no channel waits for board items that never come, so the serve ends instead and
+    /// the client can start it again.
+    #[error(
+        "the board channel stopped while the session still ran; the serve ends so the session can \
+         reconnect (/mcp)"
+    )]
+    ChannelStopped,
+    /// The service loop ended for a reason other than its transport closing.
+    #[error("mcp stdio server stopped without its client leaving: {reason}")]
+    Stopped {
+        /// rmcp's quit reason, as it prints.
+        reason: String,
+    },
     /// The session ended but its `audit.db` run could not be closed, so it would read as still
     /// running.
     #[error("close audit run {run_id} as `{outcome}`")]
@@ -1782,23 +1796,53 @@ async fn serve_session(server: HyllaServer) -> Result<(), ServeStdioError> {
         .await
         .map_err(|e| ServeStdioError::Initialize(Box::new(e)))?;
     let Some(watcher) = watcher else {
-        running.waiting().await?;
-        return Ok(());
+        return session_ended(running.waiting().await?);
     };
-    let mut watch = tokio::spawn(watcher.run(running.peer().clone()));
+    let watch = watcher.run(running.peer().clone());
+    supervise(running, watch).await
+}
+
+/// Serves until the session ends, with `watch` delivering its board channel alongside. A session
+/// never outlives its channel: one left with its tools and no channel would wait for board items
+/// that never come.
+async fn supervise<W>(
+    running: rmcp::service::RunningService<rmcp::RoleServer, HyllaServer>,
+    watch: W,
+) -> Result<(), ServeStdioError>
+where
+    W: std::future::Future<Output = Result<(), board_channel::BoardChannelError>> + Send + 'static,
+{
+    let stop = running.cancellation_token();
+    let mut watch = tokio::spawn(watch);
     let served = running.waiting();
     tokio::pin!(served);
     tokio::select! {
         done = &mut served => {
             watch.abort();
-            done?;
+            session_ended(done?)
         }
         stopped = &mut watch => {
             stopped??;
-            served.await?;
+            // The watcher saw its transport closed. A loop that had already ended keeps the reason
+            // it ended with; only one still serving ends as cancelled here.
+            stop.cancel();
+            match served.await? {
+                rmcp::service::QuitReason::Cancelled => Err(ServeStdioError::ChannelStopped),
+                ended => session_ended(ended),
+            }
         }
     }
-    Ok(())
+}
+
+/// A closed transport is the session's normal end; nothing else ends it cleanly.
+fn session_ended(reason: rmcp::service::QuitReason) -> Result<(), ServeStdioError> {
+    match reason {
+        rmcp::service::QuitReason::Closed => Ok(()),
+        rmcp::service::QuitReason::JoinError(source) => Err(ServeStdioError::Join(source)),
+        other => Err(ServeStdioError::Stopped {
+            reason: format!("{other:?}"),
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -4813,5 +4857,231 @@ mod tests_conformance {
             }
         );
         assert_tagged_and_leak_free("explicit @LATEST", err, "snapshot-bound-exceeded", &[]);
+    }
+}
+
+/// How a served session ends, over the pinned rmcp's real service loop and an in-process byte
+/// pipe each way, so a client can stop reading while it still holds its write end open.
+#[cfg(test)]
+mod tests_session_end {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use hylla_storage_sqlite::SqliteStorage;
+    use rmcp::RoleServer;
+    use rmcp::service::{Peer, QuitReason, RunningService, ServiceError};
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, DuplexStream};
+
+    use super::*;
+
+    /// Only a backstop for a serve that never ends; every verdict is the serve's own result.
+    const BACKSTOP: Duration = Duration::from_secs(30);
+
+    /// The client's side: what it writes is the serve's stdin, what it reads is its stdout.
+    struct Client {
+        writes: Option<DuplexStream>,
+        reads: Option<BufReader<DuplexStream>>,
+    }
+
+    impl Client {
+        async fn send(&mut self, line: &serde_json::Value) {
+            let writes = self.writes.as_mut().expect("client still writing");
+            writes
+                .write_all(format!("{line}\n").as_bytes())
+                .await
+                .expect("write to the serve");
+            writes.flush().await.expect("flush to the serve");
+        }
+
+        /// The next line the serve wrote; `None` once it closed its end.
+        async fn line(&mut self) -> Option<serde_json::Value> {
+            let mut raw = String::new();
+            let read = self
+                .reads
+                .as_mut()
+                .expect("client still reading")
+                .read_line(&mut raw)
+                .await
+                .expect("read from the serve");
+            (read > 0).then(|| serde_json::from_str(&raw).expect("a JSON-RPC line"))
+        }
+    }
+
+    async fn server() -> HyllaServer {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+    }
+
+    /// A served session past its handshake, with the client holding both ends.
+    async fn served() -> (RunningService<RoleServer, HyllaServer>, Client) {
+        use rmcp::ServiceExt as _;
+        let (client_writes, server_reads) = tokio::io::duplex(64 * 1024);
+        let (server_writes, client_reads) = tokio::io::duplex(64 * 1024);
+        let mut client = Client {
+            writes: Some(client_writes),
+            reads: Some(BufReader::new(client_reads)),
+        };
+        let server = server().await;
+        let (running, ()) = tokio::join!(server.serve((server_reads, server_writes)), async {
+            client
+                .send(&serde_json::json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {},
+                        "clientInfo": {"name": "session-end-test", "version": "0.1.0"},
+                    },
+                }))
+                .await;
+            let init = client.line().await.expect("initialize answered");
+            assert_eq!(init["id"], serde_json::json!(1), "{init}");
+            client
+                .send(&serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+                .await;
+        });
+        (running.expect("handshake"), client)
+    }
+
+    /// Sends until the transport reports itself closed, as the board watcher does.
+    async fn watch_until_closed(
+        peer: Peer<RoleServer>,
+    ) -> Result<(), board_channel::BoardChannelError> {
+        loop {
+            match peer.notify_tool_list_changed().await {
+                Ok(()) => tokio::time::sleep(Duration::from_millis(5)).await,
+                Err(ServiceError::TransportClosed) => return Ok(()),
+                Err(other) => return Err(board_channel::BoardChannelError::Send(other)),
+            }
+        }
+    }
+
+    /// The pinned rmcp's contract the session's ending rests on: a send reports the transport
+    /// closed only once the service loop has ended, whatever ended it. A failed write while the
+    /// loop runs is a different error, and the loop goes on.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rmcp_reports_a_closed_transport_only_once_its_service_loop_has_ended() {
+        // The client stops reading but keeps writing.
+        let (running, mut client) = served().await;
+        let peer = running.peer().clone();
+        drop(client.reads.take());
+        for attempt in 0..2 {
+            match peer.notify_tool_list_changed().await {
+                Err(ServiceError::TransportSend(_)) => {}
+                other => panic!("attempt {attempt}: a failed write, not {other:?}"),
+            }
+            assert!(!peer.is_transport_closed(), "attempt {attempt}");
+        }
+        // A line the serve must answer, and cannot: the loop ends with the client still writing.
+        client.send(&serde_json::json!({"jsonrpc": "2.0"})).await;
+        let quit = tokio::time::timeout(BACKSTOP, running.waiting())
+            .await
+            .expect("the loop ends")
+            .expect("join");
+        assert!(matches!(quit, QuitReason::Closed), "{quit:?}");
+        assert!(client.writes.is_some(), "the client still writes");
+        assert!(matches!(
+            peer.notify_tool_list_changed().await,
+            Err(ServiceError::TransportClosed)
+        ));
+
+        // Cancelled, with the client holding both ends.
+        let (running, client) = served().await;
+        let peer = running.peer().clone();
+        running.cancellation_token().cancel();
+        let quit = running.waiting().await.expect("join");
+        assert!(matches!(quit, QuitReason::Cancelled), "{quit:?}");
+        assert!(matches!(
+            peer.notify_tool_list_changed().await,
+            Err(ServiceError::TransportClosed)
+        ));
+        drop(client);
+
+        // The client leaves: EOF on the serve's stdin.
+        let (running, mut client) = served().await;
+        let peer = running.peer().clone();
+        drop(client.writes.take());
+        let quit = running.waiting().await.expect("join");
+        assert!(matches!(quit, QuitReason::Closed), "{quit:?}");
+        assert!(matches!(
+            peer.notify_tool_list_changed().await,
+            Err(ServiceError::TransportClosed)
+        ));
+    }
+
+    /// A watcher that reports the transport closed while the session still serves ends the serve
+    /// loudly, and the session stops answering, though its client still holds stdin open.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_channel_that_stops_while_the_session_serves_ends_the_serve_loudly() {
+        let (running, mut client) = served().await;
+        client
+            .send(&serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
+            .await;
+        let tools = client.line().await.expect("the session serves tools");
+        assert_eq!(tools["id"], serde_json::json!(2), "{tools}");
+        let ended = tokio::time::timeout(BACKSTOP, supervise(running, async { Ok(()) }))
+            .await
+            .expect("the serve kept serving with no board channel");
+        let err = ended.expect_err("a session with no channel must not end cleanly");
+        assert!(matches!(err, ServeStdioError::ChannelStopped), "{err:?}");
+        let said = err.to_string();
+        assert!(!said.contains('\n'), "one line: {said:?}");
+        assert!(said.contains("/mcp"), "names the way back: {said:?}");
+        assert_eq!(client.line().await, None, "the session's stdout stays open");
+        assert!(client.writes.is_some(), "the client still writes");
+    }
+
+    /// The client leaving ends the serve cleanly, whether the loop or the watcher sees it first.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_client_that_leaves_ends_the_serve_cleanly_whoever_sees_it_first() {
+        for round in 0..16 {
+            let (running, mut client) = served().await;
+            let watch = watch_until_closed(running.peer().clone());
+            drop(client.writes.take());
+            let ended = tokio::time::timeout(BACKSTOP, supervise(running, watch))
+                .await
+                .unwrap_or_else(|_| panic!("round {round}: the serve outlived its client"));
+            assert!(ended.is_ok(), "round {round}: {ended:?}");
+        }
+    }
+
+    /// Only a closed transport ends a session cleanly.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_a_closed_transport_ends_a_session_cleanly() {
+        assert!(session_ended(QuitReason::Closed).is_ok());
+        let cancelled = session_ended(QuitReason::Cancelled).expect_err("cancelled is not clean");
+        assert!(
+            matches!(&cancelled, ServeStdioError::Stopped { reason } if reason == "Cancelled"),
+            "{cancelled:?}"
+        );
+        let panicked = tokio::spawn(async { panic!("a send task panics") })
+            .await
+            .expect_err("the task panicked");
+        let joined =
+            session_ended(QuitReason::JoinError(panicked)).expect_err("a panic is not clean");
+        assert!(matches!(joined, ServeStdioError::Join(_)), "{joined:?}");
+    }
+
+    /// A watcher that fails ends the serve with that failure, never as a clean end.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_channel_that_fails_ends_the_serve_with_its_failure() {
+        let (running, _client) = served().await;
+        let ended = tokio::time::timeout(
+            BACKSTOP,
+            supervise(running, async {
+                Err(board_channel::BoardChannelError::NoWorkGraph)
+            }),
+        )
+        .await
+        .expect("the serve ends");
+        assert!(
+            matches!(
+                ended,
+                Err(ServeStdioError::BoardChannel(
+                    board_channel::BoardChannelError::NoWorkGraph
+                ))
+            ),
+            "{ended:?}"
+        );
     }
 }
