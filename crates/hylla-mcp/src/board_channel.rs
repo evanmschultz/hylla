@@ -179,12 +179,34 @@ pub enum BoardChannelError {
     /// Reading which columns are the person's alone failed.
     #[error("board channel could not read the declared columns: {0}")]
     Settings(#[from] hylla_settings::SettingsError),
-    /// The notification could not be written to the client.
-    #[error("board channel could not send an event: {0}")]
-    Send(#[source] ServiceError),
+    /// The notification could not be written to the client. A person reads this line, so it names
+    /// the cause once, in plain words, and the way back. The cause is held, not chained, because a
+    /// chained cause is printed again after the line, with the transport's type names.
+    #[error(
+        "board channel could not send an event: {}; the serve ends so the session can reconnect \
+         (/mcp)",
+        plain_cause(.0)
+    )]
+    Send(ServiceError),
     /// The channel is on but this serve holds no work graph to watch.
     #[error("board channel is on, but this serve has no work.db to watch")]
     NoWorkGraph,
+}
+
+/// Why a send failed, in words a person reads. A failed write carries the system's own reason;
+/// rmcp's text for it names the transport's Rust types, which tell a person nothing.
+fn plain_cause(error: &ServiceError) -> String {
+    let ServiceError::TransportSend(send) = error else {
+        return error.to_string();
+    };
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(&*send.error);
+    while let Some(current) = cause {
+        if let Some(io) = current.downcast_ref::<std::io::Error>() {
+            return io.kind().to_string();
+        }
+        cause = current.source();
+    }
+    "the client's connection refused the write".to_owned()
 }
 
 /// One event, ready to send.
@@ -2468,5 +2490,57 @@ mod tests {
             take(&mut watcher).await;
             eprintln!("BOARD_SCAN items={n} rows_read={}", watcher.rows_read());
         }
+    }
+
+    fn failed_send(error: Box<dyn std::error::Error + Send + Sync>) -> BoardChannelError {
+        BoardChannelError::Send(ServiceError::TransportSend(
+            rmcp::transport::DynamicTransportError::from_parts(
+                "rmcp::transport::async_rw::AsyncRwTransport<Stdin, Stdout>",
+                std::any::TypeId::of::<()>(),
+                error,
+            ),
+        ))
+    }
+
+    /// The line a failed send leaves names the system's reason once, wherever in the transport's
+    /// error it sits, never the transport's type names, and ends with the way back.
+    #[test]
+    fn a_failed_send_says_its_cause_once_in_plain_words() {
+        #[derive(Debug, thiserror::Error)]
+        #[error("codec::Error<io>: {0}")]
+        struct Wrapped(#[source] std::io::Error);
+
+        let hint = "; the serve ends so the session can reconnect (/mcp)";
+        let bare = failed_send(Box::new(std::io::Error::from(
+            std::io::ErrorKind::BrokenPipe,
+        )));
+        assert_eq!(
+            bare.to_string(),
+            format!("board channel could not send an event: broken pipe{hint}")
+        );
+        assert!(
+            std::error::Error::source(&bare).is_none(),
+            "a chained cause prints again"
+        );
+        let wrapped = failed_send(Box::new(Wrapped(std::io::Error::from(
+            std::io::ErrorKind::ConnectionReset,
+        ))));
+        assert_eq!(
+            wrapped.to_string(),
+            format!("board channel could not send an event: connection reset{hint}")
+        );
+        let opaque = failed_send("rmcp::Opaque<T>".into());
+        assert_eq!(
+            opaque.to_string(),
+            format!(
+                "board channel could not send an event: the client's connection refused the \
+                 write{hint}"
+            )
+        );
+        let other = BoardChannelError::Send(ServiceError::UnexpectedResponse);
+        assert_eq!(
+            other.to_string(),
+            format!("board channel could not send an event: Unexpected response type{hint}")
+        );
     }
 }

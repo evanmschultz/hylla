@@ -1133,6 +1133,63 @@ async fn a_serve_whose_transport_dies_with_stdin_open_exits_and_frees_its_name()
     again.finish();
 }
 
+/// A client that holds stdin open and sends nothing more, as an idle harness does: the serve that
+/// cannot write its channel must still exit, say why in one line, and free its name.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_client_still_sees_the_serve_end_and_its_name_freed() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+    let mut unread = Unread::spawn(&fixture.data_dir);
+    let lost = fixture.comment(CARD, "c-idle", "Idle?", &[ASKER]).await;
+    let status = unread.exit();
+    let stderr = unread.stderr();
+    assert!(!status.success(), "{stderr}");
+    let errors: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with("error: "))
+        .collect();
+    assert_eq!(errors.len(), 1, "one line says why\n{stderr}");
+    let mut again = Serve::spawn(&fixture.data_dir, true);
+    again.initialize();
+    assert_comment_event(&again.next_event(), &lost, "Idle?");
+    drop(unread);
+    again.finish();
+}
+
+/// The one line a serve that cannot write its channel leaves is for a person: plain words, the
+/// cause once, and the way back, never Rust type paths.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_serve_that_cannot_write_its_channel_says_why_in_one_plain_line() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+    let mut unread = Unread::spawn(&fixture.data_dir);
+    fixture.comment(CARD, "c-plain", "Plain?", &[ASKER]).await;
+    let status = unread.exit();
+    let stderr = unread.stderr();
+    assert!(!status.success(), "{stderr}");
+    let errors: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with("error: "))
+        .collect();
+    assert_eq!(errors.len(), 1, "one line says why\n{stderr}");
+    let line = errors[0];
+    assert!(
+        line.contains("board channel could not send an event"),
+        "{line}"
+    );
+    assert!(!line.contains("::"), "no Rust paths: {line}");
+    assert!(!line.contains('<'), "no Rust types: {line}");
+    assert_eq!(
+        line.to_lowercase().matches("broken pipe").count(),
+        1,
+        "the cause once: {line}"
+    );
+    assert!(line.ends_with("reconnect (/mcp)"), "the way back: {line}");
+    drop(unread);
+}
+
 /// No flag: the cadence row alone declares nothing and sends nothing within
 /// forty intervals of a comment the on-test sees within one or two.
 #[tokio::test(flavor = "multi_thread")]
