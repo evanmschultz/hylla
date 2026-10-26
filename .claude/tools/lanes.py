@@ -4609,10 +4609,15 @@ def queue_slot(root, slot):
     return fh
 
 
-def queue_prune(state, root, waiters=True):
+def queue_prune(state, root, waiters=True, first=None, policy=None):
     """Drop the holders whose slot is free and, with `waiters`, the waiters that are no longer the
     process that queued. Returns the waiters kept unread because `ps` timed out, the one whose
     read timed out first, then those not read after it.
+
+    The waiter whose token is `first` is read first, then the rest in queue order (`policy`).
+    WHY: a waiting run can be held back only by itself and the waiters ranked above it. Read in
+    that order, a waiter `ps` can never read stops the reading only where it ranks, so it keeps
+    its place and holds back the runs it outranks, but never a run that outranks it.
 
     WHY no waiter is read after one timeout: this runs under the queue's lock, so a `ps` that
     hangs costs one `identity` bound per prune, never one per waiter. A waiter kept unread keeps
@@ -4627,18 +4632,18 @@ def queue_prune(state, root, waiters=True):
     state["holders"] = kept
     if not waiters:
         return []
-    kept, unread = [], []
-    for waiter in state["waiters"]:
+    ranked = sorted(queue_order(state, policy), key=lambda w: w["token"] != first)
+    gone, unread = set(), []
+    for waiter in ranked:
         if unread:
             unread.append(waiter)
-        else:
-            try:
-                if lanetest.identity(waiter["pid"]) != tuple(waiter["identity"]):
-                    continue
-            except lanetest.PsTimeout:
-                unread.append(waiter)
-        kept.append(waiter)
-    state["waiters"] = kept
+            continue
+        try:
+            if lanetest.identity(waiter["pid"]) != tuple(waiter["identity"]):
+                gone.add(id(waiter))
+        except lanetest.PsTimeout:
+            unread.append(waiter)
+    state["waiters"] = [w for w in state["waiters"] if id(w) not in gone]
     return unread
 
 
@@ -4650,11 +4655,29 @@ def queue_holder(root, holder):
                                 timeout=10)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise LaneError(f"cannot identify run queue slot holders: {lanetest.LSOF}: {e}") from None
-    if result.returncode not in (0, 1):
-        raise LaneError(f"cannot identify run queue slot holders: {result.stderr.strip()}")
-    pids = sorted({int(p) for p in result.stdout.split() if p.isdecimal()})
+    why = lanetest.lsof_failure(result)
+    words = result.stdout.split()
+    # WHY garbage is a failed read: `-t` prints only pids, so anything else means the output is
+    # not lsof's answer, and reading it as "no pid" would say a live holder's lease ended.
+    if not why and not all(w.isdecimal() and int(w) > 0 for w in words):
+        why = f"output is not a pid list: {result.stdout.strip()[:120]!r}"
+    # Exit 0 from `-t` promises a pid; with none listed, the answer is not lsof's.
+    if not why and result.returncode == 0 and not words:
+        why = "exited 0 but listed no pid"
+    if why:
+        raise LaneError(f"cannot identify run queue slot holders: {lanetest.LSOF}: {why}")
+    pids = sorted({int(w) for w in words})
     return f"job {holder['job']} slot {holder['slot']} pids " + (
         ",".join(map(str, pids)) if pids else "none (lease ended during inspection)")
+
+
+def _holder_said(root, holder):
+    """`queue_holder`'s line, or the failed read said on it. WHY not raised: a waiting run only
+    reports its holders, so a failed look at them must never end its wait."""
+    try:
+        return queue_holder(root, holder)
+    except LaneError as e:
+        return f"job {holder['job']} slot {holder['slot']} pids unknown: {e}"
 
 
 def queue_settings(settings):
@@ -4841,7 +4864,8 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
             loads = tuple(load())
             current_load = loads[1]
             with queue_state(root) as state:
-                unread = queue_prune(state, root)
+                policy = queue_policy(root)
+                unread = queue_prune(state, root, first=ticket["token"], policy=policy)
                 # WHY loud at once: this run is alive, so `ps` answering that its own pid is no
                 # process, or another one, is a defect no later look answers. A `ps` that times
                 # out on it is load: that look is slow, and the run keeps waiting.
@@ -4851,7 +4875,7 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                 self_unread = any(w["token"] == ticket["token"] for w in unread)
                 settings["slots"] = state["settings"]["slots"]
                 settings["load_limit"] = state["settings"]["load_limit"]
-                position = next(i for i, w in enumerate(queue_order(state, queue_policy(root)), 1)
+                position = next(i for i, w in enumerate(queue_order(state, policy), 1)
                                 if w["token"] == ticket["token"])
                 expired = settings["wait_s"] is not None and now - began >= settings["wait_s"]
                 at = wall()
@@ -4883,16 +4907,21 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
             # runs. Only the run's own deadline ends it, and under no-deadline nothing does.
             slow_looks = slow_looks + 1 if unread else 0
             if unread:
-                jobs = ", ".join(sorted({w["job"] for w in unread}))
-                own = f", this run's own pid {pid} among them" if self_unread else ""
-                out(f"run {job}: ps timed out reading the queue's waiters (jobs {jobs}{own}); they "
-                    f"keep their places; slow look {slow_looks} in a row, still waiting")
+                # This run's own ticket is read first, so it is unread only when its own read
+                # timed out; the waiters after the one that timed out were not read at all.
+                timed_out, after = unread[0], unread[1:]
+                which = (f"this run's own pid {pid}" if self_unread else
+                         f"waiter pid {timed_out['pid']} (job {timed_out['job']})")
+                rest = (f"; {len(after)} waiter(s) after it not read (jobs "
+                        f"{', '.join(sorted({w['job'] for w in after}))})" if after else "")
+                out(f"run {job}: ps timed out reading {which}{rest}; they keep their places; "
+                    f"slow look {slow_looks} in a row, still waiting")
             seen = (f"load1 {loads[0]:.2f}, load5 {loads[1]:.2f} (admission reads load5), "
                     f"limit {settings['load_limit']:g}"
                     + (f"; the newest holder started under {ADMIT_GAP_S}s ago, next admission in "
                        f"{gap:.0f}s" if gap else ""))
             if expired or now >= next_note:
-                holders = "; ".join(queue_holder(root, h) for h in holder_rows) or "none"
+                holders = "; ".join(_holder_said(root, h) for h in holder_rows) or "none"
             if expired:
                 raise LaneError(f"run {job} waited {settings['wait_s']:g}s; holders: {holders}; "
                                 f"queue place {position}; {seen}")

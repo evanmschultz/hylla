@@ -4648,6 +4648,58 @@ def a_run_whose_own_pid_reads_gone_fails_naming_it():
         assert not polls, f"own pid read {how}: the run looked again {len(polls)} times"
 
 
+class EnoughLooks(Exception):
+    """Raised by a bounded sleep: the case has seen the looks it needs."""
+
+
+def a_run_that_outranks_an_unreadable_waiter_is_admitted():
+    """Under a priority policy, a waiter `ps` can never read (pid 7, priority 0) queued first
+    keeps its place, but it never holds back a run that outranks it (priority 10). Control: a run
+    it is not outranked by waits behind it, and the slow-look line names pid 7, never the run's
+    own pid, which `ps` read."""
+    me = os.getpid()
+
+    def stuck_first(priority):
+        root = queue_root()
+        lanes.show_queue(root, {"wait_s": None, "load_limit": 1000000.0}, out=lambda _: None)
+        if priority is not None:
+            lanes.queue_priority("outranks", priority, root, out=lambda _: None)
+        with lanes.queue_state(root) as queue:
+            queue["waiters"].append({"pid": 7, "identity": ["s", "e"], "job": "stuck",
+                                     "token": "priority-v1:stuck"})
+        return root
+
+    reads = []
+    code, error, polls, notes = waiting_run_with(stuck_first(10), "outranks", stuck_ps(reads))
+    assert reads, "control: ps of the stuck waiter was never asked"
+    assert error is None and code == 0, \
+        f"a run that outranks a waiter ps cannot read was not admitted: {error!r} after " \
+        f"{len(polls)} polls; {[n for n in notes if 'ps timed out' in n][-1:]}"
+    root, notes, polls, real = stuck_first(None), [], [], lanetest.identity
+
+    def three(s):
+        polls.append(s)
+        if len(polls) >= 3:
+            raise EnoughLooks()
+
+    lanetest.identity = stuck_ps([])
+    try:
+        code, error = attempt(lambda: lanes.queued_run(
+            "behind", [sys.executable, "-c", "pass"], root=root, load=lambda: (0, 0, 0),
+            sleep=three, out=notes.append, environ={"PATH": os.environ["PATH"]}))
+    finally:
+        lanetest.identity = real
+        with lanes.queue_state(root) as queue:
+            queue["waiters"] = []
+    said = [n for n in notes if "ps timed out" in n]
+    assert isinstance(error, EnoughLooks), \
+        f"control: a run the stuck waiter is ahead of did not wait behind it: {code} {error!r}"
+    assert said and all("pid 7" in n for n in said), \
+        f"the slow-look line does not name the waiter ps could not read, pid 7: {said}"
+    assert not any(f"own pid {me}" in n for n in said), \
+        f"the slow-look line says the run's own pid is unread, though ps read it: {said}"
+
+
 def a_slow_ps_at_the_command_record_keeps_the_runs_exit():
     """Once admitted, the run reads its command's pid to record it for a later release. A `ps`
     that times out there must not fail the run while its command runs on holding the slot: the
@@ -4761,6 +4813,93 @@ def slots_change_is_saved_when_the_holder_lookup_fails():
         f"a failed holder lookup was not said loudly: {error!r}, printed {printed}"
     assert any('"slots": 4' in line for line in printed), \
         f"the saved settings were not printed beside the failure: {printed}"
+
+
+def every_queue_line_prints_before_a_failed_lookup_is_raised():
+    """With two holders and a waiter, a holder lookup that fails is said on its own line ("pids
+    unknown: <error>"), every later holder and waiter line is still printed, and only then is the
+    failure raised, so the reader sees the whole queue beside the error."""
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 2, "load_limit": 1000000.0}, out=lambda _: None)
+    leases = held_by(root, 2)
+    with lanes.queue_state(root) as state:
+        state["waiters"].append({"pid": os.getpid(), "identity": list(lanetest.identity(os.getpid())),
+                                 "job": "waits", "token": "priority-v1:waits"})
+    real, printed = lanetest.LSOF, []
+    lanetest.LSOF = os.path.join(BOX, "no-such-lsof-lines")
+    try:
+        _, error = attempt(lambda: lanes.show_queue(root, None, out=printed.append))
+    finally:
+        lanetest.LSOF = real
+        for lease in leases:
+            lease.close()
+        with lanes.queue_state(root) as state:
+            state["holders"], state["waiters"] = [], []
+    assert isinstance(error, lanes.LaneError) and \
+        "cannot identify run queue slot holders" in str(error), \
+        f"a failed holder lookup was not raised: {error!r}, printed {printed}"
+    for slot in (0, 1):
+        assert any(line.startswith(f"holders {slot + 1}: job held-{slot} slot {slot} pids unknown: "
+                                   "cannot identify run queue slot holders") for line in printed), \
+            f"holder {slot}'s failed lookup is not said on its line: {printed}"
+    assert printed and printed[-1] == "waiters 1: job waits pid " + str(os.getpid()), \
+        f"the lines after the failed lookup were not all printed before the raise: {printed}"
+
+
+LSOF_FAKES = {
+    # (script, what the holder line must say)
+    "garbage": ("printf 'abc\\n-5\\n\\001\\n12x\\n \\n'\nexit 0\n", "not a pid list"),
+    "exit1-stderr": ("echo 'lsof: WARNING odd' >&2\nexit 1\n", "exit 1: lsof: WARNING odd"),
+    "empty-exit0": ("exit 0\n", "exited 0 but listed no pid"),
+    "empty-exit0-stderr": ("echo 'lsof: odd' >&2\nexit 0\n", "exited 0 but listed no pid"),
+    "empty-with-error": ("echo 'lsof: cannot stat' >&2\nexit 2\n", "exit 2: lsof: cannot stat"),
+}
+
+
+def a_garbled_lsof_answer_says_the_read_failed():
+    """`lsof` that prints garbage, exits 1 with a message, or exits 0 listing nothing has not
+    said who holds a slot: the holder line says the read failed, naming lsof, never "lease
+    ended", and the failure is raised. Controls: lsof's own "nothing listed" (exit 1, no stderr)
+    is "lease ended"; the real lsof names the holder's pid."""
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 1000000.0}, out=lambda _: None)
+    real = lanetest.LSOF
+
+    def shown(lsof):
+        leases = held_by(root, 1)
+        printed = []
+        lanetest.LSOF = lsof
+        try:
+            _, error = attempt(lambda: lanes.show_queue(root, None, out=printed.append))
+        finally:
+            lanetest.LSOF = real
+            for lease in leases:
+                lease.close()
+            with lanes.queue_state(root) as state:
+                state["holders"] = []
+        return [line for line in printed if line.startswith("holders ")], error
+
+    def fake(name, body):
+        path = os.path.join(BOX, f"fake-lsof-{name}")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\n" + body)
+        os.chmod(path, 0o755)
+        return path
+
+    for name, (body, says) in LSOF_FAKES.items():
+        path = fake(name, body)
+        lines, error = shown(path)
+        assert len(lines) == 1 and "pids unknown" in lines[0] and path in lines[0] \
+            and says in lines[0], f"lsof {name}: the holder line does not say the read failed: {lines}"
+        assert "lease ended" not in lines[0], f"lsof {name}: a live holder's lease said ended: {lines}"
+        assert isinstance(error, lanes.LaneError) and path in str(error), \
+            f"lsof {name}: the failed read was not raised naming lsof: {error!r}"
+    lines, error = shown(fake("nothing", "exit 1\n"))
+    assert error is None and lines and lines[0].endswith("pids none (lease ended during inspection)"), \
+        f"control: lsof's own 'nothing listed' is not 'lease ended': {lines} {error!r}"
+    lines, error = shown(real)
+    assert error is None and lines and lines[0].endswith(f"pids {os.getpid()}"), \
+        f"control: the real lsof does not name the holder's pid {os.getpid()}: {lines} {error!r}"
 
 
 def a_slow_ps_at_the_start_is_asked_again():
@@ -5095,9 +5234,12 @@ QUEUE_CASES = (queue_run_ends_its_own_build_dir_leftovers,
                slow_ps_looks_never_end_the_wait,
                a_slow_ps_on_the_runs_own_pid_is_a_slow_look,
                a_run_whose_own_pid_reads_gone_fails_naming_it,
+               a_run_that_outranks_an_unreadable_waiter_is_admitted,
                a_slow_ps_at_the_command_record_keeps_the_runs_exit,
                slots_change_is_saved_before_anything_is_printed,
                slots_change_is_saved_when_the_holder_lookup_fails,
+               every_queue_line_prints_before_a_failed_lookup_is_raised,
+               a_garbled_lsof_answer_says_the_read_failed,
                a_slow_ps_at_the_start_is_asked_again,
                a_stored_entry_from_an_older_name_rule_still_loads,
                queue_reads_the_system_without_the_callers_path,

@@ -1187,7 +1187,17 @@ def the_real_tier_never_asks_for_the_leftover_pass():
                 elif kw.arg is None and callee.endswith("release"):
                     fail(f"{name}:{call.lineno} {callee} passes **{ast.unparse(kw.value)}, "
                          "which may ask for the leftover pass")
-            if callee == "lanetest.release" and len(call.args) > 8:
+            # A starred tuple or list literal is counted as its items; any other starred value
+            # may be long enough to reach `leftovers`, so it fails.
+            positional = 0
+            for arg in call.args:
+                literal = isinstance(arg, ast.Starred) and isinstance(arg.value, (ast.Tuple, ast.List)) \
+                    and not any(isinstance(e, ast.Starred) for e in arg.value.elts)
+                if isinstance(arg, ast.Starred) and not literal and callee.endswith("release"):
+                    fail(f"{name}:{call.lineno} {callee} passes *{ast.unparse(arg.value)}, "
+                         "which may ask for the leftover pass")
+                positional += len(arg.value.elts) if literal else 1
+            if callee == "lanetest.release" and positional > 8:
                 fail(f"{name}:{call.lineno} lanetest.release passes leftovers by position")
     # Controls: the calls this pins are where the tier makes them.
     def calls(tree, callee):
@@ -1275,6 +1285,78 @@ def a_refused_foreign_claim_stops_the_orphan_pass():
         return fail(f"an orphan a refused foreign test dir records was ended: {rep}")
     if not any(other in why for _, why in rep["failed"]):
         fail(f"the refused foreign test dir that stopped the pass is not said: {rep}")
+
+
+def a_foreign_dir_with_no_job_name_stops_the_orphan_pass():
+    """A dir named like a test dir but for no valid job name (`hylla-lanetest-Bad_Name`) may
+    record a pid too: it stops the orphan pass, loud, as a refused one does. A loose
+    `<prefix><name>.log` file can record nothing, so it does not (control: that pass ends the
+    orphan)."""
+    root = new_root("noname")
+    lanes = queued(root)
+    orphan = orphaned(lane_bundle(root, "nn"))
+    loose = os.path.join(root, lt.TESTDIR_PREFIX + "nn-other-gate.log")
+    with open(loose, "w", encoding="utf-8") as fh:
+        fh.write("log\n")
+    odd = os.path.join(root, lt.TESTDIR_PREFIX + "Bad_Name")
+    os.makedirs(odd)
+    with open(os.path.join(odd, lt.PIDS), "w", encoding="utf-8") as fh:
+        json.dump([{"pid": orphan, "start": "s", "comm": "c", "role": "app"}], fh)
+    rep = lanes.end_dead_runs_leftovers("nn", root, lambda _: None, orphans=True)
+    time.sleep(0.2)
+    still = alive(orphan)
+    if not still:
+        return fail(f"an orphan a foreign dir with no job name records was ended: {rep}")
+    if not any(odd in why for _, why in rep["failed"]):
+        fail(f"the foreign dir with no job name that stopped the pass is not said: {rep}")
+    os.rename(odd, os.path.join(BOX, f"moved-{os.path.basename(root)}-Bad_Name"))
+    rep = lanes.end_dead_runs_leftovers("nn", root, lambda _: None, orphans=True)
+    time.sleep(0.2)
+    if alive(orphan):
+        os.kill(orphan, 9)
+        fail(f"control: with only a loose log left, the pass did not end the orphan: {rep}")
+
+
+def a_sweep_whose_leftover_pass_fails_exits_non_zero():
+    """The sweep is the backstop for a killed job. When a dead lane's leftover pass fails (here a
+    refused foreign claim stops it), the sweep still releases the dead lane's dir, but the failure
+    is named on a FAILED line and the sweep's exit is non-zero, never a note under exit 0."""
+    root = new_root("sweepfail")
+    repo = lane_repo("sf-other")
+    queued(root)
+    lt.ensure("sf-dead", root)
+    orphan = orphaned(lane_bundle(root, "sf-dead"))
+    other, _ = lt.ensure("sf-other", root)
+    with open(os.path.join(other, lt.PIDS), "w", encoding="utf-8") as fh:
+        json.dump([{"pid": orphan, "start": "s", "comm": "c", "role": "app"}], fh)
+    with open(os.path.join(other, lt.MARKER), "w", encoding="utf-8") as fh:
+        fh.write("someone-else\n")
+    env = dict(os.environ, **{reap.IDLE_VAR: "0"})
+    lt.SIM_RUNNER = FakeSim([])
+    try:
+        rep = reap.sweep(root=root, repo=repo, env=env, now=4e9, lsof=lsof_now,
+                         registry=os.path.join(root, "none.json"), session_scratch=None)
+    finally:
+        lt.SIM_RUNNER = None
+    time.sleep(0.2)
+    still = alive(orphan)
+    if still:
+        os.kill(orphan, 9)
+    if not still:
+        return fail(f"control: the refused claim did not keep the orphan: {rep['notes']}")
+    if rep["failed"]:
+        return fail(f"control: the sweep failed elsewhere, so its exit proves nothing: {rep['failed']}")
+    if os.path.lexists(lt.testdir("sf-dead", root)):
+        fail(f"the failed leftover pass stopped the rest of the sweep: {rep['kept']}")
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = reap._print_sweep(rep)
+    out = buf.getvalue()
+    if code == 0:
+        fail(f"a sweep whose leftover pass failed exits 0: {out}")
+    if not any(line.startswith("FAILED leftover pass") and other in line
+               for line in out.splitlines()):
+        fail(f"the failed leftover pass is not named on a FAILED line: {out}")
 
 
 def a_bundle_named_for_a_live_job_is_kept():
@@ -2520,6 +2602,8 @@ def main():
                  only_the_commands_ask_for_the_leftover_pass,
                  the_real_tier_never_asks_for_the_leftover_pass,
                  a_refused_foreign_claim_stops_the_orphan_pass,
+                 a_foreign_dir_with_no_job_name_stops_the_orphan_pass,
+                 a_sweep_whose_leftover_pass_fails_exits_non_zero,
                  a_bundle_named_for_a_live_job_is_kept,
                  shared_backend_daemon_stopped, home_only_in_a_dir_minted_with_one, sweep_unmarked_leftovers, library_orphans,
                  sweep_reports_orphans, orphans_recheck_at_delete,

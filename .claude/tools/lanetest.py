@@ -1047,14 +1047,23 @@ def _test_bundle(exe, builds):
 
 def _claims_of_other_jobs(job, root):
     """(pids, slots, jobs): every pid another job's test dir records, every slot one holds, and
-    every other job that has one. One that cannot be read, or that `refusal` refuses, raises:
-    what it would name is unknown, and ending a process another job may own is the risk."""
+    every other job that has one. One that cannot be read, that `refusal` refuses, or whose name
+    is no job name, raises: what it would name is unknown, and ending a process another job may
+    own is the risk.
+
+    WHY a plain file with no job name is passed over: records live in a dir's `pids.json`, so a
+    loose `<prefix><name>.log` can name no process."""
     pids, slots, jobs = set(), set(), set()
     for name in sorted(os.listdir(root)):
         other = name[len(TESTDIR_PREFIX):]
-        if not name.startswith(TESTDIR_PREFIX) or other == job or not valid_job(other):
+        if not name.startswith(TESTDIR_PREFIX) or other == job:
             continue
         path = os.path.join(root, name)
+        if not valid_job(other):
+            if os.path.isfile(path) and not os.path.islink(path):
+                continue
+            raise LaneTestError(f"test dir {path} has no valid job name, so the processes it may "
+                                "record are unknown; no orphan is judged")
         why = refusal(path, other, root)
         if why:
             raise LaneTestError(f"test dir {path} is refused ({why}), so the processes it may "
@@ -1171,11 +1180,22 @@ def _holds_a_lease(pid):
                                 text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise LaneTestError(f"cannot list the files of pid {pid}: {LSOF}: {e}") from None
-    # Exit 1 with nothing on stderr is lsof's "nothing listed"; anything else says it failed.
-    if result.returncode not in (0, 1) or (result.returncode == 1 and result.stderr.strip()):
-        raise LaneTestError(f"cannot list the files of pid {pid}: {result.stderr.strip()}")
+    why = lsof_failure(result)
+    if why:
+        raise LaneTestError(f"cannot list the files of pid {pid}: {why}")
     return any(line.startswith("n") and "/.hylla-run-slot-" in line
                for line in result.stdout.splitlines())
+
+
+def lsof_failure(result):
+    """Why a finished `lsof` run failed, or None. The one rule every lease reader shares, so no
+    two of them disagree on whether a holder is known.
+
+    WHY exit 1 with stderr fails: exit 1 with nothing on stderr is lsof's "nothing listed";
+    with a message, lsof could not look, and "nothing listed" would be a guess."""
+    if result.returncode not in (0, 1) or (result.returncode == 1 and result.stderr.strip()):
+        return f"exit {result.returncode}: {result.stderr.strip() or '(no stderr)'}"
+    return None
 
 
 def _end_leftovers(job, root, report, dry_run, orphans):
