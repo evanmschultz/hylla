@@ -1312,7 +1312,7 @@ test.describe("answering a board question (live devserver)", () => {
         await page.addInitScript((theme) => {
           localStorage.setItem("hylla-ui-theme-shadow", theme);
         }, mode);
-        const stamp = `${mode}-${blank ? "blank" : "body"}-${testInfo.project.name}-${Date.now().toString(36)}`;
+        const stamp = `${mode}-${blank ? "blank" : "body"}-${testInfo.project.name}-${testInfo.workerIndex}-${testInfo.repeatEachIndex}-${Date.now().toString(36)}`;
         const oldTitle = `Before editing ${stamp}`;
         const oldBody = "The first copy of the question.";
         const title = `After editing ${stamp}`;
@@ -1325,6 +1325,8 @@ test.describe("answering a board question (live devserver)", () => {
           body: oldBody,
         }) as { node_id: string };
         await page.goto(KANBAN_URL);
+        const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+        await expect(opener).toBeVisible();
         await page.evaluate(
           async ({ backend, id, title, body }) => {
             const clientModule = "/src/lib/hylla/client.ts";
@@ -1343,8 +1345,8 @@ test.describe("answering a board question (live devserver)", () => {
           },
           { backend: BACKEND_URL, id: card.node_id, title, body },
         );
+        await expect(opener).toBeVisible();
         await page.reload();
-        const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
         await expect(opener).toBeAttached();
         await opener.scrollIntoViewIfNeeded();
         await opener.click();
