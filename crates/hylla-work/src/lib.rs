@@ -2354,6 +2354,12 @@ pub async fn open_sqlite_at(
         .configure_write_contention(policy)
         .await
         .map_err(StorageError::from)?;
+    // Every board surface and agent server shares this file; under the
+    // rollback journal one long board read stalls every write to it.
+    storage
+        .use_write_ahead_log()
+        .await
+        .map_err(StorageError::from)?;
     Ok(storage)
 }
 

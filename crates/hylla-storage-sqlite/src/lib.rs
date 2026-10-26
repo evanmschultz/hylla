@@ -861,6 +861,16 @@ pub enum SqliteError {
         source: BackendError,
     },
 
+    /// SQLite kept another journal mode when asked for write-ahead logging, so
+    /// a long read on this file would still block every writer.
+    #[error("{database} refused write-ahead-log mode and kept journal mode {kept}")]
+    WriteAheadLogRefused {
+        /// The database file, or `:memory:`.
+        database: String,
+        /// The journal mode SQLite reported instead.
+        kept: String,
+    },
+
     /// A storage operation returned success while its transaction was still
     /// open. The transaction was rolled back, so nothing it wrote is stored: a
     /// caller told "done" over an uncommitted write would lose it at the next
@@ -1385,6 +1395,17 @@ impl SqliteStorage {
         policy: WriteContention,
     ) -> Result<(), SqliteError> {
         self.conn.declare_contention(policy).await
+    }
+
+    /// Puts the file in write-ahead-log mode, so a long read by one process
+    /// never stalls another's write. The mode lives in the file: every later
+    /// opener, of any build, shares it.
+    ///
+    /// # Errors
+    /// [`SqliteError::WriteAheadLogRefused`] when SQLite keeps another mode;
+    /// contention errors under the declared policy.
+    pub async fn use_write_ahead_log(&self) -> Result<(), SqliteError> {
+        self.conn.use_write_ahead_log().await
     }
 
     /// Cumulative whole-operation retry observations for reads and writes.

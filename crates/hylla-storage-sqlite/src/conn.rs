@@ -294,6 +294,32 @@ impl Conn {
         self.contention.get().copied()
     }
 
+    /// Puts the file in write-ahead-log mode, under the declared policy.
+    ///
+    /// The mode lives in the file, so every connection and process that opens
+    /// it afterwards shares it. A reader then never blocks a writer, and a
+    /// writer never blocks a reader: one long read cannot stall every other
+    /// process sharing the file.
+    ///
+    /// # Errors
+    /// [`SqliteError::WriteAheadLogRefused`] naming the mode SQLite kept, for
+    /// a database that cannot take the mode (an in-memory one); contention
+    /// errors as [`with_conn`](Self::with_conn).
+    pub(crate) async fn use_write_ahead_log(&self) -> Result<(), SqliteError> {
+        let mode: String = self
+            .with_conn(
+                |conn| Ok(conn.query_row("PRAGMA journal_mode = WAL", (), |row| row.get(0))?),
+            )
+            .await?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err(SqliteError::WriteAheadLogRefused {
+                database: self.database.to_string(),
+                kept: mode,
+            });
+        }
+        Ok(())
+    }
+
     /// Latches the DECLARED policy and sets the connection's lock wait from
     /// it. The same policy again is idempotent.
     ///
