@@ -32,8 +32,8 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use hylla_llm::EmbedOutcome;
 use hylla_model::{
-    ArtifactRef, BaseScale, EmbeddingFacet, MatchTier, NodeId, PositiveWeight, SearchHit,
-    SearchQuery, Snapshot, SnapshotPredicate, UnitWeight, VectorSearchMode,
+    ArtifactRef, BaseScale, Cursor, EmbeddingFacet, MatchTier, NodeId, PositiveWeight, Scope,
+    SearchHit, SearchQuery, Snapshot, SnapshotPredicate, UnitWeight, VectorSearchMode,
 };
 use hylla_search::Normalized;
 use hylla_settings::SettingsDb;
@@ -308,6 +308,27 @@ pub struct BoardSearchPage {
 }
 
 const CURSOR_PREFIX: &str = "board-search";
+
+/// Keyword hits read per index page. The drain reads every page, and each page
+/// re-runs the whole match, so a small page makes the drain quadratic.
+const KEYWORD_DRAIN_PAGE_ROWS: NonZeroU32 = NonZeroU32::new(4096).expect("4096 is not zero");
+
+/// One page of the keyword drain, at the pinned write.
+fn keyword_drain_query(
+    sent: &str,
+    scope: &Scope,
+    at: Snapshot,
+    after: Option<Cursor>,
+) -> SearchQuery {
+    SearchQuery {
+        query: sent.to_owned(),
+        scope: Some(scope.clone()),
+        snapshot: Some(SnapshotPredicate::At(at)),
+        after,
+        page_rows: Some(KEYWORD_DRAIN_PAGE_ROWS),
+        ..SearchQuery::default()
+    }
+}
 
 fn cursor(at: Snapshot, offset: usize) -> String {
     format!("{CURSOR_PREFIX}:{}:{offset}", at.value())
@@ -830,13 +851,7 @@ impl WorkGraph {
         loop {
             let page = hylla_search::search(
                 self.storage.as_ref(),
-                SearchQuery {
-                    query: sent.clone(),
-                    scope: Some(self.scope.clone()),
-                    snapshot: Some(SnapshotPredicate::At(head.at())),
-                    after,
-                    ..SearchQuery::default()
-                },
+                keyword_drain_query(&sent, &self.scope, head.at(), after),
             )
             .await?;
             report.keyword_hits_read += page.items.len();
@@ -1156,6 +1171,22 @@ mod tests {
                 .to_vec()
         );
         assert!(words(" -- !! ").is_empty());
+    }
+
+    /// Each keyword page re-runs the whole match, so a 20-row default page
+    /// makes the drain quadratic; the drain must ask for its wide page.
+    #[test]
+    fn the_keyword_drain_asks_for_its_wide_page_at_the_pinned_write() {
+        let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("artifact"));
+        let at = Snapshot::new(7);
+        let query = keyword_drain_query("board", &scope, at, None);
+        assert_eq!(query.page_rows, Some(KEYWORD_DRAIN_PAGE_ROWS));
+        assert!(
+            KEYWORD_DRAIN_PAGE_ROWS.get() >= 1024,
+            "the page must stay wide"
+        );
+        assert_eq!(query.snapshot, Some(SnapshotPredicate::At(at)));
+        assert_eq!(query.scope, Some(scope));
     }
 
     fn scanned(artifact: &ArtifactRef, n: usize) -> Vec<SearchHit> {

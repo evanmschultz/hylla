@@ -71,6 +71,11 @@ pub struct SearchQuery {
     /// Resume a previously-truncated page from this cursor, or `None` for
     /// the first page.
     pub after: Option<Cursor>,
+    /// Rows per page, or `None` for the adapter's own default. A caller that
+    /// drains every page sets it high: each page re-runs the whole match, so
+    /// small pages make a full drain quadratic in the number of matches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_rows: Option<std::num::NonZeroU32>,
 }
 
 /// One search result.
@@ -409,6 +414,7 @@ mod tests {
             scope: None,
             snapshot: None,
             after: None,
+            page_rows: None,
         };
         assert_eq!(q.fields.len(), 2);
         assert_eq!(
@@ -430,6 +436,7 @@ mod tests {
             scope: None,
             snapshot: None,
             after: None,
+            page_rows: std::num::NonZeroU32::new(4096),
         };
         let json = serde_json::to_string(&q).unwrap();
         let back: SearchQuery = serde_json::from_str(&json).unwrap();
@@ -447,6 +454,7 @@ mod tests {
             scope: None,
             snapshot: None,
             after: Some(crate::Cursor::new("search-offset:20")),
+            page_rows: None,
         };
         let json = serde_json::to_string(&q).unwrap();
         let back: SearchQuery = serde_json::from_str(&json).unwrap();
