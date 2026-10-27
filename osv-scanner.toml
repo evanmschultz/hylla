@@ -33,6 +33,15 @@ id = "RUSTSEC-2024-0370"
 ignoreUntil = 2026-11-21
 reason = "proc-macro-error: unmaintained, no fix, build-time proc macro; held by glib-macros and gtk3-macros 0.18 (Tauri's Linux gtk stack)"
 
+# block-buffer 0.10.4: a panic caught inside a compress callback can corrupt the buffer cursor.
+# Fixed only in 0.12.1, which needs the digest 0.11 stack; blake2 (under snow 0.10) and sha1 (under
+# sha1-checked) still pin digest 0.10. Their compress steps do not panic, and release builds abort
+# on panic, so no caught panic exists to reach it.
+[[IgnoredVulns]]
+id = "GHSA-qwgh-2vcv-g2f7"
+ignoreUntil = 2026-11-27
+reason = "block-buffer 0.10.4: caught-panic cursor corruption, fixed only in 0.12.1 (digest 0.11 stack); held by blake2 via snow 0.10 and sha1 via sha1-checked; release builds abort on panic"
+
 # paste 1.0.15: unmaintained, no fixed release, build-time proc macro. Reached through rav1e 0.8.1
 # under ravif in both graphs, and pulp 0.22.3 under exr in the Tauri one — the `image` AVIF/EXR
 # decoders.
