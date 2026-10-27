@@ -287,7 +287,7 @@ fn search_sql(q: &SearchQuery, offset: usize, limit: usize) -> (String, Vec<Valu
         params.push(Value::Text(kind.to_string()));
     }
 
-    // Fetch one more than the default limit so a real "more rows exist"
+    // Fetch one more than the page size so a real "more rows exist"
     // check never depends on a second COUNT(*) round trip — same
     // over-fetch pattern `reads.rs`'s `nodes_page` uses.
     #[allow(clippy::cast_possible_wrap)]
@@ -298,7 +298,7 @@ fn search_sql(q: &SearchQuery, offset: usize, limit: usize) -> (String, Vec<Valu
              FROM nodes_fts
              CROSS JOIN nodes n ON n.rowid = nodes_fts.rowid
              WHERE {}
-             ORDER BY relevance DESC
+             ORDER BY relevance DESC, n.rowid ASC
              LIMIT ? OFFSET ?",
         clauses.join(" AND ")
     );
@@ -1009,6 +1009,21 @@ mod tests {
             .expect("resumed page");
         assert_eq!(rest.items.len(), 1);
         assert!(!rest.truncated);
+
+        // Every score ties here, so only a stable order keeps pages disjoint.
+        let mut seen: Vec<_> = first
+            .items
+            .iter()
+            .chain(&rest.items)
+            .map(|h| h.id.clone())
+            .collect();
+        let mut expected: Vec<_> = whole.items.iter().map(|h| h.id.clone()).collect();
+        seen.sort();
+        expected.sort();
+        assert_eq!(
+            seen, expected,
+            "paged rows must be exactly the whole match, none repeated or lost"
+        );
     }
 
     /// The bake-off bug this unit fixes: a multi-word natural-language query
