@@ -309,6 +309,10 @@ pub struct BoardSearchPage {
 
 const CURSOR_PREFIX: &str = "board-search";
 
+/// Keyword hits read per index page. The drain reads every page, and each page
+/// re-runs the whole match, so a small page makes the drain quadratic.
+const KEYWORD_DRAIN_PAGE_ROWS: NonZeroU32 = NonZeroU32::new(4096).expect("4096 is not zero");
+
 fn cursor(at: Snapshot, offset: usize) -> String {
     format!("{CURSOR_PREFIX}:{}:{offset}", at.value())
 }
@@ -835,6 +839,7 @@ impl WorkGraph {
                     scope: Some(self.scope.clone()),
                     snapshot: Some(SnapshotPredicate::At(head.at())),
                     after,
+                    page_rows: Some(KEYWORD_DRAIN_PAGE_ROWS),
                     ..SearchQuery::default()
                 },
             )
