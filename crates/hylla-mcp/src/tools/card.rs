@@ -1478,7 +1478,8 @@ pub struct BoardPendingItem {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct BoardPendingOutput {
     pub items: Vec<BoardPendingItem>,
-    pub total: usize,
+    /// Exact total only for a complete scan from the beginning; otherwise null.
+    pub total: Option<usize>,
     pub truncated: bool,
     pub next_cursor: Option<String>,
 }
@@ -5750,27 +5751,51 @@ impl HyllaServer {
             .high_water()
             .await
             .map_err(|source| CardToolError::work(TOOL, source))?;
-        let head = work
-            .recipient_head_at(&names, at)
+        let ids = work
+            .recipient_ids_at(&names, at)
             .await
             .map_err(|source| CardToolError::work(TOOL, source))?;
-        let events =
-            crate::board_channel::due_events(&head, channel, &names, &Default::default(), &private)
-                .map_err(|source| CardToolError::work(TOOL, source))?;
-        let mut items: Vec<_> = events
+        let mut candidates = ids
             .into_iter()
-            .map(|event| BoardPendingItem {
-                card_id: event.meta["card_id"].clone(),
-                item_id: event.item.to_string(),
-                delivered: event.replay,
-                received: false,
+            .filter(|id| {
+                params
+                    .cursor
+                    .as_ref()
+                    .is_none_or(|cursor| id.as_str() > cursor.as_str())
             })
-            .collect();
-        items.sort_by(|a, b| a.item_id.cmp(&b.item_id));
-        let total = items.len();
-        if let Some(cursor) = &params.cursor {
-            items.retain(|item| item.item_id > *cursor);
+            .peekable();
+        let mut items = Vec::new();
+        let target = params.limit.map(|limit| limit as usize + 1);
+        while candidates.peek().is_some() && target.is_none_or(|target| items.len() < target) {
+            let take = target.map_or(256, |target| target - items.len());
+            let batch: Vec<_> = candidates.by_ref().take(take).collect();
+            let selected: std::collections::HashSet<_> = batch.iter().cloned().collect();
+            let head = work
+                .recipient_items_head_at(batch, at)
+                .await
+                .map_err(|source| CardToolError::work(TOOL, source))?;
+            let events = crate::board_channel::due_events(
+                &head,
+                channel,
+                &names,
+                &Default::default(),
+                &private,
+            )
+            .map_err(|source| CardToolError::work(TOOL, source))?;
+            items.extend(
+                events
+                    .into_iter()
+                    .filter(|event| selected.contains(&event.item))
+                    .map(|event| BoardPendingItem {
+                        card_id: event.meta["card_id"].clone(),
+                        item_id: event.item.to_string(),
+                        delivered: event.replay,
+                        received: false,
+                    }),
+            );
         }
+        items.sort_by(|a, b| a.item_id.cmp(&b.item_id));
+        let total = (candidates.peek().is_none() && params.cursor.is_none()).then_some(items.len());
         let truncated = params
             .limit
             .is_some_and(|limit| items.len() > limit as usize);
@@ -7155,7 +7180,7 @@ impl HyllaServer {
 
     #[tool(
         name = "hylla_board_pending",
-        description = "Lists this channel author's unreceived board items without writing receipts. Includes card and item ids and delivery state. Optional limit and cursor page the full visible pending set; truncated and next_cursor report omitted items. A pinned channel sees only its own card."
+        description = "Lists this channel author's unreceived board items without writing receipts. Includes card and item ids and delivery state. Optional limit and cursor page the full visible pending set; truncated and next_cursor report omitted items. total is null unless the whole set was scanned from the beginning. A pinned channel sees only its own card."
     )]
     async fn hylla_board_pending_tool(
         &self,
@@ -7570,7 +7595,7 @@ mod tests {
             })
             .await
             .expect("pending inventory");
-        assert_eq!(first.total, 3);
+        assert_eq!(first.total, Some(3));
         assert_eq!(first.items.len(), 2);
         assert!(first.truncated);
         let next = bound
@@ -7746,6 +7771,95 @@ mod tests {
                 .items
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn pending_page_hydrates_only_until_eligible_lookahead() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let work = work_graph(&dir).await;
+        let on = work.id_for(WorkNodeKind::Card, CARD).expect("card");
+        for index in 0..100 {
+            work.create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: format!("page-{index:03}"),
+                    author: Author::new("developer").expect("author"),
+                    body: "payload".repeat(100),
+                    to: vec!["reader".into()],
+                },
+                &[(WorkEdgeKind::On, on.clone())],
+            )
+            .await
+            .expect("item");
+        }
+        let bound = server(Some(work), None).await.with_board_channel(
+            crate::board_channel::BoardChannel::new(
+                std::time::Duration::from_millis(1),
+                Author::new("reader").expect("author"),
+                None,
+            ),
+        );
+        let work = bound.work_for("test").expect("work");
+        let before = work.reader_payload_row_count().expect("counter");
+        let page = bound
+            .run_board_pending(BoardPendingParams {
+                limit: Some(2),
+                cursor: None,
+            })
+            .await
+            .expect("page");
+        assert_eq!(page.items.len(), 2);
+        assert!(page.truncated);
+        let rows = work.reader_payload_row_count().expect("counter") - before;
+        assert!(
+            rows <= 20,
+            "two-item pending page hydrated {rows} payload rows"
+        );
+        assert_eq!(page.total, None, "early stop must not invent a total");
+        for index in 0..5 {
+            let id = work
+                .id_for(WorkNodeKind::Comment, &format!("page-{index:03}"))
+                .expect("id");
+            work.record_receipt(
+                &id,
+                &Author::new("reader").expect("reader"),
+                hylla_work::ReceiptStage::Received,
+            )
+            .await
+            .expect("received prefix");
+        }
+        let mut cursor = None;
+        let mut seen = std::collections::BTreeSet::new();
+        loop {
+            let page = bound
+                .run_board_pending(BoardPendingParams {
+                    limit: Some(7),
+                    cursor,
+                })
+                .await
+                .expect("filtered page");
+            for item in &page.items {
+                assert!(seen.insert(item.item_id.clone()), "duplicate across pages");
+            }
+            if !page.truncated {
+                break;
+            }
+            assert_eq!(
+                page.items.len(),
+                7,
+                "filtered candidates must not underfill a page"
+            );
+            cursor = page.next_cursor;
+            assert!(cursor.is_some());
+        }
+        let expected: std::collections::BTreeSet<_> = (5..100)
+            .map(|index| {
+                work.id_for(WorkNodeKind::Comment, &format!("page-{index:03}"))
+                    .expect("id")
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(seen, expected, "cursor pages conserve eligible membership");
     }
 
     #[test]

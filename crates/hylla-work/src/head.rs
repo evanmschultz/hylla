@@ -747,6 +747,34 @@ impl WorkGraph {
             .map(|(head, _, _)| head)
     }
 
+    /// Candidate identities retain their pin without loading their payloads.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn recipient_ids_at(
+        &self,
+        recipients: &[String],
+        at: Snapshot,
+    ) -> Result<Vec<NodeId>, WorkError> {
+        Ok(self
+            .storage
+            .work_addressed_ids(self.scope.clone(), at, recipients.to_vec())
+            .try_collect()
+            .await?)
+    }
+
+    /// Only the selected candidates and their rendering support are hydrated.
+    ///
+    /// # Errors
+    /// Missing required context or storage failure.
+    pub async fn recipient_items_head_at(
+        &self,
+        ids: Vec<NodeId>,
+        at: Snapshot,
+    ) -> Result<WorkHead, WorkError> {
+        self.support_head_at(ids, None, at, None).await
+    }
+
     /// Separates recipient selection from context hydration for read diagnostics.
     ///
     /// # Errors

@@ -775,7 +775,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_board_pending",
-        summary: "Lists this channel author's unreceived board items without writing receipts. Includes card and item ids and delivery state. Optional limit and cursor page the full visible pending set; truncated and next_cursor report omitted items. A pinned channel sees only its own card.",
+        summary: "Lists this channel author's unreceived board items without writing receipts. Includes card and item ids and delivery state. Optional limit and cursor page the full visible pending set; truncated and next_cursor report omitted items. total is null unless the whole set was scanned from the beginning. A pinned channel sees only its own card.",
         category: ToolCategory::Work,
         mutating: false,
         authority: AuthorityClass::O,
