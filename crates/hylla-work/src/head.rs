@@ -331,6 +331,18 @@ impl WorkHead {
             .collect()
     }
 
+    /// Unchanged payloads keep their decoded value across recipient scans.
+    pub fn retain_decoded_from(&mut self, previous: &Self) {
+        for (id, row) in &self.rows {
+            if previous.rows.get(id).is_some_and(|old| old == row)
+                && let Some(decoded) = previous.decoded.get(id)
+            {
+                self.decoded.insert(id.clone(), Arc::clone(decoded));
+            }
+        }
+        self.decode_calls = Arc::clone(&previous.decode_calls);
+    }
+
     /// How many rows the read behind this view returned, nodes and edges: what
     /// one look at the whole board costs.
     #[must_use]
@@ -729,7 +741,51 @@ impl WorkGraph {
         card: &NodeId,
         at: Snapshot,
     ) -> Result<WorkHead, WorkError> {
-        let mut pending = vec![card.clone()];
+        self.support_head_at(vec![card.clone()], Some(card), at)
+            .await
+    }
+
+    /// Only addressed entries and their rendering context belong in a channel read.
+    ///
+    /// # Errors
+    /// Invalid stored context or storage failure.
+    pub async fn recipient_head_at(
+        &self,
+        recipients: &[String],
+        at: Snapshot,
+    ) -> Result<WorkHead, WorkError> {
+        self.recipient_head_timed_at(recipients, at)
+            .await
+            .map(|(head, _, _)| head)
+    }
+
+    /// Separates recipient selection from context hydration for read diagnostics.
+    ///
+    /// # Errors
+    /// Invalid stored context or storage failure.
+    pub async fn recipient_head_timed_at(
+        &self,
+        recipients: &[String],
+        at: Snapshot,
+    ) -> Result<(WorkHead, std::time::Duration, std::time::Duration), WorkError> {
+        let started = std::time::Instant::now();
+        let ids = self
+            .storage
+            .work_addressed_ids(self.scope.clone(), at, recipients.to_vec())
+            .try_collect()
+            .await?;
+        let projection = started.elapsed();
+        let started = std::time::Instant::now();
+        let head = self.support_head_at(ids, None, at).await?;
+        Ok((head, projection, started.elapsed()))
+    }
+
+    async fn support_head_at(
+        &self,
+        mut pending: Vec<NodeId>,
+        thread: Option<&NodeId>,
+        at: Snapshot,
+    ) -> Result<WorkHead, WorkError> {
         let mut rows = HashMap::new();
         let mut edges = Vec::new();
         while let Some(id) = pending.pop() {
@@ -738,13 +794,13 @@ impl WorkGraph {
             }
             let row = self.storage.get_node_at(&self.scope, &id, at).await?;
             let kind = WorkNodeKind::of_id(&id);
-            let incoming = if id == *card {
+            let incoming = if thread == Some(&id) {
                 vec![
                     WorkEdgeKind::On,
                     WorkEdgeKind::AttachedTo,
                     WorkEdgeKind::ReceiptOf,
                 ]
-            } else if kind == Some(WorkNodeKind::Question) {
+            } else if thread.is_some() && kind == Some(WorkNodeKind::Question) {
                 vec![
                     WorkEdgeKind::Answers,
                     WorkEdgeKind::AttachedTo,
@@ -813,7 +869,7 @@ impl WorkGraph {
             for edge in &outgoing {
                 if matches!(
                     edge.relation_kind.as_deref(),
-                    Some("child_of" | "on" | "answers" | "attached_to" | "copy_of")
+                    Some("child_of" | "on" | "answers" | "attached_to" | "copy_of" | "caused_by")
                 ) {
                     support.push(edge.to.clone());
                 }

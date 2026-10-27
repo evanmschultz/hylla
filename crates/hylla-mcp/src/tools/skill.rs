@@ -2189,6 +2189,10 @@ mod tests {
             "work_pending_request_ids",
             Inherited::Refuses("work-board-read-unsupported"),
         ),
+        (
+            "work_addressed_ids",
+            Inherited::Refuses("work-board-read-unsupported"),
+        ),
         // A row's dated window names the snapshot that CLOSED it, which may lie
         // above the pin, and a uuid or node lookup is not narrowed to the
         // pin's artifact: answering would show history the pin excludes.
@@ -2258,7 +2262,15 @@ mod tests {
         let pending: Result<Vec<_>, _> =
             futures::TryStreamExt::try_collect(view.work_pending_request_ids(scope.clone(), band))
                 .await;
+        let addressed: Result<Vec<_>, _> = futures::TryStreamExt::try_collect(
+            view.work_addressed_ids(scope.clone(), band, vec!["reader".into()]),
+        )
+        .await;
         let inherited = vec![
+            (
+                door("work_addressed_ids", addressed),
+                "work-board-read-unsupported",
+            ),
             (
                 door(
                     "get_node_at",

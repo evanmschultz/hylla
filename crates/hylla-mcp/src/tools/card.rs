@@ -6,7 +6,7 @@
 //! `hylla_card_delete`, `hylla_card_attach`, `hylla_question_{ask,answer}` and
 //! `hylla_board_batch` for the orchestrator; `hylla_card_{get,comment,outcome}`,
 //! `hylla_board_entry_get` and `hylla_card_children` for both; and
-//! `hylla_card_ack` for any serve started with `--board-channel`, which records
+//! `hylla_board_pending`, `hylla_card_ack_batch` and `hylla_card_ack` for any serve started with `--board-channel`, which records
 //! that its author read an item a channel event brought.
 //!
 //! Every change to a card's place, pin, archive, parent, text or look goes through
@@ -1445,6 +1445,42 @@ pub struct CardAckParams {
     pub card_key: String,
     /// The item read: the event's `item_id`.
     pub item_id: String,
+}
+
+/// Named items to acknowledge together, after every item passes validation.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CardAckBatchParams {
+    pub items: Vec<CardAckParams>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CardAckBatchOutput {
+    pub items: Vec<CardAckOutput>,
+}
+
+/// Pending items belong only to this serve's declared channel identity.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardPendingParams {
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct BoardPendingItem {
+    pub card_id: String,
+    pub item_id: String,
+    pub delivered: bool,
+    pub received: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct BoardPendingOutput {
+    pub items: Vec<BoardPendingItem>,
+    pub total: usize,
+    pub truncated: bool,
+    pub next_cursor: Option<String>,
 }
 
 /// What `hylla_card_ack` left in place.
@@ -5637,12 +5673,182 @@ impl HyllaServer {
 
     /// Records that this serve's channel author read one item addressed to it,
     /// so no later session is offered it again.
+    pub(crate) async fn run_card_ack_batch(
+        &self,
+        params: CardAckBatchParams,
+    ) -> Result<Vec<CardAckOutput>, CardToolError> {
+        const TOOL: &str = "hylla_card_ack_batch";
+        let recipient = self
+            .board_channel
+            .as_ref()
+            .ok_or(CardToolError::BoardChannelOff { tool: TOOL })?
+            .author();
+        let mut validated = Vec::new();
+        for item in params.items {
+            let item = self.validate_ack(TOOL, item).await?;
+            if !validated.iter().any(|(_, id)| id == &item.1) {
+                validated.push(item);
+            }
+        }
+        let ids: Vec<_> = validated.iter().map(|(_, id)| id.clone()).collect();
+        let receipts = self
+            .work_for(TOOL)?
+            .record_receipts(&ids, recipient, hylla_work::ReceiptStage::Received)
+            .await
+            .map_err(|source| CardToolError::refused_or_work(TOOL, source))?;
+        validated
+            .into_iter()
+            .zip(receipts)
+            .map(|((card_id, item), receipt)| {
+                Ok(CardAckOutput {
+                    card_id,
+                    item_id: item.to_string(),
+                    recipient: recipient.as_str().to_owned(),
+                    receipt_id: receipt.node.id.to_string(),
+                    at: receipt
+                        .node
+                        .receipt
+                        .as_ref()
+                        .expect("receipt record")
+                        .at
+                        .clone(),
+                    written: receipt.written,
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) async fn run_board_pending(
+        &self,
+        params: BoardPendingParams,
+    ) -> Result<BoardPendingOutput, CardToolError> {
+        const TOOL: &str = "hylla_board_pending";
+        if params.limit == Some(0) {
+            return Err(CardToolError::ZeroLimit { tool: TOOL });
+        }
+        let channel = self
+            .board_channel
+            .as_ref()
+            .ok_or(CardToolError::BoardChannelOff { tool: TOOL })?;
+        let names = match &self.settings {
+            Some(settings) => settings
+                .board_names()
+                .await
+                .map_err(|source| CardToolError::settings(TOOL, source))?
+                .all_names_of(channel.author().as_str()),
+            None => vec![channel.author().as_str().to_owned()],
+        };
+        let private = match &self.settings {
+            Some(settings) => hylla_work::board_columns(settings)
+                .await
+                .map_err(|source| CardToolError::settings(TOOL, source))?
+                .private(),
+            None => Default::default(),
+        };
+        let work = self.work_for(TOOL)?;
+        let at = work
+            .high_water()
+            .await
+            .map_err(|source| CardToolError::work(TOOL, source))?;
+        let head = work
+            .recipient_head_at(&names, at)
+            .await
+            .map_err(|source| CardToolError::work(TOOL, source))?;
+        let events =
+            crate::board_channel::due_events(&head, channel, &names, &Default::default(), &private)
+                .map_err(|source| CardToolError::work(TOOL, source))?;
+        let mut items: Vec<_> = events
+            .into_iter()
+            .map(|event| BoardPendingItem {
+                card_id: event.meta["card_id"].clone(),
+                item_id: event.item.to_string(),
+                delivered: event.replay,
+                received: false,
+            })
+            .collect();
+        items.sort_by(|a, b| a.item_id.cmp(&b.item_id));
+        let total = items.len();
+        if let Some(cursor) = &params.cursor {
+            items.retain(|item| item.item_id > *cursor);
+        }
+        let truncated = params
+            .limit
+            .is_some_and(|limit| items.len() > limit as usize);
+        if let Some(limit) = params.limit {
+            items.truncate(limit as usize);
+        }
+        let next_cursor = if truncated {
+            items.last().map(|item| item.item_id.clone())
+        } else {
+            None
+        };
+        Ok(BoardPendingOutput {
+            items,
+            total,
+            truncated,
+            next_cursor,
+        })
+    }
+
     pub(crate) async fn run_card_ack(
         &self,
         params: CardAckParams,
     ) -> Result<CardAckOutput, CardToolError> {
         const TOOL: &str = "hylla_card_ack";
-        check_card_key(TOOL, "card_key", &params.card_key)?;
+        let (card_key, id) = self.validate_ack(TOOL, params).await?;
+        let recipient = self
+            .board_channel
+            .as_ref()
+            .expect("validated channel")
+            .author();
+        let receipt = self
+            .work_for(TOOL)?
+            .record_receipt(&id, recipient, hylla_work::ReceiptStage::Received)
+            .await
+            .map_err(|source| CardToolError::refused_or_work(TOOL, source))?;
+        let at = receipt
+            .node
+            .receipt
+            .as_ref()
+            .ok_or_else(|| {
+                CardToolError::work(
+                    TOOL,
+                    WorkError::Corrupt {
+                        id: receipt.node.id.clone(),
+                        reason: "a receipt node carries no record".into(),
+                    },
+                )
+            })?
+            .at
+            .clone();
+        Ok(CardAckOutput {
+            card_id: card_key,
+            item_id: id.to_string(),
+            recipient: recipient.as_str().to_owned(),
+            receipt_id: receipt.node.id.to_string(),
+            at,
+            written: receipt.written,
+        })
+    }
+
+    async fn validate_ack(
+        &self,
+        tool: &'static str,
+        params: CardAckParams,
+    ) -> Result<(String, hylla_model::NodeId), CardToolError> {
+        let tool_name = tool;
+        check_card_key(tool_name, "card_key", &params.card_key)?;
+        let (card_key, item) = self.validate_ack_item(tool, params).await?;
+        Ok((card_key, item.id))
+    }
+
+    async fn validate_ack_item(
+        &self,
+        tool: &'static str,
+        params: CardAckParams,
+    ) -> Result<(String, WorkNode), CardToolError> {
+        const TOOL: &str = "hylla_card_ack";
+        check_card_key(tool, "card_key", &params.card_key)?;
         let channel = self
             .board_channel
             .as_ref()
@@ -5687,32 +5893,7 @@ impl HyllaServer {
                 recipient: recipient.as_str().to_owned(),
             });
         }
-        let receipt = work
-            .record_receipt(&item.id, recipient, hylla_work::ReceiptStage::Received)
-            .await
-            .map_err(|source| CardToolError::refused_or_work(TOOL, source))?;
-        let at = receipt
-            .node
-            .receipt
-            .as_ref()
-            .map(|r| r.at.clone())
-            .ok_or_else(|| {
-                CardToolError::work(
-                    TOOL,
-                    WorkError::Corrupt {
-                        id: receipt.node.id.clone(),
-                        reason: "a receipt node carries no record".to_owned(),
-                    },
-                )
-            })?;
-        Ok(CardAckOutput {
-            card_id: card_key,
-            item_id: item.id.to_string(),
-            recipient: recipient.as_str().to_owned(),
-            receipt_id: receipt.node.id.to_string(),
-            at,
-            written: receipt.written,
-        })
+        Ok((card_key, item))
     }
 
     pub(crate) async fn run_card_attach(
@@ -6972,6 +7153,34 @@ impl HyllaServer {
             .map_err(rmcp::ErrorData::from)
     }
 
+    #[tool(
+        name = "hylla_board_pending",
+        description = "Lists this channel author's unreceived board items without writing receipts. Includes card and item ids and delivery state. Optional limit and cursor page the full visible pending set; truncated and next_cursor report omitted items. A pinned channel sees only its own card."
+    )]
+    async fn hylla_board_pending_tool(
+        &self,
+        Parameters(params): Parameters<BoardPendingParams>,
+    ) -> Result<Json<BoardPendingOutput>, rmcp::ErrorData> {
+        self.run_board_pending(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    #[tool(
+        name = "hylla_card_ack_batch",
+        description = "Records receipt of named board items for this channel author in one atomic write. Every card and item is validated before any receipt is written. A pinned channel can acknowledge only its own card; repeated items are returned once and already received items write nothing."
+    )]
+    async fn hylla_card_ack_batch_tool(
+        &self,
+        Parameters(params): Parameters<CardAckBatchParams>,
+    ) -> Result<Json<CardAckBatchOutput>, rmcp::ErrorData> {
+        self.run_card_ack_batch(params)
+            .await
+            .map(|items| Json(CardAckBatchOutput { items }))
+            .map_err(rmcp::ErrorData::from)
+    }
+
     /// Records that this serve's channel author read one board item.
     #[tool(
         name = "hylla_card_ack",
@@ -7321,6 +7530,98 @@ mod tests {
         .await
         .expect("card");
         work
+    }
+
+    #[tokio::test]
+    async fn pending_inventory_and_named_ack_batch_preserve_atomicity() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let work = work_graph(&dir).await;
+        let card = work.id_for(WorkNodeKind::Card, CARD).expect("card");
+        let mut ids = Vec::new();
+        for index in 0..3 {
+            let node = work
+                .create(
+                    NewWorkNode {
+                        kind: WorkNodeKind::Comment,
+                        key: format!("pending-{index}"),
+                        author: Author::new("developer").expect("author"),
+                        body: "pending".into(),
+                        to: vec!["orchestrator".into()],
+                    },
+                    &[(WorkEdgeKind::On, card.clone())],
+                )
+                .await
+                .expect("comment");
+            ids.push(node.id);
+        }
+        let bound = server(Some(work), None).await.with_board_channel(
+            crate::board_channel::BoardChannel::new(
+                std::time::Duration::from_millis(1),
+                Author::new("orchestrator").expect("author"),
+                None,
+            ),
+        );
+        let work = bound.work_for("test").expect("work");
+        let before = work.high_water().await.expect("before");
+        let first = bound
+            .run_board_pending(BoardPendingParams {
+                limit: Some(2),
+                cursor: None,
+            })
+            .await
+            .expect("pending inventory");
+        assert_eq!(first.total, 3);
+        assert_eq!(first.items.len(), 2);
+        assert!(first.truncated);
+        let next = bound
+            .run_board_pending(BoardPendingParams {
+                limit: Some(2),
+                cursor: first.next_cursor,
+            })
+            .await
+            .expect("next page");
+        assert_eq!(next.items.len(), 1);
+        assert!(!next.truncated);
+        assert_eq!(work.high_water().await.expect("after read"), before);
+        let invalid = bound
+            .run_card_ack_batch(CardAckBatchParams {
+                items: vec![
+                    CardAckParams {
+                        card_key: CARD.into(),
+                        item_id: ids[0].to_string(),
+                    },
+                    CardAckParams {
+                        card_key: CARD.into(),
+                        item_id: "missing".into(),
+                    },
+                ],
+            })
+            .await;
+        assert!(invalid.is_err());
+        assert_eq!(work.high_water().await.expect("after refusal"), before);
+        let commits = work.cas_commit_count().expect("counter");
+        let acked = bound
+            .run_card_ack_batch(CardAckBatchParams {
+                items: ids
+                    .iter()
+                    .map(|id| CardAckParams {
+                        card_key: CARD.into(),
+                        item_id: id.to_string(),
+                    })
+                    .collect(),
+            })
+            .await
+            .expect("batch ack");
+        assert_eq!(acked.len(), 3);
+        assert_eq!(work.cas_commit_count().expect("counter") - commits, 1);
+        assert!(
+            bound
+                .run_board_pending(BoardPendingParams::default())
+                .await
+                .expect("empty")
+                .items
+                .is_empty()
+        );
     }
 
     #[test]

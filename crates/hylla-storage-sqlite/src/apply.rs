@@ -1002,6 +1002,8 @@ impl SqliteStorage {
             bump_mutation_epoch(&tx, artifact)?;
         }
         tx.commit()?;
+        self.cas_commits
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(report)
     }
 }

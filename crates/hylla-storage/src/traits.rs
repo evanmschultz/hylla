@@ -2709,6 +2709,18 @@ pub trait Storage: Send + Sync {
         }))
     }
 
+    /// Streams addressed identities at a pin without hydrating discussion bodies.
+    fn work_addressed_ids(
+        &self,
+        _scope: Scope,
+        _at: Snapshot,
+        _recipients: Vec<String>,
+    ) -> BoxStream<'_, Result<NodeId, StorageError>> {
+        Box::pin(futures::stream::once(async {
+            Err(StorageError::WorkBoardReadUnsupported)
+        }))
+    }
+
     /// Reads recipient-removal records on one card's pinned thread, without discussion bodies.
     ///
     /// # Errors

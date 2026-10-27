@@ -194,6 +194,7 @@ pub(crate) struct ChannelEvent {
     pub(crate) item: NodeId,
     /// When the item was sent, then its id: oldest goes first.
     order: (Option<OffsetDateTime>, String),
+    pub(crate) replay: bool,
     pub(crate) content: String,
     pub(crate) meta: BTreeMap<&'static str, String>,
 }
@@ -285,7 +286,7 @@ fn followed(head: &WorkHead, question: &NodeId) -> Result<Option<WorkNode>, Work
 /// out (DL-574 item 3), whoever it names, save the one line saying the card
 /// went in; that line shows the card by its key alone, since its title may
 /// have changed inside.
-fn due_events(
+pub(crate) fn due_events(
     head: &WorkHead,
     channel: &BoardChannel,
     names: &[String],
@@ -370,7 +371,7 @@ fn due_events(
             )?);
         }
     }
-    events.sort_by(|a, b| a.order.cmp(&b.order));
+    events.sort_by(|a, b| (a.replay, &a.order).cmp(&(b.replay, &b.order)));
     Ok(events)
 }
 
@@ -509,6 +510,7 @@ fn event(
     Ok(ChannelEvent {
         item: item.id.clone(),
         order: (sent_at, item.id.to_string()),
+        replay: again,
         content,
         meta,
     })
@@ -672,7 +674,9 @@ impl Watcher {
         {
             self.read_calls.high_water += 1;
         }
+        let poll_started = std::time::Instant::now();
         let written = self.work.high_water().await?;
+        let high_water_us = poll_started.elapsed().as_micros();
         if self.last == Some(written) && settings_same {
             self.work_completed = work_token;
             return Ok(Vec::new());
@@ -681,30 +685,8 @@ impl Watcher {
         {
             self.read_calls.head += 1;
         }
-        let (head, rows_read) = match &self.view {
-            Some(previous) => {
-                #[cfg(test)]
-                let started = std::time::Instant::now();
-                let mut next = previous.clone();
-                #[cfg(test)]
-                {
-                    self.stages_us[0] = started.elapsed().as_micros();
-                }
-                #[cfg(test)]
-                let started = std::time::Instant::now();
-                let read = next.refresh(&self.work, written).await?;
-                #[cfg(test)]
-                {
-                    self.stages_us[1] = started.elapsed().as_micros();
-                }
-                (next, read)
-            }
-            None => {
-                let head = self.work.head_at(written).await?;
-                let read = head.rows_read();
-                (head, read)
-            }
-        };
+        let head_started = std::time::Instant::now();
+        let initial = self.view.is_none();
         #[cfg(test)]
         if self.settings.is_some() {
             self.read_calls.columns += 1;
@@ -721,6 +703,18 @@ impl Watcher {
                 vec![self.channel.author.as_str().to_owned()],
             ),
         };
+        let (mut head, projection, hydration) =
+            self.work.recipient_head_timed_at(&names, written).await?;
+        if let Some(previous) = &self.view {
+            head.retain_decoded_from(previous);
+        }
+        tracing::info!(
+            projection_us = projection.as_micros(),
+            hydration_us = hydration.as_micros(),
+            "board recipient read"
+        );
+        let rows_read = head.rows_read();
+        let head_us = head_started.elapsed().as_micros();
         #[cfg(test)]
         let started = std::time::Instant::now();
         let events = due_events(&head, &self.channel, &names, &self.sent, &private)?;
@@ -728,6 +722,16 @@ impl Watcher {
         {
             self.stages_us[2] = started.elapsed().as_micros();
         }
+        tracing::info!(
+            recipient = self.channel.author.as_str(),
+            initial,
+            high_water_us,
+            head_us,
+            elapsed_us = poll_started.elapsed().as_micros(),
+            rows_read,
+            due = events.len(),
+            "board channel poll"
+        );
         self.last = Some(head.at());
         self.rows_read = rows_read;
         self.view = Some(head);
@@ -738,15 +742,35 @@ impl Watcher {
 
     /// Records that `event` was handed over, so this serve never sends it
     /// again and the item shows as delivered.
+    #[cfg(test)]
     pub(crate) async fn delivered(
         &mut self,
         event: &ChannelEvent,
     ) -> Result<(), BoardChannelError> {
+        self.delivered_batch(std::slice::from_ref(event)).await
+    }
+
+    async fn delivered_batch(&mut self, events: &[ChannelEvent]) -> Result<(), BoardChannelError> {
+        let items: Vec<_> = events.iter().map(|event| event.item.clone()).collect();
         self.work
-            .record_receipt(&event.item, &self.channel.author, ReceiptStage::Delivered)
+            .record_receipts(&items, &self.channel.author, ReceiptStage::Delivered)
             .await?;
-        self.sent.insert(event.item.clone());
+        self.sent.extend(items);
         Ok(())
+    }
+
+    fn replace_pending(
+        &self,
+        pending: &mut Vec<ChannelEvent>,
+        before: (
+            Option<Snapshot>,
+            Option<hylla_settings::SettingsChangeToken>,
+        ),
+        fresh: Vec<ChannelEvent>,
+    ) {
+        if (self.last, self.eligibility_completed) != before || !fresh.is_empty() {
+            *pending = fresh;
+        }
     }
 
     /// Polls until the client goes away. A closed transport is the client
@@ -756,6 +780,7 @@ impl Watcher {
     /// as a message (DL-574 item 5): the tools that take a column name them.
     pub(crate) async fn run(mut self, peer: Peer<RoleServer>) -> Result<(), BoardChannelError> {
         self.columns_changed().await?;
+        let mut pending = Vec::new();
         loop {
             tokio::time::sleep(self.channel.poll_interval).await;
             self.mark_connected().await?;
@@ -766,13 +791,25 @@ impl Watcher {
                     Err(other) => return Err(BoardChannelError::Send(other)),
                 }
             }
-            for event in self.poll().await? {
+            let before = (self.last, self.eligibility_completed);
+            let fresh = self.poll().await?;
+            self.replace_pending(&mut pending, before, fresh);
+            let mut handed = Vec::new();
+            let started = std::time::Instant::now();
+            while !pending.is_empty() {
+                let event = pending.remove(0);
+                let replay = event.replay;
                 match peer.send_notification(event.notification()).await {
-                    Ok(()) => self.delivered(&event).await?,
+                    Ok(()) => handed.push(event),
                     Err(ServiceError::TransportClosed) => return Ok(()),
                     Err(other) => return Err(BoardChannelError::Send(other)),
                 }
+                // Replay yields at each item so a new message gets the next poll.
+                if replay || started.elapsed() >= self.channel.poll_interval {
+                    break;
+                }
             }
+            self.delivered_batch(&handed).await?;
         }
     }
 }
@@ -924,6 +961,228 @@ mod tests {
             .await
             .expect("test column");
         settings
+    }
+
+    #[tokio::test]
+    async fn retained_replay_is_removed_when_its_column_becomes_private() {
+        let dir = tempfile::tempdir().expect("owned fixture");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        card(&work, "pending-private", "developer", &["orchestrator"]).await;
+        let mut watcher = Watcher::start(channel(None), work, Some(settings.clone()));
+        let mut pending = watcher.poll().await.expect("public");
+        assert_eq!(pending.len(), 1);
+        settings
+            .board_column_set_private("todo", true)
+            .await
+            .expect("private");
+        let before = (watcher.last, watcher.eligibility_completed);
+        let fresh = watcher.poll().await.expect("private poll");
+        assert!(fresh.is_empty());
+        watcher.replace_pending(&mut pending, before, fresh);
+        assert!(
+            pending.is_empty(),
+            "private items must not remain in replay backlog"
+        );
+    }
+
+    #[tokio::test]
+    async fn delivered_batch_has_one_committed_snapshot() {
+        let dir = tempfile::tempdir().expect("owned fixture");
+        let work = work(&dir).await;
+        let on = card(&work, "batch-parent", "developer", &[]).await;
+        for index in 0..3 {
+            comment(
+                &work,
+                &on,
+                &format!("batch-{index}"),
+                "developer",
+                &["orchestrator"],
+            )
+            .await;
+        }
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let events = watcher.poll().await.expect("poll");
+        assert_eq!(events.len(), 3);
+        let before = work.high_water().await.expect("before");
+        let commits = work.cas_commit_count().expect("owned adapter");
+        watcher
+            .delivered_batch(&events)
+            .await
+            .expect("delivered batch");
+        let after = work.high_water().await.expect("after");
+        assert_eq!(
+            work.cas_commit_count().expect("owned adapter") - commits,
+            1,
+            "a delivered batch must commit one real CAS transaction"
+        );
+        assert_eq!(
+            after.value() - before.value(),
+            Snapshot::SCALE,
+            "a delivered batch must commit once, not once per item"
+        );
+    }
+
+    #[tokio::test]
+    async fn live_items_precede_delivered_only_replay() {
+        let dir = tempfile::tempdir().expect("owned fixture");
+        let work = work(&dir).await;
+        let on = card(&work, "replay-parent", "developer", &[]).await;
+        let replay = comment(&work, &on, "old-replay", "developer", &["orchestrator"]).await;
+        work.record_receipt(&replay.id, &author("orchestrator"), ReceiptStage::Delivered)
+            .await
+            .expect("delivered");
+        for index in 1..300 {
+            let item = comment(
+                &work,
+                &on,
+                &format!("old-replay-{index}"),
+                "developer",
+                &["orchestrator"],
+            )
+            .await;
+            work.record_receipt(&item.id, &author("orchestrator"), ReceiptStage::Delivered)
+                .await
+                .expect("delivered");
+        }
+        let live = comment(&work, &on, "new-live", "developer", &["orchestrator"]).await;
+        let mut watcher = Watcher::start(channel(None), work, None);
+        let started = std::time::Instant::now();
+        let events = watcher.poll().await.expect("poll");
+        assert_eq!(events.len(), 301);
+        assert_eq!(events[0].item, live.id, "live item must precede replay");
+        assert!(
+            events.iter().skip(1).any(|event| event.item == replay.id),
+            "delivered-only must still replay"
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn recipient_first_poll_is_bounded_on_large_sqlite_board() {
+        let dir = tempfile::tempdir().expect("owned fixture");
+        let work = work(&dir).await;
+        let columns = DeclaredColumns::new(["todo"]).expect("columns");
+        let body = "board fixture content ".repeat(4_800);
+        let mut pending = Vec::new();
+        for index in 0..2_400 {
+            let on = work
+                .create_card(
+                    NewCard {
+                        key: format!("large-{index}"),
+                        author: author("developer"),
+                        title: format!("Large card {index}"),
+                        column: "todo".to_owned(),
+                        body: body.clone(),
+                        to: Vec::new(),
+                    },
+                    &columns,
+                )
+                .await
+                .expect("fixture card");
+            let to = if index < 300 {
+                names(&["orchestrator"])
+            } else {
+                names(&["other-reader"])
+            };
+            let item = work
+                .create(
+                    NewWorkNode {
+                        kind: WorkNodeKind::Comment,
+                        key: format!("large-thread-{index}"),
+                        author: author("developer"),
+                        body: body.clone(),
+                        to,
+                    },
+                    &[(WorkEdgeKind::On, on.id.clone())],
+                )
+                .await
+                .expect("fixture thread");
+            if index < 300 {
+                work.record_receipt(&item.id, &author("orchestrator"), ReceiptStage::Delivered)
+                    .await
+                    .expect("delivered-only fixture receipt");
+                pending.push(item.id);
+            }
+        }
+        let path = dir.path().join("work.db");
+        let bytes = std::fs::metadata(&path).expect("fixture size").len()
+            + std::fs::metadata(dir.path().join("work.db-wal"))
+                .map_or(0, |metadata| metadata.len());
+        assert!(bytes >= 400_000_000, "fixture must exceed 400 MB: {bytes}");
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let payload_before = work
+            .reader_payload_row_count()
+            .expect("owned payload observer");
+        let started = std::time::Instant::now();
+        let events = watcher.poll().await.expect("first poll");
+        let elapsed = started.elapsed();
+        let rows = work
+            .reader_payload_row_count()
+            .expect("owned payload observer")
+            - payload_before;
+        eprintln!(
+            "large SQLite fixture bytes={bytes} first_poll={elapsed:?} payload_rows={rows} due={}",
+            events.len()
+        );
+        let target = work.node(&pending[0]).await.expect("pending control");
+        let card_id = work
+            .edges_from(&target.id)
+            .await
+            .expect("ownership")
+            .into_iter()
+            .find(|edge| edge.kind == WorkEdgeKind::On)
+            .expect("on card")
+            .to;
+        let on = work.node(&card_id).await.expect("target card");
+        let live = comment(&work, &on, "large-live", "developer", &["orchestrator"]).await;
+        let delta_started = std::time::Instant::now();
+        let delta = watcher.poll().await.expect("delta poll");
+        eprintln!(
+            "large SQLite delta_tick={:?} due={}",
+            delta_started.elapsed(),
+            delta.len()
+        );
+        assert!(delta.iter().any(|event| event.item == live.id));
+        let corpus = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .expect("corpus");
+        let settings = polling_settings(&dir).await;
+        let server = crate::HyllaServer::new(crate::ScopeBinding::unrestricted(), Arc::new(corpus))
+            .with_notify(hylla_config::NotifyConfig::Disabled)
+            .with_work(Arc::into_inner(self::work(&dir).await).expect("sole handle"))
+            .with_settings(settings);
+        let card_started = std::time::Instant::now();
+        let read = server
+            .run_card_get(crate::tools::card::CardGetParams {
+                card_id: "large-0".to_owned(),
+                include_threads: None,
+            })
+            .await
+            .expect("card read");
+        eprintln!("large SQLite card_read={:?}", card_started.elapsed());
+        assert!(!read.comments.is_empty());
+        let search_started = std::time::Instant::now();
+        let search = server
+            .run_board_search(crate::tools::board_search::BoardSearchParams {
+                query: Some("fixture".to_owned()),
+                limit: Some(10),
+                ..Default::default()
+            })
+            .await
+            .expect("keyword search");
+        eprintln!("large SQLite keyword_search={:?}", search_started.elapsed());
+        std::hint::black_box(search);
+        assert_eq!(events.len(), pending.len());
+        assert!(events.iter().all(|event| pending.contains(&event.item)));
+        assert!(
+            rows <= 1_500,
+            "recipient poll hydrated unrelated payloads: {rows}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "first poll took {elapsed:?}"
+        );
     }
 
     #[tokio::test]
@@ -2164,7 +2423,14 @@ mod tests {
         let work = work(&dir).await;
         let on = card(&work, "unrelated", "developer", &[]).await;
         for n in 0..24 {
-            comment(&work, &on, &format!("old-{n}"), "developer", &[]).await;
+            comment(
+                &work,
+                &on,
+                &format!("old-{n}"),
+                "orchestrator",
+                &["orchestrator"],
+            )
+            .await;
         }
         let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
         assert!(watcher.poll().await.expect("initial").is_empty());

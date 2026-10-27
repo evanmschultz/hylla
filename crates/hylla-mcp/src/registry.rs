@@ -774,6 +774,22 @@ pub const REGISTRY: &[ToolSpec] = &[
         planned: false,
     },
     ToolSpec {
+        wire_name: "hylla_board_pending",
+        summary: "Lists this channel author's unreceived board items without writing receipts. Includes card and item ids and delivery state. Optional limit and cursor page the full visible pending set; truncated and next_cursor report omitted items. A pinned channel sees only its own card.",
+        category: ToolCategory::Work,
+        mutating: false,
+        authority: AuthorityClass::O,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_card_ack_batch",
+        summary: "Records receipt of named board items for this channel author in one atomic write. Every card and item is validated before any receipt is written. A pinned channel can acknowledge only its own card; repeated items are returned once and already received items write nothing.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Wc,
+        planned: false,
+    },
+    ToolSpec {
         wire_name: "hylla_board_get",
         summary: "Orch-only: lists kanban cards with their comments, questions and outcomes. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, given cards (card_ids), or changed after an updated_seq (changed_since); include_threads false leaves threads out and keeps their counts. The filtered field counts what each filter left out.",
         category: ToolCategory::Work,
@@ -1621,6 +1637,7 @@ mod tests {
             "hylla_card_outcome",
             "hylla_card_batch",
             "hylla_card_ack",
+            "hylla_card_ack_batch",
         ]
         .into_iter()
         .collect();
@@ -1720,6 +1737,8 @@ mod tests {
             ("hylla_card_ask", Wc),
             ("hylla_card_outcome", Wc),
             ("hylla_card_ack", Wc),
+            ("hylla_card_ack_batch", Wc),
+            ("hylla_board_pending", O),
             ("hylla_board_get", Sm),
             ("hylla_board_search", Sm),
             ("hylla_settings_board_search_get", Sm),

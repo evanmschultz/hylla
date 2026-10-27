@@ -480,6 +480,44 @@ impl SqliteStorage {
         ))
     }
 
+    /// Streams recipient matches without mapping unrelated payloads into Rust.
+    pub fn work_addressed_ids(
+        &self,
+        scope: Scope,
+        at: Snapshot,
+        recipients: Vec<String>,
+    ) -> BoxStream<'static, Result<NodeId, SqliteError>> {
+        let mut read = node_keyset_read(
+            &NodeQuery {
+                scope: Some(scope),
+                kinds: vec![
+                    "work.card".into(),
+                    "work.comment".into(),
+                    "work.question".into(),
+                    "work.answer".into(),
+                ],
+                snapshot: Some(SnapshotPredicate::At(at)),
+                ..NodeQuery::default()
+            },
+            NODE_ID_COLUMN,
+        );
+        read.clauses.push(
+            "(EXISTS (SELECT 1 FROM json_each(nodes.content, '$.to') addressed JOIN json_each(?) recipient ON addressed.value = recipient.value) OR (json_extract(nodes.content, '$.change.action') = 'recipients' AND EXISTS (SELECT 1 FROM json_each(nodes.content, '$.change.added') added JOIN json_each(?) recipient ON added.value = recipient.value)))".into(),
+        );
+        // Broken routing fields must reach decoding rather than disappear as unaddressed.
+        let addressed = read.clauses.pop().expect("recipient predicate");
+        read.clauses.push(format!("({addressed} OR json_type(content, '$.author') IS NOT 'text' OR (json_type(content, '$.to') IS NOT NULL AND json_type(content, '$.to') != 'array'))"));
+        let recipients = serde_json::to_string(&recipients).expect("string recipients");
+        read.params.push(Value::Text(recipients.clone()));
+        read.params.push(Value::Text(recipients));
+        Box::pin(row_stream(
+            self.conn.clone(),
+            read,
+            row_to_node_id,
+            STREAM_CHUNK_ROWS,
+        ))
+    }
+
     /// Reads removal records without hydrating a card's discussion bodies.
     ///
     /// # Errors
@@ -1726,6 +1764,76 @@ mod tests {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
+    }
+
+    #[tokio::test]
+    async fn addressed_ids_keep_alias_and_provenance_without_payload_mapping() {
+        use futures::TryStreamExt;
+
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("snapshot");
+        let mut expected = Vec::new();
+        let mut nodes = Vec::new();
+        for (key, content, included) in [
+            ("addressed", serde_json::json!({"to": ["old-name"]}), true),
+            (
+                "provenance",
+                serde_json::json!({"to": [], "change": {"action": "recipients", "added": ["new-name"]}}),
+                true,
+            ),
+            ("other", serde_json::json!({"to": ["someone-else"]}), false),
+        ] {
+            let mut node = make_node(&artifact, key, at.value());
+            node.core.kind = "work.comment".into();
+            let mut content = content;
+            content["author"] = serde_json::json!("developer");
+            node.core.content = Some(content.to_string());
+            if included {
+                expected.push(node.core.id.clone());
+            }
+            nodes.push(node);
+        }
+        storage
+            .apply(make_changeset(scope.clone(), nodes))
+            .await
+            .expect("fixture");
+        expected.sort();
+        let before = storage.reader_payload_row_count();
+        let mut actual: Vec<NodeId> = storage
+            .work_addressed_ids(
+                scope.clone(),
+                at,
+                vec!["new-name".into(), "old-name".into()],
+            )
+            .try_collect()
+            .await
+            .expect("projection");
+        actual.sort();
+        assert_eq!(actual, expected);
+        assert_eq!(storage.reader_payload_row_count(), before);
+        let later = Snapshot::committed(2).expect("later snapshot");
+        let mut revised = make_node(&artifact, "addressed", later.value());
+        revised.core.kind = "work.comment".into();
+        revised.core.content =
+            Some(serde_json::json!({"author": "developer", "to": ["someone-else"]}).to_string());
+        storage
+            .apply(make_changeset(scope.clone(), vec![revised]))
+            .await
+            .expect("recipient change");
+        let old: Vec<NodeId> = storage
+            .work_addressed_ids(scope.clone(), at, vec!["old-name".into()])
+            .try_collect()
+            .await
+            .expect("old recipients");
+        let current: Vec<NodeId> = storage
+            .work_addressed_ids(scope, later, vec!["old-name".into()])
+            .try_collect()
+            .await
+            .expect("current recipients");
+        assert_eq!(old.len(), 1);
+        assert!(current.is_empty());
     }
 
     fn artifact() -> ArtifactRef {

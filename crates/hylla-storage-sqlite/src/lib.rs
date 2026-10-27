@@ -1288,6 +1288,7 @@ pub struct SqliteStorage {
     /// Reader high-water aggregates only, not all SQL or write-side checks.
     reader_high_water_queries: Arc<AtomicU64>,
     reader_payload_rows: Arc<AtomicU64>,
+    cas_commits: Arc<AtomicU64>,
     /// The CONFIGURED vector width (components per embedding), or
     /// unset. Dim is a PARAMETER supplied via
     /// [`configure_embedding_dim`](Self::configure_embedding_dim) BEFORE
@@ -1322,6 +1323,7 @@ impl SqliteStorage {
             embedding_dim: Arc::new(OnceLock::new()),
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
+            cas_commits: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -1342,6 +1344,7 @@ impl SqliteStorage {
             embedding_dim: Arc::new(OnceLock::new()),
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
+            cas_commits: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -1356,6 +1359,7 @@ impl SqliteStorage {
             embedding_dim: Arc::new(OnceLock::new()),
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
+            cas_commits: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -1423,6 +1427,12 @@ impl SqliteStorage {
     #[must_use]
     pub fn reader_payload_row_count(&self) -> u64 {
         self.reader_payload_rows.load(Ordering::Relaxed)
+    }
+
+    /// Successful CAS transactions on this handle and its clones.
+    #[must_use]
+    pub fn cas_commit_count(&self) -> u64 {
+        self.cas_commits.load(Ordering::Relaxed)
     }
 
     /// Starts reader interval capture, or drains and disables it.
@@ -1835,6 +1845,18 @@ impl Storage for SqliteStorage {
     ) -> BoxStream<'_, Result<NodeId, StorageError>> {
         Box::pin(futures::StreamExt::map(
             SqliteStorage::work_pending_request_ids(self, scope, at),
+            |row| row.map_err(StorageError::from),
+        ))
+    }
+
+    fn work_addressed_ids(
+        &self,
+        scope: Scope,
+        at: Snapshot,
+        recipients: Vec<String>,
+    ) -> BoxStream<'_, Result<NodeId, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::work_addressed_ids(self, scope, at, recipients),
             |row| row.map_err(StorageError::from),
         ))
     }

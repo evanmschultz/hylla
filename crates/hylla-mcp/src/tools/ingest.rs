@@ -793,6 +793,15 @@ impl Storage for StorageAdapter {
         self.0.work_card_facts(scope, at).await
     }
 
+    fn work_addressed_ids(
+        &self,
+        scope: Scope,
+        at: hylla_model::Snapshot,
+        recipients: Vec<String>,
+    ) -> BoxStream<'_, Result<NodeId, StorageError>> {
+        self.0.work_addressed_ids(scope, at, recipients)
+    }
+
     fn work_pending_request_ids(
         &self,
         scope: Scope,

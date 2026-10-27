@@ -595,6 +595,15 @@ impl Storage for Faulty {
         self.inner.work_card_facts(scope, at).await
     }
 
+    fn work_addressed_ids(
+        &self,
+        scope: Scope,
+        at: Snapshot,
+        recipients: Vec<String>,
+    ) -> BoxStream<'_, Result<NodeId, StorageError>> {
+        self.inner.work_addressed_ids(scope, at, recipients)
+    }
+
     fn work_pending_request_ids(
         &self,
         scope: Scope,
