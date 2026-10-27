@@ -540,9 +540,11 @@ impl SqliteStorage {
         });
         params.extend(edge_params);
         params.push(Value::Text(card.to_string()));
+        // `e` is materialized so SQLite indexes it once: inlined, every
+        // self-join on it rescans the edge table per edge.
         let sql = format!(
             "WITH n AS (SELECT rowid AS stored_row, node_id, kind, version_start FROM nodes WHERE {}),
-             e AS (SELECT from_id, to_id, relation_kind FROM edges WHERE {}),
+             e AS MATERIALIZED (SELECT from_id, to_id, relation_kind FROM edges WHERE {}),
              thread AS (
                  SELECT e.from_id AS id FROM e WHERE e.to_id = ? AND e.relation_kind = 'on'
                  UNION
@@ -604,9 +606,12 @@ impl SqliteStorage {
             Value::Integer(Snapshot::SCALE),
             Value::Integer(Snapshot::SCALE),
         ]);
+        // `e` is materialized so SQLite indexes it once: inlined, the
+        // answer-to-question self-join rescans the edge table per edge, which
+        // took minutes on a board of 50k edges.
         let sql = format!(
             "WITH n AS (SELECT rowid AS stored_row, node_id, kind, version_start FROM nodes WHERE {}),
-             e AS (SELECT from_id, to_id, relation_kind FROM edges WHERE {}),
+             e AS MATERIALIZED (SELECT from_id, to_id, relation_kind FROM edges WHERE {}),
              activity AS (
                  SELECT e.to_id AS card, n.version_start AS stamp, n.node_id IS NULL AS missing
                  FROM e LEFT JOIN n ON n.node_id = e.from_id WHERE e.relation_kind = 'on'
