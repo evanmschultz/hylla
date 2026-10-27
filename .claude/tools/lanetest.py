@@ -1114,7 +1114,8 @@ def build_dir_orphans(job, root, report, bound=None):
     test app's bundle in the job's own build dirs (`_test_bundle`) and holds no run slot's lease:
     the app, and the sessions daemon it starts beside its own program. A launch that may be
     another job's, and every `focus.py open-binary` wrapper, is left running and named in
-    `report["kept"]` (`_claimed_elsewhere`).
+    `report["kept"]` (`_claimed_elsewhere`). One whose lease check fails is left running and
+    named in `report["failed"]`.
 
     WHY: a lane app `open` launched from a lane's build dirs is parented to launchd and inherits
     no lease, so an app whose job's records are gone, or a run stopped under it, leaves it, and
@@ -1170,15 +1171,18 @@ def build_dir_orphans(job, root, report, bound=None):
             if _holds_a_lease(pid):
                 continue
         except LaneTestError as e:
-            report["kept"].append((label, str(e)))
+            # A failed read, not a judgement: kept, and it fails the pass, so no caller reads
+            # the pass as clean.
+            report["failed"].append((label, str(e)))
             continue
         targets.append((pid, now, label))
     return targets
 
 
 def _holds_a_lease(pid):
-    """Whether `pid` holds any run slot's lock file open. An `lsof` that cannot say is a
-    LaneTestError, never a guess either way."""
+    """Whether `pid` holds any run slot's lock file open. An `lsof` that cannot say, or whose
+    answer is not one `-Fn` record of `pid` (`fn_record_failure`), is a LaneTestError naming
+    lsof, never a guess either way."""
     try:
         result = subprocess.run([LSOF, "-a", "-p", str(pid), "-Fn"], capture_output=True,
                                 text=True, timeout=10)
@@ -1186,15 +1190,42 @@ def _holds_a_lease(pid):
         raise LaneTestError(f"cannot list the files of pid {pid}: {LSOF}: {e}") from None
     why = lsof_failure(result)
     if why:
-        raise LaneTestError(f"cannot list the files of pid {pid}: {why}")
+        raise LaneTestError(f"cannot list the files of pid {pid}: {LSOF}: {why}")
+    why = fn_record_failure(result.stdout, pid)
+    if why:
+        raise LaneTestError(f"cannot list the files of pid {pid}: {LSOF}: {why}")
     return any(line.startswith("n") and "/.hylla-run-slot-" in line
                for line in result.stdout.splitlines())
 
 
+# The tags `lsof -Fn` writes after a process's `p<pid>` line: each file's descriptor (always
+# selected) and its name (lsof(8), OUTPUT FOR OTHER PROGRAMS; seen on a real run).
+FN_FILE_TAGS = frozenset("fn")
+
+
+def fn_record_failure(text, pid):
+    """Why `text` is not the `lsof -a -p <pid> -Fn` answer for `pid`, or None. Empty is lsof's
+    "nothing listed" (exit 1, no stderr; `lsof_failure` refuses it under exit 0).
+
+    WHY the whole record is checked: a reader that only looks for a lease line reads garbage, a
+    `-t` pid list or another process's record as "holds no lease", and that makes the process a
+    TERM target; and a lease line after garbage is not lsof's word either."""
+    lines = text.splitlines()
+    if not lines:
+        return None
+    if lines[0] != f"p{pid}":
+        return f"output is not an -Fn record of pid {pid}: {text.strip()[:120]!r}"
+    bad = [ln for ln in lines[1:] if ln[:1] not in FN_FILE_TAGS]
+    if bad:
+        return f"output is not an -Fn record of pid {pid}: line {bad[0][:60]!r}"
+    return None
+
+
 def lsof_failure(result):
-    """Why a finished `lsof` run failed, or None. Every reader of a run slot's lease uses it:
-    `_holds_a_lease` directly, `lease_holders` and `lanes.queue_holder` through `lsof_pids`. So
-    no two of them disagree on whether a holder is known.
+    """Why a finished `lsof` run failed, or None. Every reader of a run slot's lease uses it,
+    then refuses an answer not of the form it asked for: `_holds_a_lease` through
+    `fn_record_failure`, `lease_holders` and `lanes.queue_holder` through `lsof_pids`. So no two
+    of them disagree on whether a holder is known, and none takes a garbled answer for one.
 
     WHY exit 1 with stderr fails: exit 1 with nothing on stderr is lsof's "nothing listed";
     with a message, lsof could not look, and "nothing listed" would be a guess.

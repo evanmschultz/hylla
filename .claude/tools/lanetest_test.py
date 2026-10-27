@@ -869,8 +869,8 @@ def orphan_pass_bound_stops_between_candidates():
 
 
 def orphan_pass_says_an_unreadable_lease_check():
-    """An orphan whose open files `lsof` cannot list is kept, and the release says why: an
-    unread lease check is never silently taken for a lease."""
+    """An orphan whose open files `lsof` cannot list is kept, and the release names it as a
+    failed read: an unread lease check is never taken for a lease, nor for no lease."""
     root = new_root("lsoffail")
     lt.ensure("lsoffail", root)
     queued(root)
@@ -889,10 +889,176 @@ def orphan_pass_says_an_unreadable_lease_check():
     if not alive(orphan):
         fail(f"control: an orphan whose lease check failed was ended: {rep}")
     elif not any(str(orphan) in str(k) and "cannot list" in str(k)
-                 for k in rep["leftovers"]["kept"]):
-        fail(f"an orphan kept on a failed lease check is not said: {rep['leftovers']}")
+                 for k in rep["leftovers"]["failed"]):
+        fail(f"an orphan kept on a failed lease check is not named as failed: {rep['leftovers']}")
     if alive(orphan):
         os.kill(orphan, 9)
+
+
+def fake_lsof(tag, body, only_pid=None):
+    """A stand-in `lsof` in BOX that answers `body`. With `only_pid`, it answers `body` only for
+    `-p <only_pid>` and runs the real lsof for every other call, so the release's other reads
+    stay real."""
+    path = os.path.join(BOX, f"lsof-fn-{tag}")
+    real = shlex.quote(lt.LSOF)
+    guard = "" if only_pid is None else (
+        f"case \" $* \" in *\" -d \"*) exec {real} \"$@\";; esac\n"
+        f"case \" $* \" in *\" -p {only_pid} \"*) ;; *) exec {real} \"$@\";; esac\n")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\n" + guard + body)
+    os.chmod(path, 0o755)
+    return path
+
+
+LEASE = "n/r/.hylla-run-slot-0.lock"
+# `_holds_a_lease(4242)` on each `lsof -a -p 4242 -Fn` answer: True, False or "fail" (it raises).
+FN_ANSWERS = {
+    "garbage": ("printf 'abc\\n'\nexit 0\n", "fail"),
+    "t-style-pid": ("echo 4242\nexit 0\n", "fail"),
+    "empty-exit0": ("exit 0\n", "fail"),
+    "exit1-nostderr": ("exit 1\n", False),
+    "exit1-stderr": ("echo 'lsof: odd' >&2\nexit 1\n", "fail"),
+    "truncated-killed": ("echo p4242\nkill -9 $$\n", "fail"),
+    "record-no-lease": ("echo p4242\necho f3\necho n/tmp/x\nexit 0\n", False),
+    "record-lease": (f"echo p4242\necho f3\necho {LEASE}\nexit 0\n", True),
+    "record-alone": ("echo p4242\nexit 0\n", False),
+    "lease-line-garbage-first": (f"echo junk\necho {LEASE}\nexit 0\n", "fail"),
+    "lease-line-alone": (f"echo {LEASE}\nexit 0\n", "fail"),
+    "other-pid-record": ("echo p17\necho n/tmp/x\nexit 0\n", "fail"),
+    "other-pid-record-lease": (f"echo p17\necho f3\necho {LEASE}\nexit 0\n", "fail"),
+    "longer-pid": ("echo p42420\necho f3\necho n/tmp/x\nexit 0\n", "fail"),
+    "padded-pid": ("echo p04242\necho f3\necho n/tmp/x\nexit 0\n", "fail"),
+    "garbage-inside": (f"echo p4242\necho f3\necho junk\necho {LEASE}\nexit 0\n", "fail"),
+    "blank-line": ("echo p4242\necho\necho n/tmp/x\nexit 0\n", "fail"),
+    "unasked-tag": ("echo p4242\necho f3\necho abc\nexit 0\n", "fail"),
+    "second-process": (f"echo p4242\necho f3\necho n/tmp/x\necho p17\necho f3\necho {LEASE}\n"
+                       "exit 0\n", "fail"),
+    "repeated-pid": ("echo p4242\necho f3\necho n/tmp/x\necho p4242\nexit 0\n", "fail"),
+}
+
+
+def lease_read_takes_only_a_record_for_its_pid():
+    """`_holds_a_lease` trusts only an `lsof -Fn` record for the pid it asked about. Any other
+    answer that exits 0 (garbage, a `-t` pid list, a record for another pid, a lease line after
+    garbage) raises: "holds no lease" makes an orphan a TERM target. Controls: the real lsof on a
+    process this test owns that holds a run slot's lock reads True; one that holds none, False."""
+    saved = lt.LSOF
+    try:
+        for name, (body, want) in FN_ANSWERS.items():
+            lt.LSOF = fake_lsof(name, body)
+            try:
+                got = ("ok", lt._holds_a_lease(4242))
+            except lt.LaneTestError as e:
+                got = ("raised", str(e))
+            if want == "fail":
+                if got[0] != "raised" or lt.LSOF not in got[1]:
+                    fail(f"lease read {name}: {got}, want a LaneTestError naming {lt.LSOF}")
+            elif got != ("ok", want):
+                fail(f"lease read {name}: {got}, want {want}")
+    finally:
+        lt.LSOF = saved
+    box = tempfile.mkdtemp(dir=BOX, prefix="lease-real-")
+    lock = os.path.join(box, ".hylla-run-slot-0.lock")
+    holder = subprocess.Popen([sys.executable, "-c",
+                               f"import time\nf = open({lock!r}, 'w')\nprint(1, flush=True)\n"
+                               "time.sleep(300)\n"], stdout=subprocess.PIPE, text=True)
+    plain = subprocess.Popen(["/bin/sleep", "300"])
+    spawned.extend([holder.pid, plain.pid])
+    try:
+        holder.stdout.readline()
+        for proc, want in ((holder, True), (plain, False)):
+            try:
+                got = lt._holds_a_lease(proc.pid)
+            except lt.LaneTestError as e:
+                got = f"raised {e}"
+            if got is not want:
+                fail(f"control: the real lsof on owned pid {proc.pid} read {got}, want {want}")
+    finally:
+        for proc in (holder, plain):
+            proc.kill()
+            proc.wait()
+
+
+def orphan_pass_keeps_an_orphan_whose_lease_answer_is_not_a_record():
+    """An orphan whose lease check answers exit 0 with something that is not its own `-Fn`
+    record is kept and named as a failed read, never ended. Control: the same orphan with the
+    real lsof holds no lease and is ended."""
+    for kind in ("garbage", "t-style-pid", "other-pid-record", "lease-line-garbage-first"):
+        job = "fnbad" + kind.replace("-", "")[:8]
+        root = new_root(job)
+        lt.ensure(job, root)
+        queued(root)
+        orphan = orphaned(lane_bundle(root, job))
+        saved = lt.LSOF
+        lt.LSOF = fake_lsof(f"orph-{kind}", FN_ANSWERS[kind][0], only_pid=orphan)
+        try:
+            rep = lt.release(job, root, sim_runner=FakeSim([]), lsof=lsof_now, leftovers=True)
+        finally:
+            lt.LSOF = saved
+        time.sleep(0.3)
+        still = alive(orphan)
+        if still:
+            os.kill(orphan, 9)
+        if not still:
+            fail(f"orphan pass {kind}: the orphan whose lease read failed was ENDED: "
+                 f"{rep['leftovers']}")
+        elif not any(str(orphan) in str(f) for f in rep["leftovers"]["failed"]):
+            fail(f"orphan pass {kind}: the failed lease read is not named as failed: "
+                 f"{rep['leftovers']}")
+    job = "fnbadcontrol"
+    root = new_root(job)
+    lt.ensure(job, root)
+    queued(root)
+    orphan = orphaned(lane_bundle(root, job))
+    rep = lt.release(job, root, sim_runner=FakeSim([]), lsof=lsof_now, leftovers=True)
+    time.sleep(0.3)
+    if alive(orphan):
+        os.kill(orphan, 9)
+        fail(f"control: with the real lsof the orphan holding no lease was not ended: "
+             f"{rep['leftovers']}")
+
+
+def a_sweep_whose_lease_answer_is_not_a_record_fails():
+    """A sweep over dead lanes, one of whose apps' lease check answers garbage under exit 0:
+    that app is kept, the read is named on a FAILED line, and the sweep exits non-zero; every
+    other dead lane's app is ended."""
+    for n in (1, 3):
+        name = f"fnsweep{n}"
+        root = new_root(name)
+        queued(root)
+        repo = lane_repo()
+        pids = []
+        for i in range(n):
+            lt.ensure(f"{name}-d{i}", root)
+            pids.append(orphaned(lane_bundle(root, f"{name}-d{i}")))
+        saved = lt.LSOF
+        lt.LSOF = fake_lsof(f"sweep-{n}", FN_ANSWERS["garbage"][0], only_pid=pids[0])
+        lt.SIM_RUNNER = FakeSim([])
+        env = dict(os.environ, **{reap.IDLE_VAR: "0"})
+        try:
+            rep = reap.sweep(root=root, repo=repo, env=env, now=4e9, lsof=lsof_now,
+                             registry=os.path.join(root, "none.json"), session_scratch=None)
+        finally:
+            lt.LSOF = saved
+            lt.SIM_RUNNER = None
+        time.sleep(0.3)
+        living = [alive(p) for p in pids]
+        for p, a in zip(pids, living):
+            if a:
+                os.kill(p, 9)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = reap._print_sweep(rep)
+        out = buf.getvalue()
+        if not living[0]:
+            fail(f"sweep n={n}: the app whose lease read failed was ENDED: {out}")
+        if any(living[1:]):
+            fail(f"sweep n={n}: clean dead lanes' apps not ended: {living}: {out}")
+        if code == 0:
+            fail(f"sweep n={n}: a sweep with a failed lease read exits 0: {out}")
+        if not any(line.startswith("FAILED") and str(pids[0]) in line
+                   for line in out.splitlines()):
+            fail(f"sweep n={n}: the failed lease read is not on a FAILED line: {out}")
 
 
 def orphan_pass_never_follows_a_symlinked_plist():
@@ -2635,6 +2801,9 @@ def main():
                  orphan_pass_spares_another_jobs_desktop,
                  orphan_pass_bound_stops_between_candidates,
                  orphan_pass_says_an_unreadable_lease_check,
+                 lease_read_takes_only_a_record_for_its_pid,
+                 orphan_pass_keeps_an_orphan_whose_lease_answer_is_not_a_record,
+                 a_sweep_whose_lease_answer_is_not_a_record_fails,
                  queue_wait_survives_a_slow_ps, an_old_suffix_named_run_counts_as_live,
                  ps_times_out_in_the_grace, unread_run_is_live, a_target_not_signalled_is_said,
                  own_wrapper_orphan_is_reported_not_ended,

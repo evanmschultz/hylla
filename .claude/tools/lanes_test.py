@@ -4911,6 +4911,7 @@ LSOF_FAKES = {
     # (script, what the holder line must say)
     "garbage": ("printf 'abc\\n-5\\n\\001\\n12x\\n \\n'\nexit 0\n", "not a pid list"),
     "zero": ("echo 0\nexit 0\n", "not a pid list"),
+    "negative": ("echo -5\nexit 0\n", "not a pid list"),
     "pid-plus-garbage": ("echo 4242\necho junk\nexit 0\n", "not a pid list"),
     "exit1-stderr": ("echo 'lsof: WARNING odd' >&2\nexit 1\n", "exit 1: lsof: WARNING odd"),
     "empty-exit0": ("exit 0\n", "exited 0 but listed nothing"),
