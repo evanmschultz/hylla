@@ -331,18 +331,6 @@ impl WorkHead {
             .collect()
     }
 
-    /// Unchanged payloads keep their decoded value across recipient scans.
-    pub fn retain_decoded_from(&mut self, previous: &Self) {
-        for (id, row) in &self.rows {
-            if previous.rows.get(id).is_some_and(|old| old == row)
-                && let Some(decoded) = previous.decoded.get(id)
-            {
-                self.decoded.insert(id.clone(), Arc::clone(decoded));
-            }
-        }
-        self.decode_calls = Arc::clone(&previous.decode_calls);
-    }
-
     /// How many rows the read behind this view returned, nodes and edges: what
     /// one look at the whole board costs.
     #[must_use]
@@ -741,7 +729,7 @@ impl WorkGraph {
         card: &NodeId,
         at: Snapshot,
     ) -> Result<WorkHead, WorkError> {
-        self.support_head_at(vec![card.clone()], Some(card), at)
+        self.support_head_at(vec![card.clone()], Some(card), at, None)
             .await
     }
 
@@ -768,6 +756,19 @@ impl WorkGraph {
         recipients: &[String],
         at: Snapshot,
     ) -> Result<(WorkHead, std::time::Duration, std::time::Duration), WorkError> {
+        self.recipient_head_cached_at(recipients, at, None).await
+    }
+
+    /// Reuses immutable decoded context while retaining one pinned recipient view.
+    ///
+    /// # Errors
+    /// Invalid stored context or storage failure.
+    pub async fn recipient_head_cached_at(
+        &self,
+        recipients: &[String],
+        at: Snapshot,
+        previous: Option<&WorkHead>,
+    ) -> Result<(WorkHead, std::time::Duration, std::time::Duration), WorkError> {
         let started = std::time::Instant::now();
         let ids = self
             .storage
@@ -776,7 +777,7 @@ impl WorkGraph {
             .await?;
         let projection = started.elapsed();
         let started = std::time::Instant::now();
-        let head = self.support_head_at(ids, None, at).await?;
+        let head = self.support_head_at(ids, None, at, previous).await?;
         Ok((head, projection, started.elapsed()))
     }
 
@@ -785,110 +786,191 @@ impl WorkGraph {
         mut pending: Vec<NodeId>,
         thread: Option<&NodeId>,
         at: Snapshot,
+        previous: Option<&WorkHead>,
     ) -> Result<WorkHead, WorkError> {
         let mut rows = HashMap::new();
         let mut edges = Vec::new();
-        while let Some(id) = pending.pop() {
-            if rows.contains_key(&id) {
-                continue;
-            }
-            let row = self.storage.get_node_at(&self.scope, &id, at).await?;
-            let kind = WorkNodeKind::of_id(&id);
-            let incoming = if thread == Some(&id) {
-                vec![
-                    WorkEdgeKind::On,
-                    WorkEdgeKind::AttachedTo,
-                    WorkEdgeKind::ReceiptOf,
-                ]
-            } else if thread.is_some() && kind == Some(WorkNodeKind::Question) {
-                vec![
-                    WorkEdgeKind::Answers,
-                    WorkEdgeKind::AttachedTo,
-                    WorkEdgeKind::ReceiptOf,
-                ]
-            } else {
-                vec![WorkEdgeKind::AttachedTo, WorkEdgeKind::ReceiptOf]
-            };
-            let attached: Vec<Edge> = self
+        let support_decodes = previous.map_or_else(
+            || Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            |head| Arc::clone(&head.decode_calls),
+        );
+        let mut decoded: HashMap<NodeId, Arc<std::sync::OnceLock<WorkNode>>> = HashMap::new();
+        while !pending.is_empty() {
+            let frontier: std::collections::BTreeSet<_> = std::mem::take(&mut pending)
+                .into_iter()
+                .filter(|id| !rows.contains_key(id))
+                .collect();
+            let frontier: Vec<_> = frontier.into_iter().collect();
+            let fetched: Vec<Node> = self
                 .storage
-                .edges(EdgeQuery {
-                    scope: Some(self.scope.clone()),
-                    to: Some(id.clone()),
-                    kinds: incoming.iter().map(|kind| kind.as_str().into()).collect(),
-                    snapshot: Some(SnapshotPredicate::At(at)),
-                    ..EdgeQuery::default()
-                })
+                .nodes_by_ids_at(&self.scope, &frontier, at)
                 .try_collect()
                 .await?;
-            pending.extend(attached.iter().map(|edge| edge.from.clone()));
-            edges.extend(attached);
-            rows.insert(id, Arc::new(row));
+            let mut fetched: HashMap<_, _> = fetched
+                .into_iter()
+                .map(|row| (row.core.id.clone(), row))
+                .collect();
+            let mut incoming_edges = HashMap::<NodeId, Vec<Edge>>::new();
+            for (group, kinds) in [
+                (
+                    frontier
+                        .iter()
+                        .filter(|id| thread == Some(*id))
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                    vec!["on".into(), "attached_to".into(), "receipt_of".into()],
+                ),
+                (
+                    frontier
+                        .iter()
+                        .filter(|id| {
+                            thread.is_some()
+                                && thread != Some(*id)
+                                && WorkNodeKind::of_id(id) == Some(WorkNodeKind::Question)
+                        })
+                        .cloned()
+                        .collect(),
+                    vec!["answers".into(), "attached_to".into(), "receipt_of".into()],
+                ),
+                (
+                    frontier
+                        .iter()
+                        .filter(|id| {
+                            thread != Some(*id)
+                                && !(thread.is_some()
+                                    && WorkNodeKind::of_id(id) == Some(WorkNodeKind::Question))
+                        })
+                        .cloned()
+                        .collect(),
+                    vec!["attached_to".into(), "receipt_of".into()],
+                ),
+            ] {
+                let found: Vec<Edge> = self
+                    .storage
+                    .edges_by_ids_at(&self.scope, &group, true, &kinds, at)
+                    .try_collect()
+                    .await?;
+                for edge in found {
+                    incoming_edges
+                        .entry(edge.to.clone())
+                        .or_default()
+                        .push(edge);
+                }
+            }
+            for id in frontier {
+                let row = fetched
+                    .remove(&id)
+                    .ok_or_else(|| StorageError::NodeNotFound {
+                        scope: self.scope.clone(),
+                        id: id.clone(),
+                    })?;
+                let attached = incoming_edges.remove(&id).unwrap_or_default();
+                pending.extend(attached.iter().map(|edge| edge.from.clone()));
+                edges.extend(attached);
+                rows.insert(id, Arc::new(row));
+            }
         }
         let rendered: std::collections::HashSet<NodeId> = rows.keys().cloned().collect();
         let mut support: Vec<NodeId> = rendered.iter().cloned().collect();
         let mut expanded = std::collections::HashSet::new();
-        while let Some(id) = support.pop() {
-            if !expanded.insert(id.clone()) {
-                continue;
-            }
-            if !rows.contains_key(&id) {
-                match self.storage.get_node_at(&self.scope, &id, at).await {
-                    Ok(row) => {
-                        rows.insert(id.clone(), Arc::new(row));
-                    }
-                    Err(StorageError::NodeNotFound { .. }) => continue,
-                    Err(error) => return Err(error.into()),
-                }
-            }
-            let node = decode(&rows[&id])?;
-            for link in node.links.iter().filter(|_| rendered.contains(&id)) {
-                match &link.target {
-                    crate::LinkTarget::Card { id } => support.push(id.clone()),
-                    crate::LinkTarget::Comment { id, card } => {
-                        support.push(id.clone());
-                        support.extend(card.iter().cloned());
-                    }
-                    crate::LinkTarget::File { attachment, .. } => support.push(attachment.clone()),
-                    crate::LinkTarget::Person { .. } => {}
-                }
-            }
-            if let Some(crate::BoardChange::Reparented { from, to }) = &node.change {
-                support.extend(from.iter().cloned());
-                support.extend(to.iter().cloned());
-            }
-            let outgoing: Vec<Edge> = self
+        while !support.is_empty() {
+            let frontier: std::collections::BTreeSet<_> = std::mem::take(&mut support)
+                .into_iter()
+                .filter(|id| expanded.insert(id.clone()))
+                .collect();
+            let missing: Vec<_> = frontier
+                .iter()
+                .filter(|id| !rows.contains_key(*id))
+                .cloned()
+                .collect();
+            let fetched: Vec<Node> = self
                 .storage
-                .edges(EdgeQuery {
-                    scope: Some(self.scope.clone()),
-                    from: Some(id.clone()),
-                    snapshot: Some(SnapshotPredicate::At(at)),
-                    ..EdgeQuery::default()
-                })
+                .nodes_by_ids_at(&self.scope, &missing, at)
                 .try_collect()
                 .await?;
-            for edge in &outgoing {
-                if matches!(
-                    edge.relation_kind.as_deref(),
-                    Some("child_of" | "on" | "answers" | "attached_to" | "copy_of" | "caused_by")
-                ) {
-                    support.push(edge.to.clone());
-                }
+            rows.extend(
+                fetched
+                    .into_iter()
+                    .map(|row| (row.core.id.clone(), Arc::new(row))),
+            );
+            let frontier: Vec<_> = frontier
+                .into_iter()
+                .filter(|id| rows.contains_key(id))
+                .collect();
+            let outgoing: Vec<Edge> = self
+                .storage
+                .edges_by_ids_at(&self.scope, &frontier, false, &[], at)
+                .try_collect()
+                .await?;
+            let mut outgoing_by_id = HashMap::<NodeId, Vec<Edge>>::new();
+            for edge in outgoing {
+                outgoing_by_id
+                    .entry(edge.from.clone())
+                    .or_default()
+                    .push(edge);
             }
-            edges.extend(outgoing);
-            if rendered.contains(&id) && node.kind == WorkNodeKind::Question {
-                let follow_ups: Vec<Edge> = self
-                    .storage
-                    .edges(EdgeQuery {
-                        scope: Some(self.scope.clone()),
-                        to: Some(id.clone()),
-                        kinds: vec![WorkEdgeKind::CausedBy.as_str().into()],
-                        snapshot: Some(SnapshotPredicate::At(at)),
-                        ..EdgeQuery::default()
-                    })
-                    .try_collect()
-                    .await?;
-                support.extend(follow_ups.iter().map(|edge| edge.from.clone()));
-                edges.extend(follow_ups);
+            let questions: Vec<_> = frontier
+                .iter()
+                .filter(|id| {
+                    rendered.contains(*id)
+                        && WorkNodeKind::of_id(id) == Some(WorkNodeKind::Question)
+                })
+                .cloned()
+                .collect();
+            let follow_ups: Vec<Edge> = self
+                .storage
+                .edges_by_ids_at(&self.scope, &questions, true, &["caused_by".into()], at)
+                .try_collect()
+                .await?;
+            support.extend(follow_ups.iter().map(|edge| edge.from.clone()));
+            edges.extend(follow_ups);
+            for id in frontier {
+                let slot = decoded.entry(id.clone()).or_insert_with(|| {
+                    previous
+                        .and_then(|head| {
+                            head.rows
+                                .get(&id)
+                                .filter(|old| *old == &rows[&id])
+                                .and_then(|_| head.decoded.get(&id))
+                                .cloned()
+                        })
+                        .unwrap_or_else(|| Arc::new(std::sync::OnceLock::new()))
+                });
+                if slot.get().is_none() {
+                    support_decodes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let node = decode(&rows[&id])?;
+                    let _ = slot.set(node);
+                }
+                let node = slot.get().expect("decoded support row");
+                for link in node.links.iter().filter(|_| rendered.contains(&id)) {
+                    match &link.target {
+                        crate::LinkTarget::Card { id } => support.push(id.clone()),
+                        crate::LinkTarget::Comment { id, card } => {
+                            support.push(id.clone());
+                            support.extend(card.iter().cloned());
+                        }
+                        crate::LinkTarget::File { attachment, .. } => {
+                            support.push(attachment.clone())
+                        }
+                        crate::LinkTarget::Person { .. } => {}
+                    }
+                }
+                if let Some(crate::BoardChange::Reparented { from, to }) = &node.change {
+                    support.extend(from.iter().cloned());
+                    support.extend(to.iter().cloned());
+                }
+                let outgoing = outgoing_by_id.remove(&id).unwrap_or_default();
+                for edge in &outgoing {
+                    if matches!(
+                        edge.relation_kind.as_deref(),
+                        Some(
+                            "child_of" | "on" | "answers" | "attached_to" | "copy_of" | "caused_by"
+                        )
+                    ) {
+                        support.push(edge.to.clone());
+                    }
+                }
+                edges.extend(outgoing);
             }
         }
         edges.sort_by(|a, b| {
@@ -915,10 +997,6 @@ impl WorkGraph {
                 .push(Arc::clone(&edge));
             from.entry(edge.from.clone()).or_default().push(edge);
         }
-        let decoded = rows
-            .keys()
-            .map(|id| (id.clone(), Arc::new(std::sync::OnceLock::new())))
-            .collect();
         Ok(WorkHead {
             at,
             scope: self.scope.clone(),
@@ -926,7 +1004,7 @@ impl WorkGraph {
             from,
             into,
             decoded,
-            decode_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            decode_calls: support_decodes,
         })
     }
 

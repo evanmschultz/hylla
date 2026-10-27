@@ -649,6 +649,8 @@ CREATE INDEX IF NOT EXISTS idx_nodes_opened
     ON nodes (scope_kind, artifact_id, branch, version_start);
 CREATE INDEX IF NOT EXISTS idx_edges_opened
     ON edges (scope_kind, artifact_id, branch, version_start);
+CREATE INDEX IF NOT EXISTS idx_edges_into
+    ON edges (scope_kind, artifact_id, branch, to_id, version_start);
 CREATE INDEX IF NOT EXISTS idx_nodes_closed
     ON nodes (scope_kind, artifact_id, branch, version_end) WHERE version_end IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_edges_closed
@@ -2392,6 +2394,7 @@ mod tests {
             [
                 "idx_edges_closed",
                 "idx_edges_high_water",
+                "idx_edges_into",
                 "idx_edges_open_by_to",
                 "idx_edges_opened"
             ],

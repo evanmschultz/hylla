@@ -703,10 +703,14 @@ impl Watcher {
                 vec![self.channel.author.as_str().to_owned()],
             ),
         };
-        let (mut head, projection, hydration) =
-            self.work.recipient_head_timed_at(&names, written).await?;
-        if let Some(previous) = &self.view {
-            head.retain_decoded_from(previous);
+        let (head, projection, hydration) = self
+            .work
+            .recipient_head_cached_at(&names, written, self.view.as_ref())
+            .await?;
+        #[cfg(test)]
+        {
+            self.stages_us[0] = projection.as_micros();
+            self.stages_us[1] = hydration.as_micros();
         }
         tracing::info!(
             projection_us = projection.as_micros(),
@@ -1124,6 +1128,10 @@ mod tests {
         eprintln!(
             "large SQLite fixture bytes={bytes} first_poll={elapsed:?} payload_rows={rows} due={}",
             events.len()
+        );
+        eprintln!(
+            "large SQLite projection_us={} hydration_us={} candidate_us={}",
+            watcher.stages_us[0], watcher.stages_us[1], watcher.stages_us[2]
         );
         let target = work.node(&pending[0]).await.expect("pending control");
         let card_id = work
@@ -2445,6 +2453,50 @@ mod tests {
             after, before,
             "a receipt must not decode unchanged candidate payloads"
         );
+        let scope = hylla_model::Scope::Artifact(
+            hylla_model::ArtifactRef::new("hylla.work", "main").expect("scope"),
+        );
+        let mut changed = work
+            .storage()
+            .get_node(&scope, &on.id)
+            .await
+            .expect("card row");
+        let mut payload: serde_json::Value =
+            serde_json::from_str(changed.core.content.as_deref().expect("payload")).expect("json");
+        payload["body"] = serde_json::json!("changed context");
+        changed.core.content = Some(payload.to_string());
+        changed.version = hylla_model::SnapshotWindow::open(
+            Snapshot::committed(
+                work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1,
+            )
+            .expect("next"),
+        );
+        work.storage()
+            .apply(hylla_model::ChangeSet {
+                scope,
+                nodes: vec![changed],
+                edges: Vec::new(),
+                evict_file_paths: Vec::new(),
+            })
+            .await
+            .expect("change context");
+        assert!(
+            watcher
+                .poll()
+                .await
+                .expect("changed context poll")
+                .is_empty()
+        );
+        let view = watcher.view.as_ref().expect("view");
+        assert_eq!(
+            view.node(&on.id).expect("current card").body,
+            "changed context"
+        );
+        assert_eq!(
+            view.decode_count(),
+            after + 1,
+            "only changed context is decoded"
+        );
     }
 
     #[tokio::test]
@@ -2483,6 +2535,40 @@ mod tests {
             assert_eq!(view.ids_of(kind), fresh.ids_of(kind));
         }
         assert!(view.sources_into(&on.id, WorkEdgeKind::On).is_empty());
+    }
+
+    #[tokio::test]
+    async fn recipient_context_hydration_uses_batched_reader_turns() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let work = work(&dir).await;
+        let mut expected = BTreeSet::new();
+        for index in 0..100 {
+            let on = card(&work, &format!("batch-card-{index}"), "developer", &[]).await;
+            let item = comment(
+                &work,
+                &on,
+                &format!("batch-item-{index}"),
+                "developer",
+                &["orchestrator"],
+            )
+            .await;
+            expected.insert(item.id);
+        }
+        work.observe_reads(true).expect("reader observer");
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let events = watcher.poll().await.expect("poll");
+        let turns = work.observe_reads(false).expect("reader observer").len();
+        assert_eq!(
+            events
+                .into_iter()
+                .map(|event| event.item)
+                .collect::<BTreeSet<_>>(),
+            expected
+        );
+        assert!(
+            turns <= 20,
+            "recipient context used {turns} reader turns for 100 items"
+        );
     }
 
     #[tokio::test]

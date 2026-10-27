@@ -2759,6 +2759,32 @@ pub trait Storage: Send + Sync {
         Err(StorageError::NodeIdentityReadUnsupported)
     }
 
+    /// Streams pinned identities as a set; absent identities are omitted.
+    fn nodes_by_ids_at(
+        &self,
+        _scope: &Scope,
+        _ids: &[NodeId],
+        _at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::stream::once(async {
+            Err(StorageError::NodeIdentityReadUnsupported)
+        }))
+    }
+
+    /// Streams pinned incident edges for an identity set. `incoming` selects targets.
+    fn edges_by_ids_at(
+        &self,
+        _scope: &Scope,
+        _ids: &[NodeId],
+        _incoming: bool,
+        _kinds: &[String],
+        _at: Snapshot,
+    ) -> BoxStream<'_, Result<Edge, StorageError>> {
+        Box::pin(futures::stream::once(async {
+            Err(StorageError::WorkBoardReadUnsupported)
+        }))
+    }
+
     /// Streams every node matching `q`, cursor-drained by the adapter
     /// internally — this is the DEFAULT read shape (SPEC §1.1.22 NO SILENT
     /// CAPS): a caller iterating this stream to completion sees every
