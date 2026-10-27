@@ -2709,7 +2709,7 @@ pub trait Storage: Send + Sync {
         }))
     }
 
-    /// Streams addressed identities at a pin without hydrating discussion bodies.
+    /// Streams addressed identities and recipient-add provenance at a pin without bodies.
     fn work_addressed_ids(
         &self,
         _scope: Scope,
@@ -2769,6 +2769,17 @@ pub trait Storage: Send + Sync {
         Box::pin(futures::stream::once(async {
             Err(StorageError::NodeIdentityReadUnsupported)
         }))
+    }
+
+    /// Validation-only work rows may omit valid body/title text, never other metadata.
+    /// These rows must not enter rendering views or decoded caches.
+    fn work_validation_nodes_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.nodes_by_ids_at(scope, ids, at)
     }
 
     /// Streams pinned incident edges for an identity set. `incoming` selects targets.

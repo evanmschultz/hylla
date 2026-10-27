@@ -30,6 +30,7 @@ pub struct WorkHead {
     into: HashMap<NodeId, Vec<Arc<Edge>>>,
     decode_calls: Arc<std::sync::atomic::AtomicU64>,
     decoded: HashMap<NodeId, Arc<std::sync::OnceLock<WorkNode>>>,
+    delivery_candidates: Option<std::collections::HashSet<NodeId>>,
 }
 
 impl WorkHead {
@@ -41,6 +42,9 @@ impl WorkHead {
         let since = self.at;
         if at <= since {
             return Ok(0);
+        }
+        if self.delivery_candidates.is_some() {
+            return Err(WorkError::RecipientViewRefreshUnsupported);
         }
         let mut opened_nodes: Vec<Node> = work
             .storage
@@ -176,6 +180,14 @@ impl WorkHead {
             .collect();
         ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
         ids
+    }
+
+    /// Context rows do not become delivery candidates merely by being linked.
+    #[must_use]
+    pub fn is_delivery_candidate(&self, id: &NodeId) -> bool {
+        self.delivery_candidates
+            .as_ref()
+            .is_none_or(|ids| ids.contains(id))
     }
 
     /// `id` with the window it has been current for.
@@ -714,6 +726,7 @@ impl WorkGraph {
             from: HashMap::new(),
             into: HashMap::new(),
             decoded,
+            delivery_candidates: None,
             decode_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         };
         orders.board_order_from_facts(&facts)
@@ -747,7 +760,7 @@ impl WorkGraph {
             .map(|(head, _, _)| head)
     }
 
-    /// Candidate identities retain their pin without loading their payloads.
+    /// Candidate identities retain their pin while validated Received items are excluded.
     ///
     /// # Errors
     /// Storage failure.
@@ -756,11 +769,114 @@ impl WorkGraph {
         recipients: &[String],
         at: Snapshot,
     ) -> Result<Vec<NodeId>, WorkError> {
-        Ok(self
+        self.recipient_ids_timed_at(recipients, at)
+            .await
+            .map(|(ids, _, _)| ids)
+    }
+
+    /// Separates routing scans from validated receipt filtering for diagnostics.
+    ///
+    /// # Errors
+    /// Missing or malformed receipt context or storage failure.
+    pub async fn recipient_ids_timed_at(
+        &self,
+        recipients: &[String],
+        at: Snapshot,
+    ) -> Result<(Vec<NodeId>, std::time::Duration, std::time::Duration), WorkError> {
+        let started = std::time::Instant::now();
+        let ids: Vec<NodeId> = self
             .storage
             .work_addressed_ids(self.scope.clone(), at, recipients.to_vec())
             .try_collect()
-            .await?)
+            .await?;
+        let addressed = started.elapsed();
+        let started = std::time::Instant::now();
+        let rows: Vec<Node> = self
+            .storage
+            .work_validation_nodes_at(&self.scope, &ids, at)
+            .try_collect()
+            .await?;
+        let rows: HashMap<_, _> = rows
+            .into_iter()
+            .map(|row| (row.core.id.clone(), row))
+            .collect();
+        let mut candidates = Vec::new();
+        for id in ids {
+            let row = rows.get(&id).ok_or_else(|| StorageError::NodeNotFound {
+                scope: self.scope.clone(),
+                id: id.clone(),
+            })?;
+            let item = decode(row)?;
+            let provenance = matches!(item.change, Some(super::BoardChange::Recipients { ref added, .. }) if added.iter().any(|name| recipients.contains(name)));
+            if !recipients.iter().any(|name| name == item.author.as_str()) || provenance {
+                candidates.push(id);
+            }
+        }
+        let ids = self.without_received(candidates, recipients, at).await?;
+        Ok((ids, addressed, started.elapsed()))
+    }
+
+    async fn without_received(
+        &self,
+        ids: Vec<NodeId>,
+        recipients: &[String],
+        at: Snapshot,
+    ) -> Result<Vec<NodeId>, WorkError> {
+        let edges: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(&self.scope, &ids, true, &["receipt_of".into()], at)
+            .try_collect()
+            .await?;
+        let receipt_ids: Vec<_> = edges.iter().map(|edge| edge.from.clone()).collect();
+        let rows: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, &receipt_ids, at)
+            .try_collect()
+            .await?;
+        let receipts: HashMap<_, _> = rows
+            .into_iter()
+            .map(|row| Ok((row.core.id.clone(), decode(&row)?)))
+            .collect::<Result<_, WorkError>>()?;
+        let mut received = std::collections::HashSet::new();
+        for edge in edges {
+            let node = receipts
+                .get(&edge.from)
+                .ok_or_else(|| StorageError::NodeNotFound {
+                    scope: self.scope.clone(),
+                    id: edge.from.clone(),
+                })?;
+            let receipt = receipt_from(&edge.to, node.clone())?;
+            if receipt.stage == super::ReceiptStage::Received && recipients.contains(&receipt.to) {
+                received.insert(edge.to);
+            }
+        }
+        // A recipient-add line still supplies the card notice's provenance.
+        let received_ids: Vec<_> = received.iter().cloned().collect();
+        let items: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, &received_ids, at)
+            .try_collect()
+            .await?;
+        let items: HashMap<_, _> = items
+            .into_iter()
+            .map(|row| (row.core.id.clone(), row))
+            .collect();
+        for id in received_ids {
+            let row = items.get(&id).ok_or_else(|| StorageError::NodeNotFound {
+                scope: self.scope.clone(),
+                id,
+            })?;
+            let item = decode(row)?;
+            if matches!(item.change, Some(super::BoardChange::Recipients { ref added, .. })
+                if added.iter().any(|name| recipients.contains(name)))
+            {
+                received.remove(&item.id);
+            }
+        }
+        Ok(ids
+            .into_iter()
+            .filter(|id| !received.contains(id))
+            .collect())
     }
 
     /// Only the selected candidates and their rendering support are hydrated.
@@ -798,11 +914,7 @@ impl WorkGraph {
         previous: Option<&WorkHead>,
     ) -> Result<(WorkHead, std::time::Duration, std::time::Duration), WorkError> {
         let started = std::time::Instant::now();
-        let ids = self
-            .storage
-            .work_addressed_ids(self.scope.clone(), at, recipients.to_vec())
-            .try_collect()
-            .await?;
+        let ids = self.recipient_ids_at(recipients, at).await?;
         let projection = started.elapsed();
         let started = std::time::Instant::now();
         let head = self.support_head_at(ids, None, at, previous).await?;
@@ -816,6 +928,7 @@ impl WorkGraph {
         at: Snapshot,
         previous: Option<&WorkHead>,
     ) -> Result<WorkHead, WorkError> {
+        let delivery_candidates = thread.is_none().then(|| pending.iter().cloned().collect());
         let mut rows = HashMap::new();
         let mut edges = Vec::new();
         let support_decodes = previous.map_or_else(
@@ -1033,6 +1146,7 @@ impl WorkGraph {
             into,
             decoded,
             decode_calls: support_decodes,
+            delivery_candidates,
         })
     }
 
@@ -1082,6 +1196,7 @@ impl WorkGraph {
                 .collect(),
             from,
             into,
+            delivery_candidates: None,
             decode_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             decoded,
         })

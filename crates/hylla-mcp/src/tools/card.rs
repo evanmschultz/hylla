@@ -2924,7 +2924,6 @@ fn check_card_key(tool: &'static str, field: &'static str, key: &str) -> Result<
     Ok(())
 }
 
-#[cfg(test)]
 fn card_read_timing_delta(before: (u64, u64, u64), after: (u64, u64, u64)) -> (u64, u64, u64) {
     (after.0 - before.0, after.1 - before.1, after.2 - before.2)
 }
@@ -5747,14 +5746,23 @@ impl HyllaServer {
             None => Default::default(),
         };
         let work = self.work_for(TOOL)?;
+        let started = std::time::Instant::now();
         let at = work
             .high_water()
             .await
             .map_err(|source| CardToolError::work(TOOL, source))?;
-        let ids = work
-            .recipient_ids_at(&names, at)
+        let high_water_us = started.elapsed().as_micros();
+        let read_timing_before = work.reader_timing();
+        let projection_started = std::time::Instant::now();
+        let (ids, addressed, receipts) = work
+            .recipient_ids_timed_at(&names, at)
             .await
             .map_err(|source| CardToolError::work(TOOL, source))?;
+        let projection_us = projection_started.elapsed().as_micros();
+        let candidate_count = ids.len();
+        let hydration_started = std::time::Instant::now();
+        let mut batches = 0_usize;
+        let mut selected_count = 0_usize;
         let mut candidates = ids
             .into_iter()
             .filter(|id| {
@@ -5769,6 +5777,8 @@ impl HyllaServer {
         while candidates.peek().is_some() && target.is_none_or(|target| items.len() < target) {
             let take = target.map_or(256, |target| target - items.len());
             let batch: Vec<_> = candidates.by_ref().take(take).collect();
+            batches += 1;
+            selected_count += batch.len();
             let selected: std::collections::HashSet<_> = batch.iter().cloned().collect();
             let head = work
                 .recipient_items_head_at(batch, at)
@@ -5794,6 +5804,23 @@ impl HyllaServer {
                     }),
             );
         }
+        let timing = read_timing_before
+            .zip(work.reader_timing())
+            .map(|(before, after)| card_read_timing_delta(before, after));
+        tracing::info!(
+            high_water_us,
+            projection_us,
+            addressed_us = addressed.as_micros(),
+            receipts_us = receipts.as_micros(),
+            reader_timing = ?timing,
+            hydration_us = hydration_started.elapsed().as_micros(),
+            elapsed_us = started.elapsed().as_micros(),
+            candidate_count,
+            selected_count,
+            batches,
+            eligible = items.len(),
+            "board pending read"
+        );
         items.sort_by(|a, b| a.item_id.cmp(&b.item_id));
         let total = (candidates.peek().is_none() && params.cursor.is_none()).then_some(items.len());
         let truncated = params
@@ -7860,6 +7887,87 @@ mod tests {
             })
             .collect();
         assert_eq!(seen, expected, "cursor pages conserve eligible membership");
+    }
+
+    #[tokio::test]
+    async fn pending_page_does_not_hydrate_self_authored_prefix() {
+        pending_page_rejected_prefix(false).await;
+    }
+
+    #[tokio::test]
+    async fn pending_page_does_not_hydrate_received_prefix() {
+        pending_page_rejected_prefix(true).await;
+    }
+
+    async fn pending_page_rejected_prefix(received: bool) {
+        let dir = tempfile::tempdir().expect("fixture");
+        let work = work_graph(&dir).await;
+        let on = work.id_for(WorkNodeKind::Card, CARD).expect("card");
+        let mut rejected = Vec::new();
+        for index in 0..200 {
+            let item = work
+                .create(
+                    NewWorkNode {
+                        kind: WorkNodeKind::Comment,
+                        key: format!("prefix-{index:03}"),
+                        author: Author::new(if received { "developer" } else { "reader" })
+                            .expect("author"),
+                        body: "payload".repeat(100),
+                        to: vec!["reader".into()],
+                    },
+                    &[(WorkEdgeKind::On, on.clone())],
+                )
+                .await
+                .expect("prefix item");
+            rejected.push(item.id);
+        }
+        if received {
+            work.record_receipts(
+                &rejected,
+                &Author::new("reader").expect("reader"),
+                hylla_work::ReceiptStage::Received,
+            )
+            .await
+            .expect("received prefix");
+        }
+        let expected = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "suffix-eligible".into(),
+                    author: Author::new("developer").expect("author"),
+                    body: "eligible".into(),
+                    to: vec!["reader".into()],
+                },
+                &[(WorkEdgeKind::On, on)],
+            )
+            .await
+            .expect("eligible control");
+        let bound = server(Some(work), None).await.with_board_channel(
+            crate::board_channel::BoardChannel::new(
+                std::time::Duration::from_millis(1),
+                Author::new("reader").expect("author"),
+                None,
+            ),
+        );
+        let work = bound.work_for("test").expect("work");
+        let before = work.reader_payload_row_count().expect("counter");
+        let page = bound
+            .run_board_pending(BoardPendingParams {
+                limit: Some(2),
+                cursor: None,
+            })
+            .await
+            .expect("page");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].item_id, expected.id.to_string());
+        let rows = work.reader_payload_row_count().expect("counter") - before;
+        // Received filtering validates each receipt and item before skipping rendering support.
+        let bound = if received { 420 } else { 20 };
+        assert!(
+            rows <= bound,
+            "rejected prefix (received={received}) hydrated {rows} payload rows, bound {bound}"
+        );
     }
 
     #[test]

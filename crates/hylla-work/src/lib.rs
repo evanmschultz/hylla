@@ -1292,6 +1292,11 @@ fn decided_words(approved: bool) -> &'static str {
 /// Work-graph failures.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkError {
+    /// Recipient selection must be rebuilt at the requested pin.
+    #[error(
+        "recipient-scoped views cannot refresh; rebuild with recipient_head_at or recipient_head_cached_at"
+    )]
+    RecipientViewRefreshUnsupported,
     /// An author name was blank.
     #[error("work node author must not be empty")]
     EmptyAuthor,

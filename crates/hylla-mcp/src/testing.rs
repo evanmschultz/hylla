@@ -624,6 +624,18 @@ impl Storage for Faulty {
         )
     }
 
+    fn work_validation_nodes_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        faulted(
+            self.inner.work_validation_nodes_at(scope, ids, at),
+            self.nodes.as_ref(),
+        )
+    }
+
     fn edges_by_ids_at(
         &self,
         scope: &Scope,
