@@ -1190,6 +1190,153 @@ async fn a_serve_that_cannot_write_its_channel_says_why_in_one_plain_line() {
     drop(unread);
 }
 
+impl Serve {
+    /// `hylla serve` with its INFO tracing on, so a test sees every line a person could read.
+    fn spawn_logged(data_dir: &Path, channel: bool) -> Self {
+        let mut command = settings_rows::hylla(data_dir);
+        command.env("RUST_LOG", "info").arg("serve");
+        if channel {
+            command.args(["--board-channel", ASKER]);
+        }
+        Self::spawn_command(command)
+    }
+
+    /// The serve's whole stderr once it has ended on its own, which must be a failure: the
+    /// client still holds stdin open, as a session does.
+    fn failed_stderr(mut self) -> String {
+        let deadline = Instant::now() + response_ceiling();
+        let status = loop {
+            if let Some(status) = self.child.try_wait().expect("poll hylla serve") {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                // Best effort before the verdict: a child that just exited rejects the kill.
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                panic!(
+                    "the serve kept running\n--- stderr ---\n{}",
+                    self.io.stderr_so_far()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(INTERVAL_MS));
+        };
+        drop(self.stdin.take());
+        let stderr = self.io.join_with_stderr();
+        assert!(!status.success(), "a failed serve exited clean\n{stderr}");
+        stderr
+    }
+}
+
+/// The one line a failed serve leaves for a person, checked as a person reads it: exactly one
+/// error line, no Rust type paths, `cause` once in the whole of stderr (so no INFO line repeats
+/// it either), and the way back at its end.
+fn the_one_error_line(stderr: &str, says: &str, cause: &str) -> String {
+    let errors: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with("error: "))
+        .collect();
+    assert_eq!(errors.len(), 1, "one line says why\n{stderr}");
+    let line = errors[0];
+    assert!(line.contains(says), "{line}");
+    assert!(!line.contains("::"), "no Rust paths: {line}");
+    assert!(!line.contains('<'), "no Rust types: {line}");
+    assert_eq!(line.matches(cause).count(), 1, "the cause once: {line}");
+    assert_eq!(
+        stderr.matches(cause).count(),
+        1,
+        "no other stderr line repeats the cause\n{stderr}"
+    );
+    assert!(line.ends_with("(/mcp)"), "the way back: {line}");
+    // Kept in the test's output, so a run shows the line a person reads.
+    eprintln!("the serve's line: {line}");
+    line.to_owned()
+}
+
+/// A `work.db` that fails while the session runs ends the serve with one plain line.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_serve_whose_work_db_fails_says_why_in_one_plain_line() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+    ask(&work, "a-mine", ASKER).await;
+    let mut serve = Serve::spawn_logged(&fixture.data_dir, true);
+    serve.initialize();
+    serve.call("hylla_board_get", json!({}));
+
+    let corrupted: Vec<String> = rusqlite::Connection::open(fixture.work_db.as_std_path())
+        .expect("open work.db")
+        .prepare("UPDATE nodes SET content = 'not a payload' WHERE kind = ?1 RETURNING kind")
+        .expect("prepare the corruption")
+        .query_map([WorkNodeKind::Question.as_str()], |row| row.get(0))
+        .expect("corrupt the question")
+        .collect::<Result<_, _>>()
+        .expect("corrupted rows");
+    assert_eq!(corrupted, [WorkNodeKind::Question.as_str()]);
+    ask(&work, "b-moves-the-head", "someone-else").await;
+
+    let stderr = serve.failed_stderr();
+    let line = the_one_error_line(
+        &stderr,
+        "board channel could not use work.db",
+        "is not a well-formed work row",
+    );
+    assert!(line.ends_with("reconnect (/mcp)"), "{line}");
+}
+
+/// A `settings.db` that fails while the session runs ends the serve with one plain line.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_serve_whose_settings_db_fails_says_why_in_one_plain_line() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+    let mut serve = Serve::spawn_logged(&fixture.data_dir, true);
+    serve.initialize();
+    serve.call("hylla_board_get", json!({}));
+
+    // A declaration no reader accepts, written as any other writer of `settings.db` could.
+    fixture
+        .settings()
+        .await
+        .setting_set(hylla_settings::BOARD_ALIASES_KEY, &json!({"aliases": 42}))
+        .await
+        .expect("a malformed declaration");
+
+    let stderr = serve.failed_stderr();
+    let line = the_one_error_line(
+        &stderr,
+        "board channel could not read settings.db",
+        "settings `board.aliases`",
+    );
+    assert!(line.ends_with("reconnect (/mcp)"), "{line}");
+}
+
+/// A client that fails the handshake ends the serve with one plain line, for each way the
+/// pinned rmcp can fail it from the client's side.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_serve_whose_start_fails_says_why_in_one_plain_line() {
+    let fixture = Fixture::new();
+
+    // The client leaves before it asks to start.
+    let mut serve = Serve::spawn_logged(&fixture.data_dir, true);
+    drop(serve.stdin.take());
+    let stderr = serve.failed_stderr();
+    the_one_error_line(
+        &stderr,
+        "could not start a session",
+        "the client closed the connection",
+    );
+
+    // The client's first message asks for something else.
+    let mut serve = Serve::spawn_logged(&fixture.data_dir, true);
+    serve.send(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+    let stderr = serve.failed_stderr();
+    the_one_error_line(
+        &stderr,
+        "could not start a session",
+        "did not ask to start a session",
+    );
+}
+
 /// No flag: the cadence row alone declares nothing and sends nothing within
 /// forty intervals of a comment the on-test sees within one or two.
 #[tokio::test(flavor = "multi_thread")]
@@ -1825,7 +1972,7 @@ fn refused_serve_with(mut command: Command, args: &[&str]) -> String {
 async fn a_serve_that_never_starts_records_no_board_name() {
     let fixture = Fixture::new();
     let stderr = refused_serve(&fixture.data_dir, &["--board-channel", "planner"]);
-    assert!(stderr.contains("failed to initialize"), "{stderr}");
+    assert!(stderr.contains("could not start a session"), "{stderr}");
     let bound: Vec<String> = fixture
         .settings()
         .await

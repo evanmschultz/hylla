@@ -171,14 +171,27 @@ const STILL_CONNECTED_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// A board-channel failure. Every one ends the serve: a watcher that stopped
 /// quietly would leave the session waiting on items that never arrive.
+///
+/// A person reads each line, so each names its cause once and the way back. A
+/// cause is held, not chained: the CLI prints a chained cause again after the
+/// line, and the way back must stay at its end.
 #[derive(Debug, thiserror::Error)]
 pub enum BoardChannelError {
-    /// Reading or writing `work.db` failed.
-    #[error("board channel could not use work.db: {0}")]
-    Work(#[from] WorkError),
-    /// Reading which columns are the person's alone failed.
-    #[error("board channel could not read the declared columns: {0}")]
-    Settings(#[from] hylla_settings::SettingsError),
+    /// Reading or writing `work.db` failed while the session ran.
+    #[error(
+        "board channel could not use work.db: {}; the serve ends so the session can reconnect \
+         (/mcp)",
+        one_line(.0)
+    )]
+    Work(WorkError),
+    /// Reading the board's names or columns from `settings.db` failed while
+    /// the session ran.
+    #[error(
+        "board channel could not read settings.db: {}; the serve ends so the session can \
+         reconnect (/mcp)",
+        one_line(.0)
+    )]
+    Settings(hylla_settings::SettingsError),
     /// The notification could not be written to the client. A person reads this line, so it names
     /// the cause once, in plain words, and the way back. The cause is held, not chained, because a
     /// chained cause is printed again after the line, with the transport's type names.
@@ -193,13 +206,41 @@ pub enum BoardChannelError {
     NoWorkGraph,
 }
 
+impl From<WorkError> for BoardChannelError {
+    fn from(error: WorkError) -> Self {
+        Self::Work(error)
+    }
+}
+
+impl From<hylla_settings::SettingsError> for BoardChannelError {
+    fn from(error: hylla_settings::SettingsError) -> Self {
+        Self::Settings(error)
+    }
+}
+
+/// `cause`'s own words on one line: the serve's error is one stderr line, and a
+/// cause may carry a stored value with line breaks in it.
+pub(crate) fn one_line(cause: &dyn std::fmt::Display) -> String {
+    cause
+        .to_string()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Why a send failed, in words a person reads. A failed write carries the system's own reason;
 /// rmcp's text for it names the transport's Rust types, which tell a person nothing.
 fn plain_cause(error: &ServiceError) -> String {
     let ServiceError::TransportSend(send) = error else {
         return error.to_string();
     };
-    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(&*send.error);
+    write_cause(&*send.error)
+}
+
+/// Why a write to the client failed: the system's own reason, from the first
+/// [`std::io::Error`] among `error` and its causes.
+pub(crate) fn write_cause(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut cause = Some(error);
     while let Some(current) = cause {
         if let Some(io) = current.downcast_ref::<std::io::Error>() {
             return io.kind().to_string();
@@ -2500,6 +2541,50 @@ mod tests {
                 error,
             ),
         ))
+    }
+
+    /// A failed `work.db` or `settings.db` read leaves one line: the cause's own words once, its
+    /// line breaks folded, nothing chained after it, and the way back at the end.
+    #[test]
+    fn a_failed_db_says_its_cause_once_on_one_line() {
+        let hint = "; the serve ends so the session can reconnect (/mcp)";
+        let work = BoardChannelError::from(WorkError::BadNotice {
+            reason: "first line\n   second\tline ".to_owned(),
+        });
+        assert_eq!(
+            work.to_string(),
+            format!(
+                "board channel could not use work.db: bell notice refused: first line second \
+                 line{hint}"
+            )
+        );
+        assert!(
+            std::error::Error::source(&work).is_none(),
+            "a chained cause prints again"
+        );
+        assert!(matches!(
+            work,
+            BoardChannelError::Work(WorkError::BadNotice { .. })
+        ));
+
+        let settings = BoardChannelError::from(hylla_settings::SettingsError::CorruptRow(
+            "settings `board.aliases`:\ninvalid".to_owned(),
+        ));
+        assert_eq!(
+            settings.to_string(),
+            format!(
+                "board channel could not read settings.db: stored row failed to reconstruct a \
+                 valid value: settings `board.aliases`: invalid{hint}"
+            )
+        );
+        assert!(
+            std::error::Error::source(&settings).is_none(),
+            "a chained cause prints again"
+        );
+        assert!(matches!(
+            settings,
+            BoardChannelError::Settings(hylla_settings::SettingsError::CorruptRow(_))
+        ));
     }
 
     /// The line a failed send leaves names the system's reason once, wherever in the transport's

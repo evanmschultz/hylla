@@ -1653,16 +1653,29 @@ impl rmcp::ServerHandler for HyllaServer {
 /// can fail to join after the transport closes — both are real, distinct
 /// failure modes a caller may want to branch on, so neither is flattened
 /// into the other.
+///
+/// A person reads the line a failed serve leaves, so a variant a person can
+/// meet names its cause once, in plain words, and the way back. Such a cause
+/// is held, not chained: the CLI prints a chained cause again after the line.
 #[derive(Debug, thiserror::Error)]
 pub enum ServeStdioError {
-    /// The MCP initialize handshake failed (bad client, closed pipe before
-    /// handshake, unsupported protocol version, etc).
-    #[error("mcp stdio server failed to initialize: {0}")]
-    Initialize(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
-    /// The service task panicked or was aborted after a successful
-    /// handshake.
-    #[error("mcp stdio server task failed to join: {0}")]
-    Join(#[from] tokio::task::JoinError),
+    /// The MCP initialize handshake failed: the client left or spoke out of
+    /// turn, or the start could not be answered. No session exists yet, so the
+    /// way back is to start the server again.
+    #[error(
+        "mcp stdio server could not start a session: {}; the serve ends, so start it again \
+         (/mcp)",
+        plain_start(.0)
+    )]
+    Initialize(Box<rmcp::service::ServerInitializeError>),
+    /// A task of the session panicked or was cancelled after a successful
+    /// handshake. A panic's own report already names its message and place on
+    /// stderr, so the line names only what happened.
+    #[error(
+        "mcp stdio server task failed: {}; the serve ends so the session can reconnect (/mcp)",
+        plain_join(.0)
+    )]
+    Join(tokio::task::JoinError),
     /// The declared board channel could not start or stopped with an error.
     #[error(transparent)]
     BoardChannel(#[from] board_channel::BoardChannelError),
@@ -1700,6 +1713,51 @@ pub enum ServeStdioError {
         /// The clock's failure.
         detail: String,
     },
+}
+
+impl From<tokio::task::JoinError> for ServeStdioError {
+    fn from(error: tokio::task::JoinError) -> Self {
+        Self::Join(error)
+    }
+}
+
+/// Why the handshake failed, in words a person reads. rmcp's own text dumps the client's message
+/// as Rust data and names the transport's Rust types.
+fn plain_start(error: &rmcp::service::ServerInitializeError) -> String {
+    use rmcp::service::ServerInitializeError as Start;
+    match error {
+        Start::ConnectionClosed(_) => {
+            "the client closed the connection before it asked to start".to_owned()
+        }
+        Start::ExpectedInitializeRequest(_) => {
+            "the client's first message did not ask to start a session".to_owned()
+        }
+        Start::UnexpectedInitializeResponse(_) => {
+            "the serve answered the start with something other than a session".to_owned()
+        }
+        Start::InitializeFailed(refused) => {
+            format!(
+                "the serve refused the start: {}",
+                board_channel::one_line(&refused.message)
+            )
+        }
+        Start::TransportError { error, .. } => format!(
+            "the answer to the client could not be written: {}",
+            board_channel::write_cause(&*error.error)
+        ),
+        Start::Cancelled => "the start was cancelled".to_owned(),
+        // Only variants rmcp marks deprecated and never constructs reach this arm.
+        other => board_channel::one_line(other),
+    }
+}
+
+/// What happened to a session task, in words a person reads.
+fn plain_join(error: &tokio::task::JoinError) -> &'static str {
+    if error.is_panic() {
+        "a session task panicked; its report is above"
+    } else {
+        "a session task was cancelled"
+    }
 }
 
 /// The live run's outcome when its session ends on the client closing the pipe.
@@ -1794,7 +1852,7 @@ async fn serve_session(server: HyllaServer) -> Result<(), ServeStdioError> {
     let running = server
         .serve(rmcp::transport::io::stdio())
         .await
-        .map_err(|e| ServeStdioError::Initialize(Box::new(e)))?;
+        .map_err(|start| ServeStdioError::Initialize(Box::new(start)))?;
     let Some(watcher) = watcher else {
         return session_ended(running.waiting().await?);
     };
@@ -5060,6 +5118,123 @@ mod tests_session_end {
         let joined =
             session_ended(QuitReason::JoinError(panicked)).expect_err("a panic is not clean");
         assert!(matches!(joined, ServeStdioError::Join(_)), "{joined:?}");
+    }
+
+    /// `err` and its causes as the CLI prints them: each cause after the last, joined by ": ".
+    fn as_the_cli_prints(err: &(dyn std::error::Error + 'static)) -> String {
+        let mut said = vec![err.to_string()];
+        let mut cause = err.source();
+        while let Some(current) = cause {
+            said.push(current.to_string());
+            cause = current.source();
+        }
+        said.join(": ")
+    }
+
+    /// Each way the pinned rmcp fails a start, and a cancelled session task, leaves its own plain
+    /// words, once, on one line, nothing chained after them, and the way back at the end.
+    #[tokio::test(flavor = "multi_thread")]
+    #[allow(deprecated, reason = "builds a variant the pin never constructs")]
+    async fn a_failed_start_or_task_says_its_cause_once_in_plain_words() {
+        use rmcp::service::ServerInitializeError as Start;
+        let wire = |error: Box<dyn std::error::Error + Send + Sync>| Start::TransportError {
+            error: rmcp::transport::DynamicTransportError::from_parts(
+                "rmcp::transport::async_rw::AsyncRwTransport<Stdin, Stdout>",
+                std::any::TypeId::of::<()>(),
+                error,
+            ),
+            context: "sending initialize response".into(),
+        };
+        let cases = [
+            (
+                Start::ConnectionClosed("initialize request".to_owned()),
+                "the client closed the connection before it asked to start",
+            ),
+            (
+                Start::ExpectedInitializeRequest(None),
+                "the client's first message did not ask to start a session",
+            ),
+            (
+                Start::UnexpectedInitializeResponse(rmcp::model::ServerResult::EmptyResult(
+                    rmcp::model::EmptyObject {},
+                )),
+                "the serve answered the start with something other than a session",
+            ),
+            (
+                Start::InitializeFailed(rmcp::ErrorData::internal_error(
+                    "could not record\n the name",
+                    None,
+                )),
+                "the serve refused the start: could not record the name",
+            ),
+            (
+                wire(Box::new(std::io::Error::from(
+                    std::io::ErrorKind::BrokenPipe,
+                ))),
+                "the answer to the client could not be written: broken pipe",
+            ),
+            (
+                wire("rmcp::Opaque<T>".into()),
+                "the answer to the client could not be written: the client's connection refused \
+                 the write",
+            ),
+            (Start::Cancelled, "the start was cancelled"),
+            // Never constructed by rmcp 2.1.0; built here so the arm that keeps its words is seen.
+            (
+                Start::UnsupportedProtocolVersion(rmcp::model::ProtocolVersion::V_2024_11_05),
+                "unsupported protocol version: 2024-11-05",
+            ),
+        ];
+        for (start, cause) in cases {
+            let err = ServeStdioError::Initialize(Box::new(start));
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "mcp stdio server could not start a session: {cause}; the serve ends, so \
+                     start it again (/mcp)"
+                )
+            );
+            assert!(std::error::Error::source(&err).is_none(), "{err}");
+        }
+
+        let cancelled = tokio::spawn(std::future::pending::<()>());
+        cancelled.abort();
+        let err = ServeStdioError::from(cancelled.await.expect_err("aborted"));
+        assert_eq!(
+            err.to_string(),
+            "mcp stdio server task failed: a session task was cancelled; the serve ends so the \
+             session can reconnect (/mcp)"
+        );
+        assert!(std::error::Error::source(&err).is_none(), "{err}");
+    }
+
+    /// A watcher that panics ends the serve with one plain line. The panic's own report already
+    /// names its message and place on stderr, so the line names the panic and not its message.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_watcher_that_panics_ends_the_serve_in_one_plain_line() {
+        let (running, _client) = served().await;
+        let ended = tokio::time::timeout(
+            BACKSTOP,
+            supervise(running, async { panic!("the watcher panics") }),
+        )
+        .await
+        .expect("the serve ends");
+        let err = ended.expect_err("a panic is not a clean end");
+        assert!(matches!(err, ServeStdioError::Join(_)), "{err:?}");
+        let line = as_the_cli_prints(&err);
+        assert!(!line.contains('\n'), "one line: {line:?}");
+        assert!(!line.contains("::"), "no Rust paths: {line}");
+        assert!(!line.contains('<'), "no Rust types: {line}");
+        assert!(
+            !line.contains("the watcher panics"),
+            "the panic report says that: {line}"
+        );
+        assert_eq!(
+            line.matches("panicked").count(),
+            1,
+            "the cause once: {line}"
+        );
+        assert!(line.ends_with("reconnect (/mcp)"), "the way back: {line}");
     }
 
     /// A watcher that fails ends the serve with that failure, never as a clean end.
