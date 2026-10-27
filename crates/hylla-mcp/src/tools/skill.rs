@@ -2193,6 +2193,14 @@ mod tests {
             "work_addressed_ids",
             Inherited::Refuses("work-board-read-unsupported"),
         ),
+        (
+            "nodes_by_ids_at",
+            Inherited::Refuses("node-identity-read-unsupported"),
+        ),
+        (
+            "edges_by_ids_at",
+            Inherited::Refuses("work-board-read-unsupported"),
+        ),
         // A row's dated window names the snapshot that CLOSED it, which may lie
         // above the pin, and a uuid or node lookup is not narrowed to the
         // pin's artifact: answering would show history the pin excludes.
@@ -2266,7 +2274,28 @@ mod tests {
             view.work_addressed_ids(scope.clone(), band, vec!["reader".into()]),
         )
         .await;
+        let bulk_nodes: Result<Vec<_>, _> = futures::TryStreamExt::try_collect(
+            view.nodes_by_ids_at(&scope, std::slice::from_ref(&probe.core.id), band),
+        )
+        .await;
+        let bulk_edges: Result<Vec<_>, _> =
+            futures::TryStreamExt::try_collect(view.edges_by_ids_at(
+                &scope,
+                std::slice::from_ref(&probe.core.id),
+                false,
+                &[],
+                band,
+            ))
+            .await;
         let inherited = vec![
+            (
+                door("nodes_by_ids_at", bulk_nodes),
+                "node-identity-read-unsupported",
+            ),
+            (
+                door("edges_by_ids_at", bulk_edges),
+                "work-board-read-unsupported",
+            ),
             (
                 door("work_addressed_ids", addressed),
                 "work-board-read-unsupported",

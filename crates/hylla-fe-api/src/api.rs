@@ -1997,6 +1997,26 @@ mod tests {
         ) -> BoxStream<'_, Result<NodeId, StorageError>> {
             self.inner.work_pending_request_ids(scope, at)
         }
+        fn nodes_by_ids_at(
+            &self,
+            scope: &Scope,
+            ids: &[NodeId],
+            at: Snapshot,
+        ) -> BoxStream<'_, Result<Node, StorageError>> {
+            self.node_streams.fetch_add(1, Ordering::SeqCst);
+            self.inner.nodes_by_ids_at(scope, ids, at)
+        }
+        fn edges_by_ids_at(
+            &self,
+            scope: &Scope,
+            ids: &[NodeId],
+            incoming: bool,
+            kinds: &[String],
+            at: Snapshot,
+        ) -> BoxStream<'_, Result<Edge, StorageError>> {
+            self.edge_streams.fetch_add(1, Ordering::SeqCst);
+            self.inner.edges_by_ids_at(scope, ids, incoming, kinds, at)
+        }
         fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
             self.node_streams.fetch_add(1, Ordering::SeqCst);
             self.inner.nodes(q)

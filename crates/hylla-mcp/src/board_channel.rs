@@ -707,6 +707,11 @@ impl Watcher {
             .work
             .recipient_head_cached_at(&names, written, self.view.as_ref())
             .await?;
+        #[cfg(test)]
+        {
+            self.stages_us[0] = projection.as_micros();
+            self.stages_us[1] = hydration.as_micros();
+        }
         tracing::info!(
             projection_us = projection.as_micros(),
             hydration_us = hydration.as_micros(),
@@ -1123,6 +1128,10 @@ mod tests {
         eprintln!(
             "large SQLite fixture bytes={bytes} first_poll={elapsed:?} payload_rows={rows} due={}",
             events.len()
+        );
+        eprintln!(
+            "large SQLite projection_us={} hydration_us={} candidate_us={}",
+            watcher.stages_us[0], watcher.stages_us[1], watcher.stages_us[2]
         );
         let target = work.node(&pending[0]).await.expect("pending control");
         let card_id = work
@@ -2526,6 +2535,40 @@ mod tests {
             assert_eq!(view.ids_of(kind), fresh.ids_of(kind));
         }
         assert!(view.sources_into(&on.id, WorkEdgeKind::On).is_empty());
+    }
+
+    #[tokio::test]
+    async fn recipient_context_hydration_uses_batched_reader_turns() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let work = work(&dir).await;
+        let mut expected = BTreeSet::new();
+        for index in 0..100 {
+            let on = card(&work, &format!("batch-card-{index}"), "developer", &[]).await;
+            let item = comment(
+                &work,
+                &on,
+                &format!("batch-item-{index}"),
+                "developer",
+                &["orchestrator"],
+            )
+            .await;
+            expected.insert(item.id);
+        }
+        work.observe_reads(true).expect("reader observer");
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let events = watcher.poll().await.expect("poll");
+        let turns = work.observe_reads(false).expect("reader observer").len();
+        assert_eq!(
+            events
+                .into_iter()
+                .map(|event| event.item)
+                .collect::<BTreeSet<_>>(),
+            expected
+        );
+        assert!(
+            turns <= 20,
+            "recipient context used {turns} reader turns for 100 items"
+        );
     }
 
     #[tokio::test]

@@ -7624,6 +7624,130 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn pending_and_batch_ack_enforce_alias_privacy_and_card_pin() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let work = work_graph(&dir).await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        settings
+            .board_aliases_set(&hylla_settings::BoardAliases {
+                aliases: [("old-reader".into(), "reader".into())]
+                    .into_iter()
+                    .collect(),
+            })
+            .await
+            .expect("alias");
+        hylla_work::board_columns(&settings).await.expect("columns");
+        settings
+            .vocab_column_declare("secret", 99)
+            .await
+            .expect("secret column");
+        settings
+            .board_column_set_private("secret", true)
+            .await
+            .expect("private");
+        let columns = hylla_work::DeclaredColumns::new(["backlog", "secret"]).expect("columns");
+        let mut items = Vec::new();
+        for (key, column, to) in [
+            ("visible", "backlog", "old-reader"),
+            ("hidden", "secret", "reader"),
+            ("foreign", "backlog", "reader"),
+            ("unaddressed", "backlog", "someone-else"),
+        ] {
+            let card = work
+                .create_card(
+                    hylla_work::NewCard {
+                        key: key.into(),
+                        title: format!("SECRET-{key}"),
+                        body: "private payload".into(),
+                        column: column.into(),
+                        author: Author::new("developer").expect("author"),
+                        to: Vec::new(),
+                    },
+                    &columns,
+                )
+                .await
+                .expect("card");
+            let item = work
+                .create(
+                    NewWorkNode {
+                        kind: WorkNodeKind::Comment,
+                        key: format!("item-{key}"),
+                        author: Author::new("developer").expect("author"),
+                        body: "payload".into(),
+                        to: vec![to.into()],
+                    },
+                    &[(WorkEdgeKind::On, card.id)],
+                )
+                .await
+                .expect("item");
+            items.push((key, item.id));
+        }
+        let bound = server(
+            Some(work),
+            Some(
+                CardPin::from_optional_parts(Some("visible".into()), Some("reader".into()))
+                    .expect("pin")
+                    .expect("bound"),
+            ),
+        )
+        .await
+        .with_settings(settings)
+        .with_board_channel(crate::board_channel::BoardChannel::new(
+            std::time::Duration::from_millis(1),
+            Author::new("reader").expect("author"),
+            Some("visible".into()),
+        ));
+        let work = bound.work_for("test").expect("work");
+        let pending = bound
+            .run_board_pending(BoardPendingParams::default())
+            .await
+            .expect("pending");
+        assert_eq!(pending.items.len(), 1);
+        assert_eq!(pending.items[0].item_id, items[0].1.to_string());
+        for (key, id) in &items[1..] {
+            let before = work.high_water().await.expect("before");
+            assert!(
+                bound
+                    .run_card_ack_batch(CardAckBatchParams {
+                        items: vec![
+                            CardAckParams {
+                                card_key: "visible".into(),
+                                item_id: items[0].1.to_string()
+                            },
+                            CardAckParams {
+                                card_key: (*key).into(),
+                                item_id: id.to_string()
+                            },
+                        ]
+                    })
+                    .await
+                    .is_err()
+            );
+            assert_eq!(work.high_water().await.expect("after"), before);
+        }
+        let result = bound
+            .run_card_ack_batch(CardAckBatchParams {
+                items: vec![CardAckParams {
+                    card_key: "visible".into(),
+                    item_id: items[0].1.to_string(),
+                }],
+            })
+            .await
+            .expect("alias ack");
+        assert_eq!(result[0].recipient, "reader");
+        assert!(
+            bound
+                .run_board_pending(BoardPendingParams::default())
+                .await
+                .expect("received")
+                .items
+                .is_empty()
+        );
+    }
+
     #[test]
     fn card_read_timing_reports_exact_counter_differences() {
         assert_eq!(
