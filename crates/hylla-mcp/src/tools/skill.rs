@@ -2198,6 +2198,10 @@ mod tests {
             Inherited::Refuses("node-identity-read-unsupported"),
         ),
         (
+            "work_validation_nodes_at",
+            Inherited::Refuses("node-identity-read-unsupported"),
+        ),
+        (
             "edges_by_ids_at",
             Inherited::Refuses("work-board-read-unsupported"),
         ),
@@ -2278,6 +2282,10 @@ mod tests {
             view.nodes_by_ids_at(&scope, std::slice::from_ref(&probe.core.id), band),
         )
         .await;
+        let validation_nodes: Result<Vec<_>, _> = futures::TryStreamExt::try_collect(
+            view.work_validation_nodes_at(&scope, std::slice::from_ref(&probe.core.id), band),
+        )
+        .await;
         let bulk_edges: Result<Vec<_>, _> =
             futures::TryStreamExt::try_collect(view.edges_by_ids_at(
                 &scope,
@@ -2288,6 +2296,10 @@ mod tests {
             ))
             .await;
         let inherited = vec![
+            (
+                door("work_validation_nodes_at", validation_nodes),
+                "node-identity-read-unsupported",
+            ),
             (
                 door("nodes_by_ids_at", bulk_nodes),
                 "node-identity-read-unsupported",

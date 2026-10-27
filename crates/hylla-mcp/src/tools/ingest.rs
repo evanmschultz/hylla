@@ -819,6 +819,15 @@ impl Storage for StorageAdapter {
         self.0.nodes_by_ids_at(scope, ids, at)
     }
 
+    fn work_validation_nodes_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: hylla_model::Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.0.work_validation_nodes_at(scope, ids, at)
+    }
+
     fn edges_by_ids_at(
         &self,
         scope: &Scope,

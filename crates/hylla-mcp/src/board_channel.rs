@@ -302,7 +302,7 @@ pub(crate) fn due_events(
         WorkNodeKind::Answer,
     ] {
         for id in head.ids_of(kind) {
-            if sent.contains(&id) {
+            if sent.contains(&id) || !head.is_delivery_candidate(&id) {
                 continue;
             }
             let item = head.node_ref(&id)?;
@@ -1644,6 +1644,123 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn self_authored_malformed_recipients_fail_loud() {
+        for to in [
+            serde_json::json!(["orchestrator", 42]),
+            serde_json::json!(["orchestrator", " padded"]),
+            serde_json::json!(["orchestrator", "orchestrator"]),
+        ] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let work = work(&dir).await;
+            let on = card(&work, "self-malformed", "orchestrator", &["orchestrator"]).await;
+            let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+            assert!(
+                watcher
+                    .poll()
+                    .await
+                    .expect("valid self omission")
+                    .is_empty()
+            );
+            let scope = hylla_model::Scope::Artifact(
+                hylla_model::ArtifactRef::new("hylla.work", "main").expect("scope"),
+            );
+            let mut row = work.storage().get_node(&scope, &on.id).await.expect("row");
+            let mut payload: serde_json::Value =
+                serde_json::from_str(row.core.content.as_deref().expect("payload")).expect("json");
+            payload["to"] = to;
+            row.core.content = Some(payload.to_string());
+            row.version = hylla_model::SnapshotWindow::open(
+                Snapshot::committed(
+                    work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1,
+                )
+                .expect("next"),
+            );
+            work.storage()
+                .apply(hylla_model::ChangeSet {
+                    scope,
+                    nodes: vec![row],
+                    edges: Vec::new(),
+                    evict_file_paths: Vec::new(),
+                })
+                .await
+                .expect("malformed successor");
+            assert!(matches!(watcher.poll().await,
+                Err(BoardChannelError::Work(WorkError::Corrupt { id, .. })) if id == on.id
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn compact_validation_preserves_payload_decoder_failures() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let on = card(&work, "projection-parity", "developer", &["orchestrator"]).await;
+        let scope = hylla_model::Scope::Artifact(
+            hylla_model::ArtifactRef::new("hylla.work", "main").expect("scope"),
+        );
+        let original = work.storage().get_node(&scope, &on.id).await.expect("row");
+        let raw = original.core.content.as_deref().expect("payload");
+        let payload: serde_json::Value = serde_json::from_str(raw).expect("json");
+        let mut cases = Vec::new();
+        for (field, value) in [
+            ("body", serde_json::json!(null)),
+            ("body", serde_json::json!(42)),
+            ("title", serde_json::json!(42)),
+            ("uuid", serde_json::json!("invalid")),
+            ("refs", serde_json::json!([42])),
+            ("links", serde_json::json!([42])),
+            (
+                "receipt",
+                serde_json::json!({"to":"other", "stage":"received", "at":"bad"}),
+            ),
+        ] {
+            let mut changed = payload.clone();
+            changed[field] = value;
+            cases.push(changed.to_string());
+        }
+        let mut missing = payload.clone();
+        missing.as_object_mut().expect("object").remove("body");
+        cases.push(missing.to_string());
+        for key in ["author", "body", "title"] {
+            cases.push(format!(
+                "{},\"{key}\":\"duplicate\"}}",
+                &raw[..raw.len() - 1]
+            ));
+        }
+        cases.push("{invalid".into());
+        cases.push(raw.replace("developer", r#"bad\q"#));
+        for content in cases {
+            let mut row = original.clone();
+            row.core.content = Some(content);
+            let at = Snapshot::committed(
+                work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1,
+            )
+            .expect("next");
+            row.version = hylla_model::SnapshotWindow::open(at);
+            work.storage()
+                .apply(hylla_model::ChangeSet {
+                    scope: scope.clone(),
+                    nodes: vec![row],
+                    edges: Vec::new(),
+                    evict_file_paths: Vec::new(),
+                })
+                .await
+                .expect("fixture successor");
+            let full = work.head_at(at).await.expect("full view");
+            assert!(
+                matches!(full.node(&on.id), Err(WorkError::Corrupt { .. })),
+                "original must fail decoder"
+            );
+            assert!(
+                work.recipient_ids_at(&names(&["orchestrator"]), at)
+                    .await
+                    .is_err(),
+                "compact route must not repair invalid payload"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn polling_gate_due_events_failure_keeps_completed_state() {
         let dir = tempfile::tempdir().expect("tempdir");
         let work = work(&dir).await;
@@ -2426,6 +2543,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn received_card_used_as_support_is_not_replayed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let on = card(&work, "received-support", "developer", &["orchestrator"]).await;
+        work.record_receipt(&on.id, &author("orchestrator"), ReceiptStage::Received)
+            .await
+            .expect("received card");
+        let live = comment(
+            &work,
+            &on,
+            "live-on-received",
+            "developer",
+            &["orchestrator"],
+        )
+        .await;
+        let mut watcher = Watcher::start(channel(None), work, None);
+        let events = watcher.poll().await.expect("poll");
+        assert_eq!(
+            events.iter().map(|event| &event.item).collect::<Vec<_>>(),
+            [&live.id]
+        );
+    }
+
+    #[tokio::test]
     async fn unchanged_delivery_candidates_are_not_decoded_again() {
         let dir = tempfile::tempdir().expect("tempdir");
         let work = work(&dir).await;
@@ -2435,13 +2576,17 @@ mod tests {
                 &work,
                 &on,
                 &format!("old-{n}"),
-                "orchestrator",
+                "developer",
                 &["orchestrator"],
             )
             .await;
         }
         let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
-        assert!(watcher.poll().await.expect("initial").is_empty());
+        let initial = watcher.poll().await.expect("initial");
+        assert_eq!(initial.len(), 24, "addressed positive control");
+        watcher
+            .sent
+            .extend(initial.into_iter().map(|event| event.item));
         let before = watcher.view.as_ref().expect("retained view").decode_count();
         assert!(before >= 24, "initial decode positive control");
         work.record_receipt(&on.id, &author("other"), ReceiptStage::Received)
@@ -2497,6 +2642,41 @@ mod tests {
             after + 1,
             "only changed context is decoded"
         );
+    }
+
+    #[tokio::test]
+    async fn recipient_view_refresh_refuses_without_changing_its_candidates() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let on = card(&work, "scoped-refresh", "developer", &["orchestrator"]).await;
+        let before = work.high_water().await.expect("pin");
+        let mut scoped = work
+            .recipient_head_at(&names(&["orchestrator"]), before)
+            .await
+            .expect("scoped");
+        let mut full = work.head_at(before).await.expect("full");
+        let live = comment(&work, &on, "new-scoped", "developer", &["orchestrator"]).await;
+        let after = work.high_water().await.expect("new pin");
+        assert!(
+            matches!(
+                scoped.refresh(&work, after).await,
+                Err(WorkError::RecipientViewRefreshUnsupported)
+            ),
+            "scoped refresh must require rebuilding recipient selection"
+        );
+        assert_eq!(scoped.at(), before);
+        assert!(!scoped.is_delivery_candidate(&live.id));
+        assert!(scoped.node(&live.id).is_err());
+        full.refresh(&work, after)
+            .await
+            .expect("full refresh control");
+        assert!(full.node(&live.id).is_ok());
+        let rebuilt = work
+            .recipient_head_at(&names(&["orchestrator"]), after)
+            .await
+            .expect("rebuild");
+        assert!(rebuilt.is_delivery_candidate(&live.id));
+        assert!(rebuilt.node(&live.id).is_ok());
     }
 
     #[tokio::test]
