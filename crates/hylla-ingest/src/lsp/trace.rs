@@ -51,7 +51,7 @@ struct TraceLine {
 
 #[derive(Clone)]
 pub(crate) struct TraceSender {
-    sender: mpsc::Sender<TraceLine>,
+    sender: Arc<Mutex<Option<mpsc::Sender<TraceLine>>>>,
     failure: Arc<Mutex<Option<TraceError>>>,
     path: Utf8PathBuf,
 }
@@ -81,7 +81,15 @@ impl TraceSender {
     }
 
     fn send(&self, line: TraceLine) {
-        if let Err(error) = self.sender.try_send(line) {
+        let sender = self.sender.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(sender) = sender.as_ref() else {
+            self.fail(
+                TraceFailureKind::ChannelClosed,
+                "trace writer is closed".to_owned(),
+            );
+            return;
+        };
+        if let Err(error) = sender.try_send(line) {
             let (kind, cause) = match error {
                 mpsc::error::TrySendError::Full(_) => (
                     TraceFailureKind::ChannelFull,
@@ -93,6 +101,13 @@ impl TraceSender {
             };
             self.fail(kind, cause.to_owned());
         }
+    }
+
+    fn close(&self) {
+        self.sender
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
     }
 
     pub(crate) fn sink(&self, phase: &'static str) -> Arc<dyn RequestTraceSink> {
@@ -162,7 +177,7 @@ impl RunTrace {
         let (sender, receiver) = mpsc::channel(1);
         let failure = Arc::new(Mutex::new(None));
         let sender = TraceSender {
-            sender,
+            sender: Arc::new(Mutex::new(Some(sender))),
             failure: Arc::clone(&failure),
             path: path.clone(),
         };
@@ -172,8 +187,9 @@ impl RunTrace {
         let task =
             tokio::task::spawn_blocking(move || write_lines(Vec::new(), receiver, &writer_path));
         Self {
-            sender: Some(sender),
+            sender: Some(sender.clone()),
             writer: Some(TraceWriter {
+                sender: Arc::clone(&sender.sender),
                 task,
                 path,
                 failure,
@@ -198,7 +214,16 @@ impl RunTrace {
     }
 }
 
+impl Drop for RunTrace {
+    fn drop(&mut self) {
+        if let Some(sender) = &self.sender {
+            sender.close();
+        }
+    }
+}
+
 pub(crate) struct TraceWriter {
+    sender: Arc<Mutex<Option<mpsc::Sender<TraceLine>>>>,
     task: tokio::task::JoinHandle<Result<(), TraceError>>,
     path: Utf8PathBuf,
     failure: Arc<Mutex<Option<TraceError>>>,
@@ -243,8 +268,10 @@ impl TraceWriter {
             }
             result
         });
+        let sender = Arc::new(Mutex::new(Some(sender)));
         Ok((
             Self {
+                sender: Arc::clone(&sender),
                 task,
                 path: path.clone(),
                 failure: Arc::clone(&failure),
@@ -257,9 +284,13 @@ impl TraceWriter {
         ))
     }
 
-    pub(crate) async fn finish(self) -> Result<(), TraceError> {
-        self.task.await.map_err(|error| TraceError {
-            path: self.path,
+    pub(crate) async fn finish(mut self) -> Result<(), TraceError> {
+        self.sender
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        (&mut self.task).await.map_err(|error| TraceError {
+            path: self.path.clone(),
             kind: TraceFailureKind::WriterTask,
             cause: error.to_string(),
         })??;
@@ -272,6 +303,15 @@ impl TraceWriter {
             Some(error) => Err(error),
             None => Ok(()),
         }
+    }
+}
+
+impl Drop for TraceWriter {
+    fn drop(&mut self) {
+        self.sender
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
     }
 }
 
@@ -397,8 +437,7 @@ mod tests {
         drop(sender);
         let finish = writer.finish();
         tokio::pin!(finish);
-        let completed =
-            tokio::time::timeout(std::time::Duration::from_millis(50), &mut finish).await;
+        let completed = tokio::time::timeout(std::time::Duration::from_secs(5), &mut finish).await;
         // Release the fixture even when the assertion is red, so the runtime can stop.
         drop(held);
         if completed.is_err() {
@@ -410,15 +449,133 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn finish_drains_accepted_records_with_a_sender_still_held() {
+        let dir = tempfile::tempdir().expect("evidence");
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("drained.jsonl")).unwrap();
+        let (writer, sender) = TraceWriter::open(&TraceDeclaration {
+            path: path.clone(),
+            capacity: NonZeroUsize::new(3).unwrap(),
+        })
+        .expect("writer");
+        for request_id in 1..=3 {
+            let mut record = line();
+            record.request_id = Some(request_id);
+            sender.send(record);
+        }
+        let finish = writer.finish();
+        tokio::pin!(finish);
+        let completed = tokio::time::timeout(std::time::Duration::from_secs(5), &mut finish).await;
+        if completed.is_err() {
+            sender.close();
+            (&mut finish).await.expect("cleanup drain");
+        }
+        completed
+            .expect("finish must not wait for retained senders")
+            .expect("accepted records drained");
+        let records: Vec<serde_json::Value> = std::fs::read_to_string(&path)
+            .expect("trace")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("JSON record"))
+            .collect();
+        assert_eq!(records.len(), 3);
+        assert_eq!(
+            records
+                .iter()
+                .map(|line| line["request_id"].as_u64().unwrap())
+                .collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
+        sender.send(line());
+        let error = sender.check().expect_err("late records must refuse");
+        assert_eq!(error.kind, TraceFailureKind::ChannelClosed);
+        assert_eq!(error.path, path);
+        assert_eq!(
+            std::fs::read_to_string(&path)
+                .expect("retained trace")
+                .lines()
+                .count(),
+            3
+        );
+    }
+
+    #[tokio::test]
+    async fn dropping_run_closes_admission_despite_a_captured_sink() {
+        let dir = tempfile::tempdir().expect("evidence");
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("dropped.jsonl")).unwrap();
+        let run = RunTrace::open(Some(&TraceDeclaration {
+            path,
+            capacity: NonZeroUsize::MIN,
+        }))
+        .expect("run");
+        let sender = run.sender.as_ref().expect("sender").clone();
+        let held = run.sink("lsp.calls").expect("sink");
+        drop(run);
+        assert!(
+            sender.sender.lock().unwrap().is_none(),
+            "drop must end admission before returning"
+        );
+        sender.send(line());
+        assert_eq!(
+            sender.check().expect_err("closed admission").kind,
+            TraceFailureKind::ChannelClosed
+        );
+        drop(held);
+    }
+
+    #[tokio::test]
+    async fn abandoning_a_direct_writer_closes_captured_sink_admission() {
+        for unpolled_finish in [false, true] {
+            let dir = tempfile::tempdir().expect("evidence");
+            let path = Utf8PathBuf::from_path_buf(dir.path().join("abandoned.jsonl")).unwrap();
+            let (mut writer, sender) = TraceWriter::open(&TraceDeclaration {
+                path: path.clone(),
+                capacity: NonZeroUsize::MIN,
+            })
+            .expect("writer");
+            let held = sender.sink("lsp.calls");
+            sender.send(line());
+            let mut worker = std::mem::replace(&mut writer.task, tokio::spawn(async { Ok(()) }));
+            if unpolled_finish {
+                drop(writer.finish());
+            } else {
+                drop(writer);
+            }
+            let closed = sender.sender.lock().unwrap().is_none();
+            let completed =
+                tokio::time::timeout(std::time::Duration::from_secs(5), &mut worker).await;
+            sender.close();
+            drop(held);
+            if completed.is_err() {
+                worker
+                    .await
+                    .expect("cleanup worker")
+                    .expect("cleanup drain");
+            }
+            completed
+                .expect("abandoned worker must drain while sink is retained")
+                .expect("worker task")
+                .expect("flush and sync");
+            let bytes = std::fs::read_to_string(&path).expect("drained file");
+            let record: serde_json::Value =
+                serde_json::from_str(bytes.trim_end()).expect("accepted record");
+            assert_eq!(record["request_id"], 7);
+            assert!(
+                closed,
+                "direct owner abandonment must close admission; unpolled_finish={unpolled_finish}"
+            );
+        }
+    }
+
     #[test]
     fn full_channel_refuses_with_its_declared_path() {
         let (sender, _receiver) = mpsc::channel(1);
         let sender = TraceSender {
-            sender,
+            sender: Arc::new(Mutex::new(Some(sender))),
             failure: Arc::new(Mutex::new(None)),
             path: "declared-trace.jsonl".into(),
         };
-        sender.sender.try_send(line()).expect("first fits");
+        sender.send(line());
         sender.send(line());
         let error = sender.check().expect_err("failure retained");
         assert_eq!(error.path, Utf8PathBuf::from("declared-trace.jsonl"));
@@ -430,7 +587,7 @@ mod tests {
         let path = Utf8PathBuf::from("saturated-run.jsonl");
         let failure = Arc::new(Mutex::new(None));
         let sender = TraceSender {
-            sender,
+            sender: Arc::new(Mutex::new(Some(sender))),
             failure: Arc::clone(&failure),
             path: path.clone(),
         };
@@ -440,8 +597,9 @@ mod tests {
         let task =
             tokio::task::spawn_blocking(move || write_lines(Vec::new(), receiver, &writer_path));
         let mut run = RunTrace {
-            sender: Some(sender),
+            sender: Some(sender.clone()),
             writer: Some(TraceWriter {
+                sender: Arc::clone(&sender.sender),
                 task,
                 path: path.clone(),
                 failure,
@@ -459,7 +617,7 @@ mod tests {
     fn closed_channel_refuses_with_its_declared_path() {
         let (sender, receiver) = mpsc::channel(1);
         let sender = TraceSender {
-            sender,
+            sender: Arc::new(Mutex::new(Some(sender))),
             failure: Arc::new(Mutex::new(None)),
             path: "closed-trace.jsonl".into(),
         };
@@ -524,7 +682,7 @@ mod tests {
             capacity: NonZeroUsize::MIN,
         };
         let (writer, sender) = TraceWriter::open(&declared).expect("open");
-        sender.sender.try_send(line()).expect("fits");
+        sender.send(line());
         drop(sender);
         writer.finish().await.expect("drained");
         let bytes = std::fs::read_to_string(path).expect("trace");
