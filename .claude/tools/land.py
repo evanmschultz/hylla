@@ -735,12 +735,13 @@ def scratch_root() -> Path | None:
 
 
 def release_test_runtime(job: str, root: Path) -> int:
-    """Stop what `lanes.py app|sim` launched for the lane, then delete its test data dir."""
+    """Stop what `lanes.py app|sim` launched for the lane and what its ended runs left, then
+    delete its test data dir."""
     if not lanetest.valid_job(job):
         # lanes.py never mints a test runtime for such a name, so there is nothing of it to stop.
         return 0
     try:
-        report = lanetest.release(job, str(root))
+        report = lanetest.release(job, str(root), leftovers=True)
     except (reaptool.ReapError, lanetest.LaneTestError, OSError) as e:
         print(f"FAILED at release test runtime: {e}", file=sys.stderr)
         return 1

@@ -1246,6 +1246,35 @@ with tempfile.TemporaryDirectory() as tmp:
     check("git trash: `reap.py sweep` runs the report, report-only, and carries its failure",
           calls == [((), {})] and code == 1, f"{calls} {code}")
 
+# SWEEP EXIT: a failed leftover pass makes `reap.py sweep` exit non-zero, not only `_print_sweep`.
+# Every other arm is a stand-in that says success, so nothing outside this test is read or touched.
+ARMS = ("sweep", "print_git_trash", "print_library_orphans", "sweep_devices", "print_derived_data",
+        "print_fseventsd")
+
+
+def cli_sweep_exit(leftover_failed):
+    saved = {name: getattr(reap, name) for name in ARMS}
+    reap.sweep = lambda **kw: {"deleted": [], "kept": [], "failed": [], "notes": [],
+                               "leftover_failed": list(leftover_failed), "dry_run": False}
+    for name in ARMS[1:]:
+        setattr(reap, name, lambda *a, **kw: 0)
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            code = reap.main(["sweep"])
+    finally:
+        for name, fn in saved.items():
+            setattr(reap, name, fn)
+    return code, buf.getvalue()
+
+
+code, out = cli_sweep_exit([("leftovers of gone", "LaneTestError: fixture")])
+check("sweep exit: a failed leftover pass makes `reap.py sweep` exit non-zero, saying it",
+      code == 1 and "FAILED leftover pass leftovers of gone: LaneTestError: fixture" in out,
+      f"{code} {out}")
+code, out = cli_sweep_exit([])
+check("sweep exit: control, the same sweep with every pass done exits 0", code == 0, f"{code} {out}")
+
 # UNKNOWN ENTRIES: every top-level name no arm recognises is REPORTED with size, mtime and held
 # state, and never deleted, however idle.
 UNKNOWN = ("review-U9", "dogfood-x", ".pnpm-store", "Foo.app", "nm-partial-trash", "stray.txt",

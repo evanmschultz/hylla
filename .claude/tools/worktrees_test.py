@@ -4,7 +4,9 @@ Every case runs in a fresh temp repo, never this project's, so no test can touch
 """
 
 import atexit
+import contextlib
 import fcntl
+import io
 import json
 import os
 import shutil
@@ -166,6 +168,20 @@ with tempfile.TemporaryDirectory() as tmp, \
     check("a refusal after a sweep with failed deletes names each failure",
           isinstance(err, wt.WorktreeError) and stuck in str(err)
           and "Permission denied" in str(err), repr(err))
+
+    def leftover_failing_sweep(**kw):
+        return {"deleted": [], "kept": [], "notes": [], "dry_run": False, "failed": [],
+                "leftover_failed": [("leftovers of gonejob", "LaneTestError: fixture")]}
+
+    said = io.StringIO()
+    with contextlib.redirect_stderr(said):
+        _, err = attempt(lambda: wt.create(repo, "leftfail", env=env, free=lambda p: 2**30,
+                                           sweep=leftover_failing_sweep, tmp_root=scratch))
+    line = "FAILED leftover pass leftovers of gonejob: LaneTestError: fixture"
+    check("a sweep's failed leftover pass is said on stderr as a FAILED line",
+          f"disk guard sweep: {line}" in said.getvalue(), said.getvalue())
+    check("a refusal after a sweep with a failed leftover pass names it",
+          isinstance(err, wt.WorktreeError) and line in str(err), repr(err))
 
     _, err = attempt(lambda: wt.create(repo, "guard", env=env, free=lambda p: 2**30,
                                        sweep=fake_sweep, tmp_root=scratch))

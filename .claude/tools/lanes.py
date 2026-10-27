@@ -4139,6 +4139,8 @@ def refuse_unnamed_other_repo(cwd):
 
 QUEUE_STATE = ".hylla-run-queue.json"
 QUEUE_LOCK = ".hylla-run-queue.lock"
+# How many times a run reads its own identity before a `ps` that keeps timing out refuses it.
+RUN_IDENTITY_TRIES = 3
 QUEUE_DEFAULTS = {"load_limit": 36.0, "slots": 2, "wait_s": 7200.0, "poll_s": 5.0}
 QUEUE_POLICY = ".hylla-run-policy.json"
 # Its own file and lock: the state file's schema is read by older runners that refuse any field
@@ -4637,7 +4639,7 @@ def queue_policy(root):
             or not isinstance(policy["priorities"], dict):
         raise LaneError("invalid run policy")
     for job, value in policy["priorities"].items():
-        lanetest.check_job(job)
+        lanetest.check_stored_job(job)
         if type(value) is not int:
             raise LaneError("run queue priorities must be integers")
     return policy
@@ -4681,7 +4683,7 @@ def queue_state(root):
                         or not isinstance(entry["job"], str) \
                         or not isinstance(entry["token"], str) or not entry["token"]:
                     raise LaneError(f"invalid run queue {kind} entry in {path}")
-                lanetest.check_job(entry["job"])
+                lanetest.check_stored_job(entry["job"])
                 if kind == "holders" and (type(entry["slot"]) is not int
                                            or entry["slot"] < 0):
                     raise LaneError(f"invalid run queue slot in {path}")
@@ -4704,7 +4706,19 @@ def queue_slot(root, slot):
     return fh
 
 
-def queue_prune(state, root):
+def queue_prune(state, root, waiters=True, first=None, policy=None):
+    """Drop the holders whose slot is free and, with `waiters`, the waiters that are no longer the
+    process that queued. Returns the waiters kept unread because `ps` timed out, the one whose
+    read timed out first, then those not read after it.
+
+    The waiter whose token is `first` is read first, then the rest in queue order (`policy`).
+    WHY: a waiting run can be held back only by itself and the waiters ranked above it. Read in
+    that order, a waiter `ps` can never read stops the reading only where it ranks, so it keeps
+    its place and holds back the runs it outranks, but never a run that outranks it.
+
+    WHY no waiter is read after one timeout: this runs under the queue's lock, so a `ps` that
+    hangs costs one `identity` bound per prune, never one per waiter. A waiter kept unread keeps
+    its place for this look only; the wait that meets it says so and looks again (`queued_run`)."""
     kept = []
     for holder in state["holders"]:
         probe = queue_slot(root, holder["slot"])
@@ -4713,8 +4727,21 @@ def queue_prune(state, root):
         else:
             probe.close()
     state["holders"] = kept
-    state["waiters"] = [w for w in state["waiters"]
-                        if lanetest.identity(w["pid"]) == tuple(w["identity"])]
+    if not waiters:
+        return []
+    ranked = sorted(queue_order(state, policy), key=lambda w: w["token"] != first)
+    gone, unread = set(), []
+    for waiter in ranked:
+        if unread:
+            unread.append(waiter)
+            continue
+        try:
+            if lanetest.identity(waiter["pid"]) != tuple(waiter["identity"]):
+                gone.add(id(waiter))
+        except lanetest.PsTimeout:
+            unread.append(waiter)
+    state["waiters"] = [w for w in state["waiters"] if id(w) not in gone]
+    return unread
 
 
 def queue_holder(root, holder):
@@ -4725,11 +4752,21 @@ def queue_holder(root, holder):
                                 timeout=10)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise LaneError(f"cannot identify run queue slot holders: {lanetest.LSOF}: {e}") from None
-    if result.returncode not in (0, 1):
-        raise LaneError(f"cannot identify run queue slot holders: {result.stderr.strip()}")
-    pids = sorted({int(p) for p in result.stdout.split() if p.isdecimal()})
+    # The orphan pass reads the same lock with the same rule, so the two never disagree.
+    pids, why = lanetest.lsof_pids(result)
+    if why:
+        raise LaneError(f"cannot identify run queue slot holders: {lanetest.LSOF}: {why}")
     return f"job {holder['job']} slot {holder['slot']} pids " + (
         ",".join(map(str, pids)) if pids else "none (lease ended during inspection)")
+
+
+def _holder_said(root, holder):
+    """`queue_holder`'s line, or the failed read said on it. WHY not raised: a waiting run only
+    reports its holders, so a failed look at them must never end its wait."""
+    try:
+        return queue_holder(root, holder)
+    except LaneError as e:
+        return f"job {holder['job']} slot {holder['slot']} pids unknown: {e}"
 
 
 def queue_settings(settings):
@@ -4802,7 +4839,15 @@ def queue_order(state, policy=None):
 
 
 def show_queue(root=None, changes=None, out=_say):
+    """Apply `changes` to the queue's settings and policy, then print the queue.
+
+    WHY every line is printed only after the state is saved: a reader that closes stdout early
+    (`| head`) makes the next print raise, and a raise inside `queue_state` skips its write, so
+    the change would be lost while the screen shows it. The holders' lookup (`queue_holder`,
+    `lsof`) runs after the save for the same reason: its failure is said and exits non-zero, and
+    never undoes a change."""
     root = reap._root(root)
+    lines = []
     with queue_state(root) as state:
         queue_prune(state, root)
         changes = dict(changes or {})
@@ -4818,17 +4863,31 @@ def show_queue(root=None, changes=None, out=_say):
             policy["no_deadline"] = no_deadline
             write_queue_policy(root, policy)
         state["settings"] = settings
-        out("queue settings: " + json.dumps(settings, sort_keys=True))
-        out("queue policy: " + json.dumps(policy, sort_keys=True))
-        out("Old runners ignore policy: FIFO and captured finite deadline remain in force.")
+        lines.append("queue settings: " + json.dumps(settings, sort_keys=True))
+        lines.append("queue policy: " + json.dumps(policy, sort_keys=True))
+        lines.append("Old runners ignore policy: FIFO and captured finite deadline remain in force.")
         for kind in ("holders", "waiters"):
             entries = queue_order(state, policy) if kind == "waiters" else state[kind]
             for position, entry in enumerate(entries, 1):
-                detail = queue_holder(root, entry) if kind == "holders" else (
+                detail = dict(entry) if kind == "holders" else (
                     f"job {entry['job']} pid {entry['pid']}")
-                out(f"{kind} {position}: {detail}")
+                lines.append((f"{kind} {position}: ", detail))
         if not state["holders"] and not state["waiters"]:
-            out("queue empty")
+            lines.append("queue empty")
+    failed = None
+    for line in lines:
+        if isinstance(line, tuple):
+            head, detail = line
+            if isinstance(detail, dict):
+                try:
+                    detail = queue_holder(root, detail)
+                except LaneError as e:
+                    failed = failed or e
+                    detail = f"job {detail['job']} slot {detail['slot']} pids unknown: {e}"
+            line = head + detail
+        out(line)
+    if failed:
+        raise failed
 
 
 def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
@@ -4864,7 +4923,14 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
         raise LaneError(f"run {job}: refused before the wait: {why}")
     boots = boots_simulator(command)
     pid = os.getpid()
-    identity = lanetest.identity(pid)
+    for attempt in range(RUN_IDENTITY_TRIES):
+        try:
+            identity = lanetest.identity(pid)
+            break
+        except lanetest.PsTimeout:
+            # A slow `ps` once is load, not a fault; only every try timing out refuses the run.
+            if attempt == RUN_IDENTITY_TRIES - 1:
+                raise
     if identity is None:
         raise LaneError(f"cannot identify run queue owner pid {pid}")
     ticket = {"pid": pid, "identity": list(identity), "job": job,
@@ -4881,20 +4947,29 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
             if queue_policy(root)["no_deadline"]:
                 settings["wait_s"] = None
         out("Queue policy applies to new runners only; old runners retain FIFO and finite waits.")
+        slow_looks = 0
         while slot is None:
             now = clock()
             loads = tuple(load())
             current_load = loads[1]
             with queue_state(root) as state:
-                queue_prune(state, root)
+                policy = queue_policy(root)
+                unread = queue_prune(state, root, first=ticket["token"], policy=policy)
+                # WHY loud at once: this run is alive, so `ps` answering that its own pid is no
+                # process, or another one, is a defect no later look answers. A `ps` that times
+                # out on it is load: that look is slow, and the run keeps waiting.
+                if all(w["token"] != ticket["token"] for w in state["waiters"]):
+                    raise LaneError(f"run {job}: ps reads this run's own pid {pid} as absent or "
+                                    "another process; it stops here, before admission")
+                self_unread = any(w["token"] == ticket["token"] for w in unread)
                 settings["slots"] = state["settings"]["slots"]
                 settings["load_limit"] = state["settings"]["load_limit"]
-                position = next(i for i, w in enumerate(queue_order(state, queue_policy(root)), 1)
+                position = next(i for i, w in enumerate(queue_order(state, policy), 1)
                                 if w["token"] == ticket["token"])
                 expired = settings["wait_s"] is not None and now - began >= settings["wait_s"]
                 at = wall()
                 gap = admit_gap_left(root, state["holders"], at)
-                if not expired and position == 1 \
+                if not expired and position == 1 and not self_unread \
                         and len(state["holders"]) < settings["slots"] \
                         and current_load < settings["load_limit"] and not gap:
                     for number in range(settings["slots"]):
@@ -4917,12 +4992,25 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                     history_write(root, row)
             if slot is not None:
                 break
+            # WHY a slow look never ends the wait: under load that would turn slowness into failed
+            # runs. Only the run's own deadline ends it, and under no-deadline nothing does.
+            slow_looks = slow_looks + 1 if unread else 0
+            if unread:
+                # This run's own ticket is read first, so it is unread only when its own read
+                # timed out; the waiters after the one that timed out were not read at all.
+                timed_out, after = unread[0], unread[1:]
+                which = (f"this run's own pid {pid}" if self_unread else
+                         f"waiter pid {timed_out['pid']} (job {timed_out['job']})")
+                rest = (f"; {len(after)} waiter(s) after it not read (jobs "
+                        f"{', '.join(sorted({w['job'] for w in after}))})" if after else "")
+                out(f"run {job}: ps timed out reading {which}{rest}; they keep their places; "
+                    f"slow look {slow_looks} in a row, still waiting")
             seen = (f"load1 {loads[0]:.2f}, load5 {loads[1]:.2f} (admission reads load5), "
                     f"limit {settings['load_limit']:g}"
                     + (f"; the newest holder started under {ADMIT_GAP_S}s ago, next admission in "
                        f"{gap:.0f}s" if gap else ""))
             if expired or now >= next_note:
-                holders = "; ".join(queue_holder(root, h) for h in holder_rows) or "none"
+                holders = "; ".join(_holder_said(root, h) for h in holder_rows) or "none"
             if expired:
                 raise LaneError(f"run {job} waited {settings['wait_s']:g}s; holders: {holders}; "
                                 f"queue place {position}; {seen}")
@@ -4955,6 +5043,8 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
         result = result if result >= 0 else 128 - result
         row.update(ended_at=_stamp(wall()), exit=result)
         history_write(root, row)
+        # After the row: the command's exit is recorded and returned whatever ending them meets.
+        end_leftovers(job, slot.name, root, out)
         return result
     finally:
         if slot is not None:
@@ -4962,6 +5052,175 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
         with queue_state(root) as state:
             state["waiters"] = [w for w in state["waiters"] if w["token"] != ticket["token"]]
             queue_prune(state, root)
+
+
+def end_leftovers(job, lock, root, out):
+    """End what the job's own build dirs left holding run-slot lock `lock` after its run, saying
+    each one ended or kept (`lanetest.stop_lease_leftovers`); the report. A failure is said and
+    reported, never raised: the run's own exit stands."""
+    report = {"killed": [], "kept": [], "failed": []}
+    try:
+        lanetest.stop_lease_leftovers(job, lock, root, report)
+    except Exception as e:  # noqa: BLE001 - see the docstring; an interrupt still propagates
+        report["failed"].append((lock, f"{type(e).__name__}: {e}"))
+    for label in report["killed"]:
+        out(f"run {job}: ended {label}")
+    for label, why in report["kept"]:
+        out(f"run {job}: kept {label}: {why}")
+    for label, why in report["failed"]:
+        out(f"run {job}: could not end {label}: {why}")
+    return report
+
+
+def slot_command_path(root, slot):
+    """Where a run records the command it started in `slot`: beside the slot's lock, never in the
+    queue state, whose strict entries every older runner still checks."""
+    return os.path.join(root, f".hylla-run-slot-{slot}.command")
+
+
+def record_slot_command(root, slot, pid, token):
+    """Write which process is the command `slot`'s run (queue `token`) started, by pid and
+    identity. The token ties the record to that run: a slot outlives its runs, and a record a
+    later run leaves unwritten must never stand for it."""
+    now = lanetest.identity(pid)
+    if now is None:
+        return
+    path = slot_command_path(root, slot)
+    with tempfile.NamedTemporaryFile(mode="w", dir=root, prefix=".run-command-",
+                                     delete=False) as fh:
+        json.dump({"pid": pid, "identity": list(now), "token": token}, fh)
+        temporary = fh.name
+    os.replace(temporary, path)
+
+
+def _gone(pid, identity):
+    """Whether the process recorded as `pid` with `identity` has ended. A process that exists but
+    cannot be read counts as running: a wrong "gone" would end a live run's processes."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    now = lanetest.identity(pid)
+    return now is not None and now != tuple(identity)
+
+
+def _run_gone(root, holder):
+    """Whether the run holding `holder`'s slot has ended: its wrapper AND the command it started.
+    A killed wrapper's command keeps its slot on purpose. Only a command record carrying this
+    holder's token speaks for it: one missing (an older runner's run, a wrapper that died before
+    writing it) or left by an earlier run in the slot means not gone."""
+    if not _gone(holder["pid"], holder["identity"]):
+        return False
+    try:
+        with open(slot_command_path(root, holder["slot"])) as fh:
+            command = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(command, dict) or command.get("token") != holder["token"] \
+            or type(command.get("pid")) is not int \
+            or not isinstance(command.get("identity"), list):
+        return False
+    return _gone(command["pid"], command["identity"])
+
+
+@contextlib.contextmanager
+def _queue_held(root):
+    """The run queue's state under its lock, or None, still under the lock, when no queue was
+    ever written: then nothing holds a slot, and no run is admitted until the lock is let go."""
+    if os.path.exists(os.path.join(root, QUEUE_STATE)):
+        with queue_state(root) as state:
+            yield state
+        return
+    with open(os.path.join(root, QUEUE_LOCK), "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield None
+
+
+def _slot_run(root, holder, report):
+    """The state of `holder`'s slot: "free" when nothing holds it, else whether its run is "live"
+    or "ended" (`_run_gone`). A run `ps` cannot read is taken as live, and said in `report["failed"]`: a
+    wrong "ended" would end a live run's processes."""
+    probe = queue_slot(root, holder["slot"])
+    if probe is not None:
+        probe.close()
+        return "free"
+    try:
+        return "ended" if _run_gone(root, holder) else "live"
+    except lanetest.LaneTestError as e:
+        report["failed"].append((f"run slot {holder['slot']} of {holder['job']}",
+                                 f"cannot tell whether its run ended, so it is taken as live: {e}"))
+        return "live"
+
+
+def end_dead_runs_leftovers(job, root, out, orphans=False):
+    """End what the job's own build dirs left holding the slots of its ended runs (`_run_gone`),
+    then drop the free slots; with `orphans`, and no run of the job live, end its build dirs'
+    orphans too (`lanetest.build_dir_orphans`). Returns {"killed", "kept", "failed", "live"}:
+    `live` when a run of the job still holds a slot.
+
+    WHY under the queue lock throughout, the live check, the listing and the TERM alike: no run
+    is admitted meanwhile, so none can take a slot this pass frees, or launch an app the listing
+    then finds, and lose its own processes to the same pass. A slot free already is skipped.
+    Every leftover is signalled first and waited for together (`lanetest._term_all`), so the
+    lock is held about one grace, never one per leftover.
+    WHY one bound for the whole pass (`lanetest.PassBound`, LEFTOVER_PASS_S): every admission
+    waits on the lock. It is checked before every step that reads a process: each run slot (an
+    older name's too), each candidate, and each TERM. Past it nothing more is judged or
+    signalled; what is left is reported, once. Each read is bounded on its own: an `identity` is
+    three `ps` of PS_TIMEOUT_S, an `lsof` 10 s. So the lock is held at most LEFTOVER_PASS_S plus
+    70 s: either the costliest step under way when the bound passed (a slot whose run is read as
+    ended, two `identity`, then its lease listed, one `lsof`), after which nothing is signalled;
+    or, every step done before it, the last `identity` before a TERM (30 s), one TERM_GRACE_S,
+    and one `identity` under way when that grace ends (30 s). The waiters are not read here: the
+    queue's own wait prunes them."""
+    report = {"killed": [], "kept": [], "failed": [], "live": False}
+    if not orphans and not os.path.exists(os.path.join(root, QUEUE_STATE)):
+        return report
+    with _queue_held(root) as state:
+        bound = lanetest.PassBound(job, report)
+        targets = []
+        stored = (state or {"holders": []})["holders"]
+        holders = [h for h in stored if h["job"] == job]
+        # An older runner's stored name such as `<job>-rel` builds into this job's `-rel` dir, so
+        # its live run counts as this job's: its apps look like this job's orphans.
+        aliases = {job + s for s in lanetest.BUILD_SUFFIXES}
+        aliased = [h for h in stored if h["job"] in aliases]
+        for i, holder in enumerate(aliased):
+            if bound.past(f"{len(aliased) - i} run slot(s) of an older name of {job} not judged"):
+                break
+            if _slot_run(root, holder, report) == "live":
+                report["live"] = True
+        for i, holder in enumerate(holders):
+            if bound.past(f"{len(holders) - i} run slot(s) of {job} not judged"):
+                break
+            run = _slot_run(root, holder, report)
+            if run == "live":
+                report["live"] = True
+            if run != "ended":
+                continue
+            lock = os.path.join(root, f".hylla-run-slot-{holder['slot']}.lock")
+            try:
+                targets += lanetest.lease_leftovers(job, lock, root, report, bound)
+            except Exception as e:  # noqa: BLE001 - one unreadable slot never stops the rest
+                report["failed"].append((lock, f"{type(e).__name__}: {e}"))
+        if orphans and not report["live"] and not bound.past("every build-dir orphan not judged"):
+            try:
+                targets += lanetest.build_dir_orphans(job, root, report, bound)
+            except Exception as e:  # noqa: BLE001 - the slots' leftovers are still ended
+                report["failed"].append((f"orphans of {job}'s build dirs",
+                                         f"{type(e).__name__}: {e}"))
+        lanetest._term_all(targets, report, bound)
+        if state is not None:
+            queue_prune(state, root, waiters=False)
+    for label in report["killed"]:
+        out(f"run {job}: ended {label}")
+    for label, why in report["kept"]:
+        out(f"run {job}: kept {label}: {why}")
+    for label, why in report["failed"]:
+        out(f"run {job}: could not end {label}: {why}")
+    return report
 
 
 def _held_run(job, command, cwd, env, root, slot, row, boots, load, sleep, clock, out, procs,
@@ -4983,6 +5242,15 @@ def _held_run(job, command, cwd, env, root, slot, row, boots, load, sleep, clock
             history_write(root, row)
             raise LaneError(f"run {job}: cannot start command ({e.strerror})") from None
         try:
+            # A release judges the run ended only once this command is gone too.
+            # WHY a failed read here is said and the wait goes on: the command already runs and
+            # holds the slot, so failing the run would lose its exit and leave the slot held. With
+            # no record, a release takes the run as live, the safe side.
+            try:
+                record_slot_command(root, row["slot"], child.pid, row["token"])
+            except lanetest.LaneTestError as e:
+                out(f"run {job}: could not record command pid {child.pid} for slot "
+                    f"{row['slot']} ({e}); a release takes this run as live until its slot is free")
             while True:
                 peaks = (row["peak_load1"], row["peak_load5"], row["peak_procs"])
                 now_load = tuple(round(v, 2) for v in load())
@@ -5420,7 +5688,7 @@ def main(argv):
               f"{got['exe']}")
         return 0
     if args.cmd == "release":
-        report = lanetest.release(args.job, keep_sims=args.keep_sims)
+        report = lanetest.release(args.job, keep_sims=args.keep_sims, leftovers=True)
         print(lanetest.format_release(report) or f"nothing recorded for {args.job}")
         return 1 if report["failed"] else 0
     return 2
