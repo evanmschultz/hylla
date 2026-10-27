@@ -385,12 +385,17 @@ got, err = do_park(hook)
 check("park FIRES: a window that never appears still fails loud at the default wait",
       isinstance(err, focus.FocusError) and "no window" in str(err)
       and f"within {focus.PARK_WAIT_S:g}s" in str(err), f"{got} {err}")
+# The gate re-runs a load timeout alone (DL-600), and reads one only by its type, never its words.
+check("park: a window that never came is a WaitExpired, the one park failure that is the clock's",
+      isinstance(err, focus.WaitExpired), f"{type(err).__name__}: {err}")
 
 hook = Hook({LANE_PID: [(15195, "S")]}, fail=[str(LANE_PID)])
 got, err = do_park(hook)
 check("park FIRES: a hook that fails is a failure, and its own words are said",
       isinstance(err, focus.FocusError) and "cannot reach the window manager" in str(err),
       f"{got} {err}")
+check("park: a hook that fails is no WaitExpired", not isinstance(err, focus.WaitExpired),
+      f"{type(err).__name__}: {err}")
 
 # An app that refuses its launch exits within seconds. A park that kept asking about its dead pid
 # for the whole wait would blame a window that never existed. This call names no `alive`, so the
@@ -403,6 +408,8 @@ got, err = attempt(lambda: focus.park(gone, LANE_ID, sleep=lambda s: None, clock
 check("park FIRES: an app that exited before it showed a window is said to have EXITED, at once",
       isinstance(err, focus.FocusError) and "exited" in str(err) and "no window" not in str(err)
       and len(hook.calls()) <= 1, f"{got} {err} calls={len(hook.calls())}")
+check("park: an app that exited is no WaitExpired", not isinstance(err, focus.WaitExpired),
+      f"{type(err).__name__}: {err}")
 
 life = iter([True, True, False])
 got, err = do_park(Hook({98446: [(14777, "S")]}), alive=lambda: next(life))
@@ -923,7 +930,13 @@ for name, argv in (("owner watch", focus.owner_watch_argv(4321, 99, "dock", "/r"
           f"argv0={argv[0]} ps={now}")
 
 
-def watch_cli(watch_stops, owner_for, job="dock", newer_after=None, polls=None):
+def no_strays(job, root=None, spare=None):
+    return {"killed": [], "gone": [], "sims": [], "deleted": [], "kept": [], "failed": [],
+            "notes": []}
+
+
+def watch_cli(watch_stops, owner_for, job="dock", newer_after=None, polls=None,
+              strays=no_strays):
     """quit_with_owner_cli with the app watch, the owner check, the job's release and the newer
     watch check replaced. The watch returns at once, having called the stop or not
     (`watch_stops`); the owner lives for `owner_for` checks after it; a newer watch is recorded for
@@ -931,7 +944,8 @@ def watch_cli(watch_stops, owner_for, job="dock", newer_after=None, polls=None):
     checks made before each release); `polls`, when given, gets the total owner checks."""
     ticks, releases = {"owner": 0}, []
     saved = (focus.quit_with_owner, focus.job_stop, focus.same_process, focus.ALIVE_POLL_S,
-             getattr(focus, "superseded", None))
+             getattr(focus, "superseded", None), focus.lanetest.stop_strays)
+    focus.lanetest.stop_strays = strays
     focus.superseded = lambda j, root=None: (newer_after is not None
                                              and ticks["owner"] >= newer_after)
 
@@ -962,7 +976,7 @@ def watch_cli(watch_stops, owner_for, job="dock", newer_after=None, polls=None):
                 sys.stdout = saved_out
     finally:
         (focus.quit_with_owner, focus.job_stop, focus.same_process, focus.ALIVE_POLL_S,
-         focus.superseded) = saved
+         focus.superseded, focus.lanetest.stop_strays) = saved
     if polls is not None:
         polls.append(ticks["owner"])
     return got, err, releases
@@ -998,6 +1012,43 @@ check("owner watch A/B: it exits on the newer watch while its own owner still li
 got, err, releases = watch_cli(watch_stops=False, owner_for=5, newer_after=None)
 check("owner watch A/B: with no newer watch, it still releases the job when its owner ends",
       err is None and releases == [6], f"{got} {err} {releases}")
+
+
+def strays_stopped(**kw):
+    """watch_cli, recording each time the watch stops the job's strays, with the owner checks
+    made by then."""
+    stops = []
+
+    def stop_strays(job, root=None, spare=None):
+        stops.append(job)
+        return {"killed": ["pid 7 (unrecorded, hylla-sessions)"], "gone": [], "sims": [],
+                "deleted": [], "kept": [], "failed": [], "notes": []}
+    got, err, releases = watch_cli(strays=stop_strays, **kw)
+    return got, err, releases, stops
+
+
+got, err, releases, stops = strays_stopped(watch_stops=False, owner_for=5)
+check("owner watch: a lane app that ends while its owner lives takes its sessions daemon with it "
+      "at once, and the job is still released when the owner ends",
+      err is None and got == 0 and stops == ["dock"] and releases == [6],
+      f"{got} {err} {releases} {stops}")
+got, err, releases, stops = strays_stopped(watch_stops=True, owner_for=5)
+check("owner watch: a job its release ends is not stopped twice", err is None and not stops,
+      f"{got} {err} {releases} {stops}")
+got, err, releases, stops = strays_stopped(watch_stops=False, owner_for=10_000, job=None)
+check("owner watch: a Tauri suite's watch (no job) stops no lane strays",
+      err is None and not stops, f"{got} {err} {releases} {stops}")
+def strays_refused(job, root=None, spare=None):
+    raise focus.reap.ReapError("the scratch root is refused")
+
+
+got, err, releases = watch_cli(watch_stops=False, owner_for=5, strays=strays_refused)
+check("owner watch: a daemon stop that fails is said and fails the exit, and the job is still "
+      "released when the owner ends", err is None and got == 1 and releases == [6],
+      f"{got} {err} {releases}")
+got, err, releases, stops = strays_stopped(watch_stops=False, owner_for=8, newer_after=0)
+check("owner watch A/B: a newer launch's daemon is never stopped by the old watch",
+      err is None and not stops and not releases, f"{got} {err} {releases} {stops}")
 
 
 def owner_box():

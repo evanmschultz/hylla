@@ -1256,8 +1256,8 @@ def owner_pid(explicit=None):
     pid, seen = os.getppid(), set()
     while pid > 1 and pid not in seen:
         seen.add(pid)
-        p = subprocess.run(["ps", "-o", "ppid=,comm=", "-p", str(pid)], capture_output=True,
-                           text=True)
+        p = subprocess.run([lanetest.PS, "-o", "ppid=,comm=", "-p", str(pid)],
+                           capture_output=True, text=True)
         fields = p.stdout.split(None, 1)
         if p.returncode or len(fields) != 2 or not fields[0].isdigit():
             break
@@ -2279,8 +2279,78 @@ def realapp_junit(crate):
     return os.path.join(crate, "target", "nextest", "gate-flakes", "junit.xml")
 
 
+def shared_realapp_filter(argv, crate, env, filter_expr, embedded_tests, out=None, skip_report=None):
+    """Keep every selected test except declared checks the HTTP origin cannot prove."""
+    try:
+        requirements = json.loads(embedded_tests)
+    except (TypeError, ValueError) as e:
+        raise LaneError(f"embedded test requirements are not JSON: {e}") from e
+    if not isinstance(requirements, list) or any(
+            not isinstance(row, list) or len(row) != 2 or
+            not all(isinstance(value, str) and value for value in row) or
+            not re.fullmatch(r"[A-Za-z0-9_:]+", row[0]) for row in requirements):
+        raise LaneError("embedded test requirements must be [exact Rust test name, reason] pairs")
+    if len({name for name, _ in requirements}) != len(requirements):
+        raise LaneError("embedded test requirements contain duplicate names")
+
+    def selected(expression):
+        listing = [arg for arg in argv if arg != "--no-fail-fast"]
+        listing[2] = "list"
+        listing.extend(["--message-format", "json", "-E", expression])
+        result = subprocess.run(listing, cwd=crate, env=env, capture_output=True, text=True)
+        if result.returncode:
+            raise LaneError(f"cannot list shared real-app selection: {result.stderr}")
+        try:
+            suites = json.loads(result.stdout)["rust-suites"]
+            if not isinstance(suites, dict):
+                raise ValueError("rust-suites must be an object")
+            matches = set()
+            for binary, suite in suites.items():
+                if not isinstance(suite, dict) or not isinstance(suite.get("testcases"), dict):
+                    raise ValueError(f"{binary}: testcases must be an object")
+                for name, case in suite["testcases"].items():
+                    if not isinstance(case, dict) or type(case.get("ignored")) is not bool:
+                        raise ValueError(f"{binary}::{name}: ignored must be a boolean")
+                    match = case.get("filter-match")
+                    if not isinstance(match, dict) or match.get("status") not in (
+                            "matches", "mismatch"):
+                        raise ValueError(f"{binary}::{name}: unknown filter-match status")
+                    if match["status"] == "mismatch" and not isinstance(match.get("reason"), str):
+                        raise ValueError(f"{binary}::{name}: mismatch needs a reason")
+                    if match["status"] == "matches" and case["ignored"]:
+                        matches.add((binary, name))
+            return matches
+        except (ValueError, KeyError, TypeError, AttributeError) as e:
+            raise LaneError(f"cannot read shared real-app inventory: {e}") from e
+
+    before = selected(filter_expr)
+    if not before:
+        raise LaneError("shared real-app filter selected no ignored tests")
+    reasons = dict(requirements)
+    skipped = {(binary, name) for binary, name in before if name in reasons}
+    excluded = " | ".join(f"test(={name})" for name in sorted({name for _, name in skipped}))
+    routed = f"({filter_expr}) & !({excluded})" if excluded else filter_expr
+    after = selected(routed)
+    if after != before - skipped:
+        raise LaneError("shared real-app routing lost or added selected tests")
+    for name in sorted(set(reasons) - {name for _, name in before}):
+        print(f"WARNING embedded declaration matches no selected test: {name}",
+              file=out or sys.stdout, flush=True)
+    lines = [f"SKIPPED {binary}::{name}: {reasons[name]}" for binary, name in sorted(skipped)]
+    if skip_report is not None:
+        with open(skip_report, "w", encoding="utf-8") as report:
+            report.write("".join(f"{line}\n" for line in lines))
+    for line in lines:
+        print(line, file=out or sys.stdout, flush=True)
+    print(f"shared real-app selection: {len(before)} selected = {len(after)} run + "
+          f"{len(skipped)} SKIPPED", file=out or sys.stdout, flush=True)
+    if not after:
+        raise LaneError("all selected real-app tests require the embedded origin; no tests ran")
+    return routed, len(after)
+
+
 def gate_tier(repo, checkout, tier, root=None, base="main", filter_expr=None, out=None,
-              command=None):
+              command=None, embedded_tests="[]", skip_report=None):
     """Run the gate's `real-app` or `e2e` tier for `checkout` on `base`'s shared prebuilt binaries,
     compiling no Rust. Refuses a checkout whose Rust differs from `base`'s tip. Returns the tier's
     exit code; each run works on its own clones of the shared outputs, so a rebuild for a newer
@@ -2320,12 +2390,16 @@ def gate_tier(repo, checkout, tier, root=None, base="main", filter_expr=None, ou
                 # The runner runs this once, then once per re-run, on the one archive: each run
                 # after the first extracts over the first's files, which nextest refuses unasked.
                 argv.insert(argv.index("--extract-to") + 2, "--extract-overwrite")
+            env = cargo_env(run, {"HYLLA_REALAPP_BIN": os.path.join(run, name), DEV_URL_VAR: url})
+            if "--extract-overwrite" not in argv:
+                argv.insert(argv.index("--extract-to") + 2, "--extract-overwrite")
+            filter_expr, _count = shared_realapp_filter(
+                argv, crate, env, filter_expr, embedded_tests, out, skip_report)
             if command:
                 argv = [*command, "--filter", filter_expr, "--junit",
                         realapp_junit(crate), "--", *argv]
             else:
                 argv = [*argv, "-E", filter_expr]
-            env = cargo_env(run, {"HYLLA_REALAPP_BIN": os.path.join(run, name), DEV_URL_VAR: url})
             _say(f"real-app on {base}'s prebuilt wdio build and tests ({why}); front end at {url}")
             return subprocess.run(argv, cwd=crate, env=env, stdout=out,
                                   stderr=subprocess.STDOUT if out else None).returncode
@@ -2702,13 +2776,31 @@ def sim_run(job, app, bundle_id, device_type, runtime, ttl_s, root=None, runner=
                 raise LaneError(f"job {job} already has a booted simulator: {names}; one per job. "
                                 f"Use it, or `lanes.py release {job}` first")
             keeper = lanetest.spawn_keeper(job, ttl_s, root)
-            udid = devices.sim_create(job, device_type, runtime, boot=True, runner=runner,
-                                      pid=keeper)
-            for argv in (["xcrun", "simctl", "install", udid, app],
-                         ["xcrun", "simctl", "launch", udid, bundle_id]):
-                code, out, err = devices._run(argv, runner)
-                if code:
-                    raise LaneError(f"{' '.join(argv)}: {(err or out).strip()}")
+            try:
+                udid = devices.sim_create(job, device_type, runtime, boot=True, runner=runner,
+                                          pid=keeper)
+                for argv in (["xcrun", "simctl", "install", udid, app],
+                             ["xcrun", "simctl", "launch", udid, bundle_id]):
+                    code, out, err = devices._run(argv, runner)
+                    if code:
+                        raise LaneError(f"{' '.join(argv)}: {(err or out).strip()}")
+            except BaseException as error:
+                cleanup = []
+                report = {"killed": [], "gone": [], "kept": [], "failed": []}
+                for rec in lanetest.records(lanetest.testdir(job, reap._root(root))):
+                    if rec.get("role") == "keeper" and rec.get("pid") == keeper:
+                        lanetest._stop(rec, report, False)
+                cleanup.extend(str(item) for item in report["failed"] + report["kept"])
+                try:
+                    name = devices.sim_name(job, keeper)
+                    for device in devices.list_devices(runner):
+                        if device["name"] == name:
+                            devices._delete_device(device["udid"], runner)
+                except devices.DeviceError as failure:
+                    cleanup.append(str(failure))
+                if cleanup:
+                    raise LaneError(f"{error}; failed mint cleanup: {'; '.join(cleanup)}") from error
+                raise
         line = out.strip()
         if show:
             viewer = focus.open_shared(sim_viewer(runner), runner=runner, sleep=sleep)
@@ -2804,7 +2896,7 @@ def _lsof(argv, refused=DeclareRefused):
 
 def port_listener(port, refused=DeclareRefused):
     """The one pid listening on TCP `port`; none, or more than one, is refused."""
-    out = _lsof(["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"], refused)
+    out = _lsof([lanetest.LSOF, "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"], refused)
     pids = sorted({int(x) for x in out.split() if x.isdigit()})
     if not pids:
         raise refused(f"no process listens on webdriver port {port}")
@@ -2816,7 +2908,7 @@ def port_listener(port, refused=DeclareRefused):
 
 def held_settings(pid, refused=DeclareRefused):
     """Every settings.db file (and its SQLite siblings) `pid` holds open, as lsof names them."""
-    out = _lsof(["lsof", "-nP", "-a", "-p", str(pid), "-Fn"], refused)
+    out = _lsof([lanetest.LSOF, "-nP", "-a", "-p", str(pid), "-Fn"], refused)
     return sorted({line[1:] for line in out.splitlines()
                    if line.startswith("n") and SETTINGS_DB.fullmatch(os.path.basename(line[1:]))})
 
@@ -3114,8 +3206,21 @@ def _holds(listed, met):
     box = _box(listed)
     if box is None or listed.get("AXLabel") != met.get("AXLabel") or not met.get("frame"):
         return False
-    x, y = _centre(met)
-    return box[0] <= x < box[2] and box[1] <= y < box[3]
+    return _inside(_centre(met), box)
+
+
+def _inside(point, box):
+    return box[0] <= point[0] < box[2] and box[1] <= point[1] < box[3]
+
+
+# What idb's type, AX role or role description reads for a web view, lower case.
+WEB_VIEW_KINDS = frozenset({"webview", "web view", "axwebarea", "web area"})
+
+
+def _is_web_view(el):
+    """Whether idb names `el` a web view: the container web content is drawn in."""
+    return any(str(el.get(k) or "").strip().lower() in WEB_VIEW_KINDS
+               for k in ("type", "role", "role_description"))
 
 
 def _box(el):
@@ -3236,13 +3341,20 @@ class Phone:
 
     def matches(self, label, role=None):
         """Every element labelled exactly `label`, and of `role` when it is named, that
-        describe-all lists or the whole frame's walk (`_grid`) meets: describe-all sees native
-        views (a system prompt), only the walk sees web content, which may sit anywhere (the
-        iPad's Sidebar is at the left of its bottom rail). One element both meet is one match."""
+        describe-all lists or the whole frame's walk (`_grid`) meets. One element both meet is
+        one match. describe-all reads only the frontmost app's native views and never web
+        content; the walk's hit test meets whatever is drawn, web content anywhere (the iPad's
+        Sidebar is at the left of its bottom rail) and also native views describe-all left out,
+        as the Home screen's icons are while SpringBoard takes the front. So an element is "web"
+        only when the walk alone meets it inside a web view (`_is_web_view`) that describe-all
+        lists or the walk meets; every other element is "native"."""
         listed = self.describe_all()
         native = [el for el in listed[1:] if isinstance(el, dict) and el.get("AXLabel")]
+        walked = self._grid(listed)
+        views = [b for el in [*listed[1:], *walked] if isinstance(el, dict) and _is_web_view(el)
+                 for b in [_box(el)] if b]
         found, seen = {}, set()
-        for el in [*native, *self._grid(listed)]:
+        for el in [*native, *walked]:
             if not isinstance(el, dict) or not el.get("AXLabel"):
                 continue
             seen.add(str(el["AXLabel"]))
@@ -3251,8 +3363,10 @@ class Phone:
             elif any(_holds(n, el) for n in native):
                 # describe-point meets iOS views too: this is a listed element, met again.
                 continue
-            else:
+            elif el.get("frame") and any(_inside(_centre(el), b) for b in views):
                 source = "web"
+            else:
+                source = "native"
             if el["AXLabel"] == label and (role is None or _is_role(el, role)):
                 found.setdefault(_frame_key(el), {**el, "source": source})
         # For a refusal to name what is there instead.
@@ -3442,9 +3556,10 @@ class TapRefused(LaneError):
 
 def tap(job, label, role=None, udid=None, root=None, out=_say, source=None):
     """Tap the one element labelled exactly `label` (of `role`, and from `source`, when named)
-    on `job`'s lane simulator, at its centre, and say what was tapped. `source` is "native", an
-    iOS view describe-all lists, or "web", what only the walk meets inside the web view. Zero or
-    several matches tap nothing: a tap is verifiable only when its target is one named element."""
+    on `job`'s lane simulator, at its centre, and say what was tapped. `source` is "web", what
+    only the walk meets inside a web view, or "native", every other element (`Phone.matches`).
+    Zero or several matches tap nothing: a tap is verifiable only when its target is one named
+    element."""
     try:
         lanetest.check_job(job)
     except (lanetest.LaneTestError, reap.ReapError) as e:
@@ -4407,8 +4522,8 @@ def run_procs(pid, runner=None):
     if runner is not None:
         return runner(pid)
     try:
-        listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True,
-                                timeout=10)
+        listed = subprocess.run([lanetest.PS, "-A", "-o", "pid=,ppid="], capture_output=True,
+                                text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return None
     children = {}
@@ -4606,9 +4721,10 @@ def queue_holder(root, holder):
     # Descendants can outlive both the command and its wrapper; the open file is the lease.
     path = os.path.join(root, f".hylla-run-slot-{holder['slot']}.lock")
     try:
-        result = subprocess.run(["lsof", "-t", path], capture_output=True, text=True, timeout=10)
+        result = subprocess.run([lanetest.LSOF, "-t", path], capture_output=True, text=True,
+                                timeout=10)
     except (OSError, subprocess.TimeoutExpired) as e:
-        raise LaneError(f"cannot identify run queue slot holders: {e}") from None
+        raise LaneError(f"cannot identify run queue slot holders: {lanetest.LSOF}: {e}") from None
     if result.returncode not in (0, 1):
         raise LaneError(f"cannot identify run queue slot holders: {result.stderr.strip()}")
     pids = sorted({int(p) for p in result.stdout.split() if p.isdecimal()})
@@ -4973,6 +5089,9 @@ def main(argv):
     gt.add_argument("--checkout", required=True)
     gt.add_argument("--base", default="main")
     gt.add_argument("--filter", help="real-app: the nextest filter the recipe runs")
+    gt.add_argument("--skip-report", help="real-app: write named skips for the gate verdict")
+    gt.add_argument("--embedded-tests", default="[]",
+                    help="real-app: JSON test-name/reason pairs from the gate map")
     gt.add_argument("command", nargs="*", help="after `--`, the load-flake runner: e2e runs it "
                                                "in place of `pnpm test:e2e`; real-app hands it "
                                                "--filter, --junit and the nextest command")
@@ -5051,8 +5170,8 @@ def main(argv):
     t.add_argument("--role", help="its kind, e.g. button: idb's type, AX role or role description")
     t.add_argument("--udid", help="the lane simulator, when the job has more than one")
     t.add_argument("--source", choices=("native", "web"),
-                   help="native: an iOS view describe-all lists (a keyboard key, a system "
-                        "prompt); web: what the walk meets inside the app's web view")
+                   help="web: what only the walk meets, inside a web view; native: every "
+                        "other element (a keyboard key, a system prompt, a Home-screen icon)")
     c = sub.add_parser("click", help="click the one element a CSS selector matches in the job's "
                                      "own lane test app, by AppKit's own mouse")
     c.add_argument("job")
@@ -5195,7 +5314,8 @@ def main(argv):
         return 0
     if args.cmd == "gate-tier":
         return gate_tier(repo, args.checkout, args.tier, base=args.base, filter_expr=args.filter,
-                         command=args.command)
+                         command=args.command, embedded_tests=args.embedded_tests,
+                         skip_report=args.skip_report)
     if args.cmd == "shared-e2e":
         print(shared_e2e(repo, base=args.base))
         return 0

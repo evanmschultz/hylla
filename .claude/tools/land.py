@@ -85,6 +85,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -240,7 +241,7 @@ def _ancestry() -> set[int]:
     pids, pid = set(), os.getpid()
     while pid > 1 and pid not in pids:
         pids.add(pid)
-        parent = run(["ps", "-o", "ppid=", "-p", str(pid)], Path("/")).stdout.strip()
+        parent = run([lanetest.PS, "-o", "ppid=", "-p", str(pid)], Path("/")).stdout.strip()
         if not parent.isdigit():
             break
         pid = int(parent)
@@ -355,8 +356,8 @@ def lane_processes(lane: Path) -> tuple[list[int], list[int]]:
     """
     mine = _ancestry()
     try:
-        files = run(["lsof", "-n", "-P", "-w", "-Fpfan"], Path("/"))
-        procs = run(["ps", "-axo", "pid=,command="], Path("/"))
+        files = run([lanetest.LSOF, "-n", "-P", "-w", "-Fpfan"], Path("/"))
+        procs = run([lanetest.PS, "-axo", "pid=,command="], Path("/"))
     except OSError as e:
         raise Refusal(f"cannot list the processes working in {lane}: {e}") from e
     if not files.stdout or procs.returncode != 0:
@@ -622,6 +623,47 @@ def reap(lane: Path, branch: str, prefix: str | None = None, tip: str | None = N
     return clean_build_dirs(job, root) or release_test_runtime(job, root)
 
 
+# Run last, after every other step of a Hylla lane's land, reap or discard, once its branch is
+# gone: the gate payloads and stamps no ref or worktree reaches any more go with it (`gate-run
+# prune`, xtask/src/gate_run.rs). A suite on a toy repository, which has no xtask, swaps in a
+# stand-in and runs it outside the queue.
+GATE_PRUNE = ["cargo", "xtask", "gate-run", "prune"]
+# It builds xtask, so it waits its turn in the heavy-run queue like every build, in main.
+PRUNE_QUEUE = [sys.executable, "-B", str(Path(__file__).with_name("lanes.py")), "run", "--main",
+               "gate-prune", "--"]
+# Main's standing gate dir (`STANDING` in reap.py): the xtask the gate itself builds there.
+GATE_PRUNE_TARGET = "hylla-gate"
+
+
+def prune_gate_records() -> int:
+    """Loud on failure, with the command to re-run by hand: nothing after it depends on it, and
+    the land, reap or discard before it has already happened."""
+    root = scratch_root()
+    if root is None:
+        print("FAILED at prune gate records: no scratch root; re-run by hand from the main "
+              f"checkout: {' '.join(PRUNE_QUEUE + GATE_PRUNE)}", file=sys.stderr)
+        return 1
+    target = str(root / GATE_PRUNE_TARGET)
+    path = f"{Path.home() / '.cargo' / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}"
+    env = {**os.environ, "CARGO_TARGET_DIR": target, "PATH": path}
+    argv = PRUNE_QUEUE + GATE_PRUNE
+    by_hand = (f"re-run by hand: cd {shlex.quote(str(REPO))} && CARGO_TARGET_DIR="
+               f"{shlex.quote(target)} PATH=\"$HOME/.cargo/bin:$PATH\" "
+               f"{' '.join(shlex.quote(a) for a in argv)}")
+    try:
+        done = run(argv, REPO, env)
+    except OSError as e:
+        print(f"FAILED at prune gate records: could not run: {e}; {by_hand}", file=sys.stderr)
+        return 1
+    if done.stdout.strip():
+        print(done.stdout.strip())
+    if done.returncode:
+        print(f"FAILED at prune gate records: exited {done.returncode}: {done.stderr.strip()}; "
+              f"{by_hand}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def reap_derived_data() -> int:
     """Xcode's DerivedData of every lane that is gone, this one included: a lane's iOS build leaves
     one there, outside every build dir this reap cleans."""
@@ -681,7 +723,7 @@ def discard(job: str, lane: Path, branch: str) -> int:
         return rc
     print(f"discarded {branch} (unmerged, tip {tip[:12]}); tag {tag} keeps it: recover with "
           f"`git branch {branch} {tag}`")
-    return 0
+    return prune_gate_records()
 
 
 def scratch_root() -> Path | None:
@@ -780,6 +822,47 @@ ROLLUP_CHECK = "ci-result"
 GATE_STAMP_DIR = "hylla-gate-stamps"
 # Bounds each single gh call inside the wait, so one hung call cannot outlive --timeout.
 GH_CALL_S = 120.0
+# With no stamp for the tree, a fix commit lands on a gate-run chain instead (DL ruling on card
+# 6804537e): `gate-run accept` proves the chain covers the plan, with e2e, on the exact head.
+GATE_ACCEPT = ["cargo", "xtask", "gate-run", "accept"]
+# It builds xtask, so it waits its turn in the heavy-run queue like every build, in main.
+ACCEPT_QUEUE = [sys.executable, "-B", str(Path(__file__).with_name("lanes.py")), "run", "--main",
+                "gate-accept", "--"]
+GATE_ACCEPT_TARGET = "hylla-gate"
+# The heavy tiers a chain must cover: the stamp path holds a PASS to `e2e-full` too.
+ACCEPT_HEAVY = "e2e"
+ACCEPT_PASS = "GATE_RUN_ACCEPT: PASS"
+PAYLOAD_DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+def chain_refusal(sha: str, digest: str, base_ref: str) -> str | None:
+    """Refuse unless `gate-run accept` proves the chain ending at payload `digest` covers the
+    plan for `sha`'s tree against `base_ref`, heavy e2e included, with `sha` itself as the run's
+    head. Only its PASS line with exit 0 lands."""
+    if not PAYLOAD_DIGEST.fullmatch(digest):
+        return (f"--gate-run {digest!r} is not a gate-run payload digest (the GATE_RUN= line "
+                "`cargo xtask gate-run record` printed)")
+    root = scratch_root()
+    if root is None:
+        return "no scratch root is declared, so `gate-run accept` has no build dir to run in"
+    target = str(root / GATE_ACCEPT_TARGET)
+    path = f"{Path.home() / '.cargo' / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}"
+    env = {**os.environ, "CARGO_TARGET_DIR": target, "PATH": path}
+    argv = ACCEPT_QUEUE + GATE_ACCEPT + ["--run", digest, "--base", base_ref,
+                                         "--heavy", ACCEPT_HEAVY, "--head", sha]
+    try:
+        done = run(argv, REPO, env)
+    except OSError as e:
+        return f"`{' '.join(argv)}` could not run: {e}"
+    said = (done.stderr or done.stdout).strip()
+    if done.returncode != 0:
+        return (f"`gate-run accept` refused the chain ending at {digest[:12]}: exited "
+                f"{done.returncode}: {said}")
+    if ACCEPT_PASS not in done.stdout.splitlines():
+        return (f"`gate-run accept` printed no {ACCEPT_PASS} for the chain ending at "
+                f"{digest[:12]}: {said}")
+    print(done.stdout.strip())
+    return None
 
 
 class StepFailed(RuntimeError):
@@ -863,10 +946,18 @@ def gate_flakes(sha: str) -> list[str]:
     return out
 
 
-def pr_body(subjects: list[str], flakes: list[str]) -> str:
-    """The pull request's body: the landings, then every load flake the gate re-ran (DL-600)."""
-    body = "Landed on local main and checked by the local gate:\n\n" + "\n".join(
-        f"- {s}" for s in subjects)
+def pr_body(subjects: list[str], flakes: list[str], chain: str | None = None) -> str:
+    """The pull request's body: the landings, then every load flake the gate re-ran (DL-600).
+    A landing on a gate-run chain names the chain's last payload, never "the local gate", and
+    says where its re-runs are recorded."""
+    if chain is None:
+        head = "Landed on local main and checked by the local gate:"
+    else:
+        head = (f"Landed on local main and checked by a gate-run chain ending at payload "
+                f"`{chain}` (`cargo xtask gate-run accept`): the tiers the fix touched or that "
+                "failed before re-ran, the rest kept from the chain's earlier runs. The load "
+                "flakes they re-ran are in the chain's payloads:")
+    body = f"{head}\n\n" + "\n".join(f"- {s}" for s in subjects)
     if flakes:
         body += (f"\n\nThe gate re-ran {len(flakes)} load flake(s) alone, twice each, and both "
                  "re-runs passed (DL-600). Each needs a card and a fix, never a raised timeout:"
@@ -1025,7 +1116,8 @@ def confirm_merged(url: str) -> None:
                          f"MERGED, after `gh pr merge`; {queue}; local main was left as it was")
 
 
-def pr_land(remote: str, base: str, timeout: float, interval: int) -> int:
+def pr_land(remote: str, base: str, timeout: float, interval: int,
+            gate_run: str | None = None) -> int:
     """Land local `base` on the remote through ONE pull request: push a batch branch at local
     `base`'s tip, open the request, wait for its required checks, merge it at exactly that tip,
     fast-forward local `base` to the remote's and delete the batch branch.
@@ -1035,13 +1127,14 @@ def pr_land(remote: str, base: str, timeout: float, interval: int) -> int:
     and request stay for a re-run, which finds and reuses them.
     """
     try:
-        return _pr_land(remote, base, timeout, interval)
+        return _pr_land(remote, base, timeout, interval, gate_run)
     except StepFailed as e:
         print(str(e), file=sys.stderr)
         return 1
 
 
-def _pr_land(remote: str, base: str, timeout: float, interval: int) -> int:
+def _pr_land(remote: str, base: str, timeout: float, interval: int,
+             gate_run: str | None) -> int:
     head = step("read the checked-out branch", ["git", "symbolic-ref", "--short", "HEAD"],
                 REPO).stdout.strip()
     if head != base:
@@ -1063,12 +1156,23 @@ def _pr_land(remote: str, base: str, timeout: float, interval: int) -> int:
         print(f"REFUSE: local {base} holds nothing {remote}/{base} lacks; no pull request to "
               "open", file=sys.stderr)
         return 1
+    chain = None
     if why := gate_pass_refusal(sha):
-        print(f"REFUSE: {why}", file=sys.stderr)
-        return 1
-    flakes = gate_flakes(sha)
-    print(f"ok the gate passed {sha[:12]}"
-          + (f" ({len(flakes)} flakes re-run: {', '.join(flakes)})" if flakes else ""))
+        if gate_run is None:
+            print(f"REFUSE: {why}; or, after a fix, land on a gate-run chain with --gate-run "
+                  "<digest> (the GATE_RUN= line `cargo xtask gate-run record` printed)",
+                  file=sys.stderr)
+            return 1
+        if refused := chain_refusal(sha, gate_run, f"{remote}/{base}"):
+            print(f"REFUSE: {refused}", file=sys.stderr)
+            return 1
+        chain = gate_run
+    flakes = gate_flakes(sha) if chain is None else []
+    if chain is None:
+        print(f"ok the gate passed {sha[:12]}"
+              + (f" ({len(flakes)} flakes re-run: {', '.join(flakes)})" if flakes else ""))
+    else:
+        print(f"ok the gate-run chain ending at {chain[:12]} covers {sha[:12]}")
     subjects = step("list the batch", ["git", "log", "--first-parent", "--format=%s",
                                        f"{upstream}..{sha}"], REPO).stdout.splitlines()
     batch = f"{PR_BRANCH_PREFIX}{sha[:12]}"
@@ -1092,7 +1196,7 @@ def _pr_land(remote: str, base: str, timeout: float, interval: int) -> int:
     else:
         title = (subjects[0] if len(subjects) == 1
                  else f"land: {len(subjects)} landings up to {sha[:12]}")
-        body = pr_body(subjects, flakes)
+        body = pr_body(subjects, flakes, chain)
         created = step("open the pull request",
                        ["gh", "pr", "create", "--base", base, "--head", batch, "--title", title,
                         "--body", body], REPO).stdout.split()
@@ -1147,9 +1251,12 @@ def pr_main(argv: list[str]) -> int:
                     help="seconds to wait for the required checks before failing")
     ap.add_argument("--interval", type=int, default=PR_INTERVAL_S,
                     help="seconds between check refreshes")
+    ap.add_argument("--gate-run", metavar="DIGEST",
+                    help="with no gate stamp for the tree: land on the gate-run chain ending at "
+                         "this payload digest, when `gate-run accept` passes it")
     args = ap.parse_args(argv)
     try:
-        return pr_land(args.remote, args.base, args.timeout, args.interval)
+        return pr_land(args.remote, args.base, args.timeout, args.interval, args.gate_run)
     except Refusal as e:
         print(f"REFUSE: {e}", file=sys.stderr)
         return 1
@@ -1231,7 +1338,8 @@ def _main(args, lane_dir: Path, branch_name: str, base: str = "main",
                 print(f"REFUSE: {r}", file=sys.stderr)
             return 1
         # Here `branch -d` re-checks the merge against HEAD; another repository's lags its remote.
-        return reap(lane_dir, branch_name, prefix, tip if prefix else None, base)
+        rc = reap(lane_dir, branch_name, prefix, tip if prefix else None, base)
+        return rc if rc or prefix else prune_gate_records()
 
     if args.discard:
         return discard(args.lane, lane_dir, branch_name)
@@ -1271,7 +1379,8 @@ def _main(args, lane_dir: Path, branch_name: str, base: str = "main",
     if rc := reap(lane, branch):
         return rc
     print(run(["git", "log", "--oneline", "-1"], REPO).stdout.strip())
-    return rebuild_main_graph()
+    graph = rebuild_main_graph()
+    return prune_gate_records() or graph
 
 
 def forget_disposition(job: str) -> int:

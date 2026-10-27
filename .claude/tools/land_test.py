@@ -68,6 +68,32 @@ lanetest.SIM_RUNNER = lambda argv: ((0, '{"devices": {}}', "") if argv[:3] == ["
                                     else (1, "", f"unexpected {argv}"))
 # A settle that waited the production bound would hold a failing case for minutes.
 land.SETTLE_S = 20.0
+# A reap runs `gate-run prune` last. A toy repository has no xtask, so a stand-in records where it
+# ran and with which target dir; `gate_prune_failures` reads that record.
+PRUNE_LOG = os.path.join(BOX, "gate-prune.log")
+land.GATE_PRUNE = [sys.executable, "-c",
+                   "import os\n"
+                   f"open({PRUNE_LOG!r}, 'a').write(os.getcwd() + '\\t' + "
+                   "os.environ['CARGO_TARGET_DIR'] + '\\t' + "
+                   "os.environ['PATH'].split(os.pathsep)[0] + '\\n')\n"
+                   "print('gate-run prune: stand-in')\n"]
+REAL_PRUNE_QUEUE, land.PRUNE_QUEUE = land.PRUNE_QUEUE, []
+# `land.py pr --gate-run` runs `gate-run accept`; the stand-in records each call and answers as
+# FAKE_ACCEPT says: pass (the PASS line, exit 0), fail (exit 1), noline (exit 0, no PASS line) or
+# lineexit (the PASS line, exit 3).
+ACCEPT_LOG = os.path.join(BOX, "gate-accept.log")
+land.GATE_ACCEPT = [sys.executable, "-c",
+                    "import json, os, sys\n"
+                    f"open({ACCEPT_LOG!r}, 'a').write(json.dumps({{'cwd': os.getcwd(), "
+                    "'argv': sys.argv[1:], 'target': os.environ['CARGO_TARGET_DIR'], "
+                    "'path0': os.environ['PATH'].split(os.pathsep)[0]}) + '\\n')\n"
+                    "mode = os.environ.get('FAKE_ACCEPT', 'pass')\n"
+                    "if mode == 'fail':\n"
+                    "    sys.exit('gate-run accept: the chain is broken')\n"
+                    "if mode != 'noline':\n"
+                    "    print('GATE_RUN_ACCEPT: PASS')\n"
+                    "sys.exit(3 if mode == 'lineexit' else 0)\n"]
+REAL_ACCEPT_QUEUE, land.ACCEPT_QUEUE = land.ACCEPT_QUEUE, []
 
 
 def git(*args, cwd):
@@ -1557,6 +1583,148 @@ ALLOWED = [
 ]
 
 
+def gate_prune_failures() -> list[str]:
+    """A Hylla lane's reap, discard and land prune the gate records last, once, from main's
+    checkout, with main's standing gate dir and cargo's own bin first on PATH, queued as a main
+    run. A prune that fails is loud and names the command to re-run, after every other step ran,
+    the graph rebuild of a land included; the exit is then non-zero."""
+    bad = []
+    real = land.GATE_PRUNE
+    cargo_bin = str(Path.home() / ".cargo" / "bin")
+    if REAL_PRUNE_QUEUE[1:] != ["-B", str(TOOL.with_name("lanes.py")), "run", "--main",
+                                "gate-prune", "--"]:
+        bad.append(f"the prune is not queued as a main run: {REAL_PRUNE_QUEUE!r}")
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = make_lane(Path(tmp), "pruned")[0]
+        Path(PRUNE_LOG).write_text("")
+        rc, out, err = land_capture("pruned", "--reap")
+        calls = Path(PRUNE_LOG).read_text().splitlines()
+        want = (f"{repo.resolve()}\t{Path(SCRATCH).resolve() / land.GATE_PRUNE_TARGET}"
+                f"\t{cargo_bin}")
+        if rc != 0:
+            bad.append(f"a reap with a prune that succeeds failed: {err.strip()}")
+        if calls != [want]:
+            bad.append(f"a reap asked the prune {calls!r}, not once as [{want!r}]")
+        if "gate-run prune: stand-in" not in out:
+            bad.append(f"a reap hid what the prune printed: {out!r}")
+    land.GATE_PRUNE = [sys.executable, "-c", "import sys; sys.exit('prune refused')"]
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            make_lane(Path(tmp), "unpruned")
+            rc, _, err = land_capture("unpruned", "--reap")
+            if rc == 0 or "FAILED at prune gate records" not in err or "prune refused" not in err \
+                    or "re-run by hand" not in err \
+                    or "sys.exit(" not in err.split("re-run by hand", 1)[-1]:
+                bad.append(f"a reap whose prune failed returned {rc} and said {err.strip()!r}")
+        with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+            repo = make_lane(Path(tmp), "landed", merged=False)[0]
+            rc, _, err = land_capture("landed", "-m", "feat(x): two")
+            if rc == 0 or "re-run by hand" not in err:
+                bad.append(f"a land whose prune failed returned {rc} and said {err.strip()!r}")
+            if not (repo / "graphify-out" / "graph.json").is_file():
+                bad.append("a failed prune kept a land from rebuilding main's graph")
+    finally:
+        land.GATE_PRUNE = real
+    return bad
+
+
+def accept_calls() -> list[dict]:
+    path = Path(ACCEPT_LOG)
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def gate_chain_failures() -> list[str]:
+    """With no full-gate stamp for the landed tree, `land.py pr --gate-run <digest>` lands on a
+    gate-run chain: `gate-run accept` from main's checkout, queued as a main run, against
+    origin/main, with e2e and the exact landed head, and only on its PASS line with exit 0.
+    Without the flag the refusal names both ways in; every refusal comes before any push or gh
+    call. A stamp, when there is one, is still what decides."""
+    bad = []
+    digest = "d" * 64
+    cargo_bin = str(Path.home() / ".cargo" / "bin")
+    if REAL_ACCEPT_QUEUE[1:] != ["-B", str(TOOL.with_name("lanes.py")), "run", "--main",
+                                 "gate-accept", "--"]:
+        bad.append(f"the accept is not queued as a main run: {REAL_ACCEPT_QUEUE!r}")
+
+    # No stamp, no flag: refused, naming the full gate and --gate-run.
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        root = Path(tmp)
+        repo, _, pushes, env = pr_setup(root, "chainnoflag")
+        sha = git("rev-parse", "main", cwd=repo).stdout.strip()
+        stamp_path(repo, sha).unlink()
+        Path(ACCEPT_LOG).write_text("")
+        with patched_env(env):
+            rc, _, err = land_capture("pr", "--timeout", "30")
+        if rc == 0 or "no gate PASS is recorded" not in err or "--gate-run <digest>" not in err:
+            bad.append(f"chain: no stamp and no --gate-run was not refused naming both: {err!r}")
+        if accept_calls() or pushes.read_text() or gh_calls(root):
+            bad.append("chain: a refused run with no --gate-run ran accept, pushed or called gh")
+
+    # No stamp, a chain gate-run accept passes: landed, and the request names the chain.
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        root = Path(tmp)
+        repo, remote, pushes, env = pr_setup(root, "chainpass")
+        sha = git("rev-parse", "main", cwd=repo).stdout.strip()
+        stamp_path(repo, sha).unlink()
+        Path(ACCEPT_LOG).write_text("")
+        with patched_env({**env, "FAKE_ACCEPT": "pass"}):
+            rc, out, err = land_capture("pr", "--gate-run", digest, "--timeout", "30",
+                                        "--interval", "1")
+        calls = accept_calls()
+        want = ["--run", digest, "--base", "origin/main", "--heavy", "e2e", "--head", sha]
+        if rc != 0:
+            bad.append(f"chain: a landing on an accepted chain failed: {err!r}")
+        if [c["argv"] for c in calls] != [want]:
+            bad.append(f"chain: accept was asked {[c['argv'] for c in calls]!r}, not once {want!r}")
+        elif calls[0]["cwd"] != str(repo.resolve()) or \
+                calls[0]["target"] != str(Path(SCRATCH).resolve() / land.GATE_ACCEPT_TARGET) or \
+                calls[0]["path0"] != cargo_bin:
+            bad.append(f"chain: accept did not run from main's checkout with the standing gate dir "
+                       f"and cargo's bin first: {calls[0]!r}")
+        made = next((c for c in gh_calls(root) if c[:2] == ["pr", "create"]), [])
+        body = made[made.index("--body") + 1] if "--body" in made else ""
+        if digest not in body or "gate-run chain" not in body or "local gate:" in body:
+            bad.append(f"chain: the request's body does not name the chain: {body!r}")
+        remote_main = git("--git-dir", str(remote), "rev-parse", "main", cwd=root).stdout.strip()
+        if git("merge-base", "--is-ancestor", sha, remote_main, cwd=repo).returncode:
+            bad.append("chain: the remote's main does not hold the landed tip")
+        if "refs/heads/main" in pushes.read_text():
+            bad.append("chain: something pushed main directly")
+
+    # A chain accept that fails, prints no PASS line, or prints it and exits non-zero, and a flag
+    # that is not a digest: refused before any push or gh call.
+    for mode, flag, expect in (("fail", digest, "the chain is broken"),
+                               ("noline", digest, "no GATE_RUN_ACCEPT: PASS"),
+                               ("lineexit", digest, "exited 3"),
+                               ("pass", "nope", "not a gate-run payload digest")):
+        with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+            root = Path(tmp)
+            repo, remote, pushes, env = pr_setup(root, f"chain{mode}{len(flag)}")
+            sha = git("rev-parse", "main", cwd=repo).stdout.strip()
+            stamp_path(repo, sha).unlink()
+            Path(ACCEPT_LOG).write_text("")
+            with patched_env({**env, "FAKE_ACCEPT": mode}):
+                rc, _, err = land_capture("pr", "--gate-run", flag, "--timeout", "30")
+            if rc == 0 or expect not in err:
+                bad.append(f"chain {mode}/{flag[:4]}: not refused as {expect!r}: rc={rc} {err!r}")
+            if pushes.read_text() or gh_calls(root):
+                bad.append(f"chain {mode}/{flag[:4]}: pushed or called gh before refusing")
+            if flag == "nope" and accept_calls():
+                bad.append("chain: a flag that is no digest still ran accept")
+
+    # A stamp on the exact head decides: accept never runs.
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        root = Path(tmp)
+        repo, _, _, env = pr_setup(root, "chainstamped")
+        Path(ACCEPT_LOG).write_text("")
+        with patched_env({**env, "FAKE_ACCEPT": "fail"}):
+            rc, _, err = land_capture("pr", "--gate-run", digest, "--timeout", "30",
+                                      "--interval", "1")
+        if rc != 0 or accept_calls():
+            bad.append(f"chain: a stamped head ran accept or failed: rc={rc} {err!r}")
+    return bad
+
+
 def scratch_guard_failures() -> list[str]:
     """Shapes that actually reached a lane, plus what must stay allowed."""
     bad = []
@@ -1661,6 +1829,8 @@ def main() -> int:
     failures.extend(writer_wait_failures())
     failures.extend(pr_failures())
     failures.extend(scratch_guard_failures())
+    failures.extend(gate_prune_failures())
+    failures.extend(gate_chain_failures())
 
     for line in failures:
         print(line)

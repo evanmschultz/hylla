@@ -83,7 +83,7 @@ it before touching its subsystem.**
   DL-346, DL-348 items 1-10). THESE ARE THE FOUNDATION**; everything in the corpus stands on them.
   The model is the developer's own 2023 fenec/python_parser work and his 2025 PLAN.md (`d726cd0f`),
   vocabulary from Code-Craft / HCGS (Sounthiraraj et al., Cisco, arXiv:2504.08975) — credit both
-  wherever the model is described (DL-348). Read `docs/evidence/LSP_INGEST_ROOT_CAUSE_2026-09-17.md`
+  wherever the model is described (DL-348). Read DL-345 and DL-348 in `docs/MVP_DECISIONS_LOG.md`
   before touching ingest.
   1. Cross-file edges, including `calls`, come from the LANGUAGE SERVER, with tree-sitter. A code
      language whose server is not on the system is NOT ingested (a typed error names the server),
@@ -302,9 +302,9 @@ what hosted CI does and does not run.
   request is watched at its exact SHA (`docs/constitution/gate.md`, "LAND THROUGH A PULL REQUEST").
 - **THE LOCAL GATE IS LIGHT; THE PULL REQUEST'S CI RUNS THE HEAVY TIERS (DL-676).** **Until
   release, a batch runs only the browser specs the gate map links to its changed paths, in WebKit;
-  the full set runs every night in hosted CI, and a red night is a card at once. Before MVP an
-  automated accessibility finding is a card, never a block. At release every pull request runs the
-  full set and accessibility findings block again (DL-732, amending DL-683).**
+  the full set runs every other night in hosted CI (DL-741), and a red night is a card at once.
+  Before MVP an automated accessibility finding is a card, never a block. At release every pull
+  request runs the full set and accessibility findings block again (DL-732, amending DL-683).**
 - Quiet tree only. `GATE_TARGET` is ONE standing path, reused, never `mktemp -d` (DL-167), exported
   to every Cargo step including `xtask`; `PATH` starts with `$HOME/.cargo/bin`.
 - **`GATE_RESULT: PASS` with exit 0 is the ONLY pass.** Never `|| echo`, never pipe to `tail`.
@@ -329,7 +329,7 @@ Read `docs/constitution/quality.md` before judging a numeric target, planning ac
     stand-in has a tier against the real thing, and a gate RUNS it.
   - A test that cannot run reports SKIP, never PASS.
 - **G12 fresh-dogfood acceptance**: a NEW empty data dir, never reused state; legacy-DB deletion only
-  after the full identity preflight against `docs/fixtures/G12_LEGACY_DOGFOOD_DELETE.json`; prompts
+  after the full identity preflight against a reviewed deletion manifest for that file; prompts
   proven consumed; zero forbidden mutations.
 - **Performance**: bounded concurrency, cursor-drained reads, no unbounded fire-and-forget.
 - **Hardening**: capability-scoped hooks, fenced untrusted content, typed validation at every parse

@@ -1393,6 +1393,10 @@ pub async fn pty_shells_read(
     app: tauri::AppHandle,
     state: tauri::State<'_, PtyState>,
 ) -> Result<Detached, String> {
+    #[cfg(feature = "wdio")]
+    if crate::wdio_fault::shells_read_fails() {
+        return Err("pty_shells_read: failed once by a wdio test fault".to_owned());
+    }
     shells_read(app, &state).await
 }
 
@@ -1620,6 +1624,12 @@ pub fn pty_reattach(
     on_data: Channel<Response>,
     on_exit: Channel<i32>,
 ) -> Result<Reattached, String> {
+    #[cfg(feature = "wdio")]
+    if crate::wdio_fault::reattach_fails() {
+        return Err(format!(
+            "pty_reattach: pty {id}: failed once by a wdio test fault"
+        ));
+    }
     reattach(&state.sessions, id, on_data, on_exit)
 }
 
@@ -1905,6 +1915,7 @@ pub(crate) mod test_support {
             on_lost: Box::new(|_| {}),
             on_exited: Box::new(|| {}),
             on_program: Box::new(|| {}),
+            on_input_dropped: Box::new(|_| {}),
         };
         let (session, _) = spawn_command(
             id,
@@ -2423,6 +2434,7 @@ mod tests {
                 on_lost: Box::new(|_| {}),
                 on_exited: Box::new(|| {}),
                 on_program: Box::new(|| {}),
+                on_input_dropped: Box::new(|_| {}),
             };
             let (data, exit) = quiet();
             let err = match session::spawn_command(
@@ -2468,6 +2480,7 @@ mod tests {
             on_program: Box::new(move || {
                 changed.fetch_add(1, Ordering::SeqCst);
             }),
+            on_input_dropped: Box::new(|_| {}),
         };
         let (data, exit) = quiet();
         let (shell, _) = session::spawn_command(
@@ -2829,6 +2842,7 @@ mod tests {
                 on_lost: Box::new(move |words| lost.lock().unwrap().push(words)),
                 on_exited: Box::new(|| {}),
                 on_program: Box::new(|| {}),
+                on_input_dropped: Box::new(|_| {}),
             }
         }
 
@@ -4129,6 +4143,7 @@ mod tests {
                             offset: 0,
                             resumed: false,
                             sizes: Vec::new(),
+                            input_timeout_ms: None,
                         };
                         proto::write_json(&mut stream, Tag::Attached, &attached).unwrap();
                         proto::write_replay(&mut stream, b"").unwrap();
@@ -4397,6 +4412,122 @@ mod tests {
             assert_eq!((got.exited, got.lost, typed), (None, None, Ok(())));
             let closed = map.write().unwrap().remove(&24).expect("held");
             close_session(24, closed);
+        }
+
+        /// The setting changed while the terminal service ran on with the
+        /// bound it started with: a shell this app opens waits on the
+        /// service's bound when a paste stalls, never on the new setting.
+        #[test]
+        fn a_shell_opened_waits_on_the_input_bound_the_running_service_started_with() {
+            let shipped = hylla_settings::shipped_terminal_sessions().expect("the shipped bounds");
+            let ms = |n| std::num::NonZeroU64::new(n).expect("nonzero");
+            let (link, _dir) = crate::modules::pty::daemon::test_support::private_changed(
+                hylla_settings::TerminalSessionBounds {
+                    input_timeout_ms: ms(4333),
+                    ..shipped
+                },
+                hylla_settings::TerminalSessionBounds {
+                    input_timeout_ms: ms(60_000),
+                    connect_timeout_ms: ms(700),
+                    ..shipped
+                },
+            );
+            let map = Sessions::default();
+            let (_, data) = recording();
+            let (_, exit) = quiet();
+            let session = session::spawn_daemon(
+                link,
+                42,
+                &hylla_config::Cascade::new(),
+                &sh(),
+                portable_pty::PtySize {
+                    rows: 24,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
+                host_telling(&map, 42, Lost::default()),
+                Some(1 << 20),
+                Some((data, exit)),
+            )
+            .expect("the daemon starts the shell");
+            assert_eq!(
+                session.stall_wait(),
+                Some(Duration::from_millis(4333 + 700))
+            );
+        }
+
+        /// A program busy past the input timeout costs the typing sent while
+        /// it was busy, never the terminal: the page is told once what was
+        /// dropped, the shell is never said to be lost, and typing after the
+        /// program reads again reaches it.
+        #[test]
+        fn a_stalled_input_is_said_once_and_the_terminal_stays_live() {
+            let input = Duration::from_millis(1000);
+            let bounds = hylla_settings::TerminalSessionBounds {
+                input_timeout_ms: std::num::NonZeroU64::new(1000).expect("nonzero"),
+                ..hylla_settings::shipped_terminal_sessions().expect("the shipped bounds")
+            };
+            let (link, _dir) = crate::modules::pty::daemon::test_support::private_with(bounds);
+            let map = Sessions::default();
+            let (page, data) = recording();
+            let (_, exit) = quiet();
+            let lost = Lost::default();
+            let dropped: Arc<std::sync::Mutex<Vec<session::InputDropped>>> = Arc::default();
+            let mut host = host_telling(&map, 41, lost.clone());
+            let into = dropped.clone();
+            host.on_input_dropped = Box::new(move |d| into.lock().unwrap().push(d));
+            let session = session::spawn_daemon(
+                link,
+                41,
+                &hylla_config::Cascade::new(),
+                &sh(),
+                portable_pty::PtySize {
+                    rows: 24,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
+                host,
+                Some(1 << 20),
+                Some((data, exit)),
+            )
+            .expect("the daemon starts the shell");
+            map.write().unwrap().insert(41, session);
+            // Busy past the input timeout, then reading every byte typed.
+            let busy = input * 3;
+            type_into(
+                &map,
+                41,
+                &format!(
+                    "stty raw -echo; echo ra$((1+1))w; sleep {}; \
+                     cat | (grep -a -m1 -q zq9x && echo got$((1+1))it)\n",
+                    busy.as_secs()
+                ),
+            );
+            wait_for("the shell", || has(&page, "ra2w"));
+            // A paste the busy program cannot take; refused once the stall
+            // ends the connection is fine, the page says so either way.
+            let _ = write_by_id(&map, 41, &[b'a'; 64 * 1024]);
+            wait_for("the page to be told its typing was dropped", || {
+                !dropped.lock().unwrap().is_empty()
+            });
+            let told = dropped.lock().unwrap()[0].clone();
+            assert_eq!((told.id, told.waited_ms), (41, 1000));
+            assert!(told.undelivered > 0, "{told:?}");
+            thread::sleep(busy);
+            type_into(&map, 41, "zq9x\n");
+            wait_for("typing after the stall to reach the program", || {
+                has(&page, "got2it")
+            });
+            assert!(
+                lost.lock().unwrap().is_empty(),
+                "{:?}",
+                lost.lock().unwrap()
+            );
+            assert_eq!(dropped.lock().unwrap().len(), 1);
+            let closed = map.write().unwrap().remove(&41).expect("held");
+            close_session(41, closed);
         }
 
         /// The service, asked again, no longer runs the lost shell: the

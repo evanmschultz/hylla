@@ -21148,3 +21148,132 @@ PR #15's dependency check failed on advisory data published after the last night
 
 Broken if: either version is taken before its fix is needed, or the exclusion names a range
 instead of one exact version.
+
+## DL-736 · THE CLI GRANTS TRUST ONLY IN AN INTERACTIVE TERMINAL; AN OLD PER-FILE "TRUSTED" ANSWER NO LONGER OPENS A FILE OUTSIDE EVERY TRUSTED FOLDER; VALV ELEVATION IS PLANNED WITH THE DEVELOPER (dev-ruled 2026-10-24: card q-trust-cli-and-old-file-answers-2026-10-24, question 1 "A, but talk to planner … a kind of valv sudo type thing … it needs to make sure it doesn't add that to the terminal env the way sudo does", question 2 "A"; amends DL-428 and DL-680)
+
+An agent with a shell could run `hylla trust add`, and DL-428 says an agent never grants trust.
+
+1. **The CLI grants trust only in an interactive terminal (a TTY check).** A call from an agent is
+   refused, and the refusal tells it to ask on the board. This covers `hylla trust add` and the
+   planned `--trust` flag (DL-580).
+2. **A per-file "trusted" answer from before folder trust no longer opens a file that sits in no
+   trusted folder.** Only folder trust or the developer's own attach opens it. The old answers stay
+   as history; such a file asks once, for its folder. DL-680's "a folder's don't-trust wins" stands.
+3. **A TTY check alone is not proof that an agent cannot reach the grant path.** A Valv elevation
+   ("a kind of valv sudo type thing") that never enters the terminal's environment is planned with
+   the developer in the Valv planning. His candidates: a passkey that changes every few minutes,
+   copied and pasted; a grant to one named agent, for a while or always; a workflow that trusts a
+   large batch of corpora. PLANNING.md holds them under K1 and Q3; the prerelease decisions card
+   points there. No mechanism is ruled yet.
+
+Broken if: a non-interactive `hylla trust add` grants trust; a file in no trusted folder opens on an
+old per-file answer alone; a Valv elevation mechanism is built before he rules it.
+
+## DL-737 · AFTER A FIX, A BATCH RE-RUNS ONLY WHAT BROKE AND WHAT THE FIX TOUCHED; `land.py pr` ACCEPTS THE GATE-RUN CHAIN (dev-ruled 2026-10-24 00:18Z, on STATUS: "we don't run full gate again. we just run what is broken after we fix it. we don't need the full gate anymore right? especially not for this pr!"; the mechanism forks ruled by orch on card 6804537e: A, 1a, 2a; amends how DL-676 item 4 and DL-683 are applied)
+
+Any fix moved the tree, so the old stamp no longer matched and every tier ran again.
+
+1. **A gate run on a fixed commit runs only the tiers that failed before and the tiers the fix's
+   diff maps to** (gate-plan, DL-440). It records a chain back to the earlier run: the earlier
+   commit, its passed tiers and the fix diff.
+2. **`land.py pr --gate-run <digest>` lands on that chain** only when `cargo xtask gate-run accept`
+   passes it: the chain covers the whole plan, e2e included, its run is on the exact head, and its
+   base is `origin/main`. A stamp on the exact head still decides first.
+3. **Hosted CI on the pull request still runs in full.** The PR body names the chain, never "the
+   local gate", and lists its load flakes (DL-600; card land-pr-chain-lists-load-flakes-2026-10-24).
+
+Broken if: a fix re-runs every tier; a chain missing e2e or on another head lands; a chain landing
+hides its load flakes.
+
+## DL-738 · COMMENT AND ANSWER DRAFTS ARE STORED ON THE BOARD, SEEN ONLY BY THE PERSON, AND OPEN ON EVERY DEVICE (dev-ruled 2026-10-24 19:52Z: card q-drafts-on-board-2026-10-24, "A"; the work is card draft-without-recipient-2026-10-24)
+
+A half-written comment or answer lived only on the device it was typed on, so switching devices
+lost it.
+
+1. **A comment or answer draft is saved in `work.db`, visible to the person alone.** No agent and no
+   other session reads it. Every device the person uses opens the same draft.
+2. **Each device keeps a local copy** so a draft can be written and saved while offline; it syncs
+   when the device reconnects.
+3. **When two devices save one draft at once, the older save is refused, and its text is kept** and
+   shown to the person. A draft's text is never lost to a conflict.
+4. **A card draft needs no recipient** to be started, saved or continued (part A of the work card).
+
+Broken if: a draft typed on one device is missing on another; any agent or other session can read
+it; an offline save is lost; a conflicting save overwrites text without keeping it.
+
+## DL-739 · THE BOARD IS THE ONLY HOME OF CONSTITUTIONS AND SKILLS; THE REPO KEEPS NO COPY; THE INSTALLER READS THE BOARD (dev-ruled 2026-10-24: card q-repo-cleanup-approval-2026-10-24, question 5, "I ALWAYS said they go in board … only the bullshit json that I expressly didn't want is being used"; applies DL-729 item 3 and DL-731 item 3)
+
+The installer read `constitutions/hylla.json`, so rules edited on the board never reached a session.
+
+1. **Constitution and skill cards in the board's Constitutions column are the one source.** No
+   repo file holds a copy, generated or not.
+2. **The installer builds the files Claude Code loads from the board, through Hylla.** A failed
+   read, a missing required child or an inconsistent revision stops it loudly; it never falls back
+   to an older copy.
+3. **Before the repo file goes, every difference between it and the board is listed and settled**,
+   so no rule in either is lost; a cold and a resumed session are proven to load every rule.
+4. **Board memories hold short-lived working facts** and are archived when no longer true; lasting
+   rules live in constitutions and skills.
+
+Broken if: a repo file is read as a rule source; a board edit to a rule does not reach the next
+session; the installer runs on a failed board read.
+
+## DL-740 · INGEST FOUNDATION RULINGS CARRIED OUT OF THE OLD PLAN FILE: ONE LANGUAGE-SERVER SESSION PER BRANCH, AND THE ORCHESTRATOR'S Q3-Q12 (developer 2026-09-19 for item 1; orchestrator 2026-09-18/19 under DL-337 item 10 for the rest; recorded here 2026-10-24 so `docs/reference/INGEST_FOUNDATION_PLAN_2026-09-18.md` can go, card q-repo-sweep2-approval-2026-10-24)
+
+These rulings lived only in a reference plan file the developer approved for deletion. Scope is
+unchanged (DL-348 item 11).
+
+1. **A language-server session is per BRANCH** (developer: "isn't this supposed to be by branch?
+   Worktrees/branches should have different lsp instances so they can run in parallel"). A session
+   is keyed by (artifact, branch, checkout root, language). The server runs against a checkout of
+   the declared branch, never another branch's files. Two branches ingest in parallel with separate
+   servers; a second ingest of the same branch reuses its session.
+2. **Servers and ingest read the same git objects of the declared branch** (supersedes the plan's
+   first Q3 answer). A differing live worktree is not a reason to refuse; the refusal for tracked
+   files that differ from their blobs goes once per-branch sessions land.
+3. **The server table and the per-language unit rules ship as seeded, user-editable definitions in
+   settings**, never compiled tables (HYLLA §1 first rule). A missing or unregistered server is
+   still the loud typed error with an install hint.
+4. **Python's server is basedpyright**; pyright is used only when basedpyright is absent.
+5. **A GDD leg names its `repo_path` explicitly** once ids are root-relative.
+6. **A call to a callee outside the artifact makes no edge**; it is counted in the ingest report.
+7. **A node matching on both its content and its summary vector is returned once**, at its smaller
+   distance, and the result says which matched.
+8. **A summary is embedded when it is submitted**, with the ingest's declared model and dimension.
+9. **"Enclosing function" in a pairing check means the nearest ancestor the declared unit rules
+   class as a unit**; an undeclared kind fails loud. The check is built from the loaded rules, never
+   a compiled list.
+10. **The foundation tests sit in one crate with several test targets.**
+11. **Benchmarks declare their embedding route in a per-run file naming only the key variable**
+    (the dev evidence route, HYLLA §8). That is a declaration, not a hardcode.
+
+Not carried: the plan's Q7 answer (a one-time re-key migration of old corpora) is superseded by
+DL-445 (no migration code before MVP). The plan's Q6 (servers run repo code) was never ruled there;
+DL-250 and DL-420 govern it.
+
+Broken if: two branches share one server session; ingest refuses only because the live worktree
+differs from the declared branch; a server or unit table is compiled in; a callee outside the
+artifact gains an edge; one node appears twice in a search result; a submitted summary has no vector.
+
+## DL-741 · THE FULL BROWSER SET RUNS EVERY OTHER NIGHT; COVERAGE STAYS WEEKLY (dev-ruled 2026-10-25, card q-github-actions-billing-2026-10-25: "Coverage should happen only once a week. We talked about that. Make it so. Let's have e2e happen every other night. Keep things moving!")
+
+Amends DL-716 item 3 (full matrix weekly) and DL-732 (full set nightly). The scheduled
+`e2e-full.yml` run, which is the full browser set, runs every other night.
+
+1. **`e2e-full.yml` runs at 06:00 UTC every other day of the month** (`0 6 */2 * *`). Dispatch and
+   the release's call stay. A red scheduled run is still a card at once (DL-732).
+2. **Coverage stays weekly** (DL-716 item 2, `coverage.yml`). It was already weekly; nothing moves.
+3. **The drift lint holds `e2e-full.yml` to this schedule**, not to a weekly one.
+
+Broken if: `e2e-full.yml` carries a weekly or nightly cron; coverage runs more than once a week; a
+red scheduled run has no card.
+
+## DL-742 · A BUILDER MAY RELEASE ITS OWN LANE WITHOUT ASKING (dev-ruled 2026-10-25, card q-lane-release-approval-2026-10-25: "A")
+
+1. **Any builder may run `lanes.py release <its own lane>` without a new approval each time.** It
+   ends that lane's test apps and deletes only that lane's throwaway test data folder and the test
+   simulators the lane minted.
+2. It never covers another lane, the developer's apps, data or simulators, or any other delete.
+
+Broken if: a builder's release of its own lane waits on a fresh approval; a release reaches outside
+its own lane.

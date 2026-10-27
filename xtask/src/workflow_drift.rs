@@ -1499,8 +1499,8 @@ pub fn security_cache_problems(src: &str) -> Vec<String> {
         .collect()
 }
 
-/// The events the whole browser matrix runs on (DL-716 item 3): weekly, on dispatch, and when the
-/// release calls it before publishing. Never a pull request or a push: a pull request runs one
+/// The events the whole browser matrix runs on (DL-716 item 3): every other night (DL-741), on
+/// dispatch, and when the release calls it before publishing. Never a pull request or a push: a pull request runs one
 /// WebKit project in ci.yml.
 const E2E_FULL_EVENTS: [&str; 3] = ["schedule", "workflow_call", "workflow_dispatch"];
 
@@ -1525,7 +1525,8 @@ pub fn e2e_full_problems(src: Option<&str>) -> Vec<String> {
             if ev != E2E_FULL_EVENTS {
                 out.push(format!(
                     "{f}: runs on {ev:?}; the whole matrix runs on exactly {E2E_FULL_EVENTS:?}: \
-                     weekly, on dispatch, and when the release calls it (DL-716 item 3)"
+                     every other night (DL-741), on dispatch, and when the release calls it \
+                     (DL-716 item 3)"
                 ));
             }
         }
@@ -1538,18 +1539,19 @@ pub fn e2e_full_problems(src: Option<&str>) -> Vec<String> {
         .collect();
     if crons.len() != 1 {
         out.push(format!(
-            "{f}: carries {} cron lines; the whole matrix runs on one weekly schedule",
+            "{f}: carries {} cron lines; the whole matrix runs on one schedule, every other \
+             night (DL-741)",
             crons.len()
         ));
     }
     for c in &crons {
         let fields: Vec<&str> = c.split_whitespace().collect();
         let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-        let weekly = matches!(fields.as_slice(), [m, h, "*", "*", d]
-            if number(m) && number(h) && number(d) && d.len() == 1 && d.as_bytes()[0] <= b'6');
-        if !weekly {
+        let every_other_night = matches!(fields.as_slice(), [m, h, "*/2", "*", "*"]
+            if number(m) && number(h));
+        if !every_other_night {
             out.push(format!(
-                "{f}: cron `{c}` is not weekly; write `M H * * D`, one day a week"
+                "{f}: cron `{c}` does not run every other night; write `M H */2 * *` (DL-741)"
             ));
         }
     }
@@ -2345,12 +2347,13 @@ mod tests {
         );
     }
 
-    /// DL-716 item 3: the whole matrix runs weekly, on dispatch, and when the release calls it,
-    /// never on a pull request or a push. Its concurrency group is its own: a called workflow
-    /// sees the caller's name in `github.workflow`, so a group built from it would join the
-    /// release's group. Each mutation is red, and red through the lint's scan.
+    /// DL-716 item 3, DL-741: the whole matrix runs every other night, on dispatch, and when the
+    /// release calls it, never on a pull request or a push. A weekly or nightly cron is red. Its
+    /// concurrency group is its own: a called workflow sees the caller's name in
+    /// `github.workflow`, so a group built from it would join the release's group. Each mutation
+    /// is red, and red through the lint's scan.
     #[test]
-    fn the_full_matrix_runs_weekly_on_dispatch_and_when_called() {
+    fn the_full_matrix_runs_every_other_night_on_dispatch_and_when_called() {
         let src = real(ci_job::E2E_FULL_WORKFLOW);
         assert_eq!(e2e_full_problems(Some(&src)), Vec::<String>::new());
         assert!(!e2e_full_problems(None).is_empty(), "a missing file is red");
@@ -2367,10 +2370,12 @@ mod tests {
             ),
             ("    workflow_call:\n", "", "workflow_call"),
             ("    workflow_dispatch:\n", "", "workflow_dispatch"),
-            ("\"0 6 * * 1\"", "\"0 6 * * *\"", "weekly"),
+            ("\"0 6 */2 * *\"", "\"0 6 * * 1\"", "every other night"),
+            ("\"0 6 */2 * *\"", "\"0 6 * * *\"", "every other night"),
+            ("\"0 6 */2 * *\"", "\"0 6 */3 * *\"", "every other night"),
             (
-                "        - cron: \"0 6 * * 1\"\n",
-                "        - cron: \"0 6 * * 1\"\n        - cron: \"0 7 * * 4\"\n",
+                "        - cron: \"0 6 */2 * *\"\n",
+                "        - cron: \"0 6 */2 * *\"\n        - cron: \"0 7 */2 * *\"\n",
                 "one",
             ),
             (

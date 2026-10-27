@@ -235,6 +235,16 @@ pub const RULES: &[Rule] = &[
         why: "captured evidence",
     },
     Rule {
+        pat: Pat::Under("docs/reference/"),
+        effects: &[Prose],
+        why: "reference docs and benchmark baselines that rules cite; no test reads them",
+    },
+    Rule {
+        pat: Pat::UnderExt("fixtures/keys/", ".md"),
+        effects: &[Prose],
+        why: "the fixture repos' answer keys, prose no test reads",
+    },
+    Rule {
         pat: Pat::UnderExt("docs/", ".md"),
         effects: &[Prose],
         why: "Markdown prose under docs/",
@@ -394,6 +404,36 @@ pub const RULES: &[Rule] = &[
         pat: Pat::Under("crates/hylla-llm/tests/fixtures/"),
         effects: &[Owner, PackageAt("crates/hylla-test-support/")],
         why: "provider fixtures the shared fixture server compiles in",
+    },
+    Rule {
+        pat: Pat::File("crates/hylla-cli/tests/policy_mint_board.rs"),
+        effects: &[Owner, T(Tier::RealApp)],
+        why: "board mint acceptance runs the app host's gate and channel",
+    },
+    Rule {
+        pat: Pat::File("crates/hylla-cli/src/cmd/serve.rs"),
+        effects: &[Owner, T(Tier::RealApp)],
+        why: "board serving owns the app host's channel identity",
+    },
+    Rule {
+        pat: Pat::File("crates/hylla-cli/src/cmd/common.rs"),
+        effects: &[Owner, T(Tier::RealApp)],
+        why: "the mint resolves the canonical app executable here",
+    },
+    Rule {
+        pat: Pat::File("crates/hylla-cli/src/cmd/policy.rs"),
+        effects: &[Owner, T(Tier::RealApp)],
+        why: "policy mint records the app host and board identity",
+    },
+    Rule {
+        pat: Pat::File("crates/hylla-harness/src/gate.rs"),
+        effects: &[Owner, T(Tier::RealApp)],
+        why: "the app host serves the compiled board gate",
+    },
+    Rule {
+        pat: Pat::File("crates/hylla-harness/src/lagom_gate.rs"),
+        effects: &[Owner, T(Tier::RealApp)],
+        why: "the app host dispatches the persisted board gate",
     },
     Rule {
         pat: Pat::Under("crates/"),
@@ -867,7 +907,7 @@ impl Plan {
 
 /// Why the push gate never runs coverage: it reruns every Rust test instrumented, so a push would
 /// run them twice (DL-591 item 2). `cargo xtask ci` and `.github/workflows/coverage.yml` keep it.
-pub const COVERAGE_OFF_PUSH: &str = "nightly on GitHub and before a release (`cargo xtask ci`); \
+pub const COVERAGE_OFF_PUSH: &str = "weekly on GitHub and before a release (`cargo xtask ci`); \
      the push gate runs the Rust tests once (DL-591)";
 
 const FOUNDATION: &str = "hylla-foundation";
@@ -977,8 +1017,8 @@ pub const NOT_MAPPED: &[(&str, &str)] = &[
     ),
     (
         "e2e-full",
-        "weekly, on dispatch, and before a release publishes: the whole browser matrix \
-         (DL-716 item 3)",
+        "every other night (DL-741), on dispatch, and before a release publishes: the whole \
+         browser matrix (DL-716 item 3)",
     ),
 ];
 
@@ -1094,7 +1134,7 @@ pub fn local_decisions(
                         if job == ci_job::E2E {
                             format!(
                                 "; the pull request runs {} only, and the whole matrix runs \
-                                 locally once per batch (DL-683) and weekly in {}",
+                                 locally once per batch (DL-683) and every other night in {} (DL-741)",
                                 ci_job::E2E_PR_PROJECT,
                                 ci_job::E2E_FULL
                             )
@@ -1673,10 +1713,17 @@ fn test_scope(p: &Plan, ws: &[&Package]) -> Vec<String> {
 
 type Decisions = [(Tier, Result<String, String>)];
 
+/// These checks need the embedded origin rather than a served frontend.
+pub const REAL_APP_EMBEDDED: &[(&str, &str)] = &[(
+    "real_app_files_local_pdf_draws_in_the_embedded_desktop",
+    "checks embedded origin, CSP and asset protocol; the shared frontend uses HTTP",
+)];
+
 /// The plan as bash assignments for the gate recipe to `eval`, with `decisions` (the local ones,
 /// [`local_decisions`]) deciding each tier. `GATE_TREE` is the clean tree the run starts on, empty
 /// when the checkout has changes, for the stamp a passing run records. `GATE_PLAN_DONE=1` is the
 /// last line, so a truncated plan is told apart from a complete one.
+/// `GATE_REALAPP_EMBEDDED` names checks the shared HTTP origin cannot prove.
 pub fn shell(
     root: &Path,
     pkgs: &Packages,
@@ -1688,6 +1735,10 @@ pub fn shell(
         "GATE_TREE={}",
         sh_quote(tree.as_deref().unwrap_or(""))
     )];
+    out.push(format!(
+        "GATE_REALAPP_EMBEDDED={}",
+        sh_quote(&serde_json::to_string(REAL_APP_EMBEDDED).expect("static test requirements"))
+    ));
     for (t, r) in decisions {
         let var = t.name().replace('-', "_");
         let (on, why) = match r {
@@ -1847,7 +1898,7 @@ pub fn plan_since(
 }
 
 /// The root delta, computed only when the root lock or manifest is among `changed`.
-fn delta_for(root: &Path, base: &str, pkgs: &Packages, changed: &[String]) -> RootDelta {
+pub(crate) fn delta_for(root: &Path, base: &str, pkgs: &Packages, changed: &[String]) -> RootDelta {
     if changed.iter().any(|c| c == ROOT_LOCK || c == ROOT_MANIFEST) {
         RootDelta::compute(root, base, pkgs)
     } else {
@@ -2138,7 +2189,7 @@ fn match_scope(stamp: &mut Option<gate_stamp::Stamp>, scope: &serde_json::Value)
 }
 
 /// Uses the recipe's own argument builder so scope and execution cannot disagree.
-fn stamp_scope(pkgs: &Packages, p: &Plan, merge_base: &str) -> serde_json::Value {
+pub(crate) fn stamp_scope(pkgs: &Packages, p: &Plan, merge_base: &str) -> serde_json::Value {
     let args: Vec<String> = shell(Path::new("/"), pkgs, p, &[], &Err(String::new()))
         .into_iter()
         .filter(|line| {
@@ -2363,7 +2414,7 @@ mod tests {
             );
             assert!(run_set(&p).contains("tests"), "{files:?}: no test tier ran");
         }
-        assert!(COVERAGE_OFF_PUSH.contains("nightly on GitHub and before a release"));
+        assert!(COVERAGE_OFF_PUSH.contains("weekly on GitHub and before a release"));
         // `cargo xtask ci`, the before-a-release run, still owns coverage.
         let main = std::fs::read_to_string(root().join("xtask/src/main.rs")).unwrap();
         assert!(
@@ -2381,6 +2432,9 @@ mod tests {
                 "docs/notes.md",
                 "docs/constitution/process.md",
                 "docs/evidence/run.json",
+                "docs/reference/benchmarks/graphify-h2h/key/qrels.txt",
+                "docs/reference/benchmarks/graphify-h2h/key/queries.tsv",
+                "fixtures/keys/hylla-fixture-docs.md",
                 "HYLLA.md",
                 "PLANNING.md",
                 "graphify-out/graph.json",
@@ -2876,6 +2930,91 @@ mod tests {
         }
     }
 
+    /// Embedded-only requirements must reach the runner so shared checks cannot hide their skips.
+    #[test]
+    fn embedded_origin_requirements_reach_the_shared_runner() {
+        let pkgs = real();
+        let p = of(&pkgs, &["app/src/app/App.tsx"]);
+        let decisions = local_decisions(&p, &BTreeSet::new(), None);
+        let lines = shell(&root(), &pkgs, &p, &decisions, &Ok("tree".to_owned()));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("GATE_REALAPP_EMBEDDED="))
+        );
+        let recipe = std::fs::read_to_string(root().join("docs/constitution/gate.md")).unwrap();
+        assert!(recipe.contains("--embedded-tests \"$GATE_REALAPP_EMBEDDED\""));
+        let emitted = lines
+            .iter()
+            .find(|line| line.starts_with("GATE_REALAPP_EMBEDDED="))
+            .unwrap();
+        assert!(emitted.contains("real_app_files_local_pdf_draws_in_the_embedded_desktop"));
+    }
+
+    /// Partial shared coverage must not claim the embedded checks in the verdict or stamp.
+    #[test]
+    fn shared_embedded_skips_reach_verdict_and_partial_stamp() {
+        let recipe = recipe();
+        assert!(recipe.contains("--skip-report \"$GATE_REALAPP_SKIP_REPORT\""));
+        assert!(recipe.contains("real-app-shared-partial"));
+        assert!(recipe.contains("GATE_REALAPP_SKIP_NOTE"));
+        assert!(recipe.contains("GATE_RESULT: PASS$GATE_FLAKE_NOTE$GATE_REALAPP_SKIP_NOTE"));
+        let stamp = stamp_of(&["real-app-shared-partial"]);
+        assert!(stamp.passed("real-app").is_none());
+        let accounting = recipe
+            .split_once("    if [ ! -f \"$GATE_REALAPP_SKIP_REPORT\" ]; then\n")
+            .unwrap()
+            .1
+            .split_once("\n  else\n")
+            .unwrap()
+            .0;
+        let work = tempfile::tempdir().unwrap();
+        let report = work.path().join("skips.txt");
+        std::fs::write(&report, "SKIPPED binary::pdf: embedded origin required\n").unwrap();
+        let script = format!(
+            "set -eu\nGATE_REALAPP_SKIP_REPORT={}\nGATE_RAN=lint,real-app,tests\nGATE_SKIPS=''\nGATE_FAILURES=''\nGATE_REALAPP_SKIP_NOTE=''\nif [ ! -f \"$GATE_REALAPP_SKIP_REPORT\" ]; then\n{accounting}\nprintf '%s\\n' \"$GATE_RAN\" \"$GATE_SKIPS\" \"$GATE_REALAPP_SKIP_NOTE\"",
+            sh_quote(&report.display().to_string())
+        );
+        let output = Command::new("bash").args(["-c", &script]).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(
+            text.lines().next(),
+            Some("lint,real-app-shared-partial,tests")
+        );
+        assert_eq!(
+            text.matches("SKIPPED binary::pdf: embedded origin required")
+                .count(),
+            2
+        );
+    }
+
+    /// A renamed embedded test must not leave a stale declaration that hides missing coverage.
+    #[test]
+    fn declared_embedded_tests_exist() {
+        assert!(!REAL_APP_EMBEDDED.is_empty());
+        let tests = root().join("app/src-tauri/tests");
+        for (name, _) in REAL_APP_EMBEDDED {
+            let declaration = format!("fn {name}(");
+            assert!(
+                std::fs::read_dir(&tests)
+                    .unwrap()
+                    .filter_map(Result::ok)
+                    .any(|entry| {
+                        entry.path().extension().is_some_and(|ext| ext == "rs")
+                            && std::fs::read_to_string(entry.path())
+                                .unwrap()
+                                .contains(&declaration)
+                    }),
+                "declared embedded test {name} does not exist"
+            );
+        }
+    }
+
     /// DL-591 item 3 in the recipe: on a `shared` backend, real-app and e2e run through
     /// `lanes.py gate-tier` and compile nothing; any other backend compiles them. A recipe that
     /// always compiles passes every other suite, so this is what holds the branch.
@@ -2921,6 +3060,66 @@ mod tests {
                 "the compiling `{tier}` branch does not name a gate build dir:\n{compiled}"
             );
         }
+    }
+
+    #[test]
+    fn the_policy_host_proof_runs_only_with_the_lane_backend() {
+        let recipe = recipe();
+        let tier = recipe
+            .split_once("if runs real-app; then\n")
+            .unwrap()
+            .1
+            .split("\nfi\n")
+            .next()
+            .unwrap();
+        let branch = tier
+            .split_once("  if [ \"$GATE_BACKEND\" = shared ]; then\n")
+            .unwrap()
+            .1;
+        for backend in ["lane", "shared"] {
+            let script = format!(
+                "set -eu\nruns() {{ return 0; }}\nstep() {{ printf '%s\\n' \"$1\"; }}\nGATE_BACKEND={backend}\nGATE_TARGET=/owned/workspace\nGATE_TAURI=/owned/tauri\nGATE_XTASK=/owned/xtask\nGATE_FLAKES=/owned/flakes\nGATE_ROOT=/owned\nGATE_BACKEND_COMMIT=fixture\nGATE_REALAPP_FILTER=fixture\nGATE_REALAPP_EMBEDDED='[]'\nGATE_FAILURES=''\nif [ \"$GATE_BACKEND\" = shared ]; then\n{branch}"
+            );
+            let output = Command::new("bash")
+                .args(["-c", &script])
+                .output()
+                .expect("bash");
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let out = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(
+                out.lines().any(|line| line == "real-app-policy"),
+                backend == "lane",
+                "{out}"
+            );
+        }
+        assert!(tier.contains("env CARGO_TARGET_DIR=\"$GATE_TARGET\" \\\n      HYLLA_POLICY_APP_BIN=\"$GATE_TAURI/debug/hylla-app\""));
+        assert!(tier.contains("-p hylla-cli --test policy_mint_board --run-ignored only"));
+        assert!(tier.contains("test(=the_app_host_serves_the_board_gate_and_channel)"));
+    }
+
+    #[test]
+    fn the_real_app_filter_does_not_repeat_cases_in_the_board_suite() {
+        let recipe = recipe();
+        let filter = recipe
+            .lines()
+            .find_map(|line| line.strip_prefix("GATE_REALAPP_FILTER='"))
+            .and_then(|line| line.strip_suffix('\''))
+            .expect("one declared real-app filter");
+        for diagnostic in [
+            "real_app_board_column_readiness_passes_against_the_real_desktop",
+            "real_app_links_pass_against_the_real_desktop",
+            "real_app_links_show_more_passes_against_the_real_desktop",
+        ] {
+            assert!(
+                filter.contains(&format!("not test(={diagnostic})")),
+                "the full board suite already runs this diagnostic's cases: {diagnostic}; {filter}"
+            );
+        }
+        assert!(filter.contains("binary(real_app_board_specs)"));
     }
 
     #[test]
@@ -2995,6 +3194,7 @@ mod tests {
         let named: Vec<&str> = filter
             .split(" | ")
             .map(|term| {
+                let term = term.split(" & ").next().expect("a selection term");
                 term.strip_prefix("binary(")
                     .or_else(|| term.strip_prefix("test("))
                     .and_then(|t| t.strip_suffix(')'))
