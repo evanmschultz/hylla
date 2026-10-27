@@ -331,18 +331,6 @@ impl WorkHead {
             .collect()
     }
 
-    /// Unchanged payloads keep their decoded value across recipient scans.
-    pub fn retain_decoded_from(&mut self, previous: &Self) {
-        for (id, row) in &self.rows {
-            if previous.rows.get(id).is_some_and(|old| old == row)
-                && let Some(decoded) = previous.decoded.get(id)
-            {
-                self.decoded.insert(id.clone(), Arc::clone(decoded));
-            }
-        }
-        self.decode_calls = Arc::clone(&previous.decode_calls);
-    }
-
     /// How many rows the read behind this view returned, nodes and edges: what
     /// one look at the whole board costs.
     #[must_use]
@@ -741,7 +729,7 @@ impl WorkGraph {
         card: &NodeId,
         at: Snapshot,
     ) -> Result<WorkHead, WorkError> {
-        self.support_head_at(vec![card.clone()], Some(card), at)
+        self.support_head_at(vec![card.clone()], Some(card), at, None)
             .await
     }
 
@@ -768,6 +756,19 @@ impl WorkGraph {
         recipients: &[String],
         at: Snapshot,
     ) -> Result<(WorkHead, std::time::Duration, std::time::Duration), WorkError> {
+        self.recipient_head_cached_at(recipients, at, None).await
+    }
+
+    /// Reuses immutable decoded context while retaining one pinned recipient view.
+    ///
+    /// # Errors
+    /// Invalid stored context or storage failure.
+    pub async fn recipient_head_cached_at(
+        &self,
+        recipients: &[String],
+        at: Snapshot,
+        previous: Option<&WorkHead>,
+    ) -> Result<(WorkHead, std::time::Duration, std::time::Duration), WorkError> {
         let started = std::time::Instant::now();
         let ids = self
             .storage
@@ -776,7 +777,7 @@ impl WorkGraph {
             .await?;
         let projection = started.elapsed();
         let started = std::time::Instant::now();
-        let head = self.support_head_at(ids, None, at).await?;
+        let head = self.support_head_at(ids, None, at, previous).await?;
         Ok((head, projection, started.elapsed()))
     }
 
@@ -785,9 +786,15 @@ impl WorkGraph {
         mut pending: Vec<NodeId>,
         thread: Option<&NodeId>,
         at: Snapshot,
+        previous: Option<&WorkHead>,
     ) -> Result<WorkHead, WorkError> {
         let mut rows = HashMap::new();
         let mut edges = Vec::new();
+        let support_decodes = previous.map_or_else(
+            || Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            |head| Arc::clone(&head.decode_calls),
+        );
+        let mut decoded: HashMap<NodeId, Arc<std::sync::OnceLock<WorkNode>>> = HashMap::new();
         while let Some(id) = pending.pop() {
             if rows.contains_key(&id) {
                 continue;
@@ -840,7 +847,23 @@ impl WorkGraph {
                     Err(error) => return Err(error.into()),
                 }
             }
-            let node = decode(&rows[&id])?;
+            let slot = decoded.entry(id.clone()).or_insert_with(|| {
+                previous
+                    .and_then(|head| {
+                        head.rows
+                            .get(&id)
+                            .filter(|old| *old == &rows[&id])
+                            .and_then(|_| head.decoded.get(&id))
+                            .cloned()
+                    })
+                    .unwrap_or_else(|| Arc::new(std::sync::OnceLock::new()))
+            });
+            if slot.get().is_none() {
+                support_decodes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let node = decode(&rows[&id])?;
+                let _ = slot.set(node);
+            }
+            let node = slot.get().expect("decoded support row");
             for link in node.links.iter().filter(|_| rendered.contains(&id)) {
                 match &link.target {
                     crate::LinkTarget::Card { id } => support.push(id.clone()),
@@ -915,10 +938,6 @@ impl WorkGraph {
                 .push(Arc::clone(&edge));
             from.entry(edge.from.clone()).or_default().push(edge);
         }
-        let decoded = rows
-            .keys()
-            .map(|id| (id.clone(), Arc::new(std::sync::OnceLock::new())))
-            .collect();
         Ok(WorkHead {
             at,
             scope: self.scope.clone(),
@@ -926,7 +945,7 @@ impl WorkGraph {
             from,
             into,
             decoded,
-            decode_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            decode_calls: support_decodes,
         })
     }
 
