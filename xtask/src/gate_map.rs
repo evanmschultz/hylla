@@ -4444,6 +4444,65 @@ mod tests {
         }
     }
 
+    /// `land.py pr --e2e-waiver` reads the light plan by this command and these lines; a rename on
+    /// one side would refuse every waived landing, or check a stamp against nothing.
+    #[test]
+    fn land_py_reads_the_light_plan_by_this_command() {
+        let root = crate::workspace_root().unwrap();
+        let land = std::fs::read_to_string(root.join(".claude/tools/land.py")).unwrap();
+        assert!(
+            land.contains(
+                r#"GATE_PLAN = ["cargo", "xtask", "gate-plan", "--shell", "--no-stamps"]"#
+            ),
+            "land.py runs another plan command"
+        );
+        assert!(
+            land.contains(r#"PLAN_RUN = re.compile(r"GATE_RUN_([a-z0-9_]+)=([01])")"#),
+            "land.py reads another tier line"
+        );
+        assert!(
+            land.contains(r#"PLAN_DONE = "GATE_PLAN_DONE=1""#),
+            "land.py reads another end line"
+        );
+        // land.py matches a PASS to the plan by this line, leaving `environment` out as the
+        // gate-run chain does; a rename on either side refuses every waived stamp.
+        assert!(
+            land.contains(r#"PLAN_SCOPE = "GATE_STAMP_SCOPE=""#)
+                && land.contains(r#"if k != "environment""#),
+            "land.py reads another scope line, or compares it another way"
+        );
+        // Only the code above the tests counts: these literals would otherwise match themselves.
+        let map = std::fs::read_to_string(root.join("xtask/src/gate_map.rs")).unwrap();
+        let map = map.split("\n#[cfg(test)]\nmod tests").next().unwrap();
+        let run = std::fs::read_to_string(root.join("xtask/src/gate_run.rs")).unwrap();
+        assert!(
+            map.contains(r#""GATE_STAMP_SCOPE={}","#) && map.contains(r#""environment": config,"#),
+            "gate-plan prints another scope line, or names the environment otherwise"
+        );
+        assert!(
+            run.contains(r#"o.remove("environment");"#),
+            "gate-run no longer leaves the environment out of a tier's scope"
+        );
+        assert!(
+            USAGE.contains("[--shell [--heavy <tier,...|all>] [--no-stamps]"),
+            "{USAGE}"
+        );
+        for t in Tier::ALL {
+            let var = t.name().replace('-', "_");
+            assert!(
+                var.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'),
+                "land.py cannot read tier {}",
+                t.name()
+            );
+            assert_eq!(
+                var.replace('_', "-"),
+                t.name(),
+                "land.py maps {var} back wrongly"
+            );
+        }
+    }
+
     /// The recipe passes `GATE_HEAVY` through, so a heavy tier runs locally on demand.
     #[test]
     fn the_recipe_lets_a_heavy_tier_run_on_demand() {
