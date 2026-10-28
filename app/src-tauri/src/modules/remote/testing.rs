@@ -190,6 +190,9 @@ pub(crate) struct Phone {
     pub(crate) key: StaticKeypair,
 }
 
+/// Held by one whole pairing at a time: see [`Phone::try_pair`].
+static PAIRING_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 impl Phone {
     /// A fresh phone key PAIRed from the server's current pairing link.
     pub(crate) async fn pair(server: &RemoteServer, path: &str) -> Phone {
@@ -201,13 +204,21 @@ impl Phone {
 
     /// PAIRs, has the owner allow it on the desktop, then RESUMEs as the phone
     /// app does: the pairing connection itself never serves.
+    ///
+    /// The owner's answer ends every phone waiting in the process
+    /// (`requests::decide`), and the tests in one process share it, so each
+    /// pairing takes its turn from the ask to the answer: another test's
+    /// Allow never ends this one's phone.
     pub(crate) async fn try_pair(
         link: &PairingLink,
         key: StaticKeypair,
         path: &str,
     ) -> Result<Phone, Ended> {
-        let waiting = Self::try_ask(link, key.clone(), path).await?;
-        waiting.answer(true).await?;
+        {
+            let _turn = PAIRING_TURN.lock().await;
+            let waiting = Self::try_ask(link, key.clone(), path).await?;
+            waiting.answer(true).await?;
+        }
         Self::try_resume(link.addr(), link.desktop_key(), key, path).await
     }
 
@@ -1318,6 +1329,33 @@ mod proofs {
                 (Ok(()), Ok(())),
                 true,
             ),
+        );
+    }
+
+    /// Two tests in one process each pair a phone with their own desktop at
+    /// the same moment. The owner's answer ends every waiting request in the
+    /// process, so without a turn each takes, one test's Allow ends the other
+    /// test's phone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn phones_paired_at_once_on_their_own_desktops_all_pair() {
+        const AT_ONCE: usize = 8;
+        let mut desktops = Vec::new();
+        for _ in 0..AT_ONCE {
+            desktops.push(server().await);
+        }
+        let paired = futures_util::future::join_all(desktops.iter().map(|d| async move {
+            let link = pairing_link(d);
+            let key = StaticKeypair::generate().expect("a phone key");
+            admitted(Phone::try_pair(&link, key, WS).await).await
+        }))
+        .await;
+        let enrolled: Vec<usize> = desktops
+            .iter()
+            .map(|d| d.on_disk().devices().len())
+            .collect();
+        assert_eq!(
+            (paired, enrolled),
+            (vec![Ok(()); AT_ONCE], vec![1; AT_ONCE]),
         );
     }
 }

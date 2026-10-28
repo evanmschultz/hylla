@@ -234,8 +234,13 @@ function board(): KanbanBoard {
   };
 }
 
+/** Says somebody else wrote on the board `openCard` opened, moving its mark. */
+let wrote: () => void = () => {};
+
 async function openCard(title: string, read: () => KanbanBoard = board) {
-  const { client } = desktop({ hylla_kanban_board: () => read() });
+  const d = desktop({ hylla_kanban_board: () => read() });
+  const { client } = d;
+  wrote = d.wrote;
   render(<KanbanPage client={client} />);
   fireEvent.click(
     await screen.findByRole("button", { name: new RegExp(`^Open ${title}`) }),
@@ -359,6 +364,7 @@ describe("a link in card text", () => {
         card({ id: GONE("card"), title: "Back again" }),
       ],
     };
+    wrote();
     await waitFor(
       () => expect(screen.queryByTestId("kanban-link-missed")).toBeNull(),
       NEXT_READ,
@@ -377,6 +383,7 @@ describe("a link in card text", () => {
       ...shown,
       free_cards: shown.free_cards.filter((c) => c.id !== THERE),
     };
+    wrote();
     await waitFor(
       () => expect(row.textContent).toContain("A card not on the board"),
       NEXT_READ,

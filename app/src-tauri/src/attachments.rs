@@ -1903,6 +1903,7 @@ mod tests {
                     },
                 }]),
                 to: None,
+                editors: None,
             },
         )
         .await

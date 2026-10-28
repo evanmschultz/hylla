@@ -1373,29 +1373,32 @@ def live_rm(unit, path=None):
 
 
 def lsof_snapshot():
-    """One `lsof -Fn` listing of every open path and cwd, or None when it cannot be taken."""
+    """One `lsof -Fn` listing of every open path and cwd, or None when it cannot be taken or is
+    not lsof's whole listing (`lanetest.listing_failure`): read as one, garbage or a cut listing
+    hides a holder, and a dir in use is deleted. None keeps everything."""
     import lanetest  # lanetest imports this module; read on use
-    try:
-        r = subprocess.run([lanetest.LSOF, "-n", "-P", "-w", "-Fn"], capture_output=True,
-                           text=True, timeout=600)
-    except (OSError, subprocess.TimeoutExpired):
+    r, why = lanetest.lsof_run([lanetest.LSOF, "-n", "-P", "-w", "-Fn"], timeout=600)
+    if why or lanetest.listing_failure(r, "n"):
         return None
-    return r.stdout if r.returncode == 0 else None
+    return r.stdout
 
 
 def _held_paths(text, root_real):
     """Every path under `root_real` a process holds, plus its ancestors; None when unusable.
 
-    A listing with no process record is treated as a failed snapshot: lsof always sees at least the
-    caller, so an empty one proves the listing broke, not that nothing is open.
+    Text that is not lsof's `-Fn` listing of every open file (`lanetest.listing_text_failure`),
+    whoever passes it, is a failed snapshot: lsof always sees at least the caller, so an empty one
+    proves the listing broke, and a reader that skips lines it does not know reads garbage as
+    "nothing open there", so a dir in use is deleted.
     """
-    if not text or not any(line.startswith("p") for line in text.splitlines()):
+    import lanetest  # lanetest imports this module; read on use
+    if lanetest.listing_text_failure(text, "n"):
         return None
     prefixes = [root_real + os.sep]
     if root_real.startswith("/private/"):
         prefixes.append(root_real[len("/private"):] + os.sep)
     held = set()
-    for line in text.splitlines():
+    for line in lanetest.lsof_lines(text):
         if not line.startswith("n"):
             continue
         p = line[1:]

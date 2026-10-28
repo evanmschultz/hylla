@@ -1,12 +1,12 @@
+import { BACKEND_ADDR, backendRoute } from "./backend";
+import { collectBrowserErrors } from "./console-collectors";
 import {
   type APIRequestContext,
   expect,
   type Locator,
   type Page,
   test,
-} from "@playwright/test";
-import { BACKEND_ADDR, backendRoute } from "./backend";
-import { collectBrowserErrors } from "./console-collectors";
+} from "./protocol-capture";
 import { ingestStandalone, makeStandaloneRepo } from "./standalone-repo";
 
 /**

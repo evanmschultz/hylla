@@ -1,5 +1,5 @@
-import { expect, type Page, test } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, type Page, test } from "./protocol-capture";
 
 /**
  * A finger dragged down a phone terminal goes back through its history, in a
