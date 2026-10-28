@@ -476,7 +476,12 @@ export default defineConfig({
       reuseExistingServer,
     },
     {
-      command: `pnpm dev --port ${VITE_PORT} --strictPort`,
+      // `pnpm dev` (`vite`) run through node directly, with TurboFan's fast
+      // API calls off: under long e2e load V8 aborts in Buffer.byteLength on
+      // that path ("Lazy deopt after a fast API call"), killing the server
+      // mid-run. Card e2e-devserver-dies-under-load-2026-10-25. NODE_OPTIONS
+      // refuses this V8 flag, hence the explicit node. Remove when V8 is fixed.
+      command: `node --no-turbo-fast-api-calls node_modules/vite/bin/vite.js --port ${VITE_PORT} --strictPort`,
       stdout: "pipe",
       url: `http://localhost:${VITE_PORT}`,
       // The browser's backend URL is baked at dev-server start, so it is
