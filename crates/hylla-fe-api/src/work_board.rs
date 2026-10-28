@@ -2041,12 +2041,10 @@ pub enum CardDeleteError {
         names: Vec<String>,
     },
     /// The card or its thread changed since it was read. Said to the person
-    /// in plain words: nothing was lost, and deleting again takes the card
-    /// as it stands now. `what` keeps what changed, for a caller that reads it.
-    #[error(
-        "This card changed while it was being deleted, so it is still here. Nothing was lost. \
-         Delete it again."
-    )]
+    /// in plain words: what changed, when the board can say it exactly; that
+    /// nothing was lost; and that deleting again takes the card as it stands
+    /// now. `what` keeps the change as the work graph said it.
+    #[error("{}", delete_drift_words(what))]
     Drift {
         /// The id as given.
         card_id: String,
@@ -2056,6 +2054,18 @@ pub enum CardDeleteError {
     /// Work-graph failure.
     #[error(transparent)]
     Work(WorkError),
+}
+
+/// A refused delete as the person reads it: no id, no "writer", and the
+/// change named when the work graph names it exactly.
+fn delete_drift_words(what: &str) -> String {
+    let changed = hylla_work::drift_change(what)
+        .map(|change| format!(" (someone {change})"))
+        .unwrap_or_default();
+    format!(
+        "This card changed while it was being deleted{changed}, so it is still here. Nothing \
+         was lost. Delete it again."
+    )
 }
 
 /// Deletes the board card `card_id` with its whole thread:
@@ -4025,18 +4035,27 @@ mod tests {
             .await
             .unwrap();
 
-        for shown in [
-            vec![seen.id.to_string()],
-            vec![
-                seen.id.to_string(),
-                unseen.id.to_string(),
-                "not an id".into(),
-            ],
-            vec![
-                seen.id.to_string(),
-                seen.id.to_string(),
-                unseen.id.to_string(),
-            ],
+        for (shown, changed) in [
+            (
+                vec![seen.id.to_string()],
+                " (someone added to or removed from its thread)",
+            ),
+            (
+                vec![
+                    seen.id.to_string(),
+                    unseen.id.to_string(),
+                    "not an id".into(),
+                ],
+                " (someone added to or removed from its thread)",
+            ),
+            (
+                vec![
+                    seen.id.to_string(),
+                    seen.id.to_string(),
+                    unseen.id.to_string(),
+                ],
+                "",
+            ),
         ] {
             let err = kanban_card_delete(&work, card.id.as_str(), &card.uuid.to_string(), &shown)
                 .await
@@ -4045,11 +4064,14 @@ mod tests {
                 matches!(&err, CardDeleteError::Drift { .. }),
                 "{shown:?}: {err:?}"
             );
-            // Said to the person in plain words: no id, no "writer".
+            // Said to the person in plain words: no id, no "writer", and the
+            // change when another writer's is the one known.
             assert_eq!(
                 err.to_string(),
-                "This card changed while it was being deleted, so it is still here. \
-                 Nothing was lost. Delete it again.",
+                format!(
+                    "This card changed while it was being deleted{changed}, so it is still \
+                     here. Nothing was lost. Delete it again."
+                ),
                 "{shown:?}"
             );
             assert!(
@@ -4088,13 +4110,25 @@ mod tests {
             .await
             .unwrap();
 
-        for version in [shown.version.as_str(), "not a version"] {
+        for (version, changed) in [
+            (shown.version.as_str(), " (someone moved it to done)"),
+            ("not a version", ""),
+        ] {
             let err = kanban_card_delete(&work, &shown.id, version, &[])
                 .await
                 .expect_err("the card differs from what was shown");
             assert!(
                 matches!(&err, CardDeleteError::Drift { .. }),
                 "{version}: {err:?}"
+            );
+            // The person reads what changed, never an id or a "writer".
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "This card changed while it was being deleted{changed}, so it is still \
+                     here. Nothing was lost. Delete it again."
+                ),
+                "{version}"
             );
             assert!(work.node(&id).await.is_ok(), "{version}: nothing closed");
         }

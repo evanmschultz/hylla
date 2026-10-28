@@ -385,23 +385,45 @@ fn author_name_char(c: char) -> bool {
     hylla_config::is_board_name_char(c)
 }
 
+/// The words around a change another writer made first, in a
+/// [`WorkError::Drift`]'s `what`; [`drift_change`] takes them off again.
+const DRIFT_BY: &str = "another writer ";
+const DRIFT_FIRST: &str = " first";
+/// The change [`what_changed`] names when it can say nothing more exact.
+const DRIFT_UNNAMED: &str = "changed it";
+
+/// `change`, said as another writer's that landed first.
+fn by_another(change: &str) -> String {
+    format!("{DRIFT_BY}{change}{DRIFT_FIRST}")
+}
+
+/// The change alone, as "moved it to ready", from a [`WorkError::Drift`]'s
+/// `what`, for a refusal said to the person, who reads no "writer"; `None`
+/// when `what` names no exact change another writer made.
+#[must_use]
+pub fn drift_change(what: &str) -> Option<&str> {
+    what.strip_prefix(DRIFT_BY)?
+        .strip_suffix(DRIFT_FIRST)
+        .filter(|change| *change != DRIFT_UNNAMED)
+}
+
 /// What another writer changed between `read` and `now`, in words, for a
 /// refusal; `None` is a node gone since it was read.
 fn what_changed(read: &WorkNode, now: Option<&WorkNode>) -> String {
     let Some(now) = now else {
-        return "another writer deleted it first".to_owned();
+        return by_another("deleted it");
     };
     if read.kind == WorkNodeKind::Order {
-        return format!("another writer reordered the column {} first", now.body);
+        return by_another(&format!("reordered the column {}", now.body));
     }
     if read.kind == WorkNodeKind::Nesting {
-        return "another writer changed which card holds which first".to_owned();
+        return by_another("changed which card holds which");
     }
     if read.kind == WorkNodeKind::Column {
         return if now.removing.is_some() {
             format!("the column {} is being removed", now.body)
         } else {
-            format!("another writer put a card in the column {} first", now.body)
+            by_another(&format!("put a card in the column {}", now.body))
         };
     }
     let mut said: Vec<String> = Vec::new();
@@ -447,9 +469,9 @@ fn what_changed(read: &WorkNode, now: Option<&WorkNode>) -> String {
         said.push("changed who may edit it".to_owned());
     }
     if said.is_empty() {
-        "another writer changed it first".to_owned()
+        by_another(DRIFT_UNNAMED)
     } else {
-        format!("another writer {} first", said.join(" and "))
+        by_another(&said.join(" and "))
     }
 }
 
@@ -467,7 +489,7 @@ fn thread_changed(card: &WorkNode) -> WorkError {
     WorkError::Drift {
         id: card.id.clone(),
         expected: card.uuid,
-        what: "another writer added to or removed from its thread first".to_owned(),
+        what: by_another("added to or removed from its thread"),
     }
 }
 
@@ -4876,10 +4898,7 @@ impl WorkGraph {
                     Some(now) if now.removing.is_some() => {
                         format!("the column {} is being removed", guard.column)
                     }
-                    _ => format!(
-                        "another writer put a card in the column {} first",
-                        guard.column
-                    ),
+                    _ => by_another(&format!("put a card in the column {}", guard.column)),
                 },
             },
         })
@@ -4993,10 +5012,7 @@ impl WorkGraph {
             Err(WorkError::AlreadyExists { id }) => Err(WorkError::Drift {
                 expected: self.read_node(&id).await?.uuid,
                 id,
-                what: format!(
-                    "another writer put the column {} in order first",
-                    write.column
-                ),
+                what: by_another(&format!("put the column {} in order", write.column)),
             }),
             Err(other) => Err(other),
         }
@@ -6892,6 +6908,23 @@ mod tests {
         assert_eq!(branch_key("work/ka"), "work%2Fka");
         assert_ne!(branch_key("a/b"), branch_key("a%2Fb"));
         assert!(!branch_key("a/b/c").contains('/'));
+    }
+
+    /// The change a drift names comes back alone, for the person's words;
+    /// a drift that names none exactly, or is no other writer's, gives none.
+    #[test]
+    fn drift_change_takes_back_only_an_exact_change() {
+        assert_eq!(
+            drift_change(&by_another("moved it to ready")),
+            Some("moved it to ready")
+        );
+        assert_eq!(
+            drift_change(&by_another("added to or removed from its thread")),
+            Some("added to or removed from its thread")
+        );
+        assert_eq!(drift_change(&by_another(DRIFT_UNNAMED)), None);
+        assert_eq!(drift_change("the column ready is being removed"), None);
+        assert_eq!(drift_change("another writer moved it"), None);
     }
 
     /// A first draft saved after a card's delete read its thread and before

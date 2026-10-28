@@ -805,7 +805,7 @@ describe.skipIf(!declared)("drafts on the real desktop app", () => {
       text('[data-testid="kanban-card-actions-error"]'),
     );
     expect(refusedOnScreen).toContain(
-      "This card changed while it was being deleted, so it is still here. Nothing was lost. Delete it again.",
+      "This card changed while it was being deleted (someone added to or removed from its thread), so it is still here. Nothing was lost. Delete it again.",
     );
     expect(await commentBox()).toBe(MINE);
     expect((await commentDraft(card))?.text).toBe(MINE);
@@ -859,7 +859,7 @@ describe.skipIf(!declared)("drafts on the real desktop app", () => {
       },
     })) as { err?: unknown };
     expect(String(refused.err)).toBe(
-      "This card changed while it was being deleted, so it is still here. Nothing was lost. Delete it again.",
+      "This card changed while it was being deleted (someone added to or removed from its thread), so it is still here. Nothing was lost. Delete it again.",
     );
     expect((await commentDraft(card))?.text).toBe(MINE);
 

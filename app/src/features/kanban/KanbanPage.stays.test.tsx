@@ -1288,7 +1288,7 @@ describe("a card open while somebody else changes the board", () => {
   it("a refused delete stops saying the card is still here once it leaves the board", async () => {
     const { panel, change, remove } = await openAndType();
     const REFUSED =
-      "This card changed while it was being deleted, so it is still here. Nothing was lost. Delete it again.";
+      "This card changed while it was being deleted (someone added to or removed from its thread), so it is still here. Nothing was lost. Delete it again.";
     remove.mockRejectedValue({ error: REFUSED });
     await pickCardAction("Delete…", panel);
     const confirm = await screen.findByRole("alertdialog");
