@@ -1318,6 +1318,7 @@ mod tests {
     }
 
     /// A run that launched an app, with `pid` seen as a shell and `dir` as its test dir.
+    #[cfg(target_os = "macos")]
     fn launched_live(pid: u32, dir: &Path) -> Live {
         let mut live = Live {
             launched: true,
@@ -1353,6 +1354,7 @@ mod tests {
 
     /// The release ends the job's processes and test dir; the check then finds them gone.
     #[test]
+    #[cfg(target_os = "macos")]
     fn a_release_that_ends_everything_is_checked_gone() {
         let mut child = sleeper();
         let pid = child.pid();
@@ -1387,6 +1389,7 @@ mod tests {
 
     /// A process that ends a moment after the release returns is waited for, not reported.
     #[test]
+    #[cfg(target_os = "macos")]
     fn a_process_that_ends_after_the_release_is_waited_for() {
         let mut child = sleeper();
         let pid = child.pid();
@@ -1452,6 +1455,7 @@ mod tests {
 
     /// A release that leaves a process or the test dir behind is an error, never a pass.
     #[test]
+    #[cfg(target_os = "macos")]
     fn what_a_release_leaves_running_is_an_error() {
         let mut child = sleeper();
         let pid = child.pid();
@@ -1522,6 +1526,7 @@ mod tests {
     /// The app's own pid is checked even when no window saw it, and a pid now running another
     /// program is gone for this check.
     #[test]
+    #[cfg(target_os = "macos")]
     fn the_app_is_checked_and_a_reused_pid_reads_as_gone() {
         let mut app = sleeper();
         let mut other = sleeper();
@@ -1555,6 +1560,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn wait_gone_names_only_what_still_runs() {
         let mut a = sleeper();
         let mut b = sleeper();
@@ -2103,6 +2109,7 @@ mod tests {
 
     /// The kernel reader is procstat's, pid for pid, on this test's own process and its child.
     #[test]
+    #[cfg(target_os = "macos")]
     fn the_kernel_reader_reads_this_process_and_its_child() {
         let mut child = sleeper();
         let own = std::process::id();
@@ -2119,6 +2126,23 @@ mod tests {
         assert_eq!(responsible, procstat::responsible(own));
         assert!(responsible.unwrap() > 1);
         assert!(read.unwrap().threads >= 1);
+    }
+
+    /// Off macOS the kernel reader has no libproc to read, so every read fails loud and no
+    /// process reads as alive.
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn the_kernel_reader_fails_loud_off_macos() {
+        let why = "per-process counters are read through macOS libproc; this host is not macOS";
+        let own = std::process::id();
+        let os: &dyn Os = &Kernel;
+        assert_eq!(os.all_pids().unwrap_err(), why);
+        assert_eq!(os.children(own).unwrap_err(), why);
+        assert_eq!(os.path(own).unwrap_err(), why);
+        assert_eq!(os.responsible(own).unwrap_err(), why);
+        assert_eq!(os.read(own, false).err().unwrap(), why);
+        assert_eq!(procstat::load_average().unwrap_err(), why);
+        assert!(!procstat::alive(own));
     }
 
     #[test]
