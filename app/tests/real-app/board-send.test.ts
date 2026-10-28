@@ -282,15 +282,26 @@ describe.skipIf(!declared)(
       );
     }
 
-    async function openCard(id: string): Promise<void> {
+    /**
+     * Opens a card from the board and unfolds its box. `asks`: the card has
+     * an open question, so it opens only once the board shows that question.
+     * A card read between its writes shows a comment box, and the question's
+     * arrival then swaps it for the reply box, so a control found in the
+     * first box is gone before it is pressed (`replyTarget`).
+     */
+    async function openCard(id: string, asks = false): Promise<void> {
       await showBoard();
+      const card = `[data-board-card-id="${id}"]${asks ? ":has([data-open-questions])" : ""}`;
       const opener = await wd.until(
-        "the card on the board",
-        () => wd.find(`[data-board-card-id="${id}"]`),
+        asks
+          ? "the card and its question on the board"
+          : "the card on the board",
+        () => wd.find(card),
         30_000,
       );
       await wd.run(
-        `document.querySelector('[data-board-card-id="${id}"]')?.scrollIntoView({ block: "center" });`,
+        `document.querySelector(arguments[0])?.scrollIntoView({ block: "center" });`,
+        card,
       );
       await wd.click(opener);
       await wd.until("the card open", () =>
@@ -865,7 +876,7 @@ describe.skipIf(!declared)(
         title: "Ship it?",
         body: "Say yes or no.",
       });
-      await openCard(asked.node_id);
+      await openCard(asked.node_id, true);
       await wd.until("the reply's To", async () =>
         JSON.stringify(await chips("kanban-answer-form")) ===
         JSON.stringify([BUILDER, ORCH])

@@ -1302,17 +1302,17 @@ describe.skipIf(!declared)(
         },
         30_000,
       );
+      // The reply box's own fold: a card read before its question shows a
+      // comment box, which the question's arrival replaces (`replyTarget`).
+      const fold = `${DETAIL} ${ANSWER_FORM} [data-testid="composer-fold"]`;
+      const press = await wd.until("the reply box's fold", () => wd.find(fold));
       if (
         (await wd.run<string | null>(
-          `return document.querySelector(arguments[0] + ' [data-testid="composer-fold"]')?.getAttribute("aria-expanded") ?? null;`,
-          DETAIL,
+          `return document.querySelector(arguments[0])?.getAttribute("aria-expanded") ?? null;`,
+          fold,
         )) === "false"
       )
-        await wd.click(
-          await wd.until("the box's fold", () =>
-            wd.find(`${DETAIL} [data-testid="composer-fold"]`),
-          ),
-        );
+        await wd.click(press);
       await wd.until("the reply box", () => wd.find(`${ANSWER_FORM} textarea`));
     }
 
