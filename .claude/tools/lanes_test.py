@@ -1151,7 +1151,7 @@ def sweep_keeps_seeds():
     lanes.refresh(repo, ["workspace"], root)
     env = dict(os.environ, **{reap.IDLE_VAR: "0"})
     rep = reap.sweep(root=root, repo=repo, env=env, now=4e9,
-                     lsof=lambda: "p1\nn/nowhere\n", registry=os.path.join(root, "nope.json"),
+                     lsof=lambda: "p1\nfcwd\nn/nowhere\n", registry=os.path.join(root, "nope.json"),
                      session_scratch=None)
     if any(p.endswith(lanes.SEEDS) for p, _, _ in rep["deleted"]) \
             or not os.path.isdir(lanes.seed_path(root, "workspace")):
@@ -1250,7 +1250,7 @@ def _foreign_lane_case(bage, home, root):
     if got != "3":
         fail(f"the foreign lane ran {got!r}, not origin/main's 3")
     rep = reap.sweep(root=root, repo=home, env=dict(os.environ, **{reap.IDLE_VAR: "0"}), now=4e9,
-                     lsof=lambda: "p1\nn/nowhere\n", registry=os.path.join(root, "nope.json"),
+                     lsof=lambda: "p1\nfcwd\nn/nowhere\n", registry=os.path.join(root, "nope.json"),
                      session_scratch=None)
     if not os.path.isdir(target) or any(x == target for x, _, _ in rep["deleted"]):
         fail("a sweep at idle 0 deleted a live foreign lane's build dir")
@@ -1716,7 +1716,7 @@ def sim_failed_mint_releases_only_its_keeper_and_device():
             if bool(made) != (stage is None):
                 fail(f"{stage}: device lifetime does not match mint success: {made}")
         finally:
-            lanes.lanetest.release(job, root, sim_runner=fake, lsof=lambda: "p1\\nn/nowhere\\n")
+            lanes.lanetest.release(job, root, sim_runner=fake, lsof=lambda: "p1\nfcwd\nn/nowhere\n")
 
 
 def sim_failed_mint_reports_cleanup_failure_and_still_stops_keeper():
@@ -1759,7 +1759,7 @@ def sim_failed_mint_reports_cleanup_failure_and_still_stops_keeper():
             fail("control: the failing delete did not leave its device")
     finally:
         cleanup = FakeXcode(dev, devices=list(fake.devices.values()))
-        lanetest.release(job, root, sim_runner=cleanup, lsof=lambda: "p1\nn/nowhere\n")
+        lanetest.release(job, root, sim_runner=cleanup, lsof=lambda: "p1\nfcwd\nn/nowhere\n")
 
 
 def sim_boot_waits_for_the_one_machine_slot():
@@ -1768,7 +1768,7 @@ def sim_boot_waits_for_the_one_machine_slot():
     out, having created nothing."""
     import lanetest
     lanetest.LIBRARY = os.path.join(BOX, "Library")
-    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
     dev, root = fake_xcode_root("simslot")
     fake = FakeXcode(dev)
     lock = os.path.join(root, lanes.SIM_BOOT_LOCK)
@@ -1810,7 +1810,7 @@ def sim_boot_waits_for_the_load_limit():
     it and boots once it drops, and refuses after a bounded wait while it stays over."""
     import lanetest
     lanetest.LIBRARY = os.path.join(BOX, "Library")
-    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
     limit = lanes.sim_boot_load_limit()
     if limit != lanes.LOAD_PER_CORE * (os.cpu_count() or 1):
         fail(f"the boot limit {limit} is not {lanes.LOAD_PER_CORE} per core")
@@ -1857,7 +1857,7 @@ def sim_second_boot_for_a_job_is_refused_and_release_deletes_it():
     booted, and `release` deletes it, after which the job may boot again."""
     import lanetest
     lanetest.LIBRARY = os.path.join(BOX, "Library")
-    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
     dev, root = fake_xcode_root("simonce")
     fake = FakeXcode(dev)
     udid = run_sim("once", root, fake, show=False)[0]
@@ -1898,7 +1898,7 @@ def sim_viewer_is_opt_in_reused_and_closed():
     lanetest.LIBRARY = os.path.join(BOX, "Library")
     sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
     # Nothing under BOX is held open; a real host-wide lsof takes minutes under load.
-    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
     dev, root = fake_xcode_root("simshow")
     fake = FakeXcode(dev)
     try:
@@ -1972,7 +1972,7 @@ def app_launch_parks_its_window():
     given the app's own bundle id."""
     import lanetest
     lanetest.LIBRARY = os.path.join(BOX, "Library")
-    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
     sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
     _, root = fake_xcode_root("parks")
     conf = {"identifier": "app.hylla.test.parked"}
@@ -2047,7 +2047,7 @@ def watches_fail_when_the_screen_moves():
     import io
     import lanetest
     lanetest.LIBRARY = os.path.join(BOX, "Library")
-    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
     sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
     dev, root = fake_xcode_root("screen")
     lanetest.ensure("screen", root)
@@ -2123,7 +2123,7 @@ def app_relaunch_retires_the_earlier_owner_watch():
     before B's own watch is recorded, and B's app keeps running."""
     import lanetest
     lanetest.LIBRARY = os.path.join(BOX, "Library")
-    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
     sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
     _, root = fake_xcode_root("relaunch")
     conf = {"identifier": "app.hylla.test.relaunch"}
@@ -2160,7 +2160,7 @@ def app_launch_fails_when_the_owner_watch_does():
     launch said it succeeded. The launch now fails loudly, and the app it started is quit."""
     import lanetest
     lanetest.LIBRARY = os.path.join(BOX, "Library")
-    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
     sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
     _, root = fake_xcode_root("unarmed")
     conf = {"identifier": "app.hylla.test.unarmed"}
@@ -2195,7 +2195,7 @@ def app_launch_without_a_hook_starts_no_watcher():
     The race is made certain: the stand-in spawn records a watcher that has already exited."""
     import lanetest
     lanetest.LIBRARY = os.path.join(BOX, "Library")
-    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
     sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
     _, root = fake_xcode_root("nohook")
     conf = {"identifier": "app.hylla.test.nohook"}
@@ -2245,7 +2245,7 @@ def app_launch_gets_a_lane_home():
     dirs inside its test dir, opens on a folder there, and no caller can point one elsewhere."""
     import lanetest
     lanetest.LIBRARY = os.path.join(BOX, "Library")
-    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
     sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
     _, root = fake_xcode_root("lanehome")
     conf = {"identifier": "app.hylla.test.homed"}
@@ -2330,7 +2330,7 @@ def app_env_from_reaches_the_app_outside_argv():
     only NAME, when NAME is unset, not a variable name, the lane's own, or also given by --env."""
     import lanetest
     lanetest.LIBRARY = os.path.join(BOX, "Library")
-    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
     sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
     _, root = fake_xcode_root("envfrom")
     script = os.path.join(root, "probe")
@@ -4917,6 +4917,16 @@ LSOF_FAKES = {
     "empty-exit0": ("exit 0\n", "exited 0 but listed nothing"),
     "empty-exit0-stderr": ("echo 'lsof: odd' >&2\nexit 0\n", "exited 0 but listed nothing"),
     "empty-with-error": ("echo 'lsof: cannot stat' >&2\nexit 2\n", "exit 2: lsof: cannot stat"),
+    "not-utf8": ("printf '4242\\377\\n'\nexit 0\n", "not UTF-8"),
+    # `-t` prints one pid a line, each ending in "\n", and nothing else: a pid list is split at
+    # "\n" alone (`lanetest.lsof_lines`), never at U+2028, a space or a tab.
+    "u2028-between": ("printf '4242\\342\\200\\25017\\n'\nexit 0\n", "not a pid list"),
+    "two-on-a-line": ("echo '4242 17'\nexit 0\n", "not a pid list"),
+    "no-final-newline": ("printf 4242\nexit 0\n", "not a pid list"),
+    # `-t` ends each line with "\n" alone, so a raw CR is never lsof's: read as a line end,
+    # "4242<CR>17" would be two holders and "4242<CR><LF>" a pid list.
+    "cr-between": ("printf '4242\\r17\\n'\nexit 0\n", "not a pid list"),
+    "crlf": ("printf '4242\\r\\n'\nexit 0\n", "not a pid list"),
 }
 
 
@@ -5033,6 +5043,147 @@ def a_failed_holder_lookup_never_ends_a_wait():
     assert lines and all("pids unknown" in n and lsof in n and "not a pid list" in n
                          for n in lines), f"the wait line does not say the read failed: {lines}"
     assert not any("lease ended" in n for n in lines), f"a live holder said ended: {lines}"
+
+
+def lsof_stand_in(name, body):
+    path = os.path.join(BOX, f"fake-lsof-{name}")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\n" + body)
+    os.chmod(path, 0o755)
+    return path
+
+
+def with_lsof(lsof, fn):
+    real = lanetest.LSOF
+    lanetest.LSOF = lsof
+    try:
+        return attempt(fn)
+    finally:
+        lanetest.LSOF = real
+
+
+def the_port_listener_takes_only_lsofs_pid_list():
+    """`port_listener` reads lsof's `-t` answer by the shared rule (`lanetest.lsof_pids`): each
+    garbled or failed answer is refused naming lsof and why, never taken for a pid or for "no
+    listener". Controls: lsof's own "nothing listed" is "no process listens"; the real lsof names
+    this process listening on a port it opened."""
+    import socket  # noqa: PLC0415 - only this case listens
+    for name, (body, says) in LSOF_FAKES.items():
+        lsof = lsof_stand_in(f"port-{name}", body)
+        pid, error = with_lsof(lsof, lambda: lanes.port_listener(1))
+        assert isinstance(error, lanes.DeclareRefused) and lsof in str(error) \
+            and says in str(error), \
+            f"port listener {name}: read {pid}, want a refusal naming lsof and {says!r}: {error!r}"
+    nothing = lsof_stand_in("port-nothing", "exit 1\n")
+    pid, error = with_lsof(nothing, lambda: lanes.port_listener(1))
+    assert isinstance(error, lanes.DeclareRefused) and "no process listens" in str(error), \
+        f"control: lsof's own 'nothing listed' is not 'no process listens': {pid} {error!r}"
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        port = sock.getsockname()[1]
+        pid, error = with_lsof(lanetest.LSOF, lambda: lanes.port_listener(port))
+    assert error is None and pid == os.getpid(), \
+        f"control: the real lsof does not name this process on port {port}: {pid} {error!r}"
+
+
+# `held_settings(4242)` on each `lsof -a -p 4242 -Fn` answer: (script, what the refusal must say).
+SETTINGS_FAKES = {
+    "garbage": ("printf 'abc\\n'\nexit 0\n", "not an -Fn record of pid 4242"),
+    "t-style-pid": ("echo 4242\nexit 0\n", "not an -Fn record of pid 4242"),
+    "other-pid-record": ("printf 'p17\\nf3\\nn/x/settings.db\\n'\nexit 0\n",
+                         "not an -Fn record of pid 4242"),
+    "garbage-inside": ("printf 'p4242\\nf3\\njunk\\nn/x/settings.db\\n'\nexit 0\n",
+                       "not an -Fn record of pid 4242"),
+    "exit1-stderr": ("echo 'lsof: odd' >&2\nexit 1\n", "exit 1: lsof: odd"),
+    "exit1-stderr-listed": ("printf 'p4242\\nf3\\nn/x/settings.db\\n'\necho 'lsof: odd' >&2\n"
+                            "exit 1\n", "exit 1: lsof: odd"),
+    "empty-exit0": ("exit 0\n", "exited 0 but listed nothing"),
+    "empty-with-error": ("echo 'lsof: cannot stat' >&2\nexit 2\n", "exit 2: lsof: cannot stat"),
+    "not-utf8": ("printf 'p4242\\nf3\\nn/x/settings.db\\377\\n'\nexit 0\n", "not UTF-8"),
+    "no-final-newline": ("printf 'p4242\\nf3\\nn/x/settings.db'\nexit 0\n",
+                         "not an -Fn record of pid 4242"),
+    "crlf": ("printf 'p4242\\r\\nf3\\r\\nn/x/settings.db\\r\\n'\nexit 0\n",
+             "not an -Fn record of pid 4242"),
+}
+
+
+def held_settings_takes_only_lsofs_record_of_the_pid():
+    """`held_settings` reads lsof's answer by the shared rule (`lanetest.lsof_failure`, then
+    `lanetest.fn_record_failure`): a failed exit, garbage, or another pid's record is refused
+    naming lsof, never read as "holds no settings.db" or as a path. Controls: lsof's own "nothing
+    listed" holds none; a well-formed record names its settings.db; the real lsof names a
+    settings.db this process holds open."""
+    for name, (body, says) in SETTINGS_FAKES.items():
+        lsof = lsof_stand_in(f"settings-{name}", body)
+        held, error = with_lsof(lsof, lambda: lanes.held_settings(4242))
+        assert isinstance(error, lanes.DeclareRefused) and lsof in str(error) \
+            and says in str(error), \
+            f"held settings {name}: read {held}, want a refusal naming lsof and {says!r}: {error!r}"
+    nothing = lsof_stand_in("settings-nothing", "exit 1\n")
+    held, error = with_lsof(nothing, lambda: lanes.held_settings(4242))
+    assert error is None and held == [], \
+        f"control: lsof's own 'nothing listed' is not 'holds none': {held} {error!r}"
+    good = lsof_stand_in("settings-good", "printf 'p4242\\nfcwd\\nn/\\nf3\\nn/x/settings.db\\n"
+                                          "f4\\nn/x/other.db\\n'\nexit 0\n")
+    held, error = with_lsof(good, lambda: lanes.held_settings(4242))
+    assert error is None and held == ["/x/settings.db"], \
+        f"control: a well-formed record is not read as /x/settings.db: {held} {error!r}"
+    box = tempfile.mkdtemp(dir=BOX, prefix="held-settings-")
+    db = os.path.join(box, "settings.db")
+    with open(db, "w"):
+        held, error = with_lsof(lanetest.LSOF, lambda: lanes.held_settings(os.getpid()))
+    assert error is None and [os.path.realpath(p) for p in held] == [os.path.realpath(db)], \
+        f"control: the real lsof does not name {db} held open by this process: {held} {error!r}"
+
+
+def held_settings_reads_a_line_break_name_as_one_line():
+    """Real lsof prints U+2028 and U+2029 raw in a file name. `held_settings` splits its answer
+    at "\\n" alone (`lanetest.lsof_lines`), so a name ending in "p1" is no second process and the
+    record still names the settings.db this process holds. Real lsof escapes a CR, so a CR name
+    reads the same way, never refused as a raw CR."""
+    box = tempfile.mkdtemp(dir=BOX, prefix="held-settings-break-")
+    db = os.path.join(box, "settings.db")
+    for char in (chr(0x2028), chr(0x2029), "\r"):
+        # The second name's tail, read as a line of its own, would be a settings.db held open.
+        with open(os.path.join(box, f"evil{char}p1"), "w"), \
+                open(os.path.join(box, f"evil{char}nsettings.db"), "w"), open(db, "w"):
+            held, error = with_lsof(lanetest.LSOF, lambda: lanes.held_settings(os.getpid()))
+        assert error is None and [os.path.realpath(p) for p in held] == [os.path.realpath(db)], \
+            f"real lsof with a {char!r} name: {db} not read: {held} {error!r}"
+
+
+def a_failed_orphan_listing_is_a_named_failure():
+    """A `build_dir_orphans` that raises ends the pass with the failure named for the job's build
+    dirs and printed, never a silent pass; the dead run's slot leftover is still ended."""
+    root = queue_root()
+    leftover = leased_daemon(root, 0, build_dir_sleeper(root, "orphanraise"))
+    with lanes.queue_state(root) as state:
+        state["holders"] = [dead_run(root, "orphanraise", 0)]
+    real = lanetest.build_dir_orphans
+
+    def broken(*_args, **_kw):
+        raise RuntimeError("fixture: the orphan listing broke")
+
+    printed = []
+    lanetest.build_dir_orphans = broken
+    try:
+        report, error = attempt(lambda: lanes.end_dead_runs_leftovers(
+            "orphanraise", root, printed.append, orphans=True))
+    finally:
+        lanetest.build_dir_orphans = real
+        ended = lanetest.identity(leftover) is None
+        if not ended:
+            os.kill(leftover, 9)
+        with lanes.queue_state(root) as state:
+            state["holders"] = []
+    assert error is None, f"a raising orphan listing stopped the whole pass: {error!r}"
+    want = ("orphans of orphanraise's build dirs", "RuntimeError: fixture: the orphan listing broke")
+    assert want in report["failed"], f"the failed orphan listing is not named: {report}"
+    assert any(line == f"run orphanraise: could not end {want[0]}: {want[1]}" for line in printed), \
+        f"the failed orphan listing is not printed: {printed}"
+    assert ended and any(f"pid {leftover}" in k for k in report["killed"]), \
+        f"the dead run's slot leftover was not ended beside the failure: {report}"
 
 
 def a_slow_ps_at_the_start_is_asked_again():
@@ -5374,6 +5525,10 @@ QUEUE_CASES = (queue_run_ends_its_own_build_dir_leftovers,
                every_queue_line_prints_before_a_failed_lookup_is_raised,
                a_garbled_lsof_answer_says_the_read_failed,
                a_failed_holder_lookup_never_ends_a_wait,
+               the_port_listener_takes_only_lsofs_pid_list,
+               held_settings_takes_only_lsofs_record_of_the_pid,
+               held_settings_reads_a_line_break_name_as_one_line,
+               a_failed_orphan_listing_is_a_named_failure,
                a_slow_ps_at_the_start_is_asked_again,
                a_stored_entry_from_an_older_name_rule_still_loads,
                queue_reads_the_system_without_the_callers_path,

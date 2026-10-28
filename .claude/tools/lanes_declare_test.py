@@ -465,9 +465,14 @@ def _holding(path):
     """The pids `lsof` shows holding a file in `path`; none when it no longer exists."""
     if not os.path.isdir(path):
         return set()
-    out = subprocess.run(["lsof", "-nP", "-Fpn", "+D", path], capture_output=True, text=True,
-                         timeout=60).stdout
-    return lanetest._holders(out, path)
+    out, why = lanetest.lsof_run([lanetest.LSOF, "-nP", "-Fpn", "+D", path], timeout=60)
+    why = why or lanetest.lsof_failure(out)
+    if why:
+        raise lanetest.LaneTestError(f"cannot list the holders of {path}: {why}")
+    if out.returncode == 1 and not out.stdout:
+        # lsof's own "nothing listed" for a search term; `_holders` reads only a listing.
+        return set()
+    return lanetest._holders(out.stdout, path)
 
 
 def _term_inside(pids, exe_dir, wait_s=30):
