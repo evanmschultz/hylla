@@ -205,6 +205,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-own-column.ts": "not-readiness",
   // Its `Ready` is a comment's own words, never the graph renderer.
   "board-phone-compose.spec.ts": "not-readiness",
+  "board-picker-many.spec.ts": "not-readiness",
   "board-poll.spec.ts": "not-readiness",
   // The board's search line against its own devserver; it reads no renderer state.
   "board-search-dock.spec.ts": "not-readiness",
