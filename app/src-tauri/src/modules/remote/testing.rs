@@ -1338,6 +1338,8 @@ mod proofs {
     /// test's phone.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn phones_paired_at_once_on_their_own_desktops_all_pair() {
+        // The turn keeps other tests out; the eight pairings here still race.
+        let _fresh = super::fresh();
         const AT_ONCE: usize = 8;
         let mut desktops = Vec::new();
         for _ in 0..AT_ONCE {

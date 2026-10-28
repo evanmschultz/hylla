@@ -3655,6 +3655,7 @@ mod tests {
     /// maker's words. Every refusal reads the same on both.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_draft_for_no_one_is_saved_continued_and_sent_from_the_phone() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -3847,6 +3848,7 @@ mod tests {
     /// text, alike on both; the phone then removes it once sent (DL-738).
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_comment_draft_opens_and_continues_on_the_phone() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -3962,6 +3964,7 @@ mod tests {
     /// nothing; once unarchived, the phone's save lands.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_draft_on_an_archived_card_is_refused_alike_on_the_phone() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -4044,6 +4047,7 @@ mod tests {
     /// whole; one character more is refused, and nothing is kept for it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_draft_at_the_size_limit_crosses_the_phone_link_whole() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
