@@ -2059,6 +2059,8 @@ mod tests {
             StorageError::ConceptRefineUnsupported => "concept-refine-unsupported",
             StorageError::ForwardWriteUnsupported => "forward-write-unsupported",
             StorageError::SnapshotTimesUnsupported => "snapshot-times-unsupported",
+            StorageError::NodeIdentityReadUnsupported => "node-identity-read-unsupported",
+            StorageError::WorkBoardReadUnsupported => "work-board-read-unsupported",
             _ => "some other variant",
         }
     }
@@ -2169,6 +2171,24 @@ mod tests {
             Inherited::Refuses("forward-write-unsupported"),
         ),
         ("node_ids", Inherited::PinnedByProjection),
+        (
+            "work_recipient_removals",
+            Inherited::Refuses("work-board-read-unsupported"),
+        ),
+        // An explicit caller pin cannot replace this view's authority pin;
+        // work-board projections also lie outside this corpus-only view.
+        (
+            "get_node_at",
+            Inherited::Refuses("node-identity-read-unsupported"),
+        ),
+        (
+            "work_card_facts",
+            Inherited::Refuses("work-board-read-unsupported"),
+        ),
+        (
+            "work_pending_request_ids",
+            Inherited::Refuses("work-board-read-unsupported"),
+        ),
         // A row's dated window names the snapshot that CLOSED it, which may lie
         // above the pin, and a uuid or node lookup is not narrowed to the
         // pin's artifact: answering would show history the pin excludes.
@@ -2235,7 +2255,34 @@ mod tests {
         let doi = "10.5555/inherited";
         let band = Snapshot::committed(1).unwrap();
 
+        let pending: Result<Vec<_>, _> =
+            futures::TryStreamExt::try_collect(view.work_pending_request_ids(scope.clone(), band))
+                .await;
         let inherited = vec![
+            (
+                door(
+                    "get_node_at",
+                    view.get_node_at(&scope, &probe.core.id, Snapshot::committed(9).unwrap())
+                        .await,
+                ),
+                "node-identity-read-unsupported",
+            ),
+            (
+                door(
+                    "work_recipient_removals",
+                    view.work_recipient_removals(&scope, &probe.core.id, band)
+                        .await,
+                ),
+                "work-board-read-unsupported",
+            ),
+            (
+                door("work_card_facts", view.work_card_facts(&scope, band).await),
+                "work-board-read-unsupported",
+            ),
+            (
+                door("work_pending_request_ids", pending),
+                "work-board-read-unsupported",
+            ),
             (
                 door(
                     "record_external_facts",

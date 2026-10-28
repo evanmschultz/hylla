@@ -1277,6 +1277,7 @@ pub struct SqliteStorage {
     pub(crate) conn: Conn,
     /// Reader high-water aggregates only, not all SQL or write-side checks.
     reader_high_water_queries: Arc<AtomicU64>,
+    reader_payload_rows: Arc<AtomicU64>,
     /// The CONFIGURED vector width (components per embedding), or
     /// unset. Dim is a PARAMETER supplied via
     /// [`configure_embedding_dim`](Self::configure_embedding_dim) BEFORE
@@ -1310,6 +1311,7 @@ impl SqliteStorage {
             conn: Conn::open_in_memory().await?,
             embedding_dim: Arc::new(OnceLock::new()),
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
+            reader_payload_rows: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -1329,6 +1331,21 @@ impl SqliteStorage {
             conn: Conn::open_local(path).await?,
             embedding_dim: Arc::new(OnceLock::new()),
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
+            reader_payload_rows: Arc::new(AtomicU64::new(0)),
+        })
+    }
+
+    /// Opens an existing database without write or create authority.
+    /// Schema validation and migration remain the owning writer's responsibility.
+    ///
+    /// # Errors
+    /// [`SqliteError::Backend`] if the existing database cannot be opened read-only.
+    pub async fn open_read_only(path: impl AsRef<Path>) -> Result<Self, SqliteError> {
+        Ok(Self {
+            conn: Conn::open_read_only(path).await?,
+            embedding_dim: Arc::new(OnceLock::new()),
+            reader_high_water_queries: Arc::new(AtomicU64::new(0)),
+            reader_payload_rows: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -1377,6 +1394,25 @@ impl SqliteStorage {
     #[must_use]
     pub fn lock_retry_snapshot(&self) -> RetrySnapshot {
         self.conn.lock_retry_snapshot()
+    }
+
+    /// Full node payload rows mapped by identity, stream and page reads.
+    /// Includes buffered and page-lookahead rows; excludes id-only projections.
+    /// Clones share a saturating count; independent opens do not.
+    #[must_use]
+    pub fn reader_payload_row_count(&self) -> u64 {
+        self.reader_payload_rows.load(Ordering::Relaxed)
+    }
+
+    /// Starts reader interval capture, or drains and disables it.
+    pub fn observe_reads(&self, enabled: bool) -> Vec<(std::time::Instant, std::time::Instant)> {
+        self.conn.observe_reads(enabled)
+    }
+
+    /// Cumulative reader gate, blocking-pool queue and operation elapsed time.
+    #[must_use]
+    pub fn read_timing(&self) -> hylla_sqlite::OperationTimingSnapshot {
+        self.conn.read_timing()
     }
 
     /// Cumulative reader high-water aggregate statement dispatches, including
@@ -1771,6 +1807,49 @@ impl Storage for SqliteStorage {
             .map_err(StorageError::from)
     }
 
+    fn work_pending_request_ids(
+        &self,
+        scope: Scope,
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<NodeId, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::work_pending_request_ids(self, scope, at),
+            |row| row.map_err(StorageError::from),
+        ))
+    }
+
+    async fn work_recipient_removals(
+        &self,
+        scope: &Scope,
+        card: &NodeId,
+        at: Snapshot,
+    ) -> Result<Vec<Vec<String>>, StorageError> {
+        SqliteStorage::work_recipient_removals(self, scope, card, at)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn work_card_facts(
+        &self,
+        scope: &Scope,
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardFacts>, StorageError> {
+        SqliteStorage::work_card_facts(self, scope, at)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn get_node_at(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        at: Snapshot,
+    ) -> Result<Node, StorageError> {
+        SqliteStorage::get_node_at(self, scope, id, at)
+            .await
+            .map_err(StorageError::from)
+    }
+
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
         Box::pin(futures::StreamExt::map(
             SqliteStorage::nodes(self, q),
@@ -1900,6 +1979,37 @@ mod tests {
     use tokio::time::timeout;
 
     use super::*;
+
+    #[tokio::test]
+    async fn read_only_open_never_creates_and_refuses_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("corpus.db");
+        assert!(SqliteStorage::open_read_only(&path).await.is_err());
+        assert!(!path.exists(), "read-only open created a database");
+        let writer = SqliteStorage::open_local(&path).await.unwrap();
+        writer
+            .conn
+            .execute("CREATE TABLE probe (x INTEGER)", ())
+            .await
+            .unwrap();
+        writer
+            .conn
+            .execute("INSERT INTO probe VALUES (7)", ())
+            .await
+            .unwrap();
+        drop(writer);
+        let reader = SqliteStorage::open_read_only(&path).await.unwrap();
+        let mut rows = reader.conn.query("SELECT x FROM probe", ()).await.unwrap();
+        assert!(rows.next().await.unwrap().is_some());
+        assert!(rows.next().await.unwrap().is_none());
+        assert!(
+            reader
+                .conn
+                .execute("INSERT INTO probe VALUES (8)", ())
+                .await
+                .is_err()
+        );
+    }
 
     #[tokio::test]
     async fn open_in_memory_succeeds_and_is_usable() {

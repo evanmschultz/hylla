@@ -416,8 +416,24 @@ export class WebDriver {
     await call(this.base, "DELETE", `/session/${this.id}/window`);
   }
 
-  /** The window as it is drawn, PNG bytes. */
+  /**
+   * The window as it is drawn, PNG bytes. Refused while the page paints no
+   * frame: WebKit stops painting a window it counts hidden, so its pixels
+   * would show an earlier page than the one the test just asserted on. The
+   * same check as `screenshot` in `src-tauri/tests/real_app/mod.rs`.
+   */
   async screenshot(): Promise<Buffer> {
+    const seen = await this.runAsync<{ visibility: string; painted?: false }>(
+      `const done = arguments[arguments.length - 1];
+       requestAnimationFrame(() => done({ visibility: document.visibilityState }));
+       setTimeout(() => done({ visibility: document.visibilityState, painted: false }), 2000);`,
+    );
+    if (seen.visibility !== "visible" || "painted" in seen) {
+      throw new Error(
+        `the window is not painting (${JSON.stringify(seen)}); a screenshot now would show a ` +
+          "stale frame. Uncover some of its window and re-run; never bring it to the front.",
+      );
+    }
     const b64 = (await call(
       this.base,
       "GET",

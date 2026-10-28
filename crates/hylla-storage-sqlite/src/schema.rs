@@ -645,6 +645,14 @@ CREATE INDEX IF NOT EXISTS idx_nodes_high_water
     ON nodes (scope_kind, artifact_id, branch, COALESCE(version_end, version_start));
 CREATE INDEX IF NOT EXISTS idx_edges_high_water
     ON edges (scope_kind, artifact_id, branch, COALESCE(version_end, version_start));
+CREATE INDEX IF NOT EXISTS idx_nodes_opened
+    ON nodes (scope_kind, artifact_id, branch, version_start);
+CREATE INDEX IF NOT EXISTS idx_edges_opened
+    ON edges (scope_kind, artifact_id, branch, version_start);
+CREATE INDEX IF NOT EXISTS idx_nodes_closed
+    ON nodes (scope_kind, artifact_id, branch, version_end) WHERE version_end IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_edges_closed
+    ON edges (scope_kind, artifact_id, branch, version_end) WHERE version_end IS NOT NULL;
 "#;
 
 impl SqliteStorage {
@@ -2381,8 +2389,13 @@ mod tests {
         );
         assert_eq!(
             edge_index_names(&storage).await,
-            ["idx_edges_high_water", "idx_edges_open_by_to"],
-            "the legacy index survives and the high-water index is added after rebuild"
+            [
+                "idx_edges_closed",
+                "idx_edges_high_water",
+                "idx_edges_open_by_to",
+                "idx_edges_opened"
+            ],
+            "the legacy index survives and temporal read indexes are added after rebuild"
         );
         let edges = hydrated_edges(&storage, &edge).await;
         assert_eq!(edges.len(), 1, "legacy edge survives the rebuild");

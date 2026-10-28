@@ -1967,6 +1967,36 @@ mod tests {
         async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
             self.inner.get_node(scope, id).await
         }
+        async fn get_node_at(
+            &self,
+            scope: &Scope,
+            id: &NodeId,
+            at: Snapshot,
+        ) -> Result<Node, StorageError> {
+            self.inner.get_node_at(scope, id, at).await
+        }
+        async fn work_recipient_removals(
+            &self,
+            scope: &Scope,
+            card: &NodeId,
+            at: Snapshot,
+        ) -> Result<Vec<Vec<String>>, StorageError> {
+            self.inner.work_recipient_removals(scope, card, at).await
+        }
+        async fn work_card_facts(
+            &self,
+            scope: &Scope,
+            at: Snapshot,
+        ) -> Result<Vec<hylla_storage::WorkCardFacts>, StorageError> {
+            self.inner.work_card_facts(scope, at).await
+        }
+        fn work_pending_request_ids(
+            &self,
+            scope: Scope,
+            at: Snapshot,
+        ) -> BoxStream<'_, Result<NodeId, StorageError>> {
+            self.inner.work_pending_request_ids(scope, at)
+        }
         fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
             self.node_streams.fetch_add(1, Ordering::SeqCst);
             self.inner.nodes(q)

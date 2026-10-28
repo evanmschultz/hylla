@@ -1,15 +1,15 @@
 # The whole browser matrix (DL-716 item 3): every Chromium and WebKit project
 # of app/playwright.config.ts, then the quiet-board and stale-list runs, exactly what
 # `pnpm test:e2e` runs. A pull request runs only `webkit-1280x800` (ci.yml's
-# e2e job); this runs the rest weekly, on dispatch, and when release.yml calls
-# it before publishing. A failed scheduled run opens an issue
+# e2e job); this runs the rest every other night (DL-741), on dispatch, and
+# when release.yml calls it before publishing. A failed scheduled run opens an issue
 # (scheduled-failure.yml).
 #
 # The job copies ci.yml's e2e job, setup for setup: the checks live in
 # `cargo xtask ci-job e2e-full` (xtask/src/ci_job.rs), and `cargo xtask ci-job
 # lint` holds this file to it (workflow_drift), its shard list to
-# E2E_FULL_SHARDS, its triggers to the three above, and its cache key to the
-# one cache-warm.yml saves.
+# E2E_FULL_SHARDS, its triggers to the three above and its schedule to every
+# other night, and its cache key to the one cache-warm.yml saves.
 #
 # SHARDED: the whole matrix on one 2-core runner ran past the 90-minute limit
 # (about 2.8 s a test, nearly 3,000 tests). Each shard is its own runner and
@@ -22,8 +22,11 @@ name: e2e-full
 
 on:
     schedule:
-        # Monday 06:00 UTC: after cache-warm (04:00) refills the cache it restores.
-        - cron: "0 6 * * 1"
+        # 06:00 UTC every other day of the month (DL-741). cache-warm saves the
+        # cache this restores on every merge and on Monday at 04:00. GitHub evicts
+        # a cache unused for seven days, and a run every two days uses it well
+        # inside that.
+        - cron: "0 6 */2 * *"
     workflow_dispatch:
     workflow_call:
 
@@ -84,7 +87,7 @@ jobs:
             - name: Install Python
               uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
               with:
-                  python-version: 3.14.9
+                  python-version: 3.14.10
 
             # The seed ingest is language-server first: rust-analyzer must be
             # on PATH before the devserver starts.

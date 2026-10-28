@@ -74,10 +74,17 @@
 //!              `(N flakes re-run: ...)`; `load` prints the machine's load (gate_flakes.rs)
 //!   gate-run record ... | fix-plan --after <digest> | accept --run <digest>: the schema-3 gate-run
 //!              payload; `record` writes one per run, `fix-plan` says what a fix run on top of one
-//!              must re-run, `accept` checks a run and its whole chain cover this tree (gate_run.rs)
+//!              must re-run, `accept` checks a run and its whole chain cover this tree;
+//!              `prune [--dry-run]` removes the payloads and stamps no live commit reaches
+//!              (gate_run.rs)
 //!   constitution <check|seal|install|hook> [--root <dir>]: the contributor constitutions and
 //!              skills from constitutions/hylla.json; `install` writes only on a typed `yes`, and
 //!              `hook` is the SessionStart hook that loads the role XTASK_ROLE names (constitution.rs)
+//!   perf-terminals --job <job> --out <result.json> [--spec <spec.json>] [--counts <n,n,...>]
+//!              launch the job's lane app in the background, open the declared terminal counts
+//!              with a declared workload plus idle controls, record CPU, RSS, wakeups, frames,
+//!              IPC and render counters (each unreadable one with its reason), release the app
+//!              and write one JSON result. Run it through `lanes.py run <job> --` (perf_terminals)
 //! ```
 
 mod act;
@@ -105,6 +112,7 @@ mod gate_stamp;
 mod licences;
 mod no_fonts;
 mod owned_pins;
+mod perf_terminals;
 mod prepush;
 mod reclaim;
 mod size;
@@ -207,6 +215,10 @@ fn main() -> Result<()> {
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
+        Some("perf-terminals") => perf_terminals::run(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
         Some("gate-run") => gate_run::run(
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
@@ -226,7 +238,9 @@ fn main() -> Result<()> {
                  -- <nextest command> | gate-flakes load <label>\
                  |gate-run <record --run <dir> --gate <name> --tree <id> --passed <tiers> --failed <tiers> \
                  [--after <digest>] [--heavy <tiers|all>] [--base <rev>] | fix-plan --after <digest> \
-                 [--heavy <tiers|all>] [--base <rev>] | accept --run <digest> [--base <rev>]>|constitution <check|seal|install|hook> [--root <dir>]>",
+                 [--heavy <tiers|all>] [--base <rev>] | accept --run <digest> [--base <rev>] \
+                 [--heavy <tiers|all>] [--head <commit>] | prune [--dry-run]>|constitution <check|seal|install|hook> [--root <dir>]\
+                 |perf-terminals --job <job> --out <result.json> [--spec <spec.json>] [--counts <n,n>]>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);

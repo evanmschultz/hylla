@@ -8,9 +8,12 @@ Every root is under BOX with CASCADE_REAP_CONFINE_ROOT set.
 
 import atexit
 import contextlib
+import fcntl
 import io
 import json
 import os
+import plistlib
+import re
 import shlex
 import shutil
 import subprocess
@@ -298,6 +301,1312 @@ def shared_backend_daemon_stopped():
         fail(f"release kept the test dir once its shared-backend daemon was stopped: {rep}")
     if not os.path.isdir(other_data):
         fail("releasing one job deleted another job's test dir")
+
+
+def strays_go_when_the_app_ends():
+    """Once a lane app has ended while its owner lives, its sessions daemon goes too, and nothing
+    else of the job: the recorded processes, another lane's binary, an idle binary and the test
+    dir all stay for the release."""
+    root = new_root("gone")
+    app = sleeper("gone", root)
+    _, data = lt.ensure("gone", root)
+    mine = daemon(lane_binary(root, "gone"), data)
+    idle = daemon(lane_binary(root, "gone"))
+    sibling = daemon(lane_binary(root, "gone2"), data)
+    time.sleep(0.3)
+    rep = lt.stop_strays("gone", root, lsof=lsof_now)
+    time.sleep(0.2)
+    if alive(mine) or not any("unrecorded" in k for k in rep["killed"]):
+        fail(f"the ended app's sessions daemon still runs: {rep}")
+    if not alive(app):
+        fail(f"stopping the strays stopped a recorded process of the job: {rep}")
+    if not alive(idle) or not alive(sibling):
+        fail("stopping the strays stopped an idle binary or another lane's binary")
+    if not os.path.isdir(lt.testdir("gone", root)):
+        fail("stopping the strays deleted the test dir; that is the release's")
+    for pid in (idle, sibling):
+        os.kill(pid, 9)
+    lt.release("gone", root, sim_runner=FakeSim([]), lsof=lsof_now)
+
+
+def queued(root):
+    """lanes.py, its queue rooted at `root`. Imported here only: lanes imports lanetest."""
+    import lanes  # noqa: PLC0415
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, out=lambda _: None)
+    return lanes
+
+
+def dead_run_holding(root, job, slot, argv):
+    """`argv` started holding run slot `slot`'s lease as a leftover of a run of `job` whose
+    wrapper and command have both ended, recorded as a run records them; its pid."""
+    lanes = queued(root)
+    lease = lanes.queue_slot(root, slot)
+    try:
+        p = subprocess.Popen(argv, pass_fds=(lease.fileno(),), start_new_session=True, cwd=BOX,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+    finally:
+        lease.close()
+    spawned.append(p.pid)
+    ended = subprocess.Popen(["/usr/bin/true"])
+    ended.wait()
+    gone = ["Thu Jan  1 00:00:00 1970", "/usr/bin/true"]
+    token = f"dead-{job}-{slot}"
+    with open(lanes.slot_command_path(root, slot), "w") as fh:
+        json.dump({"pid": ended.pid, "identity": gone, "token": token}, fh)
+    with lanes.queue_state(root) as state:
+        state["holders"].append({"pid": ended.pid, "identity": gone, "job": job,
+                                 "token": token, "slot": slot})
+    return p.pid
+
+
+def ppid_of(pid):
+    out = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True)
+    return int(out.stdout.strip()) if out.stdout.strip() else None
+
+
+def orphaned(exe):
+    """`exe` started so its parent is launchd, as an app `open` launched is; its pid."""
+    out = subprocess.run(["/bin/sh", "-c", f"{shlex.quote(exe)} </dev/null >/dev/null 2>&1 & "
+                          "echo $!"], capture_output=True, text=True, check=True, cwd=BOX)
+    pid = int(out.stdout.strip())
+    spawned.append(pid)
+    deadline = time.monotonic() + 5
+    while ppid_of(pid) != 1 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return pid
+
+
+def release_keeps_dead_run_results_apart():
+    """What a dead run left that is not the job's to end is reported on its own: it never keeps
+    the test dir, which the job's own processes alone decide."""
+    root = new_root("apart")
+    lt.ensure("apart", root)
+    leftover = dead_run_holding(root, "apart", 0, ["/bin/sleep", "300"])
+    rep = lt.release("apart", root, sim_runner=FakeSim([]), lsof=lsof_now, leftovers=True)
+    if os.path.lexists(lt.testdir("apart", root)):
+        fail(f"a dead run's foreign leftover kept the test dir: {rep}")
+    if any(str(leftover) in str(k) for k in rep["kept"]):
+        fail(f"a dead run's leftover was put among the release's own kept: {rep}")
+    if not any(str(leftover) in str(k) for k in rep.get("leftovers", {}).get("kept", [])):
+        fail(f"the dead run's foreign leftover is not named under leftovers: {rep}")
+    if not alive(leftover):
+        fail("release ended a leftover that runs from outside the job's build dirs")
+
+
+def release_survives_a_broken_queue():
+    """A queue that cannot be read (a full disk, too many open files) is said, and the release
+    still ends the job's processes and deletes its test dir."""
+    root = new_root("broken")
+    lt.ensure("broken", root)
+    lanes = queued(root)
+    saved = lanes.end_dead_runs_leftovers
+
+    def broken(*_, **__):
+        raise OSError(28, "fixture: no space left on device")
+
+    lanes.end_dead_runs_leftovers = broken
+    try:
+        rep = lt.release("broken", root, sim_runner=FakeSim([]), lsof=lsof_now, leftovers=True)
+    except Exception as e:  # noqa: BLE001 - the release raising is the failure under test
+        return fail(f"a broken queue aborted the release: {type(e).__name__}: {e}")
+    finally:
+        lanes.end_dead_runs_leftovers = saved
+    if os.path.lexists(lt.testdir("broken", root)):
+        fail(f"a broken queue kept the test dir: {rep}")
+    if not any("no space" in str(f) for f in rep.get("leftovers", {}).get("failed", [])):
+        fail(f"the broken queue is not said: {rep}")
+
+
+def hook_release_survives_a_queue_entry_it_refuses():
+    """The owner hook runs this module as a program, so the queue's errors are another copy's
+    classes: a stored entry the queue refuses still lets the release finish."""
+    root = new_root("hookcopy")
+    lt.ensure("hookcopy", root)
+    lanes = queued(root)
+    with open(os.path.join(root, lanes.QUEUE_STATE)) as fh:
+        state = json.load(fh)
+    state["holders"] = [{"pid": DEAD, "identity": ["x", "y"], "job": "Not_A_Job", "token": "t",
+                         "slot": 0}]
+    with open(os.path.join(root, lanes.QUEUE_STATE), "w") as fh:
+        json.dump(state, fh)
+    env = {**os.environ, reap.SCRATCH_VAR: root}
+    ran = subprocess.run([sys.executable, "-B", os.path.join(os.path.dirname(__file__),
+                                                             "lanetest.py"), "release", "hookcopy"],
+                         env=env, capture_output=True, text=True, timeout=120)
+    if "Traceback" in ran.stderr:
+        fail(f"the hook's release died on the queue's error: {ran.stderr[-600:]}")
+    if os.path.lexists(lt.testdir("hookcopy", root)):
+        fail(f"the hook's release kept the test dir: {ran.stdout} {ran.stderr[-300:]}")
+
+
+def lane_bundle(root, job, program=None, ident="app.hylla.test.slot0", suffix=reap.TAURI):
+    """A real executable `program` (the app itself by default) in a lane app's bundle in `job`'s
+    build dir, whose Info.plist names `ident`; its path."""
+    app = os.path.join(root, reap.LANE_PREFIX + job + suffix, "debug", "bundle", "macos",
+                       f"Hylla Test {job}.app")
+    os.makedirs(os.path.join(app, "Contents"), exist_ok=True)
+    plist = os.path.join(app, "Contents", "Info.plist")
+    # Once a bundle has run, macOS refuses any write to it.
+    if not os.path.exists(plist):
+        with open(plist, "wb") as fh:
+            plistlib.dump({"CFBundleIdentifier": ident}, fh)
+    return compiled_sleeper(os.path.join(app, "Contents", "MacOS",
+                                         program or f"Hylla Test {job}"))
+
+
+def release_ends_orphans_from_the_jobs_build_dirs():
+    """An app or daemon a stopped run left from the job's own build dirs, parented to launchd
+    and holding no run's lease, is ended by the release; one from elsewhere is kept. While a run
+    of the job lives, none is touched: that run's own test apps look the same."""
+    root = new_root("orph")
+    lt.ensure("orph", root)
+    queued(root)
+    mine = orphaned(lane_bundle(root, "orph"))
+    other = orphaned(compiled_sleeper(os.path.join(tempfile.mkdtemp(dir=BOX, prefix="else-"),
+                                                   "Hylla Test orph")))
+    if ppid_of(mine) != 1:
+        return fail(f"control: the orphan's parent is {ppid_of(mine)}, not launchd")
+    rep = lt.release("orph", root, sim_runner=FakeSim([]), lsof=lsof_now, leftovers=True)
+    time.sleep(0.2)
+    if alive(mine):
+        fail(f"release left an orphan of the job's build dirs running: {rep}")
+    if not alive(other):
+        fail("release ended an orphan that runs from outside the job's build dirs")
+
+    # Control: with a run of the job live, the same orphan is kept and the release says why.
+    lanes = queued(root)
+    lt.ensure("orph", root)
+    again = orphaned(lane_bundle(root, "orph"))
+    lease = lanes.queue_slot(root, 3)
+    try:
+        with lanes.queue_state(root) as state:
+            state["holders"] = [{"pid": os.getpid(), "identity": list(lt.identity(os.getpid())),
+                                 "job": "orph", "token": "live", "slot": 3}]
+        rep = lt.release("orph", root, sim_runner=FakeSim([]), lsof=lsof_now, leftovers=True)
+        if not alive(again):
+            fail(f"release ended a build-dir process while a run of the job lives: {rep}")
+        if not any("live" in n for n in rep.get("leftovers", {}).get("notes", [])):
+            fail(f"release did not say why it left the orphans alone: {rep}")
+    finally:
+        lease.close()
+        with lanes.queue_state(root) as state:
+            state["holders"] = []
+
+
+def orphan_pass_ends_only_lane_app_bundles():
+    """Only what `open` launched from the job's build dirs is the orphan pass's: a lane app's
+    bundle, by its test identifier, and the sessions daemon beside it. Anything else run from
+    there (a builder's backgrounded `hylla serve`), or a bundle of another identity, is kept."""
+    root = new_root("wide")
+    lt.ensure("wide", root)
+    queued(root)
+    # Every program is built before any runs: once a bundle has run, macOS refuses writes to it.
+    exes = [lane_bundle(root, "wide"), lane_bundle(root, "wide", program="hylla-sessions"),
+            compiled_sleeper(os.path.join(root, reap.LANE_PREFIX + "wide", "debug", "hylla")),
+            lane_bundle(root, "wide", ident="app.hylla.dev", suffix="-rel")]
+    app, beside, serve, dev = (orphaned(exe) for exe in exes)
+    rep = lt.release("wide", root, sim_runner=FakeSim([]), lsof=lsof_now, leftovers=True)
+    time.sleep(0.2)
+    if alive(app) or alive(beside):
+        fail(f"release left a lane app or its daemon from the build dirs running: {rep}")
+    if not alive(serve):
+        fail(f"release ended a non-bundle process run from the job's build dirs: {rep}")
+    if not alive(dev):
+        fail(f"release ended a bundle whose identifier is not a test app's: {rep}")
+    for pid in (serve, dev):
+        if alive(pid):
+            os.kill(pid, 9)
+
+
+def orphan_pass_follows_the_releases_refusals():
+    """Every kill path stops at release's own refusals, and the orphan pass does too: a foreign
+    marker and `--keep-sims` each leave the orphan running. A job with no test dir at all (never
+    minted, or its records gone) refuses nothing, so there the pass runs."""
+    root = new_root("refuse")
+    queued(root)
+    exe = lane_bundle(root, "refuse")
+
+    def kept(why, **kwargs):
+        orphan = orphaned(exe)
+        rep = lt.release("refuse", root, sim_runner=FakeSim([]), lsof=lsof_now, leftovers=True,
+                         **kwargs)
+        if not alive(orphan):
+            return fail(f"the orphan pass ran {why}: {rep}")
+        os.kill(orphan, 9)
+
+    orphan = orphaned(exe)
+    rep = lt.release("refuse", root, sim_runner=FakeSim([]), lsof=lsof_now, leftovers=True)
+    time.sleep(0.2)
+    if alive(orphan):
+        fail(f"the orphan pass skipped a job with no test dir at all: {rep}")
+        os.kill(orphan, 9)
+    path, _ = lt.ensure("refuse", root)
+    with open(os.path.join(path, lt.MARKER), "w", encoding="utf-8") as fh:
+        fh.write("someone-else\n")
+    kept("for a test dir with a foreign marker")
+    with open(os.path.join(path, lt.MARKER), "w", encoding="utf-8") as fh:
+        fh.write("refuse\n")
+    kept("under --keep-sims", keep_sims=True)
+
+
+def orphan_pass_holds_the_queue_lock():
+    """No run is admitted between the live check, the process listing and the TERM: all three
+    run in one hold of the queue's lock."""
+    root = new_root("race")
+    lt.ensure("race", root)
+    lanes = queued(root)
+    orphan = orphaned(lane_bundle(root, "race"))
+    unheld = []
+
+    def watched(name):
+        real = getattr(lt, name)
+
+        def call(*args, **kwargs):
+            with open(os.path.join(root, lanes.QUEUE_LOCK), "a+") as fh:
+                try:
+                    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    unheld.append(name)
+                    fcntl.flock(fh, fcntl.LOCK_UN)
+                except BlockingIOError:
+                    pass
+            return real(*args, **kwargs)
+        return real, call
+
+    saved = {}
+    for name in ("build_dir_orphans", "_term_all"):
+        saved[name], call = watched(name)
+        setattr(lt, name, call)
+    try:
+        rep = lt.release("race", root, sim_runner=FakeSim([]), lsof=lsof_now, leftovers=True)
+    finally:
+        for name, real in saved.items():
+            setattr(lt, name, real)
+    if unheld:
+        fail(f"{sorted(set(unheld))} ran without the queue's lock held: {rep}")
+    if alive(orphan):
+        fail(f"control: the orphan was not ended: {rep}")
+        os.kill(orphan, 9)
+
+
+def orphan_pass_never_resolves_other_processes_paths():
+    """A process's name outside the scratch root is never resolved: resolving touches paths in
+    privacy-protected folders, and a stale mount can hang."""
+    root = new_root("paths")
+    lt.ensure("paths", root)
+    seen = []
+    real = os.path.realpath
+
+    def recording(p, *args, **kwargs):
+        seen.append(str(p))
+        return real(p, *args, **kwargs)
+
+    os.path.realpath = recording
+    try:
+        lt.build_dir_orphans("paths", root, {"killed": [], "kept": [], "failed": [], "notes": []})
+    finally:
+        os.path.realpath = real
+    mine = (root, real(root))
+    outside = sorted({p for p in seen if not p.startswith(mine)})
+    if outside:
+        fail(f"the orphan pass resolved {len(outside)} path(s) outside the scratch root, "
+             f"e.g. {outside[:3]}")
+
+
+def orphan_pass_guards():
+    """The rest of the orphan pass's guards, each watched firing: a pid whose identity changed is
+    never signalled; a launchd process that holds a slot's lease is the dead-run pass's; the
+    protected dev-phone dir and a sibling job's dirs are never the job's; an old stored name
+    ending in a build suffix never reaches another job's dir."""
+    root = new_root("guard")
+    lt.ensure("guard", root)
+    lanes = queued(root)
+    victim = orphaned(compiled_sleeper(os.path.join(BOX, "guard-victim")))
+    report = {"killed": [], "kept": [], "failed": [], "notes": []}
+    if lt._term_all([(victim, ("Thu Jan  1 00:00:00 1970", "/bin/sleep"), "reused")], report) \
+            or not alive(victim):
+        fail(f"_term_all signalled a pid whose identity had changed: {report}")
+    os.kill(victim, 9)
+
+    lease = lanes.queue_slot(root, 2)
+    exe = lane_bundle(root, "guard")
+    try:
+        out = subprocess.run(["/bin/sh", "-c", f"{shlex.quote(exe)} </dev/null >/dev/null 2>&1 & "
+                              "echo $!"], capture_output=True, text=True, check=True, cwd=BOX,
+                             pass_fds=(lease.fileno(),))
+    finally:
+        lease.close()
+    leased = int(out.stdout.strip())
+    spawned.append(leased)
+    deadline = time.monotonic() + 5
+    while ppid_of(leased) != 1 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    sibling = orphaned(lane_bundle(root, "guard2"))
+    protected = orphaned(lane_bundle(root, "dev-phone"))
+    aliased = orphaned(lane_bundle(root, "guard", suffix="-rel"))
+    rep = lt.release("guard", root, sim_runner=FakeSim([]), lsof=lsof_now, leftovers=True)
+    if not alive(leased):
+        fail(f"the orphan pass ended a launchd process that holds a slot's lease: {rep}")
+    if not alive(sibling):
+        fail(f"the orphan pass ended a sibling job's bundle: {rep}")
+    if alive(aliased):
+        fail(f"control: the job's own -rel bundle was not ended: {rep}")
+    lt.ensure("dev-phone", root)
+    rep = lt.release("dev-phone", root, sim_runner=FakeSim([]), lsof=lsof_now, leftovers=True)
+    if not alive(protected):
+        fail(f"the orphan pass ended a bundle in the protected dev-phone dir: {rep}")
+    aliased = orphaned(lane_bundle(root, "guard", suffix="-rel"))
+    err = _raises(lambda: lt.release("guard-rel", root, sim_runner=FakeSim([]), lsof=lsof_now,
+                                     leftovers=True))
+    if not isinstance(err, lt.LaneTestError) or not alive(aliased):
+        fail(f"a name ending in a build suffix reached another job's dir: {err!r}")
+    for pid in (leased, sibling, protected, aliased):
+        if alive(pid):
+            os.kill(pid, 9)
+
+
+def orphan_pass_stops_where_a_record_does():
+    """A recorded process the release could not prove ours (kept) or could not stop (failed)
+    stops the orphan pass too: it never TERMs what the record pass refused."""
+    root = new_root("rec")
+    queued(root)
+    exe = lane_bundle(root, "rec")
+    path, _ = lt.ensure("rec", root)
+    orphan = orphaned(exe)
+    # Recorded with an identity it no longer has: `_stop` keeps it as a reused pid.
+    with open(os.path.join(path, lt.PIDS), "w", encoding="utf-8") as fh:
+        json.dump([{"pid": orphan, "start": "Thu Jan  1 00:00:00 1970", "comm": exe,
+                    "role": "app"}], fh)
+    rep = lt.release("rec", root, sim_runner=FakeSim([]), lsof=lsof_now, leftovers=True)
+    if not alive(orphan):
+        fail(f"the orphan pass TERMed a recorded pid the release kept: {rep}")
+    else:
+        os.kill(orphan, 9)
+    orphan = orphaned(exe)
+    with open(os.path.join(path, lt.PIDS), "w", encoding="utf-8") as fh:
+        json.dump([{"pid": DEAD, "start": "x", "comm": "y", "role": "app"}], fh)
+    saved = lt._stop
+
+    def failing(rec, report, dry_run):
+        report["failed"].append((f"pid {rec.get('pid')} (app)", "fixture: could not stop"))
+
+    lt._stop = failing
+    try:
+        rep = lt.release("rec", root, sim_runner=FakeSim([]), lsof=lsof_now, leftovers=True)
+    finally:
+        lt._stop = saved
+    if not alive(orphan):
+        fail(f"the orphan pass ran after a recorded process failed to stop: {rep}")
+    os.kill(orphan, 9)
+
+
+def orphan_pass_has_one_deadline():
+    """The pass holds the queue's lock, so it has one bound for all its candidates: past it, it
+    stops, says how many it left, and ends none of them."""
+    root = new_root("bound")
+    lt.ensure("bound", root)
+    queued(root)
+    orphan = orphaned(lane_bundle(root, "bound"))
+    saved = getattr(lt, "LEFTOVER_PASS_S", None)
+    lt.LEFTOVER_PASS_S = 0.0
+    try:
+        rep = lt.release("bound", root, sim_runner=FakeSim([]), lsof=lsof_now, leftovers=True)
+    finally:
+        lt.LEFTOVER_PASS_S = saved
+    if not alive(orphan):
+        fail(f"the orphan pass went on past its bound: {rep}")
+    else:
+        os.kill(orphan, 9)
+    if not any("bound" in str(f) for f in rep.get("leftovers", {}).get("failed", [])):
+        fail(f"the pass did not say it stopped at its bound: {rep}")
+
+
+def bundle_app(debug, name, ident, wrapper=False):
+    """A real executable as the program of bundle `<name>.app` in build dir folder `debug`, its
+    Info.plist naming `ident`; with `wrapper`, marked as `focus.py open-binary` marks the bundles
+    it makes. Its path."""
+    app = os.path.join(debug, f"{name}.app")
+    os.makedirs(os.path.join(app, "Contents"), exist_ok=True)
+    with open(os.path.join(app, "Contents", "Info.plist"), "wb") as fh:
+        plistlib.dump({"CFBundleIdentifier": ident}, fh)
+    if wrapper:
+        with open(os.path.join(app, "Contents", ".focus-wrap"), "w", encoding="utf-8") as fh:
+            fh.write(os.path.join(debug, name) + "\n")
+    return compiled_sleeper(os.path.join(app, "Contents", "MacOS", name))
+
+
+def orphan_pass_spares_another_jobs_desktop():
+    """A self-pair desktop for tag `pair`, built into job `host`'s build dir, is `pair`'s:
+    `focus.py open-binary` wrapped it (`hylla-app.bg.app`) as `pair`'s slot, recorded it under
+    `pair`, and `open` parented it to launchd with no lease. `release host`, with no test dir for
+    `host`, never ends it. Each mark alone keeps a bundle too: an open-binary wrapper, a slot
+    another job's test dir holds, a pid another job's records name. A bundle with none of them is
+    ended, so the pass did run."""
+    import focus
+    root = new_root("pairhost")
+    queued(root)
+    ident = lt.slot_identity(lt.app_slot("pair", root))[0]
+    debug = os.path.join(root, reap.LANE_PREFIX + "host" + reap.TAURI, "debug")
+    # Every program is built before any runs: once a bundle has run, macOS refuses writes to it.
+    wrapped_app = focus.wrap_binary(compiled_sleeper(os.path.join(debug, "hylla-app")), ident)
+    exes = [bundle_app(debug, "wrapped", "app.hylla.test.slot0", wrapper=True),
+            bundle_app(debug, "held", ident),
+            bundle_app(debug, "named", "app.hylla.test.slot0"),
+            bundle_app(debug, "plain", "app.hylla.test.slot0")]
+    desktop = orphaned(os.path.join(wrapped_app, "Contents", "MacOS", "hylla-app"))
+    wrapped, held, named, plain = (orphaned(exe) for exe in exes)
+    lt.record("pair", desktop, "app", root)
+    lt.record("pair", named, "app", root)
+    if os.path.lexists(lt.testdir("host", root)) or ppid_of(desktop) != 1:
+        return fail(f"control: host has a test dir, or the desktop's parent is {ppid_of(desktop)}")
+    rep = lt.release("host", root, sim_runner=FakeSim([]), lsof=lsof_now, leftovers=True)
+    time.sleep(0.2)
+    for pid, what in ((desktop, "another job's self-pair desktop"),
+                      (wrapped, "an open-binary wrapper no record names"),
+                      (held, "a bundle named for a slot another job's test dir holds"),
+                      (named, "a bundle whose pid another job's records name")):
+        if not alive(pid):
+            fail(f"release of a job with no test dir ended {what}: {rep}")
+    if alive(plain):
+        fail(f"control: a bundle with no mark of another job was not ended: {rep}")
+    for pid in (desktop, wrapped, held, named, plain):
+        if alive(pid):
+            os.kill(pid, 9)
+
+
+class JumpClock:
+    """`time` for lanetest whose clock jumps `by` seconds when asked (`jump`): a bound passing
+    mid-pass, with no real wait."""
+
+    def __init__(self):
+        self.offset = 0.0
+
+    def jump(self, by):
+        self.offset += by
+
+    def monotonic(self):
+        return time.monotonic() + self.offset
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+def bound_passing_on_first_read(candidates, run):
+    """`run()` with lanetest's clock jumping past any bound the moment the first of `candidates`
+    is read by `identity`; (its result, every candidate pid read, in order)."""
+    clock, reads, saved = JumpClock(), [], (lt.time, lt.identity)
+
+    def identity(pid):
+        if pid in candidates:
+            reads.append(pid)
+            if len(reads) == 1:
+                clock.jump(10_000)
+        return saved[1](pid)
+
+    lt.time, lt.identity = clock, identity
+    try:
+        return run(), reads
+    finally:
+        lt.time, lt.identity = saved
+
+
+def orphan_pass_bound_stops_between_candidates():
+    """The bound is checked before every candidate, not only before the pass: once it passes while
+    one candidate is judged, no other is read, and nothing is signalled past it. Both kinds: the
+    build dirs' orphans, and the processes left holding a dead run's slot."""
+    root = new_root("between")
+    lt.ensure("between", root)
+    queued(root)
+    exes = [lane_bundle(root, "between", program=f"p{i}") for i in range(3)]
+    orphans = [orphaned(exe) for exe in exes]
+    rep, reads = bound_passing_on_first_read(set(orphans), lambda: lt.release(
+        "between", root, sim_runner=FakeSim([]), lsof=lsof_now, leftovers=True))
+    if len(set(reads)) != 1:
+        fail(f"the orphan pass read {len(set(reads))} candidates after its bound passed: {reads}")
+    if not all(alive(pid) for pid in orphans):
+        fail(f"the orphan pass ended a candidate after its bound passed: {rep}")
+    bound = [f for f in rep["leftovers"]["failed"]
+             if f[0] == "leftovers of between" and "bound" in f[1]]
+    if len(bound) != 1:
+        fail(f"the passed bound is said {len(bound)} times, not once: {rep['leftovers']}")
+    for pid in orphans:
+        if alive(pid):
+            os.kill(pid, 9)
+
+    root = new_root("betweenlease")
+    lanes = queued(root)
+    exe = compiled_sleeper(os.path.join(root, reap.LANE_PREFIX + "betweenlease" + reap.TAURI,
+                                        "debug", "hylla-sessions"))
+    lease = lanes.queue_slot(root, 0)
+    held = []
+    try:
+        for _ in range(3):
+            p = subprocess.Popen([exe], pass_fds=(lease.fileno(),), start_new_session=True,
+                                 cwd=BOX, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+            spawned.append(p.pid)
+            held.append(p.pid)
+    finally:
+        lease.close()
+    ended = subprocess.Popen(["/usr/bin/true"])
+    ended.wait()
+    gone = ["Thu Jan  1 00:00:00 1970", "/usr/bin/true"]
+    with open(lanes.slot_command_path(root, 0), "w") as fh:
+        json.dump({"pid": ended.pid, "identity": gone, "token": "dead"}, fh)
+    with lanes.queue_state(root) as state:
+        state["holders"] = [{"pid": ended.pid, "identity": gone, "job": "betweenlease",
+                             "token": "dead", "slot": 0}]
+    report, reads = bound_passing_on_first_read(set(held), lambda: lanes.end_dead_runs_leftovers(
+        "betweenlease", root, lambda _: None))
+    if len(set(reads)) != 1:
+        fail(f"the dead-run pass read {len(set(reads))} lease holders after its bound passed: "
+             f"{reads}")
+    if not all(alive(pid) for pid in held):
+        fail(f"the dead-run pass ended a lease holder after its bound passed: {report}")
+    for pid in held:
+        if alive(pid):
+            os.kill(pid, 9)
+
+
+def orphan_pass_says_an_unreadable_lease_check():
+    """An orphan whose open files `lsof` cannot list is kept, and the release names it as a
+    failed read: an unread lease check is never taken for a lease, nor for no lease."""
+    root = new_root("lsoffail")
+    lt.ensure("lsoffail", root)
+    queued(root)
+    orphan = orphaned(lane_bundle(root, "lsoffail"))
+    stub = os.path.join(BOX, "lsof-fails-without-d")
+    with open(stub, "w", encoding="utf-8") as fh:
+        fh.write(f"#!/bin/sh\ncase \" $* \" in *\" -d \"*) exec {lt.LSOF} \"$@\";; esac\n"
+                 "echo 'lsof: fixture: cannot list' >&2\nexit 1\n")
+    os.chmod(stub, 0o755)
+    saved = lt.LSOF
+    lt.LSOF = stub
+    try:
+        rep = lt.release("lsoffail", root, sim_runner=FakeSim([]), lsof=lsof_now, leftovers=True)
+    finally:
+        lt.LSOF = saved
+    if not alive(orphan):
+        fail(f"control: an orphan whose lease check failed was ended: {rep}")
+    elif not any(str(orphan) in str(k) and "cannot list" in str(k)
+                 for k in rep["leftovers"]["failed"]):
+        fail(f"an orphan kept on a failed lease check is not named as failed: {rep['leftovers']}")
+    if alive(orphan):
+        os.kill(orphan, 9)
+
+
+def fake_lsof(tag, body, only_pid=None):
+    """A stand-in `lsof` in BOX that answers `body`. With `only_pid`, it answers `body` only for
+    `-p <only_pid>` and runs the real lsof for every other call, so the release's other reads
+    stay real."""
+    path = os.path.join(BOX, f"lsof-fn-{tag}")
+    real = shlex.quote(lt.LSOF)
+    guard = "" if only_pid is None else (
+        f"case \" $* \" in *\" -d \"*) exec {real} \"$@\";; esac\n"
+        f"case \" $* \" in *\" -p {only_pid} \"*) ;; *) exec {real} \"$@\";; esac\n")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\n" + guard + body)
+    os.chmod(path, 0o755)
+    return path
+
+
+LEASE = "n/r/.hylla-run-slot-0.lock"
+# `_holds_a_lease(4242)` on each `lsof -a -p 4242 -Fn` answer: True, False or "fail" (it raises).
+FN_ANSWERS = {
+    "garbage": ("printf 'abc\\n'\nexit 0\n", "fail"),
+    "t-style-pid": ("echo 4242\nexit 0\n", "fail"),
+    "empty-exit0": ("exit 0\n", "fail"),
+    "exit1-nostderr": ("exit 1\n", False),
+    "exit1-stderr": ("echo 'lsof: odd' >&2\nexit 1\n", "fail"),
+    "truncated-killed": ("echo p4242\nkill -9 $$\n", "fail"),
+    "record-no-lease": ("echo p4242\necho f3\necho n/tmp/x\nexit 0\n", False),
+    "record-lease": (f"echo p4242\necho f3\necho {LEASE}\nexit 0\n", True),
+    "record-alone": ("echo p4242\nexit 0\n", False),
+    "lease-line-garbage-first": (f"echo junk\necho {LEASE}\nexit 0\n", "fail"),
+    "lease-line-alone": (f"echo {LEASE}\nexit 0\n", "fail"),
+    "other-pid-record": ("echo p17\necho n/tmp/x\nexit 0\n", "fail"),
+    "other-pid-record-lease": (f"echo p17\necho f3\necho {LEASE}\nexit 0\n", "fail"),
+    "longer-pid": ("echo p42420\necho f3\necho n/tmp/x\nexit 0\n", "fail"),
+    "padded-pid": ("echo p04242\necho f3\necho n/tmp/x\nexit 0\n", "fail"),
+    "garbage-inside": (f"echo p4242\necho f3\necho junk\necho {LEASE}\nexit 0\n", "fail"),
+    "blank-line": ("echo p4242\necho\necho n/tmp/x\nexit 0\n", "fail"),
+    "unasked-tag": ("echo p4242\necho f3\necho abc\nexit 0\n", "fail"),
+    "second-process": (f"echo p4242\necho f3\necho n/tmp/x\necho p17\necho f3\necho {LEASE}\n"
+                       "exit 0\n", "fail"),
+    "repeated-pid": ("echo p4242\necho f3\necho n/tmp/x\necho p4242\nexit 0\n", "fail"),
+}
+
+
+def lease_read_takes_only_a_record_for_its_pid():
+    """`_holds_a_lease` trusts only an `lsof -Fn` record for the pid it asked about. Any other
+    answer that exits 0 (garbage, a `-t` pid list, a record for another pid, a lease line after
+    garbage) raises: "holds no lease" makes an orphan a TERM target. Controls: the real lsof on a
+    process this test owns that holds a run slot's lock reads True; one that holds none, False."""
+    saved = lt.LSOF
+    try:
+        for name, (body, want) in FN_ANSWERS.items():
+            lt.LSOF = fake_lsof(name, body)
+            try:
+                got = ("ok", lt._holds_a_lease(4242))
+            except lt.LaneTestError as e:
+                got = ("raised", str(e))
+            if want == "fail":
+                if got[0] != "raised" or lt.LSOF not in got[1]:
+                    fail(f"lease read {name}: {got}, want a LaneTestError naming {lt.LSOF}")
+            elif got != ("ok", want):
+                fail(f"lease read {name}: {got}, want {want}")
+    finally:
+        lt.LSOF = saved
+    box = tempfile.mkdtemp(dir=BOX, prefix="lease-real-")
+    lock = os.path.join(box, ".hylla-run-slot-0.lock")
+    holder = subprocess.Popen([sys.executable, "-c",
+                               f"import time\nf = open({lock!r}, 'w')\nprint(1, flush=True)\n"
+                               "time.sleep(300)\n"], stdout=subprocess.PIPE, text=True)
+    plain = subprocess.Popen(["/bin/sleep", "300"])
+    spawned.extend([holder.pid, plain.pid])
+    try:
+        holder.stdout.readline()
+        for proc, want in ((holder, True), (plain, False)):
+            try:
+                got = lt._holds_a_lease(proc.pid)
+            except lt.LaneTestError as e:
+                got = f"raised {e}"
+            if got is not want:
+                fail(f"control: the real lsof on owned pid {proc.pid} read {got}, want {want}")
+    finally:
+        for proc in (holder, plain):
+            proc.kill()
+            proc.wait()
+
+
+def orphan_pass_keeps_an_orphan_whose_lease_answer_is_not_a_record():
+    """An orphan whose lease check answers exit 0 with something that is not its own `-Fn`
+    record is kept and named as a failed read, never ended. Control: the same orphan with the
+    real lsof holds no lease and is ended."""
+    for kind in ("garbage", "t-style-pid", "other-pid-record", "lease-line-garbage-first"):
+        job = "fnbad" + kind.replace("-", "")[:8]
+        root = new_root(job)
+        lt.ensure(job, root)
+        queued(root)
+        orphan = orphaned(lane_bundle(root, job))
+        saved = lt.LSOF
+        lt.LSOF = fake_lsof(f"orph-{kind}", FN_ANSWERS[kind][0], only_pid=orphan)
+        try:
+            rep = lt.release(job, root, sim_runner=FakeSim([]), lsof=lsof_now, leftovers=True)
+        finally:
+            lt.LSOF = saved
+        time.sleep(0.3)
+        still = alive(orphan)
+        if still:
+            os.kill(orphan, 9)
+        if not still:
+            fail(f"orphan pass {kind}: the orphan whose lease read failed was ENDED: "
+                 f"{rep['leftovers']}")
+        elif not any(str(orphan) in str(f) for f in rep["leftovers"]["failed"]):
+            fail(f"orphan pass {kind}: the failed lease read is not named as failed: "
+                 f"{rep['leftovers']}")
+    job = "fnbadcontrol"
+    root = new_root(job)
+    lt.ensure(job, root)
+    queued(root)
+    orphan = orphaned(lane_bundle(root, job))
+    rep = lt.release(job, root, sim_runner=FakeSim([]), lsof=lsof_now, leftovers=True)
+    time.sleep(0.3)
+    if alive(orphan):
+        os.kill(orphan, 9)
+        fail(f"control: with the real lsof the orphan holding no lease was not ended: "
+             f"{rep['leftovers']}")
+
+
+def a_sweep_whose_lease_answer_is_not_a_record_fails():
+    """A sweep over dead lanes, one of whose apps' lease check answers garbage under exit 0:
+    that app is kept, the read is named on a FAILED line, and the sweep exits non-zero; every
+    other dead lane's app is ended."""
+    for n in (1, 3):
+        name = f"fnsweep{n}"
+        root = new_root(name)
+        queued(root)
+        repo = lane_repo()
+        pids = []
+        for i in range(n):
+            lt.ensure(f"{name}-d{i}", root)
+            pids.append(orphaned(lane_bundle(root, f"{name}-d{i}")))
+        saved = lt.LSOF
+        lt.LSOF = fake_lsof(f"sweep-{n}", FN_ANSWERS["garbage"][0], only_pid=pids[0])
+        lt.SIM_RUNNER = FakeSim([])
+        env = dict(os.environ, **{reap.IDLE_VAR: "0"})
+        try:
+            rep = reap.sweep(root=root, repo=repo, env=env, now=4e9, lsof=lsof_now,
+                             registry=os.path.join(root, "none.json"), session_scratch=None)
+        finally:
+            lt.LSOF = saved
+            lt.SIM_RUNNER = None
+        time.sleep(0.3)
+        living = [alive(p) for p in pids]
+        for p, a in zip(pids, living):
+            if a:
+                os.kill(p, 9)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = reap._print_sweep(rep)
+        out = buf.getvalue()
+        if not living[0]:
+            fail(f"sweep n={n}: the app whose lease read failed was ENDED: {out}")
+        if any(living[1:]):
+            fail(f"sweep n={n}: clean dead lanes' apps not ended: {living}: {out}")
+        if code == 0:
+            fail(f"sweep n={n}: a sweep with a failed lease read exits 0: {out}")
+        if not any(line.startswith("FAILED") and str(pids[0]) in line
+                   for line in out.splitlines()):
+            fail(f"sweep n={n}: the failed lease read is not on a FAILED line: {out}")
+
+
+def orphan_pass_never_follows_a_symlinked_plist():
+    """A bundle whose Info.plist is a link is not read through it, and is not a test app."""
+    root = new_root("link")
+    lt.ensure("link", root)
+    queued(root)
+    app = os.path.join(root, reap.LANE_PREFIX + "link" + reap.TAURI, "debug", "bundle", "macos",
+                       "Hylla Test link.app")
+    os.makedirs(os.path.join(app, "Contents"), exist_ok=True)
+    real = os.path.join(BOX, "link-real.plist")
+    with open(real, "wb") as fh:
+        plistlib.dump({"CFBundleIdentifier": "app.hylla.test.slot0"}, fh)
+    os.symlink(real, os.path.join(app, "Contents", "Info.plist"))
+    orphan = orphaned(compiled_sleeper(os.path.join(app, "Contents", "MacOS", "Hylla Test link")))
+    rep = lt.release("link", root, sim_runner=FakeSim([]), lsof=lsof_now, leftovers=True)
+    if not alive(orphan):
+        fail(f"the orphan pass read a symlinked Info.plist and ended its app: {rep}")
+    else:
+        os.kill(orphan, 9)
+
+
+def an_old_suffix_named_run_counts_as_live():
+    """A live run stored under an older runner's name `<job>-rel` builds into the job's own `-rel`
+    dir, so while it lives the job's orphan pass leaves that dir's apps alone."""
+    root = new_root("alias")
+    lt.ensure("alias", root)
+    lanes = queued(root)
+    orphan = orphaned(lane_bundle(root, "alias", suffix="-rel"))
+    lease = lanes.queue_slot(root, 1)
+    try:
+        with lanes.queue_state(root) as state:
+            state["holders"] = [{"pid": os.getpid(), "identity": list(lt.identity(os.getpid())),
+                                 "job": "alias-rel", "token": "live", "slot": 1}]
+        rep = lt.release("alias", root, sim_runner=FakeSim([]), lsof=lsof_now, leftovers=True)
+    finally:
+        lease.close()
+        with lanes.queue_state(root) as state:
+            state["holders"] = []
+    if not alive(orphan):
+        fail(f"the orphan pass ended an app of a live run stored as alias-rel: {rep}")
+    else:
+        os.kill(orphan, 9)
+
+
+def queue_wait_survives_a_slow_ps():
+    """The run queue prunes its waiters under its lock while runs wait: a `ps` that times out
+    keeps the waiter for the next look, never ends the wait."""
+    root = new_root("slowps")
+    lanes = queued(root)
+    state = {"holders": [], "waiters": [{"pid": os.getpid(), "identity": ["s", "e"],
+                                          "job": "slowps", "token": "t"}]}
+    saved = lt.identity
+
+    def slow(pid):
+        raise lt.PsTimeout(f"fixture: ps of {pid} timed out")
+
+    lt.identity = slow
+    try:
+        err = _raises(lambda: lanes.queue_prune(state, root))
+    finally:
+        lt.identity = saved
+    if err is not None or len(state["waiters"]) != 1:
+        fail(f"a slow ps ended the queue's wait or dropped its waiter: {err!r} {state}")
+
+
+class SignalLog:
+    """`os` for lanetest that logs each signal it sends, as ("term", pid), in `events`."""
+
+    def __init__(self, events):
+        self.events = events
+
+    def kill(self, pid, sig):
+        if sig:
+            self.events.append(("term", pid))
+        return os.kill(pid, sig)
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+
+def build_debug(root, job):
+    return os.path.join(root, reap.LANE_PREFIX + job + reap.TAURI, "debug")
+
+
+def ps_times_out_in_the_grace():
+    """A `ps` that times out on every read in the grace after the TERMs never loses a signalled
+    leftover: each is named in the report, and the pass returns its report, never raising it."""
+    root = new_root("gracets")
+    queued(root)
+    debug = build_debug(root, "gt")
+    exes = [bundle_app(debug, f"o{i}", f"app.hylla.test.slot{70 + i}") for i in range(2)]
+    pids = [orphaned(exe) for exe in exes]
+    events, real = [], lt.identity
+
+    def identity(pid):
+        if sum(1 for e in events if e[0] == "term") >= 2:
+            raise lt.PsTimeout(f"fixture: ps of {pid} timed out")
+        return real(pid)
+
+    saved = lt.identity, lt.os
+    lt.identity, lt.os = identity, SignalLog(events)
+    try:
+        rep, err = lt.release("gt", root, sim_runner=FakeSim([]), lsof=lsof_now,
+                                leftovers=True), None
+    except Exception as e:  # noqa: BLE001 - a raise is the failure under test
+        rep, err = None, e
+    finally:
+        lt.identity, lt.os = saved
+    for pid in pids:
+        if alive(pid):
+            os.kill(pid, 9)
+    if err is not None:
+        return fail(f"a ps timing out in the grace raised out of the release: {err!r} {events}")
+    if [e for e in events if e[0] == "term"] != [("term", p) for p in pids]:
+        return fail(f"control: the two orphans were not each signalled once: {events}")
+    failed = rep["leftovers"]["failed"]
+    for pid in pids:
+        if not any(f"pid {pid}" in label and "not read" in why for label, why in failed):
+            fail(f"signalled pid {pid}, its end unread in the grace, is not said: {rep['leftovers']}")
+
+
+def unread_run_is_live():
+    """A run holding a slot is alive, but `ps` times out reading it: it is taken as live, said,
+    and what holds its slot from the job's build dir, that live run's own process, is never
+    signalled."""
+    root = new_root("unreadrun")
+    lanes = queued(root)
+    wrapper = subprocess.Popen(["/bin/sleep", "300"], start_new_session=True)
+    spawned.append(wrapper.pid)
+    exe = compiled_sleeper(os.path.join(build_debug(root, "ul"), "hylla-sessions"))
+    lease = lanes.queue_slot(root, 0)
+    try:
+        child = subprocess.Popen([exe], pass_fds=(lease.fileno(),), start_new_session=True,
+                                 cwd=BOX, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+    finally:
+        lease.close()
+    spawned.append(child.pid)
+    with lanes.queue_state(root) as state:
+        state["holders"] = [{"pid": wrapper.pid, "identity": list(lt.identity(wrapper.pid)),
+                             "job": "ul", "token": "live", "slot": 0}]
+    events, real = [], lt.identity
+
+    def identity(pid):
+        if pid == wrapper.pid:
+            raise lt.PsTimeout(f"fixture: ps of {pid} timed out")
+        return real(pid)
+
+    saved = lt.identity, lt.os
+    lt.identity, lt.os = identity, SignalLog(events)
+    try:
+        rep = lanes.end_dead_runs_leftovers("ul", root, lambda _: None)
+    finally:
+        lt.identity, lt.os = saved
+        with lanes.queue_state(root) as state:
+            state["holders"] = []
+    ended = not alive(child.pid)
+    for pid in (child.pid, wrapper.pid):
+        if alive(pid):
+            os.kill(pid, 9)
+    if events or ended:
+        fail(f"a run ps could not read was taken as ended; its own process was signalled: "
+             f"{events} {rep}")
+    if not rep["live"] or not any("taken as live" in why for _, why in rep["failed"]):
+        fail(f"a run ps could not read is not said to be taken as live: {rep}")
+
+
+def a_target_not_signalled_is_said():
+    """A target `_term_all` does not signal because it is no longer the process judged (another
+    start time on its pid, or gone by the signal) is named in the report, never dropped."""
+    root = new_root("termsaid")
+    pid = orphaned(compiled_sleeper(os.path.join(build_debug(root, "ts"), "x")))
+    real = lt.identity(pid)
+    events, saved = [], lt.os
+    report = {"killed": [], "kept": [], "failed": []}
+    lt.os = SignalLog(events)
+    try:
+        sent = lt._term_all([(pid, ("Thu Jan  1 00:00:00 1970", real[1]), f"pid {pid} (moved)")],
+                            report)
+    finally:
+        lt.os = saved
+    if events or sent or not alive(pid):
+        fail(f"a target whose identity changed was signalled: {events} {report}")
+    elif not any(label == f"pid {pid} (moved)" and "not signalled" in why
+                 for label, why in report["failed"]):
+        fail(f"a target whose identity changed is dropped from the report: {report}")
+
+    class Gone:
+        def kill(self, p, sig):
+            raise ProcessLookupError(p)
+
+        def __getattr__(self, name):
+            return getattr(os, name)
+
+    report = {"killed": [], "kept": [], "failed": []}
+    lt.os = Gone()
+    try:
+        sent = lt._term_all([(pid, real, f"pid {pid} (gone)")], report)
+    finally:
+        lt.os = saved
+    if sent or not any(label == f"pid {pid} (gone)" and "not signalled" in why
+                       for label, why in report["failed"]):
+        fail(f"a target gone by its signal is dropped from the report: {sent} {report}")
+    # A release's report has `gone`: an ended target is said there, never as a failure that
+    # would keep the test dir.
+    report = {"killed": [], "gone": [], "kept": [], "failed": []}
+    lt.os = SignalLog(events)
+    try:
+        lt._term_all([(pid, ("Thu Jan  1 00:00:00 1970", real[1]), f"pid {pid} (moved)")], report)
+    finally:
+        lt.os = saved
+    if report["gone"] != [f"pid {pid} (moved)"] or report["failed"] or events:
+        fail(f"a release's ended target is not said as gone: {events} {report}")
+    os.kill(pid, 9)
+
+
+def own_wrapper_orphan_is_reported_not_ended():
+    """A `focus.py open-binary` wrapper launched from the job's own build dir, its records gone,
+    is left running: whose launch a wrapper is cannot be proven from the job alone. The pass
+    names it in the release on its own line, saying it was not ended and why."""
+    import focus
+    root = new_root("ownwrap")
+    queued(root)
+    app = focus.wrap_binary(compiled_sleeper(os.path.join(build_debug(root, "ow"), "hylla-app")),
+                            "app.hylla.test.slot92")
+    pid = orphaned(os.path.join(app, "Contents", "MacOS", "hylla-app"))
+    rep = lt.release("ow", root, sim_runner=FakeSim([]), lsof=lsof_now, leftovers=True)
+    time.sleep(0.2)
+    still = alive(pid)
+    if still:
+        os.kill(pid, 9)
+    if not still:
+        return fail(f"the job's own open-binary wrapper orphan was ended: {rep['leftovers']}")
+    lines = [line for line in lt.format_release(rep).splitlines() if f"pid {pid} " in line]
+    if not any(line.startswith("left over: kept ") and "not ended" in line
+               and "cannot be proven" in line for line in lines):
+        fail(f"the wrapper orphan left running is not named as not ended, with why: {lines} "
+             f"{rep['leftovers']}")
+
+
+def a_library_release_never_runs_the_leftover_pass():
+    """The leftover and orphan pass holds the run queue's lock and ends processes, so a library
+    call never reaches it: neither a plain release nor the shape lanes_declare_test's real-root
+    tier calls. The `release` command does (control)."""
+    root = new_root("optin")
+    lt.ensure("optin", root)
+    lanes = queued(root)
+    calls, real = [], lanes.end_dead_runs_leftovers
+
+    def spy(*args, **kwargs):
+        calls.append(kwargs.get("orphans"))
+        return real(*args, **kwargs)
+
+    lanes.end_dead_runs_leftovers = spy
+    lt.SIM_RUNNER = FakeSim([])
+    code = None
+    try:
+        lt.release("optin", root, sim_runner=FakeSim([]), lsof=lsof_now)
+        lt.ensure("optin", root)
+        lt.release("optin", root, sims=False)
+        library = list(calls)
+        lt.ensure("optin", root)
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = lt.main(["release", "optin"])
+    finally:
+        lanes.end_dead_runs_leftovers = real
+        lt.SIM_RUNNER = None
+    if library:
+        fail(f"a library release ran the leftover pass {len(library)} time(s): {library}")
+    if len(calls) - len(library) != 1:
+        fail(f"control: `lanetest.py release` did not run the leftover pass: {calls} (exit {code})")
+
+
+RELEASE_COMMAND = re.compile(r"\b(lanes|lanetest)\.py\b.*\brelease\b")
+
+
+def leftover_pass_asks(name, tree):
+    """Each place in the parsed suite `tree` that asks, or may ask, a release for the leftover
+    pass, as one message each; [] when none does."""
+    import ast
+    found = []
+    for node in ast.walk(tree):
+        # A command release (`lanes.py release`, `lanetest.py release`) asks for the pass by
+        # default, so the word as its own argv item, or in a command line, may start one.
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) \
+                and (node.value == "release" or RELEASE_COMMAND.search(node.value)):
+            found.append(f"{name}:{node.lineno} names a command release ({node.value[:80]!r}), "
+                         "which asks for the leftover pass")
+    for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
+        callee = ast.unparse(call.func)
+        for kw in call.keywords:
+            if kw.arg == "leftovers" and not (isinstance(kw.value, ast.Constant)
+                                              and kw.value.value is False):
+                found.append(f"{name}:{call.lineno} {callee} asks for the leftover pass: "
+                             f"leftovers={ast.unparse(kw.value)}")
+            elif kw.arg is None and callee.endswith("release"):
+                found.append(f"{name}:{call.lineno} {callee} passes **{ast.unparse(kw.value)}, "
+                             "which may ask for the leftover pass")
+        # A starred tuple or list literal is counted as its items; any other starred value
+        # may be long enough to reach `leftovers`, so it fails.
+        positional = 0
+        for arg in call.args:
+            literal = isinstance(arg, ast.Starred) and isinstance(arg.value, (ast.Tuple, ast.List)) \
+                and not any(isinstance(e, ast.Starred) for e in arg.value.elts)
+            if isinstance(arg, ast.Starred) and not literal and callee.endswith("release"):
+                found.append(f"{name}:{call.lineno} {callee} passes *{ast.unparse(arg.value)}, "
+                             "which may ask for the leftover pass")
+            positional += len(arg.value.elts) if literal else 1
+        if callee == "lanetest.release" and positional > 8:
+            found.append(f"{name}:{call.lineno} lanetest.release passes leftovers by position")
+    return found
+
+
+def the_real_tier_never_asks_for_the_leftover_pass():
+    """lanes_declare_test's real tier releases its holder on the real scratch root
+    (`real_desktops`), and lanes_pair_test reaches that tier only through it. Neither file may ask
+    a release for the leftover pass: it holds the real run queue's lock and ends processes no
+    record names. Read from the suites' source, as the tier runs only beside a real build."""
+    import ast
+    here = os.path.dirname(os.path.abspath(__file__))
+    trees = {}
+    for name in ("lanes_declare_test.py", "lanes_pair_test.py"):
+        with open(os.path.join(here, name), encoding="utf-8") as fh:
+            trees[name] = ast.parse(fh.read(), name)
+        for found in leftover_pass_asks(name, trees[name]):
+            fail(found)
+    # Controls: the guard itself finds each way in, so a weaker guard fails here, not only on a
+    # mutated copy of the suites. Each source is parsed only, never run.
+    asks = {
+        "a 9-item starred tuple": "lanetest.release(*('j', r, 1, 2, 3, 4, 5, 6, True))\n",
+        "a starred name": "lanetest.release('j', r, *args)\n",
+        "a starred call": "lanetest.release(*parts())\n",
+        "leftovers=True": "lanetest.release('j', r, leftovers=True)\n",
+        "a ** mapping": "lanetest.release('j', r, **kw)\n",
+        "a command release argv": "subprocess.run([sys.executable, LANES, 'release', job])\n",
+        "a command release line": "subprocess.run('python3 -B lanes.py release x', shell=True)\n",
+    }
+    for what, source in asks.items():
+        if not leftover_pass_asks("control", ast.parse(source)):
+            fail(f"control: the leftover-pass guard passes {what}: {source.strip()}")
+    for source in ("lanetest.release('j', r, *('a', 'b'))\n",
+                   "lanetest.release('j', r, sims=False, leftovers=False)\n"):
+        found = leftover_pass_asks("control", ast.parse(source))
+        if found:
+            fail(f"control: the leftover-pass guard refuses a safe call {source.strip()}: {found}")
+    # Controls: the calls this pins are where the tier makes them.
+    def calls(tree, callee):
+        return any(isinstance(n, ast.Call) and ast.unparse(n.func) == callee
+                   for n in ast.walk(tree))
+    tier = next((f for f in ast.walk(trees["lanes_declare_test.py"])
+                 if isinstance(f, ast.FunctionDef) and f.name == "real_desktops"), None)
+    if tier is None or not calls(tier, "lanetest.release"):
+        fail("control: lanes_declare_test's real_desktops no longer calls lanetest.release")
+    if not calls(trees["lanes_pair_test.py"], "dt.real_desktops"):
+        fail("control: lanes_pair_test no longer reaches the tier through dt.real_desktops")
+
+
+def only_the_commands_ask_for_the_leftover_pass():
+    """Each command that releases a job asks for the leftover pass: `lanes.py release`,
+    `lanetest.py release` (the owner hook's), land's release of a reaped lane's runtime, and the
+    owner watch. A library `focus.job_stop` does not."""
+    import focus
+    import land
+    import lanes
+    from pathlib import Path
+    root = new_root("asks")
+    seen = []
+
+    def spy(job, root=None, **kw):
+        seen.append(kw.get("leftovers", False))
+        return {"killed": [], "gone": [], "sims": [], "deleted": [], "kept": [], "failed": [],
+                "notes": [], "leftovers": {"killed": [], "kept": [], "failed": [], "notes": []}}
+
+    watched = []
+
+    def watch(app, owner, job=None, root=None, **kw):
+        watched.append(kw.get("leftovers", False))
+        return 0
+
+    saved = lt.release, focus.quit_with_owner_cli
+    lt.release, focus.quit_with_owner_cli = spy, watch
+    asked = {}
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            for name, call in (
+                    ("lanes.py release", lambda: lanes.main(["release", "asks"])),
+                    ("lanetest.py release", lambda: lt.main(["release", "asks"])),
+                    ("land", lambda: land.release_test_runtime("asks", Path(root))),
+                    ("focus.job_stop with leftovers", lambda: focus.job_stop(
+                        "asks", root, leftovers=True)(1, None)),
+                    ("focus.job_stop", lambda: focus.job_stop("asks", root)(1, None))):
+                seen.clear()
+                try:
+                    call()
+                except Exception as e:  # noqa: BLE001 - a refused call is a failure here
+                    asked[name] = f"{type(e).__name__}: {e}"
+                    continue
+                asked[name] = seen[:]
+            focus.main(["quit-with-owner", "--app", "1", "--owner", "2", "--job", "asks",
+                        "--root", root])
+    finally:
+        lt.release, focus.quit_with_owner_cli = saved
+    want = {"lanes.py release": [True], "lanetest.py release": [True], "land": [True],
+            "focus.job_stop with leftovers": [True], "focus.job_stop": [False]}
+    if asked != want:
+        fail(f"which release asks for the leftover pass: {asked}, want {want}")
+    if watched != [True]:
+        fail(f"the owner watch command does not ask for the leftover pass: {watched}")
+
+
+def a_refused_foreign_claim_stops_the_orphan_pass():
+    """A pid another job's test dir records marks a launch that may be that job's. A foreign test
+    dir the pass refuses (its marker names someone else) may record one too, so it stops the
+    orphan pass, loud, as an unreadable one does: ending another job's process is the risk."""
+    root = new_root("refclaim")
+    lanes = queued(root)
+    orphan = orphaned(lane_bundle(root, "rc"))
+    other, _ = lt.ensure("rc-other", root)
+    with open(os.path.join(other, lt.PIDS), "w", encoding="utf-8") as fh:
+        json.dump([{"pid": orphan, "start": "s", "comm": "c", "role": "app"}], fh)
+    with open(os.path.join(other, lt.MARKER), "w", encoding="utf-8") as fh:
+        fh.write("someone-else\n")
+    rep = lanes.end_dead_runs_leftovers("rc", root, lambda _: None, orphans=True)
+    time.sleep(0.2)
+    still = alive(orphan)
+    if still:
+        os.kill(orphan, 9)
+    if not still:
+        return fail(f"an orphan a refused foreign test dir records was ended: {rep}")
+    if not any(other in why for _, why in rep["failed"]):
+        fail(f"the refused foreign test dir that stopped the pass is not said: {rep}")
+
+
+def a_foreign_dir_with_no_job_name_stops_the_orphan_pass():
+    """A dir named like a test dir but for no valid job name (`hylla-lanetest-Bad_Name`) may
+    record a pid too: it stops the orphan pass, loud, as a refused one does. A loose
+    `<prefix><name>.log` file can record nothing, so it does not (control: that pass ends the
+    orphan)."""
+    root = new_root("noname")
+    lanes = queued(root)
+    orphan = orphaned(lane_bundle(root, "nn"))
+    loose = os.path.join(root, lt.TESTDIR_PREFIX + "nn-other-gate.log")
+    with open(loose, "w", encoding="utf-8") as fh:
+        fh.write("log\n")
+    odd = os.path.join(root, lt.TESTDIR_PREFIX + "Bad_Name")
+    os.makedirs(odd)
+    with open(os.path.join(odd, lt.PIDS), "w", encoding="utf-8") as fh:
+        json.dump([{"pid": orphan, "start": "s", "comm": "c", "role": "app"}], fh)
+    rep = lanes.end_dead_runs_leftovers("nn", root, lambda _: None, orphans=True)
+    time.sleep(0.2)
+    still = alive(orphan)
+    if not still:
+        return fail(f"an orphan a foreign dir with no job name records was ended: {rep}")
+    if not any(odd in why for _, why in rep["failed"]):
+        fail(f"the foreign dir with no job name that stopped the pass is not said: {rep}")
+    os.rename(odd, os.path.join(BOX, f"moved-{os.path.basename(root)}-Bad_Name"))
+    rep = lanes.end_dead_runs_leftovers("nn", root, lambda _: None, orphans=True)
+    time.sleep(0.2)
+    if alive(orphan):
+        os.kill(orphan, 9)
+        fail(f"control: with only a loose log left, the pass did not end the orphan: {rep}")
+
+
+def a_sweep_whose_leftover_pass_fails_exits_non_zero():
+    """The sweep is the backstop for a killed job. When a dead lane's leftover pass fails (here a
+    refused foreign claim stops it), the sweep still releases the dead lane's dir, but the failure
+    is named on a FAILED line and the sweep's exit is non-zero, never a note under exit 0."""
+    root = new_root("sweepfail")
+    repo = lane_repo("sf-other")
+    queued(root)
+    lt.ensure("sf-dead", root)
+    orphan = orphaned(lane_bundle(root, "sf-dead"))
+    other, _ = lt.ensure("sf-other", root)
+    with open(os.path.join(other, lt.PIDS), "w", encoding="utf-8") as fh:
+        json.dump([{"pid": orphan, "start": "s", "comm": "c", "role": "app"}], fh)
+    with open(os.path.join(other, lt.MARKER), "w", encoding="utf-8") as fh:
+        fh.write("someone-else\n")
+    env = dict(os.environ, **{reap.IDLE_VAR: "0"})
+    lt.SIM_RUNNER = FakeSim([])
+    try:
+        rep = reap.sweep(root=root, repo=repo, env=env, now=4e9, lsof=lsof_now,
+                         registry=os.path.join(root, "none.json"), session_scratch=None)
+    finally:
+        lt.SIM_RUNNER = None
+    time.sleep(0.2)
+    still = alive(orphan)
+    if still:
+        os.kill(orphan, 9)
+    if not still:
+        return fail(f"control: the refused claim did not keep the orphan: {rep['notes']}")
+    if rep["failed"]:
+        return fail(f"control: the sweep failed elsewhere, so its exit proves nothing: {rep['failed']}")
+    if os.path.lexists(lt.testdir("sf-dead", root)):
+        fail(f"the failed leftover pass stopped the rest of the sweep: {rep['kept']}")
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = reap._print_sweep(rep)
+    out = buf.getvalue()
+    if code == 0:
+        fail(f"a sweep whose leftover pass failed exits 0: {out}")
+    if not any(line.startswith("FAILED leftover pass") and other in line
+               for line in out.splitlines()):
+        fail(f"the failed leftover pass is not named on a FAILED line: {out}")
+
+
+def a_bundle_named_for_a_live_job_is_kept():
+    """A bundle whose identifier is the per-job form `app.hylla.test.<job>` is that job's launch.
+    While that job's test dir lives, the pass keeps it and names it; one named for a job with no
+    test dir is still ended (control)."""
+    root = new_root("perjob")
+    lanes = queued(root)
+    lt.ensure("pj-live", root)
+    exes = (lane_bundle(root, "pj", ident="app.hylla.test.pj-live"),
+            lane_bundle(root, "pj", ident="app.hylla.test.pj-gone", suffix="-rel"))
+    kept, ended = (orphaned(exe) for exe in exes)
+    rep = lanes.end_dead_runs_leftovers("pj", root, lambda _: None, orphans=True)
+    time.sleep(0.2)
+    alive_kept, alive_ended = alive(kept), alive(ended)
+    for pid in (kept, ended):
+        if alive(pid):
+            os.kill(pid, 9)
+    if not alive_kept:
+        fail(f"a bundle named for live job pj-live was ended: {rep}")
+    elif not any(label.startswith(f"pid {kept} ") and "pj-live" in why
+                 for label, why in rep["kept"]):
+        fail(f"the bundle kept for live job pj-live is not named with why: {rep}")
+    if alive_ended:
+        fail(f"control: a bundle named for a job with no test dir was not ended: {rep}")
+
+
+def identity_is_bounded():
+    """`identity` runs under the queue's lock, so a `ps` that hangs fails loud within its bound
+    rather than holding every run."""
+    hang = os.path.join(BOX, "hanging-ps")
+    with open(hang, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\nexec /bin/sleep 5\n")
+    os.chmod(hang, 0o755)
+    saved = lt.PS, getattr(lt, "PS_TIMEOUT_S", None)
+    lt.PS, lt.PS_TIMEOUT_S = hang, 0.3
+    start = time.monotonic()
+    try:
+        err = _raises(lambda: lt.identity(os.getpid()))
+    finally:
+        lt.PS, lt.PS_TIMEOUT_S = saved
+    took = time.monotonic() - start
+    if not isinstance(err, lt.LaneTestError) or took > 3:
+        fail(f"identity under a hanging ps gave {err!r} after {took:.1f}s")
 
 
 def daemon(exe, holding=None):
@@ -696,6 +2005,36 @@ def sweep_keeps_an_unowned_test_dir_until_idle():
              f"{rep['kept']}")
     if os.path.lexists(stale):
         fail(f"sweep kept an unowned test dir untouched past the window: {rep['kept']}")
+
+
+def sweep_runs_the_leftover_pass_for_a_dead_lane():
+    """The sweep is the backstop for a killed job, so its release of a dead lane's test runtime
+    asks for the leftover pass: an app the job's build dirs left, parented to launchd, is ended.
+    A library release does not ask (control: the same orphan survives one)."""
+    root = new_root("sweepleft")
+    repo = lane_repo()
+    queued(root)
+    lt.ensure("gone", root)
+    orphan = orphaned(lane_bundle(root, "gone"))
+    if ppid_of(orphan) != 1:
+        return fail(f"control: the orphan's parent is {ppid_of(orphan)}, not launchd")
+    lt.SIM_RUNNER = FakeSim([])
+    try:
+        lt.release("gone", root, sim_runner=FakeSim([]), lsof=lsof_now)
+        time.sleep(0.2)
+        if not alive(orphan):
+            return fail("control: a library release ended the orphan without asking for the pass")
+        lt.ensure("gone", root)
+        env = dict(os.environ, **{reap.IDLE_VAR: "0"})
+        rep = reap.sweep(root=root, repo=repo, env=env, now=4e9, lsof=lsof_now,
+                         registry=os.path.join(root, "none.json"), session_scratch=None)
+    finally:
+        lt.SIM_RUNNER = None
+    time.sleep(0.2)
+    if alive(orphan):
+        fail(f"the sweep left a dead lane's orphan running: {rep['notes']} {rep['failed']}")
+    elif not any("left by dead lane gone's runs" in n for n in rep["notes"]):
+        fail(f"the sweep ended the orphan without saying so: {rep['notes']}")
 
 
 def lane_repo(*lanes):
@@ -1097,6 +2436,32 @@ def lane_apps_alive_follows_the_records():
         fail("a released lane reads as running")
 
 
+def lane_apps_alive_holds_on_a_slow_ps():
+    """A `ps` that times out says nothing of the lane's app: the watcher keeps serving, and asks
+    again at its next poll."""
+    import focus
+    root = new_root("slowserve")
+    app = sleeper("slowserve", root)
+    alive_now = focus.lane_apps_alive("slowserve", root)
+    if not alive_now():
+        fail("control: a lane whose recorded app runs reads as not running")
+    saved = lt.identity
+
+    def slow(pid):
+        raise lt.PsTimeout(f"fixture: ps of {pid} timed out")
+
+    lt.identity = slow
+    try:
+        got = alive_now()
+    except Exception as e:  # noqa: BLE001 - the watcher dying on it is the failure under test
+        got = e
+    finally:
+        lt.identity = saved
+    if got is not True:
+        fail(f"a slow ps made the lane's running app read as {got!r}: its watcher would end")
+    os.kill(app, 9)
+
+
 def one_watcher_per_lane():
     """spawn_parker stops the lane's previous watcher before it starts the next, and refuses a
     second while the first cannot be stopped. The watcher is a stand-in `sleep`: the real one
@@ -1408,24 +2773,59 @@ def suite_case_runs_alone_by_name():
 
 
 def main():
-    for case in (suite_cases_end_as_what_they_are, suite_failure_outside_any_case_is_reported,
+    cases = (suite_cases_end_as_what_they_are, suite_failure_outside_any_case_is_reported,
                  suite_case_runs_alone_by_name,
                  keep_sims_releases_the_desktop_and_keeps_the_simulator,
                  exiting_process_is_gone, exiting_state_alone_is_gone,
                  freed_arguments_are_the_same_process, release_from_inside_the_job,
                  stop_role_stops_only_that_role, lane_apps_alive_follows_the_records,
-                 one_watcher_per_lane,
+                 lane_apps_alive_holds_on_a_slow_ps, one_watcher_per_lane,
                  release_stops_exactly_its_own, release_stops_companions_of_deleted_sims,
                  reused_pid_survives, refuses_unminted,
                  held_dir_kept, library_state_cleared, user_dir_state_cleared,
                  user_dirs_follow_only_the_real_library, keeper_needs_ttl,
                  sweep_releases_only_dead_lanes, sweep_keeps_an_unowned_test_dir_until_idle,
+                 sweep_runs_the_leftover_pass_for_a_dead_lane,
                  job_names_map_one_to_one, identifiers_are_exact,
                  unusable_pids_refused, truly_reused_pid_survives, library_symlinks_kept,
                  recheck_before_rmtree, ensure_refuses_existing, unrecorded_daemon_stopped,
+                 strays_go_when_the_app_ends,
+                 release_keeps_dead_run_results_apart, release_survives_a_broken_queue,
+                 hook_release_survives_a_queue_entry_it_refuses,
+                 release_ends_orphans_from_the_jobs_build_dirs,
+                 orphan_pass_ends_only_lane_app_bundles, orphan_pass_follows_the_releases_refusals,
+                 orphan_pass_holds_the_queue_lock,
+                 orphan_pass_never_resolves_other_processes_paths, orphan_pass_guards,
+                 identity_is_bounded, orphan_pass_stops_where_a_record_does,
+                 orphan_pass_has_one_deadline, orphan_pass_never_follows_a_symlinked_plist,
+                 orphan_pass_spares_another_jobs_desktop,
+                 orphan_pass_bound_stops_between_candidates,
+                 orphan_pass_says_an_unreadable_lease_check,
+                 lease_read_takes_only_a_record_for_its_pid,
+                 orphan_pass_keeps_an_orphan_whose_lease_answer_is_not_a_record,
+                 a_sweep_whose_lease_answer_is_not_a_record_fails,
+                 queue_wait_survives_a_slow_ps, an_old_suffix_named_run_counts_as_live,
+                 ps_times_out_in_the_grace, unread_run_is_live, a_target_not_signalled_is_said,
+                 own_wrapper_orphan_is_reported_not_ended,
+                 a_library_release_never_runs_the_leftover_pass,
+                 only_the_commands_ask_for_the_leftover_pass,
+                 the_real_tier_never_asks_for_the_leftover_pass,
+                 a_refused_foreign_claim_stops_the_orphan_pass,
+                 a_foreign_dir_with_no_job_name_stops_the_orphan_pass,
+                 a_sweep_whose_leftover_pass_fails_exits_non_zero,
+                 a_bundle_named_for_a_live_job_is_kept,
                  shared_backend_daemon_stopped, home_only_in_a_dir_minted_with_one, sweep_unmarked_leftovers, library_orphans,
                  sweep_reports_orphans, orphans_recheck_at_delete,
-                 app_slots_are_reused_never_shared, slot_state_orphans):
+                 app_slots_are_reused_never_shared, slot_state_orphans)
+    if sys.argv[1:2] == ["--case"]:
+        # A suspected load flake, or one red, re-run alone by name; a name no case has refuses.
+        known = {c.__name__: c for c in cases}
+        unknown = [n for n in sys.argv[2:] if n not in known]
+        if not sys.argv[2:] or unknown:
+            print(f"lanetest: --case names no case: {unknown or 'none given'}", file=sys.stderr)
+            return 2
+        cases = tuple(known[n] for n in sys.argv[2:])
+    for case in cases:
         try:
             case()
         except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip

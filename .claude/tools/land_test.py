@@ -68,6 +68,54 @@ lanetest.SIM_RUNNER = lambda argv: ((0, '{"devices": {}}', "") if argv[:3] == ["
                                     else (1, "", f"unexpected {argv}"))
 # A settle that waited the production bound would hold a failing case for minutes.
 land.SETTLE_S = 20.0
+# A reap runs `gate-run prune` last. A toy repository has no xtask, so a stand-in records where it
+# ran and with which target dir; `gate_prune_failures` reads that record.
+PRUNE_LOG = os.path.join(BOX, "gate-prune.log")
+land.GATE_PRUNE = [sys.executable, "-c",
+                   "import os\n"
+                   f"open({PRUNE_LOG!r}, 'a').write(os.getcwd() + '\\t' + "
+                   "os.environ['CARGO_TARGET_DIR'] + '\\t' + "
+                   "os.environ['PATH'].split(os.pathsep)[0] + '\\n')\n"
+                   "print('gate-run prune: stand-in')\n"]
+REAL_PRUNE_QUEUE, land.PRUNE_QUEUE = land.PRUNE_QUEUE, []
+# `land.py pr --gate-run` runs `gate-run accept`; the stand-in records each call and answers as
+# FAKE_ACCEPT says: pass (the PASS line, exit 0), fail (exit 1), noline (exit 0, no PASS line) or
+# lineexit (the PASS line, exit 3).
+ACCEPT_LOG = os.path.join(BOX, "gate-accept.log")
+land.GATE_ACCEPT = [sys.executable, "-c",
+                    "import json, os, sys\n"
+                    f"open({ACCEPT_LOG!r}, 'a').write(json.dumps({{'cwd': os.getcwd(), "
+                    "'argv': sys.argv[1:], 'target': os.environ['CARGO_TARGET_DIR'], "
+                    "'path0': os.environ['PATH'].split(os.pathsep)[0]}) + '\\n')\n"
+                    "mode = os.environ.get('FAKE_ACCEPT', 'pass')\n"
+                    "if mode == 'fail':\n"
+                    "    sys.exit('gate-run accept: the chain is broken')\n"
+                    "if mode != 'noline':\n"
+                    "    print('GATE_RUN_ACCEPT: PASS')\n"
+                    "sys.exit(3 if mode == 'lineexit' else 0)\n"]
+REAL_ACCEPT_QUEUE, land.ACCEPT_QUEUE = land.ACCEPT_QUEUE, []
+# `land.py pr --e2e-waiver` on a stamp asks `gate-plan` which tiers the light plan runs; the
+# stand-in records each call and prints the recipe's assignments for the tiers FAKE_PLAN lists
+# (e2e always off, as the light plan leaves it to the pull request), or fails on `fail`. It prints
+# FAKE_SCOPE as `GATE_STAMP_SCOPE=`, shell-quoted as gate_map.rs `sh_quote` does, and no scope line
+# when FAKE_SCOPE is unset; FAKE_PLAN_DONE=0 drops the end line, as a plan cut short would.
+PLAN_LOG = os.path.join(BOX, "gate-plan.log")
+REAL_GATE_PLAN, land.GATE_PLAN = getattr(land, "GATE_PLAN", None), [sys.executable, "-c",
+                  "import json, os, sys\n"
+                  f"open({PLAN_LOG!r}, 'a').write(json.dumps({{'cwd': os.getcwd(), "
+                  "'argv': sys.argv[1:], 'target': os.environ['CARGO_TARGET_DIR']}) + '\\n')\n"
+                  "plan = os.environ.get('FAKE_PLAN', 'lint,tests')\n"
+                  "if plan == 'fail':\n"
+                  "    sys.exit('gate-plan: no merge-base')\n"
+                  "scope = os.environ.get('FAKE_SCOPE')\n"
+                  "if scope is not None:\n"
+                  "    print(\"GATE_STAMP_SCOPE='\" + scope.replace(\"'\", \"'\\\\''\") + \"'\")\n"
+                  "for t in plan.split(','):\n"
+                  "    print(f\"GATE_RUN_{t.replace('-', '_')}=1\")\n"
+                  "print('GATE_RUN_e2e=0')\n"
+                  "if os.environ.get('FAKE_PLAN_DONE') != '0':\n"
+                  "    print('GATE_PLAN_DONE=1')\n"]
+REAL_PLAN_QUEUE, land.PLAN_QUEUE = getattr(land, "PLAN_QUEUE", []), []
 
 
 def git(*args, cwd):
@@ -739,7 +787,11 @@ def foreign_reap_failures() -> list[str]:
 def land_capture(*argv) -> tuple[int, str, str]:
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        rc = land_main(*argv)
+        # argparse exits on a flag it does not know; that is a refusal to report, not a crash.
+        try:
+            rc = land_main(*argv)
+        except SystemExit as e:
+            rc = e.code if isinstance(e.code, int) else 1
     return rc, out.getvalue(), err.getvalue()
 
 
@@ -1241,6 +1293,11 @@ elif args[:2] == ["pr", "merge"]:
     state["open"] = False
     state["merged"] = True
     save()
+elif args[:2] == ["pr", "comment"]:
+    if not state.get("open") or args[2] != state.get("url") or "--body" not in args:
+        print(f"no open pull request {{args[2:3]}}", file=sys.stderr)
+        sys.exit(1)
+    print(state["url"] + "#issuecomment-1")
 else:
     print(f"fake gh: unexpected {{args}}", file=sys.stderr)
     sys.exit(2)
@@ -1288,15 +1345,28 @@ def stamp_path(repo: Path, sha: str) -> Path:
     return Path(common) / land.GATE_STAMP_DIR / f"{tree}.json"
 
 
-def record_gate_pass(repo: Path, sha: str, flakes: list[str] | None = None) -> None:
+def record_gate_pass(repo: Path, sha: str, flakes: list[str] | None = None,
+                     tiers: list[str] | None = None, scope: dict | None = None,
+                     more: list[dict] | None = None) -> None:
     """The record the §2.1 gate writes on a PASS at `sha` (xtask/src/gate_stamp.rs), in its
-    format: what `land.py pr` must find before it sends anything."""
+    format: what `land.py pr` must find before it sends anything. `more` adds further passes of
+    the same tree, as later gate runs append them."""
     path = stamp_path(repo, sha)
     path.parent.mkdir(parents=True, exist_ok=True)
     tree = path.stem
     path.write_text(json.dumps({"schema": 2, "tree": tree, "passes": [
-        {"head": sha, "gate": "hylla-gate", "tiers": ["lint", "tests", "e2e-full"],
-         "scope": {"merge_base": sha}, "flakes": flakes or []}]}))
+        {"head": sha, "gate": "hylla-gate",
+         "tiers": ["lint", "tests", "e2e-full"] if tiers is None else tiers,
+         "scope": {"merge_base": sha} if scope is None else scope,
+         "flakes": flakes or []}, *(more or [])]}))
+
+
+def plan_scope(merge_base: str, ci: str | None = None) -> dict:
+    """A scope of gate_map.rs `stamp_scope`'s shape, plus the shell plan's backend base."""
+    return {"merge_base": merge_base, "arguments": ["GATE_TEST_SCOPE=(-p 'x')"],
+            "environment": {"CI": ci, "RUSTFLAGS": None},
+            "features": ["workspace:all-features"], "config": "bound by the tree id",
+            "backend_base": merge_base}
 
 
 @contextlib.contextmanager
@@ -1557,6 +1627,338 @@ ALLOWED = [
 ]
 
 
+def gate_prune_failures() -> list[str]:
+    """A Hylla lane's reap, discard and land prune the gate records last, once, from main's
+    checkout, with main's standing gate dir and cargo's own bin first on PATH, queued as a main
+    run. A prune that fails is loud and names the command to re-run, after every other step ran,
+    the graph rebuild of a land included; the exit is then non-zero."""
+    bad = []
+    real = land.GATE_PRUNE
+    cargo_bin = str(Path.home() / ".cargo" / "bin")
+    if REAL_PRUNE_QUEUE[1:] != ["-B", str(TOOL.with_name("lanes.py")), "run", "--main",
+                                "gate-prune", "--"]:
+        bad.append(f"the prune is not queued as a main run: {REAL_PRUNE_QUEUE!r}")
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = make_lane(Path(tmp), "pruned")[0]
+        Path(PRUNE_LOG).write_text("")
+        rc, out, err = land_capture("pruned", "--reap")
+        calls = Path(PRUNE_LOG).read_text().splitlines()
+        want = (f"{repo.resolve()}\t{Path(SCRATCH).resolve() / land.GATE_PRUNE_TARGET}"
+                f"\t{cargo_bin}")
+        if rc != 0:
+            bad.append(f"a reap with a prune that succeeds failed: {err.strip()}")
+        if calls != [want]:
+            bad.append(f"a reap asked the prune {calls!r}, not once as [{want!r}]")
+        if "gate-run prune: stand-in" not in out:
+            bad.append(f"a reap hid what the prune printed: {out!r}")
+    land.GATE_PRUNE = [sys.executable, "-c", "import sys; sys.exit('prune refused')"]
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            make_lane(Path(tmp), "unpruned")
+            rc, _, err = land_capture("unpruned", "--reap")
+            if rc == 0 or "FAILED at prune gate records" not in err or "prune refused" not in err \
+                    or "re-run by hand" not in err \
+                    or "sys.exit(" not in err.split("re-run by hand", 1)[-1]:
+                bad.append(f"a reap whose prune failed returned {rc} and said {err.strip()!r}")
+        with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+            repo = make_lane(Path(tmp), "landed", merged=False)[0]
+            rc, _, err = land_capture("landed", "-m", "feat(x): two")
+            if rc == 0 or "re-run by hand" not in err:
+                bad.append(f"a land whose prune failed returned {rc} and said {err.strip()!r}")
+            if not (repo / "graphify-out" / "graph.json").is_file():
+                bad.append("a failed prune kept a land from rebuilding main's graph")
+    finally:
+        land.GATE_PRUNE = real
+    return bad
+
+
+def accept_calls() -> list[dict]:
+    path = Path(ACCEPT_LOG)
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def gate_chain_failures() -> list[str]:
+    """With no full-gate stamp for the landed tree, `land.py pr --gate-run <digest>` lands on a
+    gate-run chain: `gate-run accept` from main's checkout, queued as a main run, against
+    origin/main, with e2e and the exact landed head, and only on its PASS line with exit 0.
+    Without the flag the refusal names both ways in; every refusal comes before any push or gh
+    call. A stamp, when there is one, is still what decides."""
+    bad = []
+    digest = "d" * 64
+    cargo_bin = str(Path.home() / ".cargo" / "bin")
+    if REAL_ACCEPT_QUEUE[1:] != ["-B", str(TOOL.with_name("lanes.py")), "run", "--main",
+                                 "gate-accept", "--"]:
+        bad.append(f"the accept is not queued as a main run: {REAL_ACCEPT_QUEUE!r}")
+
+    # No stamp, no flag: refused, naming the full gate and --gate-run.
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        root = Path(tmp)
+        repo, _, pushes, env = pr_setup(root, "chainnoflag")
+        sha = git("rev-parse", "main", cwd=repo).stdout.strip()
+        stamp_path(repo, sha).unlink()
+        Path(ACCEPT_LOG).write_text("")
+        with patched_env(env):
+            rc, _, err = land_capture("pr", "--timeout", "30")
+        if rc == 0 or "no gate PASS is recorded" not in err or "--gate-run <digest>" not in err:
+            bad.append(f"chain: no stamp and no --gate-run was not refused naming both: {err!r}")
+        if accept_calls() or pushes.read_text() or gh_calls(root):
+            bad.append("chain: a refused run with no --gate-run ran accept, pushed or called gh")
+
+    # No stamp, a chain gate-run accept passes: landed, and the request names the chain.
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        root = Path(tmp)
+        repo, remote, pushes, env = pr_setup(root, "chainpass")
+        sha = git("rev-parse", "main", cwd=repo).stdout.strip()
+        stamp_path(repo, sha).unlink()
+        Path(ACCEPT_LOG).write_text("")
+        with patched_env({**env, "FAKE_ACCEPT": "pass"}):
+            rc, out, err = land_capture("pr", "--gate-run", digest, "--timeout", "30",
+                                        "--interval", "1")
+        calls = accept_calls()
+        want = ["--run", digest, "--base", "origin/main", "--heavy", "e2e", "--head", sha]
+        if rc != 0:
+            bad.append(f"chain: a landing on an accepted chain failed: {err!r}")
+        if [c["argv"] for c in calls] != [want]:
+            bad.append(f"chain: accept was asked {[c['argv'] for c in calls]!r}, not once {want!r}")
+        elif calls[0]["cwd"] != str(repo.resolve()) or \
+                calls[0]["target"] != str(Path(SCRATCH).resolve() / land.GATE_ACCEPT_TARGET) or \
+                calls[0]["path0"] != cargo_bin:
+            bad.append(f"chain: accept did not run from main's checkout with the standing gate dir "
+                       f"and cargo's bin first: {calls[0]!r}")
+        made = next((c for c in gh_calls(root) if c[:2] == ["pr", "create"]), [])
+        body = made[made.index("--body") + 1] if "--body" in made else ""
+        if digest not in body or "gate-run chain" not in body or "local gate:" in body:
+            bad.append(f"chain: the request's body does not name the chain: {body!r}")
+        remote_main = git("--git-dir", str(remote), "rev-parse", "main", cwd=root).stdout.strip()
+        if git("merge-base", "--is-ancestor", sha, remote_main, cwd=repo).returncode:
+            bad.append("chain: the remote's main does not hold the landed tip")
+        if "refs/heads/main" in pushes.read_text():
+            bad.append("chain: something pushed main directly")
+
+    # A chain accept that fails, prints no PASS line, or prints it and exits non-zero, and a flag
+    # that is not a digest: refused before any push or gh call.
+    for mode, flag, expect in (("fail", digest, "the chain is broken"),
+                               ("noline", digest, "no GATE_RUN_ACCEPT: PASS"),
+                               ("lineexit", digest, "exited 3"),
+                               ("pass", "nope", "not a gate-run payload digest")):
+        with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+            root = Path(tmp)
+            repo, remote, pushes, env = pr_setup(root, f"chain{mode}{len(flag)}")
+            sha = git("rev-parse", "main", cwd=repo).stdout.strip()
+            stamp_path(repo, sha).unlink()
+            Path(ACCEPT_LOG).write_text("")
+            with patched_env({**env, "FAKE_ACCEPT": mode}):
+                rc, _, err = land_capture("pr", "--gate-run", flag, "--timeout", "30")
+            if rc == 0 or expect not in err:
+                bad.append(f"chain {mode}/{flag[:4]}: not refused as {expect!r}: rc={rc} {err!r}")
+            if pushes.read_text() or gh_calls(root):
+                bad.append(f"chain {mode}/{flag[:4]}: pushed or called gh before refusing")
+            if flag == "nope" and accept_calls():
+                bad.append("chain: a flag that is no digest still ran accept")
+
+    # A stamp on the exact head decides: accept never runs.
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        root = Path(tmp)
+        repo, _, _, env = pr_setup(root, "chainstamped")
+        Path(ACCEPT_LOG).write_text("")
+        with patched_env({**env, "FAKE_ACCEPT": "fail"}):
+            rc, _, err = land_capture("pr", "--gate-run", digest, "--timeout", "30",
+                                      "--interval", "1")
+        if rc != 0 or accept_calls():
+            bad.append(f"chain: a stamped head ran accept or failed: rc={rc} {err!r}")
+    return bad
+
+
+def plan_calls() -> list[dict]:
+    path = Path(PLAN_LOG)
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def e2e_waiver_failures() -> list[str]:
+    """`land.py pr --e2e-waiver <card>` waives only the local full e2e run, where the developer
+    ruled it on that card. A stamp without e2e-full lands only when its PASSes on the exact head,
+    on the plan's own scope, hold every tier the light plan runs; a chain lands on `gate-run
+    accept` without the heavy e2e. The waiver is said on the run, in the request's body, or once
+    as a comment on a reused request; the hosted checks are waited for as ever; and a bad card
+    key, a missing tier, another scope or head, an unreadable plan, a changed working tree or no
+    flag at all is refused before any push or gh call."""
+    bad = []
+    card = "q-land-on-hosted-e2e-2026-10-27"
+    light = ["lint", "tests"]
+    if REAL_PLAN_QUEUE[1:] != ["-B", str(TOOL.with_name("lanes.py")), "run", "--main",
+                               "gate-plan", "--"]:
+        bad.append(f"the plan is not queued as a main run: {REAL_PLAN_QUEUE!r}")
+    # Without --no-stamps the plan would skip every tier the stamp itself claims, and check nothing.
+    if REAL_GATE_PLAN != ["cargo", "xtask", "gate-plan", "--shell", "--no-stamps"]:
+        bad.append(f"the waiver asks another plan: {REAL_GATE_PLAN!r}")
+
+    # A light PASS (no e2e-full) on the exact head holding the whole light plan: landed, said.
+    # Its recorded scope differs from the plan's only in `environment`, which the gate-run chain
+    # also leaves out of a tier's definition, so it still counts.
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        root = Path(tmp)
+        repo, remote, pushes, env = pr_setup(root, "waivepass")
+        sha = git("rev-parse", "main", cwd=repo).stdout.strip()
+        record_gate_pass(repo, sha, tiers=light, scope=plan_scope(sha))
+        Path(PLAN_LOG).write_text("")
+        with patched_env({**env, "FAKE_PLAN": ",".join(light),
+                          "FAKE_SCOPE": json.dumps(plan_scope(sha, "1"))}):
+            rc, out, err = land_capture("pr", "--e2e-waiver", card, "--timeout", "30",
+                                        "--interval", "1")
+        if rc != 0:
+            bad.append(f"waiver: a waived light PASS did not land: {err!r}")
+        if f"WAIVED: local e2e, by {card}" not in out:
+            bad.append(f"waiver: the run does not say the waiver loudly: {out!r}")
+        calls = plan_calls()
+        want = ["--base", "origin/main"]
+        if [c["argv"] for c in calls] != [want]:
+            bad.append(f"waiver: gate-plan was asked {[c['argv'] for c in calls]!r}, not once "
+                       f"{want!r}")
+        elif calls[0]["cwd"] != str(repo.resolve()) or \
+                calls[0]["target"] != str(Path(SCRATCH).resolve() / land.GATE_ACCEPT_TARGET):
+            bad.append(f"waiver: gate-plan did not run from main with the gate dir: {calls[0]!r}")
+        gh = gh_calls(root)
+        made = next((c for c in gh if c[:2] == ["pr", "create"]), [])
+        body = made[made.index("--body") + 1] if "--body" in made else ""
+        if not body.startswith(f"WAIVED: local e2e, by {card}.") or "hosted e2e" not in body:
+            bad.append(f"waiver: the request's body does not lead with the waiver: {body!r}")
+        kinds = [c[:1] if c[0] == "api" else c[:2] for c in gh]
+        if kinds != [["pr", "list"], ["pr", "create"], ["pr", "view"], ["api"], ["pr", "checks"],
+                     ["pr", "merge"], ["pr", "view"]]:
+            bad.append(f"waiver: the hosted checks were not waited for as ever: {kinds}")
+        remote_main = git("--git-dir", str(remote), "rev-parse", "main", cwd=root).stdout.strip()
+        if git("merge-base", "--is-ancestor", sha, remote_main, cwd=repo).returncode:
+            bad.append("waiver: the remote's main does not hold the landed tip")
+
+    # The hosted checks still decide: a red ci-result under a waiver is not merged.
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        root = Path(tmp)
+        repo, remote, pushes, env = pr_setup(root, "waivered")
+        sha = git("rev-parse", "main", cwd=repo).stdout.strip()
+        record_gate_pass(repo, sha, tiers=light, scope=plan_scope(sha))
+        with patched_env({**env, "FAKE_PLAN": ",".join(light), "FAKE_GH_CHECKS": "fail",
+                          "FAKE_SCOPE": json.dumps(plan_scope(sha))}):
+            rc, _, err = land_capture("pr", "--e2e-waiver", card, "--timeout", "2",
+                                      "--interval", "1")
+        if rc == 0 or "`ci-result` ended failure" not in err or \
+                any(c[:2] == ["pr", "merge"] for c in gh_calls(root)):
+            bad.append(f"waiver: a red hosted run under a waiver merged or was not named: {err!r}")
+
+    # A request left open by an earlier run is reused, and its body cannot be rewritten in place,
+    # so the waiver is said on it once as a comment. With no waiver the reuse says nothing new.
+    for label, argv, tiers in (("reuse", ["--e2e-waiver", card], light),
+                               ("reusenoflag", [], None)):
+        with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+            root = Path(tmp)
+            repo, remote, pushes, env = pr_setup(root, f"waive{label}")
+            sha = git("rev-parse", "main", cwd=repo).stdout.strip()
+            record_gate_pass(repo, sha, tiers=tiers, scope=plan_scope(sha))
+            url = "https://github.com/o/r/pull/7"
+            Path(env["FAKE_GH_STATE"]).write_text(json.dumps(
+                {"open": True, "head": f"{land.PR_BRANCH_PREFIX}{sha[:12]}", "url": url}))
+            with patched_env({**env, "FAKE_PLAN": ",".join(light),
+                              "FAKE_SCOPE": json.dumps(plan_scope(sha))}):
+                rc, out, err = land_capture("pr", *argv, "--timeout", "30", "--interval", "1")
+            gh = gh_calls(root)
+            comments = [c for c in gh if c[:2] == ["pr", "comment"]]
+            want = [] if not argv else [["pr", "comment", url, "--body", land.waiver_line(card)]]
+            if rc != 0 or "reuse" not in out or any(c[:2] == ["pr", "create"] for c in gh):
+                bad.append(f"waiver {label}: the open request was not reused: rc={rc} {err!r}")
+            if comments != want:
+                bad.append(f"waiver {label}: the reused request was commented {comments!r}, not "
+                           f"{want!r}")
+            elif want and gh.index(comments[0]) > next(
+                    (i for i, c in enumerate(gh) if c[:2] == ["pr", "merge"]), len(gh)):
+                bad.append(f"waiver {label}: the waiver was said only after the merge")
+
+    # Refused before any push or gh call: a PASS lacking a light tier, a PASS on another scope or
+    # another head standing in for a tier, a plan that cannot be read, cut short or names no
+    # scope, a changed working tree, a bad or empty card key, and a light PASS with no flag.
+    other = "a" * 40
+    for label, tiers, plan, argv, expect, extra in (
+            ("lacktier", ["lint"], "lint,tests", ["--e2e-waiver", card], "lacks tests", {}),
+            ("lackleaks", light, "lint,tests,tree-leaks", ["--e2e-waiver", card],
+             "lacks tree-leaks", {}),
+            ("scopemix", ["lint"], "lint,tests", ["--e2e-waiver", card], "lacks tests",
+             {"more": lambda sha: [{"head": sha, "gate": "hylla-gate", "tiers": ["tests"],
+                                    "scope": plan_scope(other), "flakes": []}]}),
+            ("scopenone", light, "lint,tests", ["--e2e-waiver", card], "lacks lint, tests",
+             {"scope": plan_scope(other)}),
+            ("otherhead", ["lint"], "lint,tests", ["--e2e-waiver", card], "lacks tests",
+             {"more": lambda sha: [{"head": other, "gate": "hylla-gate", "tiers": ["tests"],
+                                    "scope": plan_scope(sha), "flakes": []}]}),
+            ("planfail", light, "fail", ["--e2e-waiver", card], "gave no whole plan", {}),
+            ("nodone", light, "lint,tests", ["--e2e-waiver", card], "gave no whole plan",
+             {"env": {"FAKE_PLAN_DONE": "0"}}),
+            ("noscope", light, "lint,tests", ["--e2e-waiver", card], "no GATE_STAMP_SCOPE",
+             {"noscope": True}),
+            ("dirty", light, "lint,tests", ["--e2e-waiver", card], "working tree is not clean",
+             {"dirty": "tracked"}),
+            ("untracked", light, "lint,tests", ["--e2e-waiver", card],
+             "working tree is not clean", {"dirty": "untracked"}),
+            ("emptykey", light, "lint,tests", ["--e2e-waiver", ""], "not a board card key", {}),
+            ("upperkey", light, "lint,tests", ["--e2e-waiver", "Q-Land"], "not a board card key",
+             {}),
+            ("spacekey", light, "lint,tests", ["--e2e-waiver", "a b"], "not a board card key", {}),
+            ("noflag", light, "lint,tests", [], "no e2e-full PASS is recorded", {})):
+        with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+            root = Path(tmp)
+            repo, remote, pushes, env = pr_setup(root, f"waive{label}")
+            sha = git("rev-parse", "main", cwd=repo).stdout.strip()
+            record_gate_pass(repo, sha, tiers=tiers, scope=extra.get("scope", plan_scope(sha)),
+                             more=extra["more"](sha) if "more" in extra else None)
+            if extra.get("dirty") == "tracked":
+                first = git("ls-files", cwd=repo).stdout.splitlines()[0]
+                (repo / first).write_text((repo / first).read_text() + "changed\n")
+            elif extra.get("dirty") == "untracked":
+                (repo / "stray-untracked.txt").write_text("not committed\n")
+            Path(PLAN_LOG).write_text("")
+            run_env = {**env, "FAKE_PLAN": plan, **extra.get("env", {})}
+            if not extra.get("noscope"):
+                run_env["FAKE_SCOPE"] = json.dumps(plan_scope(sha))
+            with patched_env(run_env):
+                rc, out, err = land_capture("pr", *argv, "--timeout", "30")
+            if rc == 0 or expect not in err:
+                bad.append(f"waiver {label}: not refused as {expect!r}: rc={rc} {err!r}")
+            if pushes.read_text() or gh_calls(root):
+                bad.append(f"waiver {label}: pushed or called gh before refusing")
+            if "WAIVED" in out:
+                bad.append(f"waiver {label}: a refused run still said WAIVED: {out!r}")
+            if label.endswith("key") and plan_calls():
+                bad.append(f"waiver {label}: a bad card key still ran gate-plan")
+            if label in ("noflag", "dirty", "untracked") and plan_calls():
+                bad.append(f"waiver {label}: gate-plan ran when nothing should have asked it")
+
+    # A chain under a waiver: `gate-run accept` without the heavy e2e, and still only on its PASS.
+    digest = "d" * 64
+    for mode in ("pass", "fail"):
+        with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+            root = Path(tmp)
+            repo, remote, pushes, env = pr_setup(root, f"waivechain{mode}")
+            sha = git("rev-parse", "main", cwd=repo).stdout.strip()
+            stamp_path(repo, sha).unlink()
+            Path(ACCEPT_LOG).write_text("")
+            with patched_env({**env, "FAKE_ACCEPT": mode}):
+                rc, out, err = land_capture("pr", "--gate-run", digest, "--e2e-waiver", card,
+                                            "--timeout", "30", "--interval", "1")
+            want = ["--run", digest, "--base", "origin/main", "--head", sha]
+            if [c["argv"] for c in accept_calls()] != [want]:
+                bad.append(f"waiver chain {mode}: accept was asked "
+                           f"{[c['argv'] for c in accept_calls()]!r}, not once {want!r}")
+            if mode == "pass":
+                made = next((c for c in gh_calls(root) if c[:2] == ["pr", "create"]), [])
+                body = made[made.index("--body") + 1] if "--body" in made else ""
+                if rc != 0 or f"WAIVED: local e2e, by {card}" not in out or \
+                        not body.startswith("WAIVED: local e2e") or digest not in body:
+                    bad.append(f"waiver chain: an accepted chain under a waiver did not land "
+                               f"naming both: rc={rc} {err!r} {body!r}")
+            elif rc == 0 or "the chain is broken" not in err or pushes.read_text() or \
+                    gh_calls(root):
+                bad.append(f"waiver chain fail: a refused chain was not refused before any "
+                           f"push: rc={rc} {err!r}")
+    return bad
+
+
 def scratch_guard_failures() -> list[str]:
     """Shapes that actually reached a lane, plus what must stay allowed."""
     bad = []
@@ -1661,6 +2063,9 @@ def main() -> int:
     failures.extend(writer_wait_failures())
     failures.extend(pr_failures())
     failures.extend(scratch_guard_failures())
+    failures.extend(gate_prune_failures())
+    failures.extend(gate_chain_failures())
+    failures.extend(e2e_waiver_failures())
 
     for line in failures:
         print(line)

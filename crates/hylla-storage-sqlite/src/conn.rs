@@ -123,6 +123,16 @@ impl Conn {
         Ok(Self::over(database, seam, Some(reader)))
     }
 
+    pub(crate) async fn open_read_only(path: impl AsRef<Path>) -> Result<Self, SqliteError> {
+        let path = path.as_ref().to_path_buf();
+        let database = path.display().to_string().into();
+        let seam = open_seam(move || {
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        })
+        .await?;
+        Ok(Self::over(database, seam, None))
+    }
+
     fn over(
         database: Arc<str>,
         seam: hylla_sqlite::Conn,
@@ -261,6 +271,17 @@ impl Conn {
             seam.with_conn(move |conn| operation(conn))
         })
         .await
+    }
+
+    pub(crate) fn observe_reads(
+        &self,
+        enabled: bool,
+    ) -> Vec<(std::time::Instant, std::time::Instant)> {
+        self.read_seam().observe_operations(enabled)
+    }
+
+    pub(crate) fn read_timing(&self) -> hylla_sqlite::OperationTimingSnapshot {
+        self.read_seam().operation_timing()
     }
 
     /// Cumulative observations at this handle's read and write retry boundaries.

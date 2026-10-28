@@ -476,7 +476,12 @@ export default defineConfig({
       reuseExistingServer,
     },
     {
-      command: `pnpm dev --port ${VITE_PORT} --strictPort`,
+      // `pnpm dev` (`vite`) run through node directly, with TurboFan's fast
+      // API calls off: under long e2e load V8 aborts in Buffer.byteLength on
+      // that path ("Lazy deopt after a fast API call"), killing the server
+      // mid-run. Card e2e-devserver-dies-under-load-2026-10-25. NODE_OPTIONS
+      // refuses this V8 flag, hence the explicit node. Remove when V8 is fixed.
+      command: `node --no-turbo-fast-api-calls node_modules/vite/bin/vite.js --port ${VITE_PORT} --strictPort`,
       stdout: "pipe",
       url: `http://localhost:${VITE_PORT}`,
       // The browser's backend URL is baked at dev-server start, so it is
@@ -509,7 +514,7 @@ export default defineConfig({
     ].map(([width, height]) => ({
       name: `webkit-${width}x${height}`,
       testMatch:
-        /(board-answer-header|board-nesting|board-link-view|board-finder-narrow|board-search-dock|board-settings-request|board-columns-focus|board-way-back|resize-loop|board-card-actions|board-card-load-error|board-fold-keys|board-card-in-place|board-send-once|board-card-markdown|board-new-attachment|board-sort-filter|board-typed-line|console-errors|listen-refused|board-long-question|phone-compose|phone-files|phone-keyboard-bar|phone-keyboard-typing|phone-link-picker|phone-nav|phone-select-copy|phone-board-hold|phone-status-strip|phone-terminal-cover|phone-terminal-drag|phone-terminal-edit|phone-terminal-keys|phone-terminal-select|phone-terminal-typing|settings-search|status-bar-path|zoom)\.spec\.ts$/,
+        /(board-answer-header|board-nesting|board-link-view|board-finder-narrow|board-search-dock|board-settings-request|board-columns-focus|board-way-back|resize-loop|board-card-actions|board-card-load-error|board-fold-keys|board-card-in-place|board-send-once|board-card-markdown|board-new-attachment|board-sort-filter|board-typed-line|console-errors|listen-refused|board-long-question|phone-compose|phone-files|phone-keyboard-bar|phone-keyboard-typing|phone-link-picker|phone-nav|phone-select-copy|phone-board-hold|phone-status-strip|phone-terminal-cover|phone-terminal-drag|phone-terminal-edit|phone-terminal-keys|phone-terminal-select|phone-terminal-typing|settings-search|status-bar-path|terminal-cover-focus|zoom)\.spec\.ts$/,
       use: {
         ...devices["Desktop Safari"],
         viewport: { width, height },
