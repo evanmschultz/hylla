@@ -221,6 +221,15 @@ pub(crate) fn reach<'a>(
     Ok(card)
 }
 
+/// Whether a test run asked `hylla_card_get` to print its board-size timings.
+#[cfg(test)]
+mod board_size_measure {
+    /// True when `HYLLA_MEASURE_BOARD_SIZES` is set; only its presence counts.
+    pub(super) fn enabled() -> bool {
+        std::env::var_os("HYLLA_MEASURE_BOARD_SIZES").is_some()
+    }
+}
+
 /// A rule a test places inside [`reach`] where a level rule would go, so a test
 /// can prove that every card write asks it: a write that skips [`reach`] is not
 /// refused by it.
@@ -2908,6 +2917,11 @@ fn check_card_key(tool: &'static str, field: &'static str, key: &str) -> Result<
     Ok(())
 }
 
+#[cfg(test)]
+fn card_read_timing_delta(before: (u64, u64, u64), after: (u64, u64, u64)) -> (u64, u64, u64) {
+    (after.0 - before.0, after.1 - before.1, after.2 - before.2)
+}
+
 /// Every card key at HEAD, archived ones included.
 async fn card_keys(work: &WorkGraph) -> Result<Vec<String>, WorkError> {
     let rows: Vec<hylla_model::Node> = work
@@ -3292,26 +3306,58 @@ impl HyllaServer {
         let work_err = |source| CardToolError::work(TOOL, source);
         let work = self.work_for(TOOL)?;
         let include_threads = params.include_threads != Some(false);
+        #[cfg(test)]
+        let measured = board_size_measure::enabled();
+        #[cfg(test)]
+        let started = std::time::Instant::now();
+        #[cfg(test)]
+        let before = work.reader_timing();
+        let at = work.high_water().await.map_err(work_err)?;
+        let facts = work.card_facts_at(at).await.map_err(work_err)?;
         let key = match self.board_caller(TOOL)? {
             BoardCaller::Agent(_) => {
                 self.check_card_pin(TOOL, &params.card_id, None)?;
                 params.card_id
             }
             BoardCaller::Orchestrator => {
-                let keys = card_keys(work).await.map_err(work_err)?;
-                let key = resolve_key(TOOL, keys.iter().map(String::as_str), &params.card_id)?;
+                let key = resolve_key(
+                    TOOL,
+                    facts.iter().map(|fact| fact.key.as_str()),
+                    &params.card_id,
+                )?;
                 reach(TOOL, BoardCaller::Orchestrator, Some(&key))?.to_owned()
             }
         };
         let card = self.existing_card(work, TOOL, &key).await?;
+        #[cfg(test)]
+        let lookup_us = started.elapsed().as_micros();
+        #[cfg(test)]
+        let head_started = std::time::Instant::now();
         // The card and its thread are read at one write, so a change landing
         // meanwhile is all there or not there.
-        let head = work.head().await.map_err(work_err)?;
-        // Read after the view, so the card in it has its first version here.
-        let created = work
-            .first_versions(WorkNodeKind::Card)
+        let head = work
+            .card_thread_head_at(&card.id, at)
             .await
             .map_err(work_err)?;
+        #[cfg(test)]
+        let head_us = head_started.elapsed().as_micros();
+        #[cfg(test)]
+        let origin_started = std::time::Instant::now();
+        // Read after the view, so the card in it has its first version here.
+        let first = facts
+            .iter()
+            .find(|fact| fact.id == card.id)
+            .ok_or_else(|| {
+                work_err(WorkError::Corrupt {
+                    id: card.id.clone(),
+                    reason: "card at pin has no compact fact row".into(),
+                })
+            })?
+            .first_start;
+        #[cfg(test)]
+        let origin_us = origin_started.elapsed().as_micros();
+        #[cfg(test)]
+        let projection_started = std::time::Instant::now();
         between().await;
         let card = match head.node(&card.id) {
             Ok(card) => card,
@@ -3324,15 +3370,11 @@ impl HyllaServer {
             }
             Err(other) => return Err(work_err(other)),
         };
-        let first = created.get(&card.id).ok_or_else(|| {
-            work_err(WorkError::Corrupt {
-                id: card.id.clone(),
-                reason: "card at HEAD has no first version".to_owned(),
-            })
-        })?;
         let ahead = self.decisions_ahead(TOOL, work, &head).await?;
-        let mut order = head.board_order(&created).map_err(work_err)?;
-        ahead.reorder(&head, &mut order).map_err(work_err)?;
+        let mut order = work.board_order_at(at).await.map_err(work_err)?;
+        ahead
+            .reorder_from_facts(&facts, &mut order)
+            .map_err(work_err)?;
         let position = card
             .column
             .as_deref()
@@ -3344,7 +3386,7 @@ impl HyllaServer {
             names.as_ref(),
             &key,
             &card.id,
-            first.window.version_start,
+            first,
             position,
             &shows_in(&head, &ahead, &sight),
         )
@@ -3353,6 +3395,19 @@ impl HyllaServer {
         lay_decisions(&mut view, &card.id, &ahead, &order);
         if !include_threads {
             view.omit_threads();
+        }
+        #[cfg(test)]
+        if measured {
+            let after = work.reader_timing();
+            let timing = before.zip(after).map(|(a, b)| card_read_timing_delta(a, b));
+            eprintln!(
+                "CARD_MEASURE {}",
+                serde_json::json!({
+                    "lookup_us": lookup_us, "head_us": head_us, "origin_us": origin_us,
+                    "projection_us": projection_started.elapsed().as_micros(),
+                    "reader_gate_queue_operation_ns": timing,
+                })
+            );
         }
         Ok(view)
     }
@@ -7317,6 +7372,39 @@ mod tests {
         .await
         .expect("card");
         work
+    }
+
+    #[test]
+    fn card_read_timing_reports_exact_counter_differences() {
+        assert_eq!(
+            card_read_timing_delta((7, 13, 19), (18, 36, 66)),
+            (11, 23, 47)
+        );
+    }
+
+    #[tokio::test]
+    async fn card_keys_exclude_noncard_prefix_collisions() {
+        let dir = tempfile::tempdir().expect("directory");
+        let work = work_graph(&dir).await;
+        work.create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "card-an-unrelated-comment".into(),
+                author: Author::new("reviewer").expect("author"),
+                body: "not a card".into(),
+                to: Vec::new(),
+            },
+            &[],
+        )
+        .await
+        .expect("noncard");
+        let keys = card_keys(&work).await.expect("card keys");
+        assert_eq!(keys, vec![CARD.to_owned()]);
+        assert_eq!(
+            resolve_key("guard", keys.iter().map(String::as_str), "card-")
+                .expect("unique card prefix"),
+            CARD
+        );
     }
 
     async fn server(work: Option<WorkGraph>, pin: Option<CardPin>) -> HyllaServer {

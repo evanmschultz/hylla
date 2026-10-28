@@ -166,9 +166,9 @@ const CARGO_SHEAR: Tool = Tool {
 /// in ci.yml installs. Reports, not OnPath: a suite green under another interpreter proves
 /// nothing about CI's.
 pub const PYTHON: Tool = Tool {
-    what: "python3 3.14.9",
-    probe: Probe::Reports("python3", &["--version"], "Python 3.14.9"),
-    hint: "install CPython 3.14.9, the version .github/workflows/ci.yml pins (DL-533), and put \
+    what: "python3 3.14.10",
+    probe: Probe::Reports("python3", &["--version"], "Python 3.14.10"),
+    hint: "install CPython 3.14.10, the version .github/workflows/ci.yml pins (DL-533), and put \
            it first on PATH as python3",
 };
 
@@ -388,8 +388,9 @@ pub const JOBS: &[Job] = &[
         per_push: true,
         tools: E2E_TOOLS,
     },
-    // By name only: weekly, on dispatch, and called by the release before it publishes. A local
-    // run of the whole matrix is `GATE_HEAVY=e2e` (`pnpm test:e2e`), once per batch (DL-683).
+    // By name only: every other night (DL-741), on dispatch, and called by the release before it
+    // publishes. A local run of the whole matrix is `GATE_HEAVY=e2e` (`pnpm test:e2e`), once per
+    // batch (DL-683).
     Job {
         name: E2E_FULL,
         workflow: E2E_FULL_WORKFLOW,
@@ -455,7 +456,8 @@ pub const UPSTREAM_ADVISORIES: &str = "upstream-advisories";
 pub const CACHE_WARM: &str = "cache-warm";
 /// The hosted browser tier on a pull request: one WebKit project (DL-716 item 3).
 pub const E2E: &str = "e2e";
-/// The whole browser matrix: weekly, on dispatch, and before a release publishes (DL-716 item 3).
+/// The whole browser matrix: every other night (DL-741), on dispatch, and before a release
+/// publishes (DL-716 item 3).
 pub const E2E_FULL: &str = "e2e-full";
 pub const E2E_FULL_WORKFLOW: &str = ".github/workflows/e2e-full.yml";
 /// The one Playwright project a pull request runs. An exact name, never a wildcard: Playwright

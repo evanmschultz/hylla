@@ -285,22 +285,28 @@ describe.skipIf(!declared)(
     /**
      * Opens the card and its box, `form` the box the card shows once read
      * whole: the comment box, or the reply box of a card with an open
-     * question. The question can be read after the card first shows, and its
-     * reply box then takes the comment box's place, so the fold is looked for
-     * only inside the box expected.
+     * question. A card read between its writes shows a comment box, and the
+     * question's arrival then swaps it for the reply box (`replyTarget`), so
+     * a card with a question opens only once the board shows that question,
+     * and the fold is looked for only inside the box expected.
      */
     async function openCard(
       id: string,
       form: "kanban-comment-form" | "kanban-answer-form",
     ): Promise<void> {
+      const asks = form === "kanban-answer-form";
       await showBoard();
+      const card = `[data-board-card-id="${id}"]${asks ? ":has([data-open-questions])" : ""}`;
       const opener = await wd.until(
-        "the card on the board",
-        () => wd.find(`[data-board-card-id="${id}"]`),
+        asks
+          ? "the card and its question on the board"
+          : "the card on the board",
+        () => wd.find(card),
         30_000,
       );
       await wd.run(
-        `document.querySelector('[data-board-card-id="${id}"]')?.scrollIntoView({ block: "center" });`,
+        `document.querySelector(arguments[0])?.scrollIntoView({ block: "center" });`,
+        card,
       );
       await wd.click(opener);
       await wd.until("the card open", () =>

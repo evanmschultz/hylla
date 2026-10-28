@@ -698,6 +698,251 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     std::fs::rename(&tmp, path).with_context(|| format!("renaming {} into place", tmp.display()))
 }
 
+// ------------------------------------------------------------------------- pruning
+
+/// The commits a record may still serve, and their trees: every ref's commit (branches, remote
+/// branches, tags) and every worktree's HEAD. A lane's newest run, main's tip and a pull request's
+/// `land/` head are all among them.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Roots {
+    pub heads: BTreeSet<String>,
+    pub trees: BTreeSet<String>,
+}
+
+/// What a prune removes, by file name in each store, and what it keeps unread, with why.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PrunePlan {
+    pub runs: Vec<String>,
+    pub stamps: Vec<String>,
+    pub unreadable: Vec<(String, String)>,
+}
+
+/// `runs` maps each payload file name to its bytes; `stamps` each stamp file name to the heads its
+/// passes name, or why it could not be read. A payload is kept when a root names its commit or
+/// tree, or when a kept payload reaches it through its parents, with no cap: `accept` walks the
+/// whole chain. One payload that cannot be read hides which chains run through it, so then no
+/// payload is removed. A stamp is kept when a root names its tree or one of its passes' commits.
+pub fn prune_plan(
+    runs: &BTreeMap<String, Vec<u8>>,
+    stamps: &BTreeMap<String, Result<Vec<String>, String>>,
+    roots: &Roots,
+) -> PrunePlan {
+    let mut plan = PrunePlan::default();
+    let mut read: BTreeMap<String, Payload> = BTreeMap::new();
+    for (name, bytes) in runs {
+        let d = name.strip_suffix(".json").filter(|d| is_digest(d));
+        match d.map(|d| read_at(&|_| Ok(bytes.clone()), d)) {
+            Some(Ok(p)) => {
+                read.insert(name.clone(), p);
+            }
+            Some(Err(e)) => plan.unreadable.push((name.clone(), format!("{e:#}"))),
+            None => plan
+                .unreadable
+                .push((name.clone(), "not named <payload digest>.json".to_owned())),
+        }
+    }
+    if read.len() == runs.len() {
+        let mut keep: BTreeSet<String> = BTreeSet::new();
+        let mut todo: Vec<String> = read
+            .iter()
+            .filter(|(_, p)| roots.heads.contains(&p.head) || roots.trees.contains(&p.tree))
+            .map(|(n, _)| n.clone())
+            .collect();
+        while let Some(n) = todo.pop() {
+            if !keep.insert(n.clone()) {
+                continue;
+            }
+            if let Some(link) = read.get(&n).and_then(|p| p.parent.as_ref()) {
+                todo.push(format!("{}.json", link.payload_digest));
+            }
+        }
+        plan.runs = read.into_keys().filter(|n| !keep.contains(n)).collect();
+    }
+    for (name, heads) in stamps {
+        let Some(tree) = name.strip_suffix(".json") else {
+            plan.unreadable
+                .push((name.clone(), "not named <tree id>.json".to_owned()));
+            continue;
+        };
+        match heads {
+            Err(why) => plan.unreadable.push((name.clone(), why.clone())),
+            Ok(heads) => {
+                if !roots.trees.contains(tree) && !heads.iter().any(|h| roots.heads.contains(h)) {
+                    plan.stamps.push(name.clone());
+                }
+            }
+        }
+    }
+    plan
+}
+
+/// `git <args>`'s stdout, or an error carrying git's own stderr: a prune that cannot read the
+/// live commits must say why.
+fn git_text(root: &Path, args: &[&str]) -> Result<String> {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .with_context(|| format!("failed to spawn `git {}`", args.join(" ")))?;
+    if !out.status.success() {
+        bail!(
+            "`git {}` failed, so no live record can be told from a dead one: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Every commit a ref or a worktree's HEAD names, and its tree; and every commit a worktree's
+/// HEAD or a `work/*` lane reaches that main does not. A lane's gate may fail on a commit the
+/// builder then builds on: that run is the parent its fix run needs, though no ref names it.
+fn roots(root: &Path) -> Result<Roots> {
+    let refs = git_text(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(refname) %(objecttype) %(objectname) %(*objecttype) %(*objectname)",
+        ],
+    )?;
+    let mut commits: BTreeSet<String> = BTreeSet::new();
+    let mut lanes: BTreeSet<String> = BTreeSet::new();
+    let mut has_main = false;
+    for line in refs.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let commit = match fields[..] {
+            [_, "commit", c, ..] | [_, _, _, "commit", c] => c,
+            _ => continue,
+        };
+        commits.insert(commit.to_owned());
+        if fields[0].starts_with("refs/heads/work/") {
+            lanes.insert(commit.to_owned());
+        }
+        has_main |= fields[0] == "refs/heads/main";
+    }
+    let worktrees = git_text(root, &["worktree", "list", "--porcelain"])?;
+    for head in worktrees.lines().filter_map(|l| l.strip_prefix("HEAD ")) {
+        commits.insert(head.to_owned());
+        lanes.insert(head.to_owned());
+    }
+    if commits.is_empty() {
+        bail!("gate-run prune: no ref and no worktree names a commit, so nothing is known live");
+    }
+    let mut args = vec!["log", "--no-walk=unsorted", "--format=%H %T"];
+    args.extend(commits.iter().map(String::as_str));
+    let mut log = git_text(root, &args)?;
+    if has_main {
+        let mut walk = vec!["log", "--format=%H %T"];
+        walk.extend(lanes.iter().map(String::as_str));
+        walk.extend(["--not", "refs/heads/main", "--"]);
+        log.push_str(&git_text(root, &walk)?);
+    }
+    let mut out = Roots::default();
+    for line in log.lines() {
+        if let Some((h, t)) = line.split_once(' ') {
+            out.heads.insert(h.to_owned());
+            out.trees.insert(t.to_owned());
+        }
+    }
+    Ok(out)
+}
+
+/// The bytes of `path`, `None` when another prune or a reap removed it after the listing.
+fn read_present(path: &Path) -> Result<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+/// Removes `path`; whether it was still there to remove.
+fn remove_gone(path: &Path) -> Result<bool> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("removing {}", path.display())),
+    }
+}
+
+/// Removes `path` unless `dry_run`, and says what happened to it.
+fn remove_said(path: &Path, dry_run: bool) -> Result<String> {
+    Ok(if dry_run {
+        format!("gate-run prune: would remove {}", path.display())
+    } else if remove_gone(path)? {
+        format!("gate-run prune: removed {}", path.display())
+    } else {
+        format!("gate-run prune: {} was already gone", path.display())
+    })
+}
+
+/// The heads the stamp file `name` in `dir` names, or why it cannot be read; `None` when it is
+/// gone since the listing, so it never reads as a stamp with no passes.
+fn stamp_heads(root: &Path, dir: &Path, name: &str) -> Option<Result<Vec<String>, String>> {
+    if !dir.join(name).exists() {
+        return None;
+    }
+    let tree = name.strip_suffix(".json").unwrap_or(name);
+    Some(match gate_stamp::load(root, tree) {
+        Ok(Some(s)) => Ok(s.passes.into_iter().map(|p| p.head).collect()),
+        Ok(None) => Ok(Vec::new()),
+        Err(e) => Err(format!("{e:#}")),
+    })
+}
+
+/// The file names in `dir`, none when it does not exist yet.
+fn names_in(dir: &Path) -> Result<Vec<String>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e).with_context(|| format!("listing {}", dir.display())),
+    };
+    let mut names = Vec::new();
+    for e in entries {
+        let e = e.with_context(|| format!("listing {}", dir.display()))?;
+        names.push(e.file_name().to_string_lossy().into_owned());
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// `cargo xtask gate-run prune`: removes the payloads and stamps no live commit can reach, printing
+/// each path. The stores are listed before the roots are read, so a record written meanwhile is
+/// never judged against roots older than its commit.
+fn prune(root: &Path, dry_run: bool) -> Result<()> {
+    let runs_dir = store(root)?;
+    let stamps_dir = gate_stamp::dir(root)?;
+    let mut runs = BTreeMap::new();
+    for n in names_in(&runs_dir)? {
+        if let Some(bytes) = read_present(&runs_dir.join(&n))? {
+            runs.insert(n, bytes);
+        }
+    }
+    let mut stamps = BTreeMap::new();
+    for n in names_in(&stamps_dir)? {
+        if let Some(heads) = stamp_heads(root, &stamps_dir, &n) {
+            stamps.insert(n, heads);
+        }
+    }
+    let plan = prune_plan(&runs, &stamps, &roots(root)?);
+    let verb = if dry_run { "would remove" } else { "removed" };
+    for (dir, names) in [(&runs_dir, &plan.runs), (&stamps_dir, &plan.stamps)] {
+        for n in names {
+            println!("{}", remove_said(&dir.join(n), dry_run)?);
+        }
+    }
+    for (n, why) in &plan.unreadable {
+        println!("gate-run prune: kept {n}, unread: {why}");
+    }
+    println!(
+        "gate-run prune: {verb} {} payload(s) and {} stamp(s); kept {} unread",
+        plan.runs.len(),
+        plan.stamps.len(),
+        plan.unreadable.len()
+    );
+    Ok(())
+}
+
 /// One test step's tests and report verdict. gate-flakes writes it into the run's flake dir
 /// before it removes a clean step's reports, so the payload can name every test that ran.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -1140,7 +1385,8 @@ fn diff_digest(root: &Path, base: &str, head: &str) -> Result<String> {
 const USAGE: &str = "usage: cargo xtask gate-run record --run <flake dir> --gate <GATE_NAME> \
      --tree <tree id> --passed <tier,...> --failed <tier,...> [--after <payload digest>] \
      [--heavy <tier,...|all>] [--base <rev>] | fix-plan --after <payload digest> \
-     [--heavy <tier,...|all>] [--base <rev>] | accept --run <payload digest> [--base <rev>]; \
+     [--heavy <tier,...|all>] [--base <rev>] | accept --run <payload digest> [--base <rev>] \
+     [--heavy <tier,...|all>] [--head <commit>] | prune [--dry-run]; \
      --base names the rev the gate planned against (GATE_BASE), as `gate-plan --base` does";
 
 /// The checkout as every verb reads it: its clean tree, HEAD, the packages, and the plan.
@@ -1172,6 +1418,17 @@ fn checkout(root: &Path, heavy: &BTreeSet<Tier>, base: Option<&str>) -> Result<C
     })
 }
 
+/// `accept --head`: the run must be of the commit being landed, not only of a commit with its
+/// tree, as the stamp's own check holds a PASS to its exact head.
+fn same_head(d: &str, run_head: &str, want: Option<&str>) -> Result<()> {
+    match want {
+        Some(h) if h != run_head => {
+            bail!("gate-run accept: run {d} ran on {run_head}, not on the head {h} it must cover")
+        }
+        _ => Ok(()),
+    }
+}
+
 fn tiers(list: &str) -> Vec<String> {
     list.split(',')
         .map(str::trim)
@@ -1183,6 +1440,13 @@ fn tiers(list: &str) -> Vec<String> {
 /// `cargo xtask gate-run`.
 pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let (verb, rest) = args.split_first().context(USAGE)?;
+    if verb == "prune" {
+        return match rest {
+            [] => prune(root, false),
+            [d] if d == "--dry-run" => prune(root, true),
+            _ => bail!("gate-run prune: takes only --dry-run\n{USAGE}"),
+        };
+    }
     let mut flags: BTreeMap<&str, &str> = BTreeMap::new();
     let mut it = rest.iter();
     while let Some(a) = it.next() {
@@ -1191,7 +1455,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                 "--run", "--gate", "--tree", "--passed", "--failed", "--after", "--heavy", "--base",
             ],
             "fix-plan" => &["--after", "--heavy", "--base"],
-            "accept" => &["--run", "--base"],
+            "accept" => &["--run", "--base", "--heavy", "--head"],
             other => bail!("gate-run: no verb '{other}'\n{USAGE}"),
         };
         if !allowed.contains(&a.as_str()) {
@@ -1347,7 +1611,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         }
         "accept" => {
             let d = need("--run")?;
-            let c = checkout(root, &BTreeSet::new(), base)?;
+            let c = checkout(root, &heavy, base)?;
             let run = read_at(&load, d)?;
             if run.tree != c.tree {
                 bail!(
@@ -1356,6 +1620,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                     c.tree
                 );
             }
+            same_head(d, &run.head, flags.get("--head").copied())?;
             let moved = |o: &Payload| moved_between(root, &c.pkgs, o, &run.head, &run.inputs);
             accept(d, &load, &diff_of, &c.required, &moved)?;
             println!(
@@ -2473,9 +2738,13 @@ mod tests {
         let args: Vec<String> = ["accept", "--bogus", "x"].map(str::to_owned).to_vec();
         let e = format!("{:#}", run(root, &args).unwrap_err());
         assert!(e.contains("unexpected argument '--bogus'"), "{e}");
-        // Every verb takes the base the gate planned against.
+        // Every verb takes the base the gate planned against; accept also the heavy tiers and
+        // the head `land.py pr --gate-run` holds it to.
         for verb in [
             vec!["accept", "--run", "x", "--base", "main"],
+            vec![
+                "accept", "--run", "x", "--base", "main", "--heavy", "e2e", "--head", "h",
+            ],
             vec!["fix-plan", "--after", "x", "--base", "main"],
             vec!["record", "--base", "main"],
         ] {
@@ -2620,5 +2889,375 @@ mod tests {
         assert!(tool(root, "git", &["--version"]).starts_with("git version"));
         assert!(tool(root, "git", &["no-such-subcommand"]).contains("exited"));
         assert!(tool(root, "/no/such/xtask-probe", &[]).contains("missing"));
+    }
+
+    /// A payload at `head` and `tree`, whose parent is the payload with digest `parent`.
+    fn run_at(head: &str, tree: &str, parent: Option<(&str, &Payload)>) -> Payload {
+        Payload {
+            head: head.into(),
+            tree: tree.into(),
+            parent: parent.map(|(d, p)| Parent {
+                payload_digest: d.into(),
+                tree: p.tree.clone(),
+                head: p.head.clone(),
+                diff: Diff {
+                    base: p.head.clone(),
+                    head: head.into(),
+                    digest: "diff".into(),
+                },
+                inputs_changed: Vec::new(),
+            }),
+            ..payload(Vec::new())
+        }
+    }
+
+    fn named(store: &Store) -> BTreeMap<String, Vec<u8>> {
+        store
+            .iter()
+            .map(|(d, b)| (format!("{d}.json"), b.clone()))
+            .collect()
+    }
+
+    fn roots_of(heads: &[&str], trees: &[&str]) -> Roots {
+        Roots {
+            heads: heads.iter().map(|h| (*h).to_owned()).collect(),
+            trees: trees.iter().map(|t| (*t).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_prune_keeps_every_payload_a_live_commit_reaches_and_removes_the_rest() {
+        let mut store = Store::new();
+        let oldest = run_at("h-old", "t-old", None);
+        let d_old = put(&mut store, &oldest);
+        let mid = run_at("h-mid", "t-mid", Some((&d_old, &oldest)));
+        let d_mid = put(&mut store, &mid);
+        let tip = run_at("h-tip", "t-tip", Some((&d_mid, &mid)));
+        let d_tip = put(&mut store, &tip);
+        let superseded = run_at("h-gone", "t-gone", None);
+        let d_gone = put(&mut store, &superseded);
+        let by_tree = run_at("h-rebased", "t-live", None);
+        let d_tree = put(&mut store, &by_tree);
+        let none = BTreeMap::new();
+
+        let plan = prune_plan(&named(&store), &none, &roots_of(&["h-tip"], &["t-live"]));
+        assert_eq!(plan.runs, vec![format!("{d_gone}.json")]);
+        assert!(plan.unreadable.is_empty());
+        // The whole chain under the live tip stays, however long; so does a run of a live tree.
+        for kept in [&d_old, &d_mid, &d_tip, &d_tree] {
+            assert!(!plan.runs.contains(&format!("{kept}.json")), "{kept}");
+        }
+        // With nothing live, every payload goes.
+        let all = prune_plan(&named(&store), &none, &Roots::default());
+        assert_eq!(all.runs.len(), store.len());
+        // A chain whose parent is already gone keeps what is left of it.
+        let mut cut = store.clone();
+        cut.remove(&d_mid);
+        let plan = prune_plan(&named(&cut), &none, &roots_of(&["h-tip"], &[]));
+        assert_eq!(plan.runs, {
+            let mut v = vec![
+                format!("{d_gone}.json"),
+                format!("{d_old}.json"),
+                format!("{d_tree}.json"),
+            ];
+            v.sort();
+            v
+        });
+    }
+
+    #[test]
+    fn a_prune_removes_no_payload_while_one_cannot_be_read() {
+        let mut store = Store::new();
+        let gone = run_at("h-gone", "t-gone", None);
+        put(&mut store, &gone);
+        let mut runs = named(&store);
+        let bad = digest(b"not this");
+        runs.insert(format!("{bad}.json"), b"{}".to_vec());
+        runs.insert(".x.json.1.tmp".to_owned(), b"half".to_vec());
+        let plan = prune_plan(&runs, &BTreeMap::new(), &Roots::default());
+        assert!(plan.runs.is_empty(), "{plan:?}");
+        let unread: Vec<&str> = plan.unreadable.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            unread,
+            vec![".x.json.1.tmp", format!("{bad}.json").as_str()]
+        );
+        assert!(plan.unreadable[1].1.contains("hash"), "{plan:?}");
+    }
+
+    #[test]
+    fn a_prune_keeps_a_stamp_a_live_tree_or_commit_names_and_one_it_cannot_read() {
+        let stamps: BTreeMap<String, Result<Vec<String>, String>> = BTreeMap::from([
+            ("t-live.json".to_owned(), Ok(vec!["h-old".to_owned()])),
+            (
+                "t-moved.json".to_owned(),
+                Ok(vec!["h-old".to_owned(), "h-tip".to_owned()]),
+            ),
+            ("t-dead.json".to_owned(), Ok(vec!["h-old".to_owned()])),
+            ("t-legacy.json".to_owned(), Ok(Vec::new())),
+            ("t-bad.json".to_owned(), Err("parsing it failed".to_owned())),
+        ]);
+        let plan = prune_plan(
+            &BTreeMap::new(),
+            &stamps,
+            &roots_of(&["h-tip"], &["t-live"]),
+        );
+        assert_eq!(plan.stamps, vec!["t-dead.json", "t-legacy.json"]);
+        assert_eq!(
+            plan.unreadable,
+            vec![("t-bad.json".to_owned(), "parsing it failed".to_owned())]
+        );
+        assert!(plan.runs.is_empty());
+    }
+
+    #[test]
+    fn prune_on_a_real_checkout_lists_then_removes_only_what_no_ref_or_worktree_reaches() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("a.txt"), "a\n").unwrap();
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "one"]);
+        let one = git(&root, &["rev-parse", "HEAD"]);
+        let one_tree = git(&root, &["rev-parse", "HEAD^{tree}"]);
+        std::fs::write(root.join("a.txt"), "b\n").unwrap();
+        git(&root, &["commit", "-q", "-am", "two"]);
+        let two = git(&root, &["rev-parse", "HEAD"]);
+        // A lane on its own worktree, detached, so only the worktree's HEAD names it.
+        let lane = d.path().join("lane");
+        git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                lane.to_str().unwrap(),
+                &one,
+            ],
+        );
+        // And a tag on a commit nothing else names.
+        std::fs::write(root.join("a.txt"), "c\n").unwrap();
+        git(&root, &["commit", "-q", "-am", "three"]);
+        let three = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["tag", "-a", "-m", "kept", "kept", &three]);
+        git(&root, &["reset", "-q", "--hard", &two]);
+
+        let live = roots(&root).unwrap();
+        for c in [&one, &two, &three] {
+            assert!(live.heads.contains(c.as_str()), "{c}");
+        }
+        assert!(live.trees.contains(&one_tree));
+
+        let runs_dir = store(&root).unwrap();
+        let stamps_dir = gate_stamp::dir(&root).unwrap();
+        std::fs::create_dir_all(&runs_dir).unwrap();
+        std::fs::create_dir_all(&stamps_dir).unwrap();
+        let write = |p: &Payload| {
+            let bytes = serde_json::to_vec(p).unwrap();
+            let d = digest(&bytes);
+            std::fs::write(runs_dir.join(format!("{d}.json")), bytes).unwrap();
+            d
+        };
+        let parent = run_at("gone-parent", "t-x", None);
+        let d_parent = write(&parent);
+        let d_lane = write(&run_at(&one, "t-y", Some((&d_parent, &parent))));
+        let d_dead = write(&run_at("no-such-commit", "t-z", None));
+        let stamp = |tree: &str, head: &str| {
+            let doc = serde_json::json!({"schema": 2, "tree": tree, "passes": [
+                {"head": head, "gate": "g", "tiers": ["lint"], "scope": null}]});
+            std::fs::write(stamps_dir.join(format!("{tree}.json")), doc.to_string()).unwrap();
+        };
+        let dead_tree = "d".repeat(40);
+        let live_tree = "e".repeat(40);
+        stamp(&dead_tree, "no-such-commit");
+        stamp(&live_tree, &three);
+        let listed = |dir: &Path| names_in(dir).unwrap();
+        let before = (listed(&runs_dir), listed(&stamps_dir));
+
+        let args = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        run(&root, &args(&["prune", "--dry-run"])).unwrap();
+        assert_eq!(
+            (listed(&runs_dir), listed(&stamps_dir)),
+            before,
+            "a dry run removes nothing"
+        );
+        assert!(run(&root, &args(&["prune", "--bogus"])).is_err());
+        assert!(run(&root, &args(&["prune", "--dry-run", "--dry-run"])).is_err());
+        run(&root, &args(&["prune"])).unwrap();
+        let mut want = vec![format!("{d_lane}.json"), format!("{d_parent}.json")];
+        want.sort();
+        assert_eq!(listed(&runs_dir), want, "{d_dead} goes");
+        assert_eq!(listed(&stamps_dir), vec![format!("{live_tree}.json")]);
+        // A missing store is an empty one.
+        assert!(names_in(&root.join("no-such-dir")).unwrap().is_empty());
+        // A store that cannot be listed is an error, never an empty store.
+        assert!(names_in(&root.join("a.txt")).is_err());
+    }
+
+    #[test]
+    fn a_lane_commit_main_does_not_hold_is_live_even_when_no_ref_names_it() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("a.txt"), "a\n").unwrap();
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "old main"]);
+        let old_main = git(&root, &["rev-parse", "HEAD"]);
+        std::fs::write(root.join("a.txt"), "b\n").unwrap();
+        git(&root, &["commit", "-q", "-am", "main"]);
+        // A lane: the gate failed on `gated`, the builder committed the fix on top.
+        let lane = d.path().join("lane");
+        git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "work/x",
+                lane.to_str().unwrap(),
+            ],
+        );
+        std::fs::write(lane.join("l.txt"), "1\n").unwrap();
+        git(&lane, &["add", "-A"]);
+        git(&lane, &["commit", "-q", "-m", "gated"]);
+        let gated = git(&lane, &["rev-parse", "HEAD"]);
+        let gated_tree = git(&lane, &["rev-parse", "HEAD^{tree}"]);
+        std::fs::write(lane.join("l.txt"), "2\n").unwrap();
+        git(&lane, &["commit", "-q", "-am", "fix"]);
+        // A branch that is not a lane, and a lane branch with no worktree, each one past main.
+        git(&root, &["branch", "feature", "main"]);
+        git(&root, &["checkout", "-q", "feature"]);
+        std::fs::write(root.join("f.txt"), "f\n").unwrap();
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "f1"]);
+        let f1 = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["commit", "-q", "--allow-empty", "-m", "f2"]);
+        git(&root, &["checkout", "-q", "main"]);
+        git(&root, &["branch", "work/y", &f1]);
+        git(&root, &["branch", "-f", "feature", "work/y"]);
+
+        let live = roots(&root).unwrap();
+        assert!(live.heads.contains(&gated), "the fix run's parent commit");
+        assert!(live.trees.contains(&gated_tree));
+        assert!(live.heads.contains(&f1), "a work/* tip");
+        assert!(
+            !live.heads.contains(&old_main),
+            "main's own history is never walked"
+        );
+        // Not a repository: git's own words say why.
+        let e = format!("{:#}", roots(d.path()).unwrap_err());
+        assert!(e.contains("not a git repository"), "{e}");
+        // A repository with no `main` walks nothing past its refs, and still reads them.
+        let trunk = d.path().join("trunk");
+        std::fs::create_dir(&trunk).unwrap();
+        git(&trunk, &["init", "-q", "-b", "trunk"]);
+        git(&trunk, &["commit", "-q", "--allow-empty", "-m", "t"]);
+        let t = git(&trunk, &["rev-parse", "HEAD"]);
+        assert!(roots(&trunk).unwrap().heads.contains(&t));
+    }
+
+    #[test]
+    fn a_record_gone_mid_prune_is_skipped_and_a_stamp_store_name_is_strict() {
+        let d = tempfile::tempdir().unwrap();
+        let gone = d.path().join("gone.json");
+        assert_eq!(read_present(&gone).unwrap(), None);
+        assert!(!remove_gone(&gone).unwrap(), "already gone is no error");
+        std::fs::write(&gone, "x").unwrap();
+        assert_eq!(read_present(&gone).unwrap(), Some(b"x".to_vec()));
+        assert!(remove_gone(&gone).unwrap());
+        assert!(!gone.exists());
+        std::fs::write(&gone, "x").unwrap();
+        let shown = gone.display().to_string();
+        assert_eq!(
+            remove_said(&gone, true).unwrap(),
+            format!("gate-run prune: would remove {shown}")
+        );
+        assert!(gone.exists(), "a dry run removes nothing");
+        assert_eq!(
+            remove_said(&gone, false).unwrap(),
+            format!("gate-run prune: removed {shown}")
+        );
+        assert_eq!(
+            remove_said(&gone, false).unwrap(),
+            format!("gate-run prune: {shown} was already gone")
+        );
+        // A directory where a file was is still an error.
+        assert!(read_present(d.path()).is_err());
+        assert!(remove_gone(d.path()).is_err());
+
+        let repo = d.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        let stamps = gate_stamp::dir(&repo).unwrap();
+        assert!(
+            stamp_heads(&repo, &stamps, &format!("{}.json", "a".repeat(40))).is_none(),
+            "a stamp that vanished stays out of the plan"
+        );
+
+        let tree = "b".repeat(40);
+        let names: BTreeMap<String, Result<Vec<String>, String>> =
+            BTreeMap::from([(tree.clone(), Ok(Vec::new()))]);
+        let plan = prune_plan(&BTreeMap::new(), &names, &Roots::default());
+        assert!(plan.stamps.is_empty(), "{plan:?}");
+        assert_eq!(plan.unreadable.len(), 1, "{plan:?}");
+        assert_eq!(plan.unreadable[0].0, tree);
+    }
+
+    #[test]
+    fn accept_holds_a_run_to_the_head_it_was_asked_for() {
+        let (a, b) = ("a".repeat(40), "b".repeat(40));
+        assert!(
+            same_head("d", &a, None).is_ok(),
+            "no --head: the tree alone decides"
+        );
+        assert!(same_head("d", &a, Some(&a)).is_ok());
+        let e = format!("{:#}", same_head("d", &a, Some(&b)).unwrap_err());
+        assert!(e.contains(&a) && e.contains(&b), "{e}");
+    }
+
+    /// `land.py pr --gate-run` lands on this verb with these flags; a rename on one side would
+    /// refuse every fix landing.
+    #[test]
+    fn land_py_accepts_a_chain_by_this_verb() {
+        let root = crate::workspace_root().unwrap();
+        let land = std::fs::read_to_string(root.join(".claude/tools/land.py")).unwrap();
+        assert!(
+            land.contains(r#"GATE_ACCEPT = ["cargo", "xtask", "gate-run", "accept"]"#),
+            "land.py runs another accept command"
+        );
+        for flag in ["\"--run\"", "\"--base\"", "\"--heavy\"", "\"--head\""] {
+            assert!(land.contains(flag), "land.py passes no {flag}");
+        }
+        assert!(
+            land.contains("GATE_RUN_ACCEPT: PASS"),
+            "land.py reads another verdict line"
+        );
+        assert!(
+            USAGE.contains(
+                "accept --run <payload digest> [--base <rev>] [--heavy <tier,...|all>] \
+                 [--head <commit>]"
+            ),
+            "{USAGE}"
+        );
+    }
+
+    /// `land.py` prunes after a reap by this verb; a rename on one side would fail every land.
+    #[test]
+    fn land_py_prunes_by_this_verb() {
+        let root = crate::workspace_root().unwrap();
+        let land = std::fs::read_to_string(root.join(".claude/tools/land.py")).unwrap();
+        assert!(
+            land.contains(r#"GATE_PRUNE = ["cargo", "xtask", "gate-run", "prune"]"#),
+            "land.py runs another prune command"
+        );
+        assert!(USAGE.contains("prune [--dry-run]"), "{USAGE}");
+        let main = std::fs::read_to_string(root.join("xtask/src/main.rs")).unwrap();
+        assert!(
+            main.matches("prune [--dry-run]").count() >= 2,
+            "main.rs's module doc and usage both name the prune verb"
+        );
     }
 }

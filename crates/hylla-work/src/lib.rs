@@ -2458,6 +2458,32 @@ pub struct WorkGraph {
 }
 
 impl WorkGraph {
+    /// Starts or drains adapter reader intervals for an owned measurement.
+    pub fn observe_reads(
+        &self,
+        enabled: bool,
+    ) -> Option<Vec<(std::time::Instant, std::time::Instant)>> {
+        self.file.as_ref().map(|store| store.observe_reads(enabled))
+    }
+
+    /// Reader gate, blocking-pool queue and operation nanoseconds, when observed.
+    #[must_use]
+    pub fn reader_timing(&self) -> Option<(u64, u64, u64)> {
+        self.file.as_ref().map(|store| {
+            let timing = store.read_timing();
+            (timing.gate_ns, timing.queue_ns, timing.operation_ns)
+        })
+    }
+
+    /// Full node payload rows mapped by the owned adapter, including buffered rows.
+    /// `None` means supplied storage has no observer here.
+    #[must_use]
+    pub fn reader_payload_row_count(&self) -> Option<u64> {
+        self.file
+            .as_ref()
+            .map(|store| store.reader_payload_row_count())
+    }
+
     /// Reader high-water aggregate dispatches, not all work SQL. Includes `head`.
     /// `None` means supplied storage has no observer here. Token probes are excluded.
     #[must_use]

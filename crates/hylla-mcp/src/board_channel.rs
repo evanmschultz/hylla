@@ -171,20 +171,83 @@ const STILL_CONNECTED_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// A board-channel failure. Every one ends the serve: a watcher that stopped
 /// quietly would leave the session waiting on items that never arrive.
+///
+/// A person reads each line, so each names its cause once and the way back. A
+/// cause is held, not chained: the CLI prints a chained cause again after the
+/// line, and the way back must stay at its end.
 #[derive(Debug, thiserror::Error)]
 pub enum BoardChannelError {
-    /// Reading or writing `work.db` failed.
-    #[error("board channel could not use work.db: {0}")]
-    Work(#[from] WorkError),
-    /// Reading which columns are the person's alone failed.
-    #[error("board channel could not read the declared columns: {0}")]
-    Settings(#[from] hylla_settings::SettingsError),
-    /// The notification could not be written to the client.
-    #[error("board channel could not send an event: {0}")]
-    Send(#[source] ServiceError),
+    /// Reading or writing `work.db` failed while the session ran.
+    #[error(
+        "board channel could not use work.db: {}; the serve ends so the session can reconnect \
+         (/mcp)",
+        one_line(.0)
+    )]
+    Work(WorkError),
+    /// Reading the board's names or columns from `settings.db` failed while
+    /// the session ran.
+    #[error(
+        "board channel could not read settings.db: {}; the serve ends so the session can \
+         reconnect (/mcp)",
+        one_line(.0)
+    )]
+    Settings(hylla_settings::SettingsError),
+    /// The notification could not be written to the client. A person reads this line, so it names
+    /// the cause once, in plain words, and the way back. The cause is held, not chained, because a
+    /// chained cause is printed again after the line, with the transport's type names.
+    #[error(
+        "board channel could not send an event: {}; the serve ends so the session can reconnect \
+         (/mcp)",
+        plain_cause(.0)
+    )]
+    Send(ServiceError),
     /// The channel is on but this serve holds no work graph to watch.
     #[error("board channel is on, but this serve has no work.db to watch")]
     NoWorkGraph,
+}
+
+impl From<WorkError> for BoardChannelError {
+    fn from(error: WorkError) -> Self {
+        Self::Work(error)
+    }
+}
+
+impl From<hylla_settings::SettingsError> for BoardChannelError {
+    fn from(error: hylla_settings::SettingsError) -> Self {
+        Self::Settings(error)
+    }
+}
+
+/// `cause`'s own words on one line: the serve's error is one stderr line, and a
+/// cause may carry a stored value with line breaks in it.
+pub(crate) fn one_line(cause: &dyn std::fmt::Display) -> String {
+    cause
+        .to_string()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Why a send failed, in words a person reads. A failed write carries the system's own reason;
+/// rmcp's text for it names the transport's Rust types, which tell a person nothing.
+fn plain_cause(error: &ServiceError) -> String {
+    let ServiceError::TransportSend(send) = error else {
+        return error.to_string();
+    };
+    write_cause(&*send.error)
+}
+
+/// Why a write to the client failed: the system's own reason, from the first
+/// [`std::io::Error`] among `error` and its causes.
+pub(crate) fn write_cause(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut cause = Some(error);
+    while let Some(current) = cause {
+        if let Some(io) = current.downcast_ref::<std::io::Error>() {
+            return io.kind().to_string();
+        }
+        cause = current.source();
+    }
+    "the client's connection refused the write".to_owned()
 }
 
 /// One event, ready to send.
@@ -304,7 +367,7 @@ fn due_events(
             if sent.contains(&id) {
                 continue;
             }
-            let item = head.node(&id)?;
+            let item = head.node_ref(&id)?;
             // An entry that says it notifies no one is recorded, never sent.
             if me(item.author.as_str())
                 || !item.to.iter().any(|to| me(to))
@@ -312,7 +375,7 @@ fn due_events(
             {
                 continue;
             }
-            let Some(card_id) = card_of(head, &item)? else {
+            let Some(card_id) = card_of(head, item)? else {
                 continue;
             };
             let card_key = head.key(&card_id)?.to_owned();
@@ -365,7 +428,7 @@ fn due_events(
             };
             events.push(event(
                 head,
-                &item,
+                item,
                 &said,
                 &card,
                 &card_key,
@@ -559,6 +622,9 @@ pub(crate) struct Watcher {
     /// Items this serve handed over: within one session an item goes once.
     sent: HashSet<NodeId>,
     rows_read: usize,
+    view: Option<WorkHead>,
+    #[cfg(test)]
+    stages_us: [u128; 3],
     /// When this session last marked its name as still connected.
     marked: Option<tokio::time::Instant>,
     /// The person's columns as the session's tool list last named them;
@@ -597,6 +663,9 @@ impl Watcher {
             last: None,
             sent: HashSet::new(),
             rows_read: 0,
+            view: None,
+            #[cfg(test)]
+            stages_us: [0; 3],
             marked: None,
             columns: None,
             columns_completed: None,
@@ -699,7 +768,30 @@ impl Watcher {
         {
             self.read_calls.head += 1;
         }
-        let head = self.work.head().await?;
+        let (head, rows_read) = match &self.view {
+            Some(previous) => {
+                #[cfg(test)]
+                let started = std::time::Instant::now();
+                let mut next = previous.clone();
+                #[cfg(test)]
+                {
+                    self.stages_us[0] = started.elapsed().as_micros();
+                }
+                #[cfg(test)]
+                let started = std::time::Instant::now();
+                let read = next.refresh(&self.work, written).await?;
+                #[cfg(test)]
+                {
+                    self.stages_us[1] = started.elapsed().as_micros();
+                }
+                (next, read)
+            }
+            None => {
+                let head = self.work.head_at(written).await?;
+                let read = head.rows_read();
+                (head, read)
+            }
+        };
         #[cfg(test)]
         if self.settings.is_some() {
             self.read_calls.columns += 1;
@@ -716,9 +808,16 @@ impl Watcher {
                 vec![self.channel.author.as_str().to_owned()],
             ),
         };
+        #[cfg(test)]
+        let started = std::time::Instant::now();
         let events = due_events(&head, &self.channel, &names, &self.sent, &private)?;
+        #[cfg(test)]
+        {
+            self.stages_us[2] = started.elapsed().as_micros();
+        }
         self.last = Some(head.at());
-        self.rows_read = head.rows_read();
+        self.rows_read = rows_read;
+        self.view = Some(head);
         self.work_completed = work_token;
         self.eligibility_completed = settings_token;
         Ok(events)
@@ -737,8 +836,9 @@ impl Watcher {
         Ok(())
     }
 
-    /// Polls until the client goes away. A closed transport is the client
-    /// leaving, which ends the serve on its own; every other failure is loud.
+    /// Polls until the transport closes, which the pinned rmcp reports only
+    /// once the session's service loop has ended; the serve then decides how
+    /// the session ended. Every other failure is loud.
     ///
     /// A change to the person's columns is sent as a changed tool list, never
     /// as a message (DL-574 item 5): the tools that take a column name them.
@@ -848,6 +948,37 @@ mod tests {
         )
         .await
         .expect("question")
+    }
+
+    #[test]
+    fn channel_holds_its_name_until_the_last_clone_drops() {
+        let dir = tempfile::tempdir().expect("claim directory");
+        let claim =
+            hylla_settings::claim_board_name(dir.path(), "guard-reader").expect("initial claim");
+        let held = channel(None).holding(claim);
+        let clone = held.clone();
+        assert!(matches!(
+            hylla_settings::claim_board_name(dir.path(), "guard-reader"),
+            Err(hylla_settings::BoardNameClaimError::Taken { .. })
+        ));
+        drop(held);
+        assert!(matches!(
+            hylla_settings::claim_board_name(dir.path(), "guard-reader"),
+            Err(hylla_settings::BoardNameClaimError::Taken { .. })
+        ));
+        drop(clone);
+        let _released = hylla_settings::claim_board_name(dir.path(), "guard-reader")
+            .expect("last channel released claim");
+    }
+
+    #[test]
+    fn speaking_as_replaces_the_receipt_author_and_preserves_the_pin() {
+        let original = channel(Some("guard-card"));
+        let changed = original.clone().speaking_as(author("reviewer"));
+        assert_eq!(changed.author(), &author("reviewer"));
+        assert_eq!(original.author(), &author("orchestrator"));
+        assert_eq!(changed.card(), Some("guard-card"));
+        assert_eq!(changed.poll_interval, original.poll_interval);
     }
 
     fn channel(card: Option<&str>) -> BoardChannel {
@@ -1711,6 +1842,33 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn speaking_as_routes_delivery_and_receipts_to_the_new_author() {
+        let dir = tempfile::tempdir().expect("directory");
+        let work = work(&dir).await;
+        let on = card(&work, "speaker-card", "developer", &[]).await;
+        let said = comment(&work, &on, "speaker-note", "developer", &["reviewer"]).await;
+        let mut watcher = Watcher::start(
+            channel(None).speaking_as(author("reviewer")),
+            Arc::clone(&work),
+            None,
+        );
+        let events = take(&mut watcher).await;
+        assert!(events.iter().any(|event| event.item == said.id));
+        let receipts = work
+            .receipts_of(std::slice::from_ref(&said.id))
+            .await
+            .expect("receipts");
+        let stages: Vec<_> = receipts[&said.id]
+            .iter()
+            .map(|receipt| (receipt.to.clone(), receipt.stage))
+            .collect();
+        assert_eq!(
+            stages,
+            vec![("reviewer".to_owned(), ReceiptStage::Delivered)]
+        );
+    }
+
     /// The person's board changes reach the orchestrator as `board_change`
     /// events (DL-574 item 4); an agent's change and an entry that says it
     /// notifies no one never do; a card leaving the person's own column
@@ -2203,6 +2361,291 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn unchanged_delivery_candidates_are_not_decoded_again() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let on = card(&work, "unrelated", "developer", &[]).await;
+        for n in 0..24 {
+            comment(&work, &on, &format!("old-{n}"), "developer", &[]).await;
+        }
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        assert!(watcher.poll().await.expect("initial").is_empty());
+        let before = watcher.view.as_ref().expect("retained view").decode_count();
+        assert!(before >= 24, "initial decode positive control");
+        work.record_receipt(&on.id, &author("other"), ReceiptStage::Received)
+            .await
+            .expect("receipt");
+        assert!(watcher.poll().await.expect("refresh").is_empty());
+        let after = watcher.view.as_ref().expect("retained view").decode_count();
+        assert_eq!(
+            after, before,
+            "a receipt must not decode unchanged candidate payloads"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_delivery_view_refresh_keeps_its_pin_and_removes_deleted_rows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let on = card(&work, "target", "developer", &["orchestrator"]).await;
+        let mut view = work.head().await.expect("initial view");
+        let first = comment(&work, &on, "first", "developer", &["orchestrator"]).await;
+        let pin = work.high_water().await.expect("pin");
+        let later = comment(&work, &on, "later", "developer", &["orchestrator"]).await;
+        assert!(view.refresh(&work, pin).await.expect("refresh") > 0);
+        assert_eq!(view.at(), pin);
+        assert_eq!(view.node(&first.id).expect("first").body, first.body);
+        assert!(matches!(
+            view.node(&later.id),
+            Err(WorkError::Storage(
+                hylla_storage::StorageError::NodeNotFound { .. }
+            ))
+        ));
+        view.refresh(&work, work.high_water().await.expect("latest"))
+            .await
+            .expect("advance");
+        assert_eq!(view.node(&later.id).expect("later").body, later.body);
+        work.delete_card(&on).await.expect("delete card and thread");
+        view.refresh(&work, work.high_water().await.expect("deletion pin"))
+            .await
+            .expect("deletion");
+        let fresh = work.head().await.expect("fresh reference");
+        assert_eq!(view.rows_read(), fresh.rows_read());
+        for kind in [
+            WorkNodeKind::Card,
+            WorkNodeKind::Comment,
+            WorkNodeKind::Receipt,
+        ] {
+            assert_eq!(view.ids_of(kind), fresh.ids_of(kind));
+        }
+        assert!(view.sources_into(&on.id, WorkEdgeKind::On).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_channel_tick_does_not_load_unaddressed_threads() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let target = card(&work, "target", "developer", &["orchestrator"]).await;
+        let unrelated = card(&work, "unrelated", "developer", &[]).await;
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let events = take(&mut watcher).await;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].item, target.id, "addressed-item positive control");
+        assert!(watcher.poll().await.expect("receipt feedback").is_empty());
+        let mut costs = Vec::new();
+        for batch in 0..2 {
+            for n in 0..24 {
+                comment(
+                    &work,
+                    &unrelated,
+                    &format!("unaddressed-{batch}-{n}"),
+                    "developer",
+                    &[],
+                )
+                .await;
+            }
+            assert!(watcher.poll().await.expect("unaddressed write").is_empty());
+            costs.push(watcher.rows_read());
+        }
+        assert_eq!(
+            costs[1], costs[0],
+            "equal-size delivery deltas must not reload retained thread history"
+        );
+    }
+
+    #[tokio::test]
+    async fn single_card_read_does_not_map_unrelated_thread_payloads() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let writer = work(&dir).await;
+        let target = card(&writer, "target", "developer", &[]).await;
+        comment(&writer, &target, "target-comment", "developer", &[]).await;
+        let unrelated = card(&writer, "unrelated", "developer", &[]).await;
+        let reader = work(&dir).await;
+        let corpus = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .expect("corpus");
+        let server = crate::HyllaServer::new(crate::ScopeBinding::unrestricted(), Arc::new(corpus))
+            .with_notify(hylla_config::NotifyConfig::Disabled)
+            .with_work(Arc::into_inner(work(&dir).await).expect("sole handle"));
+        let before = reader.reader_payload_row_count().expect("owned observer");
+        let head = reader.head().await.expect("whole-head positive control");
+        assert!(reader.reader_payload_row_count().expect("observer") > before);
+        assert!(head.node(&target.id).is_ok());
+        let measure = || async {
+            let work = server.work.as_ref().expect("work");
+            let before = work.reader_payload_row_count().expect("observer");
+            let dto = server
+                .run_card_get(crate::tools::card::CardGetParams {
+                    card_id: "target".to_owned(),
+                    include_threads: None,
+                })
+                .await
+                .expect("target read");
+            assert_eq!(dto.comments.len(), 1, "target thread is retained");
+            work.reader_payload_row_count().expect("observer") - before
+        };
+        let baseline = measure().await;
+        for n in 0..24 {
+            comment(
+                &writer,
+                &unrelated,
+                &format!("unrelated-{n}"),
+                "developer",
+                &[],
+            )
+            .await;
+        }
+        let grown = measure().await;
+        assert_eq!(
+            grown, baseline,
+            "unrelated thread growth must not map more full payload rows"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "explicit throwaway board measurement"]
+    async fn measure_board_read_amplification() {
+        let sizes: Vec<usize> = std::env::var("HYLLA_MEASURE_BOARD_SIZES")
+            .expect("HYLLA_MEASURE_BOARD_SIZES")
+            .split(',')
+            .map(|n| n.parse().expect("card count"))
+            .collect();
+        let history: usize = std::env::var("HYLLA_MEASURE_BOARD_THREADS")
+            .expect("HYLLA_MEASURE_BOARD_THREADS")
+            .parse()
+            .expect("thread count per card");
+        let mixed = std::env::var("HYLLA_MEASURE_BOARD_MIXED").is_ok();
+        for size in sizes {
+            assert!(size > 0, "fixture needs a target card");
+            let dir = tempfile::tempdir().expect("tempdir");
+            let writer = work(&dir).await;
+            let settings = polling_settings(&dir).await;
+            let control = hylla_work::Board::new(&writer, &settings);
+            let mut target = None;
+            for n in 0..size {
+                let mut on = card(&writer, &format!("card-{n}"), "developer", &[]).await;
+                let entries = if mixed { 10 + n % 31 } else { history };
+                for entry in 0..entries {
+                    comment(&writer, &on, &format!("old-{n}-{entry}"), "developer", &[]).await;
+                }
+                if mixed && n % 2 == 0 {
+                    on = control
+                        .archive(&on, &author("developer"), true)
+                        .await
+                        .expect("archive");
+                }
+                target = Some(on);
+            }
+            let target = target.expect("target");
+            for readers in [1, 8, 20] {
+                let mut watchers = Vec::new();
+                for _ in 0..readers {
+                    watchers.push(Watcher::start(channel(None), work(&dir).await, None));
+                }
+                let corpus = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+                    .await
+                    .expect("corpus");
+                let server =
+                    crate::HyllaServer::new(crate::ScopeBinding::unrestricted(), Arc::new(corpus))
+                        .with_notify(hylla_config::NotifyConfig::Disabled)
+                        .with_work(Arc::into_inner(work(&dir).await).expect("sole work handle"));
+                let start = std::time::Instant::now();
+                let card_read = server
+                    .run_card_get(crate::tools::card::CardGetParams {
+                        card_id: format!("card-{}", size - 1),
+                        include_threads: None,
+                    })
+                    .await
+                    .expect("single card");
+                let card_us = start.elapsed().as_micros();
+                std::hint::black_box(card_read);
+                let start = std::time::Instant::now();
+                let head = writer.head().await.expect("head");
+                let head_us = start.elapsed().as_micros();
+                let rows = head.rows_read();
+                drop(head);
+                for phase in ["initial", "receipt", "comment"] {
+                    if phase == "receipt" {
+                        writer
+                            .record_receipt(
+                                &target.id,
+                                &author(&format!("receipt-{readers}")),
+                                ReceiptStage::Received,
+                            )
+                            .await
+                            .expect("receipt");
+                    } else if phase == "comment" {
+                        comment(
+                            &writer,
+                            &target,
+                            &format!("new-{readers}"),
+                            "developer",
+                            &["orchestrator"],
+                        )
+                        .await;
+                    }
+                    let start = std::time::Instant::now();
+                    let mut joins = tokio::task::JoinSet::new();
+                    for mut watcher in watchers.drain(..) {
+                        watcher.work.observe_reads(true).expect("owned reader");
+                        joins.spawn(async move {
+                            let before = watcher.work.reader_timing().expect("file timing");
+                            let start = std::time::Instant::now();
+                            let events = watcher.poll().await.expect("poll");
+                            let elapsed = start.elapsed().as_micros();
+                            let after = watcher.work.reader_timing().expect("file timing");
+                            let timing =
+                                (after.0 - before.0, after.1 - before.1, after.2 - before.2);
+                            (watcher, elapsed, events.len(), timing)
+                        });
+                    }
+                    let mut samples = Vec::new();
+                    let mut boundaries = Vec::new();
+                    while let Some(result) = joins.join_next().await {
+                        let (watcher, elapsed, events, timing) = result.expect("reader task");
+                        let intervals: Vec<_> = watcher
+                            .work
+                            .observe_reads(false)
+                            .expect("owned reader")
+                            .into_iter()
+                            .map(|(begin, end)| {
+                                (
+                                    begin.duration_since(start).as_nanos(),
+                                    end.duration_since(start).as_nanos(),
+                                )
+                            })
+                            .collect();
+                        for &(begin, end) in &intervals {
+                            boundaries.push((begin, 1_i32));
+                            boundaries.push((end, -1_i32));
+                        }
+                        samples.push(serde_json::json!({"operation_count": intervals.len(), "server_us": elapsed, "rows": watcher.rows_read(), "events": events,
+                            "copy_us": watcher.stages_us[0], "refresh_wall_us": watcher.stages_us[1], "candidate_scan_us": watcher.stages_us[2],
+                            "gate_ns": timing.0, "blocking_queue_ns": timing.1, "sql_operation_ns": timing.2}));
+                        watchers.push(watcher);
+                    }
+                    boundaries.sort();
+                    let mut active = 0_i32;
+                    let mut max_overlap = 0_i32;
+                    for (_, change) in boundaries {
+                        active += change;
+                        max_overlap = max_overlap.max(active);
+                    }
+                    eprintln!(
+                        "BOARD_MEASURE {}",
+                        serde_json::json!({
+                            "cards": size, "threads_per_card": history, "mixed": mixed, "readers": readers,
+                            "phase": phase, "head_us": head_us, "head_rows": rows, "single_card_us": card_us,
+                            "batch_us": start.elapsed().as_micros(), "max_overlapping_operations": max_overlap, "samples": samples,
+                            "transport": "none; separate real work handles, not stdio serves"
+                        })
+                    );
+                }
+            }
+        }
+    }
+
     /// How many rows one look at the board reads, at n, 2n and 4n items.
     /// Shown, never gated on.
     #[tokio::test]
@@ -2227,5 +2670,101 @@ mod tests {
             take(&mut watcher).await;
             eprintln!("BOARD_SCAN items={n} rows_read={}", watcher.rows_read());
         }
+    }
+
+    fn failed_send(error: Box<dyn std::error::Error + Send + Sync>) -> BoardChannelError {
+        BoardChannelError::Send(ServiceError::TransportSend(
+            rmcp::transport::DynamicTransportError::from_parts(
+                "rmcp::transport::async_rw::AsyncRwTransport<Stdin, Stdout>",
+                std::any::TypeId::of::<()>(),
+                error,
+            ),
+        ))
+    }
+
+    /// A failed `work.db` or `settings.db` read leaves one line: the cause's own words once, its
+    /// line breaks folded, nothing chained after it, and the way back at the end.
+    #[test]
+    fn a_failed_db_says_its_cause_once_on_one_line() {
+        let hint = "; the serve ends so the session can reconnect (/mcp)";
+        let work = BoardChannelError::from(WorkError::BadNotice {
+            reason: "first line\n   second\tline ".to_owned(),
+        });
+        assert_eq!(
+            work.to_string(),
+            format!(
+                "board channel could not use work.db: bell notice refused: first line second \
+                 line{hint}"
+            )
+        );
+        assert!(
+            std::error::Error::source(&work).is_none(),
+            "a chained cause prints again"
+        );
+        assert!(matches!(
+            work,
+            BoardChannelError::Work(WorkError::BadNotice { .. })
+        ));
+
+        let settings = BoardChannelError::from(hylla_settings::SettingsError::CorruptRow(
+            "settings `board.aliases`:\ninvalid".to_owned(),
+        ));
+        assert_eq!(
+            settings.to_string(),
+            format!(
+                "board channel could not read settings.db: stored row failed to reconstruct a \
+                 valid value: settings `board.aliases`: invalid{hint}"
+            )
+        );
+        assert!(
+            std::error::Error::source(&settings).is_none(),
+            "a chained cause prints again"
+        );
+        assert!(matches!(
+            settings,
+            BoardChannelError::Settings(hylla_settings::SettingsError::CorruptRow(_))
+        ));
+    }
+
+    /// The line a failed send leaves names the system's reason once, wherever in the transport's
+    /// error it sits, never the transport's type names, and ends with the way back.
+    #[test]
+    fn a_failed_send_says_its_cause_once_in_plain_words() {
+        #[derive(Debug, thiserror::Error)]
+        #[error("codec::Error<io>: {0}")]
+        struct Wrapped(#[source] std::io::Error);
+
+        let hint = "; the serve ends so the session can reconnect (/mcp)";
+        let bare = failed_send(Box::new(std::io::Error::from(
+            std::io::ErrorKind::BrokenPipe,
+        )));
+        assert_eq!(
+            bare.to_string(),
+            format!("board channel could not send an event: broken pipe{hint}")
+        );
+        assert!(
+            std::error::Error::source(&bare).is_none(),
+            "a chained cause prints again"
+        );
+        let wrapped = failed_send(Box::new(Wrapped(std::io::Error::from(
+            std::io::ErrorKind::ConnectionReset,
+        ))));
+        assert_eq!(
+            wrapped.to_string(),
+            format!("board channel could not send an event: connection reset{hint}")
+        );
+        let opaque = failed_send("rmcp::Opaque<T>".into());
+        assert_eq!(
+            opaque.to_string(),
+            format!(
+                "board channel could not send an event: the client's connection refused the \
+                 write{hint}"
+            )
+        );
+        let other = BoardChannelError::Send(ServiceError::UnexpectedResponse);
+        assert_eq!(
+            other.to_string(),
+            format!("board channel could not send an event: Unexpected response type{hint}")
+        );
     }
 }

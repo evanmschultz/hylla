@@ -286,6 +286,7 @@ export const TerminalPane = memo(
               ref={containerRef}
               className="absolute inset-0 z-0"
               style={ended ? NO_SHELL_GRID : undefined}
+              inert={ended}
               onMouseDown={(e) => {
                 downYRef.current = e.clientY;
               }}
@@ -357,6 +358,7 @@ export const TerminalPane = memo(
               ref={containerRef}
               className="w-full"
               style={{ height: HELD_GRID_HEIGHT }}
+              inert={ended}
             />
           </div>
           {/* Who has control is said only of a live screen: one that is not
@@ -403,6 +405,7 @@ export const TerminalPane = memo(
               ref={containerRef}
               className="w-full"
               style={{ height: HELD_GRID_HEIGHT }}
+              inert={ended}
             />
           </div>
         ) : (
@@ -412,6 +415,11 @@ export const TerminalPane = memo(
               ref={containerRef}
               className="h-full w-full"
               style={ended ? NO_SHELL_GRID : undefined}
+              // Under a cover the grid's own input is out of reach: the
+              // terminal keeps Tab, so a keyboard would never leave it for
+              // the cover's way on, and a screen reader would find an input
+              // nobody sees.
+              inert={ended}
             />
           </TerminalClipboardMenu>
         )}

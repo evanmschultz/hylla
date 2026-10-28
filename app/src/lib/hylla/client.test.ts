@@ -109,11 +109,11 @@ describe("serde wire-shape fidelity", () => {
  * cast into a bogus union member (DL-27 F2); a stored row is never "unknown".
  */
 describe("trust decision check", () => {
-  it.each(["trusted", "denied", "unknown"])("takes %p", (token) => {
+  it.each(["trusted", "denied", "unknown"])("takes %j", (token) => {
     expect(wireChecks.trustDecision(token)).toBe(token);
   });
 
-  it.each(["bogus", null, 1, ""])("refuses %p as a decode error", (token) => {
+  it.each(["bogus", null, 1, ""])("refuses %j as a decode error", (token) => {
     expect(thrown(() => wireChecks.trustDecision(token)).kind).toBe("decode");
   });
 
@@ -158,7 +158,7 @@ describe("workflow event page check", () => {
     null,
     7,
     "",
-  ])("refuses an unusable name (%p) as a decode error", (name) => {
+  ])("refuses an unusable name (%j) as a decode error", (name) => {
     expect(thrown(() => wireChecks.workflowEventPage(page(name))).kind).toBe(
       "decode",
     );
@@ -174,7 +174,7 @@ describe("list check", () => {
     expect(wireChecks.list("model settings", [1])).toEqual([1]);
   });
 
-  it.each([null, {}, "[]"])("refuses %p naming the read", (raw) => {
+  it.each([null, {}, "[]"])("refuses %j naming the read", (raw) => {
     const err = thrown(() => wireChecks.list("model settings", raw));
     expect(err.kind).toBe("decode");
     expect(err.message).toContain("model settings came back as");
@@ -206,7 +206,7 @@ describe("harness profile check", () => {
       updated_at: 0,
     }) as HarnessProfile;
 
-  it.each(["subscription", "api_key", "none"])("takes %p", (mode) => {
+  it.each(["subscription", "api_key", "none"])("takes %j", (mode) => {
     expect(wireChecks.harnessProfile(row(mode)).api_auth_mode).toBe(mode);
   });
 
@@ -287,7 +287,7 @@ describe("graph token checks", () => {
     "contains",
     "depends_on",
     "defines_value_of",
-  ])("takes the edge family %p", (family) => {
+  ])("takes the edge family %j", (family) => {
     const slim = { from: "a", to: "b", edge_family: family } as GraphViewEdge;
     expect(wireChecks.graphViewEdge(slim).edge_family).toBe(family);
     expect(wireChecks.edge(edge({ edge_family: family })).edge_family).toBe(
@@ -305,7 +305,7 @@ describe("graph token checks", () => {
     "EXTRACTED",
     "INFERRED",
     "AMBIGUOUS",
-  ])("takes the confidence tier %p", (tier) => {
+  ])("takes the confidence tier %j", (tier) => {
     expect(
       wireChecks.edge(edge({ confidence_tier: tier })).confidence_tier,
     ).toBe(tier);
@@ -321,7 +321,7 @@ describe("graph token checks", () => {
   it.each([
     "enriched",
     "enrichment_ineligible",
-  ])("takes the enrichment status %p", (status) => {
+  ])("takes the enrichment status %j", (status) => {
     const base = node();
     const checked = wireChecks.node({
       ...base,
