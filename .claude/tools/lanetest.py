@@ -427,16 +427,17 @@ def executable(pid):
 
     WHY not `ps -o comm=`: that is the name the process gives itself (argv[0]), which any process
     can set to a path inside a build dir, or away from one, and a relative one would resolve
-    against our own folder."""
-    try:
-        result = subprocess.run([LSOF, "-a", "-p", str(pid), "-d", "txt", "-Fn"],
-                                capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise LaneTestError(f"cannot read what pid {pid} runs: {LSOF}: {e}") from None
-    if result.returncode not in (0, 1) or (result.returncode == 1 and result.stderr.strip()):
-        raise LaneTestError(f"cannot read what pid {pid} runs: {result.stderr.strip()}")
+    against our own folder.
+    WHY an answer that is not lsof's `-Fn` record of `pid` (`fn_record_failure`) is a
+    LaneTestError naming lsof: a path read out of another pid's record, or out of garbage, inside
+    a build dir makes the process a TERM target; and a NUL in a path would raise a ValueError no
+    caller keeps."""
+    result, why = lsof_run([LSOF, "-a", "-p", str(pid), "-d", "txt", "-Fn"])
+    why = why or lsof_failure(result) or fn_record_failure(result.stdout, pid)
+    if why:
+        raise LaneTestError(f"cannot read what pid {pid} runs: {LSOF}: {why}")
     # The program comes first among the text rows, before the libraries it maps.
-    for line in result.stdout.splitlines():
+    for line in lsof_lines(result.stdout):
         if line.startswith("n/"):
             return os.path.realpath(line[1:])
     return None
@@ -605,7 +606,8 @@ def orphans(root=None, repo=None, lsof=None, execute=False):
 
     WHY: `release` clears Library state only for a job whose test dir it minted, so state from a
     job whose dir is gone, or was never minted, can never be cleared there. Every undecidable case
-    keeps: an unreadable lane listing raises, no lsof snapshot keeps all. Ownership and the test dir
+    keeps: an unreadable lane listing raises; no lsof snapshot, or one that is not lsof's listing
+    (`listing_text_failure`), keeps all. Ownership and the test dir
     are asked again at the delete.
     """
     root = reap._root(root)
@@ -616,7 +618,7 @@ def orphans(root=None, repo=None, lsof=None, execute=False):
     if not entries:
         return report
     text = (lsof or reap.lsof_snapshot)()
-    listed = bool(text) and any(line.startswith("p") for line in text.splitlines())
+    listed = listing_text_failure(text, "n") is None
     for ident, paths in sorted(entries.items()):
         job = ORPHAN_ID.fullmatch(ident).group(1)
         slot = SLOT_TAIL.fullmatch(job)
@@ -771,15 +773,22 @@ def stop_role(job, role, root=None):
 
 
 def _holders(text, path):
-    """The pids an `lsof -Fn` listing shows holding an open file or cwd at or inside `path`."""
+    """The pids an `lsof -Fn` listing shows holding an open file or cwd at or inside `path`.
+
+    WHY text that is not lsof's listing (`listing_text_failure`) is a LaneTestError, never an
+    empty set: read as one, garbage hides a holder, and "no holder" lets a caller delete what is
+    in use."""
+    why = listing_text_failure(text, "n")
+    if why:
+        raise LaneTestError(f"not an lsof -Fn listing of every open file: {why}")
     real = os.path.realpath(path)
     roots = [real] + ([real[len("/private"):]] if real.startswith("/private/") else [])
     pids, pid = set(), None
-    for line in (text or "").splitlines():
+    for line in lsof_lines(text):
         if line.startswith("p"):
-            pid = int(line[1:]) if line[1:].isdigit() else None
-        elif line.startswith("n") and pid is not None \
-                and any(line[1:] == r or line[1:].startswith(r + os.sep) for r in roots):
+            pid = int(line[1:])
+        elif line.startswith("n") and any(line[1:] == r or line[1:].startswith(r + os.sep)
+                                          for r in roots):
             pids.add(pid)
     return pids
 
@@ -835,7 +844,17 @@ def _stop_strays(job, path, root, text, report, dry_run, skip=()):
     """
     builds = _lane_build_dirs(job, root) + [os.path.realpath(path)]
     signalled = 0
-    for pid in sorted(_holders(text, path) - set(skip)):
+    if text is None:
+        # No snapshot was taken (`reap.lsof_snapshot`): nothing is judged, and the held check
+        # that follows keeps the dir.
+        return signalled
+    try:
+        holders = _holders(text, path)
+    except LaneTestError as e:
+        # A snapshot that is not lsof's proves no holder ours, and fails the pass that read it.
+        report["failed"].append((path, f"strays not judged: {e}"))
+        return signalled
+    for pid in sorted(holders - set(skip)):
         now = identity(pid) if pid > 1 and pid != os.getpid() else None
         if now is None:
             continue
@@ -939,10 +958,9 @@ def lease_holders(lock):
     WHY a read that cannot say raises LaneTestError, never returns []: [] is "no holder", and a
     live holder read as none is the lease said ended. The orphan pass then judges nothing of
     that slot and names the failure, as it does for a refused claim."""
-    try:
-        result = subprocess.run([LSOF, "-t", lock], capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise LaneTestError(f"cannot list the holders of {lock}: {LSOF}: {e}") from None
+    result, why = lsof_run([LSOF, "-t", lock])
+    if why:
+        raise LaneTestError(f"cannot list the holders of {lock}: {LSOF}: {why}")
     pids, why = lsof_pids(result)
     if why:
         raise LaneTestError(f"cannot list the holders of {lock}: {LSOF}: {why}")
@@ -1183,11 +1201,9 @@ def _holds_a_lease(pid):
     """Whether `pid` holds any run slot's lock file open. An `lsof` that cannot say, or whose
     answer is not one `-Fn` record of `pid` (`fn_record_failure`), is a LaneTestError naming
     lsof, never a guess either way."""
-    try:
-        result = subprocess.run([LSOF, "-a", "-p", str(pid), "-Fn"], capture_output=True,
-                                text=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise LaneTestError(f"cannot list the files of pid {pid}: {LSOF}: {e}") from None
+    result, why = lsof_run([LSOF, "-a", "-p", str(pid), "-Fn"])
+    if why:
+        raise LaneTestError(f"cannot list the files of pid {pid}: {LSOF}: {why}")
     why = lsof_failure(result)
     if why:
         raise LaneTestError(f"cannot list the files of pid {pid}: {LSOF}: {why}")
@@ -1195,12 +1211,7 @@ def _holds_a_lease(pid):
     if why:
         raise LaneTestError(f"cannot list the files of pid {pid}: {LSOF}: {why}")
     return any(line.startswith("n") and "/.hylla-run-slot-" in line
-               for line in result.stdout.splitlines())
-
-
-# The tags `lsof -Fn` writes after a process's `p<pid>` line: each file's descriptor (always
-# selected) and its name (lsof(8), OUTPUT FOR OTHER PROGRAMS; seen on a real run).
-FN_FILE_TAGS = frozenset("fn")
+               for line in lsof_lines(result.stdout))
 
 
 def fn_record_failure(text, pid):
@@ -1210,22 +1221,50 @@ def fn_record_failure(text, pid):
     WHY the whole record is checked: a reader that only looks for a lease line reads garbage, a
     `-t` pid list or another process's record as "holds no lease", and that makes the process a
     TERM target; and a lease line after garbage is not lsof's word either."""
-    lines = text.splitlines()
+    lines = lsof_lines(text)
     if not lines:
         return None
     if lines[0] != f"p{pid}":
         return f"output is not an -Fn record of pid {pid}: {text.strip()[:120]!r}"
-    bad = [ln for ln in lines[1:] if ln[:1] not in FN_FILE_TAGS]
-    if bad:
-        return f"output is not an -Fn record of pid {pid}: line {bad[0][:60]!r}"
+    second = next((ln for ln in lines[1:] if ln[:1] == "p"), None)
+    if second is not None:
+        return f"output is not an -Fn record of pid {pid}: a second process {second[:60]!r}"
+    why = records_failure(text, "n")
+    if why:
+        return f"output is not an -Fn record of pid {pid}: {why}"
     return None
 
 
+def lsof_run(argv, timeout=10):
+    """(result, None) from a finished `lsof` run, or (None, why) when it could not start, did not
+    end within `timeout`, or wrote bytes that are not UTF-8. Every lsof reader runs through it,
+    so each one turns all three into its own fail-loud error.
+
+    WHY bytes that do not decode are a failed read: lsof prints a byte it cannot show as an
+    escape, so they are not its answer; and a UnicodeDecodeError is no LaneTestError, so a
+    reader's caller would lose its whole pass to it, not one read. WHY UTF-8 named, not the
+    locale's: the same answer must read the same in every shell.
+    WHY bytes decoded here, never text mode: text mode turns every "\\r" and "\\r\\n" into
+    "\\n", so a raw CR, which lsof never writes (it escapes one in a name), would end a line
+    before any reader's rule could see it, and a name ending in "<CR>p<pid>" would forge a
+    process line."""
+    try:
+        done = subprocess.run(argv, capture_output=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, str(e)
+    try:
+        stdout, stderr = done.stdout.decode("utf-8"), done.stderr.decode("utf-8")
+    except UnicodeDecodeError as e:
+        return None, f"output is not UTF-8: {e}"
+    return subprocess.CompletedProcess(done.args, done.returncode, stdout, stderr), None
+
+
 def lsof_failure(result):
-    """Why a finished `lsof` run failed, or None. Every reader of a run slot's lease uses it,
-    then refuses an answer not of the form it asked for: `_holds_a_lease` through
-    `fn_record_failure`, `lease_holders` and `lanes.queue_holder` through `lsof_pids`. So no two
-    of them disagree on whether a holder is known, and none takes a garbled answer for one.
+    """Why a finished `lsof` run failed, or None. Every lsof reader uses it, then refuses an
+    answer not of the form it asked for: `_holds_a_lease` and `lanes.held_settings` through
+    `fn_record_failure`; `lease_holders`, `lanes.queue_holder` and `lanes.port_listener` through
+    `lsof_pids`; `land.lane_processes` through its whole-listing check. So no two of them
+    disagree on whether a holder is known, and none takes a garbled answer for one.
 
     WHY exit 1 with stderr fails: exit 1 with nothing on stderr is lsof's "nothing listed";
     with a message, lsof could not look, and "nothing listed" would be a guess.
@@ -1241,21 +1280,122 @@ def lsof_failure(result):
 PID_WORD = re.compile(r"[1-9][0-9]*")
 
 
+def lsof_lines(text):
+    """lsof's answer as its lines: `text` split at each "\\n" and nowhere else; the "\\n" that
+    ends the last line starts no line of its own. Every lsof reader splits through it.
+
+    WHY "\\n" alone, never str.splitlines: lsof ends a line only with "\\n", and prints U+2028
+    and U+2029 raw inside a file name. A reader that also breaks there reads the rest of such a
+    name as a line of its own, so a file named "x<U+2028>p<pid>" forges a process line and hides
+    a holder or a writer."""
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def cut_failure(text):
+    """Why `text`, lsof's answer, was cut short, or None. WHY a missing final "\\n" fails: lsof
+    ends every line it writes with one, so an answer without it is not whole."""
+    if text and not text.endswith("\n"):
+        return f"its last line {lsof_lines(text)[-1][:60]!r} has no newline: the answer was cut"
+    return None
+
+
+# lsof's access-mode field (`-Fa`): ' ' (neither read nor write), r, w or u (both); lsof(8),
+# OUTPUT FOR OTHER PROGRAMS, and every file of a real whole-system `-Fpfan` listing.
+ACCESS_MODES = frozenset(" rwu")
+
+# The `-F` flag each reader asks lsof with, by the file fields that flag gives: so a refusal
+# names the answer it was asked for.
+FIELD_FLAGS = {"an": "-Fpfan", "n": "-Fn"}
+
+
+def records_failure(text, file_tags):
+    """Why `text` is not a run of lsof `-F` process records, or None (no lines is None). Each
+    record is a `p<pid>` line, then its files: an `f` line followed by exactly one line of each
+    tag in `file_tags`, in that order (`-Fpfan` gives "an", `-Fn` gives "n"). An `a` line holds
+    one of ACCESS_MODES. Lines are split by `lsof_lines`, and a cut answer fails (`cut_failure`).
+
+    WHY each field exactly once, in order: lsof writes them so for every file it lists, so a
+    missing, repeated, moved or blank field is not its answer; a reader that keeps the last mode
+    or name it saw would read a garbled file as "not a writer" or a second name as the file's.
+    WHY a NUL fails: lsof prints a byte it cannot show as an escape, and no path holds one.
+    WHY a raw CR fails: lsof escapes a CR in a name and ends each line with "\\n" alone, so a raw
+    one is not its word, and a reader that took it for a line end would read a forged line."""
+    shape = FIELD_FLAGS[file_tags]
+    if "\0" in text:
+        return f"output is not an {shape} listing: it holds a NUL byte"
+    if "\r" in text:
+        return f"output is not an {shape} listing: it holds a raw CR"
+    why = cut_failure(text)
+    if why:
+        return f"output is not an {shape} listing: {why}"
+    in_process, owed = False, ""
+    for line in lsof_lines(text):
+        tag, value = line[:1], line[1:]
+        if owed:
+            if tag != owed[0] or (tag == "a" and value not in ACCESS_MODES):
+                return (f"output is not an {shape} listing: line {line[:60]!r} where its file "
+                        f"owes a valid {owed[0]} line")
+            owed = owed[1:]
+        elif tag == "p" and PID_WORD.fullmatch(value):
+            in_process = True
+        elif tag == "f" and in_process:
+            owed = file_tags
+        else:
+            return f"output is not an {shape} listing: line {line[:60]!r}"
+    if owed:
+        return f"output is not an {shape} listing: its last file has no {owed[0]} line"
+    return None
+
+
+def listing_text_failure(text, file_tags):
+    """Why `text`, passed in as lsof's listing of every open file, is not one, or None: no text
+    or no process record (lsof always lists at least itself), or `records_failure`. The readers
+    of a snapshot a caller passes in (`_holders`, `orphans`, `reap._held_paths`) apply it, so a
+    caller's text meets the rule lsof's own answer meets in `listing_failure`."""
+    if not text or not any(line.startswith("p") for line in lsof_lines(text)):
+        return "no process listed: lsof's listing of every open file lists at least lsof"
+    return records_failure(text, file_tags)
+
+
+def listing_failure(result, file_tags):
+    """Why `result` is not lsof's `-F` listing of every open file, or None: lsof's exit, then
+    `records_failure` (`land.lane_processes` asks `-Fpfan`, so "an"; `reap.lsof_snapshot` asks
+    `-Fn`, so "n").
+
+    WHY lsof's exit is read by `lsof_failure` and then any exit but 0 fails: with no search term
+    lsof always lists at least itself, so exit 1 is an error it met, never "nothing listed".
+    WHY every line is checked: a reader that skips lines it does not know reads garbage as
+    "nothing open there", and its caller then deletes or deregisters what is still in use."""
+    why = lsof_failure(result)
+    if why:
+        return why
+    if result.returncode != 0:
+        return f"exit {result.returncode} listing every open file: an error lsof did not explain"
+    return records_failure(result.stdout, file_tags)
+
+
 def lsof_pids(result):
     """(pids, None) from a finished `lsof -t` run, sorted, or (None, why) when it failed
     (`lsof_failure`) or its output is not a pid list. Exit 1 with no stderr is ([], None): no
     holder.
 
-    WHY every word must be a positive pid: `-t` prints only pids, so anything else, a 0
-    included, means the output is not lsof's answer. Reading only the words that look like pids
-    would turn garbage into "no holder", or a pid plus garbage into that pid alone."""
+    WHY every line must be one positive pid: `-t` prints only pids, one a line, so anything
+    else, a 0 or two pids on one line included, means the output is not lsof's answer. Reading
+    only the words that look like pids would turn garbage into "no holder", or a pid plus
+    garbage into that pid alone."""
     why = lsof_failure(result)
     if why:
         return None, why
-    words = result.stdout.split()
-    if not all(PID_WORD.fullmatch(w) for w in words):
+    lines = lsof_lines(result.stdout)
+    if not all(PID_WORD.fullmatch(w) for w in lines):
         return None, f"output is not a pid list: {result.stdout.strip()[:120]!r}"
-    return sorted({int(w) for w in words}), None
+    why = cut_failure(result.stdout)
+    if why:
+        return None, f"output is not a pid list: {why}"
+    return sorted({int(w) for w in lines}), None
 
 
 def _end_leftovers(job, root, report, dry_run, orphans):
@@ -1322,11 +1462,15 @@ def _release_sims(job, report, dry_run, sim_runner):
 
 
 def _without_pid(text, pid):
-    """An `lsof -Fn` listing with every line of process `pid` left out."""
-    if text is None:
-        return None
+    """An `lsof -Fn` listing with every line of process `pid` left out. Text that is not a
+    listing (`listing_text_failure`) is returned whole, so the reader it goes to refuses it.
+
+    WHY the whole text is checked before a record is dropped: garbage inside the dropped record
+    would otherwise never reach a check, and garbage is no listing wherever it sits."""
+    if text is None or listing_text_failure(text, "n"):
+        return text
     out, skip = [], False
-    for line in text.splitlines():
+    for line in lsof_lines(text):
         if line.startswith("p"):
             skip = line[1:] == str(pid)
         if not skip:

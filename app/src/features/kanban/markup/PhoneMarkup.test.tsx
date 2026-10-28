@@ -111,6 +111,8 @@ function card(files: KanbanAttachment[]): KanbanFreeCard {
     questions: [],
     outcomes: [],
     attachments: files,
+    // A reply starts with the card's own recipients.
+    to: [...DEFAULT_TO],
   };
 }
 

@@ -23,6 +23,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DraftBoard } from "./boardDraft.test-support";
 import { KanbanCardDetail, parentChoices } from "./KanbanCardDetail";
 
 await vi.hoisted(async () => {
@@ -41,8 +42,13 @@ beforeEach(() => {
   sent = [];
   desktop = {};
   mockWindows("main");
+  // The box's draft, kept as the desktop keeps it, is no card change: kept
+  // apart from what the card sent.
+  const drafts = new DraftBoard().answers();
   mockIPC(
     (cmd, args) => {
+      const draft = drafts[cmd];
+      if (draft !== undefined) return draft(args as Record<string, unknown>);
       sent.push({ cmd, args });
       const answer = desktop[cmd];
       if (answer === undefined) throw `the test's desktop has no ${cmd}`;

@@ -8,6 +8,7 @@
  * calls against the real `/rpc` (`app/src-tauri/src/modules/remote/link_contract.rs`).
  */
 
+import { DraftBoard } from "@/features/kanban/boardDraft.test-support";
 import { FakeNativeLink } from "./nativeLinkFake.test-support";
 import {
   type DesktopFrame,
@@ -63,6 +64,8 @@ export class FakeDesktop {
    * commands over `/rpc` are proven in `src-tauri/src/modules/remote/rpc.rs`.
    */
   bell: Record<string, unknown>[] = [];
+  /** The person's comment and answer drafts, empty at first. */
+  readonly drafts = new DraftBoard();
   /**
    * When set, `hylla_bell_list` refuses with these words, as `list` in
    * `src-tauri/src/bell.rs` does when `work.db` cannot be read.
@@ -265,6 +268,18 @@ export class FakeDesktop {
       // `cmd_push.rs`: the desktop keeps the token and answers nothing more.
       case "phone_push_register":
         return { kind: "OK_JSON", id, value: null };
+      // The person's drafts, kept as `hylla_work` keeps them (`DraftBoard`).
+      case "hylla_draft_get":
+      case "hylla_draft_save":
+      case "hylla_draft_clear": {
+        if (call.kind !== "CALL") break;
+        const answer = this.drafts.answers()[call.cmd];
+        return {
+          kind: "OK_JSON",
+          id,
+          value: answer?.(call.args as Record<string, unknown>) ?? null,
+        };
+      }
       case "remote_pty_attach": {
         if (call.kind !== "CALL") break;
         const pty = Number(call.args.id);

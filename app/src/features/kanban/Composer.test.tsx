@@ -9,6 +9,7 @@ import {
   revealRefusal,
   revealTyping,
   SendRefused,
+  saidLeastOf,
 } from "./Composer";
 
 afterEach(() => {
@@ -46,6 +47,42 @@ function laidOut(p: PinnedParts, fit: PinnedFit) {
     foot: p.row + said + p.gap + box + p.send,
   };
 }
+
+describe("what is said over a pinned box that must show whole", () => {
+  // The draft clash holds two texts the person chooses between: each is
+  // read whole, so the thread gives way rather than the words scrolling in
+  // a small box of their own (Rule Zero).
+  const parts = {
+    said: 360,
+    titleFoot: 0,
+    edgeTop: 1,
+    gap: 6,
+    lastBottom: 0,
+    edgeBottom: 1,
+    whoRoom: 44 + 6,
+  };
+
+  it("is never capped, at every height from a phone's to a desktop's", () => {
+    for (const area of [120, 200, 349, 500, 649]) {
+      const p = {
+        ...measured(area, parts.said),
+        saidLeast: saidLeastOf({ ...parts, whole: true }),
+      };
+      expect(fitPinned(p).saidMax, `area ${area}`).toBeNull();
+    }
+  });
+
+  it("while a refusal that may scroll keeps its title and Dismiss as its least", () => {
+    expect(saidLeastOf({ ...parts, whole: false, titleFoot: 49 })).toBe(
+      Math.ceil(1 + 49 + 6 + 0 + 1),
+    );
+    // The line under the title's last words counts too.
+    expect(
+      saidLeastOf({ ...parts, whole: false, titleFoot: 49, lastBottom: 12.5 }),
+    ).toBe(Math.ceil(1 + 49 + 6 + 12.5 + 1));
+    expect(saidLeastOf({ ...parts, whole: false })).toBe(44 + 6);
+  });
+});
 
 describe("a refusal in a pinned box, at every size the desktop window allows", () => {
   // The pinned area's height, as the real app laid it out at each window
@@ -123,6 +160,50 @@ describe("a refusal in a pinned box, at every size the desktop window allows", (
     expect(fit.saidMax).toBeNull();
     expect(laidOut(p, fit).foot).toBe(p.room);
     expect(fit.boxMax).toBe(p.room - p.row - 120 - p.gap - p.send);
+  });
+});
+
+describe("a draft notice over a pinned box, with the area's foot padding", () => {
+  // A card deleted under a draft: its notice read whole, two lines of words
+  // in the box, and the 12 px the pinned area keeps under its last part.
+  // Left out where all is to show unscrolled, that padding scrolled the
+  // area, and the held "To" row covered the notice's first line.
+  const notice = (area: number): PinnedParts => ({
+    ...measured(area, 68),
+    saidLeast: 68,
+    box: 80,
+    foot: 12,
+  });
+  const whole = 50 + 68 + 6 + 80 + 42 + 12;
+
+  it("holds the row with nothing capped only where the padding fits too", () => {
+    expect(fitPinned({ ...notice(0), room: whole })).toEqual({
+      held: "row",
+      saidMax: null,
+      boxMax: null,
+      squeeze: false,
+    });
+  });
+
+  it("holds the label line too only where it and the padding fit", () => {
+    expect(fitPinned({ ...notice(0), room: 50 + whole })).toEqual({
+      held: "both",
+      saidMax: null,
+      boxMax: null,
+      squeeze: false,
+    });
+  });
+
+  it("one pixel short, gives the box less so the padding still fits", () => {
+    const p = { ...notice(0), room: whole - 1 };
+    const fit = fitPinned(p);
+    expect(fit).toEqual({
+      held: "row",
+      saidMax: null,
+      boxMax: 79,
+      squeeze: false,
+    });
+    expect(laidOut(p, fit).foot + 12).toBe(p.room);
   });
 });
 
