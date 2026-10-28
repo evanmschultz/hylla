@@ -270,6 +270,7 @@ fn both_streams_of_the_spec_reach_its_log() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_phone_link_client_gets_from_the_real_desktop_what_the_fake_desktop_answers() {
+    let _fresh = super::testing::fresh();
     let dir = tempfile::tempdir().expect("a temp dir");
     let ttls = LinkTtls {
         offer: Duration::from_secs(600),

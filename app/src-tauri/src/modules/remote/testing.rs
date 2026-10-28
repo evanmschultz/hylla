@@ -1,10 +1,11 @@
 //! Test fixtures: a desktop served over a temp-dir link store, and a phone
 //! driving it through the client the phone itself ships.
 
+use std::ffi::OsString;
 use std::fmt;
 use std::net::SocketAddr;
 use std::ops::Deref;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use futures_util::{SinkExt, StreamExt};
@@ -24,6 +25,78 @@ pub(crate) const TTLS: LinkTtls = LinkTtls {
     offer: Duration::from_secs(600),
     device: Duration::from_secs(3600),
 };
+
+/// The remote module keeps who is connected, who waits to pair and who types
+/// where in process-wide statics, as one app has one of each. A runner that
+/// puts every test in one process would let two tests see each other's
+/// phones and terminals, so the tests that touch them take turns.
+static TURN: Mutex<()> = Mutex::new(());
+
+/// Process environment a turn-holding test sets for itself. It must be back
+/// as the first turn found it when the turn ends, as the statics must be, or
+/// every later test in the process inherits it.
+const ENV: [&str; 3] = ["HOME", "HISTFILE", "XDG_DATA_HOME"];
+static ENV_AT_FIRST_TURN: OnceLock<Vec<Option<OsString>>> = OnceLock::new();
+
+/// One test's turn at the remote module's statics. They are as a launch finds
+/// them while it is held, and go back to that as it drops, panicking or not.
+pub(crate) struct Fresh {
+    _turn: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for Fresh {
+    fn drop(&mut self) {
+        super::presence::reset();
+        super::requests::reset();
+        super::rpc::reset_terminals();
+        super::share::reset();
+        super::awake::reset();
+    }
+}
+
+/// Takes the turn, after any test holding it ends. A static found changed is
+/// one a test touched without taking the turn, and is named here, since that
+/// test and this one could have run at the same time.
+pub(crate) fn fresh() -> Fresh {
+    let fresh = Fresh {
+        // A test that panicked holding the turn still put everything back.
+        _turn: TURN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    };
+    ENV_AT_FIRST_TURN.get_or_init(|| ENV.iter().map(std::env::var_os).collect());
+    refuse_touched();
+    fresh
+}
+
+/// Panics naming every remote static not as a launch finds it.
+pub(super) fn refuse_touched() {
+    let touched = touched();
+    assert!(
+        touched.is_empty(),
+        "a test changed {} without testing::fresh(), or left it changed; every \
+         test that touches the remote module's process-wide state takes its \
+         turn first and puts back what it set",
+        touched.join(", ")
+    );
+}
+
+fn touched() -> Vec<&'static str> {
+    let mut found = Vec::new();
+    super::presence::touched(&mut found);
+    super::requests::touched(&mut found);
+    super::rpc::touched_terminals(&mut found);
+    super::share::touched(&mut found);
+    super::awake::touched(&mut found);
+    if let Some(first) = ENV_AT_FIRST_TURN.get() {
+        for (name, was) in ENV.iter().zip(first) {
+            if std::env::var_os(name) != *was {
+                found.push(*name);
+            }
+        }
+    }
+    found
+}
 
 /// A running server whose link store lives in a temp dir that lives as long.
 pub(crate) struct Served {
@@ -762,6 +835,7 @@ mod proofs {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_sniffed_session_transcript_holds_no_secret_and_replaying_it_is_refused() {
+        let _fresh = super::fresh();
         const ID: u32 = 4646;
         let dir = tempfile::tempdir().expect("a temp dir");
         let typed = dir.path().join("typed");
@@ -1038,6 +1112,7 @@ mod proofs {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_active_relay_with_its_own_keys_completes_neither_side() {
+        let _fresh = super::fresh();
         let server = server().await;
         let shown = pairing_link(&server);
         let relay_key = StaticKeypair::generate().expect("a relay key");
@@ -1109,6 +1184,7 @@ mod proofs {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn revoking_a_device_ends_its_live_session_and_refuses_its_next_handshake_while_the_other_device_stays(
     ) {
+        let _fresh = super::fresh();
         const A_ID: u32 = 4647;
         const B_ID: u32 = 4648;
         let a_pty = cat(A_ID);
@@ -1172,6 +1248,7 @@ mod proofs {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn rotating_the_desktop_key_refuses_every_enrolled_phone_until_it_pairs_again() {
+        let _fresh = super::fresh();
         const ID: u32 = 4649;
         let pty = cat(ID);
         let server = server().await;

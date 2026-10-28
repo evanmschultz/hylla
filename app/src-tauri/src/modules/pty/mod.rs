@@ -650,6 +650,15 @@ impl std::fmt::Display for RemoteWriteError {
 }
 
 impl RemoteSession {
+    /// A view whose session has already closed.
+    #[cfg(test)]
+    pub(crate) fn closed(id: u32) -> Self {
+        Self {
+            id,
+            session: Weak::new(),
+        }
+    }
+
     pub(crate) fn id(&self) -> u32 {
         self.id
     }
@@ -2243,6 +2252,7 @@ mod tests {
 
     #[test]
     fn a_reload_reattaches_a_live_shell_with_its_screen_and_its_exit() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let map = Sessions::default();
         let (old_page, old_data) = recording();
         let (old_exits, old_exit) = exits();
@@ -2285,6 +2295,7 @@ mod tests {
     /// other tabs show their shells: the read must cut none of them off.
     #[test]
     fn reading_the_shells_again_names_every_one_and_cuts_no_page_off() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let map = Sessions::default();
         let (page, data) = recording();
         let (_, exit) = exits();
@@ -2316,6 +2327,7 @@ mod tests {
 
     #[test]
     fn a_reload_replays_from_the_terminals_own_ring_with_no_phone_link() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let map = Sessions::default();
         let (data, exit) = quiet();
         let shell = spawn_rings(map.clone(), 71, cat(), data, exit, false, Some(1 << 20));
@@ -2338,6 +2350,7 @@ mod tests {
 
     #[test]
     fn a_ring_that_evicted_output_reattaches_as_truncated() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let map = Sessions::default();
         let (data, exit) = quiet();
         let _shell = spawn_rings(
@@ -2379,6 +2392,7 @@ mod tests {
     /// trimmed. The same lines with no clear still say so.
     #[test]
     fn a_cut_ring_after_a_clear_reattaches_as_full() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let map = Sessions::default();
         let overflow = "i=0; while [ $i -lt 400 ]; do echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; i=$((i+1)); done\n";
         let mut got = Vec::new();
@@ -2412,6 +2426,7 @@ mod tests {
 
     #[test]
     fn a_terminal_opened_without_a_reload_ring_reattaches_with_nothing_kept() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let map = Sessions::default();
         let (data, exit) = quiet();
         let _shell = spawn_rings(map.clone(), 72, cat(), data, exit, true, None);
@@ -2464,6 +2479,7 @@ mod tests {
     /// own exit once, so the lists show it ended (DL-656).
     #[test]
     fn a_shells_command_marks_and_its_own_exit_reach_its_host() {
+        let _fresh = crate::modules::remote::testing::fresh();
         use std::sync::atomic::AtomicUsize;
         const ID: u32 = 4174;
         let map = Sessions::default();
@@ -2538,6 +2554,7 @@ mod tests {
     /// exit code, never a silent new shell in its place.
     #[test]
     fn a_shell_that_ended_with_no_page_is_reported_ended_until_it_is_closed() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let map = Sessions::default();
         let (data, exit) = quiet();
         let _shell = spawn_in(map.clone(), 76, sh(), data, exit);
@@ -2579,6 +2596,7 @@ mod tests {
     /// its exit channel; either order ends in the page hearing it once.
     #[test]
     fn a_page_bound_as_the_shell_ends_hears_the_exit() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let map = Sessions::default();
         let (data, exit) = quiet();
         let shell = spawn_in(map.clone(), 77, cat(), data, exit);
@@ -2675,6 +2693,7 @@ mod tests {
 
     #[test]
     fn a_page_that_refuses_output_leaves_the_shell_reattachable() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let map = Sessions::default();
         let refusing =
             Channel::<Response>::new(|_| Err(tauri::Error::AssetNotFound("gone page".into())));
@@ -2752,6 +2771,7 @@ mod tests {
 
     #[test]
     fn idle_is_false_while_a_job_holds_the_foreground() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let map = Sessions::default();
         let (data, exit) = quiet();
         let mut sh = CommandBuilder::new("/bin/sh");
@@ -2975,6 +2995,7 @@ mod tests {
         /// may be told the desktop holds, or types into, a terminal that ended.
         #[test]
         fn a_shell_gone_by_the_end_of_its_open_is_held_by_nobody() {
+            let _fresh = crate::modules::remote::testing::fresh();
             use crate::modules::remote::control_of;
             let (link, _dir) = private();
             let map = Sessions::default();
@@ -3007,6 +3028,7 @@ mod tests {
         /// device that lists it, shows it.
         #[test]
         fn the_list_shows_each_terminals_program_and_folder_and_keeps_a_given_name() {
+            let _fresh = crate::modules::remote::testing::fresh();
             let (link, _dir) = private();
             let map = Sessions::default();
             let (page, data) = recording();
@@ -3056,6 +3078,7 @@ mod tests {
         /// has control on that connection.
         #[test]
         fn control_a_phone_had_outlives_a_relaunch_and_follows_its_new_link() {
+            let _fresh = crate::modules::remote::testing::fresh();
             use crate::modules::remote::{control_of, forget_control, phone_attached};
             let (link, _dir) = private();
             let map = Sessions::default();
@@ -3091,6 +3114,7 @@ mod tests {
         /// number. A name past the declared limit is refused, naming it.
         #[test]
         fn a_terminal_an_older_build_named_for_a_phone_is_named_reset_and_ended_by_its_number() {
+            let _fresh = crate::modules::remote::testing::fresh();
             use hylla_sessions::modes::PROMPT_RESET;
             let (link, _dir) = private();
             let older = format!("phone-36-{}", "07".repeat(32));
@@ -3141,6 +3165,7 @@ mod tests {
         /// the one that leaves such a job running after its own hang-up.
         #[test]
         fn closing_a_tab_ends_a_nohup_job_in_its_terminal() {
+            let _fresh = crate::modules::remote::testing::fresh();
             let (link, _dir) = private();
             let map = Sessions::default();
             let (page, data) = recording();
@@ -3198,6 +3223,7 @@ mod tests {
         /// hear and its tab would sit on a dead prompt.
         #[test]
         fn a_terminal_ended_from_outside_its_pane_tells_the_page_and_waits_for_it() {
+            let _fresh = crate::modules::remote::testing::fresh();
             let (link, _dir) = private();
             let map = Sessions::default();
             let (page, data) = recording();
@@ -3229,6 +3255,7 @@ mod tests {
         /// relaunch brings it back (DL-660 item 2).
         #[test]
         fn a_terminal_ended_from_outside_with_no_page_is_forgotten_everywhere() {
+            let _fresh = crate::modules::remote::testing::fresh();
             let (link, _dir) = private();
             let map = Sessions::default();
             let (page, data) = recording();
@@ -3266,6 +3293,7 @@ mod tests {
         /// a terminal nobody can close (DL-661).
         #[test]
         fn a_terminal_that_ended_with_no_page_is_let_go_of_when_a_person_closes_it() {
+            let _fresh = crate::modules::remote::testing::fresh();
             let (link, _dir) = private();
             let map = Sessions::default();
             let (page, data) = recording();
@@ -3304,6 +3332,7 @@ mod tests {
         /// mouse off as well.
         #[test]
         fn reset_terminal_turns_the_mouse_off_now_and_in_the_next_launchs_replay() {
+            let _fresh = crate::modules::remote::testing::fresh();
             use hylla_sessions::modes::{Modes, PROMPT_RESET};
             let (link, _dir) = private();
             let map = Sessions::default();
@@ -3357,6 +3386,7 @@ mod tests {
 
         #[test]
         fn a_quit_leaves_the_shell_running_and_the_next_launch_reattaches_it() {
+            let _fresh = crate::modules::remote::testing::fresh();
             let (link, _dir) = private();
             let map = Sessions::default();
             let (page, data) = recording();
@@ -3409,6 +3439,7 @@ mod tests {
 
         #[test]
         fn a_shell_that_ends_while_no_app_holds_it_comes_back_ended() {
+            let _fresh = crate::modules::remote::testing::fresh();
             let (link, _dir) = private();
             let map = Sessions::default();
             let (_, data) = recording();
@@ -3449,6 +3480,7 @@ mod tests {
         /// pane closes it.
         #[test]
         fn a_shell_that_ends_under_a_bound_page_is_kept_ended_until_its_pane_closes() {
+            let _fresh = crate::modules::remote::testing::fresh();
             let (link, _dir) = private();
             let map = Sessions::default();
             let (_, data) = recording();
@@ -3486,6 +3518,7 @@ mod tests {
         /// rows its shell wrapped there are not erased.
         #[test]
         fn a_relaunch_replays_each_part_at_the_size_it_was_drawn_at() {
+            let _fresh = crate::modules::remote::testing::fresh();
             let (link, _dir) = private();
             let map = Sessions::default();
             let (page, data) = recording();
@@ -3529,6 +3562,7 @@ mod tests {
 
         #[test]
         fn a_resize_reaches_the_daemon_shell() {
+            let _fresh = crate::modules::remote::testing::fresh();
             let (link, _dir) = private();
             let map = Sessions::default();
             let (page, data) = recording();
@@ -3564,6 +3598,7 @@ mod tests {
         /// (DL-653 item 1).
         #[test]
         fn a_terminal_no_window_asked_for_is_a_desktop_tab_before_and_after_a_quit() {
+            let _fresh = crate::modules::remote::testing::fresh();
             let (link, _dir) = private();
             let map = Sessions::default();
             let (_, data) = recording();
@@ -3641,6 +3676,7 @@ mod tests {
         /// command would never run.
         #[test]
         fn each_key_typed_on_the_desktop_reaches_the_shell_once_with_a_phone_watching() {
+            let _fresh = crate::modules::remote::testing::fresh();
             let (link, _dir) = private();
             let map = Sessions::default();
             let (page, data) = recording();
@@ -3698,6 +3734,7 @@ mod tests {
         /// found at the next launch and taken back, never ended.
         #[test]
         fn a_terminal_left_by_a_crash_is_taken_back_at_the_next_launch() {
+            let _fresh = crate::modules::remote::testing::fresh();
             let (link, _dir) = private();
             let map = Sessions::default();
             let phone = try_open(link, &map, 9, &sh(), None, Lost::default())
@@ -3794,6 +3831,7 @@ mod tests {
         /// as the phone, so a relaunch still hands the phone the whole replay.
         #[test]
         fn a_one_and_a_half_mib_replay_reaches_the_phone_whole_live_and_after_a_relaunch() {
+            let _fresh = crate::modules::remote::testing::fresh();
             let (link, _dir) = private();
             let map = Sessions::default();
             let (page, data) = recording();
@@ -3838,6 +3876,7 @@ mod tests {
         /// and then its live output.
         #[test]
         fn an_adopted_terminal_feeds_the_phone_mirror_its_history_and_live_output() {
+            let _fresh = crate::modules::remote::testing::fresh();
             use crate::modules::pty::fanout::{Delivery, Fanout, FanoutLimits};
             let (link, _dir) = private();
             let map = Sessions::default();
@@ -3893,6 +3932,7 @@ mod tests {
         /// not among them.
         #[test]
         fn a_relaunch_reads_which_terminals_a_person_closed() {
+            let _fresh = crate::modules::remote::testing::fresh();
             let (link, _dir) = private();
             let map = Sessions::default();
             let (_, data) = recording();
@@ -3935,6 +3975,7 @@ mod tests {
 
         #[test]
         fn a_foreground_job_in_a_daemon_shell_is_seen() {
+            let _fresh = crate::modules::remote::testing::fresh();
             let (link, _dir) = private();
             let map = Sessions::default();
             let (_, data) = recording();
@@ -3951,6 +3992,7 @@ mod tests {
         /// tab is only restored once its page reattaches.
         #[test]
         fn an_ended_shell_is_still_reported_after_a_second_relaunch() {
+            let _fresh = crate::modules::remote::testing::fresh();
             let (link, _dir) = private();
             let map = Sessions::default();
             let (_, data) = recording();
@@ -4001,6 +4043,7 @@ mod tests {
         /// claim lets it.
         #[test]
         fn a_second_app_process_never_takes_the_first_ones_live_terminal() {
+            let _fresh = crate::modules::remote::testing::fresh();
             let (link, dir) = private();
             let _first_app = crate::instance::claim(dir.path()).expect("the first app");
             let map = Sessions::default();
@@ -4038,6 +4081,7 @@ mod tests {
         /// though it were new.
         #[test]
         fn an_open_whose_name_is_already_running_is_refused_not_bound() {
+            let _fresh = crate::modules::remote::testing::fresh();
             let (link, _dir) = private();
             let map = Sessions::default();
             let (first_page, data) = recording();
@@ -4170,6 +4214,7 @@ mod tests {
         /// and a page reattached later hears the same.
         #[test]
         fn a_terminal_whose_service_died_keeps_its_pane_and_says_so() {
+            let _fresh = crate::modules::remote::testing::fresh();
             let (link, _dir, die, serving) = dying_daemon();
             let map = Sessions::default();
             let (_, data) = recording();
@@ -4393,6 +4438,7 @@ mod tests {
         /// still runs comes back live, and typing reaches it.
         #[test]
         fn reading_the_shells_again_takes_back_a_lost_shell_that_still_runs() {
+            let _fresh = crate::modules::remote::testing::fresh();
             let (link, _dir) = private();
             let map = Sessions::default();
             let (page, data) = recording();
@@ -4463,6 +4509,7 @@ mod tests {
         /// program reads again reaches it.
         #[test]
         fn a_stalled_input_is_said_once_and_the_terminal_stays_live() {
+            let _fresh = crate::modules::remote::testing::fresh();
             let input = Duration::from_millis(1000);
             let bounds = hylla_settings::TerminalSessionBounds {
                 input_timeout_ms: std::num::NonZeroU64::new(1000).expect("nonzero"),
@@ -4534,6 +4581,7 @@ mod tests {
         /// pane says it ended, never that the service did not answer.
         #[test]
         fn reading_again_a_lost_shell_the_service_no_longer_runs_says_it_ended() {
+            let _fresh = crate::modules::remote::testing::fresh();
             let (link, _dir) = private();
             let map = Sessions::default();
             let (_, data) = recording();
@@ -4561,6 +4609,7 @@ mod tests {
         /// change on a guess (DL-661 item 3).
         #[test]
         fn reading_again_while_the_service_is_still_paused_fails() {
+            let _fresh = crate::modules::remote::testing::fresh();
             use std::os::unix::net::UnixListener;
             let (link, _dir) = private();
             let map = Sessions::default();
@@ -4632,6 +4681,7 @@ mod tests {
         /// and typing reaches it.
         #[test]
         fn try_again_through_the_pages_read_takes_back_a_lost_shell() {
+            let _fresh = crate::modules::remote::testing::fresh();
             use tauri::Manager as _;
             const ID: u32 = 4_100_001;
             let app = desktop_app(true);
@@ -4662,6 +4712,7 @@ mod tests {
         /// why, and the next Try again asks again.
         #[test]
         fn a_read_that_cannot_take_a_lost_shell_back_keeps_it() {
+            let _fresh = crate::modules::remote::testing::fresh();
             use tauri::Manager as _;
             const ID: u32 = 4_100_002;
             // No phone link settings: taking the shell in fails, as it would

@@ -957,6 +957,77 @@ pub(crate) fn phone_attached(id: u32, connection: u64, key: &str) {
     );
 }
 
+/// Every terminal free, unsized and unheard, no hold declared, and the next
+/// connection numbered 1, as a launch finds them. The connection number is
+/// put back because a test reads it: a phone's first link is connection 1.
+/// The keeper's thread and channel stay: they hold nothing a test reads, and
+/// a test reaches them only for a terminal in `IN_DAEMON`, emptied here.
+#[cfg(test)]
+pub(super) fn reset() {
+    REPAINTING
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    NEXT_CONNECTION.store(1, Ordering::Relaxed);
+    *WATCH.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *HOLD.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    typists().clear();
+    KEPT.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    IN_DAEMON
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    sizing().clear();
+}
+
+/// Names each of these statics a launch would not find as it is now.
+#[cfg(test)]
+pub(super) fn touched(found: &mut Vec<&'static str>) {
+    let changed = [
+        (
+            "share::REPAINTING",
+            !REPAINTING
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty(),
+        ),
+        (
+            "share::NEXT_CONNECTION",
+            NEXT_CONNECTION.load(Ordering::Relaxed) != 1,
+        ),
+        (
+            "share::WATCH",
+            WATCH
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some(),
+        ),
+        ("share::HOLD", declared_hold().is_some()),
+        ("share::TYPISTS", !typists().is_empty()),
+        (
+            "share::KEPT",
+            !KEPT
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty(),
+        ),
+        (
+            "share::IN_DAEMON",
+            !IN_DAEMON
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty(),
+        ),
+        ("share::SIZING", !sizing().is_empty()),
+    ];
+    found.extend(
+        changed
+            .into_iter()
+            .filter(|(_, c)| *c)
+            .map(|(name, _)| name),
+    );
+}
+
 /// Frees the typing floor on `id` only if `connection` still typed on it last:
 /// a session another side has since taken over belongs to that side.
 /// A link that goes away mid-burst MUST free the floor here, and the other end
@@ -1129,6 +1200,7 @@ fn forget_screen(id: u32, connection: u64) -> bool {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use super::super::testing::fresh;
     use super::*;
 
     /// Per test, so two tests never contend for one pty's floor.
@@ -1156,6 +1228,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn a_phone_take_then_a_desktop_take_both_reach_the_daemon_in_order() {
+        let _fresh = fresh();
         use crate::modules::pty::daemon;
         let id = pty();
         let link = daemon::link().expect("the test daemon");
@@ -1209,9 +1282,10 @@ pub(crate) mod tests {
     /// the other side typing does.
     #[test]
     fn a_phone_back_on_a_new_connection_still_has_control() {
+        let fresh = fresh();
         let id = pty();
         let t0 = Instant::now();
-        let (_heard, _turn) = Heard::listening();
+        let _heard = Heard::listening(&fresh);
         remember_hold(HOLD);
         let read = |at| {
             owner_of_at(id, t0 + at).map(|o| {
@@ -1263,8 +1337,9 @@ pub(crate) mod tests {
     /// and on no connection a view could take for its own.
     #[test]
     fn a_relaunch_starts_from_the_control_the_daemon_kept() {
+        let fresh = fresh();
         let id = pty();
-        let (_heard, _turn) = Heard::listening();
+        let _heard = Heard::listening(&fresh);
         remember_hold(HOLD);
 
         restore_owner(id, "phone-7f3a", "iPhone");
@@ -1314,9 +1389,10 @@ pub(crate) mod tests {
     /// link dropping or coming back changes nothing to keep.
     #[test]
     fn every_change_of_control_and_only_that_is_kept() {
+        let fresh = fresh();
         let id = pty();
         let t0 = Instant::now();
-        let (_heard, _turn) = Heard::listening();
+        let _heard = Heard::listening(&fresh);
         let phone = enrolled(4, "phone-7f3a");
         assert_eq!(claim_at(id, &phone, HOLD, t0), Ok(()));
         assert_eq!(claim_at(id, &phone, HOLD, t0 + ms(300)), Ok(()));
@@ -1338,6 +1414,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_free_session_takes_the_first_typist_and_keeps_it_across_that_connections_burst() {
+        let _fresh = fresh();
         let id = pty();
         let t0 = Instant::now();
         let me = phone(1);
@@ -1358,6 +1435,7 @@ pub(crate) mod tests {
     /// told how long; past it, typing alone moves control with no take-over.
     #[test]
     fn the_other_side_waits_out_the_hold_and_then_takes_control_by_typing() {
+        let _fresh = fresh();
         let id = pty();
         let t0 = Instant::now();
         let mac = phone(1);
@@ -1388,6 +1466,7 @@ pub(crate) mod tests {
     /// without parsing words meant for a person.
     #[test]
     fn a_refusal_inside_an_openers_hold_says_it_was_opened_not_typed_in() {
+        let _fresh = fresh();
         let opened = pty();
         let typed = pty();
         let desktop_opened = pty();
@@ -1433,6 +1512,7 @@ pub(crate) mod tests {
     /// against a phone that only typed, the click takes control.
     #[test]
     fn a_desktop_click_inside_a_phones_opener_hold_is_refused_and_takes_nothing() {
+        let _fresh = fresh();
         let opened = pty();
         let typed = pty();
         let t0 = Instant::now();
@@ -1470,6 +1550,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_refusal_names_the_holder_and_the_wait_so_the_refused_side_can_resend_itself() {
+        let _fresh = fresh();
         let id = pty();
         let t0 = Instant::now();
         assert_eq!(claim_at(id, &phone(1), HOLD, t0), Ok(()));
@@ -1493,6 +1574,7 @@ pub(crate) mod tests {
     /// this the phone would out-type the machine the user is sitting at.
     #[test]
     fn desktop_typing_holds_a_phone_off_and_the_phone_takes_over_once_it_stops() {
+        let _fresh = fresh();
         let id = pty();
         let t0 = Instant::now();
         typed_locally_at(id, t0, None).expect("the desktop types");
@@ -1511,19 +1593,12 @@ pub(crate) mod tests {
         release(id, 7);
     }
 
-    /// One watcher slot serves the whole process, so the announcing tests take
-    /// turns at it. Each reads only its own pty out of what it caught, so a
-    /// session another test is typing into cannot reach its assertions.
-    /// One slot, one process: a listener anywhere in this crate's tests takes
-    /// this turn, or a `Heard` going out of scope in one module clears the
-    /// watcher another module is still listening through.
-    pub(crate) static SPEAKING: Mutex<()> = Mutex::new(());
-
+    /// One watcher slot serves the whole process, so a listener holds the
+    /// test's turn: no other test can replace the watcher or clear it.
     pub(crate) struct Heard(std::sync::Arc<Mutex<Vec<Ownership>>>);
 
     impl Heard {
-        pub(crate) fn listening() -> (Self, MutexGuard<'static, ()>) {
-            let turn = SPEAKING.lock().unwrap_or_else(PoisonError::into_inner);
+        pub(crate) fn listening(_turn: &super::super::testing::Fresh) -> Self {
             let caught: std::sync::Arc<Mutex<Vec<Ownership>>> = Default::default();
             let into = caught.clone();
             on_owner_change(Box::new(move |owner| {
@@ -1531,7 +1606,7 @@ pub(crate) mod tests {
                     .unwrap_or_else(PoisonError::into_inner)
                     .push(owner.clone());
             }));
-            (Self(caught), turn)
+            Self(caught)
         }
 
         fn about(&self, id: u32) -> Vec<(Option<u64>, u64)> {
@@ -1584,8 +1659,9 @@ pub(crate) mod tests {
     /// only while its burst is still on.
     #[test]
     fn a_word_sent_long_after_the_last_keystroke_names_nobody_typing() {
+        let fresh = fresh();
         let id = pty();
-        let (heard, _turn) = Heard::listening();
+        let heard = Heard::listening(&fresh);
         remember_hold(HOLD);
         let me = enrolled(4, "phone-7f3a");
         let long_ago = Instant::now()
@@ -1613,9 +1689,10 @@ pub(crate) mod tests {
     /// from under a session still being typed into.
     #[test]
     fn a_change_of_holder_is_announced_and_a_holder_still_typing_is_renewed() {
+        let fresh = fresh();
         let id = pty();
         let t0 = Instant::now();
-        let (heard, _turn) = Heard::listening();
+        let heard = Heard::listening(&fresh);
 
         assert_eq!(claim_at(id, &phone(1), HOLD, t0), Ok(()));
         // Inside the same half-hold: the other end already knows this.
@@ -1646,10 +1723,11 @@ pub(crate) mod tests {
     /// it owns the terminal and that no one types, until it really types.
     #[test]
     fn an_opener_holds_the_terminal_for_a_hold_and_is_never_said_to_type() {
+        let fresh = fresh();
         let opened_here = pty();
         let opened_there = pty();
         let t0 = Instant::now();
-        let (heard, _turn) = Heard::listening();
+        let heard = Heard::listening(&fresh);
         used_locally(opened_here, t0, Some(HOLD), true);
         let phone_in_hold = claim_at(opened_here, &phone(5), HOLD, t0 + ms(10));
         typed_locally_at(opened_here, t0 + ms(20), Some(HOLD)).expect("the desktop types");
@@ -1700,9 +1778,10 @@ pub(crate) mod tests {
     /// there. Control itself stays with the phone (DL-660).
     #[test]
     fn a_link_that_goes_away_frees_the_floor_and_tells_the_other_end() {
+        let fresh = fresh();
         let id = pty();
         let t0 = Instant::now();
-        let (heard, _turn) = Heard::listening();
+        let heard = Heard::listening(&fresh);
         assert_eq!(claim_at(id, &phone(4), HOLD, t0), Ok(()));
 
         release_with(id, 4, Some(HOLD));
@@ -1724,9 +1803,10 @@ pub(crate) mod tests {
     /// changes hands only when the other side uses it.
     #[test]
     fn the_mount_read_frees_the_floor_after_the_hold_but_keeps_the_owner() {
+        let fresh = fresh();
         let id = pty();
         let t0 = Instant::now();
-        let (_heard, _turn) = Heard::listening();
+        let _heard = Heard::listening(&fresh);
         remember_hold(HOLD);
         assert_eq!(claim_at(id, &phone(5), HOLD, t0), Ok(()));
 
@@ -1872,6 +1952,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn a_replay_is_marked_cut_only_while_the_computer_holds_older_output() {
+        let _fresh = fresh();
         let limits = holding_repaints_for("1");
         let marked = |bytes: &[u8], truncated: bool| {
             limits
@@ -1899,6 +1980,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stream_dropped_mid_repaint_still_restores_the_size() {
+        let _fresh = fresh();
         use crate::modules::pty::test_support::REDRAWN_AT_ITS_SIZE;
         use crate::modules::pty::{live_size, remote_attach};
         const PTY: u32 = 9312;
@@ -1932,6 +2014,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_second_viewer_mid_repaint_leaves_the_terminal_at_its_size() {
+        let _fresh = fresh();
         use crate::modules::pty::test_support::REDRAWN_AT_ITS_SIZE;
         use crate::modules::pty::{live_size, remote_attach};
         const PTY: u32 = 9311;
@@ -2010,6 +2093,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_desktop_resize_during_a_repaint_is_the_size_it_ends_at() {
+        let _fresh = fresh();
         use crate::modules::pty::live_size;
         use crate::modules::pty::test_support::desktop_resize;
         const PTY: u32 = 9313;
@@ -2034,6 +2118,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_owning_phones_size_during_a_repaint_is_the_size_it_ends_at() {
+        let _fresh = fresh();
         use crate::modules::pty::live_size;
         const PTY: u32 = 9314;
         const CONNECTION: u64 = 9314;
@@ -2071,9 +2156,10 @@ pub(crate) mod tests {
     /// back the moment the desktop takes it.
     #[test]
     fn the_size_is_the_screen_of_whoever_took_the_terminal_last() {
+        let fresh = fresh();
         let id = pty();
         let t0 = Instant::now();
-        let (_heard, _turn) = Heard::listening();
+        let _heard = Heard::listening(&fresh);
         remember_hold(HOLD);
         let me = phone(6);
 
@@ -2117,6 +2203,7 @@ pub(crate) mod tests {
     /// drawing a phone-shaped terminal.
     #[test]
     fn a_phone_that_goes_away_gives_the_size_back() {
+        let _fresh = fresh();
         let id = pty();
         let me = phone(8);
         phone_size(id, &me, 43, 28);
@@ -2216,6 +2303,7 @@ pub(crate) mod tests {
     /// where it would be kept, and the real size it would have replaced survives.
     #[test]
     fn a_zero_is_never_kept_as_the_size_the_desktop_comes_back_to() {
+        let _fresh = fresh();
         let id = pty();
         let me = phone(9);
         phone_size(id, &me, 43, 28);
@@ -2237,8 +2325,9 @@ pub(crate) mod tests {
     /// can see, and a cursor over it would be noise.
     #[test]
     fn an_undeclared_hold_announces_nothing() {
+        let fresh = fresh();
         let id = pty();
-        let (heard, _turn) = Heard::listening();
+        let heard = Heard::listening(&fresh);
 
         typed_locally_at(id, Instant::now(), None).expect("the desktop types");
 
@@ -2253,6 +2342,7 @@ pub(crate) mod tests {
     /// makes the window wide enough to be caught rather than merely to exist.
     #[test]
     fn concurrent_claims_leave_the_size_on_whoever_ends_up_holding_it() {
+        let _fresh = fresh();
         remember_hold(HOLD);
         let contending = std::sync::atomic::AtomicBool::new(true);
         let mut split = 0;
@@ -2304,6 +2394,7 @@ pub(crate) mod tests {
     /// map against both racers puts the take mid-flight where the say lands.
     #[test]
     fn a_screen_said_as_the_other_side_takes_over_leaves_the_size_on_the_taker() {
+        let _fresh = fresh();
         remember_hold(HOLD);
         let contending = std::sync::atomic::AtomicBool::new(true);
         let mut split = 0;
@@ -2380,8 +2471,9 @@ pub(crate) mod tests {
     /// own moment — a column count the PTY is not at.
     #[test]
     fn the_last_word_of_a_race_between_two_phones_names_whoever_ended_up_holding_it() {
+        let fresh = fresh();
         remember_hold(HOLD);
-        let (heard, _turn) = Heard::listening();
+        let heard = Heard::listening(&fresh);
         let inverted = contended(|| {
             let mut inverted = 0;
             for _ in 0..400 {
@@ -2416,8 +2508,9 @@ pub(crate) mod tests {
     /// leave the Mac drawing a terminal a phone holds, or sized to its screen.
     #[test]
     fn the_last_word_of_a_race_between_the_desktop_and_a_phone_names_the_holder() {
+        let fresh = fresh();
         remember_hold(HOLD);
-        let (heard, _turn) = Heard::listening();
+        let heard = Heard::listening(&fresh);
         let inverted = contended(|| {
             let mut inverted = 0;
             for _ in 0..400 {
@@ -2455,8 +2548,9 @@ pub(crate) mod tests {
     /// that took the terminal.
     #[test]
     fn the_last_word_of_a_race_with_a_screen_said_or_a_link_lost_names_the_holder() {
+        let fresh = fresh();
         remember_hold(HOLD);
-        let (heard, _turn) = Heard::listening();
+        let heard = Heard::listening(&fresh);
         let inverted = contended(|| {
             let mut inverted = 0;
             for _ in 0..400 {
@@ -2528,6 +2622,7 @@ pub(crate) mod tests {
 
     #[test]
     fn release_frees_only_the_side_that_typed_last() {
+        let _fresh = fresh();
         let id = pty();
         let t0 = Instant::now();
         assert_eq!(claim_at(id, &phone(1), HOLD, t0), Ok(()));
@@ -2544,5 +2639,77 @@ pub(crate) mod tests {
         let next = claim_at(id, &phone(3), HOLD, t0 + Duration::from_millis(5_001));
 
         assert_eq!((after_stale, still, next), (Some(2), Some(2), Ok(())));
+    }
+
+    /// A test that changes the remote module's state without its turn is
+    /// named by the next turn taken, so it cannot quietly share a process
+    /// with another; and a turn put back leaves nothing for the next to find.
+    /// The changes are made under a turn and checked by the very check
+    /// `fresh()` runs, so no other test ever sees them.
+    #[test]
+    fn a_change_made_without_a_turn_is_named_and_every_turn_puts_all_back() {
+        let turn = fresh();
+        let id = pty();
+        let me = phone(1);
+        // A number no server mints: a server task still ending after the
+        // last test's turn drops its own connection's row, and the counter
+        // starts at 1 again for every test.
+        let unminted = u64::MAX - 1;
+        std::mem::forget(super::super::presence::join(
+            super::super::presence::LiveConnection {
+                connection: unminted,
+                device_id: "01".to_owned(),
+                label: "a phone".to_owned(),
+            },
+        ));
+        super::super::presence::on_change(Box::new(|_| {}));
+        std::mem::forget(super::super::requests::ask(
+            "a phone".to_owned(),
+            "ff".to_owned(),
+            "000 000".to_owned(),
+        ));
+        super::super::requests::on_change(Box::new(|_| {}));
+        super::super::rpc::viewed_without_a_shell(id, 1);
+        std::mem::forget(Repainting::start(id).expect("no repaint is under way"));
+        next_connection();
+        on_owner_change(Box::new(|_| {}));
+        remember_hold(HOLD);
+        phone_size(id, &me, 80, 24);
+        assert_eq!(claim_at(id, &me, HOLD, Instant::now()), Ok(()));
+        IN_DAEMON
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(id);
+
+        let named = std::panic::catch_unwind(super::super::testing::refuse_touched)
+            .expect_err("the check found nothing changed")
+            .downcast::<String>()
+            .map(|said| *said)
+            .unwrap_or_default();
+        drop(turn);
+        // Panics, naming what is left, unless the dropped turn put it all back.
+        let _again = fresh();
+
+        let every = [
+            "presence::PRESENT",
+            "presence::NOTIFY",
+            "requests::WAITING",
+            "requests::NOTIFY",
+            "rpc::pty::ATTACHED",
+            "rpc::pty::OPENED_BY",
+            "share::REPAINTING",
+            "share::NEXT_CONNECTION",
+            "share::WATCH",
+            "share::HOLD",
+            "share::TYPISTS",
+            "share::KEPT",
+            "share::IN_DAEMON",
+            "share::SIZING",
+            "awake::AWAKE",
+        ];
+        assert!(
+            named.contains(&format!("changed {} without", every.join(", "))),
+            "{named}"
+        );
     }
 }

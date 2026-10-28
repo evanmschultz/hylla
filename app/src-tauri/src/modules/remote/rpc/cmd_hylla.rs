@@ -517,6 +517,8 @@ mod tests {
     /// Without the graph backend every arm answers with the refusal, not a panic.
     #[tokio::test]
     async fn an_arm_on_a_desktop_without_the_graph_backend_refuses_naming_it() {
+        // The outbound queue takes a connection number from the shared counter.
+        let _fresh = testing::fresh();
         let mut table = Table::default();
         super::register(&mut table, &mock_app_handle());
         let arm = table.arms.get("hylla_harness_list").expect("an arm");
@@ -783,6 +785,7 @@ mod tests {
     /// past what anyone declares, still crosses whole in parts both ways.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_thresholds_row_crosses_the_phone_link_whole_at_realistic_and_larger_sizes() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -848,6 +851,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn c_group_over_rpc_equals_the_direct_call() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let repo_dir = tempfile::tempdir().expect("tempdir");
         let repo = fixture_repo(repo_dir.path());
@@ -1963,6 +1967,7 @@ mod tests {
     /// ones open on the computer is refused, and so is a part out of order.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_phone_sends_a_new_file_in_parts_into_the_projects_folder() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let elsewhere = tempfile::tempdir().expect("elsewhere");
         let app = tauri::test::mock_app();
@@ -2135,6 +2140,7 @@ mod tests {
     /// is refused in plain words, and no copy of the bytes is ever written.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_phone_reads_an_attachment_by_id_only_and_never_a_changed_file() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -2350,6 +2356,7 @@ mod tests {
     /// in one frame and no other bytes are served.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_phone_reads_a_linked_file_by_its_pin_within_the_frame_bound() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -2526,6 +2533,7 @@ mod tests {
     /// refused as an attached one is. A card's link status crosses as well.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_phone_pages_the_link_picker_within_the_frame_bound() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let elsewhere = tempfile::tempdir().expect("elsewhere");
         let app = tauri::test::mock_app();
@@ -2718,6 +2726,7 @@ mod tests {
     /// which is no change to the branch the link compares with.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_phone_reads_a_commit_pinned_file_in_parts_within_the_frame_bound() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -2898,6 +2907,7 @@ mod tests {
     /// frame bound. Nothing is refused for its size and nothing is cut.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_card_of_pinned_file_links_reaches_the_phone_whole_with_every_pin() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -3102,6 +3112,7 @@ mod tests {
     /// desktop meets the same refusal the phone would.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_phone_answers_a_board_card_question() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -3166,6 +3177,7 @@ mod tests {
     /// is refused, and the desktop's own command answers each alike.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_phone_approves_and_denies_a_settings_request() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -3316,6 +3328,7 @@ mod tests {
     /// they pass the bound. None is refused for its size, and nothing is cut.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_board_growing_past_the_frame_bound_reaches_the_phone_whole() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -3437,6 +3450,7 @@ mod tests {
     /// change, every name, nothing cut.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_settings_request_past_the_frame_bound_reaches_the_phone_whole() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -3503,6 +3517,7 @@ mod tests {
     /// the same answer. An explicit empty pick is still refused alike on both.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn an_older_phone_that_names_no_one_can_still_write() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -3675,6 +3690,7 @@ mod tests {
     /// cannot read the file back. A file inside the open folder still attaches.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_phone_cannot_attach_a_file_outside_the_open_folders() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let (_elsewhere, secret) = secret_file();
         let app = tauri::test::mock_app();
@@ -3768,6 +3784,7 @@ mod tests {
     /// with no files needs no folder open.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_phone_cannot_send_an_answer_with_a_file_outside_the_open_folders() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let (_elsewhere, secret) = secret_file();
         let app = tauri::test::mock_app();
