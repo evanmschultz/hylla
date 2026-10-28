@@ -405,6 +405,15 @@ must cover the whole plan, e2e included, and its run must be on the exact head. 
 head still decides first. Every refusal comes before any push or `gh` call. Hosted CI on the pull
 request still runs in full.
 
+**A LOCAL E2E WAIVER ONLY WHERE THE DEVELOPER RULED ONE.** `land.py pr --e2e-waiver <card>` names
+the board card holding his ruling. It drops only the local full e2e requirement: the stamp's PASSes
+on the exact head, counting only those whose scope matches the plan's `GATE_STAMP_SCOPE`
+(environment aside), must still hold every tier `cargo xtask gate-plan --no-stamps` runs, and a
+chain is accepted without `--heavy e2e` but with every other tier. The working tree must be clean,
+since the plan reads it. The run prints `WAIVED: local e2e, by <card>`, the pull request body opens
+with the same line (a reused request gets it as one comment), and the hosted e2e job must be green
+before the merge. No agent uses it without that card.
+
 **THE LOCAL GATE IS LIGHT; THE PULL REQUEST'S CI RUNS THE HEAVY TIERS (DL-676).** One change map
 serves both.
 - Locally: format, clippy and unit tests of the changed crates, the changed area's front-end unit

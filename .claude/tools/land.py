@@ -834,12 +834,86 @@ GATE_ACCEPT_TARGET = "hylla-gate"
 ACCEPT_HEAVY = "e2e"
 ACCEPT_PASS = "GATE_RUN_ACCEPT: PASS"
 PAYLOAD_DIGEST = re.compile(r"[0-9a-f]{64}")
+# `--e2e-waiver <card>` names the board card where the developer ruled that the pull request's
+# hosted e2e stands in for the local full run. A key is checked by shape only: the ruling lives on
+# the board, and the waiver's job is to make the exception loud and traceable, not to judge it.
+CARD_KEY = re.compile(r"[a-z0-9-]+")
+# A waived stamp still has to cover every tier the light plan runs. The record holds no plan, so
+# the plan comes from the map itself, every selected tier included whatever the stamps say.
+GATE_PLAN = ["cargo", "xtask", "gate-plan", "--shell", "--no-stamps"]
+PLAN_QUEUE = [sys.executable, "-B", str(Path(__file__).with_name("lanes.py")), "run", "--main",
+              "gate-plan", "--"]
+PLAN_RUN = re.compile(r"GATE_RUN_([a-z0-9_]+)=([01])")
+PLAN_DONE = "GATE_PLAN_DONE=1"
+PLAN_SCOPE = "GATE_STAMP_SCOPE="
 
 
-def chain_refusal(sha: str, digest: str, base_ref: str) -> str | None:
+def card_key_problem(key: str) -> str | None:
+    """Why `key` is not a board card key, or None."""
+    if not CARD_KEY.fullmatch(key):
+        return (f"--e2e-waiver {key!r} is not a board card key (lowercase letters, digits and "
+                "hyphens): name the card that holds the developer's ruling")
+    return None
+
+
+def scope_key(scope: object) -> dict | None:
+    """The part of a gate scope that decides whether a PASS tested the plan's tiers. The
+    environment is left out, as `gate-run` leaves it out of a tier's definition (it is a part of
+    its own there); every other field, the merge-base and the test arguments included, must agree."""
+    if not isinstance(scope, dict):
+        return None
+    return {k: v for k, v in scope.items() if k != "environment"}
+
+
+def light_plan_refusal(sha: str, on_head: list[dict], base_ref: str) -> str | None:
+    """Refuse unless the PASSes recorded on `sha` hold every tier the light plan for its tree
+    against `base_ref` runs, counting only a PASS run on that plan's own scope: a pass from a
+    narrower base tested fewer packages under the same tier names. The light plan leaves e2e to
+    the pull request's CI, which is exactly what an e2e waiver allows, so only e2e goes unproved
+    here."""
+    root = scratch_root()
+    if root is None:
+        return "no scratch root is declared, so `gate-plan` has no build dir to run in"
+    path = f"{Path.home() / '.cargo' / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}"
+    env = {**os.environ, "CARGO_TARGET_DIR": str(root / GATE_ACCEPT_TARGET), "PATH": path}
+    argv = PLAN_QUEUE + GATE_PLAN + ["--base", base_ref]
+    try:
+        done = run(argv, REPO, env)
+    except OSError as e:
+        return f"`{' '.join(argv)}` could not run: {e}"
+    if done.returncode != 0 or PLAN_DONE not in done.stdout.splitlines():
+        return (f"`{' '.join(argv)}` gave no whole plan (exit {done.returncode}): "
+                f"{(done.stderr or done.stdout).strip()[-600:]}")
+    lines = done.stdout.splitlines()
+    scopes = [line[len(PLAN_SCOPE):] for line in lines if line.startswith(PLAN_SCOPE)]
+    if len(scopes) != 1:
+        return (f"`{' '.join(argv)}` printed {len(scopes) or 'no'} GATE_STAMP_SCOPE line(s), "
+                "not one, so no PASS can be matched to the plan's scope")
+    try:
+        words = shlex.split(scopes[0])
+        planned = scope_key(json.loads(words[0])) if len(words) == 1 else None
+    except ValueError:
+        planned = None
+    if planned is None:
+        return f"`{' '.join(argv)}` printed a GATE_STAMP_SCOPE that is not one JSON object"
+    recorded = {t for p in on_head if scope_key(p.get("scope")) == planned
+                and isinstance(p.get("tiers"), list) for t in p["tiers"] if isinstance(t, str)}
+    runs = [m.group(1).replace("_", "-") for line in lines
+            if (m := PLAN_RUN.fullmatch(line.strip())) and m.group(2) == "1"]
+    missing = [t for t in runs if t not in recorded]
+    if missing:
+        return (f"the gate's PASS on {sha[:12]} lacks {', '.join(missing)}, which the plan "
+                f"against {base_ref} runs; only a PASS on that plan's scope (GATE_STAMP_SCOPE, "
+                "environment aside) counts, and an e2e waiver waives only e2e")
+    return None
+
+
+def chain_refusal(sha: str, digest: str, base_ref: str,
+                  e2e_waiver: str | None = None) -> str | None:
     """Refuse unless `gate-run accept` proves the chain ending at payload `digest` covers the
     plan for `sha`'s tree against `base_ref`, heavy e2e included, with `sha` itself as the run's
-    head. Only its PASS line with exit 0 lands."""
+    head. Only its PASS line with exit 0 lands. Under an e2e waiver the plan is the light one:
+    every tier but the heavy e2e."""
     if not PAYLOAD_DIGEST.fullmatch(digest):
         return (f"--gate-run {digest!r} is not a gate-run payload digest (the GATE_RUN= line "
                 "`cargo xtask gate-run record` printed)")
@@ -849,8 +923,9 @@ def chain_refusal(sha: str, digest: str, base_ref: str) -> str | None:
     target = str(root / GATE_ACCEPT_TARGET)
     path = f"{Path.home() / '.cargo' / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}"
     env = {**os.environ, "CARGO_TARGET_DIR": target, "PATH": path}
+    heavy = [] if e2e_waiver is not None else ["--heavy", ACCEPT_HEAVY]
     argv = ACCEPT_QUEUE + GATE_ACCEPT + ["--run", digest, "--base", base_ref,
-                                         "--heavy", ACCEPT_HEAVY, "--head", sha]
+                                         *heavy, "--head", sha]
     try:
         done = run(argv, REPO, env)
     except OSError as e:
@@ -883,11 +958,14 @@ def step(name: str, cmd: list[str], cwd: Path, env: dict | None = None,
     return done
 
 
-def gate_pass_refusal(sha: str) -> str | None:
+def gate_pass_refusal(sha: str, base_ref: str | None = None,
+                      e2e_waiver: str | None = None) -> str | None:
     """Refuse unless the exact commit has a gate PASS that includes full local e2e evidence.
 
     A matching tree alone cannot prove that the commit being sent passed the local matrix.
-    Legacy records lack the scope needed to trust their tier names.
+    Legacy records lack the scope needed to trust their tier names. Under an e2e waiver the
+    full e2e evidence is not asked for, but the PASSes on the exact commit must still hold every
+    tier the light plan against `base_ref` runs.
     """
     tree = run(["git", "rev-parse", f"{sha}^{{tree}}"], REPO)
     common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], REPO)
@@ -911,6 +989,11 @@ def gate_pass_refusal(sha: str) -> str | None:
     if sha not in heads:
         seen = ", ".join(sorted({str(h)[:12] for h in heads})) or "none"
         return (f"the gate passed this tree on {seen}, never on {sha[:12]} itself; {how}")
+    if e2e_waiver is not None:
+        on_head = [p for p in passes if isinstance(p, dict) and p.get("head") == sha]
+        if base_ref is None:
+            return "an e2e waiver needs the base the plan compares against"
+        return light_plan_refusal(sha, on_head, base_ref)
     if not any(isinstance(p, dict) and p.get("head") == sha
                and isinstance(p.get("tiers"), list) and "e2e-full" in p["tiers"]
                for p in passes):
@@ -947,10 +1030,19 @@ def gate_flakes(sha: str) -> list[str]:
     return out
 
 
-def pr_body(subjects: list[str], flakes: list[str], chain: str | None = None) -> str:
+def waiver_line(card: str) -> str:
+    return (f"WAIVED: local e2e, by {card}. The pull request's hosted e2e job stands in for the "
+            "local full e2e run, and must be green before this merges.")
+
+
+def pr_body(subjects: list[str], flakes: list[str], chain: str | None = None,
+            e2e_waiver: str | None = None) -> str:
     """The pull request's body: the landings, then every load flake the gate re-ran (DL-600).
     A landing on a gate-run chain names the chain's last payload, never "the local gate", and
-    says where its re-runs are recorded."""
+    says where its re-runs are recorded. A waived local e2e run is named first, so no reader
+    takes the request for a full local pass."""
+    if e2e_waiver is not None:
+        return f"{waiver_line(e2e_waiver)}\n\n{pr_body(subjects, flakes, chain)}"
     if chain is None:
         head = "Landed on local main and checked by the local gate:"
     else:
@@ -1118,7 +1210,7 @@ def confirm_merged(url: str) -> None:
 
 
 def pr_land(remote: str, base: str, timeout: float, interval: int,
-            gate_run: str | None = None) -> int:
+            gate_run: str | None = None, e2e_waiver: str | None = None) -> int:
     """Land local `base` on the remote through ONE pull request: push a batch branch at local
     `base`'s tip, open the request, wait for its required checks, merge it at exactly that tip,
     fast-forward local `base` to the remote's and delete the batch branch.
@@ -1128,19 +1220,32 @@ def pr_land(remote: str, base: str, timeout: float, interval: int,
     and request stay for a re-run, which finds and reuses them.
     """
     try:
-        return _pr_land(remote, base, timeout, interval, gate_run)
+        return _pr_land(remote, base, timeout, interval, gate_run, e2e_waiver)
     except StepFailed as e:
         print(str(e), file=sys.stderr)
         return 1
 
 
 def _pr_land(remote: str, base: str, timeout: float, interval: int,
-             gate_run: str | None) -> int:
+             gate_run: str | None, e2e_waiver: str | None = None) -> int:
+    if e2e_waiver is not None and (bad := card_key_problem(e2e_waiver)):
+        print(f"REFUSE: {bad}", file=sys.stderr)
+        return 1
     head = step("read the checked-out branch", ["git", "symbolic-ref", "--short", "HEAD"],
                 REPO).stdout.strip()
     if head != base:
         raise StepFailed(f"FAILED at read the checked-out branch: {REPO} is on {head!r}, not "
                          f"{base!r}; the pull request carries local {base}")
+    if e2e_waiver is not None:
+        # The light plan that checks a waived stamp is computed from the working tree, so a
+        # change not in the commit would make it judge bytes the pull request does not carry.
+        dirty = step("read the working tree", ["git", "status", "--porcelain"], REPO).stdout
+        if dirty.strip():
+            shown = "; ".join(dirty.splitlines()[:5])
+            print(f"REFUSE: under an e2e waiver the working tree is not clean ({shown}); the "
+                  "plan the waiver checks against reads the working tree, not the commit, so "
+                  "commit or remove the changes first", file=sys.stderr)
+            return 1
     step(f"fetch {remote}/{base}", ["git", "fetch", "--quiet", remote, base], REPO)
     upstream = f"refs/remotes/{remote}/{base}"
     sha = step(f"read local {base}", ["git", "rev-parse", "--verify", f"refs/heads/{base}"],
@@ -1158,13 +1263,13 @@ def _pr_land(remote: str, base: str, timeout: float, interval: int,
               "open", file=sys.stderr)
         return 1
     chain = None
-    if why := gate_pass_refusal(sha):
+    if why := gate_pass_refusal(sha, f"{remote}/{base}", e2e_waiver):
         if gate_run is None:
             print(f"REFUSE: {why}; or, after a fix, land on a gate-run chain with --gate-run "
                   "<digest> (the GATE_RUN= line `cargo xtask gate-run record` printed)",
                   file=sys.stderr)
             return 1
-        if refused := chain_refusal(sha, gate_run, f"{remote}/{base}"):
+        if refused := chain_refusal(sha, gate_run, f"{remote}/{base}", e2e_waiver):
             print(f"REFUSE: {refused}", file=sys.stderr)
             return 1
         chain = gate_run
@@ -1174,6 +1279,9 @@ def _pr_land(remote: str, base: str, timeout: float, interval: int,
               + (f" ({len(flakes)} flakes re-run: {', '.join(flakes)})" if flakes else ""))
     else:
         print(f"ok the gate-run chain ending at {chain[:12]} covers {sha[:12]}")
+    if e2e_waiver is not None:
+        print(f"WAIVED: local e2e, by {e2e_waiver}; the pull request's hosted e2e must pass "
+              "before it merges")
     subjects = step("list the batch", ["git", "log", "--first-parent", "--format=%s",
                                        f"{upstream}..{sha}"], REPO).stdout.splitlines()
     batch = f"{PR_BRANCH_PREFIX}{sha[:12]}"
@@ -1194,10 +1302,16 @@ def _pr_land(remote: str, base: str, timeout: float, interval: int,
     if found:
         url = found[0]
         print(f"ok reuse the open pull request {url}")
+        if e2e_waiver is not None:
+            # The reused request's body was written by an earlier run, so the waiver is said on
+            # it as a comment, before its checks are waited on and it merges.
+            step("say the waiver on the reused pull request",
+                 ["gh", "pr", "comment", url, "--body", waiver_line(e2e_waiver)], REPO)
+            print(f"ok comment the waiver on {url}")
     else:
         title = (subjects[0] if len(subjects) == 1
                  else f"land: {len(subjects)} landings up to {sha[:12]}")
-        body = pr_body(subjects, flakes, chain)
+        body = pr_body(subjects, flakes, chain, e2e_waiver)
         created = step("open the pull request",
                        ["gh", "pr", "create", "--base", base, "--head", batch, "--title", title,
                         "--body", body], REPO).stdout.split()
@@ -1255,9 +1369,14 @@ def pr_main(argv: list[str]) -> int:
     ap.add_argument("--gate-run", metavar="DIGEST",
                     help="with no gate stamp for the tree: land on the gate-run chain ending at "
                          "this payload digest, when `gate-run accept` passes it")
+    ap.add_argument("--e2e-waiver", metavar="CARD",
+                    help="only where the developer ruled it on board card CARD: land without the "
+                         "local full e2e run, every other tier still required; the pull "
+                         "request's hosted e2e still has to pass")
     args = ap.parse_args(argv)
     try:
-        return pr_land(args.remote, args.base, args.timeout, args.interval, args.gate_run)
+        return pr_land(args.remote, args.base, args.timeout, args.interval, args.gate_run,
+                       args.e2e_waiver)
     except Refusal as e:
         print(f"REFUSE: {e}", file=sys.stderr)
         return 1
