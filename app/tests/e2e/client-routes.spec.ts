@@ -467,8 +467,9 @@ test.describe("the client's HTTP arm against the real backend", () => {
     expect(got.staleMove?.message).toContain(`moved it to ${second}`);
     expect(got.staleMove?.message).toContain("was not changed");
     expect(got.staleDelete).toMatchObject({ kind: "http", status: 409 });
-    expect(got.staleDelete?.message).toContain(`moved it to ${second}`);
-    expect(got.staleDelete?.message).toContain("was not deleted");
+    expect(got.staleDelete?.message).toContain(
+      `(someone moved it to ${second}), so it is still here. Nothing was lost.`,
+    );
     expect(got.deleted.nodes_closed).toBeGreaterThanOrEqual(2);
     expect(got.after).toEqual({ card: null, free_card: null });
     expect(typeof got.mark.mark).toBe("string");

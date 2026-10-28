@@ -3,9 +3,10 @@
 //! over the version the device read, remove one once sent.
 //!
 //! Only the person's own surfaces call these; no agent tool does. A save
-//! another device overtook comes back as [`DraftSaveOutcome::Stale`] with the
-//! draft as it is now, an answer rather than an error, so the device keeps
-//! its own text and shows both.
+//! another device overtook comes back as
+//! [`DraftSaveOutcome::Stale`](crate::drafts::DraftSaveOutcome::Stale) with
+//! the draft as it is now, an answer rather than an error, so the device
+//! keeps its own text and shows both.
 
 use hylla_work::{
     Draft, DraftError, DraftLines, DraftLink, DraftLinkTarget, DraftTarget, DraftText, WorkError,

@@ -848,12 +848,15 @@ describe.skipIf(!declared)(
       await line(`Removed ${ORCH}.`);
       expect((await cardRead(made.node_id)).to).toEqual(["developer"]);
       await wd.click(await wd.until("the box", () => wd.find(BOX)));
+      // A reply starts with the card's own recipients; naming no one but the
+      // person now, it starts with the card's author, never the default
+      // taken off (card q-card-text-editors-2026-10-26, question 2: A).
       expect(
         await wd.until("the To row without the removed default", async () => {
           const r = await toRow();
           return r !== null && !r.includes(ORCH) ? r : null;
         }),
-      ).toEqual([]);
+      ).toEqual([PEER]);
       await shot("to-4-removed-default-not-ticked");
       const other = mint("other", ["developer"]);
       await openCard(other.id);
@@ -893,16 +896,17 @@ describe.skipIf(!declared)(
       try {
         const made = workWrite("hylla_card_create", {
           card_id: `realapp-at-kept-${stamp}`,
-          author: PEER,
+          author: WRITER,
           column: "backlog",
           title: `At picker kept ${stamp}`,
-          body: "Made by the peer, sent to the orchestrator.",
-          to: ["developer", ORCH],
+          body: "Made by a third session, sent to both defaults.",
+          to: ["developer", PEER, ORCH],
         }) as { node_id: string };
         const card = { id: made.node_id };
         await openCard(card.id);
+        // A reply starts with the card's own recipients, here both defaults.
         expect(
-          await wd.until("the To row from both defaults", async () => {
+          await wd.until("the To row from the card's recipients", async () => {
             const r = await toRowNow();
             return r?.length === 2 ? r : null;
           }),
@@ -966,7 +970,7 @@ describe.skipIf(!declared)(
         await wd.until(`the line "Removed ${ORCH}."`, () =>
           entry(`Removed ${ORCH}.`),
         );
-        expect((await cardRead(card.id)).to).toEqual(["developer"]);
+        expect((await cardRead(card.id)).to).toEqual(["developer", PEER]);
         await wd.click(await wd.until("the box", () => wd.find(BOX)));
         const row = await wd.until("the To row after the removal", async () => {
           const r = await toRowNow();
