@@ -1,8 +1,8 @@
-import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { transitionsDone } from "./a11y-ipc";
 import { entryHeadClashes } from "./entry-head";
 import { foldBarFaults } from "./fold-bars";
 import { pressOn } from "./press-on";
+import { expect, type Page, type TestInfo, test } from "./protocol-capture";
 import { workWrite, workWrites } from "./work-writes";
 
 /**

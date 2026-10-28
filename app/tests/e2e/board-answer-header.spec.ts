@@ -1,4 +1,3 @@
-import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import seedBoard from "../../../fixtures/e2e-seed-board.json" with {
   type: "json",
 };
@@ -11,6 +10,7 @@ import {
   mountPhoneHandling,
   showKeyboard,
 } from "./fake-keyboard";
+import { expect, type Page, type TestInfo, test } from "./protocol-capture";
 import { workWrite, workWrites } from "./work-writes";
 
 /**
