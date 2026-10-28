@@ -23,7 +23,7 @@ import {
   type DeleteDesk,
   replyDesktop,
 } from "./desktop.test-support";
-import { answerDraftKey } from "./KanbanCardDetail";
+import { answerDraftKey, commentDraftKey } from "./KanbanCardDetail";
 import KanbanPage from "./KanbanPage";
 import { openPinnedBox } from "./pinnedBox.test-support";
 
@@ -182,7 +182,7 @@ async function openAndType() {
   const read = vi.fn<() => unknown>(() => boardOf(world.cards));
   const answer = vi.fn<AnswerDesk>();
   const remove = vi.fn<DeleteDesk>();
-  const { client } = replyDesktop(answer, remove, {
+  const { client, wrote } = replyDesktop(answer, remove, {
     hylla_kanban_board: () => read(),
   });
   render(<KanbanPage client={client} />);
@@ -199,12 +199,13 @@ async function openAndType() {
   expect(kept.getItem(`hylla:field-draft:${answerDraftKey(CARD, Q)}`)).toBe(
     TYPED,
   );
-  /** Somebody else's change, seen at the next read. */
+  /** Somebody else's change, a write that moves the mark, seen at the next read. */
   const change = (edit: Edit) => {
     const next = edit(world.cards[0] ?? freeCard());
     world.cards = next === null ? [] : [next];
+    wrote();
   };
-  return { panel, box, change, world, read, answer, remove };
+  return { panel, box, change, world, read, answer, remove, wrote };
 }
 
 describe("a card open while somebody else changes the board", () => {
@@ -777,6 +778,37 @@ describe("a card open while somebody else changes the board", () => {
     );
   }, 15_000);
 
+  it("says a comment typed is kept to copy when the card leaves the board, never that nothing was", async () => {
+    const { box, change } = await openAndType();
+    fireEvent.change(box, { target: { value: "" } });
+    // A comment typed on this card, kept on the device as its box keeps it.
+    kept.setItem(
+      `hylla:field-draft:${commentDraftKey(CARD)}`,
+      "A comment for the card",
+    );
+    change(() => null);
+    const ask = await screen.findByRole(
+      "alertdialog",
+      { name: "This card is no longer on the board" },
+      NEXT_READ,
+    );
+    expect(ask.textContent).not.toContain("Nothing you typed is kept here.");
+    expect(ask.textContent).toContain("What you typed is kept here to copy.");
+  }, 15_000);
+
+  it("says nothing was typed when the comment kept is only spaces", async () => {
+    const { box, change } = await openAndType();
+    fireEvent.change(box, { target: { value: "" } });
+    kept.setItem(`hylla:field-draft:${commentDraftKey(CARD)}`, "   ");
+    change(() => null);
+    const ask = await screen.findByRole(
+      "alertdialog",
+      { name: "This card is no longer on the board" },
+      NEXT_READ,
+    );
+    expect(ask.textContent).toContain("Nothing you typed is kept here.");
+  }, 15_000);
+
   it("says nothing was typed when only spaces are kept, and offers no blank box to copy", async () => {
     const { box, change } = await openAndType();
     fireEvent.change(box, { target: { value: "   " } });
@@ -1251,5 +1283,34 @@ describe("a card open while somebody else changes the board", () => {
     expect(screen.getByTestId("kanban-notice").textContent).toBe(
       "Deleted “Release name”.",
     );
+  }, 15_000);
+
+  it("a refused delete stops saying the card is still here once it leaves the board", async () => {
+    const { panel, change, remove } = await openAndType();
+    const REFUSED =
+      "This card changed while it was being deleted, so it is still here. Nothing was lost. Delete it again.";
+    remove.mockRejectedValue({ error: REFUSED });
+    await pickCardAction("Delete…", panel);
+    const confirm = await screen.findByRole("alertdialog");
+    await act(async () => {
+      fireEvent.click(
+        within(confirm).getByRole("button", { name: "Delete card" }),
+      );
+    });
+    const refused = await within(panel).findByTestId(
+      "kanban-card-actions-error",
+    );
+    expect(refused.textContent).toContain(REFUSED);
+    // Deleted on another device as it stands: the refusal no longer holds.
+    change(() => null);
+    const ask = await screen.findByRole(
+      "alertdialog",
+      { name: "This card is no longer on the board" },
+      NEXT_READ,
+    );
+    fireEvent.click(within(ask).getByRole("button", { name: "Keep it open" }));
+    await within(panel).findByTestId("kanban-card-gone");
+    expect(within(panel).queryByTestId("kanban-card-actions-error")).toBe(null);
+    expect(panel.textContent).not.toContain("it is still here");
   }, 15_000);
 });

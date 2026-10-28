@@ -40,7 +40,7 @@ const COMMANDS: &str = "plugin:event|listen,plugin:event|unlisten,remote_session
      remote_pty_attach,pty_open,pty_write,pty_resize,pty_close,\
      get_launch_dir,phone_push_register,hylla_card_create,hylla_card_comment,\
      hylla_kanban_board_mark,hylla_board_sync_settings,hylla_kanban_board_since,\
-     hylla_kanban_card";
+     hylla_kanban_card,hylla_draft_get,hylla_draft_save,hylla_draft_clear";
 
 /// Small, so the board session's answers are each read in several parts.
 const PART_BYTES: &str = "8192";
@@ -276,6 +276,23 @@ async fn the_phone_link_client_gets_from_the_real_desktop_what_the_fake_desktop_
         device: Duration::from_secs(3600),
     };
     let app = desktop_app(dir.path()).await;
+    // The card the contract's drafts are written on (`DRAFT_CARD` in
+    // `desktopContract.test-support.ts`).
+    crate::hylla::test_runner_work(dir.path())
+        .await
+        .create_card(
+            hylla_fe_api::NewCard {
+                key: "contract-draft".to_owned(),
+                author: hylla_fe_api::Author::new("planner").expect("author"),
+                title: "Contract draft".to_owned(),
+                column: "ready".to_owned(),
+                body: "its words".to_owned(),
+                to: Vec::new(),
+            },
+            &hylla_fe_api::DeclaredColumns::new(["ready"]).expect("columns"),
+        )
+        .await
+        .expect("the contract's card");
     // A terminal the desktop opened, for the phone to attach to.
     let _shared = test_support::spawn(
         DESKTOP_PTY,

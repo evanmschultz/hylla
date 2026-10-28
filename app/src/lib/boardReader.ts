@@ -136,6 +136,21 @@ function readFailure(err: unknown): string {
   return `Your computer does not answer the board read this app uses (${BOARD_SINCE_CMD}). Update Hylla on your computer, or allow it in its Pairing settings. It said: ${said}`;
 }
 
+const readHeard = new Set<() => void>();
+
+/**
+ * Calls `onRead` each time any board reader lands a read of a board that
+ * moved. A draft written on another device moves the board's mark too, so
+ * an open draft box learns of it here, on the poll the board already runs,
+ * with no poll of its own. Returns the way to stop.
+ */
+export function onBoardRead(onRead: () => void): () => void {
+  readHeard.add(onRead);
+  return () => {
+    readHeard.delete(onRead);
+  };
+}
+
 export class BoardReader {
   private readonly client: HyllaClient;
   private readonly store: BoardCopyStore | null;
@@ -422,6 +437,7 @@ export class BoardReader {
         stale: false,
         savedAt,
       });
+      for (const heard of [...readHeard]) heard();
       if (this.store !== null) {
         this.store.save(next, savedAt).then(
           () => {
