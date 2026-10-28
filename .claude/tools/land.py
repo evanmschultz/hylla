@@ -345,6 +345,10 @@ def _under(path: str, lane: Path) -> bool:
                for root in {str(lane), os.path.realpath(lane)})
 
 
+# A whole-system listing; reap's own snapshot of every open file has the same bound.
+LISTING_TIMEOUT_S = 600
+
+
 def lane_processes(lane: Path) -> tuple[list[int], list[int]]:
     """(writers, parked): pids that can write into `lane`, and pids whose only tie to it is a
     working directory there. This process and its ancestors are neither.
@@ -352,20 +356,25 @@ def lane_processes(lane: Path) -> tuple[list[int], list[int]]:
     A writer holds a file under the lane open for writing, or is a graphify run whose cwd is in
     the lane or whose command line names it: graphify's post-commit rebuild runs detached, writes
     by ABSOLUTE path, and between two writes holds nothing open. One `lsof` listing of every open
-    file, and one `ps` listing; a listing that cannot run is a refusal, never "no writers".
+    file, and one `ps` listing; a listing that cannot run, or is not lsof's
+    (`lanetest.listing_failure`), is a refusal, never "no writers": read as none, a reap
+    deregisters a lane something still writes into.
     """
     mine = _ancestry()
+    files, why = lanetest.lsof_run([lanetest.LSOF, "-n", "-P", "-w", "-Fpfan"],
+                                   timeout=LISTING_TIMEOUT_S)
+    why = why or lanetest.listing_failure(files, "an")
+    if why:
+        raise Refusal(f"cannot list the processes working in {lane}: {lanetest.LSOF}: {why}")
     try:
-        files = run([lanetest.LSOF, "-n", "-P", "-w", "-Fpfan"], Path("/"))
         procs = run([lanetest.PS, "-axo", "pid=,command="], Path("/"))
     except OSError as e:
         raise Refusal(f"cannot list the processes working in {lane}: {e}") from e
-    if not files.stdout or procs.returncode != 0:
-        raise Refusal(f"cannot list the processes working in {lane}: lsof exit "
-                      f"{files.returncode}, ps exit {procs.returncode}")
+    if procs.returncode != 0:
+        raise Refusal(f"cannot list the processes working in {lane}: ps exit {procs.returncode}")
     writers, cwd = set(), set()
     pid, fd, mode = None, "", ""
-    for line in files.stdout.splitlines():
+    for line in lanetest.lsof_lines(files.stdout):
         tag, value = line[:1], line[1:]
         if tag == "p":
             pid, fd, mode = int(value), "", ""

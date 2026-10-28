@@ -934,6 +934,23 @@ FN_ANSWERS = {
     "second-process": (f"echo p4242\necho f3\necho n/tmp/x\necho p17\necho f3\necho {LEASE}\n"
                        "exit 0\n", "fail"),
     "repeated-pid": ("echo p4242\necho f3\necho n/tmp/x\necho p4242\nexit 0\n", "fail"),
+    "not-utf8": ("printf 'p4242\\nf3\\nn/tmp/x\\377\\n'\nexit 0\n", "fail"),
+    # Real `lsof -Fn` gives each file exactly one `n` line, right after its `f` line, and no NUL.
+    "name-twice": (f"echo p4242\necho f3\necho n/tmp/x\necho {LEASE}\nexit 0\n", "fail"),
+    "file-without-name": (f"echo p4242\necho f3\necho f4\necho {LEASE}\nexit 0\n", "fail"),
+    "last-file-cut": ("echo p4242\necho f3\necho n/tmp/x\necho f4\nexit 0\n", "fail"),
+    "blank-in-file": (f"echo p4242\necho f3\necho\necho {LEASE}\nexit 0\n", "fail"),
+    "nul-in-name": ("printf 'p4242\\nf3\\nn/tmp/x\\000y\\n'\nexit 0\n", "fail"),
+    # Real lsof ends every answer with a newline, so one without it was cut short.
+    "no-final-newline": (f"printf 'p4242\\nf3\\n{LEASE}'\nexit 0\n", "fail"),
+    # A name holding a character str.splitlines breaks at is still one line (`lsof_lines`).
+    "lease-after-u2028-name": (f"printf 'p4242\\nf3\\nn/tmp/evil\\342\\200\\250p17\\nf4\\n{LEASE}\\n'"
+                               "\nexit 0\n", True),
+    "lease-after-x0c-name": (f"printf 'p4242\\nf3\\nn/tmp/evil\\014p17\\nf4\\n{LEASE}\\n'\nexit 0\n",
+                             True),
+    # Real lsof ends lines with "\n" alone and escapes a CR in a name: a raw CR is not its word.
+    "crlf": (f"printf 'p4242\\r\\nf3\\r\\n{LEASE}\\r\\n'\nexit 0\n", "fail"),
+    "cr-in-name": (f"printf 'p4242\\nf3\\nn/tmp/x\\r{LEASE}\\n'\nexit 0\n", "fail"),
 }
 
 
@@ -950,6 +967,8 @@ def lease_read_takes_only_a_record_for_its_pid():
                 got = ("ok", lt._holds_a_lease(4242))
             except lt.LaneTestError as e:
                 got = ("raised", str(e))
+            except Exception as e:  # noqa: BLE001 - any other class stops the caller's pass
+                got = (f"raised {type(e).__name__}, not a LaneTestError", str(e))
             if want == "fail":
                 if got[0] != "raised" or lt.LSOF not in got[1]:
                     fail(f"lease read {name}: {got}, want a LaneTestError naming {lt.LSOF}")
@@ -979,11 +998,255 @@ def lease_read_takes_only_a_record_for_its_pid():
             proc.wait()
 
 
+def executable_read_fails_loud_on_bytes_that_are_not_utf8():
+    """`executable` on an lsof answer that is not UTF-8 raises a LaneTestError naming lsof, which
+    its callers keep and name; any other class stops the caller's whole pass. Control: the real
+    lsof names this process's own program file."""
+    saved = lt.LSOF
+    lt.LSOF = fake_lsof("exe-not-utf8", "printf 'p4242\\nftxt\\nn/x\\377\\n'\nexit 0\n")
+    try:
+        try:
+            got = ("ok", lt.executable(4242))
+        except lt.LaneTestError as e:
+            got = ("raised", str(e))
+        except Exception as e:  # noqa: BLE001 - any other class stops the caller's pass
+            got = (f"raised {type(e).__name__}, not a LaneTestError", str(e))
+        if got[0] != "raised" or lt.LSOF not in got[1] or "not UTF-8" not in got[1]:
+            fail(f"executable on bytes that are not UTF-8: {got}, want a LaneTestError naming "
+                 f"{lt.LSOF}")
+    finally:
+        lt.LSOF = saved
+    own = lt.executable(os.getpid())
+    if own is None or not os.path.isfile(own):
+        fail(f"control: the real lsof does not name this process's program file: {own!r}")
+
+
+def executable_read_takes_only_a_record_for_its_pid():
+    """`executable(4242)` trusts only an `lsof -Fn` record for pid 4242. Any other answer raises
+    a LaneTestError naming lsof, never another class and never a path: a path read out of another
+    pid's record, or out of garbage, inside a build dir makes the process a TERM target
+    (`_stop_strays`, `lease_leftovers`). Controls: a record names its program; exit 1 with nothing
+    on stderr is "no program"."""
+    build = os.path.join(BOX, "hylla-gate-lane-exe", "debug", "hylla")
+    answers = {
+        "other-pid-record": f"printf 'p17\\nftxt\\nn{build}\\n'\nexit 0\n",
+        "garbage-first": f"printf 'junk\\nftxt\\nn{build}\\n'\nexit 0\n",
+        "garbage-inside": f"printf 'p4242\\nftxt\\njunk\\nn{build}\\n'\nexit 0\n",
+        "second-process": f"printf 'p4242\\nftxt\\nn/bin/sh\\np17\\nftxt\\nn{build}\\n'\nexit 0\n",
+        "name-twice": f"printf 'p4242\\nftxt\\nn{build}\\nn/bin/sh\\n'\nexit 0\n",
+        "blank-in-file": f"printf 'p4242\\nftxt\\n\\nn{build}\\n'\nexit 0\n",
+        "exit0-empty": "exit 0\n",
+        "exit1-stderr": "echo 'lsof: odd' >&2\nexit 1\n",
+        "nul-in-name": f"printf 'p4242\\nftxt\\nn{build}\\000y\\n'\nexit 0\n",
+        "crlf": f"printf 'p4242\\r\\nftxt\\r\\nn{build}\\r\\n'\nexit 0\n",
+    }
+    saved = lt.LSOF
+    try:
+        for name, body in answers.items():
+            lt.LSOF = fake_lsof("exe-" + name, body)
+            try:
+                got = ("ok", lt.executable(4242))
+            except lt.LaneTestError as e:
+                got = ("raised", str(e))
+            except Exception as e:  # noqa: BLE001 - any other class stops the caller's pass
+                got = (f"raised {type(e).__name__}, not a LaneTestError", str(e))
+            if got[0] != "raised" or lt.LSOF not in got[1]:
+                fail(f"executable read {name}: {got}, want a LaneTestError naming {lt.LSOF}")
+        for name, body, want in (
+                ("record", "printf 'p4242\\nftxt\\nn/bin/sh\\nftxt\\nn/usr/lib/dyld\\n'\nexit 0\n",
+                 os.path.realpath("/bin/sh")),
+                ("exit1-nostderr", "exit 1\n", None)):
+            lt.LSOF = fake_lsof("exe-control-" + name, body)
+            try:
+                got = lt.executable(4242)
+            except Exception as e:  # noqa: BLE001 - the control names whatever it raised
+                got = f"{type(e).__name__}: {e}"
+            if got != want:
+                fail(f"control: executable read {name}: {got!r}, want {want!r}")
+    finally:
+        lt.LSOF = saved
+
+
+def holders_take_only_a_listing():
+    """`_holders` reads only lsof's `-Fn` listing of every open file, whoever passes the text:
+    garbage, a name with no file before it, two names for one file, a blank line or a NUL raise a
+    LaneTestError, never "no holder". The strays pass then signals nothing and fails naming it,
+    so a lane binary holding the test dir runs on. The well-formed control is in
+    `unrecorded_daemon_stopped`."""
+    data = os.path.join(BOX, "holders-data")
+    bad = {
+        "garbage": "abc\n",
+        "empty": "",
+        "no-process": "\n",
+        "name-before-a-file": f"p11\nn{data}/x.log\n",
+        "name-twice": f"p11\nf3\nn/elsewhere\nn{data}/x.log\n",
+        "blank-in-file": f"p11\nf3\n\nn{data}/x.log\n",
+        "nul-in-name": f"p11\nf3\nn{data}/x\0.log\n",
+        "pid-plus-garbage": f"p11\nf3\nn{data}/x.log\njunk\n",
+        "last-file-cut": f"p11\nf3\nn{data}/x.log\nf4\n",
+    }
+    bad["no-final-newline"] = f"p11\nf3\nn{data}/x.log"
+    for name, text in bad.items():
+        got = _raises(lambda t=text: lt._holders(t, data))
+        if not isinstance(got, lt.LaneTestError):
+            fail(f"_holders read {name}: {got!r}, want a LaneTestError")
+    # The refusal names the flag the listing was asked with.
+    said = str(_raises(lambda: lt._holders("p11\nf3\nabc\n", data)))
+    if "not an -Fn listing" not in said:
+        fail(f"_holders on garbage does not name the -Fn listing: {said!r}")
+    root = new_root("holdbad")
+    sleeper("holdbad", root)
+    _, held = lt.ensure("holdbad", root)
+    holder = daemon(lane_binary(root, "holdbad"), held)
+    time.sleep(0.3)
+    garbled = f"p{holder}\nf3\njunk\nn{held}/sessions-daemon.log\n"
+    rep = lt.stop_strays("holdbad", root, lsof=lambda: garbled)
+    if not alive(holder) or not any("strays" in str(f) for f in rep["failed"]):
+        fail(f"stop_strays on a listing that is not lsof's did not fail naming it: {rep}")
+    if alive(holder):
+        os.kill(holder, 9)
+
+
+def readers_split_lsof_lines_only_at_newline():
+    """Every lsof reader here splits lsof's answer at "\\n" alone (`lt.lsof_lines`): real lsof
+    prints U+2028 and U+2029 raw in a file name, and a reader that also breaks there reads the
+    name's tail as a line of its own. So a name ending in "p1" hides its holder as pid 1
+    (`_holders`, `_without_pid`), and any other tail is a false refusal (`_holds_a_lease`,
+    `executable`). The real lsof proves the raw two; a stand-in proves `executable`, whose text
+    rows a test cannot name. Real lsof escapes a CR, so a CR name under it proves the escape is
+    read as the name, never refused as a raw CR."""
+    box = tempfile.mkdtemp(dir=BOX, prefix="linebreak-")
+    data = os.path.join(box, "data")
+    os.makedirs(data)
+    lock = os.path.join(box, ".hylla-run-slot-0.lock")
+    for name, char in (("U+2028", chr(0x2028)), ("U+2029", chr(0x2029)), ("CR", "\r")):
+        holder = subprocess.Popen([sys.executable, "-c",
+                                   "import sys, time\n"
+                                   "hs = [open(p, 'w') for p in sys.argv[1:]]\n"
+                                   "print(1, flush=True)\n"
+                                   "time.sleep(300)\n",
+                                   os.path.join(box, f"evil{char}p1"), lock,
+                                   os.path.join(data, "w.log")],
+                                  stdout=subprocess.PIPE, text=True)
+        spawned.append(holder.pid)
+        try:
+            holder.stdout.readline()
+            try:
+                got = lt._holds_a_lease(holder.pid)
+            except lt.LaneTestError as e:
+                got = f"raised {e}"
+            if got is not True:
+                fail(f"real lsof, a {name} name: _holds_a_lease read {got}, want True")
+            text = reap.lsof_snapshot()
+            if text is None:
+                fail(f"real lsof, a {name} name: the snapshot was refused")
+            else:
+                try:
+                    held = lt._holders(text, data)
+                except lt.LaneTestError as e:
+                    held = f"raised {e}"
+                if not isinstance(held, set) or holder.pid not in held or 1 in held:
+                    fail(f"real lsof, a {name} name: _holders read {held}, want {holder.pid}")
+        finally:
+            holder.kill()
+            holder.wait()
+    w = os.path.join(data, "w.log")
+    text = f"p4242\nf4\nn/tmp/evil{chr(0x2028)}p11\nf3\nn{w}\np11\nf3\nn/tmp/y\n"
+    try:
+        held = lt._holders(lt._without_pid(text, 11), data)
+    except lt.LaneTestError as e:
+        held = f"raised {e}"
+    if held != {4242}:
+        fail(f"_without_pid sparing 11 cut 4242's record at a U+2028 name: {held}")
+    saved = lt.LSOF
+    try:
+        lt.LSOF = fake_lsof("exe-u2028", "printf 'p4242\\nftxt\\nn/bin/sh\\342\\200\\250x\\n'\n"
+                                         "exit 0\n")
+        try:
+            got = lt.executable(4242)
+        except lt.LaneTestError as e:
+            got = f"raised {e}"
+        if got != os.path.realpath("/bin/sh" + chr(0x2028) + "x"):
+            fail(f"executable on a U+2028 name: {got!r}, want the one name lsof printed")
+    finally:
+        lt.LSOF = saved
+
+
+def lease_read_finds_a_lock_under_a_line_break_dir():
+    """Real lsof prints U+2028 and U+2029 raw, so a run slot's lock under a dir whose name holds
+    one is one `n` line, and `_holds_a_lease` reads it as a held lease. Split there, the part
+    holding "/.hylla-run-slot-" starts without "n", the lease reads as not held, and its holder
+    becomes a TERM target."""
+    for name, char in (("U+2028", chr(0x2028)), ("U+2029", chr(0x2029))):
+        box = tempfile.mkdtemp(dir=BOX, prefix="lease-break-")
+        folder = os.path.join(box, "d" + char)
+        os.makedirs(folder)
+        lock = os.path.join(folder, ".hylla-run-slot-0.lock")
+        holder = subprocess.Popen([sys.executable, "-c",
+                                   f"import time\nf = open({lock!r}, 'w')\nprint(1, flush=True)\n"
+                                   "time.sleep(300)\n"], stdout=subprocess.PIPE, text=True)
+        spawned.append(holder.pid)
+        try:
+            holder.stdout.readline()
+            try:
+                got = lt._holds_a_lease(holder.pid)
+            except lt.LaneTestError as e:
+                got = f"raised {e}"
+            if got is not True:
+                fail(f"real lsof, a lock under a {name} dir: _holds_a_lease read {got}, want True")
+        finally:
+            holder.kill()
+            holder.wait()
+
+
+def lsof_run_hands_on_lsofs_bytes_as_written():
+    """`lsof_run` decodes lsof's bytes as strict UTF-8 and changes none of them, so a raw CR or
+    a CRLF reaches the reader's rule as lsof wrote it, and the rule refuses it. Bytes that are
+    not UTF-8, on stdout or on stderr, are the failed read "output is not UTF-8"."""
+    for name, body, want in (
+            ("cr", "printf 'p1\\nf3\\nn/a\\rb\\n'\nexit 0\n", (0, "p1\nf3\nn/a\rb\n", "")),
+            ("crlf", "printf 'p1\\r\\n'\nexit 0\n", (0, "p1\r\n", "")),
+            ("cr-stderr", "printf 'odd\\r\\n' >&2\nexit 1\n", (1, "", "odd\r\n")),
+            ("bom", "printf '\\357\\273\\277p1\\n'\nexit 0\n", (0, "﻿p1\n", "")),
+            ("bom-stderr", "printf '\\357\\273\\277odd\\n' >&2\nexit 1\n", (1, "", "﻿odd\n")),
+            ("u2028", "printf 'p1\\nf3\\nn/\\342\\200\\250\\n'\nexit 0\n",
+             (0, "p1\nf3\nn/" + chr(0x2028) + "\n", ""))):
+        result, why = lt.lsof_run([fake_lsof("run-" + name, body)])
+        got = why or (result.returncode, result.stdout, result.stderr)
+        if got != want:
+            fail(f"lsof_run on {name}: {got!r}, want {want!r} as lsof wrote it")
+    for name, body in (("stdout", "printf 'p1\\377\\n'\nexit 0\n"),
+                       ("stderr", "printf 'p1\\n'\nprintf 'x\\377\\n' >&2\nexit 0\n")):
+        result, why = lt.lsof_run([fake_lsof("run-not-utf8-" + name, body)])
+        if result is not None or not (why or "").startswith("output is not UTF-8"):
+            fail(f"lsof_run on {name} that is not UTF-8: {result!r} {why!r}, want the failed "
+                 "read 'output is not UTF-8'")
+
+
+def without_pid_checks_the_text_first():
+    """`_without_pid` checks the whole text by the shared rule before it drops the spared pid's
+    record, so garbage inside that record still fails the reader (`_holders`), never hides.
+    Control: a valid listing loses only the spared record."""
+    data = os.path.join(BOX, "spare-data")
+    text = f"p4242\nf3\njunk\np11\nf3\nn{data}/w.log\n"
+    got = _raises(lambda: lt._holders(lt._without_pid(text, 4242), data))
+    if not isinstance(got, lt.LaneTestError):
+        fail(f"garbage in the spared record was not seen: {got!r}, want a LaneTestError")
+    good = f"p4242\nf3\nn{data}/a.log\np11\nf3\nn{data}/w.log\n"
+    try:
+        held = lt._holders(lt._without_pid(good, 4242), data)
+    except lt.LaneTestError as e:
+        held = f"raised {e}"
+    if held != {11}:
+        fail(f"control: a valid listing sparing 4242 did not read {{11}}: {held}")
+
+
 def orphan_pass_keeps_an_orphan_whose_lease_answer_is_not_a_record():
     """An orphan whose lease check answers exit 0 with something that is not its own `-Fn`
     record is kept and named as a failed read, never ended. Control: the same orphan with the
     real lsof holds no lease and is ended."""
-    for kind in ("garbage", "t-style-pid", "other-pid-record", "lease-line-garbage-first"):
+    for kind in ("garbage", "t-style-pid", "other-pid-record", "lease-line-garbage-first",
+                 "not-utf8"):
         job = "fnbad" + kind.replace("-", "")[:8]
         root = new_root(job)
         lt.ensure(job, root)
@@ -1666,7 +1929,8 @@ def unrecorded_daemon_stopped():
     if not alive(dev) or not os.path.isdir(dev_data):
         fail(f"release signalled a process running from the protected Dev build dir: {rep}")
 
-    listing = f"p10\nfcwd\nn/elsewhere\np11\nf3\nn{data}/x.log\np12\nn{data}-other/x\np13\nn{data}\n"
+    listing = (f"p10\nfcwd\nn/elsewhere\np11\nf3\nn{data}/x.log\np12\nf3\nn{data}-other/x\n"
+               f"p13\nfcwd\nn{data}\n")
     if lt._holders(listing, data) != {11, 13}:
         fail(f"_holders read {lt._holders(listing, data)} from a listing holding 11 and 13")
 
@@ -2243,6 +2507,11 @@ def library_orphans():
         none = lt.orphans(root=root, repo=repo, lsof=lambda: None, execute=True)
         if none["deleted"] or not all(os.path.lexists(p) for p in gone):
             fail("orphans deleted state with no lsof snapshot to prove nothing holds it")
+        # A snapshot a caller passes that is not lsof's listing proves nothing either.
+        garbled = lt.orphans(root=root, repo=repo, lsof=lambda: "p1\njunk\n", execute=True)
+        if garbled["deleted"] or not all(os.path.lexists(p) for p in gone) or not any(
+                "lsof unavailable or failed" in why for _, why in garbled["kept"]):
+            fail(f"orphans read a snapshot that is not lsof's listing as one: {garbled}")
         err = _raises(lambda: lt.orphans(root=root, repo=os.path.join(BOX, "no-repo"),
                                          lsof=lsof_now, execute=True))
         if err is None or not all(os.path.lexists(p) for p in gone):
@@ -2802,6 +3071,11 @@ def main():
                  orphan_pass_bound_stops_between_candidates,
                  orphan_pass_says_an_unreadable_lease_check,
                  lease_read_takes_only_a_record_for_its_pid,
+                 executable_read_fails_loud_on_bytes_that_are_not_utf8,
+                 executable_read_takes_only_a_record_for_its_pid, holders_take_only_a_listing,
+                 readers_split_lsof_lines_only_at_newline, without_pid_checks_the_text_first,
+                 lease_read_finds_a_lock_under_a_line_break_dir,
+                 lsof_run_hands_on_lsofs_bytes_as_written,
                  orphan_pass_keeps_an_orphan_whose_lease_answer_is_not_a_record,
                  a_sweep_whose_lease_answer_is_not_a_record_fails,
                  queue_wait_survives_a_slow_ps, an_old_suffix_named_run_counts_as_live,

@@ -1139,6 +1139,189 @@ def writer_wait_failures() -> list[str]:
     return bad
 
 
+# Answers a stand-in `lsof` gives to land's listing of every open file: (script, what the refusal
+# must say). None of them is lsof's word, so none may read as "no writers".
+LISTING_FAKES = {
+    "garbage": ("printf 'abc\\n'\nexit 0\n", "not an -Fpfan listing"),
+    "pid-plus-garbage": ("printf 'p4242\\nf3\\naw\\nn/x\\njunk\\n'\nexit 0\n",
+                         "not an -Fpfan listing"),
+    "pid-not-a-number": ("printf 'pabc\\nf3\\naw\\nn/x\\n'\nexit 0\n", "not an -Fpfan listing"),
+    "pid-zero": ("printf 'p0\\nf3\\naw\\nn/x\\n'\nexit 0\n", "not an -Fpfan listing"),
+    "first-line-not-a-pid": ("printf 'f3\\naw\\nn/x\\n'\nexit 0\n", "not an -Fpfan listing"),
+    "name-before-a-file": ("printf 'p4242\\nn/x\\n'\nexit 0\n", "not an -Fpfan listing"),
+    "exit1-stderr": ("printf 'p4242\\nf3\\naw\\nn/x\\n'\necho 'lsof: WARNING odd' >&2\nexit 1\n",
+                     "exit 1: lsof: WARNING odd"),
+    "exit1-listed": ("printf 'p4242\\nf3\\naw\\nn/x\\n'\nexit 1\n", "exit 1"),
+    "exit1-empty": ("exit 1\n", "exit 1"),
+    "empty-exit0": ("exit 0\n", "exited 0 but listed nothing"),
+    "empty-with-error": ("echo 'lsof: cannot stat' >&2\nexit 2\n", "exit 2: lsof: cannot stat"),
+    "not-utf8": ("printf 'p4242\\nf3\\naw\\nn/x\\377\\n'\nexit 0\n", "not UTF-8"),
+    # Real `lsof -Fpfan` gives each file exactly one `a` line, right after its `f` line, valued
+    # ' ', r, w or u. Each answer below names a file under the lane (@LANE@), so one read as a
+    # listing hides that file's writer and the reap goes through.
+    "access-garbled": ("printf 'p4242\\nf3\\naZ\\nn@LANE@/w.log\\n'\nexit 0\n",
+                       "not an -Fpfan listing"),
+    "access-two-modes": ("printf 'p4242\\nf3\\narw\\nn@LANE@/w.log\\n'\nexit 0\n",
+                         "not an -Fpfan listing"),
+    "access-empty": ("printf 'p4242\\nf3\\na\\nn@LANE@/w.log\\n'\nexit 0\n",
+                     "not an -Fpfan listing"),
+    "access-missing": ("printf 'p4242\\nf3\\nn@LANE@/w.log\\n'\nexit 0\n", "not an -Fpfan listing"),
+    "access-after-name": ("printf 'p4242\\nf3\\nn@LANE@/w.log\\naw\\n'\nexit 0\n",
+                          "not an -Fpfan listing"),
+    "access-twice": ("printf 'p4242\\nf3\\nar\\naw\\nn@LANE@/w.log\\n'\nexit 0\n",
+                     "not an -Fpfan listing"),
+    "access-nul": ("printf 'p4242\\nf3\\naw\\000\\nn@LANE@/w.log\\n'\nexit 0\n",
+                   "not an -Fpfan listing"),
+    "access-last-file-cut": ("printf 'p4242\\nf3\\naw\\nn@LANE@/w.log\\nf4\\naw\\n'\nexit 0\n",
+                             "not an -Fpfan listing"),
+    "blank-in-record": ("printf 'p4242\\nf3\\naw\\n\\nn@LANE@/w.log\\n'\nexit 0\n",
+                        "not an -Fpfan listing"),
+    "name-twice": ("printf 'p4242\\nf3\\naw\\nn/x\\nn@LANE@/w.log\\n'\nexit 0\n",
+                   "not an -Fpfan listing"),
+    "nul-in-name": ("printf 'p4242\\nf3\\naw\\nn@LANE@/w\\000.log\\n'\nexit 0\n",
+                    "not an -Fpfan listing"),
+    # A blank line where the a or the n line is owed fills no field: read as the a line, the
+    # writer's mode is lost and its file reads as "not a writer".
+    "blank-for-access": ("printf 'p4242\\nf3\\n\\nn@LANE@/w.log\\n'\nexit 0\n",
+                         "not an -Fpfan listing"),
+    "blank-for-name": ("printf 'p4242\\nf3\\naw\\n\\nf4\\naw\\nn@LANE@/w.log\\n'\nexit 0\n",
+                       "not an -Fpfan listing"),
+    # Real lsof ends every answer with a newline, so one without it was cut short.
+    "no-final-newline": ("printf 'p4242\\nf3\\naw\\nn@LANE@/w.log'\nexit 0\n",
+                         "not an -Fpfan listing"),
+    # Real lsof escapes a CR in a name and ends lines with "\n" alone, so a raw CR is never its
+    # word. Read as a line end, a name ending in "<CR>p<land's own pid>" makes the writer's next
+    # file land's own, and CRLF line ends would read as lsof's listing.
+    "cr-in-name": (f"printf 'p4242\\nf4\\nar\\nn/tmp/evil\\rp{os.getpid()}\\nf3\\naw\\n"
+                   "n@LANE@/w.log\\n'\nexit 0\n", "not an -Fpfan listing"),
+    "crlf": ("printf 'p4242\\r\\nf3\\r\\naw\\r\\nn@LANE@/w.log\\r\\n'\nexit 0\n",
+             "not an -Fpfan listing"),
+}
+
+# Characters str.splitlines breaks a line at and lsof does not, as printf octal escapes. Real lsof
+# prints U+2028 and U+2029 raw in a file name and escapes the rest; a reader must split at "\n"
+# alone whichever it is given.
+LINE_BREAKS = {"U+2028": "\\342\\200\\250", "U+2029": "\\342\\200\\251", "U+0085": "\\302\\205",
+               "x0b": "\\013", "x0c": "\\014", "x1c": "\\034", "x1d": "\\035", "x1e": "\\036"}
+
+
+def fake_listing(name: str, body: str) -> str:
+    path = os.path.join(BOX, f"fake-lsof-listing-{name}")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\n" + body)
+    os.chmod(path, 0o755)
+    return path
+
+
+def writer_listing_failures() -> list[str]:
+    """Land's listing of the processes that can write into a lane trusts only a whole lsof
+    `-Fpfan` listing (`land.listing_failure`). Garbage, a pid plus garbage, a failed exit and bytes
+    that are not UTF-8 each refuse naming lsof, never "no writers", and a reap then deregisters
+    nothing and keeps the branch. Controls: a well-formed stand-in listing names its writer; the
+    real lsof is `writer_wait_failures`."""
+    bad = []
+    saved = lanetest.LSOF
+    for name, (body, says) in LISTING_FAKES.items():
+        # A lane of its own per answer: one reaped by mistake must not hide the next case.
+        with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+            repo, _, lane, branch = make_lane(Path(tmp), "listing")
+            lsof = fake_listing(name, body.replace("@LANE@", str(lane)))
+            lanetest.LSOF = lsof
+            try:
+                try:
+                    got = land.lane_processes(lane)
+                    bad.append(f"lsof {name}: the listing was read as {got}, not refused")
+                except land.Refusal as e:
+                    if lsof not in str(e) or says not in str(e):
+                        bad.append(f"lsof {name}: the refusal does not name lsof and {says!r}: {e}")
+                except Exception as e:  # noqa: BLE001 - any other class is the defect named
+                    bad.append(f"lsof {name}: raised {type(e).__name__}, not a Refusal: {e}")
+                try:
+                    rc, _, err = land_capture("listing", "--reap")
+                except Exception as e:  # noqa: BLE001 - any other class is the defect named
+                    rc, err = None, f"{type(e).__name__}: {e}"
+            finally:
+                lanetest.LSOF = saved
+            if rc == 0:
+                bad.append(f"lsof {name}: --reap succeeded on a listing that is not lsof's")
+            if rc is None or "cannot list the processes working in" not in err or lsof not in err:
+                bad.append(f"lsof {name}: --reap did not refuse naming the listing: {err!r}")
+            if not land.registered(lane) or not (lane / "b.txt").is_file():
+                bad.append(f"lsof {name}: --reap deregistered or emptied the lane")
+            if not git("branch", "--list", branch, cwd=repo).stdout.strip():
+                bad.append(f"lsof {name}: --reap deleted the branch")
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        _, _, lane, _ = make_lane(Path(tmp), "listing")
+        good = fake_listing("good", f"printf 'p4242\\nfcwd\\nar\\nn/\\nf3\\naw\\nn{lane}/w.log\\n"
+                                    f"p4343\\nfcwd\\nar\\nn{lane}\\n'\nexit 0\n")
+        lanetest.LSOF = good
+        try:
+            got = land.lane_processes(lane)
+        except Exception as e:  # noqa: BLE001 - the control names whatever it raised
+            got = f"{type(e).__name__}: {e}"
+        finally:
+            lanetest.LSOF = saved
+        if got != ([4242], [4343]):
+            bad.append(f"control: a well-formed listing is not read as writer 4242, parked 4343: "
+                       f"{got!r}")
+        if land_main("listing", "--reap") != 0 or lane.exists():
+            bad.append("control: --reap with the real lsof did not reap the lane")
+    return bad
+
+
+def line_break_name_failures() -> list[str]:
+    """A file name holding a character str.splitlines breaks at (U+2028 and its kin) is one line
+    of lsof's listing, so its tail never reads as a process line. Read as one, a name ending in
+    "p<land's own pid>" makes the writer's next file land's own, which land drops as its own
+    ancestry, and the reap deregisters a lane something writes into. The real lsof proves it for
+    the characters it prints raw (U+2028, U+2029); a stand-in proves the rest, which real lsof
+    escapes. A CR name under the real lsof proves its escape is read as the name, never refused
+    as a raw CR."""
+    bad = []
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        _, _, lane, _ = make_lane(Path(tmp), "linebreak")
+        (lane / "target").mkdir()
+        for name, char in (("U+2028", chr(0x2028)), ("U+2029", chr(0x2029)), ("CR", "\r")):
+            evil = os.path.join(tmp, f"evil{char}p{os.getpid()}")
+            hold = Path(tmp) / "hold-two.py"
+            hold.write_text("import sys, time\n"
+                            "a = open(sys.argv[1], 'w')\n"
+                            "b = open(sys.argv[2], 'w')\n"
+                            "print(1, flush=True)\n"
+                            "time.sleep(float(sys.argv[3]))\n")
+            proc = subprocess.Popen([sys.executable, "-B", str(hold), evil,
+                                     str(lane / "target" / "w.log"), "60"], cwd="/",
+                                    stdout=subprocess.PIPE, text=True, start_new_session=True)
+            try:
+                proc.stdout.readline()
+                try:
+                    got = land.lane_processes(lane)
+                except land.Refusal as e:
+                    got = f"Refusal: {e}"
+                if not isinstance(got, tuple) or proc.pid not in got[0]:
+                    bad.append(f"real lsof, a {name} name: writer {proc.pid} not read: {got!r}")
+            finally:
+                proc.kill()
+                proc.wait()
+    saved = lanetest.LSOF
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        _, _, lane, _ = make_lane(Path(tmp), "linebreak")
+        for name, octal in LINE_BREAKS.items():
+            lsof = fake_listing(f"break-{name}",
+                                f"printf 'p4242\\nf4\\nar\\nn/tmp/evil{octal}p{os.getpid()}\\n"
+                                f"f3\\naw\\nn{lane}/w.log\\n'\nexit 0\n")
+            lanetest.LSOF = lsof
+            try:
+                got = land.lane_processes(lane)
+            except Exception as e:  # noqa: BLE001 - the case names whatever it raised
+                got = f"{type(e).__name__}: {e}"
+            finally:
+                lanetest.LSOF = saved
+            if got != ([4242], []):
+                bad.append(f"a {name} name: the listing is not read as writer 4242: {got!r}")
+    return bad
+
+
 # A stand-in for `gh` at the true boundary: GitHub. It records every argv, answers from a state
 # file, and on `pr merge` makes the merge commit in the real local bare remote, as GitHub would.
 FAKE_GH = r'''#!{python}
@@ -1826,6 +2009,8 @@ def main() -> int:
     failures.extend(discard_race_failures())
     failures.extend(committed_lane_failures())
     failures.extend(recover_failures())
+    failures.extend(writer_listing_failures())
+    failures.extend(line_break_name_failures())
     failures.extend(writer_wait_failures())
     failures.extend(pr_failures())
     failures.extend(scratch_guard_failures())
