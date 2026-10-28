@@ -1,16 +1,16 @@
-import {
-  expect,
-  type Page,
-  type Route,
-  type TestInfo,
-  test,
-} from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { backendRoute } from "./backend";
 import { ownCard } from "./board-own-card";
 import { ownStamp } from "./board-own-column";
 import { openCardHeader, pickCardAction } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
+import {
+  expect,
+  type Page,
+  type Route,
+  type TestInfo,
+  test,
+} from "./protocol-capture";
 import { workWrite } from "./work-writes";
 
 /**

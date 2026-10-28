@@ -1,6 +1,6 @@
-import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { BACKEND_URL, backendRoute } from "./backend";
 import { openPinnedBox } from "./card-box";
+import { expect, type Page, type TestInfo, test } from "./protocol-capture";
 
 /**
  * A card open on a small phone when the board stops loading, against the LIVE

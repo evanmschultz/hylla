@@ -1,8 +1,8 @@
-import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { BACKEND_URL } from "./backend";
 import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { framePhoneShell } from "./fake-keyboard";
+import { expect, type Page, type TestInfo, test } from "./protocol-capture";
 
 /**
  * Typing a board answer on the phone with the on-screen keyboard up, against

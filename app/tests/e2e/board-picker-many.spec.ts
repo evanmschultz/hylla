@@ -1,5 +1,5 @@
-import { expect, test } from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
+import { expect, test } from "./protocol-capture";
 import { connectSession, settingsSet } from "./work-writes";
 
 /**

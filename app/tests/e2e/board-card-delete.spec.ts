@@ -1,15 +1,15 @@
+import { AxeBuilder } from "./a11y-scan";
+import { BACKEND_URL, backendRoute } from "./backend";
+import { ownCard } from "./board-own-card";
+import { cardActionsTrigger, openCardHeader } from "./card-box";
+import { collectBrowserErrors } from "./console-collectors";
 import {
   expect,
   type Locator,
   type Page,
   type TestInfo,
   test,
-} from "@playwright/test";
-import { AxeBuilder } from "./a11y-scan";
-import { BACKEND_URL, backendRoute } from "./backend";
-import { ownCard } from "./board-own-card";
-import { cardActionsTrigger, openCardHeader } from "./card-box";
-import { collectBrowserErrors } from "./console-collectors";
+} from "./protocol-capture";
 
 /**
  * A board card deleted from its panel against the LIVE devserver. The phone

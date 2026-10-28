@@ -632,6 +632,26 @@ fn e2e_shard_problems(file: &str, job: &Job, n: u32) -> Vec<String> {
             "must pass `{env}` to its entry point once, found {env_lines:?}"
         ));
     }
+    // The nightly full set exists to explain failures, so it keeps their protocol capture; a pull
+    // request's run pays for no capture.
+    let (capture_var, on) = crate::gate_flakes::E2E_PROTOCOL_CAPTURE;
+    let capture = format!("{capture_var}: \"{on}\"");
+    let capture_lines: Vec<&str> = job
+        .body
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with(&format!("{capture_var}:")))
+        .collect();
+    let want_capture: &[&str] = if job.id == ci_job::E2E_FULL {
+        &[capture.as_str()]
+    } else {
+        &[]
+    };
+    if capture_lines != want_capture {
+        say(format!(
+            "must declare {want_capture:?} for the e2e protocol capture, found {capture_lines:?}"
+        ));
+    }
     let name = format!(
         "name: {} (Playwright · shard ${{{{ matrix.shard }}}}/{n})",
         job.id
@@ -2344,6 +2364,51 @@ mod tests {
             ci_job::E2E_FULL_WORKFLOW,
             ci_job::E2E_FULL,
             ci_job::E2E_FULL_SHARDS,
+        );
+    }
+
+    /// The nightly full set keeps a failed test's protocol capture, once and as `1`; a pull
+    /// request's e2e run declares none.
+    #[test]
+    fn only_the_full_matrix_declares_the_protocol_capture() {
+        let on = "                  E2E_PROTOCOL_CAPTURE: \"1\"\n";
+        let shard = "                  XTASK_CI_E2E_SHARD: ${{ matrix.shard }}/";
+        let full = ci_job::E2E_FULL_WORKFLOW;
+        assert!(real(full).contains(on), "{full} declares the capture");
+        for (to, found) in [
+            (String::new(), "found []"),
+            (
+                on.replace("\"1\"", "\"0\""),
+                "found [\"E2E_PROTOCOL_CAPTURE: \\\"0\\\"\"]",
+            ),
+            (
+                format!("{on}{on}"),
+                "found [\"E2E_PROTOCOL_CAPTURE: \\\"1\\\"\", \"E2E_PROTOCOL_CAPTURE: \\\"1\\\"\"]",
+            ),
+        ] {
+            let p = mutated(full, on, &to);
+            assert!(
+                p.iter().any(|m| m.contains("job `e2e-full`")
+                    && m.contains("for the e2e protocol capture")
+                    && m.contains(found)),
+                "{to:?}: {p:?}"
+            );
+        }
+        let src = real(CI_WORKFLOW);
+        let at = src.find(shard).expect("ci.yml's e2e job passes its shard");
+        let end = at + src[at..].find('\n').unwrap() + 1;
+        let armed = format!("{}{on}{}", &src[..end], &src[end..]);
+        let job = parse(&armed)
+            .unwrap()
+            .jobs
+            .into_iter()
+            .find(|j| j.id == ci_job::E2E)
+            .unwrap();
+        let p = e2e_shard_problems(CI_WORKFLOW, &job, ci_job::E2E_SHARDS);
+        assert!(
+            p.iter().any(|m| m.contains("job `e2e`")
+                && m.contains("must declare [] for the e2e protocol capture")),
+            "{p:?}"
         );
     }
 

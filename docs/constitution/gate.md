@@ -252,6 +252,10 @@ keeps the slot; queue output and timeout errors name the PIDs with that slot fil
     anchored full name; Playwright: a `--test-list` line naming config, project, file and titles,
     one line per test of its group), with its config's own arguments, up to twice. The first
     failed re-run ends it, and the step fails.
+  - **A Playwright re-run declares `E2E_PROTOCOL_CAPTURE=1`**, so a re-run that fails
+    keeps its browser protocol capture beside its trace (`app/tests/e2e/README.md`). The first
+    run declares nothing: the capture costs every test wall time, and a normal gate tier stays
+    off. The nightly `e2e-full.yml` declares it on its `Checks` step.
   - **Load is logged.** Every recipe step prints `gate-load: <step>: start|end: load1 … load5 …`,
     read by `cargo xtask gate-flakes load`. Each flake records the load at its first failure
     (sampled every 5 s through the first run) and at the start of each re-run, in the ledger, the

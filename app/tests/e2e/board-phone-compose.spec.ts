@@ -1,6 +1,5 @@
 import { mkdirSync, realpathSync, rmSync } from "node:fs";
 import path from "node:path";
-import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
 import { openPinnedBox } from "./card-box";
@@ -12,6 +11,7 @@ import {
 } from "./fake-keyboard";
 import { foldBarFaults } from "./fold-bars";
 import { pressOn } from "./press-on";
+import { expect, type Page, type TestInfo, test } from "./protocol-capture";
 import { workWrite, workWrites } from "./work-writes";
 
 /**
