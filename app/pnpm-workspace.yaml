@@ -65,11 +65,12 @@ overrides:
   # draws math and diagrams only through plugins the app does not install, so
   # MarkdownText.math-mermaid.test.tsx is what breaks if that changes.
   "katex@^0.16": 0.18.10
-  # WHY: GHSA-4mjr-xmp4-gh2g, GHSA-q8mj-m7cp-5q26 and GHSA-x5fp-wj9c-mxmx are
-  # fixed by 6.16.0; typed-rest-client 2.3.1 (via @stryker-mutator/core, dev
-  # only) pins qs 6.15.1 exactly, so only an override reaches the fix. 6.16.0
-  # is outside that pin and past minimumReleaseAge; express already uses it.
-  "qs@6.15.1": 6.16.0
+  # WHY: GHSA-4mjr-xmp4-gh2g, GHSA-q8mj-m7cp-5q26, GHSA-x5fp-wj9c-mxmx and
+  # GHSA-6pq8-jhm2-2vcw are fixed by 6.16.1; typed-rest-client 2.3.1 (via
+  # @stryker-mutator/core, dev only) pins qs 6.15.1 exactly and express 5.2.1
+  # resolves 6.16.0, so only an override reaches the fix. 6.16.1 is past
+  # minimumReleaseAge; body-parser already uses it.
+  qs: 6.16.1
   # WHY: GHSA-5r4p-p66f-jhc7 is fixed from 4.13.11; @hono/node-server (via
   # @modelcontextprotocol/sdk <- shadcn, dev) resolved 4.13.8. 4.13.13 is the
   # newest, past minimumReleaseAge and inside its ^4 range.
