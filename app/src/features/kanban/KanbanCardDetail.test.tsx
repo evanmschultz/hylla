@@ -1408,6 +1408,49 @@ describe("deleting a card", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("asks about the delete while its question closes, never about an archive", async () => {
+    // Held in its closing state, as a browser holds it while it fades out:
+    // jsdom runs no animation, so the question's exit has one named here.
+    const real = globalThis.getComputedStyle;
+    const held = vi
+      .spyOn(globalThis, "getComputedStyle")
+      .mockImplementation((el, pseudo) => {
+        const style = real.call(globalThis, el, pseudo);
+        if (el.getAttribute("role") !== "alertdialog") return style;
+        return new Proxy(style, {
+          get(target, prop) {
+            if (prop === "animationName")
+              return el.getAttribute("data-state") === "closed"
+                ? "leave"
+                : "enter";
+            const v = Reflect.get(target, prop, target);
+            return typeof v === "function" ? v.bind(target) : v;
+          },
+        });
+      });
+    try {
+      const remove = vi
+        .fn()
+        .mockRejectedValue({ error: "the card changed meanwhile" });
+      renderPanel(vi.fn(), boardCard(), remove);
+      await pickCardAction("Delete…");
+      const ask = await screen.findByRole("alertdialog", { name: CONFIRM });
+      await act(async () => {
+        fireEvent.click(within(ask).getByRole("button", { name: DELETE }));
+      });
+      expect(remove).toHaveBeenCalled();
+      const closing = document.querySelector<HTMLElement>(
+        '[role="alertdialog"][data-state="closed"]',
+      );
+      expect(closing).not.toBeNull();
+      expect(closing?.textContent).toContain(CONFIRM);
+      expect(closing?.textContent).toContain("This can't be undone.");
+      expect(closing?.textContent).not.toMatch(/archive|leaves the board/i);
+    } finally {
+      held.mockRestore();
+    }
+  });
+
   it("asks about the card as it stood when asked, and deletes only that version and thread", async () => {
     const remove = vi
       .fn()

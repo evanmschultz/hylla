@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
-import type { KanbanFreeCard } from "@/lib/hylla";
+import type { HyllaClient, KanbanFreeCard } from "@/lib/hylla";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
@@ -13,10 +13,11 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DraftBoard } from "./boardDraft.test-support";
+import { DraftBoard, emptyBoard } from "./boardDraft.test-support";
 import { desktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
 import { openPinnedBox } from "./pinnedBox.test-support";
+import { useKanbanBoard } from "./useKanbanBoard";
 
 // The card and Hylla's own client run for real; the desktop answers through
 // Tauri's IPC mock, its draft store kept by `DraftBoard`.
@@ -67,9 +68,16 @@ function card(over: Partial<KanbanFreeCard> = {}): KanbanFreeCard {
   };
 }
 
+/** The board's own reader, polling as the board page's does. */
+function Watch({ client }: { client: HyllaClient }): null {
+  useKanbanBoard(client, 150);
+  return null;
+}
+
 function panel(shown: KanbanFreeCard, board = new DraftBoard()) {
   const d = desktop({
     ...board.answers(),
+    hylla_kanban_board: () => emptyBoard(),
     hylla_card_comment: () => ({
       node_id: "hylla.work@main/comment/new",
       card_id: CARD,
@@ -83,18 +91,21 @@ function panel(shown: KanbanFreeCard, board = new DraftBoard()) {
     }),
   });
   render(
-    <KanbanCardDetail
-      card={shown}
-      person={ME}
-      recipientsDefault={[]}
-      participants={["planner", ME]}
-      client={d.client}
-      onAnswered={vi.fn()}
-      onClose={vi.fn()}
-      onDeleted={vi.fn()}
-      onArchived={vi.fn()}
-      onMoved={vi.fn()}
-    />,
+    <>
+      <Watch client={d.client} />
+      <KanbanCardDetail
+        card={shown}
+        person={ME}
+        recipientsDefault={[]}
+        participants={["planner", ME]}
+        client={d.client}
+        onAnswered={vi.fn()}
+        onClose={vi.fn()}
+        onDeleted={vi.fn()}
+        onArchived={vi.fn()}
+        onMoved={vi.fn()}
+      />
+    </>,
   );
   openPinnedBox();
   return { d, board };
@@ -138,6 +149,130 @@ for (const build of ["desktop", "phone"] as const) {
       );
       expect(board.read({ card_id: CARD })?.to).toEqual([]);
     });
+
+    it("shows the other device's text beside this one's, and nothing else, when both wrote", async () => {
+      const board = new DraftBoard();
+      board.put({ card_id: CARD }, "start");
+      panel(card(), board);
+      await waitFor(() =>
+        expect(box("kanban-comment-form").value).toBe("start"),
+      );
+      const form = screen.getByTestId("kanban-comment-form");
+      expect(within(form).queryAllByRole("alert")).toEqual([]);
+      board.put({ card_id: CARD }, "The phone's newer words");
+      fireEvent.change(box("kanban-comment-form"), {
+        target: { value: "The Mac's words" },
+      });
+      const clash = await within(form).findByTestId("draft-clash");
+      expect(clash.textContent).toContain("The phone's newer words");
+      expect(within(form).getAllByRole("alert")).toEqual([clash]);
+      expect(box("kanban-comment-form").value).toBe("The Mac's words");
+    });
+
+    it("Send is off on a deleted card, and says why, where the gone notice shows", async () => {
+      const board = new DraftBoard();
+      board.put({ card_id: CARD }, "Begun", ["planner"]);
+      const { d } = panel(card(), board);
+      await waitFor(() =>
+        expect(box("kanban-comment-form").value).toBe("Begun"),
+      );
+      const form = screen.getByTestId("kanban-comment-form");
+      const send = () =>
+        within(form).getByRole("button", { name: "Send comment" });
+      expect(send().getAttribute("aria-disabled")).toBe(null);
+      board.deleteCard();
+      fireEvent.change(box("kanban-comment-form"), {
+        target: { value: "Begun, on a card now gone" },
+      });
+      const gone = await within(form).findByTestId(
+        "draft-card-gone",
+        {},
+        { timeout: 3000 },
+      );
+      // Said over the box, as a refusal is, so the fit keeps it, the words
+      // and Send in sight together.
+      expect(gone.closest("[data-composer-alerts]")).not.toBe(null);
+      expect(send().getAttribute("aria-disabled")).toBe("true");
+      const why = send().getAttribute("aria-describedby");
+      expect(why).not.toBe(null);
+      expect(document.getElementById(why ?? "")?.textContent).toBe(
+        "This card was deleted, so nothing can be sent to it.",
+      );
+      await act(async () => {
+        fireEvent.click(send());
+      });
+      expect(d.calls("hylla_card_comment")).toEqual([]);
+      expect(box("kanban-comment-form").value).toBe(
+        "Begun, on a card now gone",
+      );
+    });
+
+    it("an archived card is said over the box, the words kept, and no unreached board said", async () => {
+      const board = new DraftBoard();
+      board.put({ card_id: CARD }, "Begun", ["planner"]);
+      panel(card(), board);
+      await waitFor(() =>
+        expect(box("kanban-comment-form").value).toBe("Begun"),
+      );
+      const form = screen.getByTestId("kanban-comment-form");
+      board.archived = true;
+      fireEvent.change(box("kanban-comment-form"), {
+        target: { value: "Begun, on a card now archived" },
+      });
+      const archived = await within(form).findByTestId(
+        "draft-card-archived",
+        {},
+        { timeout: 3000 },
+      );
+      expect(archived.textContent).toBe(
+        "This card is archived. Unarchive it to keep writing.",
+      );
+      expect(archived.closest("[data-composer-alerts]")).not.toBe(null);
+      expect(within(form).queryByTestId("draft-unsaved")).toBe(null);
+      expect(box("kanban-comment-form").value).toBe(
+        "Begun, on a card now archived",
+      );
+    });
+
+    it("an open box loses the words another device sent, and keeps what was typed since", async () => {
+      const board = new DraftBoard();
+      board.put({ card_id: CARD }, "Sent on the other device");
+      panel(card(), board);
+      await waitFor(() =>
+        expect(box("kanban-comment-form").value).toBe(
+          "Sent on the other device",
+        ),
+      );
+      board.deleteDraft({ card_id: CARD });
+      await waitFor(() => expect(box("kanban-comment-form").value).toBe(""), {
+        timeout: 3000,
+      });
+      const form = screen.getByTestId("kanban-comment-form");
+      expect(within(form).queryByTestId("draft-clash")).toBe(null);
+
+      // A new draft typed, then sent elsewhere while more is typed here.
+      fireEvent.change(box("kanban-comment-form"), {
+        target: { value: "A second thought" },
+      });
+      await waitFor(() =>
+        expect(board.read({ card_id: CARD })?.text).toBe("A second thought"),
+      );
+      fireEvent.change(box("kanban-comment-form"), {
+        target: { value: "A second thought, and more" },
+      });
+      board.deleteDraft({ card_id: CARD });
+      const clash = await within(form).findByTestId(
+        "draft-clash",
+        {},
+        { timeout: 3000 },
+      );
+      expect(clash.textContent).toContain(
+        "This draft was sent or removed on the other device.",
+      );
+      expect(box("kanban-comment-form").value).toBe(
+        "A second thought, and more",
+      );
+    });
   });
 }
 
@@ -170,6 +305,73 @@ describe("an answer draft on the board", () => {
       expect(box("kanban-answer-form").value).toBe("Yes, once it is green"),
     );
     expect(board.read({ card_id: CARD })).toBeUndefined();
+  });
+
+  it("shows the other device's answer beside this one's, and nothing else, when both wrote", async () => {
+    const board = new DraftBoard();
+    const target = { card_id: CARD, question_id: QUESTION };
+    board.put(target, "start");
+    panel(asked(), board);
+    await waitFor(() => expect(box("kanban-answer-form").value).toBe("start"));
+    const form = screen.getByTestId("kanban-answer-form");
+    expect(within(form).queryAllByRole("alert")).toEqual([]);
+    board.put(target, "No, wait for the phone");
+    fireEvent.change(box("kanban-answer-form"), {
+      target: { value: "Yes, from the Mac" },
+    });
+    const clash = await within(form).findByTestId("draft-clash");
+    expect(clash.textContent).toContain("No, wait for the phone");
+    expect(within(form).getAllByRole("alert")).toEqual([clash]);
+    expect(box("kanban-answer-form").value).toBe("Yes, from the Mac");
+  });
+
+  it("Send is off on a deleted card's question, and says why", async () => {
+    const board = new DraftBoard();
+    board.put({ card_id: CARD, question_id: QUESTION }, "Yes", ["planner"]);
+    const { d } = panel(asked(), board);
+    await waitFor(() => expect(box("kanban-answer-form").value).toBe("Yes"));
+    const form = screen.getByTestId("kanban-answer-form");
+    board.deleteCard();
+    fireEvent.change(box("kanban-answer-form"), {
+      target: { value: "Yes, on a card now gone" },
+    });
+    const gone = await within(form).findByTestId(
+      "draft-card-gone",
+      {},
+      { timeout: 3000 },
+    );
+    expect(gone.closest("[data-composer-alerts]")).not.toBe(null);
+    const send = within(form).getByRole("button", { name: /^Send/ });
+    expect(send.getAttribute("aria-disabled")).toBe("true");
+    expect(
+      document.getElementById(send.getAttribute("aria-describedby") ?? "")
+        ?.textContent,
+    ).toBe("This card was deleted, so nothing can be sent to it.");
+    await act(async () => {
+      fireEvent.click(send);
+    });
+    expect(d.calls("hylla_card_answer")).toEqual([]);
+    expect(box("kanban-answer-form").value).toBe("Yes, on a card now gone");
+  });
+
+  it("an archived card's question is said over the reply box, the words kept", async () => {
+    const board = new DraftBoard();
+    const target = { card_id: CARD, question_id: QUESTION };
+    board.put(target, "Yes", ["planner"]);
+    panel(asked(), board);
+    await waitFor(() => expect(box("kanban-answer-form").value).toBe("Yes"));
+    const form = screen.getByTestId("kanban-answer-form");
+    board.archived = true;
+    fireEvent.change(box("kanban-answer-form"), {
+      target: { value: "Yes, on a card now archived" },
+    });
+    const archived = await within(form).findByTestId(
+      "draft-card-archived",
+      {},
+      { timeout: 3000 },
+    );
+    expect(archived.closest("[data-composer-alerts]")).not.toBe(null);
+    expect(box("kanban-answer-form").value).toBe("Yes, on a card now archived");
   });
 
   it("goes from the board once the reply is sent", async () => {

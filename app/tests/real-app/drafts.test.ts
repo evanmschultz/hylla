@@ -131,6 +131,73 @@ describe.skipIf(!declared)("drafts on the real desktop app", () => {
     );
 
   /**
+   * Whether anything is drawn over what `css` matches: at its middle and
+   * just inside the middle of each edge, the topmost element must be it or
+   * inside it. Edges, not corners: a rounded corner is not the element's to
+   * hit. Opacity alone passes a notice a dialog covers whole.
+   */
+  const uncovered = (css: string) =>
+    wd.run<string>(
+      `const e = document.querySelector(arguments[0]);
+       if (e === null) return "missing";
+       const r = e.getBoundingClientRect();
+       const inset = Math.min(4, r.width / 4, r.height / 4);
+       const midX = r.left + r.width / 2;
+       const midY = r.top + r.height / 2;
+       const points = [
+         [midX, midY],
+         [midX, r.top + inset],
+         [midX, r.bottom - inset],
+         [r.left + inset, midY],
+         [r.right - inset, midY],
+       ];
+       for (const [x, y] of points) {
+         const at = Math.round(x) + "," + Math.round(y);
+         const top = document.elementFromPoint(x, y);
+         if (top === null) return "off the window at " + at;
+         if (top !== e && !e.contains(top)) {
+           const over = top.closest("[role], [data-testid]") ?? top;
+           return "covered at " + at + " by " + top.outerHTML.slice(0, 160) + " in " + (over.getAttribute("role") ?? over.tagName) + " " + (over.getAttribute("data-testid") ?? "") + ": " + (over.textContent ?? "").trim().slice(0, 80);
+         }
+       }
+       return "uncovered";`,
+      css,
+    );
+
+  /**
+   * Whether the text box `css` matches shows its words to read and copy: at
+   * least one whole line tall, its top line inside what its scrolling
+   * parents show, and nothing drawn over it. A box squeezed to its border,
+   * or slid under a held row, keeps its value and still shows none of it.
+   */
+  const readable = (css: string) =>
+    wd.run<string>(
+      `const e = document.querySelector(arguments[0]);
+       if (e === null) return "missing";
+       const s = getComputedStyle(e);
+       const line = parseFloat(s.lineHeight) || parseFloat(s.fontSize) * 1.2;
+       const least = line + parseFloat(s.paddingTop) + parseFloat(s.borderTopWidth) + parseFloat(s.paddingBottom) + parseFloat(s.borderBottomWidth);
+       const r = e.getBoundingClientRect();
+       if (r.height + 0.5 < least) return "squeezed to " + Math.round(r.height) + "px of " + Math.ceil(least);
+       const first = r.top + parseFloat(s.borderTopWidth) + parseFloat(s.paddingTop);
+       for (let p = e.parentElement; p !== null; p = p.parentElement) {
+         const o = getComputedStyle(p).overflowY;
+         if (o !== "auto" && o !== "scroll" && o !== "hidden") continue;
+         const q = p.getBoundingClientRect();
+         if (first < q.top - 0.5 || first + line > q.bottom + 0.5) return "first line outside " + (p.getAttribute("data-testid") ?? p.tagName) + " at " + Math.round(first) + " in " + Math.round(q.top) + "-" + Math.round(q.bottom);
+       }
+       for (const x of [r.left + r.width / 2, r.left + 12, r.right - 12]) {
+         const top = document.elementFromPoint(x, first + line / 2);
+         if (top !== e) {
+           const over = top?.closest("[role], [data-testid], [data-composer-held]") ?? top;
+           return "first line covered at " + Math.round(x) + "," + Math.round(first + line / 2) + " by " + (top?.outerHTML.slice(0, 120) ?? "nothing") + " in " + (over?.getAttribute("data-testid") ?? over?.getAttribute("role") ?? over?.tagName ?? "");
+         }
+       }
+       return "readable";`,
+      css,
+    );
+
+  /**
    * Ends every entrance on the page once `css` is drawn, its backdrop's
    * included: a window parked behind others stops animating, so a fade-in
    * stays part way for good and a picture shows the page through it. The
@@ -455,11 +522,63 @@ describe.skipIf(!declared)("drafts on the real desktop app", () => {
     );
   }
 
+  const COMMENT_BOX = '[data-testid="kanban-comment-form"] textarea';
+
   /** What the comment box holds. */
   const commentBox = () =>
     wd.run<string | null>(
-      `return document.querySelector('[data-testid="kanban-comment-form"] textarea')?.value ?? null;`,
+      `return document.querySelector(arguments[0])?.value ?? null;`,
+      COMMENT_BOX,
     );
+
+  /** The card's parts as drawn, px: said with a box found unreadable. */
+  const dockFacts = () =>
+    wd.run<string>(
+      `const of = (css) => { const e = document.querySelector(css); if (e === null) return css + " none"; const r = e.getBoundingClientRect(); return css + " top " + Math.round(r.top) + " h " + Math.round(r.height) + " client " + e.clientHeight + " scroll " + e.scrollHeight + " at " + Math.round(e.scrollTop); };
+       return [
+         "window " + innerWidth + "x" + innerHeight,
+         of('[data-testid="kanban-card-detail"]'),
+         of("[data-new-comment-band]"),
+         of("[data-card-dock]"),
+         of("[data-composer-top]"),
+         of("[data-composer-to]"),
+         of(arguments[0]),
+         of('[data-testid="draft-card-gone"]'),
+         of("[data-composer-alerts]"),
+         "held " + [...document.querySelectorAll("[data-composer-held]")].map((h) => h.getAttribute("data-composer-top") === null ? "row" : "top").join(","),
+         "squeezed " + (document.querySelector("[data-composer-squeezed]") !== null),
+         "line " + (document.querySelector("[data-composer-line]") !== null),
+         "writing " + (document.querySelector("[data-composer-writing]") !== null),
+         "focus " + (document.activeElement?.tagName ?? "none"),
+       ].join("; ");`,
+      COMMENT_BOX,
+    );
+
+  /** Scrolls the card's pinned box area to its end, as a wheel would. */
+  const dockToEnd = () =>
+    wd.run<boolean>(
+      `const d = document.querySelector("[data-card-dock]");
+       if (d !== null) d.scrollTop = d.scrollHeight;
+       return true;`,
+    );
+
+  /** The card at rest after a resize: every bar where it was a moment ago. */
+  async function atRest(): Promise<void> {
+    const where = () =>
+      wd.run<string>(
+        `return [...document.querySelectorAll('[data-testid="kanban-card-detail"] [data-fold-bar], [data-card-dock]')]
+           .map((b) => { const r = b.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].join(","); })
+           .join(";");`,
+      );
+    let before = await where();
+    await wd.until("the card at rest", async () => {
+      await new Promise((r) => setTimeout(r, 250));
+      const now = await where();
+      const still = now === before;
+      before = now;
+      return still ? true : null;
+    });
+  }
 
   it("keeps a comment for no one on the board, opens it as the other device left it, and sends it (DL-738)", async () => {
     const key = `realapp-drafts-comment-${stamp}`;
@@ -584,6 +703,14 @@ describe.skipIf(!declared)("drafts on the real desktop app", () => {
          return cut;`,
       ),
     ).toEqual([]);
+    // Both choices sit inside the notice in the narrow pane, neither drawn
+    // over its edge.
+    expect(
+      await spilled(
+        '[data-testid="draft-clash"] button',
+        '[data-testid="draft-clash"]',
+      ),
+    ).toEqual([]);
     await shot("drafts-11-both-texts-kept");
     expect(await axe('[data-testid="kanban-card-detail"]')).toEqual([]);
     await clickWords('[data-testid="draft-clash"] button', "Keep my text");
@@ -613,5 +740,288 @@ describe.skipIf(!declared)("drafts on the real desktop app", () => {
     };
     expect(sent.comments.at(-1)?.body).toBe(`${PHONE} And more from the Mac.`);
     expect(sent.comments.at(-1)?.to).toEqual([ORCH]);
+  }, 240_000);
+
+  it("says in plain words when a delete meets a change, and when a draft's card was deleted, keeping the words", async () => {
+    // A short window, where the card's box, its notices and the thread
+    // compete for room: the size a parked window is given is no fixed one.
+    const was = await wd.size();
+    await wd.setSize(800, 600);
+    const key = `realapp-drafts-gone-${stamp}`;
+    const card = (
+      workWrite("hylla_card_create", {
+        card_id: key,
+        author: ORCH,
+        column: "backlog",
+        title: `A card deleted under a draft ${stamp}`,
+        body: "Minted by drafts.test.ts.",
+      }) as { node_id: string }
+    ).node_id;
+    await openComment(card);
+    const box = await wd.until("the comment box", () =>
+      wd.find('[data-testid="kanban-comment-form"] textarea'),
+    );
+    const MINE = `Words for a card about to go ${stamp}`;
+    await wd.type(box, MINE);
+    await wd.until("the draft on the board", async () =>
+      (await commentDraft(card))?.text === MINE ? true : null,
+    );
+
+    // The person deletes it on screen while an agent comments meanwhile: the
+    // refusal is said on screen in plain words, and nothing goes.
+    await clickWords('[data-testid="kanban-card-actions-open"]');
+    await clickWords(
+      '[data-testid="kanban-card-actions-menu"] [role="menuitem"]',
+      "Delete…",
+    );
+    await wd.until("the delete question", () =>
+      wd.find('[data-testid="kanban-card-delete-ask"]'),
+    );
+    workWrite("hylla_card_comment", {
+      card_key: key,
+      author: ORCH,
+      body: "A word while the person was deleting it.",
+    });
+    // Every wording the question shows from the press until it is gone, as
+    // the page draws it: read at one moment, a closing question that changed
+    // its words was seen or missed by how fast it faded.
+    await wd.run(
+      `const said = [];
+       const note = () => {
+         const d = document.querySelector('[role="alertdialog"]');
+         if (d !== null) said.push(d.textContent ?? "");
+       };
+       const watch = new MutationObserver(note);
+       watch.observe(document.body, { subtree: true, childList: true, characterData: true });
+       note();
+       window.__draftsAskSaid = { said, watch };
+       return true;`,
+    );
+    await clickWords(
+      '[data-testid="kanban-card-delete-ask"] button',
+      "Delete card",
+    );
+    const refusedOnScreen = await wd.until("the refused delete on screen", () =>
+      text('[data-testid="kanban-card-actions-error"]'),
+    );
+    expect(refusedOnScreen).toContain(
+      "This card changed while it was being deleted, so it is still here. Nothing was lost. Delete it again.",
+    );
+    expect(await commentBox()).toBe(MINE);
+    expect((await commentDraft(card))?.text).toBe(MINE);
+    await settle('[data-testid="kanban-card-actions-error"]');
+    expect(await opaque('[data-testid="kanban-card-actions-error"]')).toBe(
+      "whole",
+    );
+    // The answered question fades out over the page as it closes; a parked
+    // window never ends that fade, so it is ended here, as a person sees it.
+    await wd.until("the delete question closed", () =>
+      wd.run<boolean | null>(
+        `for (const a of document.getAnimations())
+           if (a.effect?.getComputedTiming().iterations !== Infinity) a.finish();
+         return document.querySelector('[role="alertdialog"], [data-slot="alert-dialog-overlay"]') === null ? true : null;`,
+      ),
+    );
+    // From the press until it was gone, the question said only what it
+    // asked: never, as it faded, the words of an archive.
+    const asked = await wd.run<string[]>(
+      `const { said, watch } = window.__draftsAskSaid;
+       watch.disconnect();
+       return [...new Set(said)];`,
+    );
+    expect(asked.length).toBeGreaterThan(0);
+    for (const words of asked) {
+      expect(words).toContain("Delete");
+      expect(words).not.toMatch(/archive|leaves the board/i);
+    }
+    const covered = await uncovered(
+      '[data-testid="kanban-card-actions-error"]',
+    );
+    await shot("drafts-12b-delete-refused-on-screen");
+    expect(covered).toBe("uncovered");
+    expect(await axe('[data-testid="kanban-card-detail"]')).toEqual([]);
+
+    // The phone deletes the card as it saw it, while an agent comments on
+    // it meanwhile: the delete is refused in plain words, and nothing goes.
+    const read = (await wd.invoke("hylla_kanban_card", { cardId: card })) as {
+      ok: { free_card: { version: string } };
+    };
+    workWrite("hylla_card_comment", {
+      card_key: key,
+      author: ORCH,
+      body: "A word while it was being deleted.",
+    });
+    const refused = (await wd.invoke("hylla_card_delete", {
+      request: {
+        card_id: card,
+        card_version: read.ok.free_card.version,
+        thread: [],
+      },
+    })) as { err?: unknown };
+    expect(String(refused.err)).toBe(
+      "This card changed while it was being deleted, so it is still here. Nothing was lost. Delete it again.",
+    );
+    expect((await commentDraft(card))?.text).toBe(MINE);
+
+    // Deleted again, as it stands now: the box keeps the words, says why
+    // the board no longer has them, and tries no more.
+    const now = (await wd.invoke("hylla_kanban_card", { cardId: card })) as {
+      ok: {
+        free_card: {
+          version: string;
+          comments: { id: string }[];
+        };
+      };
+    };
+    const deleted = (await wd.invoke("hylla_card_delete", {
+      request: {
+        card_id: card,
+        card_version: now.ok.free_card.version,
+        thread: now.ok.free_card.comments.map((c) => c.id),
+      },
+    })) as { ok?: unknown; err?: unknown };
+    expect(deleted.err).toBeUndefined();
+    await wd.type(
+      await wd.until("the comment box", () =>
+        wd.find('[data-testid="kanban-comment-form"] textarea'),
+      ),
+      " And a little more.",
+    );
+    const gone = await wd.until("the card's gone notice", () =>
+      text('[data-testid="draft-card-gone"]'),
+    );
+    expect(gone).toBe(
+      "This card was deleted, so this draft is no longer kept on the board. Your words are still here: copy them before you leave.",
+    );
+    expect(await commentBox()).toBe(`${MINE} And a little more.`);
+    expect(await wd.find('[data-testid="draft-unsaved"]')).toBe(null);
+    // The question over the card says the same: the words are kept.
+    const ask = await wd.until("the card-gone question", () =>
+      text('[data-testid="kanban-card-gone-ask"]'),
+    );
+    expect(ask).toContain("What you typed is kept here to copy.");
+    expect(ask).not.toContain("Nothing you typed is kept here.");
+    await settle('[data-testid="kanban-card-gone-ask"]');
+    await shot("drafts-13-card-deleted-asked");
+    await clickWords(
+      '[data-testid="kanban-card-gone-ask"] button',
+      "Keep it open",
+    );
+    await wd.until("the question closed", async () =>
+      (await wd.find('[data-testid="kanban-card-gone-ask"]')) === null
+        ? true
+        : null,
+    );
+    await wd.run(
+      `document.querySelector('[data-testid="draft-card-gone"]')?.scrollIntoView({ block: "center" }); return true;`,
+    );
+    await settle('[data-testid="draft-card-gone"]');
+    await shot("drafts-14-card-deleted-words-kept");
+    // Read beside the notice that asks for them to be copied, the words
+    // themselves show, whether or not the new comment's band is drawn.
+    expect(await readable(COMMENT_BOX), await dockFacts()).toBe("readable");
+    expect(await axe('[data-testid="kanban-card-detail"]')).toEqual([]);
+    // Scrolled on to the box's end, as a person reads what is under Send:
+    // the words and the notice about them both still show.
+    await dockToEnd();
+    expect(await readable(COMMENT_BOX), await dockFacts()).toBe("readable");
+    expect(
+      await uncovered('[data-testid="draft-card-gone"]'),
+      await dockFacts(),
+    ).toBe("uncovered");
+    // As narrow as a phone, where the card takes the window.
+    try {
+      await wd.setSize(360, 640);
+      await atRest();
+      await wd.run(
+        `document.querySelector('[data-testid="draft-card-gone"]')?.scrollIntoView({ block: "center" }); return true;`,
+      );
+      await settle('[data-testid="draft-card-gone"]');
+      await shot("drafts-14b-card-deleted-words-kept-narrow");
+      expect(await readable(COMMENT_BOX), await dockFacts()).toBe("readable");
+      await dockToEnd();
+      expect(await readable(COMMENT_BOX), await dockFacts()).toBe("readable");
+      expect(
+        await uncovered('[data-testid="draft-card-gone"]'),
+        await dockFacts(),
+      ).toBe("uncovered");
+    } finally {
+      await wd.setSize(was.width, was.height);
+    }
+  }, 240_000);
+
+  it("refuses a draft on an archived card in plain words, keeps the words, and saves them once unarchived", async () => {
+    const key = `realapp-drafts-archived-${stamp}`;
+    const card = (
+      workWrite("hylla_card_create", {
+        card_id: key,
+        author: ORCH,
+        column: "backlog",
+        title: `A card archived under a draft ${stamp}`,
+        body: "Minted by drafts.test.ts.",
+      }) as { node_id: string }
+    ).node_id;
+    await openComment(card);
+    const MINE = `Words for a card about to be archived ${stamp}`;
+    await wd.type(
+      await wd.until("the comment box", () =>
+        wd.find('[data-testid="kanban-comment-form"] textarea'),
+      ),
+      MINE,
+    );
+    await wd.until("the draft on the board", async () =>
+      (await commentDraft(card))?.text === MINE ? true : null,
+    );
+
+    workWrite("hylla_card_archive", { card_key: key, author: ORCH });
+    await wd.until("the card-gone question", () =>
+      wd.find('[data-testid="kanban-card-gone-ask"]'),
+    );
+    await clickWords(
+      '[data-testid="kanban-card-gone-ask"] button',
+      "Keep it open",
+    );
+    await wd.until("the question closed", async () =>
+      (await wd.find('[data-testid="kanban-card-gone-ask"]')) === null
+        ? true
+        : null,
+    );
+    await wd.type(
+      await wd.until("the comment box", () =>
+        wd.find('[data-testid="kanban-comment-form"] textarea'),
+      ),
+      " And more.",
+    );
+    const said = await wd.until("the archived notice", () =>
+      text('[data-testid="draft-card-archived"]'),
+    );
+    expect(said).toBe("This card is archived. Unarchive it to keep writing.");
+    expect(await commentBox()).toBe(`${MINE} And more.`);
+    expect((await commentDraft(card))?.text).toBe(MINE);
+    await wd.run(
+      `document.querySelector('[data-testid="draft-card-archived"]')?.scrollIntoView({ block: "center" }); return true;`,
+    );
+    await settle('[data-testid="draft-card-archived"]');
+    await shot("drafts-15-card-archived-words-kept");
+    expect(await readable(COMMENT_BOX), await dockFacts()).toBe("readable");
+    expect(await axe('[data-testid="kanban-card-detail"]')).toEqual([]);
+    await dockToEnd();
+    expect(await readable(COMMENT_BOX), await dockFacts()).toBe("readable");
+    expect(
+      await uncovered('[data-testid="draft-card-archived"]'),
+      await dockFacts(),
+    ).toBe("uncovered");
+
+    // Unarchived elsewhere: the words kept here reach the board.
+    workWrite("hylla_card_unarchive", { card_key: key, author: ORCH });
+    await wd.until("the kept words on the board", async () =>
+      (await commentDraft(card))?.text === `${MINE} And more.` ? true : null,
+    );
+    await wd.until("the archived notice gone", async () =>
+      (await wd.find('[data-testid="draft-card-archived"]')) === null
+        ? true
+        : null,
+    );
+    expect(await commentBox()).toBe(`${MINE} And more.`);
   }, 240_000);
 });

@@ -319,6 +319,170 @@ async fn an_answer_draft_is_its_questions_own() {
     );
 }
 
+/// A save for a card deleted since is answered `Gone`, its answers' too, so
+/// the device stops trying; an id that never named a card is refused as
+/// one, never taken for a deleted card.
+#[tokio::test]
+async fn a_deleted_card_is_gone_and_one_never_made_is_refused() {
+    let d = devices().await;
+    let made = card(&d.mac, "short-lived").await;
+    let asked = question(&d.mac, "short-lived-q", &made).await;
+    let comment = DraftTarget::Comment {
+        card: made.id.clone(),
+    };
+    let answer = DraftTarget::Answer {
+        card: made.id.clone(),
+        question: asked.id.clone(),
+    };
+    d.mac
+        .draft_save(&comment, text("Before it went", &[]), None, &d.limits)
+        .await
+        .expect("saved");
+    let made = d.mac.node(&made.id).await.expect("read card");
+    d.phone.delete_card(&made).await.expect("deleted");
+    for target in [&comment, &answer] {
+        let saved = d
+            .mac
+            .draft_save(target, text("After it went", &[]), None, &d.limits)
+            .await;
+        assert!(
+            matches!(saved, Err(DraftError::Gone)),
+            "{target:?}: {saved:?}"
+        );
+    }
+
+    let never: hylla_model::NodeId = serde_json::from_value(serde_json::Value::String(
+        "hylla.work@main/card/never-made".to_owned(),
+    ))
+    .expect("id");
+    let refused = d
+        .mac
+        .draft_save(
+            &DraftTarget::Comment { card: never },
+            text("For nothing", &[]),
+            None,
+            &d.limits,
+        )
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(DraftError::Work(WorkError::Storage(
+                hylla_storage::StorageError::NodeNotFound { .. }
+            )))
+        ),
+        "{refused:?}"
+    );
+}
+
+/// A save on an archived card is refused as archived, its answers' too, and
+/// writes nothing: the person unarchives it to keep writing. The draft kept
+/// before the archive stays as it was, and saves land again once unarchived.
+#[tokio::test]
+async fn a_save_on_an_archived_card_is_refused_as_archived() {
+    let d = devices().await;
+    let made = card(&d.mac, "put-away").await;
+    let asked = question(&d.mac, "put-away-q", &made).await;
+    let comment = DraftTarget::Comment {
+        card: made.id.clone(),
+    };
+    let answer = DraftTarget::Answer {
+        card: made.id.clone(),
+        question: asked.id.clone(),
+    };
+    let before = d
+        .mac
+        .draft_save(
+            &comment,
+            text("Before it was archived", &[]),
+            None,
+            &d.limits,
+        )
+        .await
+        .expect("saved");
+    let made = d.mac.node(&made.id).await.expect("read card");
+    let archived = d
+        .phone
+        .archive_card(&made, Author::new("developer").expect("author"))
+        .await
+        .expect("archived");
+    for (target, base) in [(&comment, Some(before.version)), (&answer, None)] {
+        let saved = d
+            .mac
+            .draft_save(target, text("Typed after", &[]), base, &d.limits)
+            .await;
+        assert!(
+            matches!(saved, Err(DraftError::Archived)),
+            "{target:?}: {saved:?}"
+        );
+    }
+    assert_eq!(
+        d.mac
+            .draft(&comment)
+            .await
+            .expect("read")
+            .map(|k| k.content),
+        Some(text("Before it was archived", &[])),
+        "the refusal wrote nothing"
+    );
+    assert_eq!(d.mac.draft(&answer).await.expect("read"), None);
+    assert_eq!(
+        DraftError::Archived.to_string(),
+        "This card is archived. Unarchive it to keep writing."
+    );
+    d.phone
+        .unarchive_card(&archived, Author::new("developer").expect("author"))
+        .await
+        .expect("unarchived");
+    d.mac
+        .draft_save(
+            &comment,
+            text("Typed after", &[]),
+            Some(before.version),
+            &d.limits,
+        )
+        .await
+        .expect("saves land once unarchived");
+}
+
+/// Every draft write moves the board's high water, so a device polling the
+/// board's mark learns that a draft was saved, sent or cleared elsewhere.
+#[tokio::test]
+async fn every_draft_write_moves_the_high_water() {
+    let d = devices().await;
+    let on = card(&d.mac, "watched").await;
+    let target = DraftTarget::Comment {
+        card: on.id.clone(),
+    };
+    let start = d.phone.high_water().await.expect("mark");
+    let saved = d
+        .mac
+        .draft_save(&target, text("first", &[]), None, &d.limits)
+        .await
+        .expect("saved");
+    let after_save = d.phone.high_water().await.expect("mark");
+    assert!(after_save > start, "{start:?} -> {after_save:?}");
+    let again = d
+        .mac
+        .draft_save(&target, text("second", &[]), Some(saved.version), &d.limits)
+        .await
+        .expect("saved over");
+    let after_again = d.phone.high_water().await.expect("mark");
+    assert!(
+        after_again > after_save,
+        "{after_save:?} -> {after_again:?}"
+    );
+    d.mac
+        .draft_clear(&target, again.version)
+        .await
+        .expect("cleared");
+    let after_clear = d.phone.high_water().await.expect("mark");
+    assert!(
+        after_clear > after_again,
+        "{after_again:?} -> {after_clear:?}"
+    );
+}
+
 /// Sent or thrown away, a draft is removed only as the device last read it:
 /// a removal over a newer save is refused, and that save stays.
 #[tokio::test]

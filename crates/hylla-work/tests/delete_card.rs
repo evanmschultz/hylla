@@ -594,7 +594,17 @@ async fn delete_takes_the_persons_drafts_on_the_card_with_it() {
     assert_eq!(drafts().await, 4, "each draft is a node");
 
     let doomed = work.node(&doomed.id).await.expect("read");
-    work.delete_card(&doomed).await.expect("delete");
+    let deleted = work.delete_card(&doomed).await.expect("delete");
+    // The deletion is reported to whoever deleted, an agent included, so it
+    // names the thread alone and never the person's drafts.
+    assert!(
+        deleted
+            .nodes
+            .iter()
+            .all(|id| WorkNodeKind::of_id(id) != Some(WorkNodeKind::Draft)),
+        "{:?}",
+        deleted.nodes
+    );
 
     for target in [comment_on(&doomed), answer_to(&asked), answer_to(&other)] {
         assert_eq!(work.draft(&target).await.expect("read"), None, "{target:?}");

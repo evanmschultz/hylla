@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use camino::Utf8PathBuf;
 use futures::TryStreamExt;
 use futures::stream::BoxStream;
-use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
+use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, EdgeQuery, Node, NodeId,
     NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot,
@@ -22,8 +22,8 @@ use hylla_storage::{
     ArtifactMeta, CasExpectation, GraphHead, SnapshotVersion, Storage, StorageError, VectorIndex,
 };
 use hylla_work::{
-    Author, DeclaredColumns, NewCard, WorkEdge, WorkEdgeKind, WorkError, WorkGraph, WorkNode,
-    WorkNodeKind,
+    Author, DeclaredColumns, DraftTarget, DraftText, NewCard, WorkEdge, WorkEdgeKind, WorkError,
+    WorkGraph, WorkLimits, WorkNode, WorkNodeKind,
 };
 use tokio::sync::Barrier;
 
@@ -518,6 +518,20 @@ async fn a_delete_aimed_below_rival_writes_closes_above_them() {
     let (stale, work, cards) = staged(&path, &["doomed"]).await;
     let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("work scope"));
     let columns = DeclaredColumns::new(["todo"]).expect("declared columns");
+    // A card with no draft yet gets an empty one written before the delete,
+    // so the guarded write armed below would be that one, not the delete's.
+    let mut limits_cascade = Cascade::new();
+    limits_cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits definition"));
+    work.draft_save(
+        &DraftTarget::Comment {
+            card: cards[0].id.clone(),
+        },
+        DraftText::default(),
+        None,
+        &WorkLimits::resolve(&limits_cascade).expect("limits"),
+    )
+    .await
+    .expect("a draft on the card");
 
     let stale_head = Storage::high_water(&*stale, &scope)
         .await

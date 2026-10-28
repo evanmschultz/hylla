@@ -3942,6 +3942,171 @@ mod tests {
             .is_none());
     }
 
+    /// A draft save on an archived card is answered `archived` with the words
+    /// the person reads, alike on the phone and the desktop, and keeps
+    /// nothing; once unarchived, the phone's save lands.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_draft_on_an_archived_card_is_refused_alike_on_the_phone() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+        let work = hylla::test_runner_work(root.path()).await;
+        let server = testing::serve(
+            &declaration("hylla_draft_get,hylla_draft_save,hylla_draft_clear"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+        let card = work
+            .create_card(
+                hylla_fe_api::NewCard {
+                    key: "shelved".to_owned(),
+                    author: hylla_fe_api::Author::new("planner").expect("author"),
+                    title: "Shelved".to_owned(),
+                    column: "ready".to_owned(),
+                    body: "its words".to_owned(),
+                    to: Vec::new(),
+                },
+                &hylla_fe_api::DeclaredColumns::new(["ready"]).expect("columns"),
+            )
+            .await
+            .expect("an agent's card");
+        let archived = work
+            .archive_card(
+                &card,
+                hylla_fe_api::Author::new("developer").expect("author"),
+            )
+            .await
+            .expect("archived");
+        let target = json!({"card_id": card.id.as_str()});
+        let save = json!({"card_id": card.id.as_str(), "text": "Typed on the phone", "to": []});
+
+        let r = p
+            .call("hylla_draft_save", json!({"request": save}))
+            .await
+            .expect("answered");
+        let d = settings_cmds::hylla_draft_save(st(), from(&save))
+            .await
+            .expect("answered");
+        assert_eq!(
+            r,
+            json!({
+                "outcome": "archived",
+                "message": "This card is archived. Unarchive it to keep writing.",
+            })
+        );
+        assert_eq!(r, serde_json::to_value(&d).expect("wire"), "alike on both");
+        let r = p
+            .call("hylla_draft_get", json!({"request": target}))
+            .await
+            .expect("read");
+        assert_eq!(r, json!(null), "nothing kept");
+
+        work.unarchive_card(
+            &archived,
+            hylla_fe_api::Author::new("developer").expect("author"),
+        )
+        .await
+        .expect("unarchived");
+        let r = p
+            .call("hylla_draft_save", json!({"request": save}))
+            .await
+            .expect("answered");
+        assert_eq!(r["outcome"], json!("saved"), "{r}");
+    }
+
+    /// A draft at the declared size, made of text the wire must escape and
+    /// four-byte characters, crosses the phone link in parts and reads back
+    /// whole; one character more is refused, and nothing is kept for it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_draft_at_the_size_limit_crosses_the_phone_link_whole() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let work = hylla::test_runner_work(root.path()).await;
+        let server = testing::serve(
+            &declaration("hylla_draft_get,hylla_draft_save,hylla_draft_clear"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+        let card = work
+            .create_card(
+                hylla_fe_api::NewCard {
+                    key: "big".to_owned(),
+                    author: hylla_fe_api::Author::new("planner").expect("author"),
+                    title: "Big".to_owned(),
+                    column: "ready".to_owned(),
+                    body: "its words".to_owned(),
+                    to: Vec::new(),
+                },
+                &hylla_fe_api::DeclaredColumns::new(["ready"]).expect("columns"),
+            )
+            .await
+            .expect("an agent's card");
+        let text: String = "\"\\\u{1}\u{1F600}".repeat(5_000);
+        assert_eq!(text.chars().count(), 20_000);
+        let saved = p
+            .call(
+                "hylla_draft_save",
+                json!({"request": {"card_id": card.id.as_str(), "text": text, "to": []}}),
+            )
+            .await
+            .expect("the phone saves");
+        assert_eq!(saved["outcome"], json!("saved"));
+        let read = p
+            .call(
+                "hylla_draft_get",
+                json!({"request": {"card_id": card.id.as_str()}}),
+            )
+            .await
+            .expect("the phone reads it");
+        assert_eq!(
+            read["text"].as_str(),
+            Some(text.as_str()),
+            "read back whole"
+        );
+
+        let more = format!("{text}x");
+        let version = saved["draft"]["version"].as_str().expect("version");
+        let over = p
+            .call(
+                "hylla_draft_save",
+                json!({"request": {"card_id": card.id.as_str(), "text": more, "to": [], "base": version}}),
+            )
+            .await;
+        assert!(over.is_err(), "one character over is refused: {over:?}");
+        let kept = p
+            .call(
+                "hylla_draft_get",
+                json!({"request": {"card_id": card.id.as_str()}}),
+            )
+            .await
+            .expect("read");
+        assert_eq!(
+            kept["text"].as_str(),
+            Some(text.as_str()),
+            "the kept text stays"
+        );
+    }
+
     /// Bytes no file in these tests holds by chance.
     const SECRET: &[u8] = b"outside-every-open-folder-5d0c2a";
 

@@ -9076,7 +9076,19 @@ mod tests {
             .unwrap_err();
         for err in [&blind, &phantom, &garbled, &stale] {
             assert_eq!(err.code(), "drift", "{err:?}");
+            // An agent reads what changed, never the person's plain words.
+            assert!(!err.to_string().contains("Delete it again"), "{err}");
         }
+        let said = stale.to_string();
+        assert!(
+            said.contains(read.id.as_str()) && said.contains(&read.uuid.to_string()),
+            "the card and the version read: {said}"
+        );
+        assert!(said.contains("moved it to done"), "what changed: {said}");
+        assert!(
+            phantom.to_string().contains("thread"),
+            "what changed: {phantom}"
+        );
         assert_eq!(
             work.node(&unseen.id)
                 .await

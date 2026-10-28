@@ -1,4 +1,36 @@
-import type { DraftTarget, KanbanDraft, LinkRequest } from "@/lib/hylla";
+import type {
+  DraftTarget,
+  KanbanBoard,
+  KanbanDraft,
+  LinkRequest,
+} from "@/lib/hylla";
+
+/**
+ * A board with one column and no cards, for a test whose board reader runs
+ * only so that an open draft box hears each read, as the board page's does.
+ */
+export function emptyBoard(): KanbanBoard {
+  return {
+    columns: [{ name: "todo", position: 0 }],
+    runs: [],
+    cards: [],
+    free_cards: [],
+    person: "developer",
+    recipients_default: [],
+  };
+}
+
+/** Each draft store's state, by the `hylla_draft_get` answer it handed out. */
+const stamps = new WeakMap<object, () => string>();
+
+/**
+ * What the draft store behind `get` holds now, so a test's desktop moves its
+ * board mark when a draft is written, as the desktop's does; `undefined` for
+ * an answer no `DraftBoard` handed out.
+ */
+export function draftsStamp(get: unknown): (() => string) | undefined {
+  return typeof get === "function" ? stamps.get(get) : undefined;
+}
 
 /**
  * The desktop's draft store as a test's desktop answers it, keeping the rule
@@ -11,6 +43,21 @@ export class DraftBoard {
   private next = 0;
   /** Set to make every call fail as a dropped link does. */
   away = false;
+  /** Set once the card is deleted: its drafts went with it. */
+  gone = false;
+  /** Set while the card is archived: a save is refused, nothing written. */
+  archived = false;
+
+  /** Removes a draft, as another device does once it sends it. */
+  deleteDraft(target: DraftTarget): void {
+    this.kept.delete(DraftBoard.key(target));
+  }
+
+  /** Deletes the card, as another device does: its drafts go with it. */
+  deleteCard(): void {
+    this.gone = true;
+    this.kept.clear();
+  }
 
   private static key(t: DraftTarget): string {
     return `${t.card_id}|${t.question_id ?? ""}`;
@@ -53,14 +100,32 @@ export class DraftBoard {
         ? { question_id: r.question_id }
         : {}),
     });
+    const get = ({ request }: Record<string, unknown>) => {
+      this.check();
+      return this.read(target(request as Record<string, unknown>)) ?? null;
+    };
+    // Archiving or deleting the card is a write as well as a draft's own.
+    stamps.set(get, () =>
+      JSON.stringify([
+        [...this.kept.entries()].map(([k, d]) => [k, d.version]),
+        this.gone,
+        this.archived,
+      ]),
+    );
     return {
-      hylla_draft_get: ({ request }) => {
-        this.check();
-        return this.read(target(request as Record<string, unknown>)) ?? null;
-      },
+      hylla_draft_get: get,
       hylla_draft_save: ({ request }) => {
         this.check();
         const r = request as Record<string, unknown>;
+        if (this.gone) return { outcome: "gone" };
+        // The words `hylla_work::DraftError::Archived` says, as the desktop
+        // answers them (`crates/hylla-fe-api/src/drafts.rs` proves the wire).
+        if (this.archived) {
+          return {
+            outcome: "archived",
+            message: "This card is archived. Unarchive it to keep writing.",
+          };
+        }
         const t = target(r);
         const now = this.read(t);
         if ((r.base ?? null) !== (now?.version ?? null)) {

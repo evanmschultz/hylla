@@ -381,6 +381,12 @@ export interface PinnedParts {
   /** The box at one line. */
   boxLeast: number;
   send: number;
+  /**
+   * The area's own padding under its last part. Counted only where all is
+   * to show unscrolled: left out there, the area scrolled by it, and the
+   * held "To" row covered the top of what is said.
+   */
+  foot?: number;
 }
 
 export interface PinnedFit {
@@ -434,12 +440,12 @@ export function saidLeastOf(m: {
  * brought into view as the box takes focus.
  */
 export function fitPinned(p: PinnedParts): PinnedFit {
-  const whole = p.row + p.said + p.gap + p.box + p.send;
+  const whole = p.row + p.said + p.gap + p.box + p.send + (p.foot ?? 0);
   if (p.room >= p.head + whole)
     return { held: "both", saidMax: null, boxMax: null, squeeze: false };
   if (p.room >= whole)
     return { held: "row", saidMax: null, boxMax: null, squeeze: false };
-  const left = p.room - p.row - p.gap - p.send;
+  const left = p.room - p.row - p.gap - p.send - (p.foot ?? 0);
   if (left >= p.saidLeast + p.boxLeast) {
     const extra = left - p.saidLeast - p.boxLeast;
     let box = Math.min(p.box, p.boxLeast + Math.floor(extra / 2));
@@ -468,11 +474,14 @@ export function fitPinned(p: PinnedParts): PinnedFit {
 const RESIZE_SETTLE_MS = 200;
 
 /**
- * From the foot of a form's box to the foot of the row Send is on, past what
- * lies between, as files waiting to go: what must show under the box for
- * Send and the words beside it to. The row, not Send alone: where files go
- * wraps to two lines beside Send on a phone, and its second went under the
- * tab bar. 0 where Send is not drawn.
+ * From the foot of a form's box to the foot of the last part laid out under
+ * it: what lies between, as files waiting to go, the row Send is on, and
+ * what is said under Send, as why it is held. All of it must show under the
+ * box with a refusal over it: left out, the area scrolled to show it, and
+ * the held "To" row covered the refusal. The row, not Send alone: where
+ * files go wraps to two lines beside Send on a phone, and its second went
+ * under the tab bar. A part taken out of the flow, as words kept for a
+ * screen reader alone, takes no room. 0 where Send is not drawn.
  */
 function sendFoot(form: HTMLElement, gap: number): number {
   const body = form.querySelector<HTMLElement>("[data-composer-body]");
@@ -480,6 +489,7 @@ function sendFoot(form: HTMLElement, gap: number): number {
   if (body == null || send == null || send.offsetHeight === 0) return 0;
   let foot = 0;
   let past = false;
+  let sendIn = false;
   for (const part of body.children) {
     if (!(part instanceof HTMLElement)) continue;
     if (part.matches("[data-composer-box]")) {
@@ -487,11 +497,15 @@ function sendFoot(form: HTMLElement, gap: number): number {
       continue;
     }
     if (!past || part.offsetHeight === 0) continue;
-    if (part.contains(send)) return foot + gap + part.offsetHeight;
+    if (part.contains(send)) sendIn = true;
+    else if (OUT_OF_FLOW.has(getComputedStyle(part).position)) continue;
     foot += gap + part.offsetHeight;
   }
-  return 0;
+  return sendIn ? foot : 0;
 }
+
+/** Positions that take a part out of the flow, so it takes no room. */
+const OUT_OF_FLOW = new Set(["absolute", "fixed"]);
 
 /**
  * How far the foot of the row Send is on lies below `shown`'s, the box or
@@ -2233,6 +2247,7 @@ export function Composer({
           box: Math.max(box?.offsetHeight ?? 0, boxTall.current),
           boxLeast: boxRoom.current - gap,
           send: sendFoot(form, gap),
+          foot: Number.parseFloat(getComputedStyle(area).paddingBottom) || 0,
         });
       } else {
         // The box at its shortest, so a box that grows as text is typed

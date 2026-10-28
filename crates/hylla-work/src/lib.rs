@@ -453,6 +453,14 @@ fn what_changed(read: &WorkNode, now: Option<&WorkNode>) -> String {
     }
 }
 
+/// What a card's delete closes, read before its write.
+struct RetirePlan {
+    doomed: Vec<NodeId>,
+    rows: Vec<Node>,
+    anchors: BTreeMap<NodeId, RetireAnchor>,
+    edges: Vec<Edge>,
+}
+
 /// The refusal of a write anchored on `card`'s thread as it was read, which
 /// another writer added to or took from since.
 fn thread_changed(card: &WorkNode) -> WorkError {
@@ -4284,6 +4292,17 @@ impl WorkGraph {
         expected: &WorkNode,
         seen: Option<&std::collections::BTreeSet<NodeId>>,
     ) -> Result<CardDeletion, WorkError> {
+        let plan = self.retire_read(expected, seen).await?;
+        self.retire_land(expected, plan).await
+    }
+
+    /// Everything a delete of `expected` closes, as read now, each node
+    /// anchored at the row read, so the write refuses what changed since.
+    async fn retire_read(
+        &self,
+        expected: &WorkNode,
+        seen: Option<&std::collections::BTreeSet<NodeId>>,
+    ) -> Result<RetirePlan, WorkError> {
         expect_kind(expected, WorkNodeKind::Card)?;
         // A run's card is the run's own projection, like archive.
         if expected.column.is_none() {
@@ -4382,6 +4401,26 @@ impl WorkGraph {
             );
             rows.push(row);
         }
+        Ok(RetirePlan {
+            doomed,
+            rows,
+            anchors,
+            edges,
+        })
+    }
+
+    /// Closes what `plan` read of `expected`'s delete, in one write.
+    async fn retire_land(
+        &self,
+        expected: &WorkNode,
+        plan: RetirePlan,
+    ) -> Result<CardDeletion, WorkError> {
+        let RetirePlan {
+            doomed,
+            rows,
+            anchors,
+            edges,
+        } = plan;
         let edges_closed = edges.len();
 
         // The thread was read outside the write, so the write re-checks it:
@@ -4440,9 +4479,15 @@ impl WorkGraph {
             Err(other) => return Err(other.into()),
         }
 
+        // Whoever deleted is told what closed, an agent included, so the
+        // person's drafts stay out of it.
+        let nodes = doomed
+            .into_iter()
+            .filter(|id| WorkNodeKind::of_id(id) != Some(WorkNodeKind::Draft))
+            .collect();
         Ok(CardDeletion {
             card: expected.id.clone(),
-            nodes: doomed,
+            nodes,
             edges_closed,
             closed_at,
         })
@@ -6821,6 +6866,94 @@ mod tests {
         assert_eq!(branch_key("work/ka"), "work%2Fka");
         assert_ne!(branch_key("a/b"), branch_key("a%2Fb"));
         assert!(!branch_key("a/b/c").contains('/'));
+    }
+
+    /// A first draft saved after a card's delete read its thread and before
+    /// the delete writes never stays open on the closed card: the delete is
+    /// refused and the draft kept, and the next delete takes it. A save after
+    /// the delete is refused.
+    #[tokio::test]
+    async fn a_first_draft_saved_inside_a_delete_never_outlives_its_card() {
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .expect("open");
+        let work = WorkGraph::from_storage(Arc::new(storage))
+            .await
+            .expect("schema");
+        let mut cascade = Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML)
+                .expect("limits definition"),
+        );
+        let limits = WorkLimits::resolve(&cascade).expect("limits");
+        let columns = DeclaredColumns::new(["todo"]).expect("columns");
+        let author = Author::new("orchestrator").expect("author");
+        let card = |key: &str| NewCard {
+            key: key.to_owned(),
+            author: author.clone(),
+            title: format!("card {key}"),
+            column: "todo".to_owned(),
+            body: "body".to_owned(),
+            to: Vec::new(),
+        };
+        let words = DraftText {
+            text: "typed while the card went".to_owned(),
+            to: Vec::new(),
+            links: Vec::new(),
+        };
+        let asked = NewQuestion {
+            key: "why".to_owned(),
+            author: author.clone(),
+            title: "why".to_owned(),
+            body: "why?".to_owned(),
+            refs: Vec::new(),
+            to: Vec::new(),
+            terminal: None,
+        };
+        for answer in [false, true] {
+            let made = work
+                .create_card(card(&format!("race-{answer}")), &columns)
+                .await
+                .expect("card");
+            let target = if answer {
+                let mut ask = asked.clone();
+                ask.key = format!("why-{answer}");
+                let question = work.ask(&made.id, ask, &limits, &[]).await.expect("ask");
+                DraftTarget::Answer {
+                    card: made.id.clone(),
+                    question: question.id,
+                }
+            } else {
+                DraftTarget::Comment {
+                    card: made.id.clone(),
+                }
+            };
+            let made = work.node(&made.id).await.expect("read card");
+
+            let plan = work.retire_read(&made, None).await.expect("read thread");
+            let saved = work.draft_save(&target, words.clone(), None, &limits).await;
+            let deleted = work.retire_land(&made, plan).await;
+            let card_open = work.node(&made.id).await.is_ok();
+            let draft_open = work.draft(&target).await.expect("read draft").is_some();
+            assert!(
+                card_open || !draft_open,
+                "{target:?}: a draft outlived its card: {saved:?} / {deleted:?}"
+            );
+            assert!(saved.is_ok(), "{target:?}: the save lands: {saved:?}");
+            assert!(
+                matches!(deleted, Err(WorkError::Drift { .. })),
+                "{target:?}: the delete that missed the save is refused: {deleted:?}"
+            );
+
+            work.delete_card(&made).await.expect("the next delete");
+            assert_eq!(work.draft(&target).await.expect("read"), None, "{target:?}");
+            let late = work.draft_save(&target, words.clone(), None, &limits).await;
+            assert!(
+                matches!(late, Err(DraftError::Gone)),
+                "{target:?}: a save after the delete: {late:?}"
+            );
+            assert_eq!(work.draft(&target).await.expect("read"), None, "{target:?}");
+        }
     }
 
     /// No public operation hands `advance` an illegal link today, so the

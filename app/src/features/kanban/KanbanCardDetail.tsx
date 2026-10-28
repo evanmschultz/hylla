@@ -152,7 +152,9 @@ import {
 } from "./board";
 import {
   DraftClashNotice,
-  DraftUnsavedNotice,
+  DraftNotKeptNotice,
+  DraftUnreachedNotice,
+  notKept,
   useBoardDraft,
 } from "./boardDraft";
 import { BoardNamesContext } from "./boardNames";
@@ -851,7 +853,7 @@ function AnswerForm({
   // and the rest find it on its way.
   const inFlight = useRef(false);
   const submit = async (decision?: CardDecision): Promise<void> => {
-    if (inFlight.current || !sendable || closed) return;
+    if (inFlight.current || !sendable || closed || board.gone) return;
     if (to.length === 0) return;
     // A settings request is answered by a decision, never by words alone.
     if (asks !== (decision !== undefined)) return;
@@ -1060,6 +1062,7 @@ function AnswerForm({
       filesTestId="kanban-answer-files"
       sending={sending}
       sendable={sendable && !closed}
+      heldWhy={board.gone ? CARD_DELETED_HELD : undefined}
       sendLabel={
         state.kind === "checking"
           ? "Checking…"
@@ -1109,13 +1112,14 @@ function AnswerForm({
       notices={
         <>
           {notices}
-          <DraftUnsavedNotice draft={board} />
+          <DraftUnreachedNotice draft={board} />
         </>
       }
       refused={
-        (refused || board.clash !== null) && (
+        (refused || board.clash !== null || notKept(board)) && (
           <>
             <DraftClashNotice draft={board} />
+            <DraftNotKeptNotice draft={board} />
             {refused}
           </>
         )
@@ -1765,6 +1769,10 @@ export function commentDraftKey(cardId: string): string {
   return fieldDraftKey(COMMENT_SURFACE, cardId);
 }
 
+/** Why Send is held once the card's draft was refused as deleted. */
+const CARD_DELETED_HELD =
+  "This card was deleted, so nothing can be sent to it.";
+
 /**
  * The pinned box writing a comment on a card, in the one composer (DL-540
  * item 3), with its "+" for files. The files hang on the comment, so the card
@@ -1827,7 +1835,7 @@ function CommentForm({
   const inFlight = useRef(false);
   const sendable = text.trim() !== "" && !sending;
   const send = async (): Promise<void> => {
-    if (inFlight.current || !sendable) return;
+    if (inFlight.current || !sendable || board.gone) return;
     if (to.length === 0) return;
     inFlight.current = true;
     setSending(true);
@@ -1876,6 +1884,7 @@ function CommentForm({
       filesTestId="kanban-comment-files"
       sending={sending}
       sendable={sendable}
+      heldWhy={board.gone ? CARD_DELETED_HELD : undefined}
       sendLabel={sending ? "Sending…" : "Send comment"}
       sendLabelShort={sending ? undefined : "Send"}
       onSend={() => void send()}
@@ -1884,9 +1893,10 @@ function CommentForm({
       maxLines={COMPOSER_MAX_LINES}
       linking={{ links, setLinks, cardId, cardTitle }}
       refused={
-        (failure !== null || board.clash !== null) && (
+        (failure !== null || board.clash !== null || notKept(board)) && (
           <>
             <DraftClashNotice draft={board} />
+            <DraftNotKeptNotice draft={board} />
             {failure !== null && (
               <SendRefused
                 what="Comment"
@@ -1897,7 +1907,7 @@ function CommentForm({
           </>
         )
       }
-      notices={<DraftUnsavedNotice draft={board} />}
+      notices={<DraftUnreachedNotice draft={board} />}
     />
   );
 }
@@ -2422,10 +2432,13 @@ function CardActions({
   onWorking: (words: string | null) => void;
 }): ReactElement {
   const [working, setWorking] = useState<CardAction | null>(null);
+  // The question last asked stays after it is answered: it is still drawn
+  // while it closes, and must say what it asked, not the other question.
   const [asking, setAsking] = useState<{
     what: "archive" | "delete";
     card: KanbanFreeCard;
   } | null>(null);
+  const [askOpen, setAskOpen] = useState(false);
   const [picking, setPicking] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const [find, setFind] = useState("");
@@ -2559,6 +2572,7 @@ function CardActions({
   ): void => {
     trigger.current = from;
     setAsking({ what, card });
+    setAskOpen(true);
   };
   // The moves, the list's first rows. `from` is the button the list hangs
   // on, for focus to go back to once the column list closes.
@@ -2797,8 +2811,8 @@ function CardActions({
         </DialogContent>
       </Dialog>
       <AlertDialog
-        open={asking !== null}
-        onOpenChange={(open) => !open && setAsking(null)}
+        open={askOpen}
+        onOpenChange={(open) => !open && setAskOpen(false)}
       >
         <AlertDialogContent
           data-readable=""
@@ -3030,13 +3044,16 @@ function CardGone({
   onClose: () => void;
 }): ReactElement {
   const kept = open ? keptOn(card) : [];
+  // A comment typed stays in its own box, which stays open under this.
+  const commented =
+    open && readFieldDraft(commentDraftKey(card.id)).trim() !== "";
   // A store that could not be asked has not said anything was typed either.
   // An empty one says what is kept, not what was typed: an answer that was
   // sent and saved leaves nothing kept.
   const said =
     kept === null
       ? "Hylla could not check for text you typed."
-      : kept.length === 0
+      : kept.length === 0 && !commented
         ? "Nothing you typed is kept here."
         : "What you typed is kept here to copy.";
   return (
@@ -4148,7 +4165,9 @@ export function KanbanCardDetail({
             >
               {actionUnderway ?? savedText}
             </p>
-            {actionFailure !== null && (
+            {/* A refusal says the card is still here; once it has left the
+                board, the notice below says what holds instead. */}
+            {actionFailure !== null && !left && (
               <div className="pb-2">
                 <ActionRefused
                   failure={actionFailure}

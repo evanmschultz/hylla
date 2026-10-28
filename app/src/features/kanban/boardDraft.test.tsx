@@ -14,7 +14,7 @@ import {
 } from "@testing-library/react";
 import { type ReactElement, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DraftConflict, useBoardDraft } from "./boardDraft";
+import { type BoardDraft, DraftConflict, useBoardDraft } from "./boardDraft";
 import { DraftBoard } from "./boardDraft.test-support";
 import { desktop } from "./desktop.test-support";
 
@@ -72,6 +72,7 @@ function Box({
         onChange={(e) => setText(e.target.value)}
       />
       <p data-testid="to">{to.join(",")}</p>
+      <p data-testid="links">{links.map((l) => JSON.stringify(l)).join(",")}</p>
       <button
         type="button"
         onClick={() => {
@@ -96,6 +97,59 @@ const box = () =>
   screen.getByRole("textbox", { name: "Comment" }) as HTMLTextAreaElement;
 /** What the box holds. */
 const typed = () => box().value;
+
+describe("the notices beside a draft, as a card's box says them", () => {
+  const state = (over: Partial<BoardDraft>): BoardDraft => ({
+    clash: null,
+    unsaved: null,
+    gone: false,
+    archived: null,
+    keepMine: () => {},
+    takeTheirs: () => {},
+    sent: async () => {},
+    ...over,
+  });
+  const shown = () =>
+    [...document.querySelectorAll("[data-testid]")].map((e) =>
+      e.getAttribute("data-testid"),
+    );
+
+  it("says an unreached board only while the card still keeps drafts", () => {
+    render(<DraftConflict draft={state({ unsaved: "the link is down" })} />);
+    expect(shown()).toEqual(["draft-unsaved"]);
+  });
+
+  for (const [why, over] of [
+    [
+      "archived",
+      { archived: "This card is archived. Unarchive it to keep writing." },
+    ],
+    ["deleted", { gone: true }],
+  ] as const) {
+    it(`on a card ${why}, says that alone: the board answered, so nothing waits on reaching it`, () => {
+      render(
+        <DraftConflict
+          draft={state({ unsaved: "the link is down", ...over })}
+        />,
+      );
+      expect(shown()).toEqual([
+        why === "archived" ? "draft-card-archived" : "draft-card-gone",
+      ]);
+    });
+  }
+
+  it("says a clash beside the archive, never one instead of the other", () => {
+    render(
+      <DraftConflict
+        draft={state({
+          clash: { current: null },
+          archived: "This card is archived. Unarchive it to keep writing.",
+        })}
+      />,
+    );
+    expect(shown()).toEqual(["draft-clash", "draft-card-archived"]);
+  });
+});
 
 describe("a comment draft on the board (DL-738)", () => {
   it("opens what another device saved, picks and all, in an empty box", async () => {
@@ -213,6 +267,10 @@ describe("a comment draft on the board (DL-738)", () => {
     await waitFor(() => expect(board.read(TARGET)).toBeUndefined());
     const clears = d.calls("hylla_draft_clear");
     expect(clears).toHaveLength(1);
+    // Gone from the board, its place here goes too.
+    await waitFor(() =>
+      expect(localStorage.getItem(`hylla:board-draft:${KEY}`)).toBeNull(),
+    );
   });
 
   it("empties a box whose draft another device sent, never bringing it back", async () => {
@@ -241,6 +299,118 @@ describe("a comment draft on the board (DL-738)", () => {
     fireEvent.change(box(), { target: { value: "" } });
     await waitFor(() => expect(board.read(TARGET)).toBeUndefined());
     expect(d.calls("hylla_draft_save")).toEqual([]);
+  });
+
+  it("keeps its place with the board under its own key, and forgets it once nothing is left to keep", async () => {
+    const { board, d } = setUp();
+    const place = () => localStorage.getItem(`hylla:board-draft:${KEY}`);
+    render(<Box client={d.client} />);
+    await waitFor(() => expect(d.calls("hylla_draft_get")).toHaveLength(1));
+    fireEvent.change(box(), { target: { value: "Kept" } });
+    await waitFor(() => expect(board.read(TARGET)?.text).toBe("Kept"));
+    const saved = board.read(TARGET)?.version;
+    await waitFor(() =>
+      expect(JSON.parse(place() ?? "null")?.base).toBe(saved),
+    );
+    fireEvent.change(box(), { target: { value: "" } });
+    await waitFor(() => expect(board.read(TARGET)).toBeUndefined());
+    await waitFor(() => expect(place()).toBeNull());
+  });
+
+  it("keeps the place of text sent while the board cannot be reached, so it never comes back as a draft", async () => {
+    const { board, d } = setUp();
+    const saved = board.put(TARGET, "Sent offline");
+    render(<Box client={d.client} />);
+    await waitFor(() => expect(typed()).toBe("Sent offline"));
+    board.away = true;
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(
+        JSON.parse(localStorage.getItem(`hylla:board-draft:${KEY}`) ?? "null"),
+      ).toEqual({ base: null, synced: null, sent: saved.version }),
+    );
+  });
+
+  it("opens the board's draft for each box it is moved to, a question's own included", async () => {
+    const { board, d } = setUp();
+    const card = "hylla.work@main/card/other";
+    const first: DraftTarget = { card_id: card, question_id: "q-one" };
+    const second: DraftTarget = { card_id: card, question_id: "q-two" };
+    const elsewhere: DraftTarget = { card_id: "hylla.work@main/card/third" };
+    board.put(first, "Answer one");
+    board.put(second, "Answer two");
+    board.put(elsewhere, "On the third card");
+    const view = render(<Box client={d.client} target={first} />);
+    await waitFor(() => expect(typed()).toBe("Answer one"));
+    view.rerender(<Box client={d.client} target={second} />);
+    await waitFor(() => expect(typed()).toBe("Answer two"));
+    view.rerender(<Box client={d.client} target={elsewhere} />);
+    await waitFor(() => expect(typed()).toBe("On the third card"));
+  });
+
+  it("opens a draft's picks and links whole, and saves nothing back over them", async () => {
+    const { board, d } = setUp();
+    const link: LinkRequest = {
+      key: "plan",
+      target: { kind: "card", id: "hylla.work@main/card/plan" },
+    };
+    board.put(TARGET, "With a link", ["planner"], [link]);
+    render(<Box client={d.client} />);
+    await waitFor(() => expect(typed()).toBe("With a link"));
+    expect(screen.getByTestId("to").textContent).toBe("planner");
+    expect(screen.getByTestId("links").textContent).toBe(JSON.stringify(link));
+    await act(() => new Promise((r) => setTimeout(r, 900)));
+    expect(d.calls("hylla_draft_save")).toEqual([]);
+    // Written on, the board's copy keeps the picks and the links.
+    fireEvent.change(box(), { target: { value: "With a link, and more" } });
+    await waitFor(() =>
+      expect(board.read(TARGET)?.text).toBe("With a link, and more"),
+    );
+    expect(board.read(TARGET)?.to).toEqual(["planner"]);
+    expect(board.read(TARGET)?.links).toEqual([link]);
+  });
+
+  it("keeps this device's text over the board's when asked, though it never reached the board", async () => {
+    const { board, d } = setUp();
+    board.put(TARGET, "The board's text");
+    localStorage.setItem("hylla:field-draft:test-box", "Typed here");
+    render(<Box client={d.client} />);
+    await screen.findByRole("alert");
+    fireEvent.click(screen.getByRole("button", { name: "Keep my text" }));
+    await waitFor(() => expect(board.read(TARGET)?.text).toBe("Typed here"));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("saves nothing while the other device's text is shown beside this one's", async () => {
+    const { board, d } = setUp();
+    board.put(TARGET, "start");
+    render(<Box client={d.client} />);
+    await waitFor(() => expect(typed()).toBe("start"));
+    board.put(TARGET, "Theirs");
+    fireEvent.change(box(), { target: { value: "Mine" } });
+    await screen.findByRole("alert");
+    const saves = d.calls("hylla_draft_save").length;
+    fireEvent.change(box(), { target: { value: "Mine, still writing" } });
+    await act(() => new Promise((r) => setTimeout(r, 900)));
+    expect(d.calls("hylla_draft_save")).toHaveLength(saves);
+    expect(board.read(TARGET)?.text).toBe("Theirs");
+  });
+
+  it("keeps a box emptied just before a relaunch empty, and takes the board's copy away", async () => {
+    const { board, d } = setUp();
+    render(<Box client={d.client} />);
+    await waitFor(() => expect(d.calls("hylla_draft_get")).toHaveLength(1));
+    fireEvent.change(box(), { target: { value: "Half an answer" } });
+    await waitFor(() =>
+      expect(board.read(TARGET)?.text).toBe("Half an answer"),
+    );
+    // Emptied, and the app gone before the board copy followed.
+    fireEvent.change(box(), { target: { value: "" } });
+    cleanup();
+    render(<Box client={d.client} />);
+    await waitFor(() => expect(board.read(TARGET)).toBeUndefined());
+    expect(typed()).toBe("");
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("says the other device wrote on when the box is emptied over its newer text, which stays", async () => {
@@ -375,4 +545,32 @@ describe("a comment draft on the board (DL-738)", () => {
       expect(board.read(TARGET)?.text).toBe("First words, then more"),
     );
   });
+
+  it("says in plain words when the card was deleted, keeps the text, and stops trying", async () => {
+    const { board, d } = setUp();
+    render(<Box client={d.client} />);
+    await waitFor(() => expect(d.calls("hylla_draft_get")).toHaveLength(1));
+    fireEvent.change(box(), { target: { value: "Words for a card" } });
+    await waitFor(() =>
+      expect(board.read(TARGET)?.text).toBe("Words for a card"),
+    );
+    // The card is deleted on another device while this one writes on.
+    board.deleteCard();
+    fireEvent.change(box(), { target: { value: "Words for a card, more" } });
+    const notice = await screen.findByTestId("draft-card-gone");
+    expect(notice.textContent).toBe(
+      "This card was deleted, so this draft is no longer kept on the board. Your words are still here: copy them before you leave.",
+    );
+    expect(notice.getAttribute("role")).toBe("status");
+    expect(typed()).toBe("Words for a card, more");
+    // No more tries, typing on or not.
+    const tries = d.calls("hylla_draft_save").length;
+    fireEvent.change(box(), {
+      target: { value: "Words for a card, more still" },
+    });
+    await act(() => new Promise((r) => setTimeout(r, 3500)));
+    expect(d.calls("hylla_draft_save")).toHaveLength(tries);
+    expect(typed()).toBe("Words for a card, more still");
+    expect(screen.queryByTestId("draft-clash")).toBe(null);
+  }, 10_000);
 });

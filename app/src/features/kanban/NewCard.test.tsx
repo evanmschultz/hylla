@@ -9,6 +9,7 @@ import type { HyllaClient, KanbanColumn } from "@/lib/hylla";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -432,6 +433,116 @@ describe("a new card", () => {
     });
     await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
     expect(d.calls("hylla_card_create")).toHaveLength(1);
+  });
+
+  it("makes one card when Create and Save draft are pressed again before the form is drawn again", async () => {
+    let answer: (v: unknown) => void = () => undefined;
+    const d = desk(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const { form, onCreated } = open(d.client, DEFAULT_TO, {}, WITH_DRAFTS);
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "Twice" },
+    });
+    const create = within(form).getByRole("button", { name: "Create card" });
+    const save = within(form).getByRole("button", { name: "Save draft" });
+    // All three land before the render that marks the form busy.
+    act(() => {
+      create.click();
+      save.click();
+      create.click();
+    });
+    await waitFor(() => expect(d.calls("hylla_card_create")).toHaveLength(1));
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(d.calls("hylla_card_create")).toHaveLength(1);
+    answer({
+      node_id: "hylla.work@main/card/new",
+      card_id: "hylla.work@main/card/new",
+      attached: 0,
+    });
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
+  });
+
+  it("refuses a Save draft pressed with no title, though the press lands", async () => {
+    const d = desk();
+    const { form } = open(d.client, DEFAULT_TO, {}, WITH_DRAFTS);
+    const save = within(form).getByRole("button", { name: "Save draft" });
+    for (const title of ["", "   "]) {
+      fireEvent.change(within(form).getByLabelText("Title"), {
+        target: { value: title },
+      });
+      fireEvent.click(save);
+    }
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(d.calls("hylla_card_create")).toEqual([]);
+  });
+
+  it("holds Create back on a board that declares no columns", async () => {
+    const d = desk();
+    const { form } = open(d.client, DEFAULT_TO, {}, []);
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "Nowhere to go" },
+    });
+    const create = within(form).getByRole("button", { name: "Create card" });
+    expect(create.hasAttribute("aria-disabled")).toBe(true);
+    fireEvent.click(create);
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(d.calls("hylla_card_create")).toEqual([]);
+  });
+
+  it("locks the form while the card is on its way, and clears the last refusal as it goes", async () => {
+    let calls = 0;
+    let answer: (v: unknown) => void = () => undefined;
+    const d = desk(() => {
+      calls += 1;
+      if (calls === 1) throw { error: "The board is busy. Try again." };
+      return new Promise((resolve) => {
+        answer = resolve;
+      });
+    });
+    const { form, onCreated } = open(d.client);
+    const title = within(form).getByLabelText("Title") as HTMLInputElement;
+    fireEvent.change(title, { target: { value: "Plan" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Create card" }));
+    expect((await within(form).findByRole("alert")).textContent).toContain(
+      "The board is busy. Try again.",
+    );
+    fireEvent.click(within(form).getByRole("button", { name: "Create card" }));
+    await waitFor(() => expect(d.calls("hylla_card_create")).toHaveLength(2));
+    // On its way: the old refusal is gone, and nothing can be changed.
+    expect(within(form).queryByRole("alert")).toBe(null);
+    expect(title.disabled).toBe(true);
+    expect(
+      within(form).getByRole("button", { name: "Creating…" }),
+    ).toBeTruthy();
+    answer({
+      node_id: "hylla.work@main/card/new",
+      card_id: "hylla.work@main/card/new",
+      attached: 0,
+    });
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
+  });
+
+  it("takes a refusal away when it is dismissed, keeping what was typed", async () => {
+    const d = desk(() => {
+      throw { error: "That column is not on this board. Pick another." };
+    });
+    const { form } = open(d.client);
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "Plan" },
+    });
+    fireEvent.click(within(form).getByRole("button", { name: "Create card" }));
+    await within(form).findByRole("alert");
+    fireEvent.click(
+      within(form).getByRole("button", { name: "Dismiss this error" }),
+    );
+    await waitFor(() => expect(within(form).queryByRole("alert")).toBe(null));
+    expect(
+      (within(form).getByLabelText("Title") as HTMLInputElement).value,
+    ).toBe("Plan");
   });
 
   it("offers no Save draft where the board has no private column", () => {

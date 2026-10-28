@@ -98,6 +98,16 @@ pub enum DraftSaveOutcome {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         current: Option<KanbanDraft>,
     },
+    /// The card was deleted, and its drafts with it. Nothing was written,
+    /// and no later save can land: the device stops trying and keeps its
+    /// text.
+    Gone,
+    /// The card is archived. Nothing was written until the person
+    /// unarchives it; the device keeps its text and shows `message`.
+    Archived {
+        /// What the person reads.
+        message: String,
+    },
 }
 
 /// What a removal did.
@@ -231,7 +241,9 @@ pub async fn kanban_draft_get(
     Ok(work.draft(&target_of(request)?).await?.map(shown))
 }
 
-/// Saves the person's draft over the version the device read.
+/// Saves the person's draft over the version the device read; a card
+/// deleted since is answered [`DraftSaveOutcome::Gone`], an archived one
+/// [`DraftSaveOutcome::Archived`].
 ///
 /// # Errors
 /// [`DraftApiError::Refused`] for a target that is no card, a question not
@@ -255,6 +267,10 @@ pub async fn kanban_draft_save(
         Err(DraftError::Stale { current }) => Ok(DraftSaveOutcome::Stale {
             current: current.map(|d| shown(*d)),
         }),
+        Err(DraftError::Gone) => Ok(DraftSaveOutcome::Gone),
+        Err(archived @ DraftError::Archived) => Ok(DraftSaveOutcome::Archived {
+            message: archived.to_string(),
+        }),
         Err(DraftError::Work(e)) => Err(e.into()),
     }
 }
@@ -274,6 +290,11 @@ pub async fn kanban_draft_clear(
         Err(DraftError::Stale { current }) => Ok(DraftClearOutcome::Stale {
             current: current.map(|d| shown(*d)),
         }),
+        // A card deleted took its drafts with it: nothing is left to remove.
+        Err(DraftError::Gone) => Ok(DraftClearOutcome::Cleared),
+        // A removal never loses words, so no archive refuses one; said
+        // whole should one ever come.
+        Err(archived @ DraftError::Archived) => Err(DraftApiError::Refused(archived.to_string())),
         Err(DraftError::Work(e)) => Err(e.into()),
     }
 }
@@ -399,6 +420,86 @@ mod tests {
             matches!(&cleared, DraftClearOutcome::Stale { current: Some(c) } if c.text == "the Mac's"),
             "{cleared:?}"
         );
+    }
+
+    /// A save for a card deleted since is answered `gone`, so the device
+    /// stops trying and says so; removing its draft then is passed over.
+    #[tokio::test]
+    async fn a_save_on_a_deleted_card_is_answered_gone() {
+        let work = work().await;
+        let limits = limits();
+        let card = card(&work).await;
+        let DraftSaveOutcome::Saved { draft: first } =
+            kanban_draft_save(&work, &limits, save(&card, "first", None))
+                .await
+                .expect("saved")
+        else {
+            panic!("not saved");
+        };
+        let id = crate::parse_node_id(&card).expect("id");
+        let node = work.node(&id).await.expect("read card");
+        work.delete_card(&node).await.expect("deleted");
+        for base in [Some(first.version.as_str()), None] {
+            let gone = kanban_draft_save(&work, &limits, save(&card, "more", base))
+                .await
+                .expect("answered");
+            let wire = serde_json::to_value(&gone).expect("wire");
+            assert_eq!(wire, serde_json::json!({"outcome": "gone"}), "{base:?}");
+        }
+        let cleared = kanban_draft_clear(
+            &work,
+            &DraftClearRequest {
+                target: DraftTargetRequest {
+                    card_id: card.clone(),
+                    question_id: None,
+                },
+                base: first.version,
+            },
+        )
+        .await
+        .expect("answered");
+        assert_eq!(cleared, DraftClearOutcome::Cleared);
+    }
+
+    /// A save for an archived card is answered `archived` with the words the
+    /// person reads, and writes nothing; once unarchived, it saves.
+    #[tokio::test]
+    async fn a_save_on_an_archived_card_is_answered_archived() {
+        let work = work().await;
+        let limits = limits();
+        let card = card(&work).await;
+        let id = crate::parse_node_id(&card).expect("id");
+        let node = work.node(&id).await.expect("read card");
+        let archived = work
+            .archive_card(&node, hylla_work::Author::new("developer").expect("author"))
+            .await
+            .expect("archived");
+        let refused = kanban_draft_save(&work, &limits, save(&card, "kept here", None))
+            .await
+            .expect("answered");
+        let wire = serde_json::to_value(&refused).expect("wire");
+        assert_eq!(
+            wire,
+            serde_json::json!({
+                "outcome": "archived",
+                "message": "This card is archived. Unarchive it to keep writing.",
+            }),
+        );
+        let target = DraftTargetRequest {
+            card_id: card.clone(),
+            question_id: None,
+        };
+        assert_eq!(kanban_draft_get(&work, &target).await.expect("read"), None);
+        work.unarchive_card(
+            &archived,
+            hylla_work::Author::new("developer").expect("author"),
+        )
+        .await
+        .expect("unarchived");
+        let saved = kanban_draft_save(&work, &limits, save(&card, "kept here", None))
+            .await
+            .expect("answered");
+        assert!(matches!(saved, DraftSaveOutcome::Saved { .. }), "{saved:?}");
     }
 
     /// A target that is no card, a question not on the card, or a version

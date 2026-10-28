@@ -138,8 +138,10 @@ export function NewCardPanel({
   const sendable = title.trim() !== "" && column !== "" && !sending;
   // A draft goes to no one until it is sent, so it needs no one picked.
   const saveable = title.trim() !== "" && draftColumn !== null && !sending;
+  // `send` refuses a press it cannot act on: a blank title, or a card
+  // already on its way.
   const saveTap = useTap(() => {
-    if (saveable && draftColumn !== null) void send(draftColumn);
+    if (draftColumn !== null) void send(draftColumn);
   });
   const send = async (into: string = column): Promise<void> => {
     if (inFlight.current || title.trim() === "" || into === "") return;

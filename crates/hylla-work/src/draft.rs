@@ -12,7 +12,8 @@
 //! another device wrote since is refused, carrying what is there now, so the
 //! caller keeps its own text and shows both: no text is lost to a conflict.
 
-use hylla_model::{Node, NodeId};
+use futures::TryStreamExt;
+use hylla_model::{Node, NodeId, NodeQuery, Snapshot, SnapshotPredicate};
 use hylla_storage::StorageError;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -250,6 +251,14 @@ pub enum DraftError {
         /// The draft as it is now; `None` once it was removed.
         current: Option<Box<Draft>>,
     },
+    /// The card it is written for was deleted, and its drafts with it: no
+    /// later save can land, so the caller stops trying and keeps the text.
+    #[error("This card was deleted, so the draft is no longer kept on the board.")]
+    Gone,
+    /// The card it is written for is archived: nothing is written until the
+    /// person unarchives it, and the caller keeps the text.
+    #[error("This card is archived. Unarchive it to keep writing.")]
+    Archived,
     /// The card or question it is written for, or its text, was refused.
     #[error(transparent)]
     Work(#[from] WorkError),
@@ -284,6 +293,12 @@ impl WorkGraph {
     /// cleared one included: they are for that card alone, so a delete of
     /// the card takes them with it.
     ///
+    /// A target with no draft yet gets an empty, cleared one first. The
+    /// delete anchors every one of them, so a first draft saved after this
+    /// read writes over an anchored row and refuses the delete, and one
+    /// saved after the delete meets a closed row and is refused. With no row
+    /// to anchor, such a draft would stay open on the closed card.
+    ///
     /// # Errors
     /// A malformed row or storage failure.
     pub(crate) async fn drafts_on(
@@ -300,6 +315,31 @@ impl WorkGraph {
         for target in &targets {
             if let Some((_, node)) = self.draft_row(target).await? {
                 ids.push(node.id);
+                continue;
+            }
+            let mut held = WorkNode::fresh(
+                self.draft_id(target)?,
+                WorkNodeKind::Draft,
+                Author::new(DEVELOPER)?,
+                String::new(),
+            );
+            held.draft = Some(DraftRecord {
+                card: target.card().clone(),
+                question: target.question().cloned(),
+                links: Vec::new(),
+                at: now_rfc3339().map_err(|reason| WorkError::Clock { reason })?,
+                cleared: true,
+            });
+            match self.insert(held, &target.key(), &[]).await {
+                Ok(node) => ids.push(node.id),
+                // A first save landed since the read above: its row is the one
+                // to anchor.
+                Err(WorkError::AlreadyExists { .. }) => {
+                    if let Some((_, node)) = self.draft_row(target).await? {
+                        ids.push(node.id);
+                    }
+                }
+                Err(other) => return Err(other),
             }
         }
         Ok(ids)
@@ -318,8 +358,8 @@ impl WorkGraph {
     }
 
     /// Refuses a target that is no card on the board, or a question that is
-    /// not on that card.
-    async fn check_target(&self, target: &DraftTarget) -> Result<(), WorkError> {
+    /// not on that card; the card as read.
+    async fn check_target(&self, target: &DraftTarget) -> Result<WorkNode, WorkError> {
         let card = self.read_node(target.card()).await?;
         if card.kind != WorkNodeKind::Card {
             return Err(WorkError::WrongKind {
@@ -346,7 +386,31 @@ impl WorkGraph {
                 });
             }
         }
-        Ok(())
+        Ok(card)
+    }
+
+    /// Whether `card` was on the board once and is not now: deleted, rather
+    /// than an id that never named a card.
+    async fn card_deleted(&self, card: &NodeId) -> Result<bool, WorkError> {
+        match self.storage.get_node(&self.scope, card).await {
+            Ok(_) => return Ok(false),
+            Err(StorageError::NodeNotFound { .. }) => {}
+            Err(other) => return Err(other.into()),
+        }
+        // Read only on a refusal, so a scan of the cards' history is
+        // affordable; storage has no read of one id's closed versions.
+        let mut rows = self.storage.nodes(NodeQuery {
+            scope: Some(self.scope.clone()),
+            kinds: vec![WorkNodeKind::Card.as_str().into()],
+            snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::committed(0)?)),
+            ..NodeQuery::default()
+        });
+        while let Some(row) = rows.try_next().await? {
+            if &row.core.id == card {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Saves the person's draft for `target` over the version `base` they
@@ -355,7 +419,9 @@ impl WorkGraph {
     ///
     /// # Errors
     /// [`DraftError::Stale`], with the draft as it is now, when another save
-    /// or a removal landed since `base`; [`WorkError::TooLong`] for text over
+    /// or a removal landed since `base`; [`DraftError::Gone`] for a card
+    /// deleted since; [`DraftError::Archived`] for an archived card, which
+    /// keeps what it held; [`WorkError::TooLong`] for text over
     /// `limits`; [`WorkError::BadRecipient`] for a name a reader could not
     /// tell apart; a target that is no card, or a question not on it; or
     /// storage failure.
@@ -366,7 +432,16 @@ impl WorkGraph {
         base: Option<Uuid>,
         limits: &WorkLimits,
     ) -> Result<Draft, DraftError> {
-        self.check_target(target).await?;
+        match self.check_target(target).await {
+            Ok(card) if card.archived => return Err(DraftError::Archived),
+            Ok(_) => {}
+            Err(WorkError::Storage(StorageError::NodeNotFound { .. }))
+                if self.card_deleted(target.card()).await? =>
+            {
+                return Err(DraftError::Gone);
+            }
+            Err(other) => return Err(other.into()),
+        }
         if !content.text.trim().is_empty() {
             limits.check_body("draft", &content.text)?;
         }
@@ -460,6 +535,13 @@ impl WorkGraph {
         if node.uuid != base {
             return Err(self.stale(target).await?);
         }
+        self.clear_over(target, node).await
+    }
+
+    /// Empties the draft `node` as read, anchored on it: a rival that wrote
+    /// first leaves its newer text, refused as stale, or its removal, passed
+    /// over.
+    async fn clear_over(&self, target: &DraftTarget, node: WorkNode) -> Result<(), DraftError> {
         let record = DraftRecord {
             links: Vec::new(),
             at: now_rfc3339().map_err(|reason| WorkError::Clock { reason })?,
@@ -571,6 +653,123 @@ mod tests {
         ] {
             assert!(bad.check().is_err(), "{what}: {bad:?}");
         }
+    }
+
+    /// A work graph in memory with one board card, and the declared limits.
+    async fn graph_with_card() -> (WorkGraph, NodeId, WorkLimits) {
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .expect("open");
+        let work = WorkGraph::from_storage(std::sync::Arc::new(storage))
+            .await
+            .expect("schema");
+        let mut cascade = hylla_config::Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML)
+                .expect("limits definition"),
+        );
+        let limits = WorkLimits::resolve(&cascade).expect("limits");
+        let card = work
+            .create_card(
+                crate::NewCard {
+                    key: "plan".to_owned(),
+                    author: Author::new("orchestrator").expect("author"),
+                    title: "plan".to_owned(),
+                    column: "todo".to_owned(),
+                    body: "body".to_owned(),
+                    to: Vec::new(),
+                },
+                &crate::DeclaredColumns::new(["todo"]).expect("columns"),
+            )
+            .await
+            .expect("card");
+        (work, card.id, limits)
+    }
+
+    fn words(text: &str) -> DraftText {
+        DraftText {
+            text: text.to_owned(),
+            ..DraftText::default()
+        }
+    }
+
+    /// A save or a removal written over a version another device replaced
+    /// meanwhile is refused with that device's text, which stays; a removal
+    /// over one another device removed meanwhile is passed over.
+    #[tokio::test]
+    async fn a_write_over_a_version_replaced_meanwhile_keeps_the_newer_one() {
+        let (work, card, limits) = graph_with_card().await;
+        let target = DraftTarget::Comment { card };
+        let first = work
+            .draft_save(&target, words("one"), None, &limits)
+            .await
+            .expect("first");
+        let (_, read) = work.draft_row(&target).await.expect("row").expect("kept");
+        let second = work
+            .draft_save(&target, words("two"), Some(first.version), &limits)
+            .await
+            .expect("second");
+        let record = read.draft.clone().expect("record");
+
+        let saved = work
+            .draft_over(&target, read.clone(), &words("three"), record)
+            .await;
+        assert!(
+            matches!(&saved, Err(DraftError::Stale { current: Some(now) }) if now.content.text == "two"),
+            "{saved:?}"
+        );
+        let cleared = work.clear_over(&target, read.clone()).await;
+        assert!(
+            matches!(&cleared, Err(DraftError::Stale { current: Some(now) }) if now.content.text == "two"),
+            "{cleared:?}"
+        );
+        assert_eq!(
+            work.draft(&target)
+                .await
+                .expect("read")
+                .map(|d| d.content.text),
+            Some("two".to_owned())
+        );
+
+        work.draft_clear(&target, second.version)
+            .await
+            .expect("removed");
+        work.clear_over(&target, read)
+            .await
+            .expect("a removal over one removed meanwhile is passed over");
+    }
+
+    /// A removed draft keeps nothing it held: no text, no one, no link, and
+    /// the time it was removed.
+    #[tokio::test]
+    async fn a_removed_draft_keeps_nothing_it_held() {
+        let (work, card, limits) = graph_with_card().await;
+        let target = DraftTarget::Comment { card };
+        let saved = work
+            .draft_save(
+                &target,
+                DraftText {
+                    text: "with a link".to_owned(),
+                    to: vec!["planner".to_owned()],
+                    links: vec![DraftLink {
+                        key: "k".to_owned(),
+                        target: DraftLinkTarget::Card { id: "x".to_owned() },
+                    }],
+                },
+                None,
+                &limits,
+            )
+            .await
+            .expect("saved");
+        work.draft_clear(&target, saved.version)
+            .await
+            .expect("removed");
+        let (_, node) = work.draft_row(&target).await.expect("row").expect("kept");
+        assert!(node.body.is_empty() && node.to.is_empty(), "{node:?}");
+        let record = node.draft.expect("record");
+        assert!(record.cleared);
+        assert!(record.links.is_empty(), "{record:?}");
+        assert_ne!(record.at, saved.at, "the time it was removed");
     }
 
     /// A version a device sends back reads as the one it was handed, and

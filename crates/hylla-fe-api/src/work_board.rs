@@ -2040,8 +2040,13 @@ pub enum CardDeleteError {
         /// The same nodes as a person reads them, in `by`'s order.
         names: Vec<String>,
     },
-    /// The card or its thread changed since it was read.
-    #[error("{what}, so card {card_id:?} was not deleted; reload and try again")]
+    /// The card or its thread changed since it was read. Said to the person
+    /// in plain words: nothing was lost, and deleting again takes the card
+    /// as it stands now. `what` keeps what changed, for a caller that reads it.
+    #[error(
+        "This card changed while it was being deleted, so it is still here. Nothing was lost. \
+         Delete it again."
+    )]
     Drift {
         /// The id as given.
         card_id: String,
@@ -4039,6 +4044,13 @@ mod tests {
             assert!(
                 matches!(&err, CardDeleteError::Drift { .. }),
                 "{shown:?}: {err:?}"
+            );
+            // Said to the person in plain words: no id, no "writer".
+            assert_eq!(
+                err.to_string(),
+                "This card changed while it was being deleted, so it is still here. \
+                 Nothing was lost. Delete it again.",
+                "{shown:?}"
             );
             assert!(
                 work.node(&unseen.id).await.is_ok(),
