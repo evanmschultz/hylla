@@ -3,6 +3,7 @@ import seedBoard from "../../../fixtures/e2e-seed-board.json" with {
 };
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
+import { clearCardDrafts } from "./board-drafts";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import {
@@ -87,6 +88,8 @@ async function longCard(page: Page, testInfo: TestInfo): Promise<FreeCard> {
       `no long card seeded for ${size}; the devserver runs without --seed-board`,
     );
   expect(card.questions[0].answers, "the spec never answers it").toEqual([]);
+  // A draft outlives its test: the box starts empty only once it is cleared.
+  await clearCardDrafts(page.request, card.id);
   return card;
 }
 
@@ -483,13 +486,16 @@ test.describe("answering a board question (live devserver)", () => {
               { cardKey: key, agentId },
             );
           }
+          const seeded = seedBoard.cards.find(
+            (c) => c.key === "e2e-long-mobile-375x667",
+          );
+          if (seeded === undefined)
+            throw new Error("the seed declares no e2e-long-mobile-375x667");
           workWrite("hylla_question_ask", {
             card_id: key,
             author: "e2e-orchestrator",
             title: HEADLINE,
-            body: seedBoard.cards.find(
-              (c) => c.key === "e2e-long-mobile-375x667",
-            )!.questions[0].body,
+            body: seeded.questions[0].body,
           });
           card = {
             id: made.node_id,
