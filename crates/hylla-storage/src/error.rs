@@ -333,6 +333,10 @@ pub enum IngestDigestError {
 /// replacing the Go MVP's ambiguous zero-value-vs-error return shape.
 #[derive(Debug, Error)]
 pub enum StorageError {
+    /// The adapter cannot atomically maintain validated Work receipt routes.
+    #[error("validated work receipt projection is not supported by this storage adapter")]
+    WorkReceiptProjectionUnsupported,
+
     /// `get_artifact`/`delete_artifact` was asked for a key with no row —
     /// never a silently-returned zero-value `ArtifactMeta`.
     #[error("artifact not found: {0}")]

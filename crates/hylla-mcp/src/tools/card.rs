@@ -1477,6 +1477,8 @@ pub struct BoardPendingItem {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct BoardPendingOutput {
+    /// Present when validated receipt routing is unavailable and reads use the fallback.
+    pub receipt_projection_warning: Option<String>,
     pub items: Vec<BoardPendingItem>,
     /// Exact total only for a complete scan from the beginning; otherwise null.
     pub total: Option<usize>,
@@ -3376,7 +3378,10 @@ impl HyllaServer {
             Err(other) => return Err(work_err(other)),
         };
         let ahead = self.decisions_ahead(TOOL, work, &head).await?;
-        let mut order = work.board_order_at(at).await.map_err(work_err)?;
+        let mut order = work
+            .board_order_from_facts_at(&facts, at)
+            .await
+            .map_err(work_err)?;
         ahead
             .reorder_from_facts(&facts, &mut order)
             .map_err(work_err)?;
@@ -5754,7 +5759,7 @@ impl HyllaServer {
         let high_water_us = started.elapsed().as_micros();
         let read_timing_before = work.reader_timing();
         let projection_started = std::time::Instant::now();
-        let (ids, addressed, receipts) = work
+        let (ids, addressed, validation, receipts, stages, receipt_counts) = work
             .recipient_ids_timed_at(&names, at)
             .await
             .map_err(|source| CardToolError::work(TOOL, source))?;
@@ -5811,7 +5816,13 @@ impl HyllaServer {
             high_water_us,
             projection_us,
             addressed_us = addressed.as_micros(),
+            validation_us = validation.as_micros(),
             receipts_us = receipts.as_micros(),
+            receipt_edges_us = stages[0].as_micros(),
+            receipt_nodes_us = stages[1].as_micros(),
+            receipt_decode_us = stages[2].as_micros(),
+            receipt_edges = receipt_counts[0],
+            receipt_nodes = receipt_counts[1],
             reader_timing = ?timing,
             hydration_us = hydration_started.elapsed().as_micros(),
             elapsed_us = started.elapsed().as_micros(),
@@ -5834,7 +5845,24 @@ impl HyllaServer {
         } else {
             None
         };
+        let receipt_projection_warning = match work.receipt_projection_status().await {
+            Ok(true) => None,
+            Ok(false) => {
+                Some("receipt projection not ready: source changed during validation".into())
+            }
+            Err(WorkError::Storage(
+                hylla_storage::StorageError::WorkReceiptProjectionUnsupported,
+            )) => Some(
+                "receipt projection not ready: storage adapter does not support validated routing"
+                    .into(),
+            ),
+            Err(error @ WorkError::Corrupt { .. }) => {
+                Some(format!("receipt projection not ready: {error}"))
+            }
+            Err(source) => return Err(CardToolError::work(TOOL, source)),
+        };
         Ok(BoardPendingOutput {
+            receipt_projection_warning,
             items,
             total,
             truncated,
@@ -7585,6 +7613,118 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pending_reports_corrupt_projection_without_hiding_unrelated_items() {
+        use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+        use hylla_work::ReceiptStage;
+
+        let dir = tempfile::tempdir().expect("fixture");
+        let work = work_graph(&dir).await;
+        let card = work.id_for(WorkNodeKind::Card, CARD).expect("card");
+        let item = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "visible-pending".into(),
+                    author: Author::new("developer").expect("author"),
+                    body: "visible".into(),
+                    to: vec!["orchestrator".into()],
+                },
+                &[(WorkEdgeKind::On, card.clone())],
+            )
+            .await
+            .expect("visible item");
+        let hidden = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "foreign-item".into(),
+                    author: Author::new("developer").expect("author"),
+                    body: "foreign".into(),
+                    to: vec!["someone-else".into()],
+                },
+                &[(WorkEdgeKind::On, card)],
+            )
+            .await
+            .expect("foreign item");
+        let receipt = work
+            .record_receipt(
+                &hidden.id,
+                &Author::new("someone-else").expect("author"),
+                ReceiptStage::Received,
+            )
+            .await
+            .expect("receipt");
+        let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
+        let mut row = work
+            .storage()
+            .get_node(&scope, &receipt.node.id)
+            .await
+            .expect("row");
+        row.core.content = Some("{".into());
+        row.version = SnapshotWindow::open(
+            Snapshot::committed(
+                work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1,
+            )
+            .expect("next"),
+        );
+        work.storage()
+            .apply(ChangeSet {
+                scope,
+                nodes: vec![row],
+                edges: vec![],
+                evict_file_paths: vec![],
+            })
+            .await
+            .expect("corrupt legacy receipt");
+        let bound = server(Some(work), None).await.with_board_channel(
+            crate::board_channel::BoardChannel::new(
+                std::time::Duration::from_millis(1),
+                Author::new("orchestrator").expect("author"),
+                None,
+            ),
+        );
+        let output = bound
+            .run_board_pending(BoardPendingParams::default())
+            .await
+            .expect("unrelated pending stays readable");
+        assert!(
+            output
+                .items
+                .iter()
+                .any(|entry| entry.item_id == item.id.as_str())
+        );
+        let warning = output.receipt_projection_warning.expect("visible warning");
+        assert!(
+            warning.contains("receipt projection not ready"),
+            "{warning}"
+        );
+        assert!(warning.contains(receipt.node.id.as_str()), "{warning}");
+        let work = bound.work_for("hylla_board_pending").expect("work");
+        let before = work.reader_payload_row_count().expect("counter");
+        for _ in 0..3 {
+            let repeated = bound
+                .run_board_pending(BoardPendingParams::default())
+                .await
+                .expect("repeat pending");
+            assert_eq!(
+                repeated.receipt_projection_warning.as_deref(),
+                Some(warning.as_str())
+            );
+            assert!(
+                repeated
+                    .items
+                    .iter()
+                    .any(|entry| entry.item_id == item.id.as_str())
+            );
+        }
+        let read = work.reader_payload_row_count().expect("counter") - before;
+        assert!(
+            read <= 6,
+            "repeated pending must not scan corrupt receipt history: {read}"
+        );
+    }
+
+    #[tokio::test]
     async fn pending_inventory_and_named_ack_batch_preserve_atomicity() {
         let dir = tempfile::tempdir().expect("fixture");
         let work = work_graph(&dir).await;
@@ -7674,6 +7814,126 @@ mod tests {
                 .items
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn unpinned_alias_ack_refuses_private_and_unaddressed_items_without_receipts() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let work = work_graph(&dir).await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        settings
+            .board_aliases_set(&hylla_settings::BoardAliases {
+                aliases: [("old-reader".into(), "reader".into())]
+                    .into_iter()
+                    .collect(),
+            })
+            .await
+            .expect("alias");
+        hylla_work::board_columns(&settings).await.expect("columns");
+        settings
+            .vocab_column_declare("secret", 99)
+            .await
+            .expect("column");
+        settings
+            .board_column_set_private("secret", true)
+            .await
+            .expect("private");
+        let columns = hylla_work::DeclaredColumns::new(["backlog", "secret"]).expect("columns");
+        let mut items = Vec::new();
+        for (key, column, to) in [
+            ("visible", "backlog", "old-reader"),
+            ("hidden", "secret", "old-reader"),
+            ("unaddressed", "backlog", "someone-else"),
+        ] {
+            let card = work
+                .create_card(
+                    hylla_work::NewCard {
+                        key: key.into(),
+                        title: key.into(),
+                        body: "body".into(),
+                        column: column.into(),
+                        author: Author::new("developer").expect("author"),
+                        to: Vec::new(),
+                    },
+                    &columns,
+                )
+                .await
+                .expect("card");
+            let item = work
+                .create(
+                    NewWorkNode {
+                        kind: WorkNodeKind::Comment,
+                        key: format!("item-{key}"),
+                        author: Author::new("developer").expect("author"),
+                        body: "payload".into(),
+                        to: vec![to.into()],
+                    },
+                    &[(WorkEdgeKind::On, card.id)],
+                )
+                .await
+                .expect("item");
+            items.push((key, item.id));
+        }
+        let reader = server(Some(work), None)
+            .await
+            .with_settings(settings)
+            .with_board_channel(crate::board_channel::BoardChannel::new(
+                std::time::Duration::from_millis(1),
+                Author::new("reader").expect("author"),
+                None,
+            ));
+        let work = reader.work_for("test").expect("work");
+        let before = work.high_water().await.expect("before");
+        let pending = reader
+            .run_board_pending(BoardPendingParams::default())
+            .await
+            .expect("pending");
+        assert_eq!(pending.items.len(), 1);
+        assert_eq!(pending.items[0].item_id, items[0].1.to_string());
+        for (key, id) in &items[1..] {
+            let error = reader
+                .run_card_ack_batch(CardAckBatchParams {
+                    items: vec![
+                        CardAckParams {
+                            card_key: "visible".into(),
+                            item_id: items[0].1.to_string(),
+                        },
+                        CardAckParams {
+                            card_key: (*key).into(),
+                            item_id: id.to_string(),
+                        },
+                    ],
+                })
+                .await
+                .expect_err("refused");
+            match *key {
+                "hidden" => assert!(matches!(error, CardToolError::CardNotFound { .. })),
+                "unaddressed" => assert!(matches!(error, CardToolError::NotAddressed { .. })),
+                _ => unreachable!(),
+            }
+            assert_eq!(work.high_water().await.expect("after"), before);
+            let ids: Vec<_> = items.iter().map(|(_, id)| id.clone()).collect();
+            assert!(
+                work.receipts_of(&ids)
+                    .await
+                    .expect("receipts")
+                    .values()
+                    .all(Vec::is_empty)
+            );
+        }
+        let acked = reader
+            .run_card_ack_batch(CardAckBatchParams {
+                items: vec![CardAckParams {
+                    card_key: "visible".into(),
+                    item_id: items[0].1.to_string(),
+                }],
+            })
+            .await
+            .expect("alias control");
+        assert_eq!(acked[0].recipient, "reader");
+        assert!(acked[0].written);
     }
 
     #[tokio::test]
@@ -7962,8 +8222,8 @@ mod tests {
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.items[0].item_id, expected.id.to_string());
         let rows = work.reader_payload_row_count().expect("counter") - before;
-        // Received filtering validates each receipt and item before skipping rendering support.
-        let bound = if received { 420 } else { 20 };
+        // Candidate metadata already validates items; only receipt bodies need full reads.
+        let bound = if received { 220 } else { 20 };
         assert!(
             rows <= bound,
             "rejected prefix (received={received}) hydrated {rows} payload rows, bound {bound}"

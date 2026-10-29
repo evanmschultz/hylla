@@ -102,7 +102,7 @@ async fn pending_inventory_and_batch_ack_work_over_stdio() {
     let work = fixture.work().await;
     card(&work, CARD).await;
     let mut ids = Vec::new();
-    for index in 0..3 {
+    for index in 0..4 {
         ids.push(
             raw_comment(
                 &work,
@@ -118,7 +118,7 @@ async fn pending_inventory_and_batch_ack_work_over_stdio() {
     }
     let mut serve = Serve::spawn(&fixture.data_dir, true);
     serve.initialize();
-    for _ in 0..3 {
+    for _ in 0..4 {
         serve.next_event();
     }
     for id in &ids {
@@ -126,7 +126,12 @@ async fn pending_inventory_and_batch_ack_work_over_stdio() {
     }
     let pending = serve.call("hylla_board_pending", json!({"limit": 2}));
     let first = &pending["result"]["structuredContent"];
-    assert_eq!(first["total"], 3, "{pending}");
+    assert_eq!(
+        first.get("receipt_projection_warning"),
+        Some(&Value::Null),
+        "{pending}"
+    );
+    assert_eq!(first.get("total"), Some(&Value::Null), "{pending}");
     assert_eq!(first["truncated"], true, "{pending}");
     assert_eq!(first["items"].as_array().expect("items").len(), 2);
     assert!(
@@ -145,7 +150,28 @@ async fn pending_inventory_and_batch_ack_work_over_stdio() {
             .as_array()
             .expect("page")
             .len(),
-        1
+        2
+    );
+    let mut listed: Vec<_> = first["items"]
+        .as_array()
+        .expect("first page")
+        .iter()
+        .chain(
+            page["result"]["structuredContent"]["items"]
+                .as_array()
+                .expect("second page"),
+        )
+        .map(|item| item["item_id"].as_str().expect("item id").to_owned())
+        .collect();
+    listed.sort();
+    let mut expected = ids.clone();
+    expected.sort();
+    assert_eq!(listed, expected);
+    let known = serve.call("hylla_board_pending", json!({"limit": 3}));
+    assert_eq!(known["result"]["structuredContent"]["total"], 4, "{known}");
+    assert_eq!(
+        known["result"]["structuredContent"]["truncated"], true,
+        "{known}"
     );
     let acked = serve.call(
         "hylla_card_ack_batch",
@@ -157,7 +183,7 @@ async fn pending_inventory_and_batch_ack_work_over_stdio() {
             .as_array()
             .expect("ack results")
             .len(),
-        3
+        4
     );
     let empty = serve.call("hylla_board_pending", json!({}));
     assert_eq!(empty["result"]["structuredContent"]["total"], 0, "{empty}");

@@ -2061,6 +2061,9 @@ mod tests {
             StorageError::SnapshotTimesUnsupported => "snapshot-times-unsupported",
             StorageError::NodeIdentityReadUnsupported => "node-identity-read-unsupported",
             StorageError::WorkBoardReadUnsupported => "work-board-read-unsupported",
+            StorageError::WorkReceiptProjectionUnsupported => {
+                "validated work receipt projection is not supported"
+            }
             _ => "some other variant",
         }
     }
@@ -2205,6 +2208,38 @@ mod tests {
             "edges_by_ids_at",
             Inherited::Refuses("work-board-read-unsupported"),
         ),
+        (
+            "work_receipt_edges_at",
+            Inherited::Refuses("work-board-read-unsupported"),
+        ),
+        (
+            "ensure_work_receipt_schema",
+            Inherited::Refuses("validated work receipt projection is not supported"),
+        ),
+        (
+            "work_receipt_projection_state",
+            Inherited::Refuses("validated work receipt projection is not supported"),
+        ),
+        (
+            "publish_work_receipt_routes",
+            Inherited::Refuses("validated work receipt projection is not supported"),
+        ),
+        (
+            "apply_work_receipts_forward",
+            Inherited::Refuses("validated work receipt projection is not supported"),
+        ),
+        (
+            "work_addressed_projection_state",
+            Inherited::Refuses("validated work receipt projection is not supported"),
+        ),
+        (
+            "publish_work_addressed_routes",
+            Inherited::Refuses("validated work receipt projection is not supported"),
+        ),
+        (
+            "apply_work_addressed_forward",
+            Inherited::Refuses("validated work receipt projection is not supported"),
+        ),
         // A row's dated window names the snapshot that CLOSED it, which may lie
         // above the pin, and a uuid or node lookup is not narrowed to the
         // pin's artifact: answering would show history the pin excludes.
@@ -2295,7 +2330,100 @@ mod tests {
                 band,
             ))
             .await;
+        let receipt_edges: Result<Vec<_>, _> =
+            futures::TryStreamExt::try_collect(view.work_receipt_edges_at(
+                &scope,
+                std::slice::from_ref(&probe.core.id),
+                &["reader".into()],
+                band,
+            ))
+            .await;
         let inherited = vec![
+            (
+                door(
+                    "work_addressed_projection_state",
+                    view.work_addressed_projection_state(&scope).await,
+                ),
+                "validated work receipt projection is not supported",
+            ),
+            (
+                door(
+                    "publish_work_addressed_routes",
+                    view.publish_work_addressed_routes(&scope, 0, &[]).await,
+                ),
+                "validated work receipt projection is not supported",
+            ),
+            (
+                door(
+                    "apply_work_addressed_forward",
+                    view.apply_work_addressed_forward(
+                        hylla_model::ChangeSet {
+                            scope: scope.clone(),
+                            evict_file_paths: vec![],
+                            nodes: vec![probe.clone()],
+                            edges: vec![],
+                        },
+                        hylla_storage::CasExpectation {
+                            node_id: probe.core.id.clone(),
+                            expected_version_start: band,
+                            intent: hylla_storage::CasIntent::InitializeContent {
+                                expected: hylla_storage::traits::InitializeContentExpected::Missing,
+                            },
+                        },
+                        &[],
+                    )
+                    .await,
+                ),
+                "validated work receipt projection is not supported",
+            ),
+            (
+                door(
+                    "ensure_work_receipt_schema",
+                    view.ensure_work_receipt_schema().await,
+                ),
+                "validated work receipt projection is not supported",
+            ),
+            (
+                door(
+                    "work_receipt_projection_state",
+                    view.work_receipt_projection_state(&scope).await,
+                ),
+                "validated work receipt projection is not supported",
+            ),
+            (
+                door(
+                    "publish_work_receipt_routes",
+                    view.publish_work_receipt_routes(&scope, 0, &[]).await,
+                ),
+                "validated work receipt projection is not supported",
+            ),
+            (
+                door(
+                    "apply_work_receipts_forward",
+                    view.apply_work_receipts_forward(
+                        hylla_model::ChangeSet {
+                            scope: scope.clone(),
+                            evict_file_paths: vec![],
+                            nodes: vec![probe.clone()],
+                            edges: vec![],
+                        },
+                        hylla_storage::CasExpectation {
+                            node_id: probe.core.id.clone(),
+                            expected_version_start: band,
+                            intent: hylla_storage::CasIntent::InitializeContent {
+                                expected: hylla_storage::traits::InitializeContentExpected::Missing,
+                            },
+                        },
+                        &[],
+                    )
+                    .await,
+                ),
+                "validated work receipt projection is not supported",
+            ),
+            (
+                door("work_receipt_edges_at", receipt_edges),
+                "work-board-read-unsupported",
+            ),
             (
                 door("work_validation_nodes_at", validation_nodes),
                 "node-identity-read-unsupported",

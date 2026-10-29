@@ -390,7 +390,13 @@ fn checked_scan(
 /// letters and digits, lowercased, accents folded as the full-text index
 /// folds them.
 fn words(text: &str) -> BTreeSet<String> {
-    word_list(text).into_iter().collect()
+    // Repeated body words need normalization only once, not once per occurrence.
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|word| word.to_lowercase().chars().map(unaccent).collect())
+        .collect()
 }
 
 /// [`words`] in the order they are written, repeats kept.
@@ -434,7 +440,7 @@ impl Asked {
             for piece in board.pieces.values() {
                 for (_, text) in &piece.fields {
                     sought.extend(
-                        word_list(text)
+                        words(text)
                             .into_iter()
                             .filter(|w| w.starts_with(prefix.as_str())),
                     );
@@ -1171,6 +1177,20 @@ mod tests {
                 .to_vec()
         );
         assert!(words(" -- !! ").is_empty());
+    }
+
+    #[test]
+    fn unique_words_keep_the_ordered_token_grammar() {
+        for text in [
+            "CAFÉ café CAFE Cafe cafe CAFÉ",
+            "İ i I ı ß SS élève ÉLÈVE 123 123",
+            "board-search board_search board.search",
+            " -- !! ",
+        ] {
+            assert_eq!(words(text), word_list(text).into_iter().collect(), "{text}");
+        }
+        let repeated = "board fixture CAFÉ content ".repeat(4_800);
+        assert_eq!(words(&repeated), words("board fixture CAFÉ content"));
     }
 
     /// Each keyword page re-runs the whole match, so a 20-row default page

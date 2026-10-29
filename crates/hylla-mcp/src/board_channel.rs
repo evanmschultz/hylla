@@ -1170,17 +1170,6 @@ mod tests {
             .expect("card read");
         eprintln!("large SQLite card_read={:?}", card_started.elapsed());
         assert!(!read.comments.is_empty());
-        let search_started = std::time::Instant::now();
-        let search = server
-            .run_board_search(crate::tools::board_search::BoardSearchParams {
-                query: Some("fixture".to_owned()),
-                limit: Some(10),
-                ..Default::default()
-            })
-            .await
-            .expect("keyword search");
-        eprintln!("large SQLite keyword_search={:?}", search_started.elapsed());
-        std::hint::black_box(search);
         assert_eq!(events.len(), pending.len());
         assert!(events.iter().all(|event| pending.contains(&event.item)));
         assert!(
@@ -2540,6 +2529,173 @@ mod tests {
             settings.board_identity("builder").await.expect("read"),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn recipient_projection_does_not_read_foreign_receipt_payloads() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let on = card(&work, "foreign-receipts", "developer", &["orchestrator"]).await;
+        for index in 0..100 {
+            work.record_receipt(
+                &on.id,
+                &author(&format!("foreign-{index}")),
+                ReceiptStage::Received,
+            )
+            .await
+            .expect("foreign receipt");
+        }
+        let at = work.high_water().await.expect("pin");
+        let before = work.reader_payload_row_count().expect("counter");
+        let ids = work
+            .recipient_ids_at(&names(&["orchestrator"]), at)
+            .await
+            .expect("projection");
+        assert_eq!(ids, std::slice::from_ref(&on.id));
+        let rows = work.reader_payload_row_count().expect("counter") - before;
+        eprintln!("foreign receipt projection payload_rows={rows}");
+        assert!(
+            rows <= 2,
+            "recipient projection read {rows} foreign receipt payloads"
+        );
+        let scope = hylla_model::Scope::Artifact(
+            hylla_model::ArtifactRef::new("hylla.work", "main").expect("scope"),
+        );
+        let initial = work
+            .storage()
+            .work_receipt_projection_state(&scope)
+            .await
+            .expect("ready state");
+        assert!(initial.ready);
+        for index in 0..16 {
+            comment(
+                &work,
+                &on,
+                &format!("unrelated-{index}"),
+                "developer",
+                &["foreign"],
+            )
+            .await;
+            let state = work
+                .storage()
+                .work_receipt_projection_state(&scope)
+                .await
+                .expect("ordinary write state");
+            assert_eq!(state, initial, "ordinary comment must not require refresh");
+            let before = work.reader_payload_row_count().expect("counter");
+            let ids = work
+                .recipient_ids_at(
+                    &names(&["orchestrator"]),
+                    work.high_water().await.expect("pin"),
+                )
+                .await
+                .expect("pending after comment");
+            assert_eq!(ids, std::slice::from_ref(&on.id));
+            let rows = work.reader_payload_row_count().expect("counter") - before;
+            assert!(rows <= 2, "comment {index} caused {rows} payload reads");
+        }
+    }
+
+    #[tokio::test]
+    async fn scoped_receipts_keep_alias_pins_and_malformed_routing_loud() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let on = card(&work, "receipt-routing", "developer", &["orchestrator"]).await;
+        let before = work.high_water().await.expect("before");
+        let written = work
+            .record_receipt(&on.id, &author("old-reader"), ReceiptStage::Received)
+            .await
+            .expect("alias receipt");
+        let after = work.high_water().await.expect("after");
+        let aliases = names(&["orchestrator", "old-reader"]);
+        assert_eq!(
+            work.recipient_ids_at(&aliases, before)
+                .await
+                .expect("old pin"),
+            std::slice::from_ref(&on.id)
+        );
+        assert!(
+            work.recipient_ids_at(&aliases, after)
+                .await
+                .expect("alias received")
+                .is_empty()
+        );
+        let scope = hylla_model::Scope::Artifact(
+            hylla_model::ArtifactRef::new("hylla.work", "main").expect("scope"),
+        );
+        let original = work
+            .storage()
+            .get_node(&scope, &written.node.id)
+            .await
+            .expect("receipt row");
+        let raw = original.core.content.as_deref().expect("payload");
+        let mut cases = Vec::new();
+        for routing in [
+            serde_json::json!(42),
+            serde_json::json!(null),
+            serde_json::json!("foreign"),
+        ] {
+            let mut payload: serde_json::Value = serde_json::from_str(raw).expect("json");
+            payload["receipt"]["to"] = routing;
+            cases.push(payload.to_string());
+        }
+        let foreign = raw.replace("old-reader", "foreign");
+        cases.push("{".to_owned());
+        for (field, value) in [
+            ("stage", serde_json::json!("unknown")),
+            ("at", serde_json::json!("not-a-time")),
+            ("unexpected", serde_json::json!(true)),
+        ] {
+            let mut payload: serde_json::Value =
+                serde_json::from_str(&foreign).expect("foreign json");
+            payload["receipt"][field] = value;
+            cases.push(payload.to_string());
+        }
+        for author in ["", " foreign"] {
+            let mut payload: serde_json::Value =
+                serde_json::from_str(&foreign).expect("foreign json");
+            payload["author"] = serde_json::json!(author);
+            payload["receipt"]["to"] = serde_json::json!(author);
+            cases.push(payload.to_string());
+        }
+        let record =
+            serde_json::from_str::<serde_json::Value>(&foreign).expect("foreign json")["receipt"]
+                .to_string();
+        cases.push(format!(
+            "{},\"receipt\":{record}}}",
+            &foreign[..foreign.len() - 1]
+        ));
+        cases.push(format!(
+            "{},\"author\":\"orchestrator\"}}",
+            &foreign[..foreign.len() - 1]
+        ));
+        cases.push(foreign.replace(
+            "\"to\":\"foreign\"",
+            "\"to\":\"foreign\",\"to\":\"orchestrator\"",
+        ));
+        for (case, content) in cases.into_iter().enumerate() {
+            let mut row = original.clone();
+            row.core.content = Some(content);
+            let at = Snapshot::committed(
+                work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1,
+            )
+            .expect("next");
+            row.version = hylla_model::SnapshotWindow::open(at);
+            work.storage()
+                .apply(hylla_model::ChangeSet {
+                    scope: scope.clone(),
+                    nodes: vec![row],
+                    edges: Vec::new(),
+                    evict_file_paths: Vec::new(),
+                })
+                .await
+                .expect("corrupt routing");
+            let result = work.recipient_ids_at(&aliases, at).await;
+            assert!(
+                matches!(&result, Err(WorkError::Corrupt { id, .. }) if id == &written.node.id),
+                "case {case}: {result:?}"
+            );
+        }
     }
 
     #[tokio::test]

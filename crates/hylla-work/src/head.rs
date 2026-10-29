@@ -702,6 +702,18 @@ impl WorkGraph {
     /// Invalid order rows or storage failure.
     pub async fn board_order_at(&self, at: Snapshot) -> Result<BoardOrder, WorkError> {
         let facts = self.storage.work_card_facts(&self.scope, at).await?;
+        self.board_order_from_facts_at(&facts, at).await
+    }
+
+    /// Orders already-read card facts at their shared pin without reading them again.
+    ///
+    /// # Errors
+    /// Invalid order rows or storage failure.
+    pub async fn board_order_from_facts_at(
+        &self,
+        facts: &[hylla_storage::WorkCardFacts],
+        at: Snapshot,
+    ) -> Result<BoardOrder, WorkError> {
         let nodes: Vec<Node> = self
             .storage
             .nodes(NodeQuery {
@@ -729,7 +741,7 @@ impl WorkGraph {
             delivery_candidates: None,
             decode_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         };
-        orders.board_order_from_facts(&facts)
+        orders.board_order_from_facts(facts)
     }
 
     /// A card's own thread at one pin, without other cards' discussions.
@@ -771,7 +783,7 @@ impl WorkGraph {
     ) -> Result<Vec<NodeId>, WorkError> {
         self.recipient_ids_timed_at(recipients, at)
             .await
-            .map(|(ids, _, _)| ids)
+            .map(|(ids, _, _, _, _, _)| ids)
     }
 
     /// Separates routing scans from validated receipt filtering for diagnostics.
@@ -782,7 +794,49 @@ impl WorkGraph {
         &self,
         recipients: &[String],
         at: Snapshot,
-    ) -> Result<(Vec<NodeId>, std::time::Duration, std::time::Duration), WorkError> {
+    ) -> Result<
+        (
+            Vec<NodeId>,
+            std::time::Duration,
+            std::time::Duration,
+            std::time::Duration,
+            [std::time::Duration; 3],
+            [usize; 2],
+        ),
+        WorkError,
+    > {
+        self.recipient_ids_with_receipts_at(recipients, at, None)
+            .await
+    }
+
+    async fn recipient_ids_with_receipts_at(
+        &self,
+        recipients: &[String],
+        at: Snapshot,
+        receipt_rows: Option<&mut HashMap<NodeId, Node>>,
+    ) -> Result<
+        (
+            Vec<NodeId>,
+            std::time::Duration,
+            std::time::Duration,
+            std::time::Duration,
+            [std::time::Duration; 3],
+            [usize; 2],
+        ),
+        WorkError,
+    > {
+        match self.refresh_receipt_projection().await {
+            Ok(_)
+            | Err(WorkError::Corrupt { .. })
+            | Err(WorkError::Storage(StorageError::WorkReceiptProjectionUnsupported)) => {}
+            Err(error) => return Err(error),
+        }
+        match self.refresh_addressed_projection().await {
+            Ok(_)
+            | Err(WorkError::Corrupt { .. })
+            | Err(WorkError::Storage(StorageError::WorkReceiptProjectionUnsupported)) => {}
+            Err(error) => return Err(error),
+        }
         let started = std::time::Instant::now();
         let ids: Vec<NodeId> = self
             .storage
@@ -801,6 +855,7 @@ impl WorkGraph {
             .map(|row| (row.core.id.clone(), row))
             .collect();
         let mut candidates = Vec::new();
+        let mut provenance_ids = std::collections::HashSet::new();
         for id in ids {
             let row = rows.get(&id).ok_or_else(|| StorageError::NodeNotFound {
                 scope: self.scope.clone(),
@@ -808,12 +863,26 @@ impl WorkGraph {
             })?;
             let item = decode(row)?;
             let provenance = matches!(item.change, Some(super::BoardChange::Recipients { ref added, .. }) if added.iter().any(|name| recipients.contains(name)));
+            if provenance {
+                provenance_ids.insert(id.clone());
+            }
             if !recipients.iter().any(|name| name == item.author.as_str()) || provenance {
                 candidates.push(id);
             }
         }
-        let ids = self.without_received(candidates, recipients, at).await?;
-        Ok((ids, addressed, started.elapsed()))
+        let validation = started.elapsed();
+        let started = std::time::Instant::now();
+        let (ids, stages, counts) = self
+            .without_received(candidates, recipients, at, &provenance_ids, receipt_rows)
+            .await?;
+        Ok((
+            ids,
+            addressed,
+            validation,
+            started.elapsed(),
+            stages,
+            counts,
+        ))
     }
 
     async fn without_received(
@@ -821,22 +890,33 @@ impl WorkGraph {
         ids: Vec<NodeId>,
         recipients: &[String],
         at: Snapshot,
-    ) -> Result<Vec<NodeId>, WorkError> {
+        provenance_ids: &std::collections::HashSet<NodeId>,
+        receipt_rows: Option<&mut HashMap<NodeId, Node>>,
+    ) -> Result<(Vec<NodeId>, [std::time::Duration; 3], [usize; 2]), WorkError> {
+        let started = std::time::Instant::now();
         let edges: Vec<Edge> = self
             .storage
-            .edges_by_ids_at(&self.scope, &ids, true, &["receipt_of".into()], at)
+            .work_receipt_edges_at(&self.scope, &ids, recipients, at)
             .try_collect()
             .await?;
+        let edge_time = started.elapsed();
+        let started = std::time::Instant::now();
         let receipt_ids: Vec<_> = edges.iter().map(|edge| edge.from.clone()).collect();
         let rows: Vec<Node> = self
             .storage
             .nodes_by_ids_at(&self.scope, &receipt_ids, at)
             .try_collect()
             .await?;
+        let counts = [edges.len(), rows.len()];
+        let node_time = started.elapsed();
+        let started = std::time::Instant::now();
         let receipts: HashMap<_, _> = rows
-            .into_iter()
-            .map(|row| Ok((row.core.id.clone(), decode(&row)?)))
+            .iter()
+            .map(|row| Ok((row.core.id.clone(), decode(row)?)))
             .collect::<Result<_, WorkError>>()?;
+        if let Some(receipt_rows) = receipt_rows {
+            receipt_rows.extend(rows.into_iter().map(|row| (row.core.id.clone(), row)));
+        }
         let mut received = std::collections::HashSet::new();
         for edge in edges {
             let node = receipts
@@ -850,33 +930,15 @@ impl WorkGraph {
                 received.insert(edge.to);
             }
         }
-        // A recipient-add line still supplies the card notice's provenance.
-        let received_ids: Vec<_> = received.iter().cloned().collect();
-        let items: Vec<Node> = self
-            .storage
-            .nodes_by_ids_at(&self.scope, &received_ids, at)
-            .try_collect()
-            .await?;
-        let items: HashMap<_, _> = items
-            .into_iter()
-            .map(|row| (row.core.id.clone(), row))
-            .collect();
-        for id in received_ids {
-            let row = items.get(&id).ok_or_else(|| StorageError::NodeNotFound {
-                scope: self.scope.clone(),
-                id,
-            })?;
-            let item = decode(row)?;
-            if matches!(item.change, Some(super::BoardChange::Recipients { ref added, .. })
-                if added.iter().any(|name| recipients.contains(name)))
-            {
-                received.remove(&item.id);
-            }
-        }
-        Ok(ids
-            .into_iter()
-            .filter(|id| !received.contains(id))
-            .collect())
+        // Recipient-add metadata was validated at this same pin before receipt filtering.
+        received.retain(|id| !provenance_ids.contains(id));
+        Ok((
+            ids.into_iter()
+                .filter(|id| !received.contains(id))
+                .collect(),
+            [edge_time, node_time, started.elapsed()],
+            counts,
+        ))
     }
 
     /// Only the selected candidates and their rendering support are hydrated.
@@ -914,19 +976,36 @@ impl WorkGraph {
         previous: Option<&WorkHead>,
     ) -> Result<(WorkHead, std::time::Duration, std::time::Duration), WorkError> {
         let started = std::time::Instant::now();
-        let ids = self.recipient_ids_at(recipients, at).await?;
+        let mut receipt_rows = HashMap::new();
+        let (ids, _, _, _, _, _) = self
+            .recipient_ids_with_receipts_at(recipients, at, Some(&mut receipt_rows))
+            .await?;
         let projection = started.elapsed();
         let started = std::time::Instant::now();
-        let head = self.support_head_at(ids, None, at, previous).await?;
+        let head = self
+            .support_head_with_receipts_at(ids, None, at, previous, receipt_rows)
+            .await?;
         Ok((head, projection, started.elapsed()))
     }
 
     async fn support_head_at(
         &self,
+        pending: Vec<NodeId>,
+        thread: Option<&NodeId>,
+        at: Snapshot,
+        previous: Option<&WorkHead>,
+    ) -> Result<WorkHead, WorkError> {
+        self.support_head_with_receipts_at(pending, thread, at, previous, HashMap::new())
+            .await
+    }
+
+    async fn support_head_with_receipts_at(
+        &self,
         mut pending: Vec<NodeId>,
         thread: Option<&NodeId>,
         at: Snapshot,
         previous: Option<&WorkHead>,
+        mut receipt_rows: HashMap<NodeId, Node>,
     ) -> Result<WorkHead, WorkError> {
         let delivery_candidates = thread.is_none().then(|| pending.iter().cloned().collect());
         let mut rows = HashMap::new();
@@ -942,15 +1021,21 @@ impl WorkGraph {
                 .filter(|id| !rows.contains_key(id))
                 .collect();
             let frontier: Vec<_> = frontier.into_iter().collect();
-            let fetched: Vec<Node> = self
+            let mut fetched = HashMap::new();
+            let mut missing = Vec::new();
+            for id in &frontier {
+                if let Some(row) = receipt_rows.remove(id) {
+                    fetched.insert(id.clone(), row);
+                } else {
+                    missing.push(id.clone());
+                }
+            }
+            let stored: Vec<Node> = self
                 .storage
-                .nodes_by_ids_at(&self.scope, &frontier, at)
+                .nodes_by_ids_at(&self.scope, &missing, at)
                 .try_collect()
                 .await?;
-            let mut fetched: HashMap<_, _> = fetched
-                .into_iter()
-                .map(|row| (row.core.id.clone(), row))
-                .collect();
+            fetched.extend(stored.into_iter().map(|row| (row.core.id.clone(), row)));
             let mut incoming_edges = HashMap::<NodeId, Vec<Edge>>::new();
             for (group, kinds) in [
                 (

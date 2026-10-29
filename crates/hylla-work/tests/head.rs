@@ -43,6 +43,1450 @@ fn card(key: &str) -> NewCard {
 }
 
 #[tokio::test]
+async fn recipient_cached_head_reuses_only_unchanged_decoded_rows() {
+    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let mut input = card("cached-version");
+    input.to = vec!["reader".into()];
+    let item = work.create_card(input, &columns()).await.expect("card");
+    let pin = work.high_water().await.expect("pin");
+    let (first, _, _) = work
+        .recipient_head_cached_at(&["reader".into()], pin, None)
+        .await
+        .expect("first");
+    assert_eq!(first.node(&item.id).expect("decoded").body, "body");
+    let before = first.decode_count();
+    let (same, _, _) = work
+        .recipient_head_cached_at(&["reader".into()], pin, Some(&first))
+        .await
+        .expect("same");
+    assert_eq!(
+        same.decode_count(),
+        before,
+        "identical rows reuse the decoded value"
+    );
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
+    let mut row = work
+        .storage()
+        .get_node(&scope, &item.id)
+        .await
+        .expect("row");
+    let mut payload: serde_json::Value =
+        serde_json::from_str(row.core.content.as_deref().expect("content")).expect("json");
+    payload["body"] = serde_json::json!("revised body");
+    row.core.content = Some(payload.to_string());
+    row.version =
+        SnapshotWindow::open(Snapshot::committed(pin.value() / Snapshot::SCALE + 1).expect("next"));
+    work.storage()
+        .apply(ChangeSet {
+            scope,
+            nodes: vec![row],
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("revision");
+    let (changed, _, _) = work
+        .recipient_head_cached_at(
+            &["reader".into()],
+            work.high_water().await.expect("new pin"),
+            Some(&same),
+        )
+        .await
+        .expect("changed");
+    assert_eq!(
+        changed.node(&item.id).expect("new decoded row").body,
+        "revised body"
+    );
+    assert_eq!(first.node(&item.id).expect("old decoded row").body, "body");
+}
+
+#[tokio::test]
+async fn recipient_head_does_not_hydrate_receipts_for_filtered_candidates() {
+    use hylla_work::ReceiptStage;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let mut pending = card("still-pending");
+    pending.to = vec!["reader".into()];
+    let pending = work
+        .create_card(pending, &columns())
+        .await
+        .expect("pending");
+    let mut received = card("already-received");
+    received.to = vec!["reader".into()];
+    let received = work
+        .create_card(received, &columns())
+        .await
+        .expect("received");
+    let receipt = work
+        .record_receipt(&received.id, &who("reader"), ReceiptStage::Received)
+        .await
+        .expect("receipt");
+    let pin = work.high_water().await.expect("pin");
+    let ids = work
+        .recipient_ids_at(&["reader".into()], pin)
+        .await
+        .expect("ids");
+    assert_eq!(ids, vec![pending.id.clone()]);
+    let ordinary = work
+        .recipient_items_head_at(ids, pin)
+        .await
+        .expect("ordinary");
+    let (reused, _, _) = work
+        .recipient_head_timed_at(&["reader".into()], pin)
+        .await
+        .expect("reused");
+    assert_eq!(
+        reused.ids_of(WorkNodeKind::Card),
+        ordinary.ids_of(WorkNodeKind::Card)
+    );
+    assert_eq!(
+        reused.ids_of(WorkNodeKind::Receipt),
+        ordinary.ids_of(WorkNodeKind::Receipt)
+    );
+    assert!(reused.ids_of(WorkNodeKind::Receipt).is_empty());
+    assert!(reused.node(&receipt.node.id).is_err());
+    assert!(reused.node(&received.id).is_err());
+    assert!(reused.is_delivery_candidate(&pending.id));
+}
+
+#[tokio::test]
+async fn recipient_head_reuses_receipts_with_same_pin_parity() {
+    use hylla_work::ReceiptStage;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let parent = work
+        .create_card(card("reuse-parent"), &columns())
+        .await
+        .expect("card");
+    let item = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "reuse-comment".into(),
+                author: who("writer"),
+                body: "visible body".into(),
+                to: vec!["reader".into()],
+            },
+            &[(WorkEdgeKind::On, parent.id.clone())],
+        )
+        .await
+        .expect("comment");
+    work.record_receipt(&item.id, &who("reader"), ReceiptStage::Delivered)
+        .await
+        .expect("delivered");
+    work.record_receipt(&item.id, &who("other"), ReceiptStage::Received)
+        .await
+        .expect("foreign receipt");
+    let pin = work.high_water().await.expect("pin");
+    work.record_receipt(&item.id, &who("reader"), ReceiptStage::Received)
+        .await
+        .expect("later received");
+    let ids = work
+        .recipient_ids_at(&["reader".into()], pin)
+        .await
+        .expect("ids");
+    assert_eq!(ids, vec![item.id.clone()]);
+    let ordinary = work
+        .recipient_items_head_at(ids, pin)
+        .await
+        .expect("ordinary hydration");
+    let before = work.reader_payload_row_count().expect("counter");
+    let (reused, _, _) = work
+        .recipient_head_timed_at(&["reader".into()], pin)
+        .await
+        .expect("reused hydration");
+    assert_eq!(
+        work.reader_payload_row_count().expect("counter") - before,
+        4,
+        "one routed receipt, comment, other receipt and parent; no repeated routed receipt"
+    );
+    for kind in [
+        WorkNodeKind::Card,
+        WorkNodeKind::Comment,
+        WorkNodeKind::Receipt,
+    ] {
+        let mut expected = ordinary.ids_of(kind);
+        let mut actual = reused.ids_of(kind);
+        expected.sort();
+        actual.sort();
+        assert_eq!(actual, expected);
+        for id in expected {
+            assert_eq!(
+                reused.node(&id).expect("reused node"),
+                ordinary.node(&id).expect("ordinary node")
+            );
+            assert_eq!(
+                reused.is_delivery_candidate(&id),
+                ordinary.is_delivery_candidate(&id)
+            );
+        }
+    }
+    assert_eq!(reused.rows_read(), ordinary.rows_read());
+    assert_eq!(reused.receipts_of(&item.id).expect("receipts").len(), 2);
+    assert!(
+        work.recipient_ids_at(
+            &["reader".into()],
+            work.high_water().await.expect("current pin")
+        )
+        .await
+        .expect("received filter")
+        .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn recipient_ids_keep_alias_pins_self_exclusion_and_receipt_stages() {
+    use hylla_work::ReceiptStage;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let mut items = Vec::new();
+    for (key, author) in [
+        ("own", "reader"),
+        ("pending", "orch"),
+        ("delivered", "orch"),
+        ("received", "orch"),
+    ] {
+        let mut input = card(key);
+        input.author = who(author);
+        input.to = vec!["old-reader".into()];
+        items.push(work.create_card(input, &columns()).await.expect("card"));
+    }
+    let before = work.high_water().await.expect("before receipts");
+    work.record_receipt(&items[1].id, &who("foreign"), ReceiptStage::Received)
+        .await
+        .expect("foreign receipt");
+    work.record_receipt(&items[1].id, &who("old-reader"), ReceiptStage::Pushed)
+        .await
+        .expect("pushed receipt");
+    work.record_receipt(&items[2].id, &who("old-reader"), ReceiptStage::Delivered)
+        .await
+        .expect("delivered receipt");
+    work.record_receipt(&items[3].id, &who("old-reader"), ReceiptStage::Received)
+        .await
+        .expect("received receipt");
+    let after = work.high_water().await.expect("after receipts");
+    let aliases = vec!["reader".into(), "old-reader".into()];
+    let mut old = work
+        .recipient_ids_at(&aliases, before)
+        .await
+        .expect("old pin");
+    let mut expected = items[1..]
+        .iter()
+        .map(|item| item.id.clone())
+        .collect::<Vec<_>>();
+    old.sort();
+    expected.sort();
+    assert_eq!(old, expected);
+    let mut current = work
+        .recipient_ids_at(&aliases, after)
+        .await
+        .expect("current pin");
+    let mut expected = vec![items[1].id.clone(), items[2].id.clone()];
+    current.sort();
+    expected.sort();
+    assert_eq!(current, expected);
+    assert!(
+        work.recipient_ids_at(&["nobody".into()], after)
+            .await
+            .expect("other recipient")
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn addressed_projection_invalidates_raw_edits_and_caches_corruption() {
+    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let mut input = card("addressed-corruption");
+    input.to = vec!["reader".into()];
+    let item = work.create_card(input, &columns()).await.expect("card");
+    assert!(work.refresh_addressed_projection().await.expect("ready"));
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
+    let mut row = work
+        .storage()
+        .get_node(&scope, &item.id)
+        .await
+        .expect("row");
+    let mut payload: serde_json::Value =
+        serde_json::from_str(row.core.content.as_deref().expect("content")).expect("json");
+    let valid_content = row.core.content.clone();
+    payload["to"] = serde_json::json!("invalid");
+    row.core.content = Some(payload.to_string());
+    row.version = SnapshotWindow::open(
+        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
+            .expect("pin"),
+    );
+    work.storage()
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            nodes: vec![row],
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("raw edit");
+    assert!(
+        !work
+            .storage()
+            .work_addressed_projection_state(&scope)
+            .await
+            .expect("invalidated")
+            .ready
+    );
+    assert!(
+        matches!(work.refresh_addressed_projection().await,Err(WorkError::Corrupt { id,.. }) if id==item.id)
+    );
+    let before = work.reader_payload_row_count().expect("counter");
+    assert!(matches!(
+        work.refresh_addressed_projection().await,
+        Err(WorkError::Corrupt { .. })
+    ));
+    assert_eq!(work.reader_payload_row_count().expect("counter"), before);
+    assert!(
+        matches!(work.receipt_projection_status().await,Err(WorkError::Corrupt { id,.. }) if id==item.id)
+    );
+    let mut repaired = work
+        .storage()
+        .get_node(&scope, &item.id)
+        .await
+        .expect("row");
+    repaired.core.content = valid_content;
+    repaired.version = SnapshotWindow::open(
+        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
+            .expect("repair pin"),
+    );
+    work.storage()
+        .apply(ChangeSet {
+            scope,
+            nodes: vec![repaired],
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("repair current version");
+    let before = work.reader_payload_row_count().expect("counter");
+    assert!(
+        matches!(
+            work.refresh_addressed_projection().await,
+            Err(WorkError::Corrupt { id, .. }) if id == item.id
+        ),
+        "a valid current item must not hide its corrupt historical version"
+    );
+    assert!(work.reader_payload_row_count().expect("counter") > before);
+}
+
+#[tokio::test]
+async fn addressed_projection_keeps_new_comments_ready_without_body_scans() {
+    use hylla_model::{ArtifactRef, Scope};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let parent = work
+        .create_card(card("addressed-live"), &columns())
+        .await
+        .expect("card");
+    assert!(work.refresh_addressed_projection().await.expect("backfill"));
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
+    let mut expected = Vec::new();
+    for index in 0..4 {
+        let item = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: format!("addressed-live-{index}"),
+                    author: who("writer"),
+                    body: "large body ".repeat(9600),
+                    to: vec!["reader".into()],
+                },
+                &[(WorkEdgeKind::On, parent.id.clone())],
+            )
+            .await
+            .expect("comment");
+        expected.push(item.id);
+        assert!(
+            work.storage()
+                .work_addressed_projection_state(&scope)
+                .await
+                .expect("state")
+                .ready
+        );
+        let before = work.reader_payload_row_count().expect("counter");
+        let mut actual = work
+            .recipient_ids_at(&["reader".into()], work.high_water().await.expect("pin"))
+            .await
+            .expect("routing");
+        actual.sort();
+        expected.sort();
+        assert_eq!(actual, expected);
+        assert_eq!(
+            work.reader_payload_row_count().expect("counter"),
+            before,
+            "ready routing maps no full item bodies"
+        );
+    }
+}
+
+#[tokio::test]
+async fn ordinary_card_moves_preserve_receipt_projection_without_refresh_scans() {
+    use hylla_model::{ArtifactRef, Scope};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let mut item = work
+        .create_card(card("projection-moves"), &columns())
+        .await
+        .expect("card");
+    assert!(work.refresh_receipt_projection().await.expect("ready"));
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
+    let initial = work
+        .storage()
+        .work_receipt_projection_state(&scope)
+        .await
+        .expect("state");
+    for index in 0..16 {
+        let column = if index % 2 == 0 { "doing" } else { "todo" };
+        item = work
+            .move_card(&item, who("mover"), column, &columns())
+            .await
+            .expect("move");
+        assert_eq!(
+            work.storage()
+                .work_receipt_projection_state(&scope)
+                .await
+                .expect("state"),
+            initial
+        );
+        let before = work.reader_payload_row_count().expect("counter");
+        assert!(
+            work.refresh_receipt_projection()
+                .await
+                .expect("no refresh needed")
+        );
+        assert_eq!(work.reader_payload_row_count().expect("counter"), before);
+    }
+}
+
+#[tokio::test]
+async fn receipt_backfill_ignores_foreign_scope_but_rejects_local_misplaced_records() {
+    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    use hylla_work::ReceiptStage;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let item = work
+        .create_card(card("backfill-scope"), &columns())
+        .await
+        .expect("card");
+    let receipt = work
+        .record_receipt(&item.id, &who("reader"), ReceiptStage::Received)
+        .await
+        .expect("receipt");
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
+    let original = work
+        .storage()
+        .get_node(&scope, &receipt.node.id)
+        .await
+        .expect("receipt row");
+    let foreign_artifact = ArtifactRef::new("foreign", "main").expect("foreign");
+    let foreign_scope = Scope::Artifact(foreign_artifact.clone());
+    let mut foreign = original.clone();
+    foreign.core.id = hylla_model::NodeIdBuilder::new(&foreign_artifact)
+        .segment("bad-receipt")
+        .build();
+    foreign.core.scope = foreign_scope.clone();
+    foreign.core.content = Some("{".into());
+    work.storage()
+        .apply(ChangeSet {
+            scope: foreign_scope,
+            nodes: vec![foreign],
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("foreign corruption");
+    // A local receipt mutation forces a fresh scan instead of the ready fast path.
+    let mut local = original.clone();
+    let at =
+        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
+            .expect("next");
+    local.version = SnapshotWindow::open(at);
+    work.storage()
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            nodes: vec![local],
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("invalidate local");
+    assert!(
+        work.refresh_receipt_projection()
+            .await
+            .expect("foreign rows excluded")
+    );
+    let mut misplaced = original;
+    misplaced.core.kind = WorkNodeKind::Comment.as_str().into();
+    misplaced.version =
+        SnapshotWindow::open(Snapshot::committed(at.value() / Snapshot::SCALE + 1).expect("next"));
+    work.storage()
+        .apply(ChangeSet {
+            scope,
+            nodes: vec![misplaced],
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("misplaced record");
+    assert!(
+        matches!(work.refresh_receipt_projection().await, Err(WorkError::Corrupt { id, .. }) if id == receipt.node.id)
+    );
+}
+
+#[tokio::test]
+async fn receipt_projection_backfill_reports_realistic_board_cost() {
+    use hylla_model::{
+        ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, NodeIdBuilder, Scope, Snapshot,
+        SnapshotWindow,
+    };
+    use hylla_work::ReceiptStage;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let item = work
+        .create_card(card("backfill-template"), &columns())
+        .await
+        .expect("card");
+    let receipt = work
+        .record_receipt(&item.id, &who("reader"), ReceiptStage::Received)
+        .await
+        .expect("receipt");
+    let artifact = ArtifactRef::new("hylla.work", "main").expect("artifact");
+    let scope = Scope::Artifact(artifact.clone());
+    let card_row = work
+        .storage()
+        .get_node(&scope, &item.id)
+        .await
+        .expect("card row");
+    let receipt_row = work
+        .storage()
+        .get_node(&scope, &receipt.node.id)
+        .await
+        .expect("receipt row");
+    let at =
+        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
+            .expect("pin");
+    let mut rows = Vec::new();
+    let mut edges = Vec::new();
+    let edge = |from, to, relation: &str| Edge {
+        from,
+        to,
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some(relation.into()),
+        scope: scope.clone(),
+        algo_provenance: "fixture".into(),
+        confidence: 1.0,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version: SnapshotWindow::open(at),
+        span: None,
+    };
+    let mut history = [Vec::new(), Vec::new()];
+    let mut serial = 10000_u64;
+    for index in 0..2900 {
+        for (kind, template) in [("card", &card_row), ("receipt", &receipt_row)] {
+            let mut row = template.clone();
+            row.core.id = NodeIdBuilder::new(&artifact)
+                .segment(kind)
+                .segment(format!("backfill-{index}"))
+                .build();
+            row.version = SnapshotWindow::open(at);
+            let mut payload: serde_json::Value =
+                serde_json::from_str(row.core.content.as_deref().expect("payload")).expect("json");
+            payload["uuid"] = serde_json::json!(format!(
+                "00000000-0000-4000-8000-{:012x}",
+                index * 2 + usize::from(kind == "receipt") + 1
+            ));
+            if kind == "card" {
+                payload["body"] = serde_json::json!("x".repeat(2048));
+            }
+            row.core.content = Some(payload.to_string());
+            rows.push(row);
+        }
+        let card_id = NodeIdBuilder::new(&artifact)
+            .segment("card")
+            .segment(format!("backfill-{index}"))
+            .build();
+        for version in 0..2 {
+            let mut row = card_row.clone();
+            row.core.id = card_id.clone();
+            row.version = SnapshotWindow::open(Snapshot::committed(version + 1).expect("history"))
+                .close(Snapshot::committed(version + 2).expect("history close"))
+                .expect("window");
+            history[version as usize].push(row);
+        }
+        for comment in 0..10 {
+            let comment_id = NodeIdBuilder::new(&artifact)
+                .segment("comment")
+                .segment(format!("backfill-{index}-{comment}"))
+                .build();
+            let mut row = card_row.clone();
+            row.core.id = comment_id.clone();
+            row.core.kind = WorkNodeKind::Comment.as_str().into();
+            row.version = SnapshotWindow::open(at);
+            let mut payload = serde_json::json!({"uuid": format!("00000000-0000-4000-8000-{serial:012x}"), "author": "orch", "body": "comment payload".repeat(64), "to": ["reader-0", "reader-1", "reader-2"]});
+            serial += 1;
+            row.core.content = Some(payload.to_string());
+            rows.push(row);
+            edges.push(edge(comment_id.clone(), card_id.clone(), "on"));
+            for owner in 0..3 {
+                let mut receipt = receipt_row.clone();
+                receipt.core.id = NodeIdBuilder::new(&artifact)
+                    .segment("receipt")
+                    .segment(format!("backfill-{index}-{comment}-{owner}"))
+                    .build();
+                receipt.version = SnapshotWindow::open(at);
+                payload = serde_json::from_str(receipt.core.content.as_deref().expect("receipt"))
+                    .expect("json");
+                payload["uuid"] =
+                    serde_json::json!(format!("00000000-0000-4000-8000-{serial:012x}"));
+                serial += 1;
+                payload["author"] = serde_json::json!(format!("reader-{owner}"));
+                payload["receipt"]["to"] = serde_json::json!(format!("reader-{owner}"));
+                receipt.core.content = Some(payload.to_string());
+                edges.push(edge(
+                    receipt.core.id.clone(),
+                    comment_id.clone(),
+                    "receipt_of",
+                ));
+                rows.push(receipt);
+            }
+        }
+    }
+    for nodes in history {
+        work.storage()
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                nodes,
+                edges: vec![],
+                evict_file_paths: vec![],
+            })
+            .await
+            .expect("card history");
+    }
+    work.storage()
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            nodes: rows,
+            edges,
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("owned board fixture");
+    let before = work.reader_payload_row_count().expect("counter");
+    let started = std::time::Instant::now();
+    assert!(work.refresh_receipt_projection().await.expect("backfill"));
+    let elapsed = started.elapsed();
+    let scanned = work.reader_payload_row_count().expect("counter") - before;
+    assert_eq!(scanned, 127603);
+    let before = work.reader_payload_row_count().expect("counter");
+    assert!(work.refresh_receipt_projection().await.expect("repeat"));
+    assert_eq!(work.reader_payload_row_count().expect("counter"), before);
+    eprintln!(
+        "receipt backfill cards=2901 card_history_versions=5800 comments=29000 receipts=89901 generated_receipt_edges=87000 card_body_bytes=2048 payload_rows={scanned} elapsed={elapsed:?}; repeat_payload_rows=0"
+    );
+}
+
+#[tokio::test]
+async fn receipt_projection_reopens_idempotently_and_corruption_keeps_cards_readable() {
+    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    use hylla_work::ReceiptStage;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let item = work
+        .create_card(card("projection-reopen"), &columns())
+        .await
+        .expect("card");
+    work.refresh_receipt_projection()
+        .await
+        .expect("validate source");
+    let receipt = work
+        .record_receipt(&item.id, &who("reader"), ReceiptStage::Received)
+        .await
+        .expect("receipt");
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
+    assert!(
+        work.storage()
+            .work_receipt_projection_state(&scope)
+            .await
+            .expect("maintained")
+            .ready
+    );
+    drop(work);
+    let work = open(&dir).await;
+    let before = work
+        .storage()
+        .work_receipt_projection_state(&scope)
+        .await
+        .expect("reopened");
+    assert!(before.ready);
+    assert!(work.refresh_receipt_projection().await.expect("idempotent"));
+    assert_eq!(
+        work.storage()
+            .work_receipt_projection_state(&scope)
+            .await
+            .expect("unchanged"),
+        before
+    );
+    let mut row = work
+        .storage()
+        .get_node(&scope, &receipt.node.id)
+        .await
+        .expect("receipt row");
+    let valid_content = row.core.content.clone();
+    row.core.content = Some("{".into());
+    row.version = SnapshotWindow::open(
+        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
+            .expect("next"),
+    );
+    work.storage()
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            nodes: vec![row],
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("legacy corruption");
+    assert!(
+        matches!(work.refresh_receipt_projection().await, Err(WorkError::Corrupt { id, .. }) if id == receipt.node.id)
+    );
+    assert!(
+        !work
+            .storage()
+            .work_receipt_projection_state(&scope)
+            .await
+            .expect("not ready")
+            .ready
+    );
+    assert!(matches!(
+        work.receipt_projection_status().await,
+        Err(WorkError::Corrupt { id, .. }) if id == receipt.node.id
+    ));
+    let before = work.reader_payload_row_count().expect("counter");
+    for _ in 0..3 {
+        assert!(matches!(
+            work.refresh_receipt_projection().await,
+            Err(WorkError::Corrupt { id, .. }) if id == receipt.node.id
+        ));
+    }
+    assert_eq!(
+        work.reader_payload_row_count().expect("counter"),
+        before,
+        "unchanged corrupt source must not be scanned again"
+    );
+    drop(work);
+    let work = open(&dir).await;
+    assert_eq!(
+        work.node(&item.id)
+            .await
+            .expect("unrelated card stays readable")
+            .id,
+        item.id
+    );
+    assert!(matches!(
+        work.node(&receipt.node.id).await,
+        Err(WorkError::Corrupt { .. })
+    ));
+    let mut repaired = work
+        .storage()
+        .get_node(&scope, &receipt.node.id)
+        .await
+        .expect("corrupt row");
+    repaired.core.content = valid_content;
+    repaired.version = SnapshotWindow::open(
+        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
+            .expect("repair pin"),
+    );
+    work.storage()
+        .apply(ChangeSet {
+            scope,
+            nodes: vec![repaired],
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("repair source");
+    assert!(
+        !work
+            .receipt_projection_status()
+            .await
+            .expect("new generation"),
+        "a cached error from an older source generation is not current status"
+    );
+    let before = work.reader_payload_row_count().expect("counter");
+    assert!(
+        matches!(
+            work.refresh_receipt_projection().await,
+            Err(WorkError::Corrupt { .. })
+        ),
+        "historical corrupt receipt remains invalid after a newer version"
+    );
+    assert!(
+        work.reader_payload_row_count().expect("counter") > before,
+        "a changed source generation must retry validation"
+    );
+}
+
+#[tokio::test]
+async fn receipt_edge_without_receipt_payload_fails_before_and_after_refresh() {
+    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    use hylla_work::ReceiptStage;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let mut input = card("receipt-edge-source");
+    input.to = vec!["reader".into()];
+    let item = work.create_card(input, &columns()).await.expect("card");
+    let receipt = work
+        .record_receipt(&item.id, &who("other"), ReceiptStage::Received)
+        .await
+        .expect("valid receipt");
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
+    let mut row = work
+        .storage()
+        .get_node(&scope, &receipt.node.id)
+        .await
+        .expect("receipt source");
+    let mut payload: serde_json::Value =
+        serde_json::from_str(row.core.content.as_deref().expect("content")).expect("json");
+    payload["receipt"] = serde_json::Value::Null;
+    row.core.kind = WorkNodeKind::Comment.as_str().into();
+    row.core.content = Some(payload.to_string());
+    let pin =
+        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
+            .expect("next pin");
+    row.version = SnapshotWindow::open(pin);
+    work.storage()
+        .apply(ChangeSet {
+            scope,
+            nodes: vec![row],
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("source without receipt payload");
+    let unprojected = work.head_at(pin).await.expect("unprojected head");
+    let fallback = unprojected.receipts_of(&item.id);
+    assert!(
+        matches!(&fallback, Err(WorkError::Corrupt { id, .. }) if *id == receipt.node.id),
+        "unprojected receipt decoding must fail loudly: {fallback:?}"
+    );
+    let refresh = work.refresh_receipt_projection().await;
+    assert!(
+        matches!(&refresh, Err(WorkError::Corrupt { id, .. }) if *id == receipt.node.id),
+        "refresh must refuse corrupt receipt sources: {refresh:?}"
+    );
+    let state = work
+        .storage()
+        .work_receipt_projection_state(&Scope::Artifact(
+            ArtifactRef::new("hylla.work", "main").expect("scope"),
+        ))
+        .await
+        .expect("state");
+    assert!(!state.ready);
+    let routed = work.recipient_ids_at(&["reader".into()], pin).await;
+    assert!(
+        matches!(routed, Err(WorkError::Corrupt { id, .. }) if id == receipt.node.id),
+        "refresh must not turn corrupt receipt edges into silent omissions: {refresh:?}"
+    );
+    assert!(
+        work.storage()
+            .publish_work_receipt_routes(
+                &Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope")),
+                state.generation,
+                &[]
+            )
+            .await
+            .expect("force ready metadata without route")
+    );
+    let ready_read = work.recipient_ids_at(&["reader".into()], pin).await;
+    assert!(
+        matches!(ready_read, Err(WorkError::Corrupt { id, .. }) if id == receipt.node.id),
+        "ready routing must retain malformed sources for typed validation"
+    );
+}
+
+#[tokio::test]
+async fn receipt_refresh_ignores_foreign_edges_with_local_source_ids() {
+    use futures::TryStreamExt;
+    use hylla_model::{ArtifactRef, ChangeSet, EdgeQuery, Scope, Snapshot, SnapshotWindow};
+    use hylla_work::ReceiptStage;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let mut input = card("foreign-receipt-source");
+    input.to = vec!["reader".into()];
+    let item = work.create_card(input, &columns()).await.expect("card");
+    let receipt = work
+        .record_receipt(&item.id, &who("reader"), ReceiptStage::Delivered)
+        .await
+        .expect("receipt");
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
+    let before = work.high_water().await.expect("mark");
+    let expected = work
+        .recipient_ids_at(&["reader".into()], before)
+        .await
+        .expect("local routing");
+    assert_eq!(expected, vec![item.id.clone()]);
+    let mut edges = work.storage().edges(EdgeQuery {
+        scope: Some(scope.clone()),
+        from: Some(receipt.node.id.clone()),
+        kinds: vec!["receipt_of".into()],
+        ..Default::default()
+    });
+    let mut foreign_edge = edges
+        .try_next()
+        .await
+        .expect("edges")
+        .expect("receipt edge");
+    let foreign_scope = Scope::Artifact(ArtifactRef::new("hylla.work", "other").expect("scope"));
+    foreign_edge.scope = foreign_scope.clone();
+    foreign_edge.from = item.id.clone();
+    foreign_edge.to = receipt.node.id.clone();
+    work.storage()
+        .apply(ChangeSet {
+            scope: foreign_scope,
+            nodes: vec![],
+            edges: vec![foreign_edge],
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("foreign edge with local source id");
+    let pin = Snapshot::committed(before.value() / Snapshot::SCALE + 1).expect("next pin");
+    let mut local = work
+        .storage()
+        .get_node(&scope, &receipt.node.id)
+        .await
+        .expect("receipt row");
+    local.version = SnapshotWindow::open(pin);
+    work.storage()
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            nodes: vec![local],
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("invalidate local projection");
+    assert!(
+        !work
+            .storage()
+            .work_receipt_projection_state(&scope)
+            .await
+            .expect("state")
+            .ready
+    );
+    assert!(
+        work.refresh_receipt_projection()
+            .await
+            .expect("foreign edges do not corrupt local sources")
+    );
+    assert_eq!(
+        work.recipient_ids_at(&["reader".into()], pin)
+            .await
+            .expect("unchanged local routing"),
+        expected
+    );
+}
+
+#[tokio::test]
+async fn receipt_refresh_checks_only_overlapping_source_windows() {
+    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    use hylla_work::ReceiptStage;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let item = work
+        .create_card(card("receipt-window-target"), &columns())
+        .await
+        .expect("card");
+    let receipt = work
+        .record_receipt(&item.id, &who("reader"), ReceiptStage::Delivered)
+        .await
+        .expect("receipt");
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
+    let original = work
+        .storage()
+        .get_node(&scope, &receipt.node.id)
+        .await
+        .expect("source");
+    let close_at =
+        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
+            .expect("close pin");
+    let mut stored_edges = work.storage().edges(hylla_model::EdgeQuery {
+        scope: Some(scope.clone()),
+        from: Some(receipt.node.id.clone()),
+        ..Default::default()
+    });
+    use futures::TryStreamExt;
+    let mut closed = stored_edges
+        .try_next()
+        .await
+        .expect("edge query")
+        .expect("edge row");
+    assert_eq!(closed.to, item.id);
+    closed.version = closed.version.close(close_at).expect("close window");
+    let mut later = original;
+    later.core.kind = WorkNodeKind::Comment.as_str().into();
+    let mut content: serde_json::Value =
+        serde_json::from_str(later.core.content.as_deref().expect("content")).expect("json");
+    content["receipt"] = serde_json::Value::Null;
+    later.core.content = Some(content.to_string());
+    later.version = SnapshotWindow::open(close_at);
+    work.storage()
+        .apply(ChangeSet {
+            scope,
+            nodes: vec![later],
+            edges: vec![closed],
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("close receipt edge and revise source");
+    assert!(
+        work.refresh_receipt_projection()
+            .await
+            .expect("non-overlapping comment is not a receipt source")
+    );
+}
+
+#[tokio::test]
+async fn receipt_refresh_validates_historical_source_overlap_and_payload_kinds() {
+    use futures::TryStreamExt;
+    use hylla_model::{ArtifactRef, ChangeSet, EdgeQuery, Scope, Snapshot, SnapshotWindow};
+    use hylla_work::ReceiptStage;
+    for (case, corrupt_start, corrupt_end, edge_start, edge_end, valid) in [
+        ("before", 1, 2, 2, 4, true),
+        ("after", 4, 5, 2, 4, true),
+        ("inside", 2, 3, 1, 4, false),
+        ("closed-overlap", 1, 3, 2, 4, false),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let item = work
+            .create_card(card(case), &columns())
+            .await
+            .expect("card");
+        let receipt = work
+            .record_receipt(&item.id, &who("reader"), ReceiptStage::Delivered)
+            .await
+            .expect("receipt");
+        let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
+        let original = work
+            .storage()
+            .get_node(&scope, &receipt.node.id)
+            .await
+            .expect("source");
+        let mut edges = work.storage().edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            from: Some(receipt.node.id.clone()),
+            ..Default::default()
+        });
+        let mut edge = edges.try_next().await.expect("query").expect("edge");
+        let base = work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1;
+        let pin = |offset| Snapshot::committed(base + offset).expect("pin");
+        let mut original_edge = edge.clone();
+        original_edge.version = original_edge
+            .version
+            .close(pin(0))
+            .expect("original edge window");
+        work.storage()
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                nodes: vec![],
+                edges: vec![original_edge],
+                evict_file_paths: vec![],
+            })
+            .await
+            .expect("close original edge");
+        edge.version = SnapshotWindow::open(pin(edge_start))
+            .close(pin(edge_end))
+            .expect("window");
+        let mut malformed = original.clone();
+        malformed.core.kind = WorkNodeKind::Comment.as_str().into();
+        let mut content: serde_json::Value =
+            serde_json::from_str(malformed.core.content.as_deref().expect("content"))
+                .expect("json");
+        content["receipt"] = serde_json::Value::Null;
+        malformed.core.content = Some(content.to_string());
+        malformed.version = SnapshotWindow::open(pin(corrupt_start))
+            .close(pin(corrupt_end))
+            .expect("source window");
+        work.storage()
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                nodes: vec![malformed],
+                edges: vec![edge],
+                evict_file_paths: vec![],
+            })
+            .await
+            .expect("history");
+        let mut restored = original;
+        restored.version = SnapshotWindow::open(pin(corrupt_end));
+        work.storage()
+            .apply(ChangeSet {
+                scope,
+                nodes: vec![restored],
+                edges: vec![],
+                evict_file_paths: vec![],
+            })
+            .await
+            .expect("restore current receipt");
+        let result = work.refresh_receipt_projection().await;
+        if valid {
+            assert!(result.expect(case), "{case}");
+        } else {
+            assert!(
+                matches!(result, Err(WorkError::Corrupt { id, .. }) if id == receipt.node.id),
+                "{case}"
+            );
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let item = work
+        .create_card(card("payload-kind"), &columns())
+        .await
+        .expect("card");
+    let receipt = work
+        .record_receipt(&item.id, &who("reader"), ReceiptStage::Delivered)
+        .await
+        .expect("receipt");
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
+    let mut row = work
+        .storage()
+        .get_node(&scope, &receipt.node.id)
+        .await
+        .expect("source");
+    row.core.kind = WorkNodeKind::Comment.as_str().into();
+    row.version = SnapshotWindow::open(
+        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
+            .expect("pin"),
+    );
+    work.storage()
+        .apply(ChangeSet {
+            scope,
+            nodes: vec![row],
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("misplaced receipt payload");
+    assert!(
+        matches!(work.refresh_receipt_projection().await, Err(WorkError::Corrupt { id, .. }) if id == receipt.node.id)
+    );
+}
+
+#[tokio::test]
+async fn receipt_refresh_rejects_unlinked_receipt_without_record() {
+    use hylla_model::{ArtifactRef, ChangeSet, NodeIdBuilder, Scope, Snapshot, SnapshotWindow};
+    use hylla_work::ReceiptStage;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let item = work
+        .create_card(card("unlinked-receipt"), &columns())
+        .await
+        .expect("card");
+    let receipt = work
+        .record_receipt(&item.id, &who("reader"), ReceiptStage::Delivered)
+        .await
+        .expect("receipt");
+    let artifact = ArtifactRef::new("hylla.work", "main").expect("artifact");
+    let scope = Scope::Artifact(artifact.clone());
+    let mut row = work
+        .storage()
+        .get_node(&scope, &receipt.node.id)
+        .await
+        .expect("source");
+    let id = NodeIdBuilder::new(&artifact)
+        .segment("receipt")
+        .segment("unlinked")
+        .build();
+    row.core.id = id.clone();
+    let mut content: serde_json::Value =
+        serde_json::from_str(row.core.content.as_deref().expect("content")).expect("json");
+    content["receipt"] = serde_json::Value::Null;
+    row.core.content = Some(content.to_string());
+    row.version = SnapshotWindow::open(
+        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
+            .expect("pin"),
+    );
+    work.storage()
+        .apply(ChangeSet {
+            scope,
+            nodes: vec![row],
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("unlinked malformed receipt");
+    assert!(
+        matches!(work.refresh_receipt_projection().await, Err(WorkError::Corrupt { id: actual, .. }) if actual == id)
+    );
+}
+
+#[tokio::test]
+async fn recipient_add_provenance_survives_self_and_received_filters() {
+    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    use hylla_work::ReceiptStage;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let parent = work
+        .create_card(card("provenance-parent"), &columns())
+        .await
+        .expect("parent");
+    let item = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "recipient-added".into(),
+                author: who("reader"),
+                body: "added reader".into(),
+                to: vec![],
+            },
+            &[(WorkEdgeKind::On, parent.id.clone())],
+        )
+        .await
+        .expect("entry");
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
+    let mut row = work
+        .storage()
+        .get_node(&scope, &item.id)
+        .await
+        .expect("row");
+    let mut payload: serde_json::Value =
+        serde_json::from_str(row.core.content.as_deref().expect("payload")).expect("json");
+    payload["change"] =
+        serde_json::json!({"action": "recipients", "added": ["reader"], "removed": []});
+    row.core.content = Some(payload.to_string());
+    let at =
+        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
+            .expect("pin");
+    row.version = SnapshotWindow::open(at);
+    work.storage()
+        .apply(ChangeSet {
+            scope,
+            nodes: vec![row],
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("provenance");
+    work.record_receipt(&item.id, &who("reader"), ReceiptStage::Received)
+        .await
+        .expect("received");
+    assert_eq!(
+        work.recipient_ids_at(&["reader".into()], work.high_water().await.expect("pin"))
+            .await
+            .expect("provenance remains"),
+        vec![item.id]
+    );
+}
+
+#[tokio::test]
+async fn recipient_ids_validate_foreign_receipts_before_filtering() {
+    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    use hylla_work::ReceiptStage;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let mut input = card("receipt-corruption");
+    input.to = vec!["reader".into()];
+    let item = work.create_card(input, &columns()).await.expect("card");
+    let receipt = work
+        .record_receipt(&item.id, &who("foreign"), ReceiptStage::Received)
+        .await
+        .expect("foreign receipt");
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
+    let original = work
+        .storage()
+        .get_node(&scope, &receipt.node.id)
+        .await
+        .expect("row");
+    for kind in [WorkNodeKind::Receipt, WorkNodeKind::Comment] {
+        let mut row = original.clone();
+        row.core.kind = kind.as_str().into();
+        if kind == WorkNodeKind::Receipt {
+            let mut payload: serde_json::Value =
+                serde_json::from_str(row.core.content.as_deref().expect("content")).expect("json");
+            payload["receipt"]["stage"] = serde_json::json!("invalid");
+            row.core.content = Some(payload.to_string());
+        }
+        let at = Snapshot::committed(
+            work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1,
+        )
+        .expect("pin");
+        row.version = SnapshotWindow::open(at);
+        work.storage()
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                nodes: vec![row],
+                edges: vec![],
+                evict_file_paths: vec![],
+            })
+            .await
+            .expect("stored corruption");
+        assert!(
+            matches!(work.recipient_ids_at(&["reader".into()], at).await, Err(WorkError::Corrupt { id, .. }) if id == receipt.node.id)
+        );
+    }
+}
+
+#[tokio::test]
+async fn closed_since_selects_only_the_requested_scope_kind_and_close_interval() {
+    use hylla_model::{ArtifactRef, Scope, Snapshot, SnapshotWindow};
+    use hylla_test_support::fixtures::{make_changeset, make_node};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let artifact = ArtifactRef::new("hylla.work", "main").expect("scope");
+    let at = |band| Snapshot::new(band * Snapshot::SCALE);
+    let mut rows = Vec::new();
+    for (key, kind, close) in [
+        ("old", WorkNodeKind::Card, Some(2)),
+        ("wanted", WorkNodeKind::Card, Some(3)),
+        ("later", WorkNodeKind::Card, Some(4)),
+        ("open", WorkNodeKind::Card, None),
+        ("comment", WorkNodeKind::Comment, Some(3)),
+    ] {
+        let mut row = make_node(&artifact, key, at(1).value());
+        row.core.kind = kind.as_str().into();
+        row.version = match close {
+            Some(close) => SnapshotWindow::open(at(1))
+                .close(at(close))
+                .expect("window"),
+            None => SnapshotWindow::open(at(1)),
+        };
+        rows.push(row);
+    }
+    let wanted = rows[1].core.id.clone();
+    let comment = rows[4].core.id.clone();
+    work.storage()
+        .apply(make_changeset(Scope::Artifact(artifact), rows))
+        .await
+        .expect("local windows");
+    let foreign = ArtifactRef::new("foreign", "main").expect("foreign scope");
+    let mut row = make_node(&foreign, "foreign-card", at(1).value());
+    row.core.kind = WorkNodeKind::Card.as_str().into();
+    row.version = SnapshotWindow::open(at(1)).close(at(3)).expect("window");
+    work.storage()
+        .apply(make_changeset(Scope::Artifact(foreign), vec![row]))
+        .await
+        .expect("foreign window");
+
+    assert_eq!(
+        work.closed_since(WorkNodeKind::Card, at(2), at(3))
+            .await
+            .expect("card closes"),
+        vec![wanted]
+    );
+    assert_eq!(
+        work.closed_since(WorkNodeKind::Comment, at(2), at(3))
+            .await
+            .expect("comment closes"),
+        vec![comment]
+    );
+    assert!(
+        work.closed_since(WorkNodeKind::Card, at(3), at(3))
+            .await
+            .expect("empty interval")
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn compact_order_does_not_decode_foreign_order_rows() {
+    use hylla_model::{ArtifactRef, Scope};
+    use hylla_test_support::fixtures::{make_changeset, make_node};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let card = work
+        .create_card(card("local"), &columns())
+        .await
+        .expect("card");
+    let pin = work.high_water().await.expect("pin");
+    let foreign = ArtifactRef::new("foreign", "main").expect("scope");
+    let mut row = make_node(&foreign, "invalid-order", pin.value());
+    row.core.kind = WorkNodeKind::Order.as_str().into();
+    work.storage()
+        .apply(make_changeset(Scope::Artifact(foreign), vec![row]))
+        .await
+        .expect("foreign order");
+    assert_eq!(
+        work.board_order_at(pin).await.expect("local order").columns["todo"],
+        vec![card.id.clone()]
+    );
+    let head = work.head_at(pin).await.expect("local head");
+    assert_eq!(head.ids_of(WorkNodeKind::Card), vec![card.id]);
+    assert!(head.ids_of(WorkNodeKind::Order).is_empty());
+}
+
+#[tokio::test]
+async fn pinned_head_excludes_foreign_edges_between_local_endpoints() {
+    use futures::TryStreamExt;
+    use hylla_model::{ArtifactRef, EdgeQuery, Scope};
+    use hylla_test_support::fixtures::make_changeset;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = work.create_card(card("a"), &columns()).await.expect("a");
+    let b = work.create_card(card("b"), &columns()).await.expect("b");
+    let question = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Question,
+                key: "scope-question".into(),
+                author: who("orch"),
+                body: "question".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, a.id.clone())],
+        )
+        .await
+        .expect("question");
+    let mut edge = work
+        .storage()
+        .edges(EdgeQuery {
+            from: Some(question.id.clone()),
+            ..EdgeQuery::default()
+        })
+        .try_collect::<Vec<_>>()
+        .await
+        .expect("local edge")
+        .remove(0);
+    let foreign = Scope::Artifact(ArtifactRef::new("foreign", "main").expect("scope"));
+    edge.scope = foreign.clone();
+    edge.to = b.id.clone();
+    let mut changes = make_changeset(foreign, Vec::new());
+    changes.edges.push(edge);
+    work.storage().apply(changes).await.expect("foreign edge");
+
+    let head = work.head().await.expect("head");
+    assert_eq!(
+        head.sources_into(&a.id, WorkEdgeKind::On),
+        vec![question.id.clone()]
+    );
+    assert!(head.sources_into(&b.id, WorkEdgeKind::On).is_empty());
+    let edges = head.edges_from(&question.id).expect("outgoing");
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].to, a.id);
+}
+
+#[tokio::test]
 async fn high_water_moves_on_every_write_from_any_handle_and_on_nothing_else() {
     let dir = tempfile::tempdir().expect("tempdir");
     let work = open(&dir).await;
@@ -686,6 +2130,12 @@ async fn compact_card_facts_match_pinned_activity_without_mapping_thread_payload
     let before_order = work.reader_payload_row_count().expect("observer");
     let compact_order = work.board_order_at(pin).await.expect("compact board order");
     assert_eq!(
+        work.board_order_from_facts_at(&facts, pin)
+            .await
+            .expect("reused facts order"),
+        compact_order
+    );
+    assert_eq!(
         work.reader_payload_row_count(),
         Some(before_order),
         "no order rows means no full payloads"
@@ -794,7 +2244,7 @@ async fn compact_order_preserves_manual_placement_and_later_activity() {
     assert_eq!(order.columns["todo"], vec![b.id.clone(), a.id.clone()]);
     assert_eq!(
         work.board_order_at(placed).await.expect("old pin").columns["todo"],
-        vec![a.id, b.id]
+        vec![a.id.clone(), b.id.clone()]
     );
     let head = work.head_at(active).await.expect("reference");
     let created = work
@@ -802,6 +2252,31 @@ async fn compact_order_preserves_manual_placement_and_later_activity() {
         .await
         .expect("origins");
     assert_eq!(order, head.board_order(&created).expect("reference order"));
+    work.change_card(
+        &b,
+        CardChange::default(),
+        vec![OrderWrite {
+            column: "todo".into(),
+            read: head.order_node("todo").expect("order row"),
+            cards: vec![a.id.clone(), b.id.clone()],
+        }],
+        ChangeLine {
+            author: who("orch"),
+            body: "Placed again".into(),
+            change: BoardChange::Reordered {
+                column: "todo".into(),
+                position: 1,
+            },
+            to: Vec::new(),
+        },
+        &columns(),
+    )
+    .await
+    .expect("later placement");
+    assert_eq!(
+        work.board_order_at(active).await.expect("historical order"),
+        order
+    );
 }
 
 #[tokio::test]
@@ -896,6 +2371,38 @@ async fn targeted_thread_retains_follow_up_context_without_its_other_discussion(
         )
         .await
         .expect("question");
+    let answer = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Answer,
+                key: "original-answer".into(),
+                author: who("responder"),
+                body: "answer belongs in the target thread".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::Answers, question.id.clone())],
+        )
+        .await
+        .expect("answer");
+    let answer_receipt = work
+        .record_receipt(
+            &answer.id,
+            &who("responder"),
+            hylla_work::ReceiptStage::Delivered,
+        )
+        .await
+        .expect("answer receipt");
+    let recipient_head = work
+        .recipient_items_head_at(
+            vec![question.id.clone()],
+            work.high_water().await.expect("pin"),
+        )
+        .await
+        .expect("recipient view");
+    assert!(
+        recipient_head.node(&answer.id).is_err(),
+        "an unaddressed answer is not a delivery candidate or its support"
+    );
     let follow = work
         .create(
             NewWorkNode {
@@ -912,6 +2419,22 @@ async fn targeted_thread_retains_follow_up_context_without_its_other_discussion(
         )
         .await
         .expect("follow-up");
+    let support_follow = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Question,
+                key: "support-follow".into(),
+                author: who("orch"),
+                body: "not part of the rendered question's follow-ups".into(),
+                to: Vec::new(),
+            },
+            &[
+                (WorkEdgeKind::On, other.id.clone()),
+                (WorkEdgeKind::CausedBy, follow.id.clone()),
+            ],
+        )
+        .await
+        .expect("support-only follow-up");
     let unrelated = work
         .create(
             NewWorkNode {
@@ -936,6 +2459,18 @@ async fn targeted_thread_retains_follow_up_context_without_its_other_discussion(
     assert_eq!(
         head.node(&follow.id).expect("follow-up kind").kind,
         WorkNodeKind::Question
+    );
+    assert_eq!(
+        head.node(&answer.id).expect("target answer").body,
+        "answer belongs in the target thread"
+    );
+    assert!(
+        head.node(&support_follow.id).is_err(),
+        "a support-only question does not expand its follow-ups"
+    );
+    assert!(
+        head.node(&answer_receipt.node.id).is_ok(),
+        "non-question thread entries retain their receipts"
     );
     assert!(head.node(&other.id).is_ok(), "ownership context exists");
     assert!(

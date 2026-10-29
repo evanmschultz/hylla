@@ -66,6 +66,8 @@ pub(crate) fn external_calls_json(
     Ok(Some(serde_json::to_string(calls)?))
 }
 
+const COMPACT_CARD_CONTENT: &str = "CASE WHEN EXISTS(SELECT 1 FROM work_addressed_projection_state state WHERE state.scope_kind=nodes.scope_kind AND state.artifact_id=nodes.artifact_id AND state.branch=nodes.branch AND state.validated_generation=state.generation) THEN (SELECT validation_content FROM work_addressed_versions route WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.version_start=nodes.version_start) ELSE nodes.content END";
+
 /// The stored form of a split label (a node's or an artifact's): NULL for
 /// none, which is what every row written before the column recorded.
 ///
@@ -487,6 +489,33 @@ impl SqliteStorage {
         at: Snapshot,
         recipients: Vec<String>,
     ) -> BoxStream<'static, Result<NodeId, SqliteError>> {
+        let mut read = Self::work_addressed_read(scope, at, recipients.clone());
+        if !self
+            .work_projection_schema
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Box::pin(row_stream(
+                self.conn.clone(),
+                read,
+                row_to_node_id,
+                STREAM_CHUNK_ROWS,
+            ));
+        }
+        let fallback = read.clauses.pop().expect("addressed predicate");
+        let ready = "EXISTS(SELECT 1 FROM work_addressed_projection_state state WHERE state.scope_kind=nodes.scope_kind AND state.artifact_id=nodes.artifact_id AND state.branch=nodes.branch AND state.validated_generation=state.generation)";
+        read.clauses.push(format!("CASE WHEN {ready} THEN EXISTS(SELECT 1 FROM work_addressed_routes route JOIN json_each(?) recipient ON recipient.value=route.recipient WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.version_start=nodes.version_start) ELSE {fallback} END"));
+        let recipients_json = serde_json::to_string(&recipients).expect("recipients");
+        read.params
+            .insert(read.params.len() - 2, Value::Text(recipients_json));
+        Box::pin(row_stream(
+            self.conn.clone(),
+            read,
+            row_to_node_id,
+            STREAM_CHUNK_ROWS,
+        ))
+    }
+
+    fn work_addressed_read(scope: Scope, at: Snapshot, recipients: Vec<String>) -> KeysetRead {
         let mut read = node_keyset_read(
             &NodeQuery {
                 scope: Some(scope),
@@ -510,12 +539,7 @@ impl SqliteStorage {
         let recipients = serde_json::to_string(&recipients).expect("string recipients");
         read.params.push(Value::Text(recipients.clone()));
         read.params.push(Value::Text(recipients));
-        Box::pin(row_stream(
-            self.conn.clone(),
-            read,
-            row_to_node_id,
-            STREAM_CHUNK_ROWS,
-        ))
+        read
     }
 
     /// Reads removal records without hydrating a card's discussion bodies.
@@ -528,6 +552,30 @@ impl SqliteStorage {
         card: &NodeId,
         at: Snapshot,
     ) -> Result<Vec<Vec<String>>, SqliteError> {
+        let (sql, params) = Self::work_recipient_removals_query(scope, card, at);
+        self.conn
+            .with_read(move |conn| {
+                let mut statement = conn.prepare(&sql)?;
+                let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+                let mut removals = Vec::new();
+                while let Some(row) = rows.next()? {
+                    if let Some(json) = crate::text::blob_text(row, 0, "removed recipients")? {
+                        let removed: Vec<String> = serde_json::from_str(&json)?;
+                        if !removed.is_empty() {
+                            removals.push(removed);
+                        }
+                    }
+                }
+                Ok(removals)
+            })
+            .await
+    }
+
+    fn work_recipient_removals_query(
+        scope: &Scope,
+        card: &NodeId,
+        at: Snapshot,
+    ) -> (String, Vec<Value>) {
         let (nodes, mut params) = node_predicates(&NodeQuery {
             scope: Some(scope.clone()),
             snapshot: Some(SnapshotPredicate::At(at)),
@@ -557,22 +605,7 @@ impl SqliteStorage {
             nodes.join(" AND "), edges.join(" AND ")
         );
         params.push(Value::Text(card.to_string()));
-        self.conn
-            .with_read(move |conn| {
-                let mut statement = conn.prepare(&sql)?;
-                let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
-                let mut removals = Vec::new();
-                while let Some(row) = rows.next()? {
-                    if let Some(json) = crate::text::blob_text(row, 0, "removed recipients")? {
-                        let removed: Vec<String> = serde_json::from_str(&json)?;
-                        if !removed.is_empty() {
-                            removals.push(removed);
-                        }
-                    }
-                }
-                Ok(removals)
-            })
-            .await
+        (sql, params)
     }
 
     /// Reads board ordering fields without mapping unrelated discussion payloads.
@@ -584,11 +617,25 @@ impl SqliteStorage {
         scope: &Scope,
         at: Snapshot,
     ) -> Result<Vec<hylla_storage::WorkCardFacts>, SqliteError> {
-        let (sql, params) = Self::work_card_facts_query(scope, at);
+        let (sql, params) = Self::work_card_facts_query_with_metadata(
+            scope,
+            at,
+            self.work_projection_schema
+                .load(std::sync::atomic::Ordering::Acquire),
+        );
         self.read_card_facts(sql, params).await
     }
 
+    #[cfg(test)]
     fn work_card_facts_query(scope: &Scope, at: Snapshot) -> (String, Vec<Value>) {
+        Self::work_card_facts_query_with_metadata(scope, at, false)
+    }
+
+    fn work_card_facts_query_with_metadata(
+        scope: &Scope,
+        at: Snapshot,
+        metadata: bool,
+    ) -> (String, Vec<Value>) {
         let (node_clauses, mut params) = node_predicates(&NodeQuery {
             scope: Some(scope.clone()),
             snapshot: Some(SnapshotPredicate::At(at)),
@@ -610,7 +657,9 @@ impl SqliteStorage {
             Value::Integer(Snapshot::SCALE),
         ]);
         let sql = format!(
-            "WITH n AS (SELECT rowid AS stored_row, node_id, kind, version_start FROM nodes WHERE {}),
+            "WITH cards AS (SELECT nodes.rowid AS stored_row, nodes.name,
+                 {COMPACT_CARD_CONTENT} AS content FROM nodes WHERE kind='work.card'),
+             n AS (SELECT rowid AS stored_row, node_id, kind, version_start FROM nodes WHERE {}),
              e AS MATERIALIZED (SELECT from_id, to_id, relation_kind FROM edges WHERE {}),
              activity AS (
                  SELECT e.to_id AS card, n.version_start AS stamp, n.node_id IS NULL AS missing
@@ -634,11 +683,16 @@ impl SqliteStorage {
                  CASE WHEN json_extract(card.content, '$.column') IS NULL
                      AND EXISTS (SELECT 1 FROM e WHERE e.from_id = n.node_id AND e.relation_kind = 'step_of')
                      THEN json_type(card.content, '$.body') END
-             FROM n JOIN nodes card ON card.rowid = n.stored_row
+             FROM n JOIN cards card ON card.stored_row = n.stored_row
              JOIN firsts ON firsts.node_id = n.node_id
              LEFT JOIN grouped ON grouped.card = n.node_id WHERE n.kind = 'work.card' ORDER BY n.node_id",
             node_clauses.join(" AND "), edge_clauses.join(" AND ")
         );
+        let sql = if metadata {
+            sql
+        } else {
+            sql.replace(COMPACT_CARD_CONTENT, "nodes.content")
+        };
         (sql, params)
     }
 
@@ -790,13 +844,19 @@ impl SqliteStorage {
                 snapshot: Some(SnapshotPredicate::At(at)),
                 ..Default::default()
             },
-            "scope_kind, artifact_id, branch, node_id, CAST(kind AS BLOB), CAST(name AS BLOB), locator_json, version_start, version_end, enrichment_json, CAST(CASE WHEN json_valid(content) AND json_type(content, '$.body') = 'text' THEN json_set(content, '$.body', '') ELSE content END AS BLOB), veracity, embedding_rejected, external_calls_json, split_label_json, structural_only",
+            "scope_kind, artifact_id, branch, node_id, CAST(kind AS BLOB), CAST(name AS BLOB), locator_json, version_start, version_end, enrichment_json, CAST(CASE WHEN EXISTS(SELECT 1 FROM work_addressed_projection_state state WHERE state.scope_kind=nodes.scope_kind AND state.artifact_id=nodes.artifact_id AND state.branch=nodes.branch AND state.validated_generation=state.generation) THEN (SELECT validation_content FROM work_addressed_versions route WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.version_start=nodes.version_start) WHEN json_valid(content) AND json_type(content, '$.body') = 'text' THEN json_set(content, '$.body', '') ELSE content END AS BLOB), veracity, embedding_rejected, external_calls_json, split_label_json, structural_only",
         );
         read.clauses
             .push("node_id IN (SELECT value FROM json_each(?))".into());
         read.params.push(Value::Text(
             serde_json::to_string(ids).expect("node identities"),
         ));
+        if !self
+            .work_projection_schema
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            read.projection = "scope_kind, artifact_id, branch, node_id, CAST(kind AS BLOB), CAST(name AS BLOB), locator_json, version_start, version_end, enrichment_json, CAST(CASE WHEN json_valid(content) AND json_type(content, '$.body') = 'text' THEN json_set(content, '$.body', '') ELSE content END AS BLOB), veracity, embedding_rejected, external_calls_json, split_label_json, structural_only";
+        }
         Box::pin(row_stream(
             self.conn.clone(),
             read,
@@ -824,6 +884,52 @@ impl SqliteStorage {
             row_to_edge,
             STREAM_CHUNK_ROWS,
         ))
+    }
+
+    /// Receipt payload validity belongs to the Work decoder, including foreign owners.
+    pub fn work_receipt_edges_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        recipients: &[String],
+        at: Snapshot,
+    ) -> BoxStream<'static, Result<Edge, SqliteError>> {
+        if ids.is_empty() {
+            return Box::pin(futures::stream::empty());
+        }
+        let read = Self::work_receipt_edge_read(scope, ids, recipients, at);
+        Box::pin(row_stream(
+            self.conn.clone(),
+            read,
+            row_to_edge,
+            STREAM_CHUNK_ROWS,
+        ))
+    }
+
+    fn work_receipt_edge_read(
+        scope: &Scope,
+        ids: &[NodeId],
+        recipients: &[String],
+        at: Snapshot,
+    ) -> KeysetRead {
+        let mut read = bulk_edge_keyset_read(scope, ids, true, &["receipt_of".into()], at);
+        let (mut clauses, params) = node_predicates(&NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::At(at)),
+            ..Default::default()
+        });
+        clauses.push("nodes.node_id = edges.from_id".into());
+        clauses.push("((nodes.kind != 'work.receipt' AND CASE WHEN json_valid(nodes.content) THEN json_type(nodes.content, '$.receipt') IS NULL OR json_type(nodes.content, '$.receipt') = 'null' ELSE 1 END) OR EXISTS (SELECT 1 FROM work_receipt_routes route JOIN json_each(?) recipient ON recipient.value = route.recipient WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.version_start=nodes.version_start))".into());
+        // Readiness and source rows are checked in the same statement snapshot.
+        read.clauses.push(format!(
+            "(NOT EXISTS (SELECT 1 FROM work_receipt_projection_state state WHERE state.scope_kind=edges.scope_kind AND state.artifact_id=edges.artifact_id AND state.branch=edges.branch AND state.validated_generation=state.generation) OR EXISTS (SELECT 1 FROM nodes WHERE {}))",
+            clauses.join(" AND ")
+        ));
+        read.params.extend(params);
+        read.params.push(Value::Text(
+            serde_json::to_string(recipients).expect("recipients"),
+        ));
+        read
     }
 
     /// [`SqliteStorage::nodes`] fetching `chunk_rows` rows per statement.
@@ -910,7 +1016,7 @@ impl SqliteStorage {
             .map(|cursor| ResumeKey::decode(cursor, kind, &read.keys))
             .transpose()?;
         let fetch_limit = i64::from(limit.get()) + 1;
-        let (sql, params) = read.chunk_sql(after.as_ref().map(ResumeKey::values), fetch_limit);
+        let (sql, params) = read.chunk_sql(after.as_ref().map(ResumeKey::values), fetch_limit)?;
 
         let items = self
             .conn
@@ -1033,11 +1139,32 @@ struct KeysetRead {
 impl KeysetRead {
     /// One chunk's statement. The key columns follow the projection, so a
     /// decoder reading the projection by position never sees them.
-    fn chunk_sql(&self, after: Option<&[Value]>, limit: i64) -> (String, Vec<Value>) {
+    fn chunk_sql(
+        &self,
+        after: Option<&[Value]>,
+        limit: i64,
+    ) -> Result<(String, Vec<Value>), SqliteError> {
         let mut clauses = self.clauses.clone();
         let mut params = self.params.clone();
         let keys = self.keys.join(", ");
         if let Some(after) = after {
+            // Prune consumed identities before SQLite seeks each member of a bulk IN set.
+            let endpoint = self.keys[0];
+            let bulk_clause = format!("{endpoint} IN (SELECT value FROM json_each(?))");
+            if let Some(index) = clauses.iter().position(|clause| clause == &bulk_clause) {
+                let parameter = clauses[..index]
+                    .iter()
+                    .map(|clause| clause.matches('?').count())
+                    .sum::<usize>();
+                if let (Some(Value::Text(json)), Value::Text(cursor)) =
+                    (params.get_mut(parameter), &after[0])
+                {
+                    let mut ids: Vec<String> = serde_json::from_str(json)?;
+                    // One identity can span chunks when the cursor also contains a version.
+                    ids.retain(|id| id >= cursor);
+                    *json = serde_json::to_string(&ids)?;
+                }
+            }
             let marks = vec!["?"; after.len()].join(", ");
             clauses.push(format!("({keys}) > ({marks})"));
             params.extend(after.iter().cloned());
@@ -1049,7 +1176,7 @@ impl KeysetRead {
             .collect::<Vec<_>>()
             .join(", ");
         params.push(Value::Integer(limit));
-        (
+        Ok((
             format!(
                 "SELECT {}, {keys} FROM {} {} ORDER BY {order} LIMIT ?",
                 self.projection,
@@ -1057,7 +1184,7 @@ impl KeysetRead {
                 where_clause(&clauses)
             ),
             params,
-        )
+        ))
     }
 }
 
@@ -1123,7 +1250,9 @@ struct ChunkedStream<T> {
 
 impl<T: Send + 'static> ChunkedStream<T> {
     async fn fetch_chunk(&mut self) -> Result<(), SqliteError> {
-        let (sql, params) = self.read.chunk_sql(self.after.as_deref(), self.chunk_rows);
+        let (sql, params) = self
+            .read
+            .chunk_sql(self.after.as_deref(), self.chunk_rows)?;
         #[cfg(test)]
         record_issued_statement(&sql);
         let decode = Arc::clone(&self.decode);
@@ -2037,6 +2166,120 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn card_facts_profile_body_size_with_exact_membership() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        for body in ["short".to_owned(), "board fixture content ".repeat(4800)] {
+            let storage = store().await;
+            let mut expected = Vec::new();
+            let mut nodes = Vec::new();
+            for index in 0..2400 {
+                let mut node =
+                    make_node(&artifact, &format!("fact-profile-{index:05}"), at.value());
+                node.core.kind = "work.card".into();
+                node.core.content=Some(serde_json::json!({"body":body,"column":"todo","archived":false,"pinned":false}).to_string());
+                expected.push(node.core.id.clone());
+                nodes.push(node);
+            }
+            apply(&storage, make_changeset(scope.clone(), nodes)).await;
+            let (sql, params) = SqliteStorage::work_card_facts_query(&scope, at);
+            storage
+                .conn
+                .with_read(move |conn| {
+                    let plan = conn
+                        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+                        .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                            row.get::<_, String>(3)
+                        })?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let started = std::time::Instant::now();
+                    let mut statement = conn.prepare(&sql)?;
+                    let actual = statement
+                        .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                            row.get::<_, String>(0)
+                        })?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    assert_eq!(
+                        actual,
+                        expected.iter().map(ToString::to_string).collect::<Vec<_>>()
+                    );
+                    eprintln!(
+                        "card facts profile body_bytes={} elapsed_ms={} vm_steps={} plan={plan:?}",
+                        body.len(),
+                        started.elapsed().as_millis(),
+                        statement.get_status(rusqlite::StatementStatus::VmStep)
+                    );
+                    Ok(())
+                })
+                .await
+                .expect("facts profile");
+        }
+    }
+
+    #[tokio::test]
+    async fn addressed_query_profiles_large_bodies_with_exact_membership() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        for body in ["short".to_owned(), "board fixture content ".repeat(4_800)] {
+            let storage = store().await;
+            let mut nodes = Vec::new();
+            let mut expected = Vec::new();
+            for index in 0..4_800 {
+                let mut node = make_node(
+                    &artifact,
+                    &format!("addressed-profile-{index:05}"),
+                    at.value(),
+                );
+                node.core.kind = if index % 2 == 0 {
+                    "work.card"
+                } else {
+                    "work.comment"
+                }
+                .into();
+                let recipient = if index < 600 && index % 2 == 1 {
+                    "reader"
+                } else {
+                    "other"
+                };
+                node.core.content = Some(
+                    serde_json::json!({"author":"developer", "body":body, "to":[recipient]})
+                        .to_string(),
+                );
+                if recipient == "reader" {
+                    expected.push(node.core.id.clone());
+                }
+                nodes.push(node);
+            }
+            apply(&storage, make_changeset(scope.clone(), nodes)).await;
+            let read = SqliteStorage::work_addressed_read(scope.clone(), at, vec!["reader".into()]);
+            storage.conn.with_read(move |conn| {
+            let (sql, params) = read.chunk_sql(None, 256)?;
+            let plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?.query_map(rusqlite::params_from_iter(params.iter()), |row| row.get::<_, String>(3))?.collect::<Result<Vec<_>, _>>()?;
+            let started = std::time::Instant::now();
+            let mut after = None;
+            let mut actual = Vec::new();
+            let mut steps = 0;
+            loop {
+                let (sql, params) = read.chunk_sql(after.as_deref(), 256)?;
+                let mut statement = conn.prepare(&sql)?;
+                let chunk = statement.query_map(rusqlite::params_from_iter(params.iter()), |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+                steps += statement.get_status(rusqlite::StatementStatus::VmStep);
+                if let Some(last) = chunk.last() { after = Some(vec![Value::Text(last.clone())]); }
+                let done = chunk.len() < 256;
+                actual.extend(chunk);
+                if done { break; }
+            }
+            let elapsed = started.elapsed();
+            assert_eq!(actual, expected.iter().map(ToString::to_string).collect::<Vec<_>>());
+            eprintln!("addressed profile rows=4800 body_bytes={} selected={} elapsed_ms={} vm_steps={steps} plan={plan:?}", body.len(), actual.len(), elapsed.as_millis());
+            Ok(())
+        }).await.expect("profile production query");
+        }
+    }
+
+    #[tokio::test]
     async fn addressed_ids_keep_alias_and_provenance_without_payload_mapping() {
         use futures::TryStreamExt;
 
@@ -2079,6 +2322,22 @@ mod tests {
             .apply(make_changeset(scope.clone(), nodes))
             .await
             .expect("fixture");
+        let mut excluded_kind = make_node(&artifact, "addressed-receipt", at.value());
+        excluded_kind.core.kind = "work.receipt".into();
+        excluded_kind.core.content =
+            Some(serde_json::json!({"author": "developer", "to": ["old-name"]}).to_string());
+        apply(&storage, make_changeset(scope.clone(), vec![excluded_kind])).await;
+        let mut foreign = artifact.clone();
+        foreign.branch = "addressed-foreign".into();
+        let mut foreign_node = make_node(&foreign, "addressed-foreign", at.value());
+        foreign_node.core.kind = "work.comment".into();
+        foreign_node.core.content =
+            Some(serde_json::json!({"author": "developer", "to": ["old-name"]}).to_string());
+        apply(
+            &storage,
+            make_changeset(Scope::Artifact(foreign), vec![foreign_node]),
+        )
+        .await;
         expected.sort();
         let before = storage.reader_payload_row_count();
         let mut actual: Vec<NodeId> = storage
@@ -2114,6 +2373,694 @@ mod tests {
             .expect("current recipients");
         assert_eq!(old.len(), 1);
         assert!(current.is_empty());
+    }
+
+    #[tokio::test]
+    async fn validated_addressed_routes_do_not_reuse_earlier_recipients() {
+        use futures::TryStreamExt;
+        use hylla_storage::WorkAddressedRoute;
+        let storage = store().await;
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut routes = Vec::new();
+        let mut id = None;
+        for (version, recipient) in [(1, "earlier"), (2, "later")] {
+            let pin = Snapshot::committed(version).expect("pin");
+            let mut node = make_node(&artifact, "recipient-revision", pin.value());
+            node.core.kind = "work.comment".into();
+            let content = serde_json::json!({"author":"writer","to":[recipient]}).to_string();
+            node.core.content = Some(content.clone());
+            id = Some(node.core.id.clone());
+            routes.push(WorkAddressedRoute {
+                node_id: node.core.id.clone(),
+                version_start: pin,
+                validation_content: content,
+                recipients: vec![recipient.into()],
+            });
+            apply(&storage, make_changeset(scope.clone(), vec![node])).await;
+        }
+        let state = storage
+            .work_addressed_projection_state(&scope)
+            .await
+            .expect("state");
+        assert!(
+            storage
+                .publish_work_addressed_routes(&scope, state.generation, &routes)
+                .await
+                .expect("publish")
+        );
+        for (version, recipient, included) in [
+            (1, "earlier", true),
+            (1, "later", false),
+            (2, "earlier", false),
+            (2, "later", true),
+        ] {
+            let actual: Vec<NodeId> = storage
+                .work_addressed_ids(
+                    scope.clone(),
+                    Snapshot::committed(version).expect("pin"),
+                    vec![recipient.into()],
+                )
+                .try_collect()
+                .await
+                .expect("routes");
+            assert_eq!(
+                actual,
+                if included {
+                    vec![id.clone().expect("id")]
+                } else {
+                    vec![]
+                },
+                "version {version}, recipient {recipient}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn card_facts_ignore_stale_metadata_until_projection_is_ready() {
+        use hylla_storage::WorkAddressedRoute;
+        let storage = store().await;
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let pin = Snapshot::committed(1).expect("pin");
+        let mut node = make_node(&artifact, "stale-card-facts", pin.value());
+        node.core.kind = "work.card".into();
+        node.core.content = Some(serde_json::json!({"column":"actual","pinned":false}).to_string());
+        apply(&storage, make_changeset(scope.clone(), vec![node.clone()])).await;
+        let state = storage
+            .work_addressed_projection_state(&scope)
+            .await
+            .expect("state");
+        assert!(
+            storage
+                .publish_work_addressed_routes(
+                    &scope,
+                    state.generation,
+                    &[WorkAddressedRoute {
+                        node_id: node.core.id,
+                        version_start: pin,
+                        validation_content: serde_json::json!({"column":"stale","pinned":true})
+                            .to_string(),
+                        recipients: vec![],
+                    }]
+                )
+                .await
+                .expect("publish stale fixture")
+        );
+        let ready = storage
+            .work_card_facts(&scope, pin)
+            .await
+            .expect("ready facts");
+        assert_eq!(ready[0].column.as_deref(), Some("stale"));
+        storage
+            .conn
+            .execute_batch("UPDATE work_addressed_projection_state SET validated_generation=NULL;")
+            .await
+            .expect("invalidate projection");
+        let fallback = storage
+            .work_card_facts(&scope, pin)
+            .await
+            .expect("fallback facts");
+        assert_eq!(fallback[0].column.as_deref(), Some("actual"));
+        assert!(!fallback[0].pinned);
+    }
+
+    #[test]
+    fn bulk_cursor_rejects_malformed_identity_json() {
+        let read = KeysetRead {
+            projection: NODE_COLUMNS,
+            table: "nodes",
+            clauses: vec!["node_id IN (SELECT value FROM json_each(?))".into()],
+            params: vec![Value::Text("{".into())],
+            keys: vec!["node_id", "version_start"],
+        };
+        assert!(matches!(
+            read.chunk_sql(Some(&[Value::Text("cursor".into()), Value::Integer(1)]), 8),
+            Err(SqliteError::Json(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn bulk_node_cursor_keeps_later_windows_of_the_same_identity() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let first = Snapshot::committed(1).expect("first");
+        let second = Snapshot::committed(2).expect("second");
+        let node = make_node(&artifact, "multi-window", first.value());
+        let id = node.core.id.clone();
+        apply(&storage, make_changeset(scope.clone(), vec![node])).await;
+        apply(
+            &storage,
+            make_changeset(
+                scope.clone(),
+                vec![make_node(&artifact, "multi-window", second.value())],
+            ),
+        )
+        .await;
+        let mut read = node_keyset_read(
+            &NodeQuery {
+                scope: Some(scope),
+                snapshot: Some(SnapshotPredicate::AtOrAfter(first)),
+                ..Default::default()
+            },
+            NODE_COLUMNS,
+        );
+        read.clauses
+            .push("node_id IN (SELECT value FROM json_each(?))".into());
+        read.params.push(Value::Text(
+            serde_json::to_string(std::slice::from_ref(&id)).expect("ids"),
+        ));
+        let (sql, params) = read
+            .chunk_sql(
+                Some(&[Value::Text(id.to_string()), Value::Integer(first.value())]),
+                1,
+            )
+            .expect("chunk SQL");
+        let rows = storage
+            .conn
+            .with_read(move |conn| {
+                let mut statement = conn.prepare(&sql)?;
+                let mut cursor = statement.query(rusqlite::params_from_iter(params.iter()))?;
+                let mut rows = Vec::new();
+                while let Some(row) = cursor.next()? {
+                    rows.push(row_to_node(row)?);
+                }
+                Ok(rows)
+            })
+            .await
+            .expect("next window");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].core.id, id);
+        assert_eq!(rows[0].version.version_start, second);
+    }
+
+    #[tokio::test]
+    async fn compact_bulk_reads_keep_scope_pin_and_edge_kind() {
+        use futures::TryStreamExt;
+
+        let storage = store().await;
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let later = Snapshot::committed(2).expect("later");
+        let mut foreign = artifact.clone();
+        foreign.branch = "compact-foreign".into();
+        let foreign_scope = Scope::Artifact(foreign.clone());
+        let foreign_node = make_node(&foreign, "foreign", at.value());
+        let foreign_id = foreign_node.core.id.clone();
+        apply(
+            &storage,
+            make_changeset(foreign_scope.clone(), vec![foreign_node]),
+        )
+        .await;
+        let mut local = make_node(&artifact, "local", at.value());
+        local.core.content = Some(serde_json::json!({"body": "old"}).to_string());
+        let local_id = local.core.id.clone();
+        apply(&storage, make_changeset(scope.clone(), vec![local])).await;
+        let mut revised = make_node(&artifact, "local", later.value());
+        revised.core.content = Some(serde_json::json!({"body": "new"}).to_string());
+        apply(&storage, make_changeset(scope.clone(), vec![revised])).await;
+        let ids = vec![local_id.clone(), foreign_id];
+        let full: Vec<_> = storage
+            .nodes_by_ids_at(&scope, &ids, at)
+            .try_collect()
+            .await
+            .expect("full nodes");
+        let compact: Vec<_> = storage
+            .work_validation_nodes_at(&scope, &ids, at)
+            .try_collect()
+            .await
+            .expect("validation nodes");
+        assert_eq!(full.len(), 1);
+        assert_eq!(compact.len(), 1);
+        assert_eq!(full[0].core.id, local_id);
+        assert_eq!(compact[0].core.id, local_id);
+        assert_eq!(compact[0].version.version_start, at);
+        assert_eq!(full[0].version.version_start, at);
+
+        let mut sources = Vec::new();
+        let mut edges = Vec::new();
+        for key in ["scope-receipt", "pin-receipt"] {
+            let mut node = make_node(&artifact, key, at.value());
+            node.core.kind = "work.receipt".into();
+            node.core.content = Some("{}".into());
+            sources.push(node);
+            let mut edge = edge_between(&artifact, key, "local", at.value());
+            edge.relation_kind = Some("receipt_of".into());
+            edges.push(edge);
+        }
+        let mut unrelated = edge_between(&artifact, "scope-receipt", "local", at.value());
+        unrelated.relation_kind = Some("on".into());
+        edges.push(unrelated);
+        let foreign_id = make_node(&foreign, "scope-receipt", at.value()).core.id;
+        sources[0].core.id = foreign_id.clone();
+        sources[0].core.scope = foreign_scope.clone();
+        edges[0].from = foreign_id.clone();
+        edges[2].from = foreign_id;
+        let mut changes = make_changeset(scope.clone(), vec![sources[1].clone()]);
+        changes.edges = edges;
+        apply(&storage, changes).await;
+        let foreign_owner =
+            serde_json::json!({"author": "someone-else", "receipt": {"to": "someone-else"}})
+                .to_string();
+        let mut foreign_receipt = sources[0].clone();
+        foreign_receipt.core.scope = foreign_scope.clone();
+        foreign_receipt.core.content = Some(foreign_owner.clone());
+        apply(
+            &storage,
+            make_changeset(foreign_scope, vec![foreign_receipt]),
+        )
+        .await;
+        let mut later_receipt = make_node(&artifact, "pin-receipt", later.value());
+        later_receipt.core.kind = "work.receipt".into();
+        later_receipt.core.content = Some(foreign_owner);
+        apply(&storage, make_changeset(scope.clone(), vec![later_receipt])).await;
+        let receipts: Vec<_> = storage
+            .work_receipt_edges_at(
+                &scope,
+                std::slice::from_ref(&local_id),
+                &["reader".into()],
+                at,
+            )
+            .try_collect()
+            .await
+            .expect("receipt edges");
+        let mut actual: Vec<_> = receipts.into_iter().map(|edge| edge.from).collect();
+        let mut expected: Vec<_> = sources.into_iter().map(|node| node.core.id).collect();
+        actual.sort();
+        expected.sort();
+        assert_eq!(actual, expected);
+        let selected: Vec<_> = storage
+            .edges_by_ids_at(&scope, &[local_id], true, &["on".into()], at)
+            .try_collect()
+            .await
+            .expect("kind-filtered edges");
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].relation_kind.as_deref(), Some("on"));
+    }
+
+    #[tokio::test]
+    async fn validated_receipt_source_routes_keep_historical_pin() {
+        use futures::TryStreamExt;
+        let storage = store().await;
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let later = Snapshot::committed(2).expect("later");
+        let target = make_node(&artifact, "source-history-target", at.value());
+        let target_id = target.core.id.clone();
+        let mut source = make_node(&artifact, "source-history", at.value());
+        source.core.kind = "work.receipt".into();
+        let source_id = source.core.id.clone();
+        let mut edge = edge_between(
+            &artifact,
+            "source-history",
+            "source-history-target",
+            at.value(),
+        );
+        edge.relation_kind = Some("receipt_of".into());
+        let mut changes = make_changeset(scope.clone(), vec![target, source.clone()]);
+        changes.edges.push(edge);
+        apply(&storage, changes).await;
+        source.version = hylla_model::SnapshotWindow::open(later);
+        apply(&storage, make_changeset(scope.clone(), vec![source])).await;
+        let generation = storage
+            .work_receipt_projection_state(&scope)
+            .await
+            .expect("state")
+            .generation;
+        assert!(
+            storage
+                .publish_work_receipt_routes(
+                    &scope,
+                    generation,
+                    &[
+                        hylla_storage::WorkReceiptRoute {
+                            node_id: source_id.clone(),
+                            version_start: at,
+                            recipient: "old-reader".into()
+                        },
+                        hylla_storage::WorkReceiptRoute {
+                            node_id: source_id.clone(),
+                            version_start: later,
+                            recipient: "new-reader".into()
+                        },
+                    ]
+                )
+                .await
+                .expect("publish")
+        );
+        for (pin, recipient, expected) in [
+            (at, "old-reader", true),
+            (at, "new-reader", false),
+            (later, "old-reader", false),
+            (later, "new-reader", true),
+        ] {
+            let found: Vec<_> = storage
+                .work_receipt_edges_at(
+                    &scope,
+                    std::slice::from_ref(&target_id),
+                    &[recipient.into()],
+                    pin,
+                )
+                .try_collect()
+                .await
+                .expect("edges");
+            assert_eq!(found.len(), usize::from(expected), "{pin:?} {recipient}");
+        }
+    }
+
+    #[tokio::test]
+    async fn validated_receipt_routes_keep_scope_and_edge_pin() {
+        use futures::TryStreamExt;
+        let storage = store().await;
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let other = Scope::Artifact(
+            ArtifactRef::new(artifact.artifact_id.clone(), "route-other").expect("other"),
+        );
+        let at = Snapshot::committed(1).expect("pin");
+        let later = Snapshot::committed(2).expect("later");
+        let target = make_node(&artifact, "route-pin-target", at.value());
+        let target_id = target.core.id.clone();
+        let mut source = make_node(&artifact, "route-pin-source", at.value());
+        source.core.kind = "work.receipt".into();
+        let source_id = source.core.id.clone();
+        let mut edge = edge_between(
+            &artifact,
+            "route-pin-source",
+            "route-pin-target",
+            later.value(),
+        );
+        edge.relation_kind = Some("receipt_of".into());
+        let mut changes = make_changeset(scope.clone(), vec![target, source]);
+        changes.edges.push(edge);
+        apply(&storage, changes).await;
+        let generation = storage
+            .work_receipt_projection_state(&scope)
+            .await
+            .expect("state")
+            .generation;
+        let route = hylla_storage::WorkReceiptRoute {
+            node_id: source_id.clone(),
+            version_start: at,
+            recipient: "reader".into(),
+        };
+        storage
+            .publish_work_receipt_routes(&scope, generation, std::slice::from_ref(&route))
+            .await
+            .expect("ready");
+        for (pin, expected) in [(at, vec![]), (later, vec![source_id.clone()])] {
+            let edges: Vec<_> = storage
+                .work_receipt_edges_at(
+                    &scope,
+                    std::slice::from_ref(&target_id),
+                    &["reader".into()],
+                    pin,
+                )
+                .try_collect()
+                .await
+                .expect("pinned edges");
+            assert_eq!(
+                edges.into_iter().map(|edge| edge.from).collect::<Vec<_>>(),
+                expected
+            );
+        }
+        let alien = Scope::Artifact(
+            ArtifactRef::new("route-alien", artifact.branch.clone()).expect("alien"),
+        );
+        let moved_id = source_id.to_string();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                conn.execute(
+                    "UPDATE nodes SET artifact_id='route-alien' WHERE node_id=?",
+                    [&moved_id],
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("foreign artifact source");
+        let generation = storage
+            .work_receipt_projection_state(&scope)
+            .await
+            .expect("invalidated artifact")
+            .generation;
+        let alien_generation = storage
+            .work_receipt_projection_state(&alien)
+            .await
+            .expect("alien state")
+            .generation;
+        storage
+            .publish_work_receipt_routes(&scope, generation, std::slice::from_ref(&route))
+            .await
+            .expect("local route");
+        storage
+            .publish_work_receipt_routes(&alien, alien_generation, std::slice::from_ref(&route))
+            .await
+            .expect("alien route");
+        let edges: Vec<_> = storage
+            .work_receipt_edges_at(
+                &scope,
+                std::slice::from_ref(&target_id),
+                &["reader".into()],
+                later,
+            )
+            .try_collect()
+            .await
+            .expect("source artifact");
+        assert!(
+            edges.is_empty(),
+            "another artifact's source cannot validate a local edge"
+        );
+        let moved_id = source_id.to_string();
+        let original_artifact = artifact.artifact_id.to_string();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                conn.execute(
+                    "UPDATE nodes SET artifact_id=? WHERE node_id=?",
+                    [&original_artifact, &moved_id],
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("restore source artifact");
+        let moved_id = source_id.to_string();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                conn.execute(
+                    "UPDATE nodes SET branch='route-other' WHERE node_id=?",
+                    [&moved_id],
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("foreign source version");
+        let generation = storage
+            .work_receipt_projection_state(&scope)
+            .await
+            .expect("invalidated")
+            .generation;
+        storage
+            .publish_work_receipt_routes(&scope, generation, std::slice::from_ref(&route))
+            .await
+            .expect("local route");
+        let foreign_generation = storage
+            .work_receipt_projection_state(&other)
+            .await
+            .expect("foreign state")
+            .generation;
+        storage
+            .publish_work_receipt_routes(&other, foreign_generation, std::slice::from_ref(&route))
+            .await
+            .expect("foreign route");
+        let edges: Vec<_> = storage
+            .work_receipt_edges_at(
+                &scope,
+                std::slice::from_ref(&target_id),
+                &["reader".into()],
+                later,
+            )
+            .try_collect()
+            .await
+            .expect("source scope");
+        assert!(
+            edges.is_empty(),
+            "a foreign source node cannot validate a local edge"
+        );
+        let moved_id = source_id.to_string();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                conn.execute(
+                    "UPDATE nodes SET branch=? WHERE node_id=?",
+                    [artifact.branch.as_str(), moved_id.as_str()],
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("restore source scope");
+        let generation = storage
+            .work_receipt_projection_state(&scope)
+            .await
+            .expect("restored state")
+            .generation;
+        let foreign_generation = storage
+            .work_receipt_projection_state(&other)
+            .await
+            .expect("foreign state")
+            .generation;
+        storage
+            .publish_work_receipt_routes(&scope, generation, &[])
+            .await
+            .expect("empty local routes");
+        storage
+            .publish_work_receipt_routes(&other, foreign_generation, &[route])
+            .await
+            .expect("foreign routes");
+        let edges: Vec<_> = storage
+            .work_receipt_edges_at(
+                &scope,
+                std::slice::from_ref(&target_id),
+                &["reader".into()],
+                later,
+            )
+            .try_collect()
+            .await
+            .expect("scope isolated");
+        assert!(
+            edges.is_empty(),
+            "another branch's route cannot authorize this receipt"
+        );
+        storage.conn.with_conn(|conn| {
+            conn.execute("UPDATE work_receipt_projection_state SET validated_generation=NULL WHERE branch != 'route-other'", [])?;
+            Ok(())
+        }).await.expect("incomplete local state");
+        let edges: Vec<_> = storage
+            .work_receipt_edges_at(&scope, &[target_id], &["reader".into()], later)
+            .try_collect()
+            .await
+            .expect("fallback");
+        assert_eq!(
+            edges.into_iter().map(|edge| edge.from).collect::<Vec<_>>(),
+            vec![source_id],
+            "foreign readiness cannot suppress local fallback"
+        );
+    }
+
+    #[tokio::test]
+    async fn validated_receipt_route_query_has_bounded_statement_work() {
+        let storage = store().await;
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let target = make_node(&artifact, "route-target", at.value());
+        let id = target.core.id.clone();
+        let mut nodes = vec![target];
+        let mut edges = Vec::new();
+        let mut routes = Vec::new();
+        let mut wanted = None;
+        for index in 0..4096 {
+            let key = format!("route-{index:05}");
+            let mut node = make_node(&artifact, &key, at.value());
+            node.core.kind = "work.receipt".into();
+            let mut edge = edge_between(&artifact, &key, "route-target", at.value());
+            edge.relation_kind = Some("receipt_of".into());
+            if index == 2048 {
+                wanted = Some(node.core.id.clone());
+            }
+            routes.push(hylla_storage::WorkReceiptRoute {
+                node_id: node.core.id.clone(),
+                version_start: at,
+                recipient: if index == 2048 {
+                    "reader".into()
+                } else {
+                    format!("foreign-{index}")
+                },
+            });
+            nodes.push(node);
+            edges.push(edge);
+        }
+        let mut changes = make_changeset(scope.clone(), nodes);
+        changes.edges = edges;
+        apply(&storage, changes).await;
+        let generation = storage
+            .work_receipt_projection_state(&scope)
+            .await
+            .expect("state")
+            .generation;
+        assert!(
+            storage
+                .publish_work_receipt_routes(&scope, generation, &routes)
+                .await
+                .expect("validated fixture routes")
+        );
+        let read = SqliteStorage::work_receipt_edge_read(&scope, &[id], &["reader".into()], at);
+        let (sql, params) = read.chunk_sql(None, 256).expect("chunk SQL");
+        let (plan, selected, steps, elapsed) = storage
+            .conn
+            .with_read(move |conn| {
+                let plan = conn
+                    .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+                    .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                        row.get::<_, String>(3)
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                let started = std::time::Instant::now();
+                let mut statement = conn.prepare(&sql)?;
+                let mut selected = Vec::new();
+                {
+                    let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+                    while let Some(row) = rows.next()? {
+                        selected.push(row_to_edge(row)?.from);
+                    }
+                }
+                Ok((
+                    plan,
+                    selected,
+                    statement.get_status(rusqlite::StatementStatus::VmStep),
+                    started.elapsed(),
+                ))
+            })
+            .await
+            .expect("production route query");
+        assert_eq!(selected, vec![wanted.expect("selected receipt")]);
+        eprintln!(
+            "receipt route receipts=4096 selected=1 vm_steps={steps} query_prepare_drain={elapsed:?} plan={plan:?}"
+        );
+        assert!(
+            plan.iter()
+                .any(|step| step.contains("route") && step.contains("INDEX")),
+            "{plan:?}"
+        );
+        assert!(steps < 1_000_000, "receipt route used {steps} VM steps");
     }
 
     fn artifact() -> ArtifactRef {
@@ -2213,7 +3160,7 @@ mod tests {
             snapshot: Some(SnapshotPredicate::At(Snapshot::committed(2).expect("pin"))),
             ..Default::default()
         });
-        let (sql, params) = read.chunk_sql(None, 256);
+        let (sql, params) = read.chunk_sql(None, 256).expect("chunk SQL");
         let plan = storage
             .conn
             .with_read(move |conn| {
@@ -2241,7 +3188,7 @@ mod tests {
         read.params
             .push(Value::Text("[\"target-a\",\"target-b\"]".into()));
         read.table = "edges INDEXED BY idx_edges_into";
-        let (sql, params) = read.chunk_sql(None, 256);
+        let (sql, params) = read.chunk_sql(None, 256).expect("chunk SQL");
         let plan = storage
             .conn
             .with_read(move |conn| {
@@ -2286,10 +3233,29 @@ mod tests {
                 at.value(),
             ));
         }
+        let closed = Snapshot::committed(2).expect("close");
+        for n in 0..8192 {
+            let key = format!("history-{n:05}");
+            nodes.push(make_node(&artifact, &key, at.value()));
+            let mut edge = edge_between(
+                &artifact,
+                &key,
+                &format!("history-{:05}", (n + 1) % 8192),
+                at.value(),
+            );
+            edge.version = edge.version.close(closed).expect("closed history");
+            edges.push(edge);
+        }
         let mut changes = make_changeset(scope.clone(), nodes);
         changes.edges = edges;
         storage.apply(changes).await.expect("fixture");
-        let read = bulk_edge_keyset_read(&scope, &targets, true, &[], at);
+        let read = bulk_edge_keyset_read(
+            &scope,
+            &targets,
+            true,
+            &[],
+            Snapshot::committed(3).expect("historical noise is closed"),
+        );
         let (count, steps) = storage
             .conn
             .with_read(move |conn| {
@@ -2297,7 +3263,7 @@ mod tests {
                 let mut count = 0;
                 let mut steps = 0;
                 loop {
-                    let (sql, params) = read.chunk_sql(after.as_deref(), 256);
+                    let (sql, params) = read.chunk_sql(after.as_deref(), 256)?;
                     let mut statement = conn.prepare(&sql)?;
                     let key_start = statement.column_count() - read.keys.len();
                     let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
@@ -2327,6 +3293,64 @@ mod tests {
             steps < 1_000_000,
             "bulk incoming drain used {steps} VM steps"
         );
+    }
+
+    #[tokio::test]
+    async fn bulk_node_drain_does_not_revisit_the_full_identity_set_per_chunk() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let nodes: Vec<_> = (0..8192)
+            .map(|n| make_node(&artifact, &format!("receipt-{n:05}"), at.value()))
+            .collect();
+        let ids: Vec<_> = nodes.iter().map(|node| node.core.id.clone()).collect();
+        storage
+            .apply(make_changeset(scope.clone(), nodes))
+            .await
+            .expect("fixture");
+        let mut read = node_keyset_read(
+            &NodeQuery {
+                scope: Some(scope),
+                snapshot: Some(SnapshotPredicate::At(at)),
+                ..Default::default()
+            },
+            NODE_COLUMNS,
+        );
+        read.clauses
+            .push("node_id IN (SELECT value FROM json_each(?))".into());
+        read.params
+            .push(Value::Text(serde_json::to_string(&ids).expect("ids")));
+        let (count, steps) = storage
+            .conn
+            .with_read(move |conn| {
+                let mut after = None;
+                let mut count = 0;
+                let mut steps = 0;
+                loop {
+                    let (sql, params) = read.chunk_sql(after.as_deref(), 256)?;
+                    let mut statement = conn.prepare(&sql)?;
+                    let key_start = statement.column_count() - read.keys.len();
+                    let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+                    let mut chunk = 0;
+                    while let Some(row) = rows.next()? {
+                        let _node = row_to_node(row)?;
+                        after = Some(vec![row.get::<_, Value>(key_start)?]);
+                        count += 1;
+                        chunk += 1;
+                    }
+                    drop(rows);
+                    steps += statement.get_status(rusqlite::StatementStatus::VmStep);
+                    if chunk < 256 {
+                        break;
+                    }
+                }
+                Ok((count, steps))
+            })
+            .await
+            .expect("drain");
+        assert_eq!(count, 8192);
+        assert!(steps < 1_000_000, "bulk node drain used {steps} VM steps");
     }
 
     #[tokio::test]
@@ -2442,7 +3466,7 @@ mod tests {
                     ("nodes", node_keyset_read(&NodeQuery { scope: Some(scope.clone()), snapshot: Some(pred), ..NodeQuery::default() }, NODE_COLUMNS)),
                     ("edges", edge_keyset_read(&EdgeQuery { scope: Some(scope.clone()), snapshot: Some(pred), ..EdgeQuery::default() })),
                 ] {
-                    let (sql, params) = read.chunk_sql(None, 1024);
+                    let (sql, params) = read.chunk_sql(None, 1024)?;
                     let plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
                         .query_map(rusqlite::params_from_iter(params.iter()), |row| row.get::<_, String>(3))?
                         .collect::<Result<Vec<_>, _>>()?;
@@ -2537,8 +3561,8 @@ mod tests {
         let resumed = [Value::Text("some/node".into())];
 
         for after in [None, Some(&resumed[..])] {
-            let (id_sql, id_params) = id_read.chunk_sql(after, 5);
-            let (row_sql, row_params) = row_read.chunk_sql(after, 5);
+            let (id_sql, id_params) = id_read.chunk_sql(after, 5).expect("identity SQL");
+            let (row_sql, row_params) = row_read.chunk_sql(after, 5).expect("row SQL");
 
             let id_tail = id_sql
                 .strip_prefix(&format!("SELECT {NODE_ID_COLUMN}, {keys} FROM nodes"))
@@ -3171,6 +4195,15 @@ mod tests {
 
     #[tokio::test]
     async fn removal_projection_returns_exact_nonempty_records_through_both_ports() {
+        fn committed(version: i64) -> Snapshot {
+            Snapshot::committed(version).expect("committed fixture pin")
+        }
+        let make_node = |artifact: &ArtifactRef, key: &str, version| {
+            make_node(artifact, key, committed(version).value())
+        };
+        let edge_between = |artifact: &ArtifactRef, from: &str, to: &str, version| {
+            edge_between(artifact, from, to, committed(version).value())
+        };
         let storage = store().await;
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
@@ -3228,7 +4261,7 @@ mod tests {
         closed_edge.relation_kind = Some("on".into());
         closed_edge.version = closed_edge
             .version
-            .close(Snapshot::new(2))
+            .close(committed(2))
             .expect("closed ownership");
         let mut node_only = make_node(&artifact, "node-only-removal", 1);
         node_only.core.kind = "work.comment".into();
@@ -3238,10 +4271,7 @@ mod tests {
             })
             .to_string(),
         );
-        node_only.version = node_only
-            .version
-            .close(Snapshot::new(2))
-            .expect("closed node");
+        node_only.version = node_only.version.close(committed(2)).expect("closed node");
         let mut node_only_edge = edge_between(&artifact, "node-only-removal", "removal-card", 1);
         node_only_edge.relation_kind = Some("on".into());
         let mut question = make_node(&artifact, "removal-question", 1);
@@ -3278,6 +4308,23 @@ mod tests {
         unrelated_on.relation_kind = Some("on".into());
         nodes.extend([other_card, unrelated]);
         edges.push(unrelated_on);
+        for index in 0..8192 {
+            let key = format!("removal-history-{index:05}");
+            let mut node = make_node(&artifact, &key, 1);
+            node.core.kind = "work.comment".into();
+            node.core.content = Some(
+                serde_json::json!({
+                    "change": {"action": "recipients", "removed": [key]}
+                })
+                .to_string(),
+            );
+            node.version = node.version.close(committed(2)).expect("history node");
+            let mut edge = edge_between(&artifact, &key, "other-removal-card", 1);
+            edge.relation_kind = Some("on".into());
+            edge.version = edge.version.close(committed(2)).expect("history edge");
+            nodes.push(node);
+            edges.push(edge);
+        }
         let mut changes = make_changeset(scope.clone(), nodes);
         changes.edges = edges;
         apply(&storage, changes).await;
@@ -3320,27 +4367,27 @@ mod tests {
         let before = storage.reader_payload_row_count();
         assert_eq!(
             storage
-                .work_recipient_removals(&Scope::Corpus, &card.core.id, Snapshot::new(1))
+                .work_recipient_removals(&Scope::Corpus, &card.core.id, committed(1))
                 .await
                 .expect("wrong scope"),
             Vec::<Vec<String>>::new()
         );
         assert_eq!(
             storage
-                .work_recipient_removals(&scope, &card.core.id, Snapshot::new(1))
+                .work_recipient_removals(&scope, &card.core.id, committed(1))
                 .await
                 .expect("concrete removals"),
             expected
         );
         let port: &dyn hylla_storage::Storage = &storage;
         assert_eq!(
-            port.work_recipient_removals(&scope, &card.core.id, Snapshot::new(1))
+            port.work_recipient_removals(&scope, &card.core.id, committed(1))
                 .await
                 .expect("trait removals"),
             expected
         );
         assert_eq!(
-            port.work_recipient_removals(&scope, &card.core.id, Snapshot::new(2))
+            port.work_recipient_removals(&scope, &card.core.id, committed(2))
                 .await
                 .expect("after closure"),
             vec![
@@ -3352,12 +4399,51 @@ mod tests {
         );
         assert_eq!(
             storage
-                .work_recipient_removals(&scope, &card.core.id, Snapshot::new(0))
+                .work_recipient_removals(&scope, &card.core.id, committed(0))
                 .await
                 .expect("before creation"),
             Vec::<Vec<String>>::new()
         );
         assert_eq!(storage.reader_payload_row_count(), before);
+        for (pin, expected_rows) in [(1, 6), (2, 5)] {
+            let (sql, params) =
+                SqliteStorage::work_recipient_removals_query(&scope, &card.core.id, committed(pin));
+            let (plan, count, steps) = storage
+                .conn
+                .with_read(move |conn| {
+                    let plan = conn
+                        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+                        .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                            row.get::<_, String>(3)
+                        })?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let mut statement = conn.prepare(&sql)?;
+                    let mut count = 0;
+                    {
+                        let mut rows =
+                            statement.query(rusqlite::params_from_iter(params.iter()))?;
+                        while rows.next()?.is_some() {
+                            count += 1;
+                        }
+                    }
+                    Ok((
+                        plan,
+                        count,
+                        statement.get_status(rusqlite::StatementStatus::VmStep),
+                    ))
+                })
+                .await
+                .expect("production removal query");
+            assert_eq!(count, expected_rows, "pin {pin}");
+            assert!(plan.iter().any(|step| step == "MATERIALIZE e"), "{plan:?}");
+            assert!(
+                plan.iter()
+                    .any(|step| step.contains("answer") && step.contains("INDEX")),
+                "answer lookup must seek the shared edge relation: {plan:?}"
+            );
+            eprintln!("removal history pin={pin} rows={count} vm_steps={steps} plan={plan:?}");
+            assert!(steps < 2_000_000, "pin {pin} used {steps} VM steps");
+        }
     }
 
     #[tokio::test]
@@ -3810,6 +4896,54 @@ mod tests {
     /// the working-pinned `At(working(1,1))` read still resolve it. Pre-fix,
     /// `At(committed(2))`'s window `[.. , 2·SCALE]` wrongly contained the
     /// working row's `[SCALE+1, ∞)` open window and leaked the ghost.
+    #[tokio::test]
+    async fn bulk_identity_reads_respect_working_and_committed_pins() {
+        use futures::TryStreamExt;
+
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let working = Snapshot::working(1, 1).expect("working pin");
+        let committed = Snapshot::committed(2).expect("committed pin");
+        let ghost = make_node(&artifact, "ghost", working.value());
+        let id = ghost.core.id.clone();
+        let edge = edge_between(&artifact, "ghost", "other", working.value());
+        let target = edge.to.clone();
+        let mut changes = make_changeset(scope.clone(), vec![ghost]);
+        changes.edges.push(edge);
+        storage.seed_raw(changes).await.expect("working fixture");
+
+        for (pin, expected) in [(working, 1), (committed, 0)] {
+            let nodes: Vec<Node> = storage
+                .nodes_by_ids_at(&scope, std::slice::from_ref(&id), pin)
+                .try_collect()
+                .await
+                .expect("bulk nodes");
+            assert_eq!(nodes.len(), expected, "node pin {pin:?}");
+            if let Some(node) = nodes.first() {
+                assert_eq!(node.core.id, id);
+                assert_eq!(node.version.version_start, working);
+            }
+            for (incoming, endpoint) in [(false, &id), (true, &target)] {
+                let edges: Vec<Edge> = storage
+                    .edges_by_ids_at(&scope, std::slice::from_ref(endpoint), incoming, &[], pin)
+                    .try_collect()
+                    .await
+                    .expect("bulk edges");
+                assert_eq!(
+                    edges.len(),
+                    expected,
+                    "edge pin {pin:?}, incoming {incoming}"
+                );
+                if let Some(edge) = edges.first() {
+                    assert_eq!(edge.from, id);
+                    assert_eq!(edge.to, target);
+                    assert_eq!(edge.version.version_start, working);
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn committed_as_of_excludes_fresh_working_band_ghost_nodes_and_edges() {
         let storage = store().await;
@@ -5289,7 +6423,7 @@ mod tests {
                     }
                 })
                 .collect();
-            let (sql, params) = read.chunk_sql(Some(&after), 8);
+            let (sql, params) = read.chunk_sql(Some(&after), 8).expect("chunk SQL");
             let mut rows = storage
                 .conn
                 .query(

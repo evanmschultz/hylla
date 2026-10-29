@@ -647,6 +647,76 @@ impl Storage for Faulty {
         self.inner.edges_by_ids_at(scope, ids, incoming, kinds, at)
     }
 
+    async fn ensure_work_receipt_schema(&self) -> Result<(), StorageError> {
+        self.inner.ensure_work_receipt_schema().await
+    }
+
+    async fn work_receipt_projection_state(
+        &self,
+        scope: &Scope,
+    ) -> Result<hylla_storage::WorkReceiptProjectionState, StorageError> {
+        self.inner.work_receipt_projection_state(scope).await
+    }
+
+    async fn work_addressed_projection_state(
+        &self,
+        scope: &Scope,
+    ) -> Result<hylla_storage::WorkReceiptProjectionState, StorageError> {
+        self.inner.work_addressed_projection_state(scope).await
+    }
+    async fn publish_work_addressed_routes(
+        &self,
+        scope: &Scope,
+        generation: i64,
+        routes: &[hylla_storage::WorkAddressedRoute],
+    ) -> Result<bool, StorageError> {
+        self.inner
+            .publish_work_addressed_routes(scope, generation, routes)
+            .await
+    }
+    async fn apply_work_addressed_forward(
+        &self,
+        cs: ChangeSet,
+        expect: hylla_storage::CasExpectation,
+        routes: &[hylla_storage::WorkAddressedRoute],
+    ) -> Result<hylla_model::ApplyReport, StorageError> {
+        self.inner
+            .apply_work_addressed_forward(cs, expect, routes)
+            .await
+    }
+
+    async fn publish_work_receipt_routes(
+        &self,
+        scope: &Scope,
+        generation: i64,
+        routes: &[hylla_storage::WorkReceiptRoute],
+    ) -> Result<bool, StorageError> {
+        self.inner
+            .publish_work_receipt_routes(scope, generation, routes)
+            .await
+    }
+
+    async fn apply_work_receipts_forward(
+        &self,
+        cs: ChangeSet,
+        expect: hylla_storage::CasExpectation,
+        routes: &[hylla_storage::WorkReceiptRoute],
+    ) -> Result<hylla_model::ApplyReport, StorageError> {
+        self.inner
+            .apply_work_receipts_forward(cs, expect, routes)
+            .await
+    }
+
+    fn work_receipt_edges_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        recipients: &[String],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Edge, StorageError>> {
+        self.inner.work_receipt_edges_at(scope, ids, recipients, at)
+    }
+
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
         faulted(self.inner.nodes(q), self.nodes.as_ref())
     }

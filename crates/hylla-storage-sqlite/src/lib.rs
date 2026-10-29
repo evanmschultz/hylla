@@ -33,11 +33,12 @@ pub mod search;
 pub mod snapshot_time;
 mod text;
 pub mod vector;
+mod work_receipts;
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
@@ -1289,6 +1290,7 @@ pub struct SqliteStorage {
     reader_high_water_queries: Arc<AtomicU64>,
     reader_payload_rows: Arc<AtomicU64>,
     cas_commits: Arc<AtomicU64>,
+    work_projection_schema: Arc<AtomicBool>,
     /// The CONFIGURED vector width (components per embedding), or
     /// unset. Dim is a PARAMETER supplied via
     /// [`configure_embedding_dim`](Self::configure_embedding_dim) BEFORE
@@ -1324,6 +1326,7 @@ impl SqliteStorage {
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
             cas_commits: Arc::new(AtomicU64::new(0)),
+            work_projection_schema: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -1345,6 +1348,7 @@ impl SqliteStorage {
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
             cas_commits: Arc::new(AtomicU64::new(0)),
+            work_projection_schema: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -1360,6 +1364,7 @@ impl SqliteStorage {
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
             cas_commits: Arc::new(AtomicU64::new(0)),
+            work_projection_schema: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -1927,6 +1932,87 @@ impl Storage for SqliteStorage {
     ) -> BoxStream<'_, Result<Edge, StorageError>> {
         Box::pin(futures::StreamExt::map(
             SqliteStorage::edges_by_ids_at(self, scope, ids, incoming, kinds, at),
+            |row| row.map_err(StorageError::from),
+        ))
+    }
+
+    async fn ensure_work_receipt_schema(&self) -> Result<(), StorageError> {
+        SqliteStorage::ensure_work_receipt_schema(self)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn work_receipt_projection_state(
+        &self,
+        scope: &Scope,
+    ) -> Result<hylla_storage::WorkReceiptProjectionState, StorageError> {
+        SqliteStorage::work_receipt_projection_state(self, scope)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn publish_work_receipt_routes(
+        &self,
+        scope: &Scope,
+        generation: i64,
+        routes: &[hylla_storage::WorkReceiptRoute],
+    ) -> Result<bool, StorageError> {
+        SqliteStorage::publish_work_receipt_routes(self, scope, generation, routes)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn work_addressed_projection_state(
+        &self,
+        scope: &Scope,
+    ) -> Result<hylla_storage::WorkReceiptProjectionState, StorageError> {
+        SqliteStorage::work_addressed_projection_state(self, scope)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn publish_work_addressed_routes(
+        &self,
+        scope: &Scope,
+        generation: i64,
+        routes: &[hylla_storage::WorkAddressedRoute],
+    ) -> Result<bool, StorageError> {
+        SqliteStorage::publish_work_addressed_routes(self, scope, generation, routes)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn apply_work_addressed_forward(
+        &self,
+        cs: ChangeSet,
+        expect: CasExpectation,
+        routes: &[hylla_storage::WorkAddressedRoute],
+    ) -> Result<ApplyReport, StorageError> {
+        SqliteStorage::apply_work_addressed_forward(self, cs, expect, routes)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn apply_work_receipts_forward(
+        &self,
+        cs: ChangeSet,
+        expect: CasExpectation,
+        routes: &[hylla_storage::WorkReceiptRoute],
+    ) -> Result<ApplyReport, StorageError> {
+        SqliteStorage::apply_work_receipts_forward(self, cs, expect, routes)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    fn work_receipt_edges_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        recipients: &[String],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Edge, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::work_receipt_edges_at(self, scope, ids, recipients, at),
             |row| row.map_err(StorageError::from),
         ))
     }

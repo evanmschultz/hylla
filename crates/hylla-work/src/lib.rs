@@ -2368,6 +2368,36 @@ pub async fn open_sqlite_at(
     Ok(storage)
 }
 
+fn addressed_route(row: &Node) -> Result<hylla_storage::WorkAddressedRoute, WorkError> {
+    let node = decode(row)?;
+    let mut recipients: BTreeSet<String> = node.to.into_iter().collect();
+    if let Some(BoardChange::Recipients { added, .. }) = node.change {
+        recipients.extend(added);
+    }
+    let mut payload: serde_json::Value =
+        serde_json::from_str(row.core.content.as_deref().unwrap_or_default()).map_err(|error| {
+            WorkError::Corrupt {
+                id: row.core.id.clone(),
+                reason: error.to_string(),
+            }
+        })?;
+    if node.kind != WorkNodeKind::Card || node.column.is_some() {
+        payload["body"] = serde_json::Value::String(String::new());
+    }
+    Ok(hylla_storage::WorkAddressedRoute {
+        node_id: row.core.id.clone(),
+        version_start: row.version.version_start,
+        validation_content: payload.to_string(),
+        recipients: recipients.into_iter().collect(),
+    })
+}
+
+struct ReceiptProjectionFailure {
+    generation: i64,
+    id: NodeId,
+    reason: String,
+}
+
 /// The work graph over one storage handle.
 pub struct WorkGraph {
     storage: Arc<dyn Storage>,
@@ -2390,6 +2420,9 @@ pub struct WorkGraph {
     /// The adapter `storage` is, when this graph opened `work.db` itself, for
     /// what only a file can answer: whether it holds a vector index yet.
     file: Option<Arc<SqliteStorage>>,
+    // One corrupt generation must not make every channel tick scan receipt history.
+    receipt_projection_failure: Arc<tokio::sync::Mutex<Option<ReceiptProjectionFailure>>>,
+    addressed_projection_failure: Arc<tokio::sync::Mutex<Option<ReceiptProjectionFailure>>>,
 }
 
 impl WorkGraph {
@@ -2613,6 +2646,8 @@ impl WorkGraph {
             author_ids: self.author_ids.clone(),
             lock: storage.write_contention(),
             file: Some(storage),
+            receipt_projection_failure: Arc::clone(&self.receipt_projection_failure),
+            addressed_projection_failure: Arc::clone(&self.addressed_projection_failure),
         })
     }
 
@@ -2662,9 +2697,13 @@ impl WorkGraph {
     /// Schema failure.
     pub async fn from_storage(storage: Arc<dyn Storage>) -> Result<Self, WorkError> {
         storage.ensure_schema().await?;
+        match storage.ensure_work_receipt_schema().await {
+            Ok(()) | Err(StorageError::WorkReceiptProjectionUnsupported) => {}
+            Err(error) => return Err(error.into()),
+        }
         let artifact = ArtifactRef::new(WORK_ARTIFACT_ID, WORK_BRANCH)?;
         let scope = Scope::Artifact(artifact.clone());
-        Ok(Self {
+        let graph = Self {
             storage,
             artifact,
             scope,
@@ -2673,7 +2712,229 @@ impl WorkGraph {
             author_ids: None,
             lock: None,
             file: None,
-        })
+            receipt_projection_failure: Arc::new(tokio::sync::Mutex::new(None)),
+            addressed_projection_failure: Arc::new(tokio::sync::Mutex::new(None)),
+        };
+        match graph.refresh_receipt_projection().await {
+            Ok(_) | Err(WorkError::Storage(StorageError::WorkReceiptProjectionUnsupported)) => {}
+            Err(error @ WorkError::Corrupt { .. }) => {
+                eprintln!("work receipt projection unavailable: {error}");
+            }
+            Err(error) => return Err(error),
+        }
+        match graph.refresh_addressed_projection().await {
+            Ok(_) | Err(WorkError::Storage(StorageError::WorkReceiptProjectionUnsupported)) => {}
+            Err(error @ WorkError::Corrupt { .. }) => {
+                eprintln!("work addressed projection unavailable: {error}")
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(graph)
+    }
+
+    /// Validates stored receipt versions before publishing their derived routes.
+    /// A concurrent graph write leaves the projection incomplete for a later retry.
+    ///
+    /// # Errors
+    /// Corrupt receipt source or storage failure.
+    pub async fn refresh_receipt_projection(&self) -> Result<bool, WorkError> {
+        let mut failure = self.receipt_projection_failure.lock().await;
+        let state = self
+            .storage
+            .work_receipt_projection_state(&self.scope)
+            .await?;
+        if state.ready {
+            *failure = None;
+            return Ok(true);
+        }
+        if let Some(cached) = failure.as_ref()
+            && cached.generation == state.generation
+        {
+            return Err(WorkError::Corrupt {
+                id: cached.id.clone(),
+                reason: cached.reason.clone(),
+            });
+        }
+        *failure = None;
+        let mut receipt_edges = self.storage.edges(EdgeQuery {
+            scope: Some(self.scope.clone()),
+            kinds: vec!["receipt_of".into()],
+            snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::new(0))),
+            ..Default::default()
+        });
+        let mut source_windows: std::collections::HashMap<NodeId, Vec<SnapshotWindow>> =
+            std::collections::HashMap::new();
+        while let Some(edge) = receipt_edges.try_next().await? {
+            source_windows
+                .entry(edge.from)
+                .or_default()
+                .push(edge.version);
+        }
+        let mut rows = self.storage.nodes(NodeQuery {
+            scope: Some(self.scope.clone()),
+            snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::new(0))),
+            ..NodeQuery::default()
+        });
+        let mut routes = Vec::new();
+        while let Some(row) = rows.try_next().await? {
+            let carries_receipt = row
+                .core
+                .content
+                .as_deref()
+                .and_then(|content| serde_json::from_str::<serde_json::Value>(content).ok())
+                .is_some_and(|payload| {
+                    payload.get("receipt").is_some_and(|value| !value.is_null())
+                });
+            let is_receipt_source = source_windows.get(&row.core.id).is_some_and(|windows| {
+                windows.iter().any(|window| {
+                    window
+                        .version_end
+                        .is_none_or(|end| row.version.version_start < end)
+                        && row
+                            .version
+                            .version_end
+                            .is_none_or(|end| window.version_start < end)
+                })
+            });
+            if row.core.kind != WorkNodeKind::Receipt.as_str() && !carries_receipt {
+                if is_receipt_source {
+                    let reason =
+                        "a receipt_of edge starts at a node that is not a receipt".to_owned();
+                    *failure = Some(ReceiptProjectionFailure {
+                        generation: state.generation,
+                        id: row.core.id.clone(),
+                        reason: reason.clone(),
+                    });
+                    return Err(WorkError::Corrupt {
+                        id: row.core.id,
+                        reason,
+                    });
+                }
+                continue;
+            }
+            let record = match decode(&row).and_then(|node| {
+                node.receipt.ok_or_else(|| WorkError::Corrupt {
+                    id: row.core.id.clone(),
+                    reason: "receipt has no record".into(),
+                })
+            }) {
+                Ok(record) => record,
+                Err(WorkError::Corrupt { id, reason }) => {
+                    *failure = Some(ReceiptProjectionFailure {
+                        generation: state.generation,
+                        id: id.clone(),
+                        reason: reason.clone(),
+                    });
+                    return Err(WorkError::Corrupt { id, reason });
+                }
+                Err(error) => return Err(error),
+            };
+            routes.push(hylla_storage::WorkReceiptRoute {
+                node_id: row.core.id,
+                version_start: row.version.version_start,
+                recipient: record.to,
+            });
+        }
+        self.storage
+            .publish_work_receipt_routes(&self.scope, state.generation, &routes)
+            .await
+            .map_err(WorkError::from)
+    }
+
+    /// Reports routing readiness without repeating source validation.
+    ///
+    /// # Errors
+    /// The cached source corruption or storage failure.
+    pub async fn receipt_projection_status(&self) -> Result<bool, WorkError> {
+        let addressed_failure = self.addressed_projection_failure.lock().await;
+        let addressed = self
+            .storage
+            .work_addressed_projection_state(&self.scope)
+            .await?;
+        if !addressed.ready {
+            if let Some(cached) = addressed_failure.as_ref()
+                && cached.generation == addressed.generation
+            {
+                return Err(WorkError::Corrupt {
+                    id: cached.id.clone(),
+                    reason: cached.reason.clone(),
+                });
+            }
+            return Ok(false);
+        }
+        drop(addressed_failure);
+        let failure = self.receipt_projection_failure.lock().await;
+        let state = self
+            .storage
+            .work_receipt_projection_state(&self.scope)
+            .await?;
+        if state.ready {
+            return Ok(true);
+        }
+        if let Some(cached) = failure.as_ref()
+            && cached.generation == state.generation
+        {
+            return Err(WorkError::Corrupt {
+                id: cached.id.clone(),
+                reason: cached.reason.clone(),
+            });
+        }
+        Ok(false)
+    }
+
+    /// Validates complete item routing metadata before enabling indexed reads.
+    ///
+    /// # Errors
+    /// Corrupt item payloads or storage failure.
+    pub async fn refresh_addressed_projection(&self) -> Result<bool, WorkError> {
+        let mut failure = self.addressed_projection_failure.lock().await;
+        let state = self
+            .storage
+            .work_addressed_projection_state(&self.scope)
+            .await?;
+        if state.ready {
+            *failure = None;
+            return Ok(true);
+        }
+        if let Some(cached) = failure.as_ref()
+            && cached.generation == state.generation
+        {
+            return Err(WorkError::Corrupt {
+                id: cached.id.clone(),
+                reason: cached.reason.clone(),
+            });
+        }
+        *failure = None;
+        let mut rows = self.storage.nodes(NodeQuery {
+            scope: Some(self.scope.clone()),
+            kinds: vec![
+                "work.card".into(),
+                "work.comment".into(),
+                "work.question".into(),
+                "work.answer".into(),
+            ],
+            snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::new(0))),
+            ..Default::default()
+        });
+        let mut routes = Vec::new();
+        while let Some(row) = rows.try_next().await? {
+            match addressed_route(&row) {
+                Ok(route) => routes.push(route),
+                Err(WorkError::Corrupt { id, reason }) => {
+                    *failure = Some(ReceiptProjectionFailure {
+                        generation: state.generation,
+                        id: id.clone(),
+                        reason: reason.clone(),
+                    });
+                    return Err(WorkError::Corrupt { id, reason });
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        self.storage
+            .publish_work_addressed_routes(&self.scope, state.generation, &routes)
+            .await
+            .map_err(WorkError::from)
     }
 
     /// The underlying storage port.
@@ -4571,7 +4832,61 @@ impl WorkGraph {
                 at = Snapshot::committed(read_at.value() / Snapshot::SCALE + 1)?;
                 (changes, expect) = build(at)?;
             }
-            let landed = self.storage.apply_cas_forward(changes, expect).await;
+            let receipt_batch = !changes.nodes.is_empty()
+                && changes
+                    .nodes
+                    .iter()
+                    .all(|node| node.core.kind == WorkNodeKind::Receipt.as_str());
+            let landed = if receipt_batch {
+                let routes = changes
+                    .nodes
+                    .iter()
+                    .map(|row| {
+                        let node = decode(row)?;
+                        let record = node.receipt.ok_or_else(|| WorkError::Corrupt {
+                            id: row.core.id.clone(),
+                            reason: "receipt has no record".into(),
+                        })?;
+                        Ok(hylla_storage::WorkReceiptRoute {
+                            node_id: row.core.id.clone(),
+                            version_start: row.version.version_start,
+                            recipient: record.to,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, WorkError>>()?;
+                match self
+                    .storage
+                    .apply_work_receipts_forward(changes.clone(), expect.clone(), &routes)
+                    .await
+                {
+                    Err(StorageError::WorkReceiptProjectionUnsupported) => {
+                        self.storage.apply_cas_forward(changes, expect).await
+                    }
+                    result => result,
+                }
+            } else {
+                let routes = changes
+                    .nodes
+                    .iter()
+                    .filter(|row| {
+                        matches!(
+                            row.core.kind.as_str(),
+                            "work.card" | "work.comment" | "work.question" | "work.answer"
+                        )
+                    })
+                    .map(addressed_route)
+                    .collect::<Result<Vec<_>, _>>()?;
+                match self
+                    .storage
+                    .apply_work_addressed_forward(changes.clone(), expect.clone(), &routes)
+                    .await
+                {
+                    Err(StorageError::WorkReceiptProjectionUnsupported) => {
+                        self.storage.apply_cas_forward(changes, expect).await
+                    }
+                    result => result,
+                }
+            };
             match landed {
                 Err(StorageError::CasDrift {
                     cause: CasDriftCause::StaleSnapshot,
@@ -6450,6 +6765,103 @@ pub(crate) fn receipt_from(item: &NodeId, node: WorkNode) -> Result<Receipt, Wor
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn addressed_compaction_preserves_only_semantic_step_bodies() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
+        let mut cascade = Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+                .expect("storage definition"),
+        );
+        let graph = WorkGraph::open_at(&path, &cascade).await.expect("open");
+        for (key, kind, column, expected) in [
+            ("step", WorkNodeKind::Card, None, "semantic body"),
+            ("card", WorkNodeKind::Card, Some("todo"), ""),
+            ("comment", WorkNodeKind::Comment, None, ""),
+        ] {
+            let id = graph.id_for(kind, key).expect("id");
+            let mut node = WorkNode::fresh(
+                id,
+                kind,
+                Author::new("writer").expect("author"),
+                "semantic body".to_owned(),
+            );
+            node.column = column.map(str::to_owned);
+            let row = graph
+                .row(&node, key, SnapshotWindow::open(Snapshot::new(0)))
+                .expect("row");
+            let route = addressed_route(&row).expect("route");
+            let payload: serde_json::Value =
+                serde_json::from_str(&route.validation_content).expect("payload");
+            assert_eq!(payload["body"], expected, "{key}");
+        }
+    }
+
+    #[tokio::test]
+    async fn addressed_refresh_excludes_foreign_scope_and_non_item_payloads() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
+        let mut cascade = Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+                .expect("storage definition"),
+        );
+        let graph = WorkGraph::open_at(&path, &cascade).await.expect("open");
+        for (key, kind, scope) in [
+            ("local-item", WorkNodeKind::Comment, graph.scope.clone()),
+            ("local-other", WorkNodeKind::Run, graph.scope.clone()),
+            (
+                "foreign-item",
+                WorkNodeKind::Comment,
+                Scope::Artifact(ArtifactRef::new("foreign.work", "other").expect("scope")),
+            ),
+        ] {
+            let id = graph.id_for(kind, key).expect("id");
+            let node = WorkNode::fresh(
+                id,
+                kind,
+                Author::new("writer").expect("author"),
+                "body".to_owned(),
+            );
+            let mut row = graph
+                .row(
+                    &node,
+                    key,
+                    SnapshotWindow::open(Snapshot::committed(1).expect("pin")),
+                )
+                .expect("row");
+            row.core.scope = scope.clone();
+            if key == "foreign-item" {
+                row.core.id = NodeIdBuilder::new(
+                    &ArtifactRef::new("foreign.work", "other").expect("artifact"),
+                )
+                .segment("comment")
+                .segment(key)
+                .build();
+            }
+            if key != "local-item" {
+                row.core.content = Some("{".to_owned());
+            }
+            graph
+                .storage
+                .apply(ChangeSet {
+                    scope,
+                    nodes: vec![row],
+                    edges: vec![],
+                    evict_file_paths: vec![],
+                })
+                .await
+                .expect("raw fixture");
+        }
+        assert!(
+            graph
+                .refresh_addressed_projection()
+                .await
+                .expect("only local items validate")
+        );
+    }
 
     /// A column's re-reads last exactly as long as the declared policy lets
     /// one write wait on a lock, and a graph that declared none re-reads

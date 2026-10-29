@@ -283,7 +283,7 @@ impl SqliteStorage {
         cs: ChangeSet,
         expect: CasExpectation,
     ) -> Result<ApplyReport, SqliteError> {
-        self.apply_cas_with_summary_vector(cs, expect, None, Landing::Anywhere)
+        self.apply_cas_with_summary_vector(cs, expect, None, Landing::Anywhere, None, None)
             .await
     }
 
@@ -301,7 +301,7 @@ impl SqliteStorage {
         cs: ChangeSet,
         expect: CasExpectation,
     ) -> Result<ApplyReport, SqliteError> {
-        self.apply_cas_with_summary_vector(cs, expect, None, Landing::AboveHighWater)
+        self.apply_cas_with_summary_vector(cs, expect, None, Landing::AboveHighWater, None, None)
             .await
     }
 
@@ -356,7 +356,7 @@ impl SqliteStorage {
                 Ok(write.clone())
             })
             .await?;
-        self.apply_cas_with_summary_vector(cs, expect, Some(write), Landing::Anywhere)
+        self.apply_cas_with_summary_vector(cs, expect, Some(write), Landing::Anywhere, None, None)
             .await
     }
 
@@ -576,12 +576,48 @@ impl SqliteStorage {
         Ok(report)
     }
 
+    pub async fn apply_work_receipts_forward(
+        &self,
+        cs: ChangeSet,
+        expect: CasExpectation,
+        routes: &[hylla_storage::WorkReceiptRoute],
+    ) -> Result<ApplyReport, SqliteError> {
+        self.apply_cas_with_summary_vector(
+            cs,
+            expect,
+            None,
+            Landing::AboveHighWater,
+            Some(routes.to_vec()),
+            None,
+        )
+        .await
+    }
+
+    pub async fn apply_work_addressed_forward(
+        &self,
+        cs: ChangeSet,
+        expect: CasExpectation,
+        routes: &[hylla_storage::WorkAddressedRoute],
+    ) -> Result<ApplyReport, SqliteError> {
+        self.apply_cas_with_summary_vector(
+            cs,
+            expect,
+            None,
+            Landing::AboveHighWater,
+            None,
+            Some(routes.to_vec()),
+        )
+        .await
+    }
+
     async fn apply_cas_with_summary_vector(
         &self,
         cs: ChangeSet,
         expect: CasExpectation,
         summary_vector: Option<EmbeddingWrite>,
         landing: Landing,
+        receipt_routes: Option<Vec<hylla_storage::WorkReceiptRoute>>,
+        addressed_routes: Option<Vec<hylla_storage::WorkAddressedRoute>>,
     ) -> Result<ApplyReport, SqliteError> {
         let batch_version = validate_batch(&cs)?;
 
@@ -814,8 +850,12 @@ impl SqliteStorage {
                     &cs,
                     &expect,
                     batch_version,
-                    summary_vector.as_ref(),
-                    landing,
+                    CasAttemptOptions {
+                        summary_vector: summary_vector.as_ref(),
+                        landing,
+                        receipt_routes: receipt_routes.as_deref(),
+                        addressed_routes: addressed_routes.as_deref(),
+                    },
                 )
             })
             .await
@@ -834,17 +874,91 @@ impl SqliteStorage {
         cs: &ChangeSet,
         expect: &CasExpectation,
         batch_version: Option<Snapshot>,
-        summary_vector: Option<&EmbeddingWrite>,
-        landing: Landing,
+        options: CasAttemptOptions<'_>,
     ) -> Result<ApplyReport, SqliteError> {
+        let CasAttemptOptions {
+            summary_vector,
+            landing,
+            receipt_routes,
+            addressed_routes,
+        } = options;
         let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
         let artifact = match &cs.scope {
             Scope::Artifact(artifact) => Some(artifact),
             Scope::Corpus => None,
         };
         let mut cs_attempt = cs.clone();
+        if let Some(routes) = receipt_routes {
+            let valid = cs.evict_file_paths.is_empty()
+                && routes.len() == cs.nodes.len()
+                && cs.edges.len() == cs.nodes.len()
+                && cs.nodes.iter().all(|node| {
+                    node.core.kind == "work.receipt"
+                        && node.version.version_end.is_none()
+                        && routes
+                            .iter()
+                            .filter(|route| {
+                                route.node_id == node.core.id
+                                    && route.version_start == node.version.version_start
+                            })
+                            .count()
+                            == 1
+                        && cs
+                            .edges
+                            .iter()
+                            .filter(|edge| {
+                                edge.from == node.core.id
+                                    && edge.relation_kind.as_deref() == Some("receipt_of")
+                                    && edge.version == node.version
+                            })
+                            .count()
+                            == 1
+                });
+            if !valid {
+                return Err(SqliteError::CasDrift {
+                    id: expect.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
+                    detail: "receipt projection write must cover exactly the receipt node and edge batch".into(),
+                });
+            }
+        }
 
+        if let Some(routes) = addressed_routes {
+            let items: Vec<_> = cs
+                .nodes
+                .iter()
+                .filter(|node| {
+                    matches!(
+                        node.core.kind.as_str(),
+                        "work.card" | "work.comment" | "work.question" | "work.answer"
+                    )
+                })
+                .collect();
+            if !cs.evict_file_paths.is_empty()
+                || routes.len() != items.len()
+                || items.iter().any(|node| {
+                    routes
+                        .iter()
+                        .filter(|route| {
+                            route.node_id == node.core.id
+                                && route.version_start == node.version.version_start
+                        })
+                        .count()
+                        != 1
+                })
+            {
+                return Err(SqliteError::CasDrift {
+                    id: expect.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
+                    detail: "addressed metadata must cover exactly the Work item versions".into(),
+                });
+            }
+        }
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let addressed_projection_ready = addressed_routes.is_some()
+            && crate::work_receipts::addressed_state(&tx, scope_kind, artifact_id, branch)?.ready;
+        let receipt_projection_ready = receipt_routes.is_some()
+            && crate::work_receipts::projection_state(&tx, scope_kind, artifact_id, branch)?.ready;
 
         if let Some(artifact) = artifact {
             reject_applied_checkpoint(&tx, artifact, "apply_cas")?;
@@ -1000,6 +1114,27 @@ impl SqliteStorage {
 
         if let Some(artifact) = artifact {
             bump_mutation_epoch(&tx, artifact)?;
+        }
+        if let Some(routes) = addressed_routes {
+            crate::work_receipts::write_addressed_routes(
+                &tx,
+                scope_kind,
+                artifact_id,
+                branch,
+                routes,
+            )?;
+            if addressed_projection_ready {
+                tx.execute("UPDATE work_addressed_projection_state SET validated_generation=generation WHERE scope_kind=? AND artifact_id=? AND branch=?", (scope_kind,artifact_id,branch))?;
+            }
+        }
+        if let Some(routes) = receipt_routes {
+            crate::work_receipts::write_routes(&tx, scope_kind, artifact_id, branch, routes)?;
+            if receipt_projection_ready {
+                tx.execute(
+                    "UPDATE work_receipt_projection_state SET validated_generation=generation WHERE scope_kind=? AND artifact_id=? AND branch=?",
+                    (scope_kind, artifact_id, branch),
+                )?;
+            }
         }
         tx.commit()?;
         self.cas_commits
@@ -3850,6 +3985,13 @@ fn reject_dangling_edges<'a>(
     Ok(())
 }
 
+struct CasAttemptOptions<'a> {
+    summary_vector: Option<&'a EmbeddingWrite>,
+    landing: Landing,
+    receipt_routes: Option<&'a [hylla_storage::WorkReceiptRoute]>,
+    addressed_routes: Option<&'a [hylla_storage::WorkAddressedRoute]>,
+}
+
 /// Where a CAS batch may land relative to what its scope already recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Landing {
@@ -5126,6 +5268,102 @@ mod tests {
             .expect("configure vector dim");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
+    }
+
+    #[tokio::test]
+    async fn fresh_corpus_mint_does_not_sweep_unrelated_embedding_windows() {
+        use hylla_storage::traits::{ConceptMint, ConceptMutationAnchor};
+
+        let storage = vector_store().await;
+        let first = Snapshot::committed(1).expect("first");
+        let second = Snapshot::committed(2).expect("second");
+        let orphan_id = NodeIdBuilder::new(&corpus_concept_namespace())
+            .segment("orphan")
+            .build();
+        let mut orphan = node_at(first.value());
+        orphan.core.id = orphan_id.clone();
+        orphan.core.scope = Scope::Corpus;
+        orphan.core.kind = "concept.Concept".into();
+        orphan.version = SnapshotWindow::open(first)
+            .close(second)
+            .expect("closed window");
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Corpus,
+                nodes: vec![orphan],
+                edges: vec![],
+                evict_file_paths: vec![],
+            })
+            .await
+            .expect("closed corpus node");
+        let stored_id = orphan_id.clone();
+        storage.conn.with_conn(move |conn| {
+            conn.execute("INSERT INTO node_embeddings (scope_kind,artifact_id,branch,node_id,facet,embedding,version_start) VALUES ('corpus','','',?,'content',zeroblob(32),?)", (stored_id.as_str(), first.value()))?;
+            Ok(())
+        }).await.expect("legacy open vector");
+        let source = node_at(first.value());
+        let source_id = source.core.id.clone();
+        storage
+            .apply(changeset_with(vec![source]))
+            .await
+            .expect("source");
+        let concept_id = NodeIdBuilder::new(&corpus_concept_namespace())
+            .segment("fresh-mint")
+            .build();
+        let mut concept = node_at(second.value());
+        concept.core.id = concept_id.clone();
+        concept.core.scope = Scope::Corpus;
+        concept.core.kind = "concept.Concept".into();
+        concept.core.content = Some("new concept".into());
+        let edge = Edge {
+            from: source_id,
+            to: concept_id.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("expresses".into()),
+            scope: Scope::Artifact(artifact()),
+            algo_provenance: "fixture".into(),
+            confidence: 1.0,
+            confidence_tier: hylla_model::ConfidenceTier::Extracted,
+            veracity: None,
+            version: SnapshotWindow::open(second),
+            span: None,
+        };
+        storage
+            .apply_cas(
+                ChangeSet {
+                    scope: Scope::Artifact(artifact()),
+                    nodes: vec![],
+                    edges: vec![edge],
+                    evict_file_paths: vec![],
+                },
+                CasExpectation {
+                    node_id: concept_id.clone(),
+                    expected_version_start: second,
+                    intent: CasIntent::ConceptMutation {
+                        anchors: BTreeMap::from([(
+                            concept_id,
+                            ConceptMutationAnchor {
+                                expected_version_start: second,
+                                expected_aliases: BTreeSet::new(),
+                            },
+                        )]),
+                        retirements: BTreeSet::new(),
+                        mint: Some(Box::new(ConceptMint {
+                            node: concept,
+                            expected: InitializeContentExpected::Missing,
+                        })),
+                    },
+                },
+            )
+            .await
+            .expect("fresh mint");
+        let end: Option<i64> = storage.conn.with_read(move |conn| {
+            conn.query_row("SELECT version_end FROM node_embeddings WHERE scope_kind='corpus' AND node_id=?", [orphan_id.as_str()], |row| row.get(0)).map_err(SqliteError::from)
+        }).await.expect("embedding window");
+        assert_eq!(
+            end, None,
+            "a mint closing no node must not sweep unrelated corpus history"
+        );
     }
 
     /// Raw vector windows for one artifact identity.
