@@ -85,6 +85,8 @@ function desktop(ending: () => Promise<number>) {
       told.push("ready");
     },
     endingTerminals: ending,
+    flushDrafts: vi.fn(async () => {}),
+    draftSaveWithinMs: 50,
     quit: vi.fn(async () => {
       told.push("quit");
     }),
@@ -488,6 +490,54 @@ describe("useAppCloseGuard", () => {
     expect(client.quit).toHaveBeenCalledTimes(priorQuits + 1);
     expect(result.current.pendingAppClose).toBeNull();
     expect(result.current.appCloseError).toBeNull();
+  });
+
+  it("quits only once the drafts owed to the board are saved", async () => {
+    const { client, asks } = desktop(async () => 0);
+    let saved!: () => void;
+    vi.mocked(client.flushDrafts).mockImplementationOnce(
+      () =>
+        new Promise<void>((r) => {
+          saved = r;
+        }),
+    );
+    client.draftSaveWithinMs = 60_000;
+    const { result } = renderHook(() =>
+      useAppCloseGuard({ current: [] }, { client }),
+    );
+    await settle();
+    await act(async () => asks.quit());
+    let done!: Promise<void>;
+    act(() => {
+      done = result.current.confirmAppClose();
+    });
+    await settle();
+    expect(client.flushDrafts).toHaveBeenCalledOnce();
+    expect(client.quit).not.toHaveBeenCalled();
+    await act(async () => {
+      saved();
+      await done;
+    });
+    expect(client.quit).toHaveBeenCalledOnce();
+    expect(result.current.appCloseError).toBeNull();
+  });
+
+  it("quits past the bound when the board never answers, and says so", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { client, asks } = desktop(async () => 0);
+    vi.mocked(client.flushDrafts).mockImplementationOnce(
+      () => new Promise<void>(() => {}),
+    );
+    const { result } = renderHook(() =>
+      useAppCloseGuard({ current: [] }, { client }),
+    );
+    await settle();
+    await act(async () => asks.quit());
+    await act(async () => result.current.confirmAppClose());
+    expect(client.quit).toHaveBeenCalledOnce();
+    expect(error).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("drafts did not reach the board within 50 ms"),
+    );
   });
 
   it("shows a native quit failure and clears it for a new question", async () => {

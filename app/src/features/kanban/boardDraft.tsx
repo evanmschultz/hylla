@@ -64,6 +64,23 @@ interface Meta {
 const NO_META: Meta = { base: null, synced: null, sent: null };
 
 /**
+ * Every open box's way to save now what it owes the board. A quit ends the
+ * page at once, so a save still waiting for typing to rest would never run:
+ * the board would keep older words than this device, and every other device
+ * would open those.
+ */
+const owed = new Set<() => Promise<void>>();
+
+/**
+ * Saves now what every open box owes the board, and waits for saves already
+ * on their way. A save the board refuses or cannot take is kept here as
+ * always, so this never throws; the caller bounds how long it waits.
+ */
+export async function flushBoardDrafts(): Promise<void> {
+  await Promise.all([...owed].map((flush) => flush()));
+}
+
+/**
  * Where this device keeps a box's place with the board: apart from the
  * typed text's own store, since it is no text the person typed, and any
  * reader of what is typed must never count it as such.
@@ -537,6 +554,28 @@ export function useBoardDraft({
     take,
   ]);
   latestSave.current = save;
+
+  // A quit's flush: the save typing armed runs now, and any save on its way
+  // is waited for. A save that finds the line taken arms its follow-up for
+  // when the line is given back, so that follow-up is run now as well.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: registered once per target; `targetKey` names it
+  useEffect(() => {
+    const flush = async (): Promise<void> => {
+      for (let round = 0; round < 3; round++) {
+        if (!opened.current) return;
+        if (timer.current !== undefined) {
+          stopTimer();
+          await latestSave.current();
+        }
+        if (flight.current === null && timer.current === undefined) return;
+        while (flight.current !== null) await flight.current;
+      }
+    };
+    owed.add(flush);
+    return () => {
+      owed.delete(flush);
+    };
+  }, [targetKey]);
 
   // Opening the box: the board's copy, or this device's where it is newer.
   // biome-ignore lint/correctness/useExhaustiveDependencies: opened once per target; `targetKey` names it
