@@ -352,6 +352,9 @@ Workflow design is Claude Code's own best practice (DL-355, DL-368). What is our
 
 - **EVERY WORKFLOW AGENT RUNS ON OPUS 5.5, EXCEPT A SIMPLE READ-ONLY TASK (DL-392)**: Sonnet only for
   a lookup, a count, or one known file; when unsure, Opus; never haiku or luna. Set in the dispatch.
+  **This line governs Anthropic (`-an`) agents. EVERY AGENT'S WORKERS INHERIT ITS OWN MODEL FAMILY
+  (DL-743)**: an `-oai` or `-ki` agent's workers run on its session route with NO model override,
+  each reporting the model it ran on and never claiming another. Checks: DL-690 item 2, DL-743 item 2.
 - **WORK THAT CAN BE WRONG EXPENSIVELY GETS A VERIFY STAGE**: a separate agent mutates the guarded
   code and confirms the guard fires. Findings are claims; uncertain = "not proven".
 - **A BOUNDED PASS SAYS WHAT IT DROPPED.**
