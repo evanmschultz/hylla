@@ -65,6 +65,27 @@ const column = (name: string) =>
   document.querySelector<HTMLElement>(`[data-column="${name}"]`) as HTMLElement;
 
 describe("sub-cards inside their parent", () => {
+  it("shows a standalone sub-card's kind once in its shared header", () => {
+    const b: KanbanBoard = {
+      ...board(
+        [card("p", "ready"), { ...card("c", "done", "p"), kind: "note" }],
+        true,
+      ),
+      card_kinds: [{ name: "note", label: "Note", colour: "grey" }],
+    };
+    render(<KanbanBoardView board={b} runId={null} />);
+    const tile = document
+      .querySelector('[data-board-card-id="c"]')
+      ?.closest("[data-card-header]") as HTMLElement;
+    expect(tile).not.toBeNull();
+    expect(within(tile).getAllByText("Note")).toHaveLength(1);
+    expect(tile.querySelector('[data-card-kind-colour="grey"]')).not.toBeNull();
+    expect(
+      screen.getByRole("button", {
+        name: "Open Card c, under Card p, kind Note",
+      }),
+    ).toBeTruthy();
+  });
   it("keeps an asking child visible when its parent collapses ordinary children", () => {
     const asking = {
       ...card("ask", "ready", "p"),

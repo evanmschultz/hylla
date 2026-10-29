@@ -118,6 +118,7 @@ export function SubCardRow({
             <button
               type="button"
               data-sub-card-id={card.id}
+              title={card.title}
               aria-label={openLabel ?? `Open ${card.title}`}
               className={`min-h-(--touch-target) min-w-0 flex-1 rounded text-left focus-visible:outline-2 focus-visible:outline-ring ${expanded ? "wrap-anywhere" : "truncate"}`}
               onClick={(e) => onOpen(e.currentTarget)}

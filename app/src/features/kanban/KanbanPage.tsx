@@ -1022,7 +1022,13 @@ export default function KanbanPage({
                     client={seam}
                     separate={board.sub_cards_separate === true}
                     writesOff={writesOff}
-                    onChanged={() => void refresh()}
+                    onChanged={async () => {
+                      if (!(await refresh())) {
+                        throw new Error(
+                          "View saved, but the board could not refresh. Try again.",
+                        );
+                      }
+                    }}
                   />
                 )}
                 {canSearch && !searching ? (
