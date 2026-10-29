@@ -126,10 +126,13 @@ for (const blank of [false, true]) {
           wd.find('[data-testid="kanban-card-detail"]'),
         );
         if (!blank) {
-          const details = await wd.until("Show details", () =>
-            wd.find('button[aria-label="Show details"]'),
-          );
-          await wd.click(details);
+          await wd.until("the card details open", async () => {
+            const expanded = await wd.find('button[aria-label="Hide details"]');
+            if (expanded !== null) return true;
+            const details = await wd.find('button[aria-label="Show details"]');
+            if (details !== null) await wd.click(details);
+            return null;
+          });
         }
         const shown = await wd.until("current card words once", async () => {
           const result = await wd.run<{

@@ -210,6 +210,7 @@ function renderPanel(
   answer: AnswerDesk,
   shown: DetailCard = card(),
   remove: DeleteDesk = vi.fn(),
+  gone = false,
 ) {
   const onAnswered = vi.fn();
   const onClose = vi.fn();
@@ -217,6 +218,7 @@ function renderPanel(
   render(
     <KanbanCardDetail
       card={shown}
+      gone={gone}
       person={PERSON}
       recipientsDefault={DEFAULT_TO}
       client={clientWith(answer, remove)}
@@ -894,7 +896,61 @@ describe("a card shows its header and its details once", () => {
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain(FIRST_Q);
     expect(alert.textContent).not.toContain(BODY);
+    expect(screen.getByText(/Question · Unreadable/)).toBeTruthy();
+    expect(
+      document.querySelector(`[data-question-id="${FIRST_Q}"] h3`),
+    ).toBeNull();
     expect(screen.queryByTestId("kanban-answer-form")).toBeNull();
+  });
+
+  it("keeps a draft on an unreadable question without offering to send it", () => {
+    const card = askedInItsOwnWords();
+    Object.assign(card.questions[0], {
+      error: `Cannot read question ${FIRST_Q}.`,
+    });
+    const key = `hylla:field-draft:${answerDraftKey(card.id, FIRST_Q)}`;
+    kept.setItem(key, "Keep this answer until the question can be read.");
+    renderPanel(vi.fn(), card);
+    expect(screen.getByRole("alert").textContent).toContain(FIRST_Q);
+    expect(screen.queryByTestId("kanban-answer-form")).toBeNull();
+    expect(kept.getItem(key)).toBe(
+      "Keep this answer until the question can be read.",
+    );
+  });
+
+  it.each([
+    { unreadable: true, answered: false, otherOpen: false, canReply: false },
+    { unreadable: false, answered: true, otherOpen: false, canReply: false },
+    { unreadable: true, answered: false, otherOpen: true, canReply: true },
+  ])("names reply availability on a gone card: %j", (state) => {
+    const card = askedInItsOwnWords();
+    if (state.unreadable)
+      card.questions[0].error = "Cannot read this question.";
+    if (state.answered) {
+      card.questions[0].answers = [
+        {
+          id: "hylla.work@main/answer/done",
+          author: "developer",
+          body: "Yes.",
+        },
+      ];
+    }
+    if (state.otherOpen) {
+      card.questions.push({
+        ...card.questions[0],
+        id: "hylla.work@main/question/other-open",
+        title: "Another choice?",
+        body: "Another choice?",
+        error: undefined,
+        answers: [],
+      });
+    }
+    renderPanel(vi.fn(), card, vi.fn(), true);
+    expect(
+      screen
+        .getByTestId("kanban-card-gone")
+        .textContent?.includes("You can still send a reply."),
+    ).toBe(state.canReply);
   });
 
   it("suppresses both words of an unreadable question even when stale words remain", () => {
@@ -908,6 +964,13 @@ describe("a card shows its header and its details once", () => {
       headline: null,
       detail: null,
     });
+  });
+
+  it("does not add an empty question heading when the card carries its words", () => {
+    renderPanel(vi.fn(), askedInItsOwnWords());
+    expect(
+      document.querySelector(`[data-question-id="${FIRST_Q}"] h3`),
+    ).toBeNull();
   });
 
   it("suppresses an untitled question whose whole body is the card body", () => {
@@ -2572,6 +2635,23 @@ describe("card text as Markdown (DL-464)", () => {
           .getAttribute("aria-pressed"),
       ).toBe("false");
     }
+  });
+
+  it("offers a title-only question's raw switch only while unfolded", async () => {
+    const c = markdownCard();
+    c.questions[0].body = "Use **Fjord**?";
+    renderPanel(vi.fn(), c);
+    expect(
+      screen.queryByRole("group", { name: "Show question by orchestrator as" }),
+    ).toBeNull();
+    unfold("question by orchestrator");
+    const sw = screen.getByRole("group", {
+      name: "Show question by orchestrator as",
+    });
+    fireEvent.click(within(sw).getByRole("button", { name: "Raw" }));
+    expect(
+      document.querySelector(`[data-question-id="${FIRST_Q}"] h3`)?.textContent,
+    ).toBe("Use **Fjord**?");
   });
 
   it("switches one piece to its raw text and back, leaving the others rendered", async () => {
