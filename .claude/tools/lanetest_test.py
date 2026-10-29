@@ -1092,8 +1092,8 @@ def holders_take_only_a_listing():
             fail(f"_holders read {name}: {got!r}, want a LaneTestError")
     # The refusal names the flag the listing was asked with.
     said = str(_raises(lambda: lt._holders("p11\nf3\nabc\n", data)))
-    if "not an -Fn listing" not in said:
-        fail(f"_holders on garbage does not name the -Fn listing: {said!r}")
+    if "not an -Ffn listing" not in said:
+        fail(f"_holders on garbage does not name the -Ffn listing: {said!r}")
     root = new_root("holdbad")
     sleeper("holdbad", root)
     _, held = lt.ensure("holdbad", root)
@@ -1221,6 +1221,66 @@ def lsof_run_hands_on_lsofs_bytes_as_written():
         if result is not None or not (why or "").startswith("output is not UTF-8"):
             fail(f"lsof_run on {name} that is not UTF-8: {result!r} {why!r}, want the failed "
                  "read 'output is not UTF-8'")
+
+
+def recent_lsof(tag):
+    """A stand-in `lsof` in BOX that runs the real one and then writes its answer as lsof 4.93.2
+    and later do (the version Linux runners ship): an `f` line only when the `-F` list asks for
+    `f`. lsof's manpage, OUTPUT FOR OTHER PROGRAMS: "The file descriptor ('f') field is no longer
+    produced by default ... and must be explicitly specified if needed." macOS ships 4.91, which
+    writes `f` for every file whatever `-F` asks."""
+    path = os.path.join(BOX, f"lsof-recent-{tag}")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(f"#!{sys.executable} -I\n"
+                 "import subprocess, sys\n"
+                 "args = sys.argv[1:]\n"
+                 "fields = next((a[2:] for a in args if a.startswith('-F')), None)\n"
+                 f"done = subprocess.run([{lt.LSOF!r}] + args, stdout=subprocess.PIPE)\n"
+                 "out = done.stdout\n"
+                 "if fields and 'f' not in fields:\n"
+                 "    out = b'\\n'.join(ln for ln in out.split(b'\\n') if not ln.startswith(b'f'))\n"
+                 "sys.stdout.buffer.write(out)\n"
+                 "sys.exit(done.returncode)\n")
+    os.chmod(path, 0o755)
+    return path
+
+
+def readers_ask_lsof_for_the_fd_field():
+    """Every `-F` reader that checks for an `f` line before each name asks lsof for `f` by name,
+    so an lsof that writes `f` only when asked (4.93.2 and later, `recent_lsof`) gives the
+    record the reader's rule wants. A reader that asks `-Fn` alone refuses every real answer
+    there, and a sweep keeps every dir as "undecidable". Each per-pid reader must give the answer
+    it gives on this host's own lsof. Control: the stand-in on a `-Fn` read really writes no `f`
+    line and still names files."""
+    import lanes  # lanes imports lanetest; read on use, as reap does
+    saved, pid = lt.LSOF, os.getpid()
+    # This process may hold a run slot's lock (a queued run passes it down), so the lease answer
+    # is read, never assumed.
+    lease, exe, held = lt._holds_a_lease(pid), lt.executable(pid), lanes.held_settings(pid)
+    lt.LSOF = recent_lsof("fd-field")
+    try:
+        plain, why = lt.lsof_run([lt.LSOF, "-a", "-p", str(pid), "-Fn"])
+        lines = lt.lsof_lines(plain.stdout) if plain else []
+        if why or any(ln.startswith("f") for ln in lines) or not any(ln.startswith("n")
+                                                                     for ln in lines):
+            fail(f"control: the recent-lsof stand-in on -Fn wrote {lines[:4]!r} ({why}), want "
+                 "names and no f line")
+        for name, read, ok in (
+                ("_holds_a_lease", lambda: lt._holds_a_lease(pid), lambda v: v is lease),
+                ("executable", lambda: lt.executable(pid),
+                 lambda v: v == exe and v is not None and os.path.isfile(v)),
+                ("held_settings", lambda: lanes.held_settings(pid), lambda v: v == held),
+                ("lsof_snapshot", reap.lsof_snapshot,
+                 lambda v: v is not None and pid in lt._holders(v, os.getcwd()))):
+            try:
+                got = read()
+            except Exception as e:  # noqa: BLE001 - any refusal here is the defect
+                fail(f"{name} on an lsof that writes f only when asked: {type(e).__name__}: {e}")
+                continue
+            if not ok(got):
+                fail(f"{name} on an lsof that writes f only when asked: {str(got)[:200]!r}")
+    finally:
+        lt.LSOF = saved
 
 
 def without_pid_checks_the_text_first():
@@ -3075,7 +3135,7 @@ def main():
                  executable_read_takes_only_a_record_for_its_pid, holders_take_only_a_listing,
                  readers_split_lsof_lines_only_at_newline, without_pid_checks_the_text_first,
                  lease_read_finds_a_lock_under_a_line_break_dir,
-                 lsof_run_hands_on_lsofs_bytes_as_written,
+                 lsof_run_hands_on_lsofs_bytes_as_written, readers_ask_lsof_for_the_fd_field,
                  orphan_pass_keeps_an_orphan_whose_lease_answer_is_not_a_record,
                  a_sweep_whose_lease_answer_is_not_a_record_fails,
                  queue_wait_survives_a_slow_ps, an_old_suffix_named_run_counts_as_live,

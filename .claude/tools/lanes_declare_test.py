@@ -465,7 +465,7 @@ def _holding(path):
     """The pids `lsof` shows holding a file in `path`; none when it no longer exists."""
     if not os.path.isdir(path):
         return set()
-    out, why = lanetest.lsof_run([lanetest.LSOF, "-nP", "-Fpn", "+D", path], timeout=60)
+    out, why = lanetest.lsof_run([lanetest.LSOF, "-nP", "-Fpfn", "+D", path], timeout=60)
     why = why or lanetest.lsof_failure(out)
     if why:
         raise lanetest.LaneTestError(f"cannot list the holders of {path}: {why}")

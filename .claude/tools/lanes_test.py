@@ -5087,14 +5087,14 @@ def the_port_listener_takes_only_lsofs_pid_list():
         f"control: the real lsof does not name this process on port {port}: {pid} {error!r}"
 
 
-# `held_settings(4242)` on each `lsof -a -p 4242 -Fn` answer: (script, what the refusal must say).
+# `held_settings(4242)` on each `lsof -a -p 4242 -Ffn` answer: (script, what the refusal must say).
 SETTINGS_FAKES = {
-    "garbage": ("printf 'abc\\n'\nexit 0\n", "not an -Fn record of pid 4242"),
-    "t-style-pid": ("echo 4242\nexit 0\n", "not an -Fn record of pid 4242"),
+    "garbage": ("printf 'abc\\n'\nexit 0\n", "not an -Ffn record of pid 4242"),
+    "t-style-pid": ("echo 4242\nexit 0\n", "not an -Ffn record of pid 4242"),
     "other-pid-record": ("printf 'p17\\nf3\\nn/x/settings.db\\n'\nexit 0\n",
-                         "not an -Fn record of pid 4242"),
+                         "not an -Ffn record of pid 4242"),
     "garbage-inside": ("printf 'p4242\\nf3\\njunk\\nn/x/settings.db\\n'\nexit 0\n",
-                       "not an -Fn record of pid 4242"),
+                       "not an -Ffn record of pid 4242"),
     "exit1-stderr": ("echo 'lsof: odd' >&2\nexit 1\n", "exit 1: lsof: odd"),
     "exit1-stderr-listed": ("printf 'p4242\\nf3\\nn/x/settings.db\\n'\necho 'lsof: odd' >&2\n"
                             "exit 1\n", "exit 1: lsof: odd"),
@@ -5102,9 +5102,9 @@ SETTINGS_FAKES = {
     "empty-with-error": ("echo 'lsof: cannot stat' >&2\nexit 2\n", "exit 2: lsof: cannot stat"),
     "not-utf8": ("printf 'p4242\\nf3\\nn/x/settings.db\\377\\n'\nexit 0\n", "not UTF-8"),
     "no-final-newline": ("printf 'p4242\\nf3\\nn/x/settings.db'\nexit 0\n",
-                         "not an -Fn record of pid 4242"),
+                         "not an -Ffn record of pid 4242"),
     "crlf": ("printf 'p4242\\r\\nf3\\r\\nn/x/settings.db\\r\\n'\nexit 0\n",
-             "not an -Fn record of pid 4242"),
+             "not an -Ffn record of pid 4242"),
 }
 
 
