@@ -1,10 +1,10 @@
-import { expect, type Page, test } from "@playwright/test";
 import {
   collectBrowserErrors,
   collectConsoleErrors,
   collectPageErrors,
 } from "./console-collectors";
 import { awaitHoverPick, pickCandidateNode } from "./hover-sweep";
+import { expect, type Page, test } from "./protocol-capture";
 
 /**
  * FE1c — GraphCanvas render + nav vs the LIVE devserver's exact 65,275-

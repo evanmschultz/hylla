@@ -1,5 +1,5 @@
-import { test as base, expect } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
+import { test as base, expect } from "./protocol-capture";
 
 /**
  * The Playwright `test` for specs whose page is a mount page or a stubbed

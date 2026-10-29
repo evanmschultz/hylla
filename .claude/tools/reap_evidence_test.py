@@ -20,7 +20,7 @@ os.environ[reap.SCRATCH_VAR] = BOX
 for _v in (reap.SESSION_ROOT_VAR, reap.REQUIRE_MOUNT_VAR):
     os.environ.pop(_v, None)
 reap.init_root(BOX)
-NOTHING_HELD = "p1\nn/dev/null\n"
+NOTHING_HELD = "p1\nf0\nn/dev/null\n"
 NOW = time.time()
 
 
@@ -101,7 +101,7 @@ class Evidence(unittest.TestCase):
         with open(os.path.join(bad, reap.EVIDENCE_CARD_FILE), "w") as fh:
             fh.write("not a key/\n")
         reap.evidence_done("card-a", root=self.root)
-        rep = self.sweep(held=f"p1\nn{os.path.join(held, 'rows.txt')}\n")
+        rep = self.sweep(held=f"p1\nf3\nn{os.path.join(held, 'rows.txt')}\n")
         kept = dict(rep["kept"])
         self.assertTrue(os.path.isdir(held) and os.path.isdir(bad))
         self.assertIn("running process", kept[held])

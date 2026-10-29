@@ -9,8 +9,9 @@
  * own checkout's runs, never a folder another lane's live run is still using.
  */
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import path from "node:path";
+import { CAPTURE_FILE } from "./e2e-failure-evidence";
 
 /**
  * The shared directory every checkout's parent sits under. Deliberately NOT
@@ -42,15 +43,47 @@ export function openRootFor(
   return path.join(openRootsParentFor(toplevel, tmp), runId);
 }
 
+/** What a failed test leaves in its own folder, and nothing else does. */
+const FAILURE_EVIDENCE = ["trace.zip", CAPTURE_FILE];
+
+/** Whether a test in this run failed and left its evidence. */
+function holdsFailure(run: string): boolean {
+  try {
+    return readdirSync(run, { withFileTypes: true }).some(
+      (entry) =>
+        entry.isDirectory() &&
+        FAILURE_EVIDENCE.some((file) =>
+          existsSync(path.join(run, entry.name, file)),
+        ),
+    );
+  } catch {
+    // A run another sweep removed meanwhile holds nothing.
+    return false;
+  }
+}
+
 /**
  * Deletes all but the newest `retain` run directories directly under `root`,
- * by name, which sorts by the ISO stamp in it. Returns what it removed.
+ * by name, which sorts by the ISO stamp in it, and keeps besides the newest
+ * `retainFailed` older ones that hold a failed test's evidence. Returns what it
+ * removed.
  */
-export function sweepRuns(root: string, retain: number): string[] {
-  const stale = readdirSync(root)
+export function sweepRuns(
+  root: string,
+  retain: number,
+  retainFailed = 0,
+): string[] {
+  const older = readdirSync(root)
     .filter((entry) => entry.startsWith(RUN_PREFIX))
     .sort()
     .slice(0, -retain);
+  const failed =
+    retainFailed > 0
+      ? older
+          .filter((entry) => holdsFailure(path.join(root, entry)))
+          .slice(-retainFailed)
+      : [];
+  const stale = older.filter((entry) => !failed.includes(entry));
   for (const entry of stale) {
     rmSync(path.join(root, entry), { recursive: true, force: true });
   }

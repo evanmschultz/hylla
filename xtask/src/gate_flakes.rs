@@ -1754,12 +1754,20 @@ fn run_vitest(p: &Place, args: &[String], out: &Path) -> Result<(bool, Result<Re
     Ok((ok, report))
 }
 
-/// One Playwright run of `config` with a JSON report at `out`.
+/// The e2e setting that keeps a failed test's browser protocol capture
+/// (`app/tests/e2e-failure-evidence.ts`). A re-run declares it: a test that fails alone after
+/// timing out under load is the failure the capture exists to explain, and a first run would
+/// pay its cost on every test.
+pub(crate) const E2E_PROTOCOL_CAPTURE: (&str, &str) = ("E2E_PROTOCOL_CAPTURE", "1");
+
+/// One Playwright run of `config` with a JSON report at `out`; a `rerun` declares
+/// [`E2E_PROTOCOL_CAPTURE`].
 fn run_playwright(
     p: &Place,
     config: &str,
     extra: &[String],
     out: &Path,
+    rerun: bool,
 ) -> Result<(bool, Result<Report>)> {
     let app = p.root.join("app");
     let bin = app.join("node_modules/.bin/playwright");
@@ -1769,6 +1777,9 @@ fn run_playwright(
         .arg("--reporter=list,json")
         .env("PLAYWRIGHT_JSON_OUTPUT_FILE", out)
         .current_dir(&app);
+    if rerun {
+        c.env(E2E_PROTOCOL_CAPTURE.0, E2E_PROTOCOL_CAPTURE.1);
+    }
     let ok = status_ok(
         &mut c,
         &format!("{} test -c {config} {}", bin.display(), extra.join(" ")),
@@ -1900,7 +1911,7 @@ fn step(
             let mut all = Judged::default();
             for (config, other) in runs {
                 let out = p.work.join(format!("first-{}.json", stem(&config)));
-                let (ok, report) = run_playwright(&p, &config, &other, &out)?;
+                let (ok, report) = run_playwright(&p, &config, &other, &out, false)?;
                 first_reports.push(out);
                 keep(&report);
                 merge(&mut all, judged(&config, ok, report));
@@ -2022,7 +2033,7 @@ fn step(
                 let mut a = other.clone();
                 a.push("--test-list".to_owned());
                 a.push(list.display().to_string());
-                run_playwright(&p, config, &a, &out)?
+                run_playwright(&p, config, &a, &out, true)?
             }
         };
         if let Some(k) = &p.kept {
@@ -3774,6 +3785,7 @@ mod tests {
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 tool=$(basename "$0")
 printf '%s\n' "$tool $*" >> "$root/calls.log"
+printf '%s\n' "$tool ${E2E_PROTOCOL_CAPTURE-unset}" >> "$root/capture.log"
 k=$(grep -c "^$tool " "$root/calls.log")
 plan="$root/plan/$tool-$k"
 if ! test -f "$plan"; then
@@ -4220,6 +4232,42 @@ exit "$CODE"
             "{names:?}"
         );
         assert!(names.contains(&"rerun-4.json".to_owned()), "{names:?}");
+    }
+
+    /// Only a re-run declares the protocol capture: the first run takes whatever its caller
+    /// declared, so a plain gate pays for no capture.
+    #[test]
+    fn only_a_playwright_re_run_declares_the_protocol_capture() {
+        let fake = Fake::new(E2E_ONE);
+        fake.plan(
+            "playwright",
+            1,
+            &probe(PW_PROBES, "serial-timeout-first"),
+            None,
+            1,
+        );
+        plan_reruns(
+            &fake,
+            2,
+            &[
+                "serial-timeout-rerun-desktop",
+                "serial-timeout-rerun-desktop",
+                "serial-timeout-rerun-mobile",
+                "serial-timeout-rerun-mobile",
+            ],
+        );
+        fake.step(Suite::E2e, &[]).unwrap();
+        let caller = std::env::var(E2E_PROTOCOL_CAPTURE.0).unwrap_or_else(|_| "unset".to_owned());
+        let seen: Vec<String> = std::fs::read_to_string(fake.root().join("capture.log"))
+            .unwrap()
+            .lines()
+            .filter(|l| l.starts_with("playwright "))
+            .map(str::to_owned)
+            .collect();
+        let mut want = vec![format!("playwright {caller}")];
+        want.extend(std::iter::repeat_n("playwright 1".to_owned(), 4));
+        assert_eq!(seen, want);
+        assert_eq!(E2E_PROTOCOL_CAPTURE, ("E2E_PROTOCOL_CAPTURE", "1"));
     }
 
     /// A serial group whose first test fails by value is never re-run, and fails the step.

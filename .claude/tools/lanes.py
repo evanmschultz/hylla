@@ -2885,19 +2885,24 @@ def shipped_list(checkout, name):
     return path, commands
 
 
-def _lsof(argv, refused=DeclareRefused):
-    try:
-        p = subprocess.run(argv, capture_output=True, text=True, timeout=LSOF_TIMEOUT_S)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise refused(f"`{' '.join(argv)}` could not run ({e}); cannot say what holds "
-                      "the port") from None
-    return p.stdout
+def _lsof(argv, what, refused=DeclareRefused):
+    """The finished `lsof` run; one that could not run, or failed (`lanetest.lsof_failure`), is
+    refused naming lsof and `what` it was asked."""
+    result, why = lanetest.lsof_run(argv, timeout=LSOF_TIMEOUT_S)
+    why = why or lanetest.lsof_failure(result)
+    if why:
+        raise refused(f"cannot say {what}: {lanetest.LSOF}: {why}")
+    return result
 
 
 def port_listener(port, refused=DeclareRefused):
-    """The one pid listening on TCP `port`; none, or more than one, is refused."""
-    out = _lsof([lanetest.LSOF, "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"], refused)
-    pids = sorted({int(x) for x in out.split() if x.isdigit()})
+    """The one pid listening on TCP `port`; none, or more than one, is refused, and so is an
+    answer that is not lsof's pid list (`lanetest.lsof_pids`)."""
+    what = f"what listens on webdriver port {port}"
+    result = _lsof([lanetest.LSOF, "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"], what, refused)
+    pids, why = lanetest.lsof_pids(result)
+    if why:
+        raise refused(f"cannot say {what}: {lanetest.LSOF}: {why}")
     if not pids:
         raise refused(f"no process listens on webdriver port {port}")
     if len(pids) > 1:
@@ -2907,9 +2912,15 @@ def port_listener(port, refused=DeclareRefused):
 
 
 def held_settings(pid, refused=DeclareRefused):
-    """Every settings.db file (and its SQLite siblings) `pid` holds open, as lsof names them."""
-    out = _lsof([lanetest.LSOF, "-nP", "-a", "-p", str(pid), "-Fn"], refused)
-    return sorted({line[1:] for line in out.splitlines()
+    """Every settings.db file (and its SQLite siblings) `pid` holds open, as lsof names them. An
+    answer that is not lsof's `-Ffn` record of `pid` (`lanetest.fn_record_failure`) is refused:
+    read as "holds none" or as another process's files, it would judge the wrong app."""
+    what = f"which files pid {pid} holds"
+    result = _lsof([lanetest.LSOF, "-nP", "-a", "-p", str(pid), "-Ffn"], what, refused)
+    why = lanetest.fn_record_failure(result.stdout, pid)
+    if why:
+        raise refused(f"cannot say {what}: {lanetest.LSOF}: {why}")
+    return sorted({line[1:] for line in lanetest.lsof_lines(result.stdout)
                    if line.startswith("n") and SETTINGS_DB.fullmatch(os.path.basename(line[1:]))})
 
 
@@ -4747,11 +4758,9 @@ def queue_prune(state, root, waiters=True, first=None, policy=None):
 def queue_holder(root, holder):
     # Descendants can outlive both the command and its wrapper; the open file is the lease.
     path = os.path.join(root, f".hylla-run-slot-{holder['slot']}.lock")
-    try:
-        result = subprocess.run([lanetest.LSOF, "-t", path], capture_output=True, text=True,
-                                timeout=10)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise LaneError(f"cannot identify run queue slot holders: {lanetest.LSOF}: {e}") from None
+    result, why = lanetest.lsof_run([lanetest.LSOF, "-t", path])
+    if why:
+        raise LaneError(f"cannot identify run queue slot holders: {lanetest.LSOF}: {why}")
     # The orphan pass reads the same lock with the same rule, so the two never disagree.
     pids, why = lanetest.lsof_pids(result)
     if why:

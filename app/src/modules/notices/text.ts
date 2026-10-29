@@ -155,6 +155,24 @@ export function newItems<T extends { id: string }>(
   return open.filter((q) => !seen.has(q.id));
 }
 
+/**
+ * The questions and comments on a card in a column that is the person's
+ * alone. A notice about one would carry a draft's words off the desktop, to
+ * a phone's lock screen among other places (DL-574 item 3, DL-648).
+ */
+export function onPrivateCards(board: KanbanBoard): Set<string> {
+  const own = new Set(
+    board.columns.filter((c) => c.private === true).map((c) => c.name),
+  );
+  const ids = new Set<string>();
+  for (const card of [...board.cards, ...board.free_cards]) {
+    if (!own.has(card.column)) continue;
+    for (const q of card.questions) ids.add(q.id);
+    for (const c of card.comments) ids.add(c.id);
+  }
+  return ids;
+}
+
 /** Every question on the board still waiting for the developer. */
 export function openQuestions(board: KanbanBoard): KanbanQuestion[] {
   return [...board.cards, ...board.free_cards]

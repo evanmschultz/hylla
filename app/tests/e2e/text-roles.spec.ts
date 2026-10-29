@@ -1,5 +1,5 @@
-import { expect, type Page, test } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, type Page, test } from "./protocol-capture";
 import { workWrite, workWrites } from "./work-writes";
 
 /**

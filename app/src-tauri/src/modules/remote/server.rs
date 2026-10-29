@@ -1944,6 +1944,7 @@ mod tests {
     /// this machine does not hold is left out and logged, and the link still starts.
     #[tokio::test]
     async fn a_further_address_is_served_and_listed_and_one_that_cannot_bind_is_left_out() {
+        let _fresh = testing::fresh();
         super::super::log_capture::install();
         let whole = [
             &FANOUT[..],
@@ -2009,6 +2010,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_declared_bind_without_the_session_bounds_is_refused_at_start() {
+        let _fresh = testing::fresh();
         let no_fanout = refusal(&declared(&[&FILTERS[..], &GATE[..]].concat())).await;
         let no_filters = refusal(&declared(&[&FANOUT[..], &GATE[..]].concat())).await;
         let no_gate = refusal(&declared(&[&FANOUT[..], &FILTERS[..], &GATE[1..]].concat())).await;
@@ -2156,6 +2158,7 @@ mod tests {
 
     #[tokio::test]
     async fn record_buckets_are_required_once_a_bind_is_declared_and_refused_when_unusable() {
+        let _fresh = testing::fresh();
         let with = |buckets: &[(&str, &str)]| {
             declared(&[&FANOUT[..], &FILTERS[..], &GATE[..], &PACING[..], buckets].concat())
         };
@@ -2188,6 +2191,7 @@ mod tests {
 
     #[tokio::test]
     async fn keystroke_pacing_is_required_once_a_bind_is_declared_and_refused_when_unusable() {
+        let _fresh = testing::fresh();
         let base = [&FANOUT[..], &FILTERS[..], &GATE[..], &[BUCKETS]].concat();
         let with = |pacing: &[(&str, &str)]| declared(&[&base[..], pacing].concat());
         let no_tick = refusal(&with(&PACING[1..])).await;
@@ -2222,6 +2226,7 @@ mod tests {
     /// is still waiting on.
     #[tokio::test]
     async fn the_n_plus_first_concurrent_unadmitted_handshake_is_refused_and_logged() {
+        let _fresh = testing::fresh();
         super::super::log_capture::install();
         let server = testing::serve(
             &declared(
@@ -2297,6 +2302,7 @@ mod tests {
     /// the RST takes the refusal with it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_refusal_reaches_a_phone_that_is_still_talking() {
+        let _fresh = testing::fresh();
         let server = whole()
             .await
             .expect("a whole declaration starts")
@@ -2344,6 +2350,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_declared_number_of_failed_authentications_unpairs_exactly_that_phone() {
+        let _fresh = testing::fresh();
         let server = whole()
             .await
             .expect("a whole declaration starts")
@@ -2400,6 +2407,7 @@ mod tests {
     /// before the proof says the key was ever known.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_removed_key_is_told_so_only_after_its_proof_and_otherwise_looks_unknown() {
+        let _fresh = testing::fresh();
         let server = whole()
             .await
             .expect("a whole declaration starts")
@@ -2455,6 +2463,7 @@ mod tests {
     /// get through, and fail again without ever being unpaired.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn one_successful_authentication_clears_what_failed_before_it() {
+        let _fresh = testing::fresh();
         let server = whole()
             .await
             .expect("a whole declaration starts")
@@ -2505,6 +2514,7 @@ mod tests {
     /// belongs to the phone that failed and to no other.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_failed_proof_is_recorded_against_that_phone_alone() {
+        let _fresh = testing::fresh();
         let server = whole()
             .await
             .expect("a whole declaration starts")
@@ -2546,6 +2556,7 @@ mod tests {
     /// its row can be given a reason.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_pause_is_recorded_against_a_phone_that_was_on_the_link() {
+        let _fresh = testing::fresh();
         let server = whole()
             .await
             .expect("a whole declaration starts")
@@ -2585,6 +2596,7 @@ mod tests {
     /// again. Turning the link off is still a refusal.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_restart_closes_a_phone_on_the_link_as_restarting_never_as_rejected() {
+        let _fresh = testing::fresh();
         async fn until_closed(phone: &mut testing::Phone) -> testing::Ended {
             tokio::time::timeout(Duration::from_secs(15), async {
                 loop {
@@ -2651,6 +2663,7 @@ mod tests {
     /// gone, so nothing can ever clear it by connecting.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn every_route_that_unenrolls_a_phone_forgets_its_reason() {
+        let _fresh = testing::fresh();
         let recorded = |s: &testing::Served| {
             s.shared
                 .faults
@@ -2686,6 +2699,7 @@ mod tests {
     /// kind for expiry would render nowhere.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_expired_phone_leaves_no_row_for_a_reason_to_sit_on() {
+        let _fresh = testing::fresh();
         let server = whole()
             .await
             .expect("a whole declaration starts")
@@ -2713,6 +2727,7 @@ mod tests {
     /// which of its own checks refused.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_pause_is_recorded_against_the_phone_it_refused() {
+        let _fresh = testing::fresh();
         let server = whole()
             .await
             .expect("a whole declaration starts")
@@ -2751,6 +2766,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_failed_authentication_limit_is_required_once_a_bind_is_declared() {
+        let _fresh = testing::fresh();
         let base = [&FANOUT[..], &FILTERS[..], &GATE[..3], &[BUCKETS]].concat();
         let absent = refusal(&declared(&[&base[..], &PACING[..]].concat())).await;
         let zero = refusal(&declared(
@@ -2815,6 +2831,7 @@ mod tests {
     /// be admitted after, or it holds a link nothing will ever end.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stopped_server_admits_no_resume_still_in_flight() {
+        let _fresh = testing::fresh();
         let server = whole()
             .await
             .expect("a whole declaration starts")
@@ -2835,6 +2852,7 @@ mod tests {
     /// that is gone.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stopped_server_enrolls_no_pairing_still_in_flight() {
+        let _fresh = testing::fresh();
         let server = whole()
             .await
             .expect("a whole declaration starts")
@@ -2885,6 +2903,7 @@ mod tests {
     /// other phone waiting on it; the owner's phone pairs from the new code.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_scanned_code_enrolls_only_on_the_owners_allow_and_a_deny_retires_the_code() {
+        let _fresh = testing::fresh();
         let server = whole()
             .await
             .expect("a whole declaration starts")
@@ -2948,6 +2967,7 @@ mod tests {
     /// phone is told its code no longer works and its card leaves the panel.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn allowing_one_phone_ends_every_other_request() {
+        let _fresh = testing::fresh();
         let server = whole()
             .await
             .expect("a whole declaration starts")
@@ -2985,6 +3005,7 @@ mod tests {
     /// can no longer pair.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_enrollment_ends_every_phone_waiting_on_the_spent_code() {
+        let _fresh = testing::fresh();
         let server = whole()
             .await
             .expect("a whole declaration starts")
@@ -3014,6 +3035,7 @@ mod tests {
     /// on the old one: Allow could no longer enroll it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_new_code_ends_every_phone_waiting_on_the_old_one() {
+        let _fresh = testing::fresh();
         let server = whole()
             .await
             .expect("a whole declaration starts")
@@ -3041,6 +3063,7 @@ mod tests {
     /// never asked about a phone that has gone.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_phone_that_stops_waiting_leaves_no_request() {
+        let _fresh = testing::fresh();
         let server = whole()
             .await
             .expect("a whole declaration starts")
@@ -3085,6 +3108,7 @@ mod tests {
     /// stop landing between the two would enroll a phone it then refuses.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn pause_and_stop_wait_for_an_admission_in_progress() {
+        let _fresh = testing::fresh();
         let server = whole()
             .await
             .expect("a whole declaration starts")
@@ -3100,6 +3124,7 @@ mod tests {
     /// The IPv4 wildcard spelled as IPv6 is no more reachable than `0.0.0.0`.
     #[tokio::test]
     async fn a_pairing_is_refused_for_every_spelling_of_the_wildcard() {
+        let _fresh = testing::fresh();
         let server = whole()
             .await
             .expect("a whole declaration starts")
@@ -3123,6 +3148,7 @@ mod tests {
     /// offer's secret, read off the shown link; even that never admits.
     #[tokio::test]
     async fn a_plaintext_v1_auth_client_is_refused_with_the_uniform_close() {
+        let _fresh = testing::fresh();
         let server = whole()
             .await
             .expect("a whole declaration starts")
@@ -3151,6 +3177,7 @@ mod tests {
     /// fingerprint, never the key itself.
     #[tokio::test]
     async fn a_resume_with_an_unenrolled_key_is_named_in_the_default_log() {
+        let _fresh = testing::fresh();
         super::super::log_capture::install();
         let server = whole()
             .await
@@ -3203,6 +3230,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn every_pre_admission_failure_gets_the_uniform_close_and_only_the_genuine_handshakes_admit(
     ) {
+        let _fresh = testing::fresh();
         let server = whole()
             .await
             .expect("a whole declaration starts")

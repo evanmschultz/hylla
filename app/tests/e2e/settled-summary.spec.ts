@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./protocol-capture";
 
 /**
  * Locks the readiness bound on every regex in this tree that the behavioural
@@ -205,6 +205,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-own-column.ts": "not-readiness",
   // Its `Ready` is a comment's own words, never the graph renderer.
   "board-phone-compose.spec.ts": "not-readiness",
+  "board-picker-many.spec.ts": "not-readiness",
   "board-poll.spec.ts": "not-readiness",
   // The board's search line against its own devserver; it reads no renderer state.
   "board-search-dock.spec.ts": "not-readiness",
@@ -328,6 +329,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "phone-vite.ts": "not-readiness",
   "picture.ts": "not-readiness",
   "press-on.ts": "not-readiness",
+  "protocol-capture.spec.ts": "not-readiness",
+  "protocol-capture.ts": "not-readiness",
   // The anchored entry is a readiness literal the bound check cannot reach. It is
   // declared, not blessed: the declaration is what a dropped bound-check filter
   // would silently invalidate.
