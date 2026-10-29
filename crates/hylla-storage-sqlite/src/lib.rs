@@ -381,6 +381,15 @@ pub enum SqliteError {
     #[error("stored row failed to reconstruct a valid domain value: {0}")]
     CorruptRow(String),
 
+    /// Compact Work facts cannot decode this node's content.
+    #[error("work node {id} has corrupt content: {reason}")]
+    WorkNodeCorrupt {
+        /// The stored node identity.
+        id: NodeId,
+        /// The failed content invariant.
+        reason: String,
+    },
+
     /// A retained ingest checkpoint violates the port's hydration invariants.
     #[error("corrupt ingest checkpoint for {artifact}: {detail}")]
     IngestCheckpointCorrupt {
@@ -1088,6 +1097,9 @@ impl From<SqliteError> for hylla_storage::StorageError {
     /// contract `hylla_storage::StorageError`'s own doc comment describes.
     fn from(err: SqliteError) -> Self {
         match err {
+            SqliteError::WorkNodeCorrupt { id, reason } => {
+                hylla_storage::StorageError::WorkNodeCorrupt { id, reason }
+            }
             SqliteError::ArtifactNotFound(r) => hylla_storage::StorageError::ArtifactNotFound(r),
             SqliteError::Validation(e) => hylla_storage::StorageError::Validation(e),
             SqliteError::NodeNotFound { scope, id } => {

@@ -693,7 +693,31 @@ impl WorkGraph {
         &self,
         at: Snapshot,
     ) -> Result<Vec<hylla_storage::WorkCardFacts>, WorkError> {
-        Ok(self.storage.work_card_facts(&self.scope, at).await?)
+        self.storage
+            .work_card_facts(&self.scope, at)
+            .await
+            .map_err(|error| match error {
+                StorageError::WorkNodeCorrupt { id, reason } => WorkError::Corrupt { id, reason },
+                error => WorkError::Storage(error),
+            })
+    }
+
+    /// Recipient removal history at the caller's pin without discussion bodies.
+    ///
+    /// # Errors
+    /// Malformed removal content or storage failure.
+    pub async fn recipient_removals_at(
+        &self,
+        card: &NodeId,
+        at: Snapshot,
+    ) -> Result<Vec<Vec<String>>, WorkError> {
+        self.storage
+            .work_recipient_removals(&self.scope, card, at)
+            .await
+            .map_err(|error| match error {
+                StorageError::WorkNodeCorrupt { id, reason } => WorkError::Corrupt { id, reason },
+                error => WorkError::Storage(error),
+            })
     }
 
     /// Board order at a pin, using only card facts and manual order payloads.
@@ -701,7 +725,7 @@ impl WorkGraph {
     /// # Errors
     /// Invalid order rows or storage failure.
     pub async fn board_order_at(&self, at: Snapshot) -> Result<BoardOrder, WorkError> {
-        let facts = self.storage.work_card_facts(&self.scope, at).await?;
+        let facts = self.card_facts_at(at).await?;
         self.board_order_from_facts_at(&facts, at).await
     }
 

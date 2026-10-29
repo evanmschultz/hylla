@@ -333,6 +333,15 @@ pub enum IngestDigestError {
 /// replacing the Go MVP's ambiguous zero-value-vs-error return shape.
 #[derive(Debug, Error)]
 pub enum StorageError {
+    /// A compact Work read cannot decode the stored node content.
+    #[error("work node {id} has corrupt content: {reason}")]
+    WorkNodeCorrupt {
+        /// The stored node identity.
+        id: NodeId,
+        /// The failed content invariant.
+        reason: String,
+    },
+
     /// The adapter cannot atomically maintain validated Work receipt routes.
     #[error("validated work receipt projection is not supported by this storage adapter")]
     WorkReceiptProjectionUnsupported,

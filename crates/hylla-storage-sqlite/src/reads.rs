@@ -66,7 +66,7 @@ pub(crate) fn external_calls_json(
     Ok(Some(serde_json::to_string(calls)?))
 }
 
-const COMPACT_CARD_CONTENT: &str = "CASE WHEN EXISTS(SELECT 1 FROM work_addressed_projection_state state WHERE state.scope_kind=nodes.scope_kind AND state.artifact_id=nodes.artifact_id AND state.branch=nodes.branch AND state.validated_generation=state.generation) THEN (SELECT validation_content FROM work_addressed_versions route WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.version_start=nodes.version_start) ELSE nodes.content END";
+const COMPACT_CARD_CONTENT: &str = "CASE WHEN NOT json_valid(nodes.content) THEN nodes.content WHEN EXISTS(SELECT 1 FROM work_addressed_projection_state state WHERE state.scope_kind=nodes.scope_kind AND state.artifact_id=nodes.artifact_id AND state.branch=nodes.branch AND state.validated_generation=state.generation) THEN (SELECT validation_content FROM work_addressed_versions route WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.version_start=nodes.version_start) ELSE nodes.content END";
 
 /// The stored form of a split label (a node's or an artifact's): NULL for
 /// none, which is what every row written before the column recorded.
@@ -461,7 +461,7 @@ impl SqliteStorage {
             NODE_ID_COLUMN,
         );
         read.clauses
-            .push("json_extract(content, '$.settings_approval.state') = 'request'".into());
+            .push("CASE WHEN json_valid(content) THEN json_extract(content, '$.settings_approval.state') = 'request' ELSE 1 END".into());
         let (mut clauses, params) = edge_predicates(&EdgeQuery {
             scope: Some(scope),
             kinds: vec!["answers".into()],
@@ -503,7 +503,7 @@ impl SqliteStorage {
         }
         let fallback = read.clauses.pop().expect("addressed predicate");
         let ready = "EXISTS(SELECT 1 FROM work_addressed_projection_state state WHERE state.scope_kind=nodes.scope_kind AND state.artifact_id=nodes.artifact_id AND state.branch=nodes.branch AND state.validated_generation=state.generation)";
-        read.clauses.push(format!("CASE WHEN {ready} THEN EXISTS(SELECT 1 FROM work_addressed_routes route JOIN json_each(?) recipient ON recipient.value=route.recipient WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.version_start=nodes.version_start) ELSE {fallback} END"));
+        read.clauses.push(format!("CASE WHEN NOT json_valid(nodes.content) THEN 1 WHEN {ready} THEN EXISTS(SELECT 1 FROM work_addressed_routes route JOIN json_each(?) recipient ON recipient.value=route.recipient WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.version_start=nodes.version_start) ELSE {fallback} END"));
         let recipients_json = serde_json::to_string(&recipients).expect("recipients");
         read.params
             .insert(read.params.len() - 2, Value::Text(recipients_json));
@@ -535,7 +535,7 @@ impl SqliteStorage {
         );
         // Broken routing fields must reach decoding rather than disappear as unaddressed.
         let addressed = read.clauses.pop().expect("recipient predicate");
-        read.clauses.push(format!("({addressed} OR json_type(content, '$.author') IS NOT 'text' OR (json_type(content, '$.to') IS NOT NULL AND json_type(content, '$.to') != 'array'))"));
+        read.clauses.push(format!("CASE WHEN json_valid(content) THEN ({addressed} OR json_type(content, '$.author') IS NOT 'text' OR (json_type(content, '$.to') IS NOT NULL AND json_type(content, '$.to') != 'array')) ELSE 1 END"));
         let recipients = serde_json::to_string(&recipients).expect("string recipients");
         read.params.push(Value::Text(recipients.clone()));
         read.params.push(Value::Text(recipients));
@@ -559,6 +559,13 @@ impl SqliteStorage {
                 let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
                 let mut removals = Vec::new();
                 while let Some(row) = rows.next()? {
+                    if !row.get::<_, bool>(2)? {
+                        let id: String = row.get(1)?;
+                        return Err(SqliteError::WorkNodeCorrupt {
+                            id: parse_node_id(&id)?,
+                            reason: "content is not valid JSON".into(),
+                        });
+                    }
                     if let Some(json) = crate::text::blob_text(row, 0, "removed recipients")? {
                         let removed: Vec<String> = serde_json::from_str(&json)?;
                         if !removed.is_empty() {
@@ -598,9 +605,10 @@ impl SqliteStorage {
                  JOIN n ON n.node_id = question.from_id AND n.kind = 'work.question'
                  WHERE answer.relation_kind = 'answers' AND question.relation_kind = 'on' AND question.to_id = ?
              )
-             SELECT CAST(json_extract(payload.content, '$.change.removed') AS BLOB)
+             SELECT CAST(CASE WHEN json_valid(payload.content) THEN json_extract(payload.content, '$.change.removed') END AS BLOB),
+                 n.node_id, json_valid(payload.content)
              FROM thread JOIN n ON n.node_id = thread.id JOIN nodes payload ON payload.rowid = n.stored_row
-             WHERE json_extract(payload.content, '$.change.action') = 'recipients'
+             WHERE CASE WHEN json_valid(payload.content) THEN json_extract(payload.content, '$.change.action') = 'recipients' ELSE 1 END
              ORDER BY n.version_start, n.node_id",
             nodes.join(" AND "), edges.join(" AND ")
         );
@@ -658,7 +666,8 @@ impl SqliteStorage {
         ]);
         let sql = format!(
             "WITH cards AS (SELECT nodes.rowid AS stored_row, nodes.name,
-                 {COMPACT_CARD_CONTENT} AS content FROM nodes WHERE kind='work.card'),
+                 CASE WHEN json_valid({COMPACT_CARD_CONTENT}) THEN {COMPACT_CARD_CONTENT} ELSE '{{}}' END AS content,
+                 json_valid({COMPACT_CARD_CONTENT}) AS valid_content FROM nodes WHERE kind='work.card'),
              n AS (SELECT rowid AS stored_row, node_id, kind, version_start FROM nodes WHERE {}),
              e AS MATERIALIZED (SELECT from_id, to_id, relation_kind FROM edges WHERE {}),
              activity AS (
@@ -682,7 +691,7 @@ impl SqliteStorage {
                  COALESCE(grouped.missing, 0), json_type(card.content, '$.column'),
                  CASE WHEN json_extract(card.content, '$.column') IS NULL
                      AND EXISTS (SELECT 1 FROM e WHERE e.from_id = n.node_id AND e.relation_kind = 'step_of')
-                     THEN json_type(card.content, '$.body') END
+                     THEN json_type(card.content, '$.body') END, card.valid_content
              FROM n JOIN cards card ON card.stored_row = n.stored_row
              JOIN firsts ON firsts.node_id = n.node_id
              LEFT JOIN grouped ON grouped.card = n.node_id WHERE n.kind = 'work.card' ORDER BY n.node_id",
@@ -707,6 +716,13 @@ impl SqliteStorage {
                 let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
                 let mut facts = Vec::new();
                 while let Some(row) = rows.next()? {
+                    if !row.get::<_, bool>(12)? {
+                        let id: String = row.get(0)?;
+                        return Err(SqliteError::WorkNodeCorrupt {
+                            id: parse_node_id(&id)?,
+                            reason: "content is not valid JSON".into(),
+                        });
+                    }
                     let flag = |index| -> Result<bool, SqliteError> {
                         match row.get::<_, Option<String>>(index)?.as_deref() {
                             None | Some("false") => Ok(false),
@@ -844,7 +860,7 @@ impl SqliteStorage {
                 snapshot: Some(SnapshotPredicate::At(at)),
                 ..Default::default()
             },
-            "scope_kind, artifact_id, branch, node_id, CAST(kind AS BLOB), CAST(name AS BLOB), locator_json, version_start, version_end, enrichment_json, CAST(CASE WHEN EXISTS(SELECT 1 FROM work_addressed_projection_state state WHERE state.scope_kind=nodes.scope_kind AND state.artifact_id=nodes.artifact_id AND state.branch=nodes.branch AND state.validated_generation=state.generation) THEN (SELECT validation_content FROM work_addressed_versions route WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.version_start=nodes.version_start) WHEN json_valid(content) AND json_type(content, '$.body') = 'text' THEN json_set(content, '$.body', '') ELSE content END AS BLOB), veracity, embedding_rejected, external_calls_json, split_label_json, structural_only",
+            "scope_kind, artifact_id, branch, node_id, CAST(kind AS BLOB), CAST(name AS BLOB), locator_json, version_start, version_end, enrichment_json, CAST(CASE WHEN NOT json_valid(nodes.content) THEN nodes.content WHEN EXISTS(SELECT 1 FROM work_addressed_projection_state state WHERE state.scope_kind=nodes.scope_kind AND state.artifact_id=nodes.artifact_id AND state.branch=nodes.branch AND state.validated_generation=state.generation) THEN (SELECT validation_content FROM work_addressed_versions route WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.version_start=nodes.version_start) WHEN json_valid(content) THEN CASE WHEN json_type(content, '$.body') = 'text' THEN json_set(content, '$.body', '') ELSE content END ELSE content END AS BLOB), veracity, embedding_rejected, external_calls_json, split_label_json, structural_only",
         );
         read.clauses
             .push("node_id IN (SELECT value FROM json_each(?))".into());
@@ -855,7 +871,7 @@ impl SqliteStorage {
             .work_projection_schema
             .load(std::sync::atomic::Ordering::Acquire)
         {
-            read.projection = "scope_kind, artifact_id, branch, node_id, CAST(kind AS BLOB), CAST(name AS BLOB), locator_json, version_start, version_end, enrichment_json, CAST(CASE WHEN json_valid(content) AND json_type(content, '$.body') = 'text' THEN json_set(content, '$.body', '') ELSE content END AS BLOB), veracity, embedding_rejected, external_calls_json, split_label_json, structural_only";
+            read.projection = "scope_kind, artifact_id, branch, node_id, CAST(kind AS BLOB), CAST(name AS BLOB), locator_json, version_start, version_end, enrichment_json, CAST(CASE WHEN json_valid(content) THEN CASE WHEN json_type(content, '$.body') = 'text' THEN json_set(content, '$.body', '') ELSE content END ELSE content END AS BLOB), veracity, embedding_rejected, external_calls_json, split_label_json, structural_only";
         }
         Box::pin(row_stream(
             self.conn.clone(),
@@ -919,7 +935,7 @@ impl SqliteStorage {
             ..Default::default()
         });
         clauses.push("nodes.node_id = edges.from_id".into());
-        clauses.push("((nodes.kind != 'work.receipt' AND CASE WHEN json_valid(nodes.content) THEN json_type(nodes.content, '$.receipt') IS NULL OR json_type(nodes.content, '$.receipt') = 'null' ELSE 1 END) OR EXISTS (SELECT 1 FROM work_receipt_routes route JOIN json_each(?) recipient ON recipient.value = route.recipient WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.version_start=nodes.version_start))".into());
+        clauses.push("(CASE WHEN NOT json_valid(nodes.content) THEN 1 WHEN nodes.kind != 'work.receipt' THEN json_type(nodes.content, '$.receipt') IS NULL OR json_type(nodes.content, '$.receipt') = 'null' ELSE 0 END OR EXISTS (SELECT 1 FROM work_receipt_routes route JOIN json_each(?) recipient ON recipient.value = route.recipient WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.version_start=nodes.version_start))".into());
         // Readiness and source rows are checked in the same statement snapshot.
         read.clauses.push(format!(
             "(NOT EXISTS (SELECT 1 FROM work_receipt_projection_state state WHERE state.scope_kind=edges.scope_kind AND state.artifact_id=edges.artifact_id AND state.branch=edges.branch AND state.validated_generation=state.generation) OR EXISTS (SELECT 1 FROM nodes WHERE {}))",
@@ -2096,6 +2112,105 @@ mod tests {
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].version.version_start, expected);
         }
+    }
+
+    #[tokio::test]
+    async fn schema_off_addressed_ids_preserve_malformed_json() {
+        use futures::TryStreamExt;
+
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let mut nodes = Vec::new();
+        let mut expected = Vec::new();
+        for (key, content, selected) in [
+            (
+                "addressed",
+                r#"{"author":"writer","to":["reader"],"body":"valid"}"#,
+                true,
+            ),
+            (
+                "other",
+                r#"{"author":"writer","to":["other"],"body":"valid"}"#,
+                false,
+            ),
+            ("broken-object", "{", true),
+            ("broken-text", "not a payload", true),
+        ] {
+            let mut node = make_node(&artifact, key, at.value());
+            node.core.kind = "work.comment".into();
+            node.core.content = Some(content.into());
+            if selected {
+                expected.push(node.core.id.clone());
+            }
+            nodes.push(node);
+        }
+        storage
+            .apply(make_changeset(scope.clone(), nodes))
+            .await
+            .expect("fixture");
+        assert!(
+            !storage
+                .work_projection_schema
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        let mut actual: Vec<_> = storage
+            .work_addressed_ids(scope, at, vec!["reader".into()])
+            .try_collect()
+            .await
+            .expect("schema-off routing preserves invalid JSON for Work decoding");
+        actual.sort();
+        expected.sort();
+        assert_eq!(actual, expected);
+    }
+
+    #[tokio::test]
+    async fn schema_off_validation_nodes_preserve_malformed_json() {
+        use futures::TryStreamExt;
+
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let mut nodes = Vec::new();
+        let mut expected = std::collections::BTreeMap::new();
+        for (key, content, projected) in [
+            (
+                "valid",
+                r#"{"author":"writer","to":["reader"],"body":"large body"}"#,
+                r#"{"author":"writer","to":["reader"],"body":""}"#,
+            ),
+            ("broken-object", "{", "{"),
+            ("broken-text", "not a payload", "not a payload"),
+        ] {
+            let mut node = make_node(&artifact, key, at.value());
+            node.core.kind = "work.comment".into();
+            node.core.content = Some(content.into());
+            expected.insert(node.core.id.clone(), Some(projected.to_owned()));
+            nodes.push(node);
+        }
+        storage
+            .apply(make_changeset(scope.clone(), nodes))
+            .await
+            .expect("fixture");
+        assert!(
+            !storage
+                .work_projection_schema
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        let ids: Vec<_> = expected.keys().cloned().collect();
+        let actual: Vec<_> = storage
+            .work_validation_nodes_at(&scope, &ids, at)
+            .try_collect()
+            .await
+            .expect("schema-off validation preserves invalid JSON for Work decoding");
+        assert_eq!(actual.len(), expected.len());
+        let actual: std::collections::BTreeMap<_, _> = actual
+            .into_iter()
+            .map(|node| (node.core.id, node.core.content))
+            .collect();
+        assert_eq!(actual, expected);
     }
 
     #[tokio::test]

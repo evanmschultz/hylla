@@ -297,6 +297,279 @@ async fn recipient_ids_keep_alias_pins_self_exclusion_and_receipt_stages() {
 }
 
 #[tokio::test]
+async fn malformed_json_reaches_work_decoding_with_ready_and_incomplete_projections() {
+    use futures::TryStreamExt;
+    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    use hylla_work::ReceiptStage;
+
+    for ready in [false, true] {
+        for receipt_source in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let work = open(&dir).await;
+            let mut input = card("malformed-json");
+            input.to = vec!["reader".into()];
+            let item = work.create_card(input, &columns()).await.expect("card");
+            let receipt = work
+                .record_receipt(&item.id, &who("reader"), ReceiptStage::Delivered)
+                .await
+                .expect("receipt");
+            assert!(
+                work.refresh_addressed_projection()
+                    .await
+                    .expect("addressed ready")
+            );
+            assert!(
+                work.refresh_receipt_projection()
+                    .await
+                    .expect("receipt ready")
+            );
+            let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
+            let id = if receipt_source {
+                receipt.node.id
+            } else {
+                item.id.clone()
+            };
+            let mut row = work.storage().get_node(&scope, &id).await.expect("row");
+            let pin = Snapshot::committed(
+                work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1,
+            )
+            .expect("pin");
+            row.version = SnapshotWindow::open(pin);
+            row.core.content = Some("not a payload".into());
+            work.storage()
+                .apply(ChangeSet {
+                    scope: scope.clone(),
+                    nodes: vec![row],
+                    edges: vec![],
+                    evict_file_paths: vec![],
+                })
+                .await
+                .expect("malformed content");
+            if ready {
+                let state = work
+                    .storage()
+                    .work_addressed_projection_state(&scope)
+                    .await
+                    .expect("state");
+                assert!(
+                    work.storage()
+                        .publish_work_addressed_routes(&scope, state.generation, &[])
+                        .await
+                        .expect("force addressed ready")
+                );
+                let state = work
+                    .storage()
+                    .work_receipt_projection_state(&scope)
+                    .await
+                    .expect("state");
+                assert!(
+                    work.storage()
+                        .publish_work_receipt_routes(&scope, state.generation, &[])
+                        .await
+                        .expect("force receipt ready")
+                );
+            }
+            if !receipt_source {
+                let ids: Vec<_> = work
+                    .storage()
+                    .work_addressed_ids(scope.clone(), pin, vec!["reader".into()])
+                    .try_collect()
+                    .await
+                    .expect("addressed SQL preserves malformed row");
+                assert!(ids.contains(&id));
+                let rows: Vec<_> = work
+                    .storage()
+                    .work_validation_nodes_at(&scope, std::slice::from_ref(&id), pin)
+                    .try_collect()
+                    .await
+                    .expect("validation SQL preserves malformed content");
+                assert_eq!(rows[0].core.content.as_deref(), Some("not a payload"));
+                assert!(
+                    matches!(work.card_facts_at(pin).await, Err(WorkError::Corrupt { id: actual, .. }) if actual == id)
+                );
+                assert!(
+                    matches!(work.board_order_at(pin).await, Err(WorkError::Corrupt { id: actual, .. }) if actual == id)
+                );
+            } else if ready {
+                let state = work
+                    .storage()
+                    .work_addressed_projection_state(&scope)
+                    .await
+                    .expect("state");
+                let card_row = work
+                    .storage()
+                    .get_node(&scope, &item.id)
+                    .await
+                    .expect("card row");
+                assert!(
+                    work.storage()
+                        .publish_work_addressed_routes(
+                            &scope,
+                            state.generation,
+                            &[hylla_storage::WorkAddressedRoute {
+                                node_id: item.id.clone(),
+                                version_start: card_row.version.version_start,
+                                validation_content: card_row.core.content.expect("content"),
+                                recipients: vec!["reader".into()]
+                            }]
+                        )
+                        .await
+                        .expect("card routing control")
+                );
+            }
+            let result = work.recipient_ids_at(&["reader".into()], pin).await;
+            assert!(
+                matches!(&result, Err(WorkError::Corrupt { id: actual, .. }) if *actual == id),
+                "ready={ready} receipt={receipt_source}: {result:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn malformed_removal_history_names_the_corrupt_row() {
+    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+
+    for ready in [false, true] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let card = work
+            .create_card(card("removal-history"), &columns())
+            .await
+            .expect("card");
+        let item = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "removal-row".into(),
+                    author: who("developer"),
+                    body: "history".into(),
+                    to: vec![],
+                },
+                &[(WorkEdgeKind::On, card.id.clone())],
+            )
+            .await
+            .expect("history row");
+        assert!(
+            work.recipient_removals_at(&card.id, work.high_water().await.expect("pin"))
+                .await
+                .expect("valid history")
+                .is_empty()
+        );
+        let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
+        let mut row = work
+            .storage()
+            .get_node(&scope, &item.id)
+            .await
+            .expect("row");
+        let pin = Snapshot::committed(
+            work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1,
+        )
+        .expect("pin");
+        row.core.content = Some("not a payload".into());
+        row.version = SnapshotWindow::open(pin);
+        work.storage()
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                nodes: vec![row],
+                edges: vec![],
+                evict_file_paths: vec![],
+            })
+            .await
+            .expect("malformed history");
+        if ready {
+            let state = work
+                .storage()
+                .work_addressed_projection_state(&scope)
+                .await
+                .expect("state");
+            assert!(
+                work.storage()
+                    .publish_work_addressed_routes(&scope, state.generation, &[])
+                    .await
+                    .expect("ready")
+            );
+        }
+        let result = work.recipient_removals_at(&card.id, pin).await;
+        assert!(
+            matches!(&result, Err(WorkError::Corrupt { id, .. }) if *id == item.id),
+            "ready={ready}: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn malformed_pending_request_remains_visible_for_work_decoding() {
+    use futures::TryStreamExt;
+    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+
+    for ready in [false, true] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let item = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Question,
+                    key: "malformed-request".into(),
+                    author: who("developer"),
+                    body: "question".into(),
+                    to: vec!["reader".into()],
+                },
+                &[],
+            )
+            .await
+            .expect("question");
+        let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
+        let mut row = work
+            .storage()
+            .get_node(&scope, &item.id)
+            .await
+            .expect("row");
+        let pin = Snapshot::committed(
+            work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1,
+        )
+        .expect("pin");
+        row.core.content = Some("not a payload".into());
+        row.version = SnapshotWindow::open(pin);
+        work.storage()
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                nodes: vec![row],
+                edges: vec![],
+                evict_file_paths: vec![],
+            })
+            .await
+            .expect("malformed question");
+        if ready {
+            let state = work
+                .storage()
+                .work_addressed_projection_state(&scope)
+                .await
+                .expect("state");
+            assert!(
+                work.storage()
+                    .publish_work_addressed_routes(&scope, state.generation, &[])
+                    .await
+                    .expect("ready")
+            );
+        }
+        let ids: Vec<_> = work
+            .storage()
+            .work_pending_request_ids(scope, pin)
+            .try_collect()
+            .await
+            .expect("pending SQL");
+        assert_eq!(ids, vec![item.id.clone()]);
+        assert!(
+            matches!(work.head_at(pin).await.expect("head").node(&item.id), Err(WorkError::Corrupt { id, .. }) if id == item.id)
+        );
+        assert!(
+            matches!(work.recipient_ids_at(&["reader".into()], pin).await, Err(WorkError::Corrupt { id, .. }) if id == item.id)
+        );
+    }
+}
+
+#[tokio::test]
 async fn addressed_projection_invalidates_raw_edits_and_caches_corruption() {
     use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
     let dir = tempfile::tempdir().expect("tempdir");
