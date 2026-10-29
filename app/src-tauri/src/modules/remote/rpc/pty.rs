@@ -63,6 +63,38 @@ pub(super) fn opener_of(pty: u32) -> Option<u64> {
     opened_by().get(&pty).copied()
 }
 
+/// No view and no opener waiting to attach, as a launch finds them.
+/// `NEXT_TOKEN` stays: a token only tells one view from another.
+#[cfg(test)]
+pub(crate) fn reset() {
+    attached().clear();
+    opened_by().clear();
+}
+
+/// Names each of these statics a launch would not find as it is now.
+#[cfg(test)]
+pub(crate) fn touched(found: &mut Vec<&'static str>) {
+    if !attached().is_empty() {
+        found.push("rpc::pty::ATTACHED");
+    }
+    if !opened_by().is_empty() {
+        found.push("rpc::pty::OPENED_BY");
+    }
+}
+
+/// A view of `pty` on `connection`, which that connection also opened, with
+/// no terminal behind it: the state a live attach leaves, with no shell.
+#[cfg(test)]
+pub(crate) fn viewed_without_a_shell(pty: u32, connection: u64) {
+    attached().push(Attached {
+        pty,
+        token: NEXT_TOKEN.fetch_add(1, Ordering::Relaxed),
+        me: Holder::of_connection("a phone".to_owned(), connection, None),
+        session: RemoteSession::closed(pty),
+    });
+    opened_by().insert(pty, connection);
+}
+
 /// True once, for the connection that opened `pty`, on its first attach.
 fn first_view_of_opener(pty: u32, connection: u64) -> bool {
     let mut opened = opened_by();
@@ -604,6 +636,7 @@ mod tests {
     /// change of size moves that change earlier.
     #[test]
     fn a_phone_attach_carries_the_size_each_part_was_drawn_at() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let wide = b"0123456789";
         let clipboard = b"\x1b]52;c;aGk=\x07";
         let narrow = b"abcdefghij";
@@ -660,6 +693,7 @@ mod tests {
 
     #[test]
     fn huge_source_offsets_are_rebased_before_a_truncated_replay_is_sent() {
+        let _fresh = crate::modules::remote::testing::fresh();
         use crate::modules::pty::fanout::{Fanout, FanoutLimits};
 
         let mut sizes: Vec<_> = (0..512)
@@ -720,6 +754,7 @@ mod tests {
     /// messages (DL-628).
     #[test]
     fn a_phone_replay_carries_every_size_within_the_frame_bound() {
+        let _fresh = crate::modules::remote::testing::fresh();
         const RING: usize = 1 << 20;
         const EVERY: usize = 128;
         let line = b"a long line of output that a shell wraps at the width it has\r\n";
