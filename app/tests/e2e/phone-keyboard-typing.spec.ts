@@ -1,4 +1,5 @@
 import { BACKEND_URL } from "./backend";
+import { clearCardDrafts } from "./board-drafts";
 import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { framePhoneShell } from "./fake-keyboard";
@@ -45,6 +46,8 @@ async function longCard(page: Page, testInfo: TestInfo): Promise<FreeCard> {
       `no long card seeded for ${size}; the devserver runs without --seed-board`,
     );
   expect(card.questions[0].answers, "the spec never answers it").toEqual([]);
+  // A draft outlives its test: the box starts empty only once it is cleared.
+  await clearCardDrafts(page.request, card.id);
   return card;
 }
 
@@ -422,6 +425,8 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     if (card === undefined)
       throw new Error("no short-question card seeded; run with --seed-board");
     expect(card.questions[0].answers, "the spec never answers it").toEqual([]);
+    // Each engine's phone project types on this one card.
+    await clearCardDrafts(page.request, card.id);
     await page.setViewportSize({
       width: Math.round(402 / 1.5),
       height: Math.round(874 / 1.5),

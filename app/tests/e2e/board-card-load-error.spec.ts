@@ -1,4 +1,5 @@
 import { BACKEND_URL, backendRoute } from "./backend";
+import { clearCardDrafts } from "./board-drafts";
 import { openPinnedBox } from "./card-box";
 import { expect, type Page, type TestInfo, test } from "./protocol-capture";
 
@@ -40,6 +41,8 @@ async function longCardId(page: Page, testInfo: TestInfo): Promise<string> {
     throw new Error(
       `no long card seeded for ${size}; the devserver runs without --seed-board`,
     );
+  // A draft left by another test grows the box this spec measures.
+  await clearCardDrafts(page.request, card.id);
   return card.id;
 }
 
