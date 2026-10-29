@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./protocol-capture";
 
 /**
  * A concept with no grounded summary is bad stored data, and the graph page

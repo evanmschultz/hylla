@@ -1745,6 +1745,11 @@ pub struct CardEditRequest {
     /// text or links, so each change has its own line in the thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<Vec<String>>,
+    /// Who besides the card's author may change its title and text,
+    /// replacing who could; absent leaves them. Given on its own. Only the
+    /// author names editors, and the person's own cards name none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editors: Option<Vec<String>>,
 }
 
 impl CardEditRequest {

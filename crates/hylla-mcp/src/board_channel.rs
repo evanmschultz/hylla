@@ -171,20 +171,83 @@ const STILL_CONNECTED_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// A board-channel failure. Every one ends the serve: a watcher that stopped
 /// quietly would leave the session waiting on items that never arrive.
+///
+/// A person reads each line, so each names its cause once and the way back. A
+/// cause is held, not chained: the CLI prints a chained cause again after the
+/// line, and the way back must stay at its end.
 #[derive(Debug, thiserror::Error)]
 pub enum BoardChannelError {
-    /// Reading or writing `work.db` failed.
-    #[error("board channel could not use work.db: {0}")]
-    Work(#[from] WorkError),
-    /// Reading which columns are the person's alone failed.
-    #[error("board channel could not read the declared columns: {0}")]
-    Settings(#[from] hylla_settings::SettingsError),
-    /// The notification could not be written to the client.
-    #[error("board channel could not send an event: {0}")]
-    Send(#[source] ServiceError),
+    /// Reading or writing `work.db` failed while the session ran.
+    #[error(
+        "board channel could not use work.db: {}; the serve ends so the session can reconnect \
+         (/mcp)",
+        one_line(.0)
+    )]
+    Work(WorkError),
+    /// Reading the board's names or columns from `settings.db` failed while
+    /// the session ran.
+    #[error(
+        "board channel could not read settings.db: {}; the serve ends so the session can \
+         reconnect (/mcp)",
+        one_line(.0)
+    )]
+    Settings(hylla_settings::SettingsError),
+    /// The notification could not be written to the client. A person reads this line, so it names
+    /// the cause once, in plain words, and the way back. The cause is held, not chained, because a
+    /// chained cause is printed again after the line, with the transport's type names.
+    #[error(
+        "board channel could not send an event: {}; the serve ends so the session can reconnect \
+         (/mcp)",
+        plain_cause(.0)
+    )]
+    Send(ServiceError),
     /// The channel is on but this serve holds no work graph to watch.
     #[error("board channel is on, but this serve has no work.db to watch")]
     NoWorkGraph,
+}
+
+impl From<WorkError> for BoardChannelError {
+    fn from(error: WorkError) -> Self {
+        Self::Work(error)
+    }
+}
+
+impl From<hylla_settings::SettingsError> for BoardChannelError {
+    fn from(error: hylla_settings::SettingsError) -> Self {
+        Self::Settings(error)
+    }
+}
+
+/// `cause`'s own words on one line: the serve's error is one stderr line, and a
+/// cause may carry a stored value with line breaks in it.
+pub(crate) fn one_line(cause: &dyn std::fmt::Display) -> String {
+    cause
+        .to_string()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Why a send failed, in words a person reads. A failed write carries the system's own reason;
+/// rmcp's text for it names the transport's Rust types, which tell a person nothing.
+fn plain_cause(error: &ServiceError) -> String {
+    let ServiceError::TransportSend(send) = error else {
+        return error.to_string();
+    };
+    write_cause(&*send.error)
+}
+
+/// Why a write to the client failed: the system's own reason, from the first
+/// [`std::io::Error`] among `error` and its causes.
+pub(crate) fn write_cause(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut cause = Some(error);
+    while let Some(current) = cause {
+        if let Some(io) = current.downcast_ref::<std::io::Error>() {
+            return io.kind().to_string();
+        }
+        cause = current.source();
+    }
+    "the client's connection refused the write".to_owned()
 }
 
 /// One event, ready to send.
@@ -321,6 +384,12 @@ async fn due_events(
                 continue;
             }
             let card = head.node(&card_id)?;
+            // A card sent out of the person's own column reaches each reader
+            // as the line that sent it, which carries the whole card; the card
+            // itself would tell them twice.
+            if item.kind == WorkNodeKind::Card && sent_whole_to(head, &card_id, &me)? {
+                continue;
+            }
             let hidden = card.column.as_ref().is_some_and(|c| private.contains(c));
             let went_in = matches!(
                 item.change,
@@ -403,6 +472,24 @@ async fn due_events(
     }
     events.sort_by(|a, b| a.order.cmp(&b.order));
     Ok(events)
+}
+
+/// Whether a line sent `card` whole, out of the person's own column, to a
+/// reader going by `me`.
+fn sent_whole_to(
+    head: &WorkHead,
+    card: &NodeId,
+    me: &impl Fn(&str) -> bool,
+) -> Result<bool, WorkError> {
+    for id in head.sources_into(card, WorkEdgeKind::On) {
+        let line = head.node(&id)?;
+        if matches!(line.change, Some(BoardChange::Moved { revealed: true, .. }))
+            && line.to.iter().any(|to| me(to))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Who last added a reader going by `me` to `card`'s own recipients, from
@@ -786,8 +873,9 @@ impl Watcher {
         Ok(())
     }
 
-    /// Polls until the client goes away. A closed transport is the client
-    /// leaving, which ends the serve on its own; every other failure is loud.
+    /// Polls until the transport closes, which the pinned rmcp reports only
+    /// once the session's service loop has ended; the serve then decides how
+    /// the session ended. Every other failure is loud.
     ///
     /// A change to the person's columns is sent as a changed tool list, never
     /// as a message (DL-574 item 5): the tools that take a column name them.
@@ -2002,7 +2090,8 @@ mod tests {
                     title: "Title c1".to_owned(),
                     column: "drafts".to_owned(),
                     body: "the draft text".to_owned(),
-                    to: Vec::new(),
+                    // A draft leaves Drafts only for whom it names (DL-720).
+                    to: names(&["orchestrator"]),
                 },
                 &declared,
             )
@@ -2044,6 +2133,120 @@ mod tests {
         assert_eq!(
             events[0].content,
             "developer changed c1 \"Title c1\":\nMoved from Drafts to Ready.\n\nTitle c1\nthe draft text"
+        );
+    }
+
+    /// The person's own draft, saved for someone and then sent, reaches that
+    /// someone once: the send arrives whole, so the card is not told again.
+    #[tokio::test]
+    async fn a_sent_draft_reaches_its_recipient_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        let declared = hylla_work::board_columns(&settings)
+            .await
+            .expect("columns")
+            .declared()
+            .expect("declared");
+        let developer = author(hylla_work::DEVELOPER);
+        let draft = work
+            .create_card(
+                NewCard {
+                    key: "idea".to_owned(),
+                    author: developer.clone(),
+                    title: "An idea".to_owned(),
+                    column: "drafts".to_owned(),
+                    body: "the draft text".to_owned(),
+                    to: names(&["orchestrator"]),
+                },
+                &declared,
+            )
+            .await
+            .expect("draft");
+        hylla_work::Board::new(&work, &settings)
+            .place(&draft, &developer, "ready", None)
+            .await
+            .expect("sent");
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        let events = take(&mut watcher).await;
+        let kinds: Vec<&str> = events.iter().map(|e| e.meta["kind"].as_str()).collect();
+        assert_eq!(events.len(), 1, "told more than once: {kinds:?} {events:?}");
+    }
+
+    /// The person's unsent comment, naming the orchestrator, is the person's
+    /// alone (DL-738 item 1): its channel hears nothing of it, while a comment
+    /// sent beside it is heard.
+    #[tokio::test]
+    async fn an_unsent_comment_draft_reaches_no_channel() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        let declared = hylla_work::board_columns(&settings)
+            .await
+            .expect("columns")
+            .declared()
+            .expect("declared");
+        let on = work
+            .create_card(
+                NewCard {
+                    key: "plan".to_owned(),
+                    author: author("planner"),
+                    title: "Plan".to_owned(),
+                    column: "ready".to_owned(),
+                    body: "the plan".to_owned(),
+                    to: Vec::new(),
+                },
+                &declared,
+            )
+            .await
+            .expect("card");
+        let limits = hylla_work::WorkLimits::resolve(&{
+            let mut cascade = hylla_config::Cascade::new();
+            cascade.push(
+                hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML)
+                    .expect("limits definition"),
+            );
+            cascade
+        })
+        .expect("limits");
+        work.draft_save(
+            &hylla_work::DraftTarget::Comment {
+                card: on.id.clone(),
+            },
+            hylla_work::DraftText {
+                text: "not yet, orchestrator".to_owned(),
+                to: names(&["orchestrator"]),
+                links: Vec::new(),
+            },
+            None,
+            &limits,
+        )
+        .await
+        .expect("draft");
+        work.create_entry(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "sent".to_owned(),
+                author: author(hylla_work::DEVELOPER),
+                body: "this one is sent".to_owned(),
+                to: names(&["orchestrator"]),
+            },
+            &[(WorkEdgeKind::On, on.id.clone())],
+            hylla_work::EntryMeta::default(),
+        )
+        .await
+        .expect("sent comment");
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        let events = take(&mut watcher).await;
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert!(events[0].content.contains("this one is sent"), "{events:?}");
+        assert!(
+            events.iter().all(|e| !e.content.contains("not yet")),
+            "{events:?}"
         );
     }
 
@@ -2658,5 +2861,101 @@ mod tests {
             take(&mut watcher).await;
             eprintln!("BOARD_SCAN items={n} rows_read={}", watcher.rows_read());
         }
+    }
+
+    fn failed_send(error: Box<dyn std::error::Error + Send + Sync>) -> BoardChannelError {
+        BoardChannelError::Send(ServiceError::TransportSend(
+            rmcp::transport::DynamicTransportError::from_parts(
+                "rmcp::transport::async_rw::AsyncRwTransport<Stdin, Stdout>",
+                std::any::TypeId::of::<()>(),
+                error,
+            ),
+        ))
+    }
+
+    /// A failed `work.db` or `settings.db` read leaves one line: the cause's own words once, its
+    /// line breaks folded, nothing chained after it, and the way back at the end.
+    #[test]
+    fn a_failed_db_says_its_cause_once_on_one_line() {
+        let hint = "; the serve ends so the session can reconnect (/mcp)";
+        let work = BoardChannelError::from(WorkError::BadNotice {
+            reason: "first line\n   second\tline ".to_owned(),
+        });
+        assert_eq!(
+            work.to_string(),
+            format!(
+                "board channel could not use work.db: bell notice refused: first line second \
+                 line{hint}"
+            )
+        );
+        assert!(
+            std::error::Error::source(&work).is_none(),
+            "a chained cause prints again"
+        );
+        assert!(matches!(
+            work,
+            BoardChannelError::Work(WorkError::BadNotice { .. })
+        ));
+
+        let settings = BoardChannelError::from(hylla_settings::SettingsError::CorruptRow(
+            "settings `board.aliases`:\ninvalid".to_owned(),
+        ));
+        assert_eq!(
+            settings.to_string(),
+            format!(
+                "board channel could not read settings.db: stored row failed to reconstruct a \
+                 valid value: settings `board.aliases`: invalid{hint}"
+            )
+        );
+        assert!(
+            std::error::Error::source(&settings).is_none(),
+            "a chained cause prints again"
+        );
+        assert!(matches!(
+            settings,
+            BoardChannelError::Settings(hylla_settings::SettingsError::CorruptRow(_))
+        ));
+    }
+
+    /// The line a failed send leaves names the system's reason once, wherever in the transport's
+    /// error it sits, never the transport's type names, and ends with the way back.
+    #[test]
+    fn a_failed_send_says_its_cause_once_in_plain_words() {
+        #[derive(Debug, thiserror::Error)]
+        #[error("codec::Error<io>: {0}")]
+        struct Wrapped(#[source] std::io::Error);
+
+        let hint = "; the serve ends so the session can reconnect (/mcp)";
+        let bare = failed_send(Box::new(std::io::Error::from(
+            std::io::ErrorKind::BrokenPipe,
+        )));
+        assert_eq!(
+            bare.to_string(),
+            format!("board channel could not send an event: broken pipe{hint}")
+        );
+        assert!(
+            std::error::Error::source(&bare).is_none(),
+            "a chained cause prints again"
+        );
+        let wrapped = failed_send(Box::new(Wrapped(std::io::Error::from(
+            std::io::ErrorKind::ConnectionReset,
+        ))));
+        assert_eq!(
+            wrapped.to_string(),
+            format!("board channel could not send an event: connection reset{hint}")
+        );
+        let opaque = failed_send("rmcp::Opaque<T>".into());
+        assert_eq!(
+            opaque.to_string(),
+            format!(
+                "board channel could not send an event: the client's connection refused the \
+                 write{hint}"
+            )
+        );
+        let other = BoardChannelError::Send(ServiceError::UnexpectedResponse);
+        assert_eq!(
+            other.to_string(),
+            format!("board channel could not send an event: Unexpected response type{hint}")
+        );
     }
 }

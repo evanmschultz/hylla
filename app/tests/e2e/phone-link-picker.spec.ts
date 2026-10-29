@@ -1,4 +1,3 @@
-import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import {
@@ -6,6 +5,7 @@ import {
   mountPhoneHandling,
   showKeyboard,
 } from "./fake-keyboard";
+import { expect, type Page, type TestInfo, test } from "./protocol-capture";
 import { workWrite, workWrites } from "./work-writes";
 
 /**

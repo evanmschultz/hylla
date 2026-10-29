@@ -8,6 +8,7 @@
  * the screen or a dropped link loses nothing.
  */
 
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -21,6 +22,7 @@ import { useBack } from "@/lib/back";
 import { fieldDraftKey, useFieldDraft } from "@/lib/fieldDraft";
 import type { HyllaClient, KanbanColumn, SavedAttachment } from "@/lib/hylla";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
+import { useTap } from "@/modules/terminal/lib/useTap";
 import { type ReactElement, useEffect, useId, useRef, useState } from "react";
 import { columnLabel } from "./board";
 import {
@@ -31,6 +33,7 @@ import {
   SendRefused,
   sendFailure,
 } from "./Composer";
+import { HELD_SEND } from "./heldSend";
 import { useKeptLinks } from "./keptLinks";
 import { keepRecipients, readKeptRecipients } from "./keptRecipients";
 import { linksInText } from "./LinkPicker";
@@ -91,6 +94,7 @@ export function NewCardPanel({
   const headingId = useId();
   const titleId = useId();
   const columnId = useId();
+  const draftHintId = useId();
   const declared = ordered(columns);
   const [title, setTitle, titleSent] = useFieldDraft(
     fieldDraftKey(NEW_CARD_SURFACE, "title"),
@@ -128,11 +132,19 @@ export function NewCardPanel({
     if (!isPhoneBuild()) titleBox.current?.focus();
   }, []);
 
+  // Where Save draft puts a card: the board's first column that is the
+  // person's alone. A board with none has no drafts, so offers no Save draft.
+  const draftColumn = declared.find((c) => c.private === true)?.name ?? null;
   const sendable = title.trim() !== "" && column !== "" && !sending;
-  const send = async (): Promise<void> => {
-    // An empty pick still sends: a typed @name may address it, and when
-    // nothing does the desktop says so, keeping what was typed.
-    if (inFlight.current || !sendable) return;
+  // A draft goes to no one until it is sent, so it needs no one picked.
+  const saveable = title.trim() !== "" && draftColumn !== null && !sending;
+  // `send` refuses a press it cannot act on: a blank title, or a card
+  // already on its way.
+  const saveTap = useTap(() => {
+    if (draftColumn !== null) void send(draftColumn);
+  });
+  const send = async (into: string = column): Promise<void> => {
+    if (inFlight.current || title.trim() === "" || into === "") return;
     inFlight.current = true;
     setSending(true);
     setFailure(null);
@@ -141,7 +153,7 @@ export function NewCardPanel({
         key,
         title: title.trim(),
         body: details,
-        column,
+        column: into,
         to,
         attachments: files.map((f) => f.path),
         links: linksInText(details, links),
@@ -246,19 +258,47 @@ export function NewCardPanel({
           sendable={sendable}
           sendLabel={sending ? "Creating…" : "Create card"}
           onSend={() => void send()}
+          beforeSend={
+            draftColumn !== null && (
+              <Button
+                type="button"
+                variant="outline"
+                // Pressable while it cannot save, saying so, as Send is: a
+                // disabled button lets a press through to what is under it.
+                aria-disabled={!saveable || undefined}
+                aria-describedby={draftHintId}
+                onMouseDown={(e) => e.preventDefault()}
+                className={HELD_SEND}
+                {...saveTap}
+              >
+                Save draft
+              </Button>
+            )
+          }
           previewOf="the card's Details"
           previewUnder={TITLE_LEVEL}
           maxLines={COMPOSER_MAX_LINES * 2}
           filesInFull
           linking={{ links, setLinks, column }}
           notices={
-            failure !== null && (
-              <SendRefused
-                what="Card"
-                failure={failure}
-                onDismiss={() => setFailure(null)}
-              />
-            )
+            <>
+              {draftColumn !== null && (
+                <p
+                  id={draftHintId}
+                  className="text-small text-muted-foreground"
+                >
+                  Save draft keeps it in {columnLabel(columns, draftColumn)},
+                  for you alone, until you send it.
+                </p>
+              )}
+              {failure !== null && (
+                <SendRefused
+                  what="Card"
+                  failure={failure}
+                  onDismiss={() => setFailure(null)}
+                />
+              )}
+            </>
           }
         />
       </div>

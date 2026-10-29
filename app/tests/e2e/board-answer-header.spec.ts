@@ -1,9 +1,9 @@
-import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import seedBoard from "../../../fixtures/e2e-seed-board.json" with {
   type: "json",
 };
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
+import { clearCardDrafts } from "./board-drafts";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import {
@@ -11,6 +11,7 @@ import {
   mountPhoneHandling,
   showKeyboard,
 } from "./fake-keyboard";
+import { expect, type Page, type TestInfo, test } from "./protocol-capture";
 import { workWrite, workWrites } from "./work-writes";
 
 /**
@@ -87,6 +88,8 @@ async function longCard(page: Page, testInfo: TestInfo): Promise<FreeCard> {
       `no long card seeded for ${size}; the devserver runs without --seed-board`,
     );
   expect(card.questions[0].answers, "the spec never answers it").toEqual([]);
+  // A draft outlives its test: the box starts empty only once it is cleared.
+  await clearCardDrafts(page.request, card.id);
   return card;
 }
 
@@ -483,13 +486,16 @@ test.describe("answering a board question (live devserver)", () => {
               { cardKey: key, agentId },
             );
           }
+          const seeded = seedBoard.cards.find(
+            (c) => c.key === "e2e-long-mobile-375x667",
+          );
+          if (seeded === undefined)
+            throw new Error("the seed declares no e2e-long-mobile-375x667");
           workWrite("hylla_question_ask", {
             card_id: key,
             author: "e2e-orchestrator",
             title: HEADLINE,
-            body: seedBoard.cards.find(
-              (c) => c.key === "e2e-long-mobile-375x667",
-            )!.questions[0].body,
+            body: seeded.questions[0].body,
           });
           card = {
             id: made.node_id,
@@ -767,6 +773,9 @@ test.describe("answering a board question (live devserver)", () => {
           await showKeyboard(page, Math.round(405 / zoom));
           const body = detail.getByTestId("kanban-card-body");
           const end = body.getByText(endText, { exact: true });
+          // The thread is read after the card opens; scrolled before its
+          // comments are drawn, there is no place to keep.
+          await expect(end).toBeAttached();
           if (away) {
             await body.evaluate((el) => {
               el.scrollTop = Math.max(

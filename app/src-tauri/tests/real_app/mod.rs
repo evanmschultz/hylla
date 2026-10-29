@@ -431,6 +431,53 @@ impl RealApp {
             "the window is not painting ({seen}); a screenshot now would show a stale frame. \
              Uncover some of its window and re-run; never bring it to the front."
         );
+        let b64 = self.window_png_b64().await;
+        std::fs::write(path, decode_b64(&b64)).expect("write screenshot");
+        println!("screenshot: {}", path.display());
+    }
+
+    /// Drives the window labelled `handle` from now on (W3C Switch To
+    /// Window), once it is open: a window just asked for opens a moment later.
+    pub async fn switch_to(&self, handle: &str) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let body = self
+                .client
+                .get(format!(
+                    "{}/session/{}/window/handles",
+                    self.base, self.session
+                ))
+                .send()
+                .await
+                .expect("window handles")
+                .text()
+                .await
+                .expect("window handles body");
+            let handles: serde_json::Value =
+                serde_json::from_str(&body).expect("window handles json");
+            if handles["value"]
+                .as_array()
+                .is_some_and(|hs| hs.iter().any(|h| h == handle))
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no window {handle} within 20s: {handles}"
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        post_json(
+            &self.client,
+            format!("{}/session/{}/window", self.base, self.session),
+            serde_json::json!({ "handle": handle }),
+        )
+        .await;
+    }
+
+    /// The window's pixels as WebDriver hands them over, a base64 PNG, with no
+    /// check that the window paints: for a test whose subject is that check.
+    pub async fn window_png_b64(&self) -> String {
         let body = self
             .client
             .get(format!("{}/session/{}/screenshot", self.base, self.session))
@@ -441,9 +488,10 @@ impl RealApp {
             .await
             .expect("screenshot body");
         let encoded: serde_json::Value = serde_json::from_str(&body).expect("screenshot json");
-        let b64 = encoded["value"].as_str().expect("screenshot base64");
-        std::fs::write(path, decode_b64(b64)).expect("write screenshot");
-        println!("screenshot: {}", path.display());
+        encoded["value"]
+            .as_str()
+            .expect("screenshot base64")
+            .to_owned()
     }
 
     /// Ends the session; the app stops when this value drops.

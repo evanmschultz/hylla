@@ -547,6 +547,14 @@ pub(crate) enum CardToolError {
         #[source]
         source: Box<BoardControlError>,
     },
+    /// A card's title or text changed by someone other than its maker, or a
+    /// card leaving the person's own column that names no one.
+    #[error("`{tool}` refused: {source}")]
+    NotAllowed {
+        tool: &'static str,
+        #[source]
+        source: Box<BoardControlError>,
+    },
 }
 
 /// The writer a board call names, refused when it is the person: every MCP
@@ -781,6 +789,12 @@ impl CardToolError {
                 tool,
                 source: Box::new(not_approved),
             },
+            not_allowed @ (BoardControlError::NoRecipients { .. }
+            | BoardControlError::NotTheAuthor { .. }
+            | BoardControlError::EditorsRefused { .. }) => Self::NotAllowed {
+                tool,
+                source: Box::new(not_allowed),
+            },
         }
     }
 }
@@ -860,6 +874,11 @@ impl CardToolError {
             Self::NotApproved { source, .. } => match **source {
                 BoardControlError::ApprovalUsed { .. } => "approval-used",
                 _ => "not-approved",
+            },
+            Self::NotAllowed { source, .. } => match **source {
+                BoardControlError::NoRecipients { .. } => "no-recipients",
+                BoardControlError::EditorsRefused { .. } => "editors-refused",
+                _ => "not-the-author",
             },
         }
     }
@@ -1258,6 +1277,13 @@ pub struct CardEditParams {
     /// changed what.
     #[serde(default)]
     pub to: Option<Vec<String>>,
+    /// Who besides the card's author may change its title and text, e.g.
+    /// ["librarian"], replacing who could; `[]` names no one. Omitted:
+    /// unchanged. Given on its own. Only the card's author names editors;
+    /// an editor cannot name more, and the person's own cards name none. A
+    /// line in the thread says who changed what.
+    #[serde(default)]
+    pub editors: Option<Vec<String>>,
 }
 
 /// What `links` means on `hylla_card_edit`.
@@ -2575,6 +2601,10 @@ pub struct CardDto {
     /// Who the card is for, by name. Absent when it names no one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub to: Vec<String>,
+    /// Who besides its author may change its title and text, by name, as
+    /// its author named them. Absent when it names no one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub editors: Vec<String>,
     /// When the card was made, RFC 3339 in UTC; absent when not kept.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sent_at: Option<String>,
@@ -3124,6 +3154,7 @@ async fn card_view(
         node_id: card.id.to_string(),
         author: card.author.as_str().to_owned(),
         to: card.to,
+        editors: card.editors,
         sent_at: card.sent_at,
         body: card.body,
         title: card.title,
@@ -5080,6 +5111,26 @@ impl HyllaServer {
         }
         let limits = self.limits_for(TOOL)?;
         let board = self.board_for(TOOL)?;
+        if let Some(editors) = params.editors {
+            if params.title.is_some()
+                || params.body.is_some()
+                || params.links.is_some()
+                || params.to.is_some()
+            {
+                return Err(CardToolError::refused_or_work(
+                    TOOL,
+                    WorkError::BadRecipient {
+                        name: editors.join(", "),
+                        reason: "change editors on its own, not with title, body, links or to, so each change has its own line in the thread",
+                    },
+                ));
+            }
+            let changed = board
+                .set_editors(&card, &author, editors)
+                .await
+                .map_err(|source| CardToolError::board(TOOL, source))?;
+            return Ok(card_state(key, changed, None));
+        }
         if let Some(to) = params.to {
             if params.title.is_some() || params.body.is_some() || params.links.is_some() {
                 return Err(CardToolError::refused_or_work(
@@ -7132,7 +7183,7 @@ impl HyllaServer {
     /// Changes a board card's title or text.
     #[tool(
         name = "hylla_card_edit",
-        description = "Orch-only: changes a board card's title, its text, or both; the text is Markdown, shown rendered. The earlier text stays in the card's history, and a line in its thread says who changed what. to, on its own, changes who the card goes to: each name added is told once, by the card, and each name removed hears nothing more. A version from the caller's last read refuses a card changed since as drift. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns."
+        description = "Orch-only: changes a board card's title, its text, or both; the text is Markdown, shown rendered. Only the card's author, or an editor the card names, changes its title and text; anyone else is refused as not-the-author and adds a comment instead, and nobody but the person changes the person's own cards. editors, on its own, sets who besides the author may edit, by name, [] for no one: only the author names editors, and an editor cannot name more. The earlier text stays in the card's history, and a line in its thread says who changed what. to, on its own, changes who the card goes to: each name added is told once, by the card, and each name removed hears nothing more. A version from the caller's last read refuses a card changed since as drift. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns."
     )]
     async fn hylla_card_edit_tool(
         &self,
@@ -9135,7 +9186,19 @@ mod tests {
             .unwrap_err();
         for err in [&blind, &phantom, &garbled, &stale] {
             assert_eq!(err.code(), "drift", "{err:?}");
+            // An agent reads what changed, never the person's plain words.
+            assert!(!err.to_string().contains("Delete it again"), "{err}");
         }
+        let said = stale.to_string();
+        assert!(
+            said.contains(read.id.as_str()) && said.contains(&read.uuid.to_string()),
+            "the card and the version read: {said}"
+        );
+        assert!(said.contains("moved it to done"), "what changed: {said}");
+        assert!(
+            phantom.to_string().contains("thread"),
+            "what changed: {phantom}"
+        );
         assert_eq!(
             work.node(&unseen.id)
                 .await
@@ -9748,6 +9811,7 @@ mod tests {
             body: None,
             links: None,
             to,
+            editors: None,
         };
         let changed = orch
             .run_card_edit(edit(Some(named(&["developer", "builder"])), None))
@@ -11296,6 +11360,7 @@ mod tests {
                         body: None,
                         links: None,
                         to: None,
+                        editors: None,
                     })
                     .map(|r| r.map(drop))
                     .boxed_local(),
@@ -11501,6 +11566,106 @@ mod tests {
             said.contains("escalation") && said.contains("Note"),
             "{said}"
         );
+    }
+
+    /// A card's words are its maker's: another writer's edit is refused with
+    /// its own code, and a send naming no one has a code of its own too.
+    #[tokio::test]
+    async fn a_refused_edit_or_send_names_its_own_code() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let orch = board_server(&dir).await;
+        orch_card(&orch, "x", "Board tidy").await;
+        let err = orch
+            .run_card_edit(CardEditParams {
+                card_key: "x".into(),
+                author: "builder".into(),
+                version: None,
+                title: Some("Taken over".into()),
+                body: None,
+                links: None,
+                to: None,
+                editors: None,
+            })
+            .await
+            .expect_err("not the maker");
+        assert_eq!(err.code(), "not-the-author", "{err}");
+        assert!(
+            err.to_string()
+                .contains("Only orchestrator, who made this card"),
+            "{err}"
+        );
+        let none = CardToolError::NotAllowed {
+            tool: "hylla_card_move",
+            source: Box::new(BoardControlError::NoRecipients {
+                title: "Board tidy".into(),
+                column: "Drafts".into(),
+            }),
+        };
+        assert_eq!(none.code(), "no-recipients");
+    }
+
+    /// The author names an editor through `editors`, which a card read shows;
+    /// that editor then changes the card's words through the same tool, and
+    /// another agent is still refused. An editor naming more is refused with
+    /// its own code, and `editors` goes on its own.
+    #[tokio::test]
+    async fn the_author_names_an_editor_through_the_edit_tool() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let orch = board_server(&dir).await;
+        orch_card(&orch, "almanac-x", "Almanac x").await;
+        let edit = |author: &str, title: Option<&str>, editors: Option<&[&str]>| CardEditParams {
+            card_key: "almanac-x".into(),
+            author: author.into(),
+            version: None,
+            title: title.map(Into::into),
+            body: None,
+            links: None,
+            to: None,
+            editors: editors.map(|e| e.iter().map(|n| (*n).to_owned()).collect()),
+        };
+        // With each other field in turn, editors are refused: each change
+        // has its own line.
+        let with = |set: &dyn Fn(&mut CardEditParams)| {
+            let mut params = edit("orchestrator", None, Some(&["librarian"]));
+            set(&mut params);
+            params
+        };
+        for (what, params) in [
+            ("title", with(&|p| p.title = Some("Both".into()))),
+            ("body", with(&|p| p.body = Some("Both".into()))),
+            ("links", with(&|p| p.links = Some(Vec::new()))),
+            ("to", with(&|p| p.to = Some(vec!["planner".into()]))),
+        ] {
+            let mixed = orch
+                .run_card_edit(params)
+                .await
+                .expect_err("editors on their own");
+            assert_eq!(mixed.code(), "recipient-invalid", "{what}: {mixed}");
+        }
+        orch.run_card_edit(edit("orchestrator", None, Some(&["librarian"])))
+            .await
+            .expect("the author names its editor");
+        let card = orch
+            .run_card_get(CardGetParams {
+                card_id: "almanac-x".into(),
+                include_threads: None,
+            })
+            .await
+            .expect("read");
+        assert_eq!(card.editors, ["librarian"]);
+        orch.run_card_edit(edit("librarian", Some("By the librarian"), None))
+            .await
+            .expect("the named editor edits");
+        let refused = orch
+            .run_card_edit(edit("builder", Some("Taken over"), None))
+            .await
+            .expect_err("named nowhere");
+        assert_eq!(refused.code(), "not-the-author", "{refused}");
+        let more = orch
+            .run_card_edit(edit("librarian", None, Some(&["librarian", "builder"])))
+            .await
+            .expect_err("an editor names no more");
+        assert_eq!(more.code(), "editors-refused", "{more}");
     }
 
     /// The orchestrator changes a column only with the person's yes to that

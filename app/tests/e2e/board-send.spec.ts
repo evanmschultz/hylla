@@ -1,23 +1,23 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import {
-  expect,
-  type Locator,
-  type Page,
-  type TestInfo,
-  test,
-} from "@playwright/test";
 import { HYLLA_CLI, pinnedBinary } from "../e2e-bins";
 import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
+import {
+  expect,
+  type Locator,
+  type Page,
+  type TestInfo,
+  test,
+} from "./protocol-capture";
 import { cliEnv, serveFolder, workWrite, workWrites } from "./work-writes";
 
 /**
  * WHAT THE PERSON WRITES ON THE BOARD GOES TO WHOM THEY PICK (DL-554), against
- * the live devserver at every viewport: the "To" row starts at the declared
- * default recipients, Respond and Respond all address exactly whom they say
+ * the live devserver at every viewport: the "To" row starts at the card's
+ * own recipients, Respond and Respond all address exactly whom they say
  * (DL-555 item 3), the requests the screen sends carry exactly those names,
  * and the card says how far each item has got (DL-439 item 7).
  *
@@ -39,7 +39,7 @@ interface BoardRead {
   person?: string | null;
   recipients_default?: string[];
   aliases?: Record<string, string>;
-  free_cards: { id: string; writers?: string[] }[];
+  free_cards: { id: string; version: string; writers?: string[] }[];
 }
 
 /**
@@ -287,7 +287,7 @@ async function axeClean(page: Page, include: string): Promise<void> {
 }
 
 test.describe("who the person's writes go to (live devserver)", () => {
-  test("the comment box starts at the default recipients; Respond and Respond all address exactly whom they say, by keyboard", async ({
+  test("the comment box starts at the card's own recipients; Respond and Respond all address exactly whom they say, by keyboard", async ({
     page,
   }, info) => {
     test.setTimeout(120_000);
@@ -304,6 +304,16 @@ test.describe("who the person's writes go to (live devserver)", () => {
       defaults.length,
       "the devserver declares default recipients",
     ).toBeGreaterThan(0);
+    // A reply starts with the card's own recipients (card 98ade94c item 4):
+    // the person addresses the card to the defaults, as one made with no one
+    // else picked is.
+    const version = before.free_cards.find((c) => c.id === id)?.version;
+    const addressed = await page.request.post(`${BACKEND_URL}/card_edit`, {
+      data: { card_id: id, card_version: version, to: defaults },
+    });
+    expect(addressed.ok(), `POST /card_edit → ${addressed.status()}`).toBe(
+      true,
+    );
 
     const detail = await openCard(page, id);
     const form = detail.getByTestId("kanban-comment-form");
