@@ -428,11 +428,11 @@ def executable(pid):
     WHY not `ps -o comm=`: that is the name the process gives itself (argv[0]), which any process
     can set to a path inside a build dir, or away from one, and a relative one would resolve
     against our own folder.
-    WHY an answer that is not lsof's `-Fn` record of `pid` (`fn_record_failure`) is a
+    WHY an answer that is not lsof's `-Ffn` record of `pid` (`fn_record_failure`) is a
     LaneTestError naming lsof: a path read out of another pid's record, or out of garbage, inside
     a build dir makes the process a TERM target; and a NUL in a path would raise a ValueError no
     caller keeps."""
-    result, why = lsof_run([LSOF, "-a", "-p", str(pid), "-d", "txt", "-Fn"])
+    result, why = lsof_run([LSOF, "-a", "-p", str(pid), "-d", "txt", "-Ffn"])
     why = why or lsof_failure(result) or fn_record_failure(result.stdout, pid)
     if why:
         raise LaneTestError(f"cannot read what pid {pid} runs: {LSOF}: {why}")
@@ -773,14 +773,14 @@ def stop_role(job, role, root=None):
 
 
 def _holders(text, path):
-    """The pids an `lsof -Fn` listing shows holding an open file or cwd at or inside `path`.
+    """The pids an `lsof -Ffn` listing shows holding an open file or cwd at or inside `path`.
 
     WHY text that is not lsof's listing (`listing_text_failure`) is a LaneTestError, never an
     empty set: read as one, garbage hides a holder, and "no holder" lets a caller delete what is
     in use."""
     why = listing_text_failure(text, "n")
     if why:
-        raise LaneTestError(f"not an lsof -Fn listing of every open file: {why}")
+        raise LaneTestError(f"not an lsof -Ffn listing of every open file: {why}")
     real = os.path.realpath(path)
     roots = [real] + ([real[len("/private"):]] if real.startswith("/private/") else [])
     pids, pid = set(), None
@@ -1199,9 +1199,9 @@ def build_dir_orphans(job, root, report, bound=None):
 
 def _holds_a_lease(pid):
     """Whether `pid` holds any run slot's lock file open. An `lsof` that cannot say, or whose
-    answer is not one `-Fn` record of `pid` (`fn_record_failure`), is a LaneTestError naming
+    answer is not one `-Ffn` record of `pid` (`fn_record_failure`), is a LaneTestError naming
     lsof, never a guess either way."""
-    result, why = lsof_run([LSOF, "-a", "-p", str(pid), "-Fn"])
+    result, why = lsof_run([LSOF, "-a", "-p", str(pid), "-Ffn"])
     if why:
         raise LaneTestError(f"cannot list the files of pid {pid}: {LSOF}: {why}")
     why = lsof_failure(result)
@@ -1215,7 +1215,7 @@ def _holds_a_lease(pid):
 
 
 def fn_record_failure(text, pid):
-    """Why `text` is not the `lsof -a -p <pid> -Fn` answer for `pid`, or None. Empty is lsof's
+    """Why `text` is not the `lsof -a -p <pid> -Ffn` answer for `pid`, or None. Empty is lsof's
     "nothing listed" (exit 1, no stderr; `lsof_failure` refuses it under exit 0).
 
     WHY the whole record is checked: a reader that only looks for a lease line reads garbage, a
@@ -1225,13 +1225,13 @@ def fn_record_failure(text, pid):
     if not lines:
         return None
     if lines[0] != f"p{pid}":
-        return f"output is not an -Fn record of pid {pid}: {text.strip()[:120]!r}"
+        return f"output is not an -Ffn record of pid {pid}: {text.strip()[:120]!r}"
     second = next((ln for ln in lines[1:] if ln[:1] == "p"), None)
     if second is not None:
-        return f"output is not an -Fn record of pid {pid}: a second process {second[:60]!r}"
+        return f"output is not an -Ffn record of pid {pid}: a second process {second[:60]!r}"
     why = records_failure(text, "n")
     if why:
-        return f"output is not an -Fn record of pid {pid}: {why}"
+        return f"output is not an -Ffn record of pid {pid}: {why}"
     return None
 
 
@@ -1308,13 +1308,15 @@ ACCESS_MODES = frozenset(" rwu")
 
 # The `-F` flag each reader asks lsof with, by the file fields that flag gives: so a refusal
 # names the answer it was asked for.
-FIELD_FLAGS = {"an": "-Fpfan", "n": "-Fn"}
+# WHY every flag names `f`: the rule below wants an `f` line before each file, and lsof 4.93.2
+# and later (Linux runners) write `f` only when asked; lsof(8), OUTPUT FOR OTHER PROGRAMS.
+FIELD_FLAGS = {"an": "-Fpfan", "n": "-Ffn"}
 
 
 def records_failure(text, file_tags):
     """Why `text` is not a run of lsof `-F` process records, or None (no lines is None). Each
     record is a `p<pid>` line, then its files: an `f` line followed by exactly one line of each
-    tag in `file_tags`, in that order (`-Fpfan` gives "an", `-Fn` gives "n"). An `a` line holds
+    tag in `file_tags`, in that order (`-Fpfan` gives "an", `-Ffn` gives "n"). An `a` line holds
     one of ACCESS_MODES. Lines are split by `lsof_lines`, and a cut answer fails (`cut_failure`).
 
     WHY each field exactly once, in order: lsof writes them so for every file it lists, so a
@@ -1363,7 +1365,7 @@ def listing_text_failure(text, file_tags):
 def listing_failure(result, file_tags):
     """Why `result` is not lsof's `-F` listing of every open file, or None: lsof's exit, then
     `records_failure` (`land.lane_processes` asks `-Fpfan`, so "an"; `reap.lsof_snapshot` asks
-    `-Fn`, so "n").
+    `-Ffn`, so "n").
 
     WHY lsof's exit is read by `lsof_failure` and then any exit but 0 fails: with no search term
     lsof always lists at least itself, so exit 1 is an error it met, never "nothing listed".
@@ -1462,7 +1464,7 @@ def _release_sims(job, report, dry_run, sim_runner):
 
 
 def _without_pid(text, pid):
-    """An `lsof -Fn` listing with every line of process `pid` left out. Text that is not a
+    """An `lsof -Ffn` listing with every line of process `pid` left out. Text that is not a
     listing (`listing_text_failure`) is returned whole, so the reader it goes to refuses it.
 
     WHY the whole text is checked before a record is dropped: garbage inside the dropped record
