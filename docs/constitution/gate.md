@@ -631,7 +631,9 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # home and checks the project, the thread and a new drop are all still there.
 # `real_app_board_specs` runs `app/tests/real-app/{board,board-send,compose,links,atpicker,board-control}.test.ts`, each on an
 # app of its own, one after another, then `links-relaunch-{before,after}.test.ts` on one app that
-# quits and relaunches under the same identity and data; the board specs' orchestrator writes through `hylla serve` on
+# quits and relaunches under the same identity and data, then `quit-flush-{before,after}.test.ts`
+# the same way, four times: a localStorage key and a comment draft's board copy written just before
+# an answered quit, each with a control quitting 3 s later; the board specs' orchestrator writes through `hylla serve` on
 # that app's data dir, with the app binary as the CLI. The gate excludes the standalone full-links,
 # Show N more and newest-first entries: the six-spec loop already runs their cases. Their standalone
 # entry points remain available for diagnosis and stay in nextest's painting-window group.
