@@ -198,7 +198,7 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
 - Never delete files/dirs without explicit approval (bulk deletes: ask "deleting X, confirm?").
 - **The dogfood DB delete is PRE-AUTHORIZED** (dev, 2026-07-14) — do not re-ask. **This does NOT
   waive §3's G12 deletion preflight** (exact canonical/`lstat` identity, device/inode, link count,
-  byte size, SHA-256 against `docs/fixtures/G12_LEGACY_DOGFOOD_DELETE.json`). Pre-authorized means
+  byte size, SHA-256 against a reviewed deletion manifest for that file). Pre-authorized means
   "do not ask permission", not "skip verification".
 - **Capability-ABSENCE claims are BLOCKED** from any doc until an accept-vs-control probe plus a
   second independent agent have attempted refutation. **WHY absence and not presence:** a presence

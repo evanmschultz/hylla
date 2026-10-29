@@ -6,9 +6,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { BACKEND_URL } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, type Page, type TestInfo, test } from "./protocol-capture";
 import { workWrite } from "./work-writes";
 
 /**
@@ -467,8 +467,9 @@ test.describe("the client's HTTP arm against the real backend", () => {
     expect(got.staleMove?.message).toContain(`moved it to ${second}`);
     expect(got.staleMove?.message).toContain("was not changed");
     expect(got.staleDelete).toMatchObject({ kind: "http", status: 409 });
-    expect(got.staleDelete?.message).toContain(`moved it to ${second}`);
-    expect(got.staleDelete?.message).toContain("was not deleted");
+    expect(got.staleDelete?.message).toContain(
+      `(someone moved it to ${second}), so it is still here. Nothing was lost.`,
+    );
     expect(got.deleted.nodes_closed).toBeGreaterThanOrEqual(2);
     expect(got.after).toEqual({ card: null, free_card: null });
     expect(typeof got.mark.mark).toBe("string");

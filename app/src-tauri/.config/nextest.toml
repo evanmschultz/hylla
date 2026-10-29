@@ -24,11 +24,11 @@ threads-required = "num-test-threads"
 real-app-window = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = 'binary(/^real_app_(board|board_control|board_specs|card_drop|card_drop_entropy|card_text|every_quit_asks|exit_failure_visual|files|ipc|settings_request|terminal_drop|terminal_paste|terminals|type_look|update_keeps_shells)$/)'
+filter = 'binary(=real_app_board_specs) | binary(/^real_app_(board|board_control|card_drop|card_drop_entropy|card_text|every_quit_asks|exit_failure_visual|files|ipc|parked_frames|settings_request|terminal_drop|terminal_paste|terminals|type_look|update_keeps_shells)$/) | (binary(=real_app_private_webkit_call) & test(=ten_parked_launches_remain_visible_and_paint))'
 test-group = "real-app-window"
 
 [[profile.ci.overrides]]
-filter = 'binary(/^real_app_(board|board_control|board_specs|card_drop|card_drop_entropy|card_text|every_quit_asks|exit_failure_visual|files|ipc|settings_request|terminal_drop|terminal_paste|terminals|type_look|update_keeps_shells)$/)'
+filter = 'binary(=real_app_board_specs) | binary(/^real_app_(board|board_control|card_drop|card_drop_entropy|card_text|every_quit_asks|exit_failure_visual|files|ipc|parked_frames|settings_request|terminal_drop|terminal_paste|terminals|type_look|update_keeps_shells)$/) | (binary(=real_app_private_webkit_call) & test(=ten_parked_launches_remain_visible_and_paint))'
 test-group = "real-app-window"
 
 # The gate's real-app step (`cargo xtask gate-flakes real-app`) reads which

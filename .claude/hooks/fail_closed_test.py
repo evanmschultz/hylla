@@ -27,7 +27,7 @@ RUNNER = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else HERE / "fail_clos
 
 BASH_GUARDS = ["secret_guard.py", "tcc_guard.py", "lane_mint_guard.py", "subagent_gate.py",
                "rg_replace_guard.py", "cargo_target_guard.py", "queue_guard.py", "graph_query_guard.py",
-               "app_control_guard.py"]
+               "app_control_guard.py", "signal_guard.py"]
 BOARD_GUARDS = ["board_write_guard.py"]
 GRAPH_GUARDS = ["graph_query_guard.py"]
 # The file tools reach the app's update token as surely as a shell does.

@@ -1,6 +1,6 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
 import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, type Locator, type Page, test } from "./protocol-capture";
 import { workWrite, workWrites } from "./work-writes";
 
 /**

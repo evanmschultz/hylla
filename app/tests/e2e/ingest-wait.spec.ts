@@ -1,8 +1,8 @@
-import { expect, type Page, type Route, test } from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
 import { pressOn } from "./press-on";
+import { expect, type Page, type Route, test } from "./protocol-capture";
 import { makeStandaloneRepo, type StandaloneRepo } from "./standalone-repo";
 
 /**

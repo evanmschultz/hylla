@@ -1,6 +1,6 @@
-import { expect, type Page, test } from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, type Page, test } from "./protocol-capture";
 import { workWrite } from "./work-writes";
 
 /**

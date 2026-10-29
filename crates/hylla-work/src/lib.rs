@@ -9,6 +9,7 @@ mod address;
 mod attachment;
 mod board;
 mod declared;
+mod draft;
 mod embed;
 mod head;
 mod link;
@@ -35,6 +36,10 @@ pub use declared::{
     board_search_setting, check_board_search, declare_board_search, declare_board_search_unready,
     offered_modes, ready_board_search, ready_declared_board_search, search_board_as_declared,
     search_board_withholding,
+};
+pub use draft::{
+    Draft, DraftError, DraftLines, DraftLink, DraftLinkTarget, DraftRecord, DraftTarget, DraftText,
+    DraftVersion, draft_version,
 };
 pub use embed::{BoardEmbedder, BoardVectors};
 pub use head::{BoardOrder, WorkHead, added_order};
@@ -110,10 +115,14 @@ pub enum WorkNodeKind {
     /// with, so two such changes that would together put a card under
     /// itself cannot both succeed.
     Nesting,
+    /// The person's unsent comment on one card, or answer to one question,
+    /// kept so every device the person uses opens it (DL-738). No edge ties
+    /// it to the card, so no thread, board or search read meets it.
+    Draft,
 }
 
 impl WorkNodeKind {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::Run,
         Self::Card,
         Self::Comment,
@@ -127,6 +136,7 @@ impl WorkNodeKind {
         Self::Column,
         Self::Notice,
         Self::Nesting,
+        Self::Draft,
     ];
 
     /// Whether a node of this kind is something written for someone to read,
@@ -166,7 +176,14 @@ impl WorkNodeKind {
             Self::Column => "work.column",
             Self::Notice => "work.notice",
             Self::Nesting => "work.nesting",
+            Self::Draft => "work.draft",
         }
+    }
+
+    /// Whether a node of this kind may name who it is for: an item, and the
+    /// person's draft of one, which keeps whom they picked.
+    fn takes_recipients(self) -> bool {
+        self.is_item() || self == Self::Draft
     }
 
     /// Id path segment; distinct per kind so equal keys of different kinds
@@ -368,23 +385,45 @@ fn author_name_char(c: char) -> bool {
     hylla_config::is_board_name_char(c)
 }
 
+/// The words around a change another writer made first, in a
+/// [`WorkError::Drift`]'s `what`; [`drift_change`] takes them off again.
+const DRIFT_BY: &str = "another writer ";
+const DRIFT_FIRST: &str = " first";
+/// The change [`what_changed`] names when it can say nothing more exact.
+const DRIFT_UNNAMED: &str = "changed it";
+
+/// `change`, said as another writer's that landed first.
+fn by_another(change: &str) -> String {
+    format!("{DRIFT_BY}{change}{DRIFT_FIRST}")
+}
+
+/// The change alone, as "moved it to ready", from a [`WorkError::Drift`]'s
+/// `what`, for a refusal said to the person, who reads no "writer"; `None`
+/// when `what` names no exact change another writer made.
+#[must_use]
+pub fn drift_change(what: &str) -> Option<&str> {
+    what.strip_prefix(DRIFT_BY)?
+        .strip_suffix(DRIFT_FIRST)
+        .filter(|change| *change != DRIFT_UNNAMED)
+}
+
 /// What another writer changed between `read` and `now`, in words, for a
 /// refusal; `None` is a node gone since it was read.
 fn what_changed(read: &WorkNode, now: Option<&WorkNode>) -> String {
     let Some(now) = now else {
-        return "another writer deleted it first".to_owned();
+        return by_another("deleted it");
     };
     if read.kind == WorkNodeKind::Order {
-        return format!("another writer reordered the column {} first", now.body);
+        return by_another(&format!("reordered the column {}", now.body));
     }
     if read.kind == WorkNodeKind::Nesting {
-        return "another writer changed which card holds which first".to_owned();
+        return by_another("changed which card holds which");
     }
     if read.kind == WorkNodeKind::Column {
         return if now.removing.is_some() {
             format!("the column {} is being removed", now.body)
         } else {
-            format!("another writer put a card in the column {} first", now.body)
+            by_another(&format!("put a card in the column {}", now.body))
         };
     }
     let mut said: Vec<String> = Vec::new();
@@ -426,11 +465,22 @@ fn what_changed(read: &WorkNode, now: Option<&WorkNode>) -> String {
     if read.kind == WorkNodeKind::Card && read.to != now.to {
         said.push("changed who it goes to".to_owned());
     }
-    if said.is_empty() {
-        "another writer changed it first".to_owned()
-    } else {
-        format!("another writer {} first", said.join(" and "))
+    if read.editors != now.editors {
+        said.push("changed who may edit it".to_owned());
     }
+    if said.is_empty() {
+        by_another(DRIFT_UNNAMED)
+    } else {
+        by_another(&said.join(" and "))
+    }
+}
+
+/// What a card's delete closes, read before its write.
+struct RetirePlan {
+    doomed: Vec<NodeId>,
+    rows: Vec<Node>,
+    anchors: BTreeMap<NodeId, RetireAnchor>,
+    edges: Vec<Edge>,
 }
 
 /// The refusal of a write anchored on `card`'s thread as it was read, which
@@ -439,7 +489,7 @@ fn thread_changed(card: &WorkNode) -> WorkError {
     WorkError::Drift {
         id: card.id.clone(),
         expected: card.uuid,
-        what: "another writer added to or removed from its thread first".to_owned(),
+        what: by_another("added to or removed from its thread"),
     }
 }
 
@@ -576,6 +626,12 @@ pub struct WorkNode {
     /// What the item's text links to, by key; empty on every kind that is
     /// not a card or a thread entry.
     pub links: Vec<Link>,
+    /// Who besides a board card's author may change its title and text, by
+    /// current name, as its author named them; empty on every other kind.
+    pub editors: Vec<String>,
+    /// What a draft node is for and its picked links; `None` on every other
+    /// kind.
+    pub draft: Option<DraftRecord>,
 }
 
 impl WorkNode {
@@ -610,6 +666,8 @@ impl WorkNode {
             notice: None,
             settings_approval: None,
             links: Vec::new(),
+            editors: Vec::new(),
+            draft: None,
         }
     }
 
@@ -703,6 +761,16 @@ pub enum BoardChange {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         removed: Vec<String>,
     },
+    /// The card's author changed who besides them may edit its title and
+    /// text.
+    Editors {
+        /// Each name that may edit it now and could not, by current name.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        added: Vec<String>,
+        /// Each name that may no longer edit it, by current name.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        removed: Vec<String>,
+    },
 }
 
 impl BoardChange {
@@ -720,6 +788,7 @@ impl BoardChange {
             Self::Styled { .. } => "styled",
             Self::Reparented { .. } => "reparented",
             Self::Recipients { .. } => "recipients",
+            Self::Editors { .. } => "editors",
         }
     }
 
@@ -817,6 +886,8 @@ pub struct CardChange {
     pub colour: Option<Option<String>>,
     /// Who the card itself goes to now, by current name.
     pub to: Option<Vec<String>>,
+    /// Who besides its author may edit the card now, by current name.
+    pub editors: Option<Vec<String>>,
 }
 
 impl CardChange {
@@ -850,6 +921,9 @@ impl CardChange {
         }
         if let Some(to) = self.to {
             card.to = to;
+        }
+        if let Some(editors) = self.editors {
+            card.editors = editors;
         }
     }
 }
@@ -1378,6 +1452,12 @@ pub enum WorkError {
         /// What is wrong with it, in words.
         reason: String,
     },
+    /// A draft that could not say what it is written for.
+    #[error("draft refused: {reason}")]
+    BadDraft {
+        /// What is wrong with it, in words.
+        reason: String,
+    },
     /// `create` targeted an id that already exists; it never overwrites.
     #[error("work node already exists: {id}")]
     AlreadyExists {
@@ -1840,6 +1920,10 @@ struct Payload {
     settings_approval: Option<SettingsApproval>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     links: Vec<Link>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    editors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    draft: Option<DraftRecord>,
 }
 
 impl Payload {
@@ -1871,6 +1955,8 @@ impl Payload {
             notice: node.notice.clone(),
             settings_approval: node.settings_approval.clone(),
             links: node.links.clone(),
+            editors: node.editors.clone(),
+            draft: node.draft.clone(),
         }
     }
 }
@@ -2206,7 +2292,7 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
     if payload.escalated && kind != WorkNodeKind::Comment {
         return Err(corrupt(format!("{kind:?} node is marked an escalation")));
     }
-    if !kind.is_item() && !payload.to.is_empty() {
+    if !kind.takes_recipients() && !payload.to.is_empty() {
         return Err(corrupt(format!("{kind:?} node names recipients")));
     }
     check_recipients(&payload.to).map_err(|e| corrupt(e.to_string()))?;
@@ -2242,6 +2328,10 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
     {
         return Err(corrupt(format!("{kind:?} node carries a card's look")));
     }
+    if kind != WorkNodeKind::Card && !payload.editors.is_empty() {
+        return Err(corrupt(format!("{kind:?} node names editors")));
+    }
+    check_recipients(&payload.editors).map_err(|e| corrupt(e.to_string()))?;
     if !kind.is_entry() && payload.label.is_some() {
         return Err(corrupt(format!("{kind:?} node carries an entry label")));
     }
@@ -2294,6 +2384,12 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
             )));
         }
     }
+    match (&payload.draft, kind == WorkNodeKind::Draft) {
+        (Some(record), true) => record.check().map_err(|e| corrupt(e.to_string()))?,
+        (None, false) => {}
+        (None, true) => return Err(corrupt("draft node carries no record".to_owned())),
+        (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries a draft"))),
+    }
     if !payload.links.is_empty() && !carries_links(kind) {
         return Err(corrupt(format!("{kind:?} node carries links")));
     }
@@ -2327,6 +2423,8 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         notice: payload.notice,
         settings_approval: payload.settings_approval,
         links: payload.links,
+        editors: payload.editors,
+        draft: payload.draft,
     })
 }
 
@@ -2382,6 +2480,32 @@ pub struct WorkGraph {
 }
 
 impl WorkGraph {
+    /// Starts or drains adapter reader intervals for an owned measurement.
+    pub fn observe_reads(
+        &self,
+        enabled: bool,
+    ) -> Option<Vec<(std::time::Instant, std::time::Instant)>> {
+        self.file.as_ref().map(|store| store.observe_reads(enabled))
+    }
+
+    /// Reader gate, blocking-pool queue and operation nanoseconds, when observed.
+    #[must_use]
+    pub fn reader_timing(&self) -> Option<(u64, u64, u64)> {
+        self.file.as_ref().map(|store| {
+            let timing = store.read_timing();
+            (timing.gate_ns, timing.queue_ns, timing.operation_ns)
+        })
+    }
+
+    /// Full node payload rows mapped by the owned adapter, including buffered rows.
+    /// `None` means supplied storage has no observer here.
+    #[must_use]
+    pub fn reader_payload_row_count(&self) -> Option<u64> {
+        self.file
+            .as_ref()
+            .map(|store| store.reader_payload_row_count())
+    }
+
     /// Reader high-water aggregate dispatches, not all work SQL. Includes `head`.
     /// `None` means supplied storage has no observer here. Token probes are excluded.
     #[must_use]
@@ -3821,7 +3945,7 @@ impl WorkGraph {
         mut riders: Vec<Rider>,
         guard: Option<(&ColumnGuard, &Author)>,
     ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
-        if !fresh.kind.is_item() && !fresh.to.is_empty() {
+        if !fresh.kind.takes_recipients() && !fresh.to.is_empty() {
             return Err(WorkError::RecipientsNotTaken { kind: fresh.kind });
         }
         check_recipients(&fresh.to)?;
@@ -4216,6 +4340,17 @@ impl WorkGraph {
         expected: &WorkNode,
         seen: Option<&std::collections::BTreeSet<NodeId>>,
     ) -> Result<CardDeletion, WorkError> {
+        let plan = self.retire_read(expected, seen).await?;
+        self.retire_land(expected, plan).await
+    }
+
+    /// Everything a delete of `expected` closes, as read now, each node
+    /// anchored at the row read, so the write refuses what changed since.
+    async fn retire_read(
+        &self,
+        expected: &WorkNode,
+        seen: Option<&std::collections::BTreeSet<NodeId>>,
+    ) -> Result<RetirePlan, WorkError> {
         expect_kind(expected, WorkNodeKind::Card)?;
         // A run's card is the run's own projection, like archive.
         if expected.column.is_none() {
@@ -4226,9 +4361,11 @@ impl WorkGraph {
         self.current(expected).await?;
 
         let mut doomed = vec![expected.id.clone()];
+        let mut questions = Vec::new();
         for on in self.sources_into(&expected.id, WorkEdgeKind::On).await? {
             if self.read_node(&on).await?.kind == WorkNodeKind::Question {
                 doomed.extend(self.sources_into(&on, WorkEdgeKind::Answers).await?);
+                questions.push(on.clone());
             }
             doomed.push(on);
         }
@@ -4249,6 +4386,11 @@ impl WorkGraph {
             }
         }
         doomed.extend(satellites);
+        // The person's unsent comment and answers are written for this card
+        // alone and no edge ties them to it, so they are found by what they
+        // are for. Anchored like the rest, a save over one of them that lands
+        // meanwhile refuses the delete rather than being lost unseen.
+        doomed.extend(self.drafts_on(&expected.id, &questions).await?);
         let in_thread: std::collections::BTreeSet<&NodeId> = doomed.iter().collect();
 
         let mut edges = Vec::new();
@@ -4307,6 +4449,26 @@ impl WorkGraph {
             );
             rows.push(row);
         }
+        Ok(RetirePlan {
+            doomed,
+            rows,
+            anchors,
+            edges,
+        })
+    }
+
+    /// Closes what `plan` read of `expected`'s delete, in one write.
+    async fn retire_land(
+        &self,
+        expected: &WorkNode,
+        plan: RetirePlan,
+    ) -> Result<CardDeletion, WorkError> {
+        let RetirePlan {
+            doomed,
+            rows,
+            anchors,
+            edges,
+        } = plan;
         let edges_closed = edges.len();
 
         // The thread was read outside the write, so the write re-checks it:
@@ -4365,9 +4527,15 @@ impl WorkGraph {
             Err(other) => return Err(other.into()),
         }
 
+        // Whoever deleted is told what closed, an agent included, so the
+        // person's drafts stay out of it.
+        let nodes = doomed
+            .into_iter()
+            .filter(|id| WorkNodeKind::of_id(id) != Some(WorkNodeKind::Draft))
+            .collect();
         Ok(CardDeletion {
             card: expected.id.clone(),
-            nodes: doomed,
+            nodes,
             edges_closed,
             closed_at,
         })
@@ -4730,10 +4898,7 @@ impl WorkGraph {
                     Some(now) if now.removing.is_some() => {
                         format!("the column {} is being removed", guard.column)
                     }
-                    _ => format!(
-                        "another writer put a card in the column {} first",
-                        guard.column
-                    ),
+                    _ => by_another(&format!("put a card in the column {}", guard.column)),
                 },
             },
         })
@@ -4847,10 +5012,7 @@ impl WorkGraph {
             Err(WorkError::AlreadyExists { id }) => Err(WorkError::Drift {
                 expected: self.read_node(&id).await?.uuid,
                 id,
-                what: format!(
-                    "another writer put the column {} in order first",
-                    write.column
-                ),
+                what: by_another(&format!("put the column {} in order", write.column)),
             }),
             Err(other) => Err(other),
         }
@@ -4957,6 +5119,9 @@ impl WorkGraph {
         check_recipients(&line.to)?;
         if let Some(to) = &change.to {
             check_recipients(to)?;
+        }
+        if let Some(editors) = &change.editors {
+            check_recipients(editors)?;
         }
         for write in &orders {
             columns.admit(&write.column)?;
@@ -5869,6 +6034,20 @@ impl WorkGraph {
         Ok(board::taken_off(to, &thread, names))
     }
 
+    /// Whether `card` has left one of the person's own columns at any time:
+    /// a line in its thread records it sent whole.
+    ///
+    /// # Errors
+    /// Malformed row or storage failure.
+    pub async fn sent_from_private(&self, card: &NodeId) -> Result<bool, WorkError> {
+        Ok(self.card_thread(card).await?.iter().any(|entry| {
+            matches!(
+                entry.change,
+                Some(BoardChange::Moved { revealed: true, .. })
+            )
+        }))
+    }
+
     /// The id to link each name on `card` by now: see [`person_ids_on`].
     ///
     /// # Errors
@@ -6729,6 +6908,111 @@ mod tests {
         assert_eq!(branch_key("work/ka"), "work%2Fka");
         assert_ne!(branch_key("a/b"), branch_key("a%2Fb"));
         assert!(!branch_key("a/b/c").contains('/'));
+    }
+
+    /// The change a drift names comes back alone, for the person's words;
+    /// a drift that names none exactly, or is no other writer's, gives none.
+    #[test]
+    fn drift_change_takes_back_only_an_exact_change() {
+        assert_eq!(
+            drift_change(&by_another("moved it to ready")),
+            Some("moved it to ready")
+        );
+        assert_eq!(
+            drift_change(&by_another("added to or removed from its thread")),
+            Some("added to or removed from its thread")
+        );
+        assert_eq!(drift_change(&by_another(DRIFT_UNNAMED)), None);
+        assert_eq!(drift_change("the column ready is being removed"), None);
+        assert_eq!(drift_change("another writer moved it"), None);
+    }
+
+    /// A first draft saved after a card's delete read its thread and before
+    /// the delete writes never stays open on the closed card: the delete is
+    /// refused and the draft kept, and the next delete takes it. A save after
+    /// the delete is refused.
+    #[tokio::test]
+    async fn a_first_draft_saved_inside_a_delete_never_outlives_its_card() {
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .expect("open");
+        let work = WorkGraph::from_storage(Arc::new(storage))
+            .await
+            .expect("schema");
+        let mut cascade = Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML)
+                .expect("limits definition"),
+        );
+        let limits = WorkLimits::resolve(&cascade).expect("limits");
+        let columns = DeclaredColumns::new(["todo"]).expect("columns");
+        let author = Author::new("orchestrator").expect("author");
+        let card = |key: &str| NewCard {
+            key: key.to_owned(),
+            author: author.clone(),
+            title: format!("card {key}"),
+            column: "todo".to_owned(),
+            body: "body".to_owned(),
+            to: Vec::new(),
+        };
+        let words = DraftText {
+            text: "typed while the card went".to_owned(),
+            to: Vec::new(),
+            links: Vec::new(),
+        };
+        let asked = NewQuestion {
+            key: "why".to_owned(),
+            author: author.clone(),
+            title: "why".to_owned(),
+            body: "why?".to_owned(),
+            refs: Vec::new(),
+            to: Vec::new(),
+            terminal: None,
+        };
+        for answer in [false, true] {
+            let made = work
+                .create_card(card(&format!("race-{answer}")), &columns)
+                .await
+                .expect("card");
+            let target = if answer {
+                let mut ask = asked.clone();
+                ask.key = format!("why-{answer}");
+                let question = work.ask(&made.id, ask, &limits, &[]).await.expect("ask");
+                DraftTarget::Answer {
+                    card: made.id.clone(),
+                    question: question.id,
+                }
+            } else {
+                DraftTarget::Comment {
+                    card: made.id.clone(),
+                }
+            };
+            let made = work.node(&made.id).await.expect("read card");
+
+            let plan = work.retire_read(&made, None).await.expect("read thread");
+            let saved = work.draft_save(&target, words.clone(), None, &limits).await;
+            let deleted = work.retire_land(&made, plan).await;
+            let card_open = work.node(&made.id).await.is_ok();
+            let draft_open = work.draft(&target).await.expect("read draft").is_some();
+            assert!(
+                card_open || !draft_open,
+                "{target:?}: a draft outlived its card: {saved:?} / {deleted:?}"
+            );
+            assert!(saved.is_ok(), "{target:?}: the save lands: {saved:?}");
+            assert!(
+                matches!(deleted, Err(WorkError::Drift { .. })),
+                "{target:?}: the delete that missed the save is refused: {deleted:?}"
+            );
+
+            work.delete_card(&made).await.expect("the next delete");
+            assert_eq!(work.draft(&target).await.expect("read"), None, "{target:?}");
+            let late = work.draft_save(&target, words.clone(), None, &limits).await;
+            assert!(
+                matches!(late, Err(DraftError::Gone)),
+                "{target:?}: a save after the delete: {late:?}"
+            );
+            assert_eq!(work.draft(&target).await.expect("read"), None, "{target:?}");
+        }
     }
 
     /// No public operation hands `advance` an illegal link today, so the

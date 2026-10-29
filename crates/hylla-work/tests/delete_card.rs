@@ -7,8 +7,8 @@ use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFA
 use hylla_model::{EdgeQuery, NodeQuery, Snapshot, SnapshotPredicate};
 use hylla_storage::StorageError;
 use hylla_work::{
-    AttachPolicy, AttachmentFile, Author, DeclaredColumns, NewCard, NewQuestion, NewWorkNode,
-    WorkEdgeKind, WorkError, WorkGraph, WorkLimits, WorkNodeKind,
+    AttachPolicy, AttachmentFile, Author, DeclaredColumns, DraftTarget, DraftText, NewCard,
+    NewQuestion, NewWorkNode, WorkEdgeKind, WorkError, WorkGraph, WorkLimits, WorkNodeKind,
 };
 
 fn cascade() -> Cascade {
@@ -523,5 +523,102 @@ async fn a_delete_never_lands_at_or_before_an_earlier_close() {
     assert!(
         version.window.version_start > second.closed_at,
         "a create after the deletes opens after them"
+    );
+}
+
+/// The person's unsent comment and answer on a card are written for that
+/// card alone, so they go with it, a cleared one included; a draft on
+/// another card stays.
+#[tokio::test]
+async fn delete_takes_the_persons_drafts_on_the_card_with_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let limits = WorkLimits::resolve(&cascade()).expect("limits");
+    let keep = work
+        .create_card(card("keep"), &columns())
+        .await
+        .expect("card");
+    let doomed = work
+        .create_card(card("doomed"), &columns())
+        .await
+        .expect("card");
+    let asked = work
+        .ask(&doomed.id, question("q"), &limits, &[])
+        .await
+        .expect("question");
+    let other = work
+        .ask(&doomed.id, question("q2"), &limits, &[])
+        .await
+        .expect("question");
+    let words = |text: &str| DraftText {
+        text: text.to_owned(),
+        to: Vec::new(),
+        links: Vec::new(),
+    };
+    let comment_on = |card: &hylla_work::WorkNode| DraftTarget::Comment {
+        card: card.id.clone(),
+    };
+    let answer_to = |question: &hylla_work::WorkNode| DraftTarget::Answer {
+        card: doomed.id.clone(),
+        question: question.id.clone(),
+    };
+    for (target, text) in [
+        (comment_on(&doomed), "not sent yet"),
+        (answer_to(&asked), "an answer not sent yet"),
+        (answer_to(&other), "sent, so cleared"),
+        (comment_on(&keep), "on the card that stays"),
+    ] {
+        work.draft_save(&target, words(text), None, &limits)
+            .await
+            .expect("draft");
+    }
+    let sent = work
+        .draft(&answer_to(&other))
+        .await
+        .expect("read")
+        .expect("kept");
+    work.draft_clear(&answer_to(&other), sent.version)
+        .await
+        .expect("cleared");
+    let drafts = || async {
+        work.storage()
+            .nodes(NodeQuery::default())
+            .try_filter(|n| {
+                std::future::ready(WorkNodeKind::of_id(&n.core.id) == Some(WorkNodeKind::Draft))
+            })
+            .try_collect::<Vec<_>>()
+            .await
+            .expect("read nodes")
+            .len()
+    };
+    assert_eq!(drafts().await, 4, "each draft is a node");
+
+    let doomed = work.node(&doomed.id).await.expect("read");
+    let deleted = work.delete_card(&doomed).await.expect("delete");
+    // The deletion is reported to whoever deleted, an agent included, so it
+    // names the thread alone and never the person's drafts.
+    assert!(
+        deleted
+            .nodes
+            .iter()
+            .all(|id| WorkNodeKind::of_id(id) != Some(WorkNodeKind::Draft)),
+        "{:?}",
+        deleted.nodes
+    );
+
+    for target in [comment_on(&doomed), answer_to(&asked), answer_to(&other)] {
+        assert_eq!(work.draft(&target).await.expect("read"), None, "{target:?}");
+    }
+    assert_eq!(
+        drafts().await,
+        1,
+        "only the draft on the card that stays is left"
+    );
+    assert_eq!(
+        work.draft(&comment_on(&keep))
+            .await
+            .expect("read")
+            .map(|d| d.content.text),
+        Some("on the card that stays".to_owned())
     );
 }

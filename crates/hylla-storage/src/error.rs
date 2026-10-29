@@ -861,6 +861,14 @@ pub enum StorageError {
     #[error("snapshot times are not supported by this storage adapter")]
     SnapshotTimesUnsupported,
 
+    /// A pinned identity read cannot fall back to current or broad payload rows.
+    #[error("pinned node identity reads are not supported by this storage adapter")]
+    NodeIdentityReadUnsupported,
+
+    /// Board facts require a compact projection, never a full-payload fallback.
+    #[error("compact work board reads are not supported by this storage adapter")]
+    WorkBoardReadUnsupported,
+
     /// The store's schema version is newer than this build reads: a newer
     /// build wrote it. Nothing was read or written.
     #[error(

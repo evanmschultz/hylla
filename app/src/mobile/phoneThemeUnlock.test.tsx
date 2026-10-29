@@ -3,7 +3,14 @@
 import { LOCAL_KEYS } from "@/lib/storageNames";
 import { authority } from "@/modules/theme/themeDesk.test-support";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  type RenderResult,
+  render,
+  screen,
+} from "@testing-library/react";
+import type { ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { stubBrowserGaps } from "./phoneShell.test-support";
 
@@ -25,6 +32,12 @@ async function phoneGraph() {
   ]);
   return { ...theme, ...link, ...routes, ...fast };
 }
+
+// Each case loads a fresh graph, but the first load also transforms every
+// module in it, and that cost is the file's, not one case's: paid here, at
+// collection, it no longer eats the first case's time.
+await phoneGraph();
+vi.unstubAllEnvs();
 
 /** The phone's own store files: the current one holds `rows`, the legacy one nothing. */
 function phoneLocal(rows: [string, unknown][]): void {
@@ -49,9 +62,18 @@ function phoneLocal(rows: [string, unknown][]): void {
   });
 }
 
-async function settle(): Promise<void> {
+/**
+ * Vitest does not stop a case that timed out; its body runs on into the next
+ * case's DOM. Every step checks the case's signal first, so a stopped case
+ * goes no further.
+ */
+async function settle(signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
   await act(async () => {
-    for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
+    for (let i = 0; i < 10; i++) {
+      await new Promise((r) => setTimeout(r, 0));
+      signal.throwIfAborted();
+    }
   });
 }
 
@@ -62,6 +84,8 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
+  // A case's paint must come from its own run, never from the one before.
+  document.documentElement.removeAttribute("style");
 });
 
 describe("the kept desktop theme across an offline unlock on the phone", () => {
@@ -70,7 +94,7 @@ describe("the kept desktop theme across an offline unlock on the phone", () => {
   // theme of its own would hold.
   const empty: [string, unknown][] = [];
   const stale: [string, unknown][] = [["themeId", "nord"]];
-  it.each([
+  it.for<[string, string, string[], [string, unknown][]]>([
     ["a custom theme", "desk-theme", ["desk-theme"], empty],
     ["a built-in theme", "gruvbox", [], empty],
     [
@@ -79,15 +103,34 @@ describe("the kept desktop theme across an offline unlock on the phone", () => {
       ["desk-theme"],
       stale,
     ],
-  ])("keeps %s after the app mounts offline, and on the next cold start", async (_label, selected, ids, rows) => {
+  ])("keeps %s after the app mounts offline, and on the next cold start", async ([
+    _label,
+    selected,
+    ids,
+    rows,
+  ], { signal }) => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     stubBrowserGaps();
     phoneLocal(rows);
     const g = await phoneGraph();
+    signal.throwIfAborted();
     const { ThemeProvider, useTheme } = g;
     const ThemeId = () => (
       <output data-testid="theme-id">{useTheme().themeId}</output>
     );
+    // Only this case's own trees: a global cleanup here would unmount the
+    // next case's tree when this one ran past its timeout.
+    const mounted = new Set<RenderResult>();
+    const mount = (ui: ReactElement) => {
+      signal.throwIfAborted();
+      const view = render(ui);
+      mounted.add(view);
+      return view;
+    };
+    const unmount = (view: RenderResult) => {
+      mounted.delete(view);
+      view.unmount();
+    };
     const desk = (id: string, revision: number, records: string[]) =>
       g.setRemoteInvoker(async <T,>(cmd: string): Promise<T> => {
         if (cmd === "theme_authority_snapshot") {
@@ -104,20 +147,20 @@ describe("the kept desktop theme across an offline unlock on the phone", () => {
     try {
       // A launch with the link up adopts the desktop's theme.
       g.setLinkStatus("lost");
-      const first = render(
+      const first = mount(
         <ThemeProvider>
           <ThemeId />
         </ThemeProvider>,
       );
-      await settle();
+      await settle(signal);
       desk(selected, 3, ids);
       act(() => g.setLinkStatus("live"));
-      await settle();
+      await settle(signal);
       expect(screen.getByTestId("theme-id").textContent).toBe(selected);
       const look = background();
       expect(look).not.toBe("");
-      first.unmount();
-      await settle();
+      unmount(first);
+      await settle(signal);
 
       // Cold start, desktop away: the lock screen paints the kept theme.
       g.setRemoteInvoker(null);
@@ -128,17 +171,17 @@ describe("the kept desktop theme across an offline unlock on the phone", () => {
       expect(background()).toBe(look);
 
       // Unlock: the app and its ThemeProvider mount, still offline.
-      const unlocked = render(
+      const unlocked = mount(
         <ThemeProvider>
           <ThemeId />
         </ThemeProvider>,
       );
-      await settle();
+      await settle(signal);
       expect(screen.getByTestId("theme-id").textContent).toBe(selected);
       expect(background()).toBe(look);
       expect(keptId()).toBe(selected);
-      unlocked.unmount();
-      await settle();
+      unmount(unlocked);
+      await settle(signal);
 
       // The next cold start still paints it.
       root.removeAttribute("style");
@@ -146,19 +189,19 @@ describe("the kept desktop theme across an offline unlock on the phone", () => {
       expect(background()).toBe(look);
 
       // Only the live desktop theme replaces it.
-      render(
+      mount(
         <ThemeProvider>
           <ThemeId />
         </ThemeProvider>,
       );
-      await settle();
+      await settle(signal);
       desk("desk-next", 4, ["desk-next"]);
       act(() => g.setLinkStatus("live"));
-      await settle();
+      await settle(signal);
       expect(screen.getByTestId("theme-id").textContent).toBe("desk-next");
       expect(keptId()).toBe("desk-next");
     } finally {
-      cleanup();
+      for (const view of mounted) view.unmount();
       g.setRemoteInvoker(null);
       g.setLinkStatus("connecting");
       g.forgetDesktopListeners();

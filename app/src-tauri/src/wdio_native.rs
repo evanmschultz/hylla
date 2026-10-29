@@ -692,8 +692,9 @@ pub fn install(app: &AppHandle) {
 /// The private WKWebView setter [`keep_parked_page_visible`] calls.
 const OCCLUSION_SETTER: &str = "_setWindowOcclusionDetectionEnabled:";
 
-/// Keeps the main window's page visible to WebKit while the window is parked
-/// out of sight.
+/// Keeps `webview`'s page visible to WebKit while its window is parked out of
+/// sight. Called as each page starts loading, so every window the app opens,
+/// Settings among them, gets it before its page runs.
 ///
 /// WHY a private WebKit API, and only in this test build: a test app is parked
 /// on a workspace the developer is not looking at, so AppKit reports its
@@ -703,11 +704,9 @@ const OCCLUSION_SETTER: &str = "_setWindowOcclusionDetectionEnabled:";
 /// to `inactiveSchedulingPolicy`, which leaves occlusion detection on. A
 /// WebKit without the setter stops the app, naming it, rather than let specs
 /// run on a page that may be hidden.
-pub fn keep_parked_page_visible(app: &AppHandle) -> Result<(), String> {
-    let window = app
-        .get_webview_window("main")
-        .ok_or("wdio: no main window to keep visible")?;
-    window
+pub fn keep_parked_page_visible(webview: &tauri::Webview) -> Result<(), String> {
+    let label = webview.label().to_owned();
+    webview
         .with_webview(|webview| {
             let view = webview.inner() as *mut AnyObject;
             // SAFETY: `with_webview` runs this on the main thread, with the
@@ -725,7 +724,7 @@ pub fn keep_parked_page_visible(app: &AppHandle) -> Result<(), String> {
                 let _: () = msg_send![view, _setWindowOcclusionDetectionEnabled: Bool::NO];
             }
         })
-        .map_err(|e| format!("wdio: the main window's webview is unreachable: {e}"))
+        .map_err(|e| format!("wdio: the {label} window's webview is unreachable: {e}"))
 }
 
 fn class(name: &std::ffi::CStr) -> &'static AnyClass {
@@ -1098,7 +1097,12 @@ unsafe fn window_state(app: &AppHandle, ns_app: *mut AnyObject, active: bool) ->
         // The frame AppKit keeps, a minimised window's included: what a quit
         // must leave as it found it.
         let frame: Rect = msg_send![ns, frame];
+        // Whether AppKit counts any of the window as on screen
+        // (`NSWindowOcclusionStateVisible`, from `NSWindow.h`). WebKit's own
+        // reading of it is off in this build, so the page cannot say.
+        let occlusion: usize = msg_send![ns, occlusionState];
         serde_json::json!({
+            "occluded": occlusion & (1 << 1) == 0,
             "label": label,
             "ordered": ordered,
             "miniaturized": mini.as_bool(),

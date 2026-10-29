@@ -893,12 +893,15 @@ describe.skipIf(!declared)(
       await line(`Removed ${ORCH}.`);
       expect((await cardRead(made.node_id)).to).toEqual(["developer"]);
       await wd.click(await wd.until("the box", () => wd.find(BOX)));
+      // A reply starts with the card's own recipients; naming no one but the
+      // person now, it starts with the card's author, never the default
+      // taken off (card q-card-text-editors-2026-10-26, question 2: A).
       expect(
         await wd.until("the To row without the removed default", async () => {
           const r = await toRow();
           return r !== null && !r.includes(ORCH) ? r : null;
         }),
-      ).toEqual([]);
+      ).toEqual([PEER]);
       await shot("to-4-removed-default-not-ticked");
       const other = mint("other", ["developer"]);
       await openCard(other.id);
@@ -938,16 +941,17 @@ describe.skipIf(!declared)(
       try {
         const made = workWrite("hylla_card_create", {
           card_id: `realapp-at-kept-${stamp}`,
-          author: PEER,
+          author: WRITER,
           column: "backlog",
           title: `At picker kept ${stamp}`,
-          body: "Made by the peer, sent to the orchestrator.",
-          to: ["developer", ORCH],
+          body: "Made by a third session, sent to both defaults.",
+          to: ["developer", PEER, ORCH],
         }) as { node_id: string };
         const card = { id: made.node_id };
         await openCard(card.id);
+        // A reply starts with the card's own recipients, here both defaults.
         expect(
-          await wd.until("the To row from both defaults", async () => {
+          await wd.until("the To row from the card's recipients", async () => {
             const r = await toRowNow();
             return r?.length === 2 ? r : null;
           }),
@@ -1011,7 +1015,7 @@ describe.skipIf(!declared)(
         await wd.until(`the line "Removed ${ORCH}."`, () =>
           entry(`Removed ${ORCH}.`),
         );
-        expect((await cardRead(card.id)).to).toEqual(["developer"]);
+        expect((await cardRead(card.id)).to).toEqual(["developer", PEER]);
         await wd.click(await wd.until("the box", () => wd.find(BOX)));
         const row = await wd.until("the To row after the removal", async () => {
           const r = await toRowNow();
@@ -1347,49 +1351,17 @@ describe.skipIf(!declared)(
         },
         30_000,
       );
+      // The reply box's own fold: a card read before its question shows a
+      // comment box, which the question's arrival replaces (`replyTarget`).
+      const fold = `${DETAIL} ${ANSWER_FORM} [data-testid="composer-fold"]`;
+      const press = await wd.until("the reply box's fold", () => wd.find(fold));
       if (
         (await wd.run<string | null>(
-          `return document.querySelector(arguments[0] + ' [data-testid="composer-fold"]')?.getAttribute("aria-expanded") ?? null;`,
-          DETAIL,
+          `return document.querySelector(arguments[0])?.getAttribute("aria-expanded") ?? null;`,
+          fold,
         )) === "false"
-      ) {
-        await wd.run(
-          `window.__replyFoldProbe = {
-             fold: document.querySelector(arguments[0] + ' [data-testid="composer-fold"]'),
-             detail: document.querySelector(arguments[0]),
-             mutations: []
-           };
-           const probe = window.__replyFoldProbe;
-           probe.observer = new MutationObserver(() => {
-             if (!probe.fold?.isConnected || !probe.detail?.isConnected)
-               probe.mutations.push({
-                 foldConnected: probe.fold?.isConnected,
-                 detailConnected: probe.detail?.isConnected,
-                 currentCard: document.querySelector(arguments[0])?.dataset.cardId,
-                 currentQuestion: document.querySelector('[data-testid="kanban-answer-form"]')?.textContent
-               });
-           });
-           probe.observer.observe(document.body, { childList: true, subtree: true });`,
-          DETAIL,
-        );
-        try {
-          await wd.click(
-            await wd.until("the box's fold", () =>
-              wd.find(`${DETAIL} [data-testid="composer-fold"]`),
-            ),
-          );
-        } finally {
-          console.log(
-            "reply fold lifecycle",
-            await wd.run(
-              `const probe = window.__replyFoldProbe;
-             probe.observer.disconnect();
-             return { foldConnected: probe.fold?.isConnected,
-               detailConnected: probe.detail?.isConnected, mutations: probe.mutations };`,
-            ),
-          );
-        }
-      }
+      )
+        await wd.click(press);
       await wd.until("the reply box", () => wd.find(`${ANSWER_FORM} textarea`));
     }
 
