@@ -252,6 +252,10 @@ keeps the slot; queue output and timeout errors name the PIDs with that slot fil
     anchored full name; Playwright: a `--test-list` line naming config, project, file and titles,
     one line per test of its group), with its config's own arguments, up to twice. The first
     failed re-run ends it, and the step fails.
+  - **A Playwright re-run declares `E2E_PROTOCOL_CAPTURE=1`**, so a re-run that fails
+    keeps its browser protocol capture beside its trace (`app/tests/e2e/README.md`). The first
+    run declares nothing: the capture costs every test wall time, and a normal gate tier stays
+    off. The nightly `e2e-full.yml` declares it on its `Checks` step.
   - **Load is logged.** Every recipe step prints `gate-load: <step>: start|end: load1 … load5 …`,
     read by `cargo xtask gate-flakes load`. Each flake records the load at its first failure
     (sampled every 5 s through the first run) and at the start of each re-run, in the ledger, the
@@ -404,6 +408,15 @@ load queue, from main, and lands only on its `GATE_RUN_ACCEPT: PASS` line with e
 must cover the whole plan, e2e included, and its run must be on the exact head. A stamp on the exact
 head still decides first. Every refusal comes before any push or `gh` call. Hosted CI on the pull
 request still runs in full.
+
+**A LOCAL E2E WAIVER ONLY WHERE THE DEVELOPER RULED ONE.** `land.py pr --e2e-waiver <card>` names
+the board card holding his ruling. It drops only the local full e2e requirement: the stamp's PASSes
+on the exact head, counting only those whose scope matches the plan's `GATE_STAMP_SCOPE`
+(environment aside), must still hold every tier `cargo xtask gate-plan --no-stamps` runs, and a
+chain is accepted without `--heavy e2e` but with every other tier. The working tree must be clean,
+since the plan reads it. The run prints `WAIVED: local e2e, by <card>`, the pull request body opens
+with the same line (a reused request gets it as one comment), and the hosted e2e job must be green
+before the merge. No agent uses it without that card.
 
 **THE LOCAL GATE IS LIGHT; THE PULL REQUEST'S CI RUNS THE HEAVY TIERS (DL-676).** One change map
 serves both.
@@ -827,8 +840,12 @@ cache key equal to that of every job restoring it (ci.yml's test, changes and e2
 toolchain and CARGO*/RUST* env, never a workflow file, so every rust-cache step under the warm's
 shared key carries `prefix-key: v0-rust-${{ hashFiles('.github/workflows/cache-warm.yml') }}`: a
 change to the warm workflow then starts a new key on both sides (DL-716). `ci-job lint` refuses a
-step under that shared key, in any workflow, without exactly that prefix. The steps of `ci-job
-cache-warm` in `xtask/src/ci_job.rs` are not in the key. `security.yml` has its own `changes` job on the
+step under that shared key, in any workflow, without exactly that prefix. rust-cache also hashes the
+rustc of every toolchain in the rustup home, so each of those jobs installs the pin into its own
+home, `RUSTUP_HOME: /home/runner/.rustup-pinned` at job level, and the image's own `stable` never
+moves the key; `ci-job lint` refuses a job without it or a step that moves it. The warm builds the
+foundation ratchet's `-p hylla-foundation --all-features` as well, whose features differ from the
+workspace build's. The steps of `ci-job cache-warm` in `xtask/src/ci_job.rs` are not in the key. `security.yml` has its own `changes` job on the
 same map: `deps-security` runs on a pull request only when a path can change what it reads
 (`PATH_JOBS` in `xtask/src/gate_map.rs`: any `Cargo.toml`, `Cargo.lock`, `package.json`,
 `pnpm-lock.yaml` or `pnpm-workspace.yaml`, `osv-scanner.toml`, `deny.toml`, `.github/`, or a path

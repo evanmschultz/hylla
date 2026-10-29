@@ -241,7 +241,7 @@
         "hylla_card_edit": {
           "presence": "keep",
           "description": {
-            "override": "Changes a board card's title or text; the earlier text stays in its history. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself, by the card_id hylla_board_get returns."
+            "override": "Changes a board card's title or text; the earlier text stays in its history. Only the card's author, or an editor the card names, changes its title and text; anyone else is refused and adds a comment instead, and nobody but the person changes the person's own cards. editors, on its own, sets who besides the author may edit: only the author names editors, and an editor cannot name more. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself, by the card_id hylla_board_get returns."
           }
         },
         "hylla_card_get": {

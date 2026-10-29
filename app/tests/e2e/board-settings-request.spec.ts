@@ -1,6 +1,5 @@
 import { mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
-import { expect, type Locator, type Page, test } from "@playwright/test";
 import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder, WCAG_TAGS } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
@@ -15,6 +14,7 @@ import {
   mountPhoneHandling,
   showKeyboard,
 } from "./fake-keyboard";
+import { expect, type Locator, type Page, test } from "./protocol-capture";
 import { workResults, workWrite, workWrites } from "./work-writes";
 
 /**

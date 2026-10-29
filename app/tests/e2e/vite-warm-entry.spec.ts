@@ -3,12 +3,12 @@ import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 import { FixtureBoundExpired } from "../fixture-bound";
 import { nestedEnv, nestedRunFailure } from "../nested-runner";
 import { stopOwnedProcess, withinBound } from "../owned-process";
 import { freePort } from "./phone-vite";
+import { expect, test } from "./protocol-capture";
 
 /**
  * One nested runner on `config`, its setup failing as `probe` says, read through

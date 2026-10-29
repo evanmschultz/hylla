@@ -94,6 +94,28 @@ land.GATE_ACCEPT = [sys.executable, "-c",
                     "    print('GATE_RUN_ACCEPT: PASS')\n"
                     "sys.exit(3 if mode == 'lineexit' else 0)\n"]
 REAL_ACCEPT_QUEUE, land.ACCEPT_QUEUE = land.ACCEPT_QUEUE, []
+# `land.py pr --e2e-waiver` on a stamp asks `gate-plan` which tiers the light plan runs; the
+# stand-in records each call and prints the recipe's assignments for the tiers FAKE_PLAN lists
+# (e2e always off, as the light plan leaves it to the pull request), or fails on `fail`. It prints
+# FAKE_SCOPE as `GATE_STAMP_SCOPE=`, shell-quoted as gate_map.rs `sh_quote` does, and no scope line
+# when FAKE_SCOPE is unset; FAKE_PLAN_DONE=0 drops the end line, as a plan cut short would.
+PLAN_LOG = os.path.join(BOX, "gate-plan.log")
+REAL_GATE_PLAN, land.GATE_PLAN = getattr(land, "GATE_PLAN", None), [sys.executable, "-c",
+                  "import json, os, sys\n"
+                  f"open({PLAN_LOG!r}, 'a').write(json.dumps({{'cwd': os.getcwd(), "
+                  "'argv': sys.argv[1:], 'target': os.environ['CARGO_TARGET_DIR']}) + '\\n')\n"
+                  "plan = os.environ.get('FAKE_PLAN', 'lint,tests')\n"
+                  "if plan == 'fail':\n"
+                  "    sys.exit('gate-plan: no merge-base')\n"
+                  "scope = os.environ.get('FAKE_SCOPE')\n"
+                  "if scope is not None:\n"
+                  "    print(\"GATE_STAMP_SCOPE='\" + scope.replace(\"'\", \"'\\\\''\") + \"'\")\n"
+                  "for t in plan.split(','):\n"
+                  "    print(f\"GATE_RUN_{t.replace('-', '_')}=1\")\n"
+                  "print('GATE_RUN_e2e=0')\n"
+                  "if os.environ.get('FAKE_PLAN_DONE') != '0':\n"
+                  "    print('GATE_PLAN_DONE=1')\n"]
+REAL_PLAN_QUEUE, land.PLAN_QUEUE = getattr(land, "PLAN_QUEUE", []), []
 
 
 def git(*args, cwd):
@@ -765,7 +787,11 @@ def foreign_reap_failures() -> list[str]:
 def land_capture(*argv) -> tuple[int, str, str]:
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        rc = land_main(*argv)
+        # argparse exits on a flag it does not know; that is a refusal to report, not a crash.
+        try:
+            rc = land_main(*argv)
+        except SystemExit as e:
+            rc = e.code if isinstance(e.code, int) else 1
     return rc, out.getvalue(), err.getvalue()
 
 
@@ -1139,6 +1165,189 @@ def writer_wait_failures() -> list[str]:
     return bad
 
 
+# Answers a stand-in `lsof` gives to land's listing of every open file: (script, what the refusal
+# must say). None of them is lsof's word, so none may read as "no writers".
+LISTING_FAKES = {
+    "garbage": ("printf 'abc\\n'\nexit 0\n", "not an -Fpfan listing"),
+    "pid-plus-garbage": ("printf 'p4242\\nf3\\naw\\nn/x\\njunk\\n'\nexit 0\n",
+                         "not an -Fpfan listing"),
+    "pid-not-a-number": ("printf 'pabc\\nf3\\naw\\nn/x\\n'\nexit 0\n", "not an -Fpfan listing"),
+    "pid-zero": ("printf 'p0\\nf3\\naw\\nn/x\\n'\nexit 0\n", "not an -Fpfan listing"),
+    "first-line-not-a-pid": ("printf 'f3\\naw\\nn/x\\n'\nexit 0\n", "not an -Fpfan listing"),
+    "name-before-a-file": ("printf 'p4242\\nn/x\\n'\nexit 0\n", "not an -Fpfan listing"),
+    "exit1-stderr": ("printf 'p4242\\nf3\\naw\\nn/x\\n'\necho 'lsof: WARNING odd' >&2\nexit 1\n",
+                     "exit 1: lsof: WARNING odd"),
+    "exit1-listed": ("printf 'p4242\\nf3\\naw\\nn/x\\n'\nexit 1\n", "exit 1"),
+    "exit1-empty": ("exit 1\n", "exit 1"),
+    "empty-exit0": ("exit 0\n", "exited 0 but listed nothing"),
+    "empty-with-error": ("echo 'lsof: cannot stat' >&2\nexit 2\n", "exit 2: lsof: cannot stat"),
+    "not-utf8": ("printf 'p4242\\nf3\\naw\\nn/x\\377\\n'\nexit 0\n", "not UTF-8"),
+    # Real `lsof -Fpfan` gives each file exactly one `a` line, right after its `f` line, valued
+    # ' ', r, w or u. Each answer below names a file under the lane (@LANE@), so one read as a
+    # listing hides that file's writer and the reap goes through.
+    "access-garbled": ("printf 'p4242\\nf3\\naZ\\nn@LANE@/w.log\\n'\nexit 0\n",
+                       "not an -Fpfan listing"),
+    "access-two-modes": ("printf 'p4242\\nf3\\narw\\nn@LANE@/w.log\\n'\nexit 0\n",
+                         "not an -Fpfan listing"),
+    "access-empty": ("printf 'p4242\\nf3\\na\\nn@LANE@/w.log\\n'\nexit 0\n",
+                     "not an -Fpfan listing"),
+    "access-missing": ("printf 'p4242\\nf3\\nn@LANE@/w.log\\n'\nexit 0\n", "not an -Fpfan listing"),
+    "access-after-name": ("printf 'p4242\\nf3\\nn@LANE@/w.log\\naw\\n'\nexit 0\n",
+                          "not an -Fpfan listing"),
+    "access-twice": ("printf 'p4242\\nf3\\nar\\naw\\nn@LANE@/w.log\\n'\nexit 0\n",
+                     "not an -Fpfan listing"),
+    "access-nul": ("printf 'p4242\\nf3\\naw\\000\\nn@LANE@/w.log\\n'\nexit 0\n",
+                   "not an -Fpfan listing"),
+    "access-last-file-cut": ("printf 'p4242\\nf3\\naw\\nn@LANE@/w.log\\nf4\\naw\\n'\nexit 0\n",
+                             "not an -Fpfan listing"),
+    "blank-in-record": ("printf 'p4242\\nf3\\naw\\n\\nn@LANE@/w.log\\n'\nexit 0\n",
+                        "not an -Fpfan listing"),
+    "name-twice": ("printf 'p4242\\nf3\\naw\\nn/x\\nn@LANE@/w.log\\n'\nexit 0\n",
+                   "not an -Fpfan listing"),
+    "nul-in-name": ("printf 'p4242\\nf3\\naw\\nn@LANE@/w\\000.log\\n'\nexit 0\n",
+                    "not an -Fpfan listing"),
+    # A blank line where the a or the n line is owed fills no field: read as the a line, the
+    # writer's mode is lost and its file reads as "not a writer".
+    "blank-for-access": ("printf 'p4242\\nf3\\n\\nn@LANE@/w.log\\n'\nexit 0\n",
+                         "not an -Fpfan listing"),
+    "blank-for-name": ("printf 'p4242\\nf3\\naw\\n\\nf4\\naw\\nn@LANE@/w.log\\n'\nexit 0\n",
+                       "not an -Fpfan listing"),
+    # Real lsof ends every answer with a newline, so one without it was cut short.
+    "no-final-newline": ("printf 'p4242\\nf3\\naw\\nn@LANE@/w.log'\nexit 0\n",
+                         "not an -Fpfan listing"),
+    # Real lsof escapes a CR in a name and ends lines with "\n" alone, so a raw CR is never its
+    # word. Read as a line end, a name ending in "<CR>p<land's own pid>" makes the writer's next
+    # file land's own, and CRLF line ends would read as lsof's listing.
+    "cr-in-name": (f"printf 'p4242\\nf4\\nar\\nn/tmp/evil\\rp{os.getpid()}\\nf3\\naw\\n"
+                   "n@LANE@/w.log\\n'\nexit 0\n", "not an -Fpfan listing"),
+    "crlf": ("printf 'p4242\\r\\nf3\\r\\naw\\r\\nn@LANE@/w.log\\r\\n'\nexit 0\n",
+             "not an -Fpfan listing"),
+}
+
+# Characters str.splitlines breaks a line at and lsof does not, as printf octal escapes. Real lsof
+# prints U+2028 and U+2029 raw in a file name and escapes the rest; a reader must split at "\n"
+# alone whichever it is given.
+LINE_BREAKS = {"U+2028": "\\342\\200\\250", "U+2029": "\\342\\200\\251", "U+0085": "\\302\\205",
+               "x0b": "\\013", "x0c": "\\014", "x1c": "\\034", "x1d": "\\035", "x1e": "\\036"}
+
+
+def fake_listing(name: str, body: str) -> str:
+    path = os.path.join(BOX, f"fake-lsof-listing-{name}")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\n" + body)
+    os.chmod(path, 0o755)
+    return path
+
+
+def writer_listing_failures() -> list[str]:
+    """Land's listing of the processes that can write into a lane trusts only a whole lsof
+    `-Fpfan` listing (`land.listing_failure`). Garbage, a pid plus garbage, a failed exit and bytes
+    that are not UTF-8 each refuse naming lsof, never "no writers", and a reap then deregisters
+    nothing and keeps the branch. Controls: a well-formed stand-in listing names its writer; the
+    real lsof is `writer_wait_failures`."""
+    bad = []
+    saved = lanetest.LSOF
+    for name, (body, says) in LISTING_FAKES.items():
+        # A lane of its own per answer: one reaped by mistake must not hide the next case.
+        with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+            repo, _, lane, branch = make_lane(Path(tmp), "listing")
+            lsof = fake_listing(name, body.replace("@LANE@", str(lane)))
+            lanetest.LSOF = lsof
+            try:
+                try:
+                    got = land.lane_processes(lane)
+                    bad.append(f"lsof {name}: the listing was read as {got}, not refused")
+                except land.Refusal as e:
+                    if lsof not in str(e) or says not in str(e):
+                        bad.append(f"lsof {name}: the refusal does not name lsof and {says!r}: {e}")
+                except Exception as e:  # noqa: BLE001 - any other class is the defect named
+                    bad.append(f"lsof {name}: raised {type(e).__name__}, not a Refusal: {e}")
+                try:
+                    rc, _, err = land_capture("listing", "--reap")
+                except Exception as e:  # noqa: BLE001 - any other class is the defect named
+                    rc, err = None, f"{type(e).__name__}: {e}"
+            finally:
+                lanetest.LSOF = saved
+            if rc == 0:
+                bad.append(f"lsof {name}: --reap succeeded on a listing that is not lsof's")
+            if rc is None or "cannot list the processes working in" not in err or lsof not in err:
+                bad.append(f"lsof {name}: --reap did not refuse naming the listing: {err!r}")
+            if not land.registered(lane) or not (lane / "b.txt").is_file():
+                bad.append(f"lsof {name}: --reap deregistered or emptied the lane")
+            if not git("branch", "--list", branch, cwd=repo).stdout.strip():
+                bad.append(f"lsof {name}: --reap deleted the branch")
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        _, _, lane, _ = make_lane(Path(tmp), "listing")
+        good = fake_listing("good", f"printf 'p4242\\nfcwd\\nar\\nn/\\nf3\\naw\\nn{lane}/w.log\\n"
+                                    f"p4343\\nfcwd\\nar\\nn{lane}\\n'\nexit 0\n")
+        lanetest.LSOF = good
+        try:
+            got = land.lane_processes(lane)
+        except Exception as e:  # noqa: BLE001 - the control names whatever it raised
+            got = f"{type(e).__name__}: {e}"
+        finally:
+            lanetest.LSOF = saved
+        if got != ([4242], [4343]):
+            bad.append(f"control: a well-formed listing is not read as writer 4242, parked 4343: "
+                       f"{got!r}")
+        if land_main("listing", "--reap") != 0 or lane.exists():
+            bad.append("control: --reap with the real lsof did not reap the lane")
+    return bad
+
+
+def line_break_name_failures() -> list[str]:
+    """A file name holding a character str.splitlines breaks at (U+2028 and its kin) is one line
+    of lsof's listing, so its tail never reads as a process line. Read as one, a name ending in
+    "p<land's own pid>" makes the writer's next file land's own, which land drops as its own
+    ancestry, and the reap deregisters a lane something writes into. The real lsof proves it for
+    the characters it prints raw (U+2028, U+2029); a stand-in proves the rest, which real lsof
+    escapes. A CR name under the real lsof proves its escape is read as the name, never refused
+    as a raw CR."""
+    bad = []
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        _, _, lane, _ = make_lane(Path(tmp), "linebreak")
+        (lane / "target").mkdir()
+        for name, char in (("U+2028", chr(0x2028)), ("U+2029", chr(0x2029)), ("CR", "\r")):
+            evil = os.path.join(tmp, f"evil{char}p{os.getpid()}")
+            hold = Path(tmp) / "hold-two.py"
+            hold.write_text("import sys, time\n"
+                            "a = open(sys.argv[1], 'w')\n"
+                            "b = open(sys.argv[2], 'w')\n"
+                            "print(1, flush=True)\n"
+                            "time.sleep(float(sys.argv[3]))\n")
+            proc = subprocess.Popen([sys.executable, "-B", str(hold), evil,
+                                     str(lane / "target" / "w.log"), "60"], cwd="/",
+                                    stdout=subprocess.PIPE, text=True, start_new_session=True)
+            try:
+                proc.stdout.readline()
+                try:
+                    got = land.lane_processes(lane)
+                except land.Refusal as e:
+                    got = f"Refusal: {e}"
+                if not isinstance(got, tuple) or proc.pid not in got[0]:
+                    bad.append(f"real lsof, a {name} name: writer {proc.pid} not read: {got!r}")
+            finally:
+                proc.kill()
+                proc.wait()
+    saved = lanetest.LSOF
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        _, _, lane, _ = make_lane(Path(tmp), "linebreak")
+        for name, octal in LINE_BREAKS.items():
+            lsof = fake_listing(f"break-{name}",
+                                f"printf 'p4242\\nf4\\nar\\nn/tmp/evil{octal}p{os.getpid()}\\n"
+                                f"f3\\naw\\nn{lane}/w.log\\n'\nexit 0\n")
+            lanetest.LSOF = lsof
+            try:
+                got = land.lane_processes(lane)
+            except Exception as e:  # noqa: BLE001 - the case names whatever it raised
+                got = f"{type(e).__name__}: {e}"
+            finally:
+                lanetest.LSOF = saved
+            if got != ([4242], []):
+                bad.append(f"a {name} name: the listing is not read as writer 4242: {got!r}")
+    return bad
+
+
 # A stand-in for `gh` at the true boundary: GitHub. It records every argv, answers from a state
 # file, and on `pr merge` makes the merge commit in the real local bare remote, as GitHub would.
 FAKE_GH = r'''#!{python}
@@ -1267,6 +1476,11 @@ elif args[:2] == ["pr", "merge"]:
     state["open"] = False
     state["merged"] = True
     save()
+elif args[:2] == ["pr", "comment"]:
+    if not state.get("open") or args[2] != state.get("url") or "--body" not in args:
+        print(f"no open pull request {{args[2:3]}}", file=sys.stderr)
+        sys.exit(1)
+    print(state["url"] + "#issuecomment-1")
 else:
     print(f"fake gh: unexpected {{args}}", file=sys.stderr)
     sys.exit(2)
@@ -1314,15 +1528,28 @@ def stamp_path(repo: Path, sha: str) -> Path:
     return Path(common) / land.GATE_STAMP_DIR / f"{tree}.json"
 
 
-def record_gate_pass(repo: Path, sha: str, flakes: list[str] | None = None) -> None:
+def record_gate_pass(repo: Path, sha: str, flakes: list[str] | None = None,
+                     tiers: list[str] | None = None, scope: dict | None = None,
+                     more: list[dict] | None = None) -> None:
     """The record the §2.1 gate writes on a PASS at `sha` (xtask/src/gate_stamp.rs), in its
-    format: what `land.py pr` must find before it sends anything."""
+    format: what `land.py pr` must find before it sends anything. `more` adds further passes of
+    the same tree, as later gate runs append them."""
     path = stamp_path(repo, sha)
     path.parent.mkdir(parents=True, exist_ok=True)
     tree = path.stem
     path.write_text(json.dumps({"schema": 2, "tree": tree, "passes": [
-        {"head": sha, "gate": "hylla-gate", "tiers": ["lint", "tests", "e2e-full"],
-         "scope": {"merge_base": sha}, "flakes": flakes or []}]}))
+        {"head": sha, "gate": "hylla-gate",
+         "tiers": ["lint", "tests", "e2e-full"] if tiers is None else tiers,
+         "scope": {"merge_base": sha} if scope is None else scope,
+         "flakes": flakes or []}, *(more or [])]}))
+
+
+def plan_scope(merge_base: str, ci: str | None = None) -> dict:
+    """A scope of gate_map.rs `stamp_scope`'s shape, plus the shell plan's backend base."""
+    return {"merge_base": merge_base, "arguments": ["GATE_TEST_SCOPE=(-p 'x')"],
+            "environment": {"CI": ci, "RUSTFLAGS": None},
+            "features": ["workspace:all-features"], "config": "bound by the tree id",
+            "backend_base": merge_base}
 
 
 @contextlib.contextmanager
@@ -1725,6 +1952,196 @@ def gate_chain_failures() -> list[str]:
     return bad
 
 
+def plan_calls() -> list[dict]:
+    path = Path(PLAN_LOG)
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def e2e_waiver_failures() -> list[str]:
+    """`land.py pr --e2e-waiver <card>` waives only the local full e2e run, where the developer
+    ruled it on that card. A stamp without e2e-full lands only when its PASSes on the exact head,
+    on the plan's own scope, hold every tier the light plan runs; a chain lands on `gate-run
+    accept` without the heavy e2e. The waiver is said on the run, in the request's body, or once
+    as a comment on a reused request; the hosted checks are waited for as ever; and a bad card
+    key, a missing tier, another scope or head, an unreadable plan, a changed working tree or no
+    flag at all is refused before any push or gh call."""
+    bad = []
+    card = "q-land-on-hosted-e2e-2026-10-27"
+    light = ["lint", "tests"]
+    if REAL_PLAN_QUEUE[1:] != ["-B", str(TOOL.with_name("lanes.py")), "run", "--main",
+                               "gate-plan", "--"]:
+        bad.append(f"the plan is not queued as a main run: {REAL_PLAN_QUEUE!r}")
+    # Without --no-stamps the plan would skip every tier the stamp itself claims, and check nothing.
+    if REAL_GATE_PLAN != ["cargo", "xtask", "gate-plan", "--shell", "--no-stamps"]:
+        bad.append(f"the waiver asks another plan: {REAL_GATE_PLAN!r}")
+
+    # A light PASS (no e2e-full) on the exact head holding the whole light plan: landed, said.
+    # Its recorded scope differs from the plan's only in `environment`, which the gate-run chain
+    # also leaves out of a tier's definition, so it still counts.
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        root = Path(tmp)
+        repo, remote, pushes, env = pr_setup(root, "waivepass")
+        sha = git("rev-parse", "main", cwd=repo).stdout.strip()
+        record_gate_pass(repo, sha, tiers=light, scope=plan_scope(sha))
+        Path(PLAN_LOG).write_text("")
+        with patched_env({**env, "FAKE_PLAN": ",".join(light),
+                          "FAKE_SCOPE": json.dumps(plan_scope(sha, "1"))}):
+            rc, out, err = land_capture("pr", "--e2e-waiver", card, "--timeout", "30",
+                                        "--interval", "1")
+        if rc != 0:
+            bad.append(f"waiver: a waived light PASS did not land: {err!r}")
+        if f"WAIVED: local e2e, by {card}" not in out:
+            bad.append(f"waiver: the run does not say the waiver loudly: {out!r}")
+        calls = plan_calls()
+        want = ["--base", "origin/main"]
+        if [c["argv"] for c in calls] != [want]:
+            bad.append(f"waiver: gate-plan was asked {[c['argv'] for c in calls]!r}, not once "
+                       f"{want!r}")
+        elif calls[0]["cwd"] != str(repo.resolve()) or \
+                calls[0]["target"] != str(Path(SCRATCH).resolve() / land.GATE_ACCEPT_TARGET):
+            bad.append(f"waiver: gate-plan did not run from main with the gate dir: {calls[0]!r}")
+        gh = gh_calls(root)
+        made = next((c for c in gh if c[:2] == ["pr", "create"]), [])
+        body = made[made.index("--body") + 1] if "--body" in made else ""
+        if not body.startswith(f"WAIVED: local e2e, by {card}.") or "hosted e2e" not in body:
+            bad.append(f"waiver: the request's body does not lead with the waiver: {body!r}")
+        kinds = [c[:1] if c[0] == "api" else c[:2] for c in gh]
+        if kinds != [["pr", "list"], ["pr", "create"], ["pr", "view"], ["api"], ["pr", "checks"],
+                     ["pr", "merge"], ["pr", "view"]]:
+            bad.append(f"waiver: the hosted checks were not waited for as ever: {kinds}")
+        remote_main = git("--git-dir", str(remote), "rev-parse", "main", cwd=root).stdout.strip()
+        if git("merge-base", "--is-ancestor", sha, remote_main, cwd=repo).returncode:
+            bad.append("waiver: the remote's main does not hold the landed tip")
+
+    # The hosted checks still decide: a red ci-result under a waiver is not merged.
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        root = Path(tmp)
+        repo, remote, pushes, env = pr_setup(root, "waivered")
+        sha = git("rev-parse", "main", cwd=repo).stdout.strip()
+        record_gate_pass(repo, sha, tiers=light, scope=plan_scope(sha))
+        with patched_env({**env, "FAKE_PLAN": ",".join(light), "FAKE_GH_CHECKS": "fail",
+                          "FAKE_SCOPE": json.dumps(plan_scope(sha))}):
+            rc, _, err = land_capture("pr", "--e2e-waiver", card, "--timeout", "2",
+                                      "--interval", "1")
+        if rc == 0 or "`ci-result` ended failure" not in err or \
+                any(c[:2] == ["pr", "merge"] for c in gh_calls(root)):
+            bad.append(f"waiver: a red hosted run under a waiver merged or was not named: {err!r}")
+
+    # A request left open by an earlier run is reused, and its body cannot be rewritten in place,
+    # so the waiver is said on it once as a comment. With no waiver the reuse says nothing new.
+    for label, argv, tiers in (("reuse", ["--e2e-waiver", card], light),
+                               ("reusenoflag", [], None)):
+        with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+            root = Path(tmp)
+            repo, remote, pushes, env = pr_setup(root, f"waive{label}")
+            sha = git("rev-parse", "main", cwd=repo).stdout.strip()
+            record_gate_pass(repo, sha, tiers=tiers, scope=plan_scope(sha))
+            url = "https://github.com/o/r/pull/7"
+            Path(env["FAKE_GH_STATE"]).write_text(json.dumps(
+                {"open": True, "head": f"{land.PR_BRANCH_PREFIX}{sha[:12]}", "url": url}))
+            with patched_env({**env, "FAKE_PLAN": ",".join(light),
+                              "FAKE_SCOPE": json.dumps(plan_scope(sha))}):
+                rc, out, err = land_capture("pr", *argv, "--timeout", "30", "--interval", "1")
+            gh = gh_calls(root)
+            comments = [c for c in gh if c[:2] == ["pr", "comment"]]
+            want = [] if not argv else [["pr", "comment", url, "--body", land.waiver_line(card)]]
+            if rc != 0 or "reuse" not in out or any(c[:2] == ["pr", "create"] for c in gh):
+                bad.append(f"waiver {label}: the open request was not reused: rc={rc} {err!r}")
+            if comments != want:
+                bad.append(f"waiver {label}: the reused request was commented {comments!r}, not "
+                           f"{want!r}")
+            elif want and gh.index(comments[0]) > next(
+                    (i for i, c in enumerate(gh) if c[:2] == ["pr", "merge"]), len(gh)):
+                bad.append(f"waiver {label}: the waiver was said only after the merge")
+
+    # Refused before any push or gh call: a PASS lacking a light tier, a PASS on another scope or
+    # another head standing in for a tier, a plan that cannot be read, cut short or names no
+    # scope, a changed working tree, a bad or empty card key, and a light PASS with no flag.
+    other = "a" * 40
+    for label, tiers, plan, argv, expect, extra in (
+            ("lacktier", ["lint"], "lint,tests", ["--e2e-waiver", card], "lacks tests", {}),
+            ("lackleaks", light, "lint,tests,tree-leaks", ["--e2e-waiver", card],
+             "lacks tree-leaks", {}),
+            ("scopemix", ["lint"], "lint,tests", ["--e2e-waiver", card], "lacks tests",
+             {"more": lambda sha: [{"head": sha, "gate": "hylla-gate", "tiers": ["tests"],
+                                    "scope": plan_scope(other), "flakes": []}]}),
+            ("scopenone", light, "lint,tests", ["--e2e-waiver", card], "lacks lint, tests",
+             {"scope": plan_scope(other)}),
+            ("otherhead", ["lint"], "lint,tests", ["--e2e-waiver", card], "lacks tests",
+             {"more": lambda sha: [{"head": other, "gate": "hylla-gate", "tiers": ["tests"],
+                                    "scope": plan_scope(sha), "flakes": []}]}),
+            ("planfail", light, "fail", ["--e2e-waiver", card], "gave no whole plan", {}),
+            ("nodone", light, "lint,tests", ["--e2e-waiver", card], "gave no whole plan",
+             {"env": {"FAKE_PLAN_DONE": "0"}}),
+            ("noscope", light, "lint,tests", ["--e2e-waiver", card], "no GATE_STAMP_SCOPE",
+             {"noscope": True}),
+            ("dirty", light, "lint,tests", ["--e2e-waiver", card], "working tree is not clean",
+             {"dirty": "tracked"}),
+            ("untracked", light, "lint,tests", ["--e2e-waiver", card],
+             "working tree is not clean", {"dirty": "untracked"}),
+            ("emptykey", light, "lint,tests", ["--e2e-waiver", ""], "not a board card key", {}),
+            ("upperkey", light, "lint,tests", ["--e2e-waiver", "Q-Land"], "not a board card key",
+             {}),
+            ("spacekey", light, "lint,tests", ["--e2e-waiver", "a b"], "not a board card key", {}),
+            ("noflag", light, "lint,tests", [], "no e2e-full PASS is recorded", {})):
+        with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+            root = Path(tmp)
+            repo, remote, pushes, env = pr_setup(root, f"waive{label}")
+            sha = git("rev-parse", "main", cwd=repo).stdout.strip()
+            record_gate_pass(repo, sha, tiers=tiers, scope=extra.get("scope", plan_scope(sha)),
+                             more=extra["more"](sha) if "more" in extra else None)
+            if extra.get("dirty") == "tracked":
+                first = git("ls-files", cwd=repo).stdout.splitlines()[0]
+                (repo / first).write_text((repo / first).read_text() + "changed\n")
+            elif extra.get("dirty") == "untracked":
+                (repo / "stray-untracked.txt").write_text("not committed\n")
+            Path(PLAN_LOG).write_text("")
+            run_env = {**env, "FAKE_PLAN": plan, **extra.get("env", {})}
+            if not extra.get("noscope"):
+                run_env["FAKE_SCOPE"] = json.dumps(plan_scope(sha))
+            with patched_env(run_env):
+                rc, out, err = land_capture("pr", *argv, "--timeout", "30")
+            if rc == 0 or expect not in err:
+                bad.append(f"waiver {label}: not refused as {expect!r}: rc={rc} {err!r}")
+            if pushes.read_text() or gh_calls(root):
+                bad.append(f"waiver {label}: pushed or called gh before refusing")
+            if "WAIVED" in out:
+                bad.append(f"waiver {label}: a refused run still said WAIVED: {out!r}")
+            if label.endswith("key") and plan_calls():
+                bad.append(f"waiver {label}: a bad card key still ran gate-plan")
+            if label in ("noflag", "dirty", "untracked") and plan_calls():
+                bad.append(f"waiver {label}: gate-plan ran when nothing should have asked it")
+
+    # A chain under a waiver: `gate-run accept` without the heavy e2e, and still only on its PASS.
+    digest = "d" * 64
+    for mode in ("pass", "fail"):
+        with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+            root = Path(tmp)
+            repo, remote, pushes, env = pr_setup(root, f"waivechain{mode}")
+            sha = git("rev-parse", "main", cwd=repo).stdout.strip()
+            stamp_path(repo, sha).unlink()
+            Path(ACCEPT_LOG).write_text("")
+            with patched_env({**env, "FAKE_ACCEPT": mode}):
+                rc, out, err = land_capture("pr", "--gate-run", digest, "--e2e-waiver", card,
+                                            "--timeout", "30", "--interval", "1")
+            want = ["--run", digest, "--base", "origin/main", "--head", sha]
+            if [c["argv"] for c in accept_calls()] != [want]:
+                bad.append(f"waiver chain {mode}: accept was asked "
+                           f"{[c['argv'] for c in accept_calls()]!r}, not once {want!r}")
+            if mode == "pass":
+                made = next((c for c in gh_calls(root) if c[:2] == ["pr", "create"]), [])
+                body = made[made.index("--body") + 1] if "--body" in made else ""
+                if rc != 0 or f"WAIVED: local e2e, by {card}" not in out or \
+                        not body.startswith("WAIVED: local e2e") or digest not in body:
+                    bad.append(f"waiver chain: an accepted chain under a waiver did not land "
+                               f"naming both: rc={rc} {err!r} {body!r}")
+            elif rc == 0 or "the chain is broken" not in err or pushes.read_text() or \
+                    gh_calls(root):
+                bad.append(f"waiver chain fail: a refused chain was not refused before any "
+                           f"push: rc={rc} {err!r}")
+    return bad
+
+
 def scratch_guard_failures() -> list[str]:
     """Shapes that actually reached a lane, plus what must stay allowed."""
     bad = []
@@ -1826,11 +2243,14 @@ def main() -> int:
     failures.extend(discard_race_failures())
     failures.extend(committed_lane_failures())
     failures.extend(recover_failures())
+    failures.extend(writer_listing_failures())
+    failures.extend(line_break_name_failures())
     failures.extend(writer_wait_failures())
     failures.extend(pr_failures())
     failures.extend(scratch_guard_failures())
     failures.extend(gate_prune_failures())
     failures.extend(gate_chain_failures())
+    failures.extend(e2e_waiver_failures())
 
     for line in failures:
         print(line)

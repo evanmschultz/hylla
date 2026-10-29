@@ -28,6 +28,7 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant unmaintained, no fix; held by zbus 5.17 under notify-rust (tauri-plugin-notification) and tauri-plugin-opener, the Linux D-Bus path only" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names unmaintained, no fix; held by zbus 5.17 under notify-rust (tauri-plugin-notification) and tauri-plugin-opener, the Linux D-Bus path only" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive unmaintained, no fix, build-time proc macro; held by zbus 5.17 (Linux D-Bus path only)" },
+    { id = "GHSA-qwgh-2vcv-g2f7", reason = "block-buffer 0.10.4 caught-panic cursor corruption, fixed only in 0.12.1 (digest 0.11 stack); held by blake2 via snow 0.10 and sha1 via sha1-checked; release builds abort on panic" },
 ]
 
 [licenses]
