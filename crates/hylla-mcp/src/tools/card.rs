@@ -411,10 +411,12 @@ pub(crate) enum CardToolError {
     /// No settings.db is wired, so no column is declared.
     #[error("`{tool}` unavailable: no settings.db configured, so no column is declared")]
     SettingsNotConfigured { tool: &'static str },
-    /// The declared columns could not be read.
-    #[error("`{tool}` failed reading declared columns: {source}")]
+    /// A `settings.db` read failed. `what` names that read, since one tool makes several and
+    /// the person must know which declaration to fix.
+    #[error("`{tool}` failed {what}: {source}")]
     Settings {
         tool: &'static str,
+        what: &'static str,
         #[source]
         source: Box<hylla_settings::SettingsError>,
     },
@@ -643,13 +645,13 @@ impl HyllaServer {
         let names = settings
             .board_names()
             .await
-            .map_err(|source| CardToolError::settings(tool, source))?;
+            .map_err(|source| CardToolError::settings(tool, READING_NAMES, source))?;
         let mut others = vec![hylla_work::DEVELOPER.to_owned()];
         others.extend(
             settings
                 .board_recipients()
                 .await
-                .map_err(|source| CardToolError::settings(tool, source))?
+                .map_err(|source| CardToolError::settings(tool, READING_RECIPIENTS, source))?
                 .map(|r| r.default)
                 .unwrap_or_default(),
         );
@@ -694,6 +696,19 @@ const ELSEWHERE: NotifyOutcome = NotifyOutcome {
     status: NotifyStatus::Elsewhere,
     error: None,
 };
+
+// What each `settings.db` read is, in the words its failure names.
+const READING_NAMES: &str = "reading the board's session names and aliases";
+const READING_RECIPIENTS: &str = "reading the board's default recipients";
+const READING_COLUMNS: &str = "reading the board's columns";
+const READING_CARD_KINDS: &str = "reading the board's card kinds";
+const READING_ENTRY_LABELS: &str = "reading the board's entry labels";
+const READING_COLOURS: &str = "reading the board's colours";
+const READING_ARCHIVED_LANE: &str = "reading whether the board shows its archived cards";
+const READING_ATTACHMENT_LIMITS: &str = "reading the attachment size limit";
+const READING_OPEN_PROJECT: &str = "reading the project the desktop has open";
+const FINDING_MENTION: &str = "finding the id a mention names";
+const USING_DECLARATIONS: &str = "using the board's declarations";
 
 impl CardToolError {
     fn work(tool: &'static str, source: WorkError) -> Self {
@@ -745,8 +760,13 @@ impl CardToolError {
         }
     }
 
-    /// Splits a settings refusal into a caller's mistake or a server failure.
-    fn settings(tool: &'static str, source: hylla_settings::SettingsError) -> Self {
+    /// Splits a settings refusal into a caller's mistake or a server failure; a failure names
+    /// `what` it was doing.
+    fn settings(
+        tool: &'static str,
+        what: &'static str,
+        source: hylla_settings::SettingsError,
+    ) -> Self {
         use hylla_settings::SettingsError as S;
         let code = match &source {
             S::UnknownBoardDeclaration { what: "column", .. } => "column-undeclared",
@@ -756,6 +776,7 @@ impl CardToolError {
             _ => {
                 return Self::Settings {
                     tool,
+                    what,
                     source: Box::new(source),
                 };
             }
@@ -771,7 +792,7 @@ impl CardToolError {
     pub(crate) fn board(tool: &'static str, source: BoardControlError) -> Self {
         match source {
             BoardControlError::Work(e) => Self::refused_or_work(tool, *e),
-            BoardControlError::Settings(e) => Self::settings(tool, *e),
+            BoardControlError::Settings(e) => Self::settings(tool, USING_DECLARATIONS, *e),
             not_empty @ BoardControlError::ColumnNotEmpty { .. } => Self::ColumnNotEmpty {
                 tool,
                 source: Box::new(not_empty),
@@ -3245,7 +3266,7 @@ impl HyllaServer {
             Reader::Agent,
             &hylla_work::board_columns(db)
                 .await
-                .map_err(|source| CardToolError::settings(tool, source))?,
+                .map_err(|source| CardToolError::settings(tool, READING_COLUMNS, source))?,
         ))
     }
 
@@ -3668,7 +3689,7 @@ impl HyllaServer {
         db.board_names()
             .await
             .map(Some)
-            .map_err(|source| CardToolError::settings(tool, source))
+            .map_err(|source| CardToolError::settings(tool, READING_NAMES, source))
     }
 
     /// The decisions `settings.db` holds whose answers `head` lacks, which
@@ -3736,7 +3757,7 @@ impl HyllaServer {
             .map_err(|_| CardToolError::SettingsNotConfigured { tool })?;
         hylla_work::check_entry_label(db, Some(label))
             .await
-            .map_err(|source| CardToolError::settings(tool, source))
+            .map_err(|source| CardToolError::settings(tool, READING_ENTRY_LABELS, source))
     }
 
     /// A comment or outcome on the card the caller reaches. An agent writes as
@@ -4028,6 +4049,7 @@ impl HyllaServer {
                 .await
                 .map_err(|source| CardToolError::Settings {
                     tool,
+                    what: READING_COLUMNS,
                     source: Box::new(source),
                 })?;
         let declared = read
@@ -5203,8 +5225,12 @@ impl HyllaServer {
         let db = self
             .settings_db()
             .map_err(|_| CardToolError::SettingsNotConfigured { tool: TOOL })?;
-        let failed = |source| CardToolError::settings(TOOL, source);
-        let columns = db.vocab_column_list(None).await.map_err(failed)?.items;
+        let failed = |what| move |source| CardToolError::settings(TOOL, what, source);
+        let columns = db
+            .vocab_column_list(None)
+            .await
+            .map_err(failed(READING_COLUMNS))?
+            .items;
         let tags = |list: Vec<hylla_settings::BoardTagDecl>| {
             list.into_iter()
                 .map(|t| TagDto {
@@ -5219,21 +5245,25 @@ impl HyllaServer {
             card_kinds: tags(
                 db.board_tags(hylla_settings::BoardTags::CardKinds)
                     .await
-                    .map_err(failed)?,
+                    .map_err(failed(READING_CARD_KINDS))?,
             ),
             entry_labels: tags(
                 db.board_tags(hylla_settings::BoardTags::EntryLabels)
                     .await
-                    .map_err(failed)?,
+                    .map_err(failed(READING_ENTRY_LABELS))?,
             ),
             colours: db
                 .board_colours()
                 .await
-                .map_err(failed)?
+                .map_err(failed(READING_COLOURS))?
                 .into_iter()
                 .map(|c| c.name)
                 .collect(),
-            archived_lane_shown: db.board_archived_lane().await.map_err(failed)?.shown,
+            archived_lane_shown: db
+                .board_archived_lane()
+                .await
+                .map_err(failed(READING_ARCHIVED_LANE))?
+                .shown,
             changed_by: "the person, in the app or with `hylla board`; an agent changes a column only with hylla_board_column_change and the person's yes to that exact change, asked with hylla_question_ask"
                 .to_owned(),
         })
@@ -5676,7 +5706,7 @@ impl HyllaServer {
             Some(settings) => settings
                 .board_names()
                 .await
-                .map_err(|source| CardToolError::settings(TOOL, source))?
+                .map_err(|source| CardToolError::settings(TOOL, READING_NAMES, source))?
                 .all_names_of(recipient.as_str()),
             None => vec![recipient.as_str().to_owned()],
         };
@@ -6008,6 +6038,7 @@ impl HyllaServer {
             .await
             .map_err(|source| CardToolError::Settings {
                 tool,
+                what: READING_ATTACHMENT_LIMITS,
                 source: Box::new(source),
             })?
             .ok_or(CardToolError::AttachmentLimitsUndeclared { tool })?;
@@ -6065,6 +6096,7 @@ impl HyllaServer {
             .await
             .map_err(|source| CardToolError::Settings {
                 tool,
+                what: READING_OPEN_PROJECT,
                 source: Box::new(source),
             })?;
         let candidates = self
@@ -6179,7 +6211,7 @@ impl HyllaServer {
         let names = settings
             .board_names()
             .await
-            .map_err(|source| CardToolError::settings(tool, source))?;
+            .map_err(|source| CardToolError::settings(tool, READING_NAMES, source))?;
         let mut done = WireLinks {
             links: hylla_work::ItemLinks {
                 links: Vec::with_capacity(wire.len()),
@@ -6316,7 +6348,7 @@ impl HyllaServer {
                     )?;
                     let id = hylla_work::mention_id(settings, &done.links.names, &name)
                         .await
-                        .map_err(|source| CardToolError::settings(tool, source))?
+                        .map_err(|source| CardToolError::settings(tool, FINDING_MENTION, source))?
                         .ok_or_else(|| {
                             bad(format!(
                                 "no one on this board goes by {name:?}; a person is linked by the name they write under"
@@ -6387,7 +6419,7 @@ impl HyllaServer {
         done.links.names = settings
             .board_names()
             .await
-            .map_err(|source| CardToolError::settings(tool, source))?;
+            .map_err(|source| CardToolError::settings(tool, READING_NAMES, source))?;
         Ok(())
     }
 }
