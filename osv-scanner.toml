@@ -73,3 +73,11 @@ reason = "npm: zod 3.25.76 memory DoS, no 3.x fix (fixed only in 4.6.6); dev-onl
 id = "GHSA-gcqx-w48m-w2h4"
 ignoreUntil = 2026-11-27
 reason = "npm: deepmerge 4.3.1 prototype poisoning, no fixed release; dev-only via the shadcn CLI; the shipped app does not bundle it"
+
+# @hono/node-server 1.19.17: serveStatic decodes a path twice, so middleware on a static prefix can
+# be skipped. Fixed only in 2.1.3, a major that @modelcontextprotocol/sdk 1.x does not take. In
+# app/pnpm-lock.yaml only, through shadcn (dev) and its MCP SDK; the shipped app serves nothing with it.
+[[IgnoredVulns]]
+id = "GHSA-rmxm-3fg6-px4f"
+ignoreUntil = 2026-11-28
+reason = "npm: @hono/node-server 1.19.17 serveStatic double decode, fixed only in 2.1.3; dev-only via the shadcn CLI's MCP SDK; the shipped app does not bundle it"
