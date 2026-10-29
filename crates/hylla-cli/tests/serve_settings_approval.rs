@@ -179,6 +179,63 @@ async fn limit(settings: &SettingsDb) -> Option<u64> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn notification_read_sync_changes_wait_for_approval_and_denial_changes_nothing() {
+    let (sink, _) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let fixture = Fixture::new(&sink);
+    let settings = fixture.settings().await;
+    settings.seed_default_notices().await.expect("seed");
+    let mut serve = Serve::spawn(fixture.path());
+    let asked = serve.call(
+        "hylla_settings_notice_read_sync_set",
+        json!({"sync": false}),
+    );
+    let request = waiting(&asked);
+    assert_eq!(request.body["changes"][0]["field"], json!("value.sync"));
+    assert_eq!(request.body["changes"][0]["to"], json!("false"));
+    assert_eq!(
+        settings.notice_read_sync().await.expect("before"),
+        Some(hylla_settings::NoticeReadSync { sync: true })
+    );
+    decide(
+        fixture.path(),
+        &request,
+        CardDecision::Deny,
+        "Keep devices together",
+    )
+    .await
+    .expect("deny");
+    assert_eq!(
+        settings.notice_read_sync().await.expect("denied"),
+        Some(hylla_settings::NoticeReadSync { sync: true })
+    );
+    let asked = serve.call(
+        "hylla_settings_notice_read_sync_set",
+        json!({"sync": false}),
+    );
+    let request = waiting(&asked);
+    decide(fixture.path(), &request, CardDecision::Approve, "")
+        .await
+        .expect("approve");
+    assert_eq!(
+        settings.notice_read_sync().await.expect("approved"),
+        Some(hylla_settings::NoticeReadSync { sync: false })
+    );
+    let fetched = serve.call("hylla_settings_notice_read_sync_get", json!({}));
+    assert_eq!(
+        fetched["result"]["structuredContent"]["found"],
+        json!(true),
+        "{fetched}"
+    );
+    assert_eq!(
+        fetched["result"]["structuredContent"]["preference"]["sync"],
+        json!(false),
+        "{fetched}"
+    );
+    serve.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_settings_call_waits_and_only_the_persons_yes_applies_it() {
     let (sink, pushes) =
         hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());

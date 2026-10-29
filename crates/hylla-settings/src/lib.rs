@@ -167,7 +167,10 @@ pub use lsp_session::{
 };
 pub use migrate::SCHEMA_VERSION;
 pub use node_type::{NODE_TYPE_KEY_PREFIX, node_type_key};
-pub use notices::{DeviceNotices, NOTICES_KEY, NoticeKind, Notices, shipped_notices};
+pub use notices::{
+    DeviceNotices, NOTICE_READ_SYNC_KEY, NOTICES_KEY, NoticeKind, NoticeReadSync, Notices,
+    shipped_notice_read_sync, shipped_notices,
+};
 pub use phone_link::{
     ANSWER_HEAD_BYTES, FullAppFollow, InvalidPhoneLink, PHONE_LINK_KEY, PhoneLink, PhoneLinkError,
     PhoneLinkTuning, RouteClaim, TailscaleLookup, VIEW_AND_TYPE, full_app_missing,

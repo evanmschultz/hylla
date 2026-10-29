@@ -13,6 +13,7 @@ import { ownStamp } from "./board-own-column";
 import { openCardHeader, pickCardAction } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { workWrite } from "./work-writes";
+import { compactLayout, type Rect } from "../real-app/compact-layout";
 
 /**
  * Sub-cards on the board against the LIVE devserver (DL-665 items 1-3):
@@ -144,6 +145,78 @@ test.describe("native-sized state picker (live devserver)", () => {
 });
 
 test.describe("sub-cards (live devserver)", () => {
+  test("bounds compact rows at phone, iPad and desktop viewports", async ({
+    page,
+  }, info) => {
+    const { parent, kids } = family(info);
+    await page.goto(KANBAN_URL);
+    for (const width of [320, 375, 768, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      const tile = page.locator(`[data-board-tile="${parent.id}"]`);
+      await expect(tile).toBeVisible({ timeout: 30_000 });
+      await tile.scrollIntoViewIfNeeded();
+      for (const id of [kids[0], kids[2]]) {
+        const row = tile.locator(`[data-sub-card-row="${id}"]`);
+        await expect(row).toBeVisible();
+        const geometry = await row.evaluate((element) => {
+          const box = (e: Element) => {
+            const r = e.getBoundingClientRect();
+            return {
+              left: r.left,
+              right: r.right,
+              top: r.top,
+              bottom: r.bottom,
+            };
+          };
+          const header = element.querySelector("[data-card-header] > div")!;
+          const styles = getComputedStyle(element);
+          const probe = document.createElement("span");
+          probe.style.cssText =
+            "position:absolute;height:var(--touch-target);width:0";
+          element.append(probe);
+          const rowHeight =
+            probe.getBoundingClientRect().height +
+            2 *
+              parseFloat(
+                getComputedStyle(
+                  header.querySelector("select")!.parentElement!.parentElement!,
+                ).borderTopWidth,
+              );
+          probe.remove();
+          return {
+            bounds: box(element),
+            controls: Array.from(
+              header.querySelectorAll(
+                "button, select, [data-card-kind-colour], [data-sub-card-attention]",
+              ),
+            ).map(box),
+            rowHeight,
+            gap: parseFloat(getComputedStyle(header).rowGap),
+            padding:
+              parseFloat(styles.paddingTop) +
+              parseFloat(styles.paddingBottom) +
+              parseFloat(styles.borderTopWidth) +
+              parseFloat(styles.borderBottomWidth),
+          };
+        });
+        const result = compactLayout(
+          geometry.bounds as Rect,
+          geometry.controls,
+          geometry.rowHeight,
+          geometry.gap,
+          geometry.padding,
+        );
+        const detail = JSON.stringify({ width, id, geometry, result });
+        expect(geometry.controls.length, detail).toBeGreaterThanOrEqual(3);
+        expect(result.rows, detail).toBeLessThanOrEqual(2);
+        expect(result.overlap, detail).toBe(false);
+        expect(result.contained, detail).toBe(true);
+        expect(result.bounded, detail).toBe(true);
+      }
+      await noSideScroll(page);
+      await shot(page, info, `compact-width-${width}`);
+    }
+  });
   test("sit inside their parent, counted by column, and open from there", async ({
     page,
   }, info) => {

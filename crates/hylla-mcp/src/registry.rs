@@ -329,6 +329,22 @@ pub const REGISTRY: &[ToolSpec] = &[
         planned: false,
     },
     ToolSpec {
+        wire_name: "hylla_settings_notice_read_sync_set",
+        summary: "Orch-only: declares notices.read_sync. When sync is true, opening an item clears its bubbles on all devices; false keeps reads per device. Waits for the person's approval.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_notice_read_sync_get",
+        summary: "Orch-only: reads the declared notices.read_sync preference; absence is explicit.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
         wire_name: "hylla_settings_board_sync_set",
         summary: "Orch-only: declares board.sync, how an open board view (desktop or phone) \
                   keeps up: mark_poll_ms, how often it asks whether the board moved (> 0), and \
@@ -1510,6 +1526,8 @@ mod tests {
             "hylla_settings_enrichment_claim_policy_get",
             "hylla_settings_attachment_limits_set",
             "hylla_settings_attachment_limits_get",
+            "hylla_settings_notice_read_sync_set",
+            "hylla_settings_notice_read_sync_get",
             "hylla_settings_board_sync_set",
             "hylla_settings_board_sync_get",
             "hylla_settings_board_sessions_set",
@@ -1681,6 +1699,8 @@ mod tests {
             ("hylla_settings_enrichment_claim_policy_get", Sm),
             ("hylla_settings_attachment_limits_set", Sm),
             ("hylla_settings_attachment_limits_get", Sm),
+            ("hylla_settings_notice_read_sync_set", Sm),
+            ("hylla_settings_notice_read_sync_get", Sm),
             ("hylla_settings_board_sync_set", Sm),
             ("hylla_settings_board_sync_get", Sm),
             ("hylla_settings_board_sessions_set", Sm),

@@ -443,7 +443,7 @@ function BoardCard({
                 {MOVE_HINT}
               </span>
             )}
-            <MarkBadges m={marks} />
+            <MarkBadges m={{ ...marks, kind: null }} />
           </button>
         }
       />

@@ -61,7 +61,7 @@ export function CardHeader({
       style={colourStyle(kind.colour)}
       className={
         compact
-          ? "max-w-10 shrink-0 truncate rounded border border-l-4 px-1 text-small text-foreground"
+          ? "max-w-full shrink-0 rounded border border-l-4 px-1 text-small text-foreground wrap-anywhere"
           : "w-fit max-w-full rounded border border-l-4 px-1 text-small text-foreground wrap-anywhere"
       }
       title={kind.label ?? kind.name}
@@ -72,7 +72,9 @@ export function CardHeader({
   return (
     <div data-card-header="" className="flex min-w-0 flex-col gap-1">
       <div className="flex min-w-0 flex-wrap items-center gap-1">
-        <div className={`${compact ? "min-w-24" : "min-w-32"} flex-1`}>
+        <div
+          className={`${compact ? "min-w-48" : "min-w-32"} max-w-full flex-1`}
+        >
           {title}
         </div>
         {compact && kindBadge}

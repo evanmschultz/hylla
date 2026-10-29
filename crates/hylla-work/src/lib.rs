@@ -20,6 +20,7 @@ mod search;
 /// Settings changes an agent asks for, decided by the person.
 pub mod settings_request;
 mod sight;
+mod user_read;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -56,6 +57,7 @@ pub use search::{
 };
 pub use settings_request::{AskedChange, SettingsApproval, SettingsCall};
 pub use sight::{Place, Reader, Sight, Subject};
+pub use user_read::{ReadDevice, UserReadAction, UserReadRecord, UserReadState};
 
 use camino::Utf8Path;
 use futures::TryStreamExt;
@@ -102,6 +104,8 @@ pub enum WorkNodeKind {
     Attachment,
     /// One recipient's word that one item reached it, or that it read it.
     Receipt,
+    /// One device's user-read action, separate from agent delivery receipts.
+    UserRead,
     /// The order the person put one column's cards in ("Your order").
     Order,
     /// One board column's own node: every card written into the column
@@ -120,7 +124,7 @@ pub enum WorkNodeKind {
 }
 
 impl WorkNodeKind {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::Run,
         Self::Card,
         Self::Comment,
@@ -130,6 +134,7 @@ impl WorkNodeKind {
         Self::Branch,
         Self::Attachment,
         Self::Receipt,
+        Self::UserRead,
         Self::Order,
         Self::Column,
         Self::Notice,
@@ -170,6 +175,7 @@ impl WorkNodeKind {
             Self::Branch => "work.branch",
             Self::Attachment => "work.attachment",
             Self::Receipt => "work.receipt",
+            Self::UserRead => "work.user_read",
             Self::Order => "work.order",
             Self::Column => "work.column",
             Self::Notice => "work.notice",
@@ -229,13 +235,15 @@ pub enum WorkEdgeKind {
     AttachedTo,
     /// receipt -> card | comment | question | answer.
     ReceiptOf,
+    /// user read -> card | comment | question | answer | notice.
+    ReadOf,
     /// attachment -> attachment: a marked copy to the file it was made from,
     /// both on one card (DL-585 items 1-2).
     CopyOf,
 }
 
 impl WorkEdgeKind {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::StepOf,
         Self::On,
         Self::Answers,
@@ -245,6 +253,7 @@ impl WorkEdgeKind {
         Self::ChildOf,
         Self::AttachedTo,
         Self::ReceiptOf,
+        Self::ReadOf,
         Self::CopyOf,
     ];
 
@@ -261,6 +270,7 @@ impl WorkEdgeKind {
             Self::ChildOf => "child_of",
             Self::AttachedTo => "attached_to",
             Self::ReceiptOf => "receipt_of",
+            Self::ReadOf => "read_of",
             Self::CopyOf => "copy_of",
         }
     }
@@ -276,7 +286,7 @@ impl WorkEdgeKind {
             Self::StepOf => from == K::Card && to == K::Run,
             Self::On => matches!(from, K::Comment | K::Question | K::Outcome) && to == K::Card,
             Self::Answers => from == K::Answer && to == K::Question,
-            Self::CausedBy | Self::RefersTo => true,
+            Self::CausedBy | Self::RefersTo => !matches!(to, K::UserRead | K::Receipt),
             Self::OnBranch => from == K::Card && to == K::Branch,
             Self::ChildOf => from == K::Card && to == K::Card,
             Self::AttachedTo => {
@@ -287,6 +297,7 @@ impl WorkEdgeKind {
                     )
             }
             Self::ReceiptOf => from == K::Receipt && to.is_item(),
+            Self::ReadOf => from == K::UserRead && (to.is_item() || to == K::Notice),
             Self::CopyOf => from == K::Attachment && to == K::Attachment,
         }
     }
@@ -294,7 +305,11 @@ impl WorkEdgeKind {
 
 /// Edges whose source belongs to the node it points at: a card delete takes
 /// them along with each thread item rather than being held open by them.
-const SATELLITE_EDGES: [WorkEdgeKind; 2] = [WorkEdgeKind::AttachedTo, WorkEdgeKind::ReceiptOf];
+const SATELLITE_EDGES: [WorkEdgeKind; 3] = [
+    WorkEdgeKind::AttachedTo,
+    WorkEdgeKind::ReceiptOf,
+    WorkEdgeKind::ReadOf,
+];
 
 /// Who wrote a node: the name they had then, never blank, and the id that
 /// name meant then, so history stays true after the name moves to a new id
@@ -544,6 +559,8 @@ pub struct WorkNode {
     pub sent_at: Option<String>,
     /// What a receipt node records; `None` on every other kind.
     pub receipt: Option<ReceiptRecord>,
+    /// The person's device action; never an agent delivery receipt.
+    pub user_read: Option<UserReadRecord>,
     /// A board card the person pinned, which stays on top of its column in
     /// every sort (DL-452 item 1, DL-574 item 2). `false` on every other kind.
     pub pinned: bool,
@@ -607,6 +624,7 @@ impl WorkNode {
             to: Vec::new(),
             sent_at: None,
             receipt: None,
+            user_read: None,
             pinned: false,
             card_kind: None,
             colour: None,
@@ -1444,6 +1462,12 @@ pub enum WorkError {
         /// What was wrong.
         reason: String,
     },
+    /// A user-read record is incomplete or invalid.
+    #[error("invalid user read: {reason}")]
+    BadUserRead {
+        /// What prevents recording the action.
+        reason: String,
+    },
     /// A work ref named no work node.
     #[error("work ref {id} does not exist")]
     UnknownRef {
@@ -1833,6 +1857,8 @@ struct Payload {
     sent_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     receipt: Option<ReceiptRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    user_read: Option<UserReadRecord>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pinned: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1876,6 +1902,7 @@ impl Payload {
             to: node.to.clone(),
             sent_at: node.sent_at.clone(),
             receipt: node.receipt.clone(),
+            user_read: node.user_read.clone(),
             pinned: node.pinned,
             card_kind: node.card_kind.clone(),
             colour: node.colour.clone(),
@@ -2254,6 +2281,12 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         (None, true) => return Err(corrupt("receipt node carries no record".to_owned())),
         (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries a receipt"))),
     }
+    match (&payload.user_read, kind == WorkNodeKind::UserRead) {
+        (Some(record), true) => record.check().map_err(|error| corrupt(error.to_string()))?,
+        (None, false) => {}
+        (None, true) => return Err(corrupt("user-read node carries no typed record".to_owned())),
+        (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries a user read"))),
+    }
     if kind != WorkNodeKind::Card
         && (payload.pinned || payload.card_kind.is_some() || payload.colour.is_some())
     {
@@ -2332,6 +2365,7 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         to: payload.to,
         sent_at: payload.sent_at,
         receipt: payload.receipt,
+        user_read: payload.user_read,
         pinned: payload.pinned,
         card_kind: payload.card_kind,
         colour: payload.colour,
@@ -2753,6 +2787,11 @@ impl WorkGraph {
         escalated: bool,
         meta: EntryMeta,
     ) -> Result<WorkNode, WorkError> {
+        if new.kind == WorkNodeKind::UserRead {
+            return Err(WorkError::BadUserRead {
+                reason: "a user-read action requires its typed record".to_owned(),
+            });
+        }
         let mut fresh = WorkNode::fresh(
             self.id_for(new.kind, &new.key)?,
             new.kind,
@@ -3838,6 +3877,15 @@ impl WorkGraph {
         mut riders: Vec<Rider>,
         guard: Option<(&ColumnGuard, &Author)>,
     ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
+        match (&fresh.user_read, fresh.kind == WorkNodeKind::UserRead) {
+            (Some(record), true) => record.check()?,
+            (None, false) => {}
+            _ => {
+                return Err(WorkError::BadUserRead {
+                    reason: "the typed record belongs only on a user-read node".to_owned(),
+                });
+            }
+        }
         if !fresh.kind.is_item() && !fresh.to.is_empty() {
             return Err(WorkError::RecipientsNotTaken { kind: fresh.kind });
         }
@@ -4589,6 +4637,11 @@ impl WorkGraph {
         let id = &expected.id;
         let current = self.storage.get_node(&self.scope, id).await?;
         let read = decode(&current)?;
+        if read.kind == WorkNodeKind::UserRead {
+            return Err(WorkError::BadUserRead {
+                reason: "a user-read action is immutable".to_owned(),
+            });
+        }
         if read.uuid != expected.uuid {
             return Err(WorkError::drift(expected, Some(&read)));
         }
@@ -6503,6 +6556,31 @@ mod tests {
                 Err(WorkError::AuthorCharset { bad: got, .. }) => assert_eq!(got, bad, "{name:?}"),
                 other => panic!("{name:?} was not refused: {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn user_read_edges_are_separate_from_agent_receipts() {
+        let edge = WorkEdgeKind::from_token("read_of").expect("typed user-read edge");
+        for target in [
+            WorkNodeKind::Card,
+            WorkNodeKind::Comment,
+            WorkNodeKind::Question,
+            WorkNodeKind::Answer,
+            WorkNodeKind::Notice,
+        ] {
+            assert!(edge.admits(WorkNodeKind::UserRead, target));
+            assert!(!edge.admits(WorkNodeKind::Receipt, target));
+        }
+        assert!(!WorkEdgeKind::ReceiptOf.admits(WorkNodeKind::Receipt, WorkNodeKind::Notice));
+        assert!(!WorkEdgeKind::ReceiptOf.admits(WorkNodeKind::UserRead, WorkNodeKind::Comment));
+        for target in [
+            WorkNodeKind::Run,
+            WorkNodeKind::Branch,
+            WorkNodeKind::Receipt,
+            WorkNodeKind::UserRead,
+        ] {
+            assert!(!edge.admits(WorkNodeKind::UserRead, target));
         }
     }
 

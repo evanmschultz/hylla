@@ -539,6 +539,78 @@ describe("moving cards on the board", () => {
     expect(alert.textContent).toContain("changed since it was read");
   });
 
+  it("says when the sub-card view saved but its board refresh failed", async () => {
+    let saved = false;
+    mockIPC((cmd, raw) => {
+      const args = (raw ?? {}) as Record<string, unknown>;
+      sent.push({ cmd, args });
+      if (cmd === "hylla_board_sub_cards") {
+        saved = true;
+        return { separate: true };
+      }
+      if (cmd === "hylla_workflow_events")
+        return { items: [], truncated: false };
+      if (cmd === "hylla_kanban_archived") return archivedPage();
+      if (saved) throw "Board read stopped";
+      if (cmd === "hylla_kanban_board_mark") return { mark: "1" };
+      return boardRead(cmd, args);
+    });
+    page();
+    const box = await screen.findByRole("checkbox", {
+      name: "Also show sub-cards in their own columns",
+    });
+    fireEvent.click(box);
+    await waitFor(() =>
+      expect(document.body.textContent).toContain(
+        "View saved, but the board could not refresh. Try again.",
+      ),
+    );
+    const alert = screen
+      .getAllByRole("alert")
+      .find((node) =>
+        node.textContent?.includes(
+          "View saved, but the board could not refresh",
+        ),
+      );
+    expect(alert).toBeDefined();
+    expect(box.hasAttribute("disabled")).toBe(false);
+    expect(calls("hylla_board_sub_cards")).toHaveLength(1);
+  });
+
+  it("shows a failed board refresh after a restore through the shared reader", async () => {
+    let restored = false;
+    mockIPC((cmd, raw) => {
+      const args = (raw ?? {}) as Record<string, unknown>;
+      sent.push({ cmd, args });
+      if (cmd === "hylla_card_restore") {
+        restored = true;
+        return {
+          card_id: ID("z"),
+          version: "next",
+          column: "done",
+          archived: false,
+        };
+      }
+      if (cmd === "hylla_workflow_events")
+        return { items: [], truncated: false };
+      if (cmd === "hylla_kanban_archived") return archivedPage();
+      if (restored) throw "Board read stopped after restore";
+      if (cmd === "hylla_kanban_board_mark") return { mark: "1" };
+      return boardRead(cmd, args);
+    });
+    page();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Restore Card z" }),
+    );
+    const alert = await screen.findByTestId("kanban-error");
+    expect(alert.getAttribute("role")).toBe("alert");
+    expect(alert.getAttribute("data-tone")).toBe("error");
+    expect(alert.textContent).toContain("Board read stopped after restore");
+    expect(screen.getByTestId("kanban-notice").textContent).toBe(
+      "Restored “Card z”.",
+    );
+  });
+
   it("restores an archived card from the Archived lane", async () => {
     page();
     const lane = await screen.findByRole("region", { name: "Archived" });
@@ -587,6 +659,39 @@ describe("moving cards on the board", () => {
     expect(alert.getAttribute("data-tone")).toBe("error");
     expect(alert.textContent).toContain("Card not restored");
     expect(alert.textContent).not.toContain("Card not moved");
+  });
+
+  it("shows a failed board refresh after a column change through the shared reader", async () => {
+    let changed = false;
+    mockIPC((cmd, raw) => {
+      const args = (raw ?? {}) as Record<string, unknown>;
+      sent.push({ cmd, args });
+      if (cmd === "hylla_board_column") {
+        changed = true;
+        return board.columns;
+      }
+      if (cmd === "hylla_workflow_events")
+        return { items: [], truncated: false };
+      if (cmd === "hylla_kanban_archived") return archivedPage();
+      if (changed) throw "Board read stopped after columns changed";
+      if (cmd === "hylla_kanban_board_mark") return { mark: "1" };
+      return boardRead(cmd, args);
+    });
+    page();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Columns, 1 hidden" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Columns" });
+    fireEvent.click(
+      within(dialog).getByRole("checkbox", { name: "Show Later" }),
+    );
+    await waitFor(() => expect(calls("hylla_board_column")).toHaveLength(1));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    const alert = await screen.findByTestId("kanban-error");
+    expect(alert.getAttribute("role")).toBe("alert");
+    expect(alert.textContent).toContain(
+      "Board read stopped after columns changed",
+    );
   });
 
   it("a Columns button in the header says how many are hidden and opens the list", async () => {

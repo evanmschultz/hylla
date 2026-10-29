@@ -170,6 +170,22 @@ it("counts only unanswered questions and ignores blank drafts", () => {
   );
   expect(screen.getByText("2 open questions · Unsent draft")).toBeTruthy();
 });
+it("exposes the full truncated title as a tooltip", () => {
+  render(
+    <SubCardRow
+      card={card}
+      columns={columns}
+      title={card.title}
+      onOpen={vi.fn()}
+    />,
+  );
+  expect(
+    screen
+      .getByRole("button", { name: "Open A nested card" })
+      .getAttribute("title"),
+  ).toBe(card.title);
+});
+
 it("opens the card independently of the expand button", () => {
   const onOpen = vi.fn();
   render(

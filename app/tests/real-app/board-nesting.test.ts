@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { workResults, workWrite } from "../e2e/work-writes";
 import { WebDriver } from "./webdriver";
+import { compactLayout, type Rect } from "./compact-layout";
 
 const DRIVER = process.env.HYLLA_REALAPP_WEBDRIVER;
 const DATA = process.env.HYLLA_REALAPP_DATA_DIR;
@@ -75,9 +76,13 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
         },
       });
       expect("ok" in styled, JSON.stringify(styled)).toBe(true);
+      await wd.setSize(800, 900);
       await wd.click(await wd.hyllaTab("Board"));
       await wd.until("the parent tile", () =>
         wd.find(`[data-board-tile="${ids.parent}"]`),
+      );
+      await wd.until("the child's saved kind reaches the board", () =>
+        wd.find(`[data-sub-card-row="${ids.child}"] [data-card-kind-colour]`),
       );
       const narrow = await wd.run<{ title: number; state: number }>(
         `const row = document.querySelector(arguments[0]); return {
@@ -85,11 +90,8 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
         state: row.querySelector('select').getBoundingClientRect().width };`,
         `[data-sub-card-row="${ids.child}"]`,
       );
-      expect(narrow.title, JSON.stringify(narrow)).toBeGreaterThanOrEqual(48);
+      expect(narrow.title, JSON.stringify(narrow)).toBeGreaterThanOrEqual(128);
       expect(narrow.state, JSON.stringify(narrow)).toBeGreaterThanOrEqual(72);
-      const expand = await wd.find('[aria-label="Expand board"]');
-      expect(expand).not.toBeNull();
-      await wd.click(expand as string);
       await wd.setSize(1280, 900);
     }, 120_000);
 
@@ -188,9 +190,6 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
            height: row.getBoundingClientRect().height };`,
           row,
         );
-        expect(widths.title, JSON.stringify(widths)).toBeGreaterThanOrEqual(48);
-        expect(widths.state, JSON.stringify(widths)).toBeGreaterThanOrEqual(72);
-        expect(widths.height, JSON.stringify(widths)).toBeLessThanOrEqual(64);
         if (SHOTS) {
           mkdirSync(SHOTS, { recursive: true });
           writeFileSync(
@@ -198,6 +197,60 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
             await wd.screenshot(),
           );
         }
+        expect(widths.title, JSON.stringify(widths)).toBeGreaterThanOrEqual(
+          128,
+        );
+        expect(widths.state, JSON.stringify(widths)).toBeGreaterThanOrEqual(72);
+        const contained = await wd.run<boolean>(
+          `const row = document.querySelector(arguments[0]);
+           const bounds = row.getBoundingClientRect();
+           return Array.from(row.querySelectorAll('[data-sub-card-id], select, [data-card-kind-colour]')).every(control => {
+             const r = control.getBoundingClientRect();
+             return r.left >= bounds.left && r.right <= bounds.right && r.top >= bounds.top && r.bottom <= bounds.bottom;
+           });`,
+          row,
+        );
+        expect(contained, JSON.stringify(widths)).toBe(true);
+        // Wrapping preserves readable identity and touch targets; two rows keep compact cards bounded.
+        const geometry = await wd.run<{
+          bounds: Rect;
+          controls: Rect[];
+          rowHeight: number;
+          gap: number;
+          padding: number;
+        }>(
+          `const row = document.querySelector(arguments[0]);
+           const box = element => { const r = element.getBoundingClientRect();
+             return {left:r.left, right:r.right, top:r.top, bottom:r.bottom}; };
+           const header = row.querySelector('[data-card-header] > div');
+           const styles = getComputedStyle(row);
+           const probe = document.createElement('span');
+           probe.style.cssText = 'position:absolute;height:var(--touch-target);width:0';
+           row.append(probe);
+           const rowHeight = probe.getBoundingClientRect().height + 2 * parseFloat(getComputedStyle(header.querySelector('select').parentElement.parentElement).borderTopWidth);
+           probe.remove();
+           return { bounds:box(row),
+             controls:Array.from(header.querySelectorAll('button, select, [data-card-kind-colour], [data-sub-card-attention]')).map(box),
+             rowHeight,
+             gap:parseFloat(getComputedStyle(header).rowGap),
+             padding:parseFloat(styles.paddingTop)+parseFloat(styles.paddingBottom)+parseFloat(styles.borderTopWidth)+parseFloat(styles.borderBottomWidth) };`,
+          row,
+        );
+        const compact = compactLayout(
+          geometry.bounds,
+          geometry.controls,
+          geometry.rowHeight,
+          geometry.gap,
+          geometry.padding,
+        );
+        console.info(
+          `Compact nested row (${mode}): ${JSON.stringify({ geometry, compact })}`,
+        );
+        expect(geometry.controls.length).toBeGreaterThanOrEqual(5);
+        expect(compact.rows, JSON.stringify(geometry)).toBeLessThanOrEqual(2);
+        expect(compact.overlap, JSON.stringify(geometry)).toBe(false);
+        expect(compact.contained, JSON.stringify(geometry)).toBe(true);
+        expect(compact.bounded, JSON.stringify(geometry)).toBe(true);
       }
       const fold = await wd.find(`${tile} > button[aria-expanded]`);
       expect(fold).not.toBeNull();
@@ -215,12 +268,28 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
         '[data-testid="kanban-sub-cards-separate"]',
       );
       expect(separate).not.toBeNull();
-      await wd.click(separate as string);
+      await wd.run(
+        "document.querySelector(arguments[0]).focus()",
+        '[data-testid="kanban-sub-cards-separate"]',
+      );
+      expect(
+        await wd.run<boolean>(
+          "return document.activeElement === document.querySelector(arguments[0])",
+          '[data-testid="kanban-sub-cards-separate"]',
+        ),
+      ).toBe(true);
+      await wd.press(" ");
       await wd.until("the additive child tile", () =>
         wd.find(`[data-board-card-id="${ids.child}"]`),
       );
       expect(await wd.find(`${tile} ${row}`)).not.toBeNull();
-      await wd.click(separate as string);
+      expect(
+        await wd.run<boolean>(
+          "return document.activeElement === document.querySelector(arguments[0])",
+          '[data-testid="kanban-sub-cards-separate"]',
+        ),
+      ).toBe(true);
+      await wd.press(" ");
       await wd.until("the child tile removed but its row retained", async () =>
         (await wd.find(`[data-board-card-id="${ids.child}"]`)) === null &&
         (await wd.find(`${tile} ${row}`)) !== null
@@ -241,6 +310,87 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
           "return document.querySelector('nav[aria-label=\"Card breadcrumb\"]').textContent",
         ),
       ).toContain(`Nested parent ${stamp}`);
+    });
+
+    it("bounds compact headers across representative row widths", async () => {
+      await wd.setSize(1280, 900);
+      const back = await wd.find('[data-testid="kanban-card-back"]');
+      if (back) await wd.click(back);
+      await wd.until("the compact child for the width probe", () =>
+        wd.find(`[data-sub-card-row="${ids.child}"]`),
+      );
+      const row = `[data-sub-card-row="${ids.child}"]`;
+      for (const width of [290, 336, 480]) {
+        for (const title of [
+          "Child",
+          "A long nested card title with enough words to require a readable route",
+        ]) {
+          for (const kind of ["Note", "Needs detailed review"]) {
+            const geometry = await wd.run<{
+              bounds: Rect;
+              controls: Rect[];
+              rowHeight: number;
+              gap: number;
+              padding: number;
+              attentionFits: boolean;
+              kindFits: boolean;
+            }>(
+              `const source = document.querySelector(arguments[0]);
+              if (!source) throw new Error('Missing real nested row');
+              const copy = source.cloneNode(true);
+              copy.style.cssText += ';position:fixed;left:0;top:0;width:'+arguments[1]+'px;z-index:9999';
+              copy.querySelector('[data-sub-card-id]').textContent=arguments[2];
+              copy.querySelector('[data-card-kind-colour]').textContent=arguments[3];
+              const select=copy.querySelector('select');
+              const longState=Array.from(select.options).find(option => option.textContent === 'Waiting on you');
+              if (!longState) throw new Error('Missing declared long state');
+              select.value=longState.value;
+              select.previousElementSibling.textContent='Waiting on you';
+              const attention=copy.querySelector('[data-sub-card-attention]');
+              attention.textContent='1 open · Draft';
+              document.body.append(copy);
+              try {
+                const box = e => { const r=e.getBoundingClientRect(); return {left:r.left,right:r.right,top:r.top,bottom:r.bottom}; };
+                const header=copy.querySelector('[data-card-header] > div');
+                const styles=getComputedStyle(copy);
+                const probe=document.createElement('span');
+                probe.style.cssText='position:absolute;height:var(--touch-target);width:0';
+                copy.append(probe);
+                return {bounds:box(copy), controls:Array.from(header.querySelectorAll('button, select, [data-card-kind-colour], [data-sub-card-attention]')).map(box),
+                  attentionFits:attention.scrollWidth <= attention.clientWidth,
+                  kindFits:copy.querySelector('[data-card-kind-colour]').scrollWidth <= copy.querySelector('[data-card-kind-colour]').clientWidth,
+                  rowHeight:probe.getBoundingClientRect().height + 2 * parseFloat(getComputedStyle(select.parentElement.parentElement).borderTopWidth),gap:parseFloat(getComputedStyle(header).rowGap),
+                  padding:parseFloat(styles.paddingTop)+parseFloat(styles.paddingBottom)+parseFloat(styles.borderTopWidth)+parseFloat(styles.borderBottomWidth)};
+              } finally {copy.remove();}`,
+              row,
+              width,
+              title,
+              kind,
+            );
+            const layout = compactLayout(
+              geometry.bounds,
+              geometry.controls,
+              geometry.rowHeight,
+              geometry.gap,
+              geometry.padding,
+            );
+            const detail = JSON.stringify({
+              width,
+              title,
+              kind,
+              geometry,
+              layout,
+            });
+            expect(geometry.controls.length, detail).toBeGreaterThanOrEqual(5);
+            expect(layout.rows, detail).toBeLessThanOrEqual(2);
+            expect(layout.contained, detail).toBe(true);
+            expect(layout.overlap, detail).toBe(false);
+            expect(layout.bounded, detail).toBe(true);
+            expect(geometry.attentionFits, detail).toBe(true);
+            expect(geometry.kindFits, detail).toBe(true);
+          }
+        }
+      }
     });
 
     it("shows the full selected state in the opened narrow header", async () => {
@@ -338,7 +488,9 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
       expect(compact.available, JSON.stringify(compact)).toBeGreaterThanOrEqual(
         compact.required,
       );
-      expect(compact.title, JSON.stringify(compact)).toBeGreaterThanOrEqual(48);
+      expect(compact.title, JSON.stringify(compact)).toBeGreaterThanOrEqual(
+        128,
+      );
     });
   },
 );

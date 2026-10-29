@@ -2906,6 +2906,8 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         cli_install::hylla_cli_install,
         notices::hylla_notices_get,
         notices::hylla_notices_set,
+        notices::hylla_notice_read_sync_get,
+        notices::hylla_notice_read_sync_set,
         notices::hylla_notice_post,
         notices::hylla_system_notice,
         bell::hylla_bell_list,

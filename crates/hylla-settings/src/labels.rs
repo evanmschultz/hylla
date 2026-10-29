@@ -156,24 +156,36 @@ pub const SETTING_LABELS: &[SettingLabel] = &[
 
 /// Settings no Settings window row shows, each with its name and its fields'
 /// names: a request names them in these words and gives no place for them.
-pub const UNSHOWN_SETTING_LABELS: &[(&str, &str, &[FieldLabel])] = &[(
-    crate::BOARD_SYNC_KEY,
-    "Board updates",
-    &[
-        FieldLabel {
-            id: "boardSyncCheckEvery",
-            field: "value.mark_poll_ms",
-            name: "How often an open board checks for changes",
-            value: ValueWords::Millis,
-        },
-        FieldLabel {
-            id: "boardSyncArchivedPage",
-            field: "value.archived_page_bytes",
-            name: "Size of each page of archived cards",
-            value: ValueWords::Bytes,
-        },
-    ],
-)];
+pub const UNSHOWN_SETTING_LABELS: &[(&str, &str, &[FieldLabel])] = &[
+    (
+        crate::NOTICE_READ_SYNC_KEY,
+        "Read bubbles across devices",
+        &[FieldLabel {
+            id: "noticeReadSync",
+            field: "value.sync",
+            name: "Read bubbles across devices",
+            value: ValueWords::OnOff,
+        }],
+    ),
+    (
+        crate::BOARD_SYNC_KEY,
+        "Board updates",
+        &[
+            FieldLabel {
+                id: "boardSyncCheckEvery",
+                field: "value.mark_poll_ms",
+                name: "How often an open board checks for changes",
+                value: ValueWords::Millis,
+            },
+            FieldLabel {
+                id: "boardSyncArchivedPage",
+                field: "value.archived_page_bytes",
+                name: "Size of each page of archived cards",
+                value: ValueWords::Bytes,
+            },
+        ],
+    ),
+];
 
 /// Stored tables whose rows the Settings window lists on one tab.
 const TABLE_TABS: &[(&str, SettingsTab)] = &[

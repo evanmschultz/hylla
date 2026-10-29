@@ -20,6 +20,43 @@ fn declared_policy(
 }
 
 #[tokio::test]
+async fn user_reads_close_with_a_purged_card_without_preserving_its_reader() {
+    let (_dir, work) = fixture().await;
+    let columns = DeclaredColumns::new(["ready"]).expect("columns");
+    let target = work
+        .create_card(card("read-and-purge"), &columns)
+        .await
+        .expect("card");
+    let read = work
+        .record_user_read(
+            &target.id,
+            &hylla_work::ReadDevice::new("0123456789abcdef0123456789abcdef").expect("device"),
+            hylla_work::UserReadAction::Read,
+            &author("developer"),
+        )
+        .await
+        .expect("user read");
+    work.archive_card(&target, author("orch"))
+        .await
+        .expect("archive");
+    let plan = work
+        .plan_archive_purge(&declared_policy(vec!["developer".into()], Vec::new()).expect("policy"))
+        .await
+        .expect("plan");
+    assert_eq!(plan.delete_keys, ["read-and-purge"]);
+    work.execute_archive_purge(&plan)
+        .await
+        .expect("purge with user reads");
+    assert!(work.node(&read.id).await.is_err());
+    assert!(
+        work.nodes_of(WorkNodeKind::UserRead)
+            .await
+            .expect("reads")
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn sentence_punctuation_does_not_hide_a_full_key_reference() {
     for punctuation in [".", ",", ")", ":"] {
         let (_dir, work) = fixture().await;
@@ -809,6 +846,52 @@ async fn one_purge_closes_linked_archived_cards_together_and_preserves_history()
     for id in ids {
         assert!(historic.iter().any(|node| node.core.id == id));
     }
+}
+
+#[tokio::test]
+async fn a_user_read_after_planning_refuses_the_whole_batch() {
+    let (_dir, work) = fixture().await;
+    let target = work
+        .create_card(
+            card("read-after-plan"),
+            &DeclaredColumns::new(["ready"]).expect("columns"),
+        )
+        .await
+        .expect("card");
+    work.archive_card(&target, author("orch"))
+        .await
+        .expect("archive");
+    let policy = declared_policy(vec!["developer".into()], Vec::new()).expect("policy");
+    let plan = work.plan_archive_purge(&policy).await.expect("plan");
+    assert_eq!(plan.delete_keys, ["read-after-plan"]);
+    let read = work
+        .record_user_read(
+            &target.id,
+            &hylla_work::ReadDevice::new("0123456789abcdef0123456789abcdef").expect("device"),
+            hylla_work::UserReadAction::Read,
+            &author("developer"),
+        )
+        .await
+        .expect("later read");
+    let before = work.head().await.expect("before refusal").at();
+    assert!(matches!(
+        work.execute_archive_purge(&plan).await,
+        Err(hylla_work::WorkError::Storage(
+            hylla_storage::StorageError::CasDrift { .. }
+        ))
+    ));
+    assert_eq!(work.head().await.expect("after refusal").at(), before);
+    assert!(work.node(&target.id).await.is_ok());
+    assert!(work.node(&read.id).await.is_ok());
+    let refreshed = work
+        .plan_archive_purge(&policy)
+        .await
+        .expect("refresh plan");
+    work.execute_archive_purge(&refreshed)
+        .await
+        .expect("close current membership");
+    assert!(work.node(&target.id).await.is_err());
+    assert!(work.node(&read.id).await.is_err());
 }
 
 #[tokio::test]

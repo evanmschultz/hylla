@@ -11,7 +11,7 @@ export function SubCardsSwitch({
   client: HyllaClient;
   separate: boolean;
   writesOff: string | null;
-  onChanged: () => void;
+  onChanged: () => void | Promise<void>;
 }) {
   const id = useId();
   const [busy, setBusy] = useState(false);
@@ -32,7 +32,7 @@ export function SubCardsSwitch({
             setFailure(null);
             try {
               await client.boardSubCardsSet(on === true);
-              onChanged();
+              await onChanged();
             } catch (error) {
               setFailure(
                 error instanceof Error ? error.message : String(error),

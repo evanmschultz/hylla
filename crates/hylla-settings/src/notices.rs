@@ -19,6 +19,26 @@ pub const NOTICES_KEY: &str = "notices";
 
 const SEED_NOTICES: &str = include_str!("../seed/notices.json");
 
+/// The separate preference preserves existing notice delivery declarations.
+pub const NOTICE_READ_SYNC_KEY: &str = "notices.read_sync";
+
+/// Whether opening an item clears its unread state on the user's other devices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoticeReadSync {
+    pub sync: bool,
+}
+
+/// The editable shipped preference, never a missing-row fallback.
+///
+/// # Errors
+/// [`SettingsError::Json`] when the shipped declaration is malformed.
+pub fn shipped_notice_read_sync() -> Result<NoticeReadSync, SettingsError> {
+    Ok(serde_json::from_str(include_str!(
+        "../seed/notice_read_sync.json"
+    ))?)
+}
+
 /// What one kind of event is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -98,17 +118,56 @@ impl SettingsDb {
             "settings",
             "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(key) DO NOTHING",
-            vec![SeedRow {
-                key: NOTICES_KEY.to_owned(),
-                params: vec![
-                    crate::db::Value::Text(NOTICES_KEY.to_owned()),
-                    crate::db::Value::Text(value),
-                    crate::db::Value::Text(now.clone()),
-                ],
-            }],
+            vec![
+                SeedRow {
+                    key: NOTICES_KEY.to_owned(),
+                    params: vec![
+                        crate::db::Value::Text(NOTICES_KEY.to_owned()),
+                        crate::db::Value::Text(value),
+                        crate::db::Value::Text(now.clone()),
+                    ],
+                },
+                SeedRow {
+                    key: NOTICE_READ_SYNC_KEY.to_owned(),
+                    params: vec![
+                        crate::db::Value::Text(NOTICE_READ_SYNC_KEY.to_owned()),
+                        crate::db::Value::Text(
+                            serde_json::to_string(&shipped_notice_read_sync()?)?,
+                        ),
+                        crate::db::Value::Text(now.clone()),
+                    ],
+                },
+            ],
             &now,
         )
         .await
+    }
+
+    /// The read preference; absence stays explicit for the caller to report.
+    ///
+    /// # Errors
+    /// A malformed declaration or database failure.
+    pub async fn notice_read_sync(&self) -> Result<Option<NoticeReadSync>, SettingsError> {
+        self.setting_get(NOTICE_READ_SYNC_KEY)
+            .await?
+            .map(|entry| {
+                serde_json::from_value(entry.value).map_err(|error| {
+                    SettingsError::CorruptRow(format!("settings `{NOTICE_READ_SYNC_KEY}`: {error}"))
+                })
+            })
+            .transpose()
+    }
+
+    /// Stores a complete read preference.
+    ///
+    /// # Errors
+    /// Serialization or database failure.
+    pub async fn notice_read_sync_set(
+        &self,
+        declared: &NoticeReadSync,
+    ) -> Result<(), SettingsError> {
+        self.setting_set(NOTICE_READ_SYNC_KEY, &serde_json::to_value(declared)?)
+            .await
     }
 
     /// The declared choices; `None` when the row is absent, which a sender
@@ -159,7 +218,7 @@ mod tests {
     async fn fresh_seed_declares_the_shipped_choices_and_keeps_an_edit_and_a_removal() {
         let db = SettingsDb::open_in_memory().await.expect("open");
         assert_eq!(db.notices().await.expect("read"), None);
-        assert_eq!(db.seed_default_notices().await.expect("seed"), 1);
+        assert_eq!(db.seed_default_notices().await.expect("seed"), 2);
         let shipped = shipped_notices().expect("seed parses");
         assert_eq!(db.notices().await.expect("read"), Some(shipped));
 
@@ -306,7 +365,7 @@ mod tests {
             None,
             "a fresh file waits for the host seed"
         );
-        assert_eq!(fresh.seed_default_notices().await.expect("host seed"), 1);
+        assert_eq!(fresh.seed_default_notices().await.expect("host seed"), 2);
 
         let fresh_text = stored_text(&fresh).await.expect("fresh row");
         assert_eq!(stored_text(&upgraded).await, Some(fresh_text.clone()));
@@ -317,8 +376,8 @@ mod tests {
         );
         assert_eq!(
             upgraded.seed_default_notices().await.expect("host seed"),
-            0,
-            "the host seed after the step finds the row and writes nothing"
+            1,
+            "the host seed keeps the delivery row and adds the separate read preference"
         );
     }
 

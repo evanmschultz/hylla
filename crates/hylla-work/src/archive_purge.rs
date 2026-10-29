@@ -888,6 +888,7 @@ impl WorkGraph {
                     WorkEdgeKind::Answers,
                     WorkEdgeKind::AttachedTo,
                     WorkEdgeKind::ReceiptOf,
+                    WorkEdgeKind::ReadOf,
                 ] {
                     pending.extend(head.sources_into(&id, kind));
                 }
