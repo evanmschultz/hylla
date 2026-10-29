@@ -122,6 +122,9 @@ jobs:
             frontend_unit: ${{ steps.select.outputs.frontend_unit }}
             e2e: ${{ steps.select.outputs.e2e }}
             test_packages: ${{ steps.select.outputs.test_packages }}
+        # The pinned toolchain's own rustup home, as cache-warm.yml's (the WHY is there).
+        env:
+            RUSTUP_HOME: /home/runner/.rustup-pinned
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -227,6 +230,9 @@ jobs:
         # artifacts so the next run resumes warm and finishes in single-digit
         # minutes. Do NOT lower until a warm run confirms the ~8-19min baseline.
         timeout-minutes: 90
+        # The pinned toolchain's own rustup home, as cache-warm.yml's (the WHY is there).
+        env:
+            RUSTUP_HOME: /home/runner/.rustup-pinned
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -516,6 +522,9 @@ jobs:
                 shard: [1]
         # The devserver and CLI builds are cold on a pull request's first run.
         timeout-minutes: 90
+        # The pinned toolchain's own rustup home, as cache-warm.yml's (the WHY is there).
+        env:
+            RUSTUP_HOME: /home/runner/.rustup-pinned
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

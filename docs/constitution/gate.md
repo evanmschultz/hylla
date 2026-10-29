@@ -840,8 +840,12 @@ cache key equal to that of every job restoring it (ci.yml's test, changes and e2
 toolchain and CARGO*/RUST* env, never a workflow file, so every rust-cache step under the warm's
 shared key carries `prefix-key: v0-rust-${{ hashFiles('.github/workflows/cache-warm.yml') }}`: a
 change to the warm workflow then starts a new key on both sides (DL-716). `ci-job lint` refuses a
-step under that shared key, in any workflow, without exactly that prefix. The steps of `ci-job
-cache-warm` in `xtask/src/ci_job.rs` are not in the key. `security.yml` has its own `changes` job on the
+step under that shared key, in any workflow, without exactly that prefix. rust-cache also hashes the
+rustc of every toolchain in the rustup home, so each of those jobs installs the pin into its own
+home, `RUSTUP_HOME: /home/runner/.rustup-pinned` at job level, and the image's own `stable` never
+moves the key; `ci-job lint` refuses a job without it or a step that moves it. The warm builds the
+foundation ratchet's `-p hylla-foundation --all-features` as well, whose features differ from the
+workspace build's. The steps of `ci-job cache-warm` in `xtask/src/ci_job.rs` are not in the key. `security.yml` has its own `changes` job on the
 same map: `deps-security` runs on a pull request only when a path can change what it reads
 (`PATH_JOBS` in `xtask/src/gate_map.rs`: any `Cargo.toml`, `Cargo.lock`, `package.json`,
 `pnpm-lock.yaml` or `pnpm-workspace.yaml`, `osv-scanner.toml`, `deny.toml`, `.github/`, or a path
