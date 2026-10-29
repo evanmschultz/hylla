@@ -33,8 +33,8 @@ target dir — they write no artefacts, and the guard lets them through. Machine
 ## Python for the dev tooling (DL-533)
 
 - The hooks and tools under `.claude/` and `.githooks/` are Python. Its version is pinned exactly.
-- **CI and locally: `3.14.9`.** CI installs it with `actions/setup-python`; the WHY is in
-  `.github/workflows/ci.yml`'s header. Locally, `python3 --version` must print `Python 3.14.9`.
+- **CI and locally: `3.14.10`.** CI installs it with `actions/setup-python`; the WHY is in
+  `.github/workflows/ci.yml`'s header. Locally, `python3 --version` must print `Python 3.14.10`.
 - **Enforced:** `PYTHON` in `xtask/src/ci_job.rs` is the one pin. `cargo xtask ci-job lint`,
   `cargo xtask tool-suites` and `cargo xtask doctor` refuse another interpreter, and a test fails
   when ci.yml installs a different version.
@@ -252,6 +252,10 @@ keeps the slot; queue output and timeout errors name the PIDs with that slot fil
     anchored full name; Playwright: a `--test-list` line naming config, project, file and titles,
     one line per test of its group), with its config's own arguments, up to twice. The first
     failed re-run ends it, and the step fails.
+  - **A Playwright re-run declares `E2E_PROTOCOL_CAPTURE=1`**, so a re-run that fails
+    keeps its browser protocol capture beside its trace (`app/tests/e2e/README.md`). The first
+    run declares nothing: the capture costs every test wall time, and a normal gate tier stays
+    off. The nightly `e2e-full.yml` declares it on its `Checks` step.
   - **Load is logged.** Every recipe step prints `gate-load: <step>: start|end: load1 … load5 …`,
     read by `cargo xtask gate-flakes load`. Each flake records the load at its first failure
     (sampled every 5 s through the first run) and at the start of each re-run, in the ledger, the
@@ -405,6 +409,15 @@ must cover the whole plan, e2e included, and its run must be on the exact head. 
 head still decides first. Every refusal comes before any push or `gh` call. Hosted CI on the pull
 request still runs in full.
 
+**A LOCAL E2E WAIVER ONLY WHERE THE DEVELOPER RULED ONE.** `land.py pr --e2e-waiver <card>` names
+the board card holding his ruling. It drops only the local full e2e requirement: the stamp's PASSes
+on the exact head, counting only those whose scope matches the plan's `GATE_STAMP_SCOPE`
+(environment aside), must still hold every tier `cargo xtask gate-plan --no-stamps` runs, and a
+chain is accepted without `--heavy e2e` but with every other tier. The working tree must be clean,
+since the plan reads it. The run prints `WAIVED: local e2e, by <card>`, the pull request body opens
+with the same line (a reused request gets it as one comment), and the hosted e2e job must be green
+before the merge. No agent uses it without that card.
+
 **THE LOCAL GATE IS LIGHT; THE PULL REQUEST'S CI RUNS THE HEAVY TIERS (DL-676).** One change map
 serves both.
 - Locally: format, clippy and unit tests of the changed crates, the changed area's front-end unit
@@ -503,6 +516,7 @@ eval "$GATE_PLAN"
 # A tier the plan does not decide RUNS: only the map skips a tier, and each skip is named. Every tier
 # that runs is listed in GATE_RAN, which a passing gate records against GATE_TREE at the end.
 GATE_RAN=""
+GATE_REALAPP_SKIP_NOTE=""
 runs() {
   local run="GATE_RUN_${1//-/_}" why="GATE_WHY_${1//-/_}"
   if [ "${!run:-1}" != 0 ]; then GATE_RAN="${GATE_RAN:+$GATE_RAN,}$1"; return 0; fi
@@ -617,8 +631,15 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # home and checks the project, the thread and a new drop are all still there.
 # `real_app_board_specs` runs `app/tests/real-app/{board,board-send,compose,links,atpicker,board-control}.test.ts`, each on an
 # app of its own, one after another, then `links-relaunch-{before,after}.test.ts` on one app that
-# quits and relaunches under the same identity and data; the board specs' orchestrator writes through `hylla serve` on
-# that app's data dir, with the app binary as the CLI. `board-meaning.test.ts` is in no tier: it
+# quits and relaunches under the same identity and data, then `quit-flush-{before,after}.test.ts`
+# the same way, four times: a localStorage key and a comment draft's board copy written just before
+# an answered quit, each with a control quitting 3 s later; the board specs' orchestrator writes through `hylla serve` on
+# that app's data dir, with the app binary as the CLI. The gate excludes the standalone full-links,
+# Show N more and newest-first entries: the six-spec loop already runs their cases. Their standalone
+# entry points remain available for diagnosis and stay in nextest's painting-window group.
+# This removes the gate's repeated fresh-process and order contexts for those cases; it does not
+# prove order independence. Isolated and alternate-order real-app runs supply that separate evidence.
+# `board-meaning.test.ts` is in no tier: it
 # needs an embedding key in the app's environment, and this launcher passes environment through
 # `open`'s argv, where a secret never goes.
 # `real_app_board_control` holds two tests, each calling commands over the real IPC as the
@@ -652,7 +673,7 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # `shared` here, else `lane`. The map's xtask builds in the gate's own dir.
 GATE_BACKEND="$(env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-backend --checkout . --base "$GATE_BACKEND_COMMIT")" \
   || { echo "GATE_RESULT: FAIL (no backend decision)"; exit 1; }
-GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_terminal_paste) | binary(real_app_card_drop) | binary(real_app_card_drop_entropy) | binary(real_app_board_control) | binary(real_app_board_specs) | binary(real_app_settings_request) | binary(real_app_update_keeps_shells) | binary(real_app_every_quit_asks) | binary(real_app_exit_failure_visual) | binary(real_app_private_webkit_call) | binary(real_app_parked_frames)'
+GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_terminal_paste) | binary(real_app_card_drop) | binary(real_app_card_drop_entropy) | binary(real_app_board_control) | binary(real_app_board_specs) & not test(=real_app_board_column_readiness_passes_against_the_real_desktop) & not test(=real_app_links_pass_against_the_real_desktop) & not test(=real_app_links_show_more_passes_against_the_real_desktop) | binary(real_app_settings_request) | binary(real_app_update_keeps_shells) | binary(real_app_every_quit_asks) | binary(real_app_exit_failure_visual) | binary(real_app_private_webkit_call) | binary(real_app_parked_frames)'
 if runs real-app; then
   export HYLLA_REALAPP_SHOT_DIR="${HYLLA_REALAPP_SHOT_DIR:-$GATE_ROOT/hylla-evidence-exit-failure/$GATE_NAME}"
   step real-app-evidence mkdir -p "$HYLLA_REALAPP_SHOT_DIR"
@@ -661,9 +682,23 @@ if runs real-app; then
   # JUnit report, then re-runs only a timeout alone, twice, by its binary id and name. It is the
   # xtask the plan built in "$GATE_TARGET", so no xtask build lands in the Tauri dir.
   if [ "$GATE_BACKEND" = shared ]; then
+    GATE_REALAPP_SKIP_REPORT="$GATE_FLAKES/real-app-skipped.txt"
+    step real-app-skip-report mkdir -p "$GATE_FLAKES"
     step real-app-files env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-tier real-app --checkout . \
-      --base "$GATE_BACKEND_COMMIT" --filter "$GATE_REALAPP_FILTER" \
+      --base "$GATE_BACKEND_COMMIT" --filter "$GATE_REALAPP_FILTER" --embedded-tests "$GATE_REALAPP_EMBEDDED" --skip-report "$GATE_REALAPP_SKIP_REPORT" \
       -- "$GATE_XTASK" gate-flakes real-app --run "$GATE_FLAKES" --keep-in "$GATE_ROOT"
+    if [ ! -f "$GATE_REALAPP_SKIP_REPORT" ]; then
+      GATE_FAILURES="$GATE_FAILURES\n  FAILED: missing shared real-app skip report"
+    elif [ -s "$GATE_REALAPP_SKIP_REPORT" ]; then
+      GATE_RAN=",$GATE_RAN,"
+      GATE_RAN="${GATE_RAN/,real-app,/,real-app-shared-partial,}"
+      GATE_RAN="${GATE_RAN#,}"
+      GATE_RAN="${GATE_RAN%,}"
+      while IFS= read -r skipped; do
+        GATE_SKIPS="$GATE_SKIPS\n  $skipped"
+        GATE_REALAPP_SKIP_NOTE="$GATE_REALAPP_SKIP_NOTE [$skipped]"
+      done < "$GATE_REALAPP_SKIP_REPORT"
+    fi
   else
     step real-app-files env CARGO_TARGET_DIR="$GATE_TAURI" \
       HYLLA_REALAPP_BIN="$GATE_TAURI/debug/hylla-app" "$GATE_XTASK" gate-flakes real-app \
@@ -726,7 +761,7 @@ GATE_DONE=1
 if [ -n "$GATE_FAILURES" ]; then
   printf 'GATE_RESULT: FAIL%b\n' "$GATE_FAILURES"; false
 else
-  echo "GATE_RESULT: PASS$GATE_FLAKE_NOTE"
+  echo "GATE_RESULT: PASS$GATE_FLAKE_NOTE$GATE_REALAPP_SKIP_NOTE"
 fi
 ```
 
@@ -807,8 +842,12 @@ cache key equal to that of every job restoring it (ci.yml's test, changes and e2
 toolchain and CARGO*/RUST* env, never a workflow file, so every rust-cache step under the warm's
 shared key carries `prefix-key: v0-rust-${{ hashFiles('.github/workflows/cache-warm.yml') }}`: a
 change to the warm workflow then starts a new key on both sides (DL-716). `ci-job lint` refuses a
-step under that shared key, in any workflow, without exactly that prefix. The steps of `ci-job
-cache-warm` in `xtask/src/ci_job.rs` are not in the key. `security.yml` has its own `changes` job on the
+step under that shared key, in any workflow, without exactly that prefix. rust-cache also hashes the
+rustc of every toolchain in the rustup home, so each of those jobs installs the pin into its own
+home, `RUSTUP_HOME: /home/runner/.rustup-pinned` at job level, and the image's own `stable` never
+moves the key; `ci-job lint` refuses a job without it or a step that moves it. The warm builds the
+foundation ratchet's `-p hylla-foundation --all-features` as well, whose features differ from the
+workspace build's. The steps of `ci-job cache-warm` in `xtask/src/ci_job.rs` are not in the key. `security.yml` has its own `changes` job on the
 same map: `deps-security` runs on a pull request only when a path can change what it reads
 (`PATH_JOBS` in `xtask/src/gate_map.rs`: any `Cargo.toml`, `Cargo.lock`, `package.json`,
 `pnpm-lock.yaml` or `pnpm-workspace.yaml`, `osv-scanner.toml`, `deny.toml`, `.github/`, or a path

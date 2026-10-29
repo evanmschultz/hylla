@@ -37,6 +37,8 @@ pub mod report;
 pub mod retraction;
 pub mod router;
 pub mod runner;
+#[cfg(feature = "settings-translation")]
+pub mod settings_translation;
 pub mod skiplist;
 pub mod source;
 pub mod split;

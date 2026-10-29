@@ -1,7 +1,7 @@
-import { expect, type Page, test } from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, type Page, test } from "./protocol-capture";
 import { expectInsideScroller } from "./steady";
 
 /**

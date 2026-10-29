@@ -68,6 +68,28 @@ pub fn on_change(notify: Notifier) {
     *NOTIFY.lock().unwrap_or_else(PoisonError::into_inner) = Some(notify);
 }
 
+/// No phone and no listener, as a launch finds them.
+#[cfg(test)]
+pub(super) fn reset() {
+    present().clear();
+    *NOTIFY.lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
+
+/// Names each of these statics a launch would not find as it is now.
+#[cfg(test)]
+pub(super) fn touched(found: &mut Vec<&'static str>) {
+    if !present().is_empty() {
+        found.push("presence::PRESENT");
+    }
+    if NOTIFY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_some()
+    {
+        found.push("presence::NOTIFY");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,6 +105,7 @@ mod tests {
 
     #[test]
     fn a_connection_is_listed_while_its_guard_lives_and_every_change_is_announced() {
+        let _fresh = super::super::testing::fresh();
         let seen: Arc<Mutex<Vec<usize>>> = Arc::default();
         let into = seen.clone();
         on_change(Box::new(move |live| {
@@ -116,6 +139,7 @@ mod tests {
     /// ends with the last, not with each.
     #[test]
     fn the_app_is_kept_awake_while_any_phone_is_on_the_link() {
+        let _fresh = super::super::testing::fresh();
         let before = super::super::awake::held();
         let first = join(one(1, "iphone"));
         let one_on = super::super::awake::held();

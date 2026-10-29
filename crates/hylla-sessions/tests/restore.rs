@@ -415,6 +415,34 @@ fn an_attach_is_told_the_terminals_size() {
     assert_eq!((back.attached().cols, back.attached().rows), (101, 37));
 }
 
+/// A shell can end between a relaunch's listing and its attach, so the app
+/// splits a connection the daemon closes straight after the exit. The split
+/// must hold, and the reading half must still hear the exit.
+#[test]
+fn a_connection_the_daemon_closed_after_the_exit_still_splits_and_reads_the_exit() {
+    let dir = socket_dir();
+    let daemon = Daemon::start(&dir.path().join("s.sock"));
+    let mut client = Client::open(&daemon.socket, &shell("s"), TIMEOUT).expect("open");
+    client.send(b"exit 5\n").expect("send");
+    drop(client);
+    listed_until(&daemon.socket, "ended", |l| {
+        l.iter().any(|s| s.exited.is_some())
+    });
+    // The daemon closes as soon as it has sent the exit, racing the split, so
+    // the race is run until it has surely been lost at least once.
+    for attach in 0..50 {
+        let back = Client::attach(&daemon.socket, "s", TIMEOUT).expect("attach");
+        let mut reader = match back.into_parts() {
+            Ok(parts) => parts.reader,
+            Err(e) => panic!("attach {attach}: split: {e}"),
+        };
+        match reader.next_event() {
+            Ok(Event::Exit(exit)) => assert_eq!(exit.code, Some(5), "attach {attach}"),
+            other => panic!("attach {attach}: {other:?}"),
+        }
+    }
+}
+
 /// A terminal left open overnight prints nothing for hours; the reading half
 /// must wait that out, not report a stuck daemon after the handshake timeout.
 #[test]

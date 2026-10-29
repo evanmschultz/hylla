@@ -525,8 +525,14 @@ fn a_stall_heard_after_the_connection_was_let_go_never_attaches_it_again() {
     client.send(&[b'a'; 64 * 1024]).expect("send the paste");
     let parts = client.into_parts().expect("split");
     let mut reader = parts.reader;
-    // The daemon gives up on the paste and says so while nobody reads.
-    thread::sleep(INPUT_TIMEOUT * 2);
+    // The daemon gives up on the paste and says so while nobody reads. How
+    // long the shell's terminal takes input before it stalls differs by
+    // kernel, so the let-go waits for the word itself: one sent after the
+    // let-go never arrives, and the property would go untested.
+    let said = reader
+        .waiting(Duration::from_secs(10))
+        .expect("wait for the stall word");
+    assert!(said, "the daemon never said the paste stalled");
     parts.writer.disconnect().expect("let go");
     // The stall word was already waiting: it is heard, and refused for the
     // let-go, never read as the end of a connection that broke.

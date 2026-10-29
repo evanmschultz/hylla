@@ -123,7 +123,8 @@ const IN_BACKGROUND: &[&str] = &[
     "startup_migration.rs",
 ];
 
-/// Suites that exec the binary in a mode that never starts the event loop.
+/// Suites that name the binary but never start its event loop: they exec it
+/// in a mode that exits first, or only read its bytes.
 const HEADLESS: &[(&str, &str)] = &[
     (
         "app_gate.rs",
@@ -149,6 +150,10 @@ const HEADLESS: &[(&str, &str)] = &[
     (
         "test_process_refusal.rs",
         "a test-marked launch refuses before `tauri::Builder` with no dialog",
+    ),
+    (
+        "real_app_private_webkit_call.rs",
+        "reads the binary's bytes to find a selector; never runs it",
     ),
 ];
 

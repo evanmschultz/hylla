@@ -43,14 +43,14 @@
 #   (2026-07-20) · taiki-e/install-action v2.87.18
 #   (2026-09-22) · dtolnay/rust-toolchain: publishes no releases; master at
 #   2026-09-12 · cargo-nextest 0.9.146 (2026-09-21) · cargo-deny 0.20.2
-#   (2026-07-09) · cargo-shear 1.14.0 (2026-09-22) · Python 3.14.9 (CPython
-#   release 2026-10-21, actions/python-versions build 2026-10-21).
+#   (2026-07-09) · cargo-shear 1.14.0 (2026-09-22) · Python 3.14.10 (CPython
+#   release 2026-10-25, actions/python-versions build 2026-10-26).
 #
 # WHY Python is installed by version (DL-533): the dev tooling is Python, and the
-# runner's own python3 is whatever the image shipped that week. 3.14.9 is the
+# runner's own python3 is whatever the image shipped that week. 3.14.10 is the
 # newest stable CPython (3.15 is still a release candidate). It is younger than
 # 72h, which a named security patch allows: it is an expedited security release
-# whose bundled pip carries certifi 2026.10.19 for the emSign CA distrust. It is
+# whose ssl module distrusts the compromised eMudhra intermediate CA keys. It is
 # the version `cargo xtask ci-job lint` and `cargo xtask tool-suites` require
 # locally (`PYTHON` in xtask/src/ci_job.rs). Every job that runs Python — the
 # hook suites in `lint`, the Rust tests that start python3 in `test` — installs
@@ -122,6 +122,9 @@ jobs:
             frontend_unit: ${{ steps.select.outputs.frontend_unit }}
             e2e: ${{ steps.select.outputs.e2e }}
             test_packages: ${{ steps.select.outputs.test_packages }}
+        # The pinned toolchain's own rustup home, as cache-warm.yml's (the WHY is there).
+        env:
+            RUSTUP_HOME: /home/runner/.rustup-pinned
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -195,7 +198,7 @@ jobs:
             - name: Install Python
               uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
               with:
-                  python-version: 3.14.9
+                  python-version: 3.14.10
 
             # Duplicate crates (cargo-deny bans), every Cargo graph (DL-401).
             - name: Install cargo-deny
@@ -227,6 +230,9 @@ jobs:
         # artifacts so the next run resumes warm and finishes in single-digit
         # minutes. Do NOT lower until a warm run confirms the ~8-19min baseline.
         timeout-minutes: 90
+        # The pinned toolchain's own rustup home, as cache-warm.yml's (the WHY is there).
+        env:
+            RUSTUP_HOME: /home/runner/.rustup-pinned
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -272,7 +278,7 @@ jobs:
             - name: Install Python
               uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
               with:
-                  python-version: 3.14.9
+                  python-version: 3.14.10
 
             # BEFORE the entry point: a test that needs a server must run where
             # the server is installed. Pins live in the action, shared with
@@ -516,6 +522,9 @@ jobs:
                 shard: [1]
         # The devserver and CLI builds are cold on a pull request's first run.
         timeout-minutes: 90
+        # The pinned toolchain's own rustup home, as cache-warm.yml's (the WHY is there).
+        env:
+            RUSTUP_HOME: /home/runner/.rustup-pinned
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -547,7 +556,7 @@ jobs:
             - name: Install Python
               uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
               with:
-                  python-version: 3.14.9
+                  python-version: 3.14.10
 
             # The seed ingest is language-server first: rust-analyzer must be
             # on PATH before the devserver starts.

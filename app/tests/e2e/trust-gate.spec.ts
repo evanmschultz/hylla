@@ -1,8 +1,8 @@
 import { rmSync } from "node:fs";
-import { expect, type Page, test } from "@playwright/test";
 import { BACKEND_ADDR, backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
 import { pressOn } from "./press-on";
+import { expect, type Page, test } from "./protocol-capture";
 import { makeStandaloneRepo } from "./standalone-repo";
 
 /**

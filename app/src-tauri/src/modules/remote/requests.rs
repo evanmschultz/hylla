@@ -186,6 +186,29 @@ pub fn on_change(notify: Notifier) {
     *NOTIFY.lock().unwrap_or_else(PoisonError::into_inner) = Some(notify);
 }
 
+/// No phone waiting and no listener, as a launch finds them. `NEXT` stays:
+/// an id is only ever compared with another, never read for its value.
+#[cfg(test)]
+pub(super) fn reset() {
+    waiting_now().clear();
+    *NOTIFY.lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
+
+/// Names each of these statics a launch would not find as it is now.
+#[cfg(test)]
+pub(super) fn touched(found: &mut Vec<&'static str>) {
+    if !waiting_now().is_empty() {
+        found.push("requests::WAITING");
+    }
+    if NOTIFY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_some()
+    {
+        found.push("requests::NOTIFY");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,6 +231,7 @@ mod tests {
     /// spent, and the panel is told the list is empty in the same change.
     #[tokio::test]
     async fn one_answer_ends_every_waiting_request_and_is_announced_once() {
+        let _fresh = super::super::testing::fresh();
         let seen: Arc<Mutex<Vec<usize>>> = Arc::default();
         let into = seen.clone();
         on_change(Box::new(move |now| {
@@ -251,6 +275,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_deny_ends_the_others_too_and_an_allow_that_did_not_land_says_so() {
+        let _fresh = super::super::testing::fresh();
         let mut stranger = ask_for("iphone");
         let mut owner = ask_for("iphone");
         let denied = tokio::spawn({
@@ -284,6 +309,7 @@ mod tests {
     /// because it is not: the answer says the phone left, not that the code died.
     #[tokio::test]
     async fn an_allow_for_a_phone_that_hung_up_says_the_phone_left() {
+        let _fresh = super::super::testing::fresh();
         let gone = ask_for("iphone");
         let id = gone.id.clone();
         // Listed, then its connection drops before the answer reaches it.
