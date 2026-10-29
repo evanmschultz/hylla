@@ -1,13 +1,14 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { workWrite } from "../e2e/work-writes";
+import { settingsSet, workWrite } from "../e2e/work-writes";
 import { WebDriver } from "./webdriver";
 
 const driver = process.env.HYLLA_REALAPP_WEBDRIVER;
 const data = process.env.HYLLA_REALAPP_DATA_DIR;
 const cli = process.env.HYLLA_REALAPP_CLI;
 const shots = process.env.HYLLA_REALAPP_SHOTS;
+const ORCH = "realapp-orchestrator";
 
 for (const blank of [false, true]) {
   it.skipIf(!driver || !data || !cli)(
@@ -23,15 +24,55 @@ for (const blank of [false, true]) {
       const questionBody = blank ? title : body;
       let session: WebDriver | undefined;
       try {
-        const card = workWrite("hylla_card_create", {
-          card_id: `native-edited-question-${stamp}`,
-          author: "realapp-orchestrator",
-          column: "waiting_on_human",
-          title: `Previous native choice ${stamp}`,
-          body: "The previous native question.",
-        }) as { node_id: string };
+        settingsSet("board.recipients", { default: [ORCH] });
         const wd = await WebDriver.open(driver as string);
         session = wd;
+        const other = workWrite("hylla_card_create", {
+          card_id: `native-other-author-${stamp}`,
+          author: ORCH,
+          column: "ready",
+          title: "Another author's words",
+          body: "These words must stay.",
+          to: [],
+        }) as { node_id: string };
+        const otherBefore = await wd.invoke("hylla_kanban_card", {
+          cardId: other.node_id,
+        });
+        expect("ok" in otherBefore, JSON.stringify(otherBefore)).toBe(true);
+        const otherVersion = (
+          otherBefore as { ok: { free_card: { version: string } } }
+        ).ok.free_card.version;
+        const refused = await wd.invoke("hylla_card_edit", {
+          request: {
+            card_id: other.node_id,
+            card_version: otherVersion,
+            title: "Taken over",
+            body: "Replaced without permission",
+          },
+        });
+        expect("err" in refused, JSON.stringify(refused)).toBe(true);
+        expect(JSON.stringify(refused)).toContain("who made this card");
+        expect(
+          await wd.invoke("hylla_kanban_card", { cardId: other.node_id }),
+        ).toEqual(otherBefore);
+        const created = await wd.invoke("hylla_card_create", {
+          request: {
+            key: `native-edited-question-${stamp}`,
+            column: "ready",
+            title: `Previous native choice ${stamp}`,
+            body: "The previous native question.",
+            to: [ORCH],
+          },
+        });
+        expect("ok" in created, JSON.stringify(created)).toBe(true);
+        const card = (created as { ok: { node_id: string } }).ok;
+        // Entering the asking column through the agent route raises the real
+        // automatic question without changing who owns the card's words.
+        workWrite("hylla_card_move", {
+          card_key: card.node_id.split("/").at(-1),
+          author: ORCH,
+          column: "waiting_on_human",
+        });
         const before = await wd.invoke("hylla_kanban_board");
         expect("ok" in before, JSON.stringify(before)).toBe(true);
         const board = (
@@ -162,16 +203,41 @@ for (const blank of [false, true]) {
             }
             return true;`),
         );
-        if (shots) {
-          mkdirSync(shots, { recursive: true });
-          writeFileSync(
-            path.join(
-              shots,
-              `edited-question-native-${blank ? "blank" : "body"}.png`,
-            ),
-            await wd.screenshot(),
-          );
-        }
+        const capture = async (state: "open" | "answered") => {
+          for (const mode of ["light", "dark"]) {
+            const theme = await wd.invoke("plugin:event|emit", {
+              event: "hylla://prefs-changed",
+              payload: { key: "theme", value: mode },
+            });
+            expect("ok" in theme, JSON.stringify(theme)).toBe(true);
+            await wd.until(`the ${mode} theme fully drawn`, () =>
+              wd.run(
+                `return document.documentElement.classList.contains(arguments[0]) &&
+                !document.getAnimations().some(a => a.playState === 'running') ? true : null;`,
+                mode,
+              ),
+            );
+            if (shots) {
+              mkdirSync(shots, { recursive: true });
+              writeFileSync(
+                path.join(
+                  shots,
+                  `edited-question-native-${blank ? "blank" : "body"}-${state}-${mode}.png`,
+                ),
+                await wd.screenshot(),
+              );
+            }
+          }
+        };
+        const titleRoom = await wd.run<{
+          width: number;
+          available: number;
+          rem: number;
+        }>(`const title = document.querySelector('[data-slot="card-title"]');
+          const bar = document.querySelector('[data-testid="kanban-card-bar"]');
+          return { width: title.getBoundingClientRect().width, available: bar.getBoundingClientRect().width, rem: parseFloat(getComputedStyle(document.documentElement).fontSize) };`);
+        // Checked after the answered metadata so both layout regressions have a native oracle.
+        await capture("open");
         workWrite("hylla_question_answer", {
           question_id: original?.questions[0].id,
           author: "reviewer",
@@ -213,6 +279,76 @@ for (const blank of [false, true]) {
         expect(stored.title).toBe(title);
         expect(stored.body).toBe(questionBody);
         expect(stored.answers).toHaveLength(1);
+        await wd.until("the later card title and closed question", async () => {
+          const state = await wd.run<{ title: string; closed: boolean }>(
+            `const d = document.querySelector('[data-testid="kanban-card-detail"]');
+             return { title: d?.textContent ?? '', closed: !!d?.querySelector('[data-question-open="false"]') };`,
+          );
+          return state.title.includes(`Later native choice ${stamp}`) &&
+            state.closed
+            ? true
+            : null;
+        });
+        const question = `[data-question-id="${original?.questions[0].id}"]`;
+        const expand = await wd.find(
+          `${question} button[aria-expanded="false"][aria-controls]`,
+        );
+        if (expand !== null) await wd.click(expand);
+        await wd.until(
+          "the pre-answer question and its reply visible",
+          async () => {
+            const state = await wd.run<{ text: string; answerForm: boolean }>(
+              `const q = document.querySelector(arguments[0]);
+             return { text: q?.innerText ?? '', answerForm: !!document.querySelector('[data-testid="kanban-answer-form"]') };`,
+              question,
+            );
+            return state.text.includes(title) &&
+              state.text.includes(questionBody) &&
+              state.text.includes("Yes to the original choice.") &&
+              !state.answerForm
+              ? true
+              : null;
+          },
+        );
+        const metadata = await wd.run<{
+          width: number;
+          available: number;
+          rem: number;
+        }>(
+          `const by = document.querySelector(arguments[0] + ' [data-entry-by]');
+          const parent = by.parentElement;
+          const style = getComputedStyle(parent);
+          const available = parent.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+          return { width: by.getBoundingClientRect().width, available, rem: parseFloat(getComputedStyle(document.documentElement).fontSize) };`,
+          question,
+        );
+        expect(metadata.width).toBeGreaterThanOrEqual(
+          Math.min(12 * metadata.rem, metadata.available) - 1,
+        );
+        expect(titleRoom.width).toBeGreaterThanOrEqual(
+          Math.min(
+            12 * titleRoom.rem,
+            titleRoom.available - 3.5 * titleRoom.rem,
+          ) - 1,
+        );
+        await wd.run(
+          `const q = document.querySelector(arguments[0]);
+          const reply = [...q.querySelectorAll('[data-entry-id]')].find(e => e.innerText.includes('Yes to the original choice.'));
+          reply.scrollIntoView({ block: 'center' });`,
+          question,
+        );
+        await wd.until("the actual reply inside the visible thread", () =>
+          wd.run(
+            `const q = document.querySelector(arguments[0]);
+          const reply = [...q.querySelectorAll('[data-entry-id]')].find(e => e.innerText.includes('Yes to the original choice.'));
+          const text = [...reply.querySelectorAll('*')].find(e => e.children.length === 0 && e.textContent === 'Yes to the original choice.');
+          const r = text?.getBoundingClientRect();
+          const t = document.querySelector('[data-testid="kanban-card-body"]').getBoundingClientRect();
+          return r && r.height > 0 && r.top >= t.top && r.bottom <= t.bottom ? true : null;`,
+            question,
+          ),
+        );
+        await capture("answered");
       } finally {
         if (previousWork === undefined) delete process.env.HYLLA_WORK_DB;
         else process.env.HYLLA_WORK_DB = previousWork;

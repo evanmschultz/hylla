@@ -330,7 +330,7 @@ function EntryHead({
       >
         <p
           data-entry-by=""
-          className="min-w-0 flex-[1_1_3rem] text-small wrap-anywhere text-muted-foreground"
+          className="min-w-[min(12rem,100%)] flex-[1_1_12rem] text-small wrap-anywhere text-muted-foreground"
         >
           {children}
         </p>
@@ -356,7 +356,7 @@ function EntryHead({
           or the controls take the next line. */}
       <p
         data-entry-by=""
-        className="min-w-0 flex-[1_1_3rem] text-small wrap-anywhere text-muted-foreground"
+        className="min-w-[min(12rem,100%)] flex-[1_1_12rem] text-small wrap-anywhere text-muted-foreground"
       >
         {children}
       </p>
@@ -3826,14 +3826,8 @@ export function KanbanCardDetail({
 
   if (card === null) return null;
   const title = isBoardCard(card) ? card.title : card.step_key;
-  // The bar's title: one line cut short until it is pressed, then whole
-  // (DL-607 item 1). The press is the title itself; the bar draws no arrow.
-  // Its room: on a narrow bar whatever the controls leave, so the one ⋯
-  // stays on its row; on a wide one at least 12rem, so the view's controls
-  // take the line under it before they squeeze the title to a word; pressed,
-  // as wide as its words, at least 12rem or the row beside back, so a long
-  // title takes the row and the controls the line under it, and a short one
-  // keeps them beside it.
+  // The title needs readable room even in a narrow pane. Controls can wrap
+  // below it; opening the title reveals its full words.
   const cardTitle = (
     <h2
       id={titleId}
@@ -3843,7 +3837,7 @@ export function KanbanCardDetail({
       // (the one place a card's title leaves its role).
       className={`text-foreground ${
         head.hidden
-          ? "min-w-0 flex-[1_1_0] truncate text-body @min-[40rem]/cardbar:flex-[1_1_min(12rem,calc(100%-3.5rem))]"
+          ? "min-w-[min(12rem,calc(100%-3.5rem))] flex-[1_1_min(12rem,calc(100%-3.5rem))] truncate text-body"
           : "max-w-[calc(100%-3.5rem)] min-w-[min(12rem,calc(100%-3.5rem))] flex-[1_1_auto] text-panel break-words"
       }`}
     >
