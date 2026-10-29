@@ -2913,10 +2913,10 @@ def port_listener(port, refused=DeclareRefused):
 
 def held_settings(pid, refused=DeclareRefused):
     """Every settings.db file (and its SQLite siblings) `pid` holds open, as lsof names them. An
-    answer that is not lsof's `-Fn` record of `pid` (`lanetest.fn_record_failure`) is refused:
+    answer that is not lsof's `-Ffn` record of `pid` (`lanetest.fn_record_failure`) is refused:
     read as "holds none" or as another process's files, it would judge the wrong app."""
     what = f"which files pid {pid} holds"
-    result = _lsof([lanetest.LSOF, "-nP", "-a", "-p", str(pid), "-Fn"], what, refused)
+    result = _lsof([lanetest.LSOF, "-nP", "-a", "-p", str(pid), "-Ffn"], what, refused)
     why = lanetest.fn_record_failure(result.stdout, pid)
     if why:
         raise refused(f"cannot say {what}: {lanetest.LSOF}: {why}")

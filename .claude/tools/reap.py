@@ -275,7 +275,7 @@ VOLUME_METADATA = frozenset({".DS_Store", ".Spotlight-V100", ".fseventsd", ".Tra
 FORBIDDEN_ROOTS = ("/", "/Users", "/Volumes")
 REGISTRY_NAME = "cas-reap-live.json"
 WORKTREES_LOCK = "cas-worktrees.lock"
-# Printable ASCII minus `\` and `^`: exactly the paths lsof -Fn prints as themselves.
+# Printable ASCII minus `\` and `^`: exactly the paths lsof -Ffn prints as themselves.
 _LSOF_VERBATIM = re.compile(r"^[\x20-\x5b\x5d\x5f-\x7e]*$")
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
 _MUT_COPY = re.compile(r"^mut(\d+)-(.+)$")
@@ -1373,11 +1373,11 @@ def live_rm(unit, path=None):
 
 
 def lsof_snapshot():
-    """One `lsof -Fn` listing of every open path and cwd, or None when it cannot be taken or is
+    """One `lsof -Ffn` listing of every open path and cwd, or None when it cannot be taken or is
     not lsof's whole listing (`lanetest.listing_failure`): read as one, garbage or a cut listing
     hides a holder, and a dir in use is deleted. None keeps everything."""
     import lanetest  # lanetest imports this module; read on use
-    r, why = lanetest.lsof_run([lanetest.LSOF, "-n", "-P", "-w", "-Fn"], timeout=600)
+    r, why = lanetest.lsof_run([lanetest.LSOF, "-n", "-P", "-w", "-Ffn"], timeout=600)
     if why or lanetest.listing_failure(r, "n"):
         return None
     return r.stdout
@@ -1386,7 +1386,7 @@ def lsof_snapshot():
 def _held_paths(text, root_real):
     """Every path under `root_real` a process holds, plus its ancestors; None when unusable.
 
-    Text that is not lsof's `-Fn` listing of every open file (`lanetest.listing_text_failure`),
+    Text that is not lsof's `-Ffn` listing of every open file (`lanetest.listing_text_failure`),
     whoever passes it, is a failed snapshot: lsof always sees at least the caller, so an empty one
     proves the listing broke, and a reader that skips lines it does not know reads garbage as
     "nothing open there", so a dir in use is deleted.
