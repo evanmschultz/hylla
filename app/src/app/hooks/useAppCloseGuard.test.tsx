@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import type { UnsavedDraft } from "@/features/kanban/boardDraft";
 import type { Tab } from "@/modules/tabs";
 import {
   clearLayoutRowIpc,
@@ -8,6 +9,7 @@ import {
 } from "@/modules/workbench/layoutIpc.test-support";
 import {
   chooseView,
+  flushWorkbench,
   initWorkbench,
   seedChosen,
   seedSidebar,
@@ -85,8 +87,13 @@ function desktop(ending: () => Promise<number>) {
       told.push("ready");
     },
     endingTerminals: ending,
-    flushDrafts: vi.fn(async () => {}),
-    draftSaveWithinMs: 50,
+    // The real store's write, over the layout row's IPC the test holds.
+    flushLayout: () => flushWorkbench({ reportError: "caller" }),
+    flushDrafts: vi.fn(async (): Promise<UnsavedDraft[]> => []),
+    unsavedDrafts: vi.fn((): UnsavedDraft[] => []),
+    // Long enough that a write the test holds is never cut off by the bound;
+    // the tests of the bound shorten it.
+    saveWithinMs: 60_000,
     quit: vi.fn(async () => {
       told.push("quit");
     }),
@@ -357,10 +364,12 @@ describe("useAppCloseGuard", () => {
     expect(result.current.pendingAppClose?.dirtyEditors).toBe(1);
   });
 
-  it("keeps a failed save's question open for retry or Cancel", async () => {
+  it("says a failed layout save, and Quit then quits with no second wait", async () => {
     const toastError = vi.spyOn(toast, "error");
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const ipc = await layout();
-    ipc.failSet = "disk full";
+    // As a settings.db the app can no longer write answers every write.
+    ipc.failSet = "attempt to write a readonly database";
     const { client, asks, told } = desktop(async () => 0);
     const { result } = renderHook(() =>
       useAppCloseGuard({ current: [] }, { client }),
@@ -370,33 +379,95 @@ describe("useAppCloseGuard", () => {
     await act(async () => result.current.confirmAppClose());
     expect(client.quit).not.toHaveBeenCalled();
     expect(result.current.pendingAppClose).not.toBeNull();
-    expect(result.current.appCloseError).toContain("disk full");
+    expect(result.current.appCloseNotSaved).toEqual({
+      layout: expect.stringContaining("attempt to write a readonly database"),
+      drafts: [],
+    });
+    expect(result.current.appCloseError).toBeNull();
+    expect(result.current.appCloseSaving).toBe(false);
+    expect(error).toHaveBeenCalledWith(
+      "quit: not saved:",
+      expect.stringContaining("readonly database"),
+    );
     expect(toastError).not.toHaveBeenCalled();
+    // Told, the person's Quit quits: the store is not asked again.
+    const writes = recordLayoutWrites();
+    await act(async () => result.current.confirmAppClose());
+    expect(writes()).toHaveLength(0);
+    expect(client.quit).toHaveBeenCalledTimes(1);
+    expect(result.current.pendingAppClose).toBeNull();
+
+    // A new question starts with nothing told; Cancel forgets what was.
+    await act(async () => asks.quit());
+    expect(result.current.appCloseNotSaved).toBeNull();
+    await act(async () => result.current.confirmAppClose());
+    expect(result.current.appCloseNotSaved).not.toBeNull();
+    act(() => result.current.cancelAppClose());
+    expect(result.current.pendingAppClose).toBeNull();
+    expect(result.current.appCloseNotSaved).toBeNull();
+    expect(told.filter((entry) => entry === "cancelled")).toHaveLength(1);
+    // Asked again after Cancel, Quit saves again, and a store back quits.
     ipc.failSet = null;
-    const retry = deferredLayoutWrite();
-    ipc.waitSet = retry.promise;
+    await act(async () => asks.quit());
+    await act(async () => result.current.confirmAppClose());
+    expect(writes()).toHaveLength(2);
+    expect(ipc.row?.chosen.primary).toBe("terminals");
+    expect(client.quit).toHaveBeenCalledTimes(2);
+  });
+
+  it("a question is never shown saving before its Quit, Cancel mid-save included", async () => {
+    const { client, asks } = desktop(async () => 0);
+    vi.mocked(client.flushDrafts).mockImplementationOnce(
+      () => new Promise<UnsavedDraft[]>(() => {}),
+    );
+    const { result } = renderHook(() =>
+      useAppCloseGuard({ current: [] }, { client }),
+    );
+    await settle();
+    await act(async () => asks.quit());
+    expect(result.current.appCloseSaving).toBe(false);
+    act(() => {
+      void result.current.confirmAppClose();
+    });
+    expect(result.current.appCloseSaving).toBe(true);
+    act(() => result.current.cancelAppClose());
+    await act(async () => asks.quit());
+    expect(result.current.appCloseSaving).toBe(false);
+    expect(client.quit).not.toHaveBeenCalled();
+  });
+
+  it("stops waiting for a layout write that never ends, and says so", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const ipc = await layout();
+    // Never answered while the quit waits; let go at the end, as the store's
+    // writes queue behind it for the next test.
+    const stuck = deferredLayoutWrite();
+    ipc.waitSet = stuck.promise;
+    const { client, asks } = desktop(async () => 0);
+    client.saveWithinMs = 50;
+    const { result } = renderHook(() =>
+      useAppCloseGuard({ current: [] }, { client }),
+    );
+    await settle();
+    await act(async () => asks.quit());
     let done!: Promise<void>;
     act(() => {
       done = result.current.confirmAppClose();
     });
-    expect(result.current.appCloseError).toBeNull();
-    await settle();
+    expect(result.current.appCloseSaving).toBe(true);
+    await act(() => done);
     expect(client.quit).not.toHaveBeenCalled();
-    expect(result.current.pendingAppClose).not.toBeNull();
-    await act(async () => {
-      retry.resolve();
-      await done;
+    expect(result.current.appCloseSaving).toBe(false);
+    expect(result.current.appCloseNotSaved).toEqual({
+      layout: "No answer within 0.05 s.",
+      drafts: [],
     });
-    expect(ipc.row?.chosen.primary).toBe("terminals");
-    expect(client.quit).toHaveBeenCalledTimes(1);
-    await act(async () => asks.quit());
-    expect(result.current.appCloseError).toBeNull();
-    ipc.failSet = "disk full";
     await act(async () => result.current.confirmAppClose());
-    act(() => result.current.cancelAppClose());
-    expect(result.current.pendingAppClose).toBeNull();
-    expect(told.filter((entry) => entry === "cancelled")).toHaveLength(1);
-    expect(result.current.appCloseError).toBeNull();
+    expect(client.quit).toHaveBeenCalledOnce();
+    await act(async () => {
+      stuck.resolve();
+      await stuck.promise;
+    });
   });
 
   it.each([
@@ -497,11 +568,10 @@ describe("useAppCloseGuard", () => {
     let saved!: () => void;
     vi.mocked(client.flushDrafts).mockImplementationOnce(
       () =>
-        new Promise<void>((r) => {
-          saved = r;
+        new Promise<UnsavedDraft[]>((r) => {
+          saved = () => r([]);
         }),
     );
-    client.draftSaveWithinMs = 60_000;
     const { result } = renderHook(() =>
       useAppCloseGuard({ current: [] }, { client }),
     );
@@ -514,30 +584,78 @@ describe("useAppCloseGuard", () => {
     await settle();
     expect(client.flushDrafts).toHaveBeenCalledOnce();
     expect(client.quit).not.toHaveBeenCalled();
+    expect(result.current.appCloseSaving).toBe(true);
     await act(async () => {
       saved();
       await done;
     });
     expect(client.quit).toHaveBeenCalledOnce();
     expect(result.current.appCloseError).toBeNull();
+    expect(result.current.appCloseNotSaved).toBeNull();
   });
 
-  it("quits past the bound when the board never answers, and says so", async () => {
+  const LEFT: UnsavedDraft = {
+    id: "hylla.work@main/card/plan|",
+    what: "Your comment on “Plan”",
+    why: "The board had not answered its save.",
+  };
+
+  it("past the bound, says which drafts the board does not hold, then Quit quits", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const { client, asks } = desktop(async () => 0);
+    client.saveWithinMs = 50;
     vi.mocked(client.flushDrafts).mockImplementationOnce(
-      () => new Promise<void>(() => {}),
+      () => new Promise<UnsavedDraft[]>(() => {}),
     );
+    vi.mocked(client.unsavedDrafts).mockReturnValue([LEFT]);
     const { result } = renderHook(() =>
       useAppCloseGuard({ current: [] }, { client }),
     );
     await settle();
     await act(async () => asks.quit());
     await act(async () => result.current.confirmAppClose());
-    expect(client.quit).toHaveBeenCalledOnce();
+    expect(client.quit).not.toHaveBeenCalled();
+    expect(result.current.appCloseNotSaved).toEqual({
+      layout: null,
+      drafts: [LEFT],
+    });
     expect(error).toHaveBeenCalledExactlyOnceWith(
-      expect.stringContaining("drafts did not reach the board within 50 ms"),
+      "quit: not saved:",
+      expect.stringContaining("had not answered its save"),
     );
+    // The second Quit waits for nothing: the bound is never paid twice.
+    await act(async () => result.current.confirmAppClose());
+    expect(client.flushDrafts).toHaveBeenCalledOnce();
+    expect(client.quit).toHaveBeenCalledOnce();
+  });
+
+  it("says the drafts a flush that ended could not save, and never quits on them unasked", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { client, asks } = desktop(async () => 0);
+    vi.mocked(client.flushDrafts).mockResolvedValueOnce([LEFT]);
+    const { result } = renderHook(() =>
+      useAppCloseGuard({ current: [] }, { client }),
+    );
+    await settle();
+    await act(async () => asks.quit());
+    await act(async () => result.current.confirmAppClose());
+    expect(client.quit).not.toHaveBeenCalled();
+    expect(result.current.appCloseNotSaved?.drafts).toEqual([LEFT]);
+  });
+
+  it("a flush that throws is said as what the boxes hold, not as a quit failure", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { client, asks } = desktop(async () => 0);
+    vi.mocked(client.flushDrafts).mockRejectedValueOnce(new Error("boom"));
+    vi.mocked(client.unsavedDrafts).mockReturnValue([LEFT]);
+    const { result } = renderHook(() =>
+      useAppCloseGuard({ current: [] }, { client }),
+    );
+    await settle();
+    await act(async () => asks.quit());
+    await act(async () => result.current.confirmAppClose());
+    expect(result.current.appCloseError).toBeNull();
+    expect(result.current.appCloseNotSaved?.drafts).toEqual([LEFT]);
   });
 
   it("shows a native quit failure and clears it for a new question", async () => {

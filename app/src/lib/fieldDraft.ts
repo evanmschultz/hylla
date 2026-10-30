@@ -7,9 +7,11 @@ import { toast } from "sonner";
  * dropped link and a relaunch all leave it where it was.
  *
  * Kept in this device's `localStorage`, as the editor's unsaved buffers are
- * (`modules/editor/lib/drafts.ts`). A write there is done when the call
- * returns, so a field can save on every key and nothing waits to be flushed
- * when iOS kills the app. It is the user's own typed text, in the clear, on
+ * (`modules/editor/lib/drafts.ts`). A write there is in the page's store when
+ * the call returns, so a field can save on every key with nothing of its own
+ * to flush. The web view puts it on disk in its own time, so a returned write
+ * is no proof the text outlives an app ended at once: nothing here may say
+ * it does. It is the user's own typed text, in the clear, on
  * the device it was typed on; a field that takes a secret must not use this.
  */
 const PREFIX = "hylla:field-draft:";

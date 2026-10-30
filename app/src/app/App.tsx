@@ -926,7 +926,14 @@ export default function App() {
     handlePathDeleted,
   } = useTabCloseGuards({ tabs, disposeTab });
 
-  const { pendingAppClose, appCloseError, confirmAppClose, cancelAppClose } =
+  const {
+    pendingAppClose,
+    appCloseError,
+    appCloseSaving,
+    appCloseNotSaved,
+    confirmAppClose,
+    cancelAppClose,
+  } =
     // The phone has no quit to ask about: iOS ends the app without asking.
     useAppCloseGuard(tabsRef, { enabled: !isPhoneBuild() });
 
@@ -2297,6 +2304,8 @@ export default function App() {
             onConfirmDeleteClose={confirmDeleteClose}
             pendingAppClose={pendingAppClose}
             appCloseError={appCloseError}
+            appCloseSaving={appCloseSaving}
+            appCloseNotSaved={appCloseNotSaved}
             onCancelAppClose={cancelAppClose}
             onConfirmAppClose={confirmAppClose}
           />

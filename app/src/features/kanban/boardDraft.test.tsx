@@ -18,6 +18,8 @@ import {
   type BoardDraft,
   DraftConflict,
   flushBoardDrafts,
+  type UnsavedDraft,
+  unsavedBoardDrafts,
   useBoardDraft,
 } from "./boardDraft";
 import { DraftBoard } from "./boardDraft.test-support";
@@ -588,6 +590,101 @@ describe("a comment draft on the board (DL-738)", () => {
     (release as unknown as () => void)();
     await act(() => flushing);
     expect(board.read(TARGET)?.text).toBe("First words, then more");
+  });
+
+  it("a quit's flush says nothing is left once the board holds the words", async () => {
+    const { board, d } = setUp();
+    render(<Box client={d.client} />);
+    await waitFor(() => expect(d.calls("hylla_draft_get")).toHaveLength(1));
+    fireEvent.change(box(), { target: { value: "Words to keep" } });
+    let left!: UnsavedDraft[];
+    await act(async () => {
+      left = await flushBoardDrafts();
+    });
+    expect(left).toEqual([]);
+    expect(board.read(TARGET)?.text).toBe("Words to keep");
+    expect(unsavedBoardDrafts()).toEqual([]);
+  });
+
+  it("a quit's flush on a board that cannot be reached names the box and why, and the words stay here", async () => {
+    const { board, d } = setUp();
+    render(<Box client={d.client} />);
+    await waitFor(() => expect(d.calls("hylla_draft_get")).toHaveLength(1));
+    board.away = true;
+    fireEvent.change(box(), { target: { value: "Typed with the board away" } });
+    let left!: UnsavedDraft[];
+    await act(async () => {
+      left = await flushBoardDrafts();
+    });
+    expect(left).toEqual([
+      {
+        id: `${TARGET.card_id}|`,
+        what: "A draft",
+        // The client's own words for the failure follow the colon.
+        why: expect.stringMatching(/^The board did not take it: \S/),
+      },
+    ]);
+    expect(board.read(TARGET)).toBeUndefined();
+    expect(typed()).toBe("Typed with the board away");
+    // Each round tried once: an unreachable board costs no long wait.
+    expect(d.calls("hylla_draft_save")).toHaveLength(3);
+  });
+
+  it("a quit's flush never writes over another device's newer draft, and says so", async () => {
+    const { board, d } = setUp();
+    render(<Box client={d.client} />);
+    await waitFor(() => expect(d.calls("hylla_draft_get")).toHaveLength(1));
+    fireEvent.change(box(), { target: { value: "First words" } });
+    await waitFor(() => expect(board.read(TARGET)?.text).toBe("First words"));
+    // The other device writes on, and this one types before it hears.
+    board.put(TARGET, "The other device's newer words");
+    fireEvent.change(box(), { target: { value: "First words, then mine" } });
+    let left!: UnsavedDraft[];
+    await act(async () => {
+      left = await flushBoardDrafts();
+    });
+    expect(board.read(TARGET)?.text).toBe("The other device's newer words");
+    expect(typed()).toBe("First words, then mine");
+    expect(left).toEqual([
+      {
+        id: `${TARGET.card_id}|`,
+        what: "A draft",
+        why: "It changed on another device. The board keeps the other device's text; yours was not written over it.",
+      },
+    ]);
+  });
+
+  it("a save whose answer never comes is named as unanswered, read at any moment", async () => {
+    const board = new DraftBoard();
+    const answers = board.answers();
+    const d = desktop({
+      ...answers,
+      hylla_draft_save: () => new Promise(() => {}),
+    });
+    render(<Box client={d.client} />);
+    await waitFor(() => expect(d.calls("hylla_draft_get")).toHaveLength(1));
+    fireEvent.change(box(), { target: { value: "Its answer is lost" } });
+    let ended = false;
+    void flushBoardDrafts().then(() => {
+      ended = true;
+    });
+    await waitFor(() => expect(d.calls("hylla_draft_save")).toHaveLength(1));
+    await act(() => new Promise((r) => setTimeout(r, 0)));
+    expect(ended).toBe(false);
+    expect(unsavedBoardDrafts()).toEqual([
+      {
+        id: `${TARGET.card_id}|`,
+        what: "A draft",
+        why: "The board had not answered its save.",
+      },
+    ]);
+  });
+
+  it("a box that keeps nothing on the board, or holds no words, is never named", async () => {
+    const { d } = setUp();
+    render(<Box client={d.client} target={null as unknown as DraftTarget} />);
+    fireEvent.change(box(), { target: { value: "Only on this device" } });
+    expect(unsavedBoardDrafts()).toEqual([]);
   });
 
   it("says in plain words when the card was deleted, keeps the text, and stops trying", async () => {

@@ -1,4 +1,8 @@
-import type { AppCloseBlocker, QuitReason } from "@/app/hooks/useAppCloseGuard";
+import type {
+  AppCloseBlocker,
+  NotSaved,
+  QuitReason,
+} from "@/app/hooks/useAppCloseGuard";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -28,6 +32,10 @@ type Props = {
   onConfirmDeleteClose: () => void;
   pendingAppClose: AppCloseBlocker | null;
   appCloseError: string | null;
+  /** Quit was pressed, and the app is saving before it quits. */
+  appCloseSaving: boolean;
+  /** What the last Quit could not save; Quit then quits at once. */
+  appCloseNotSaved: NotSaved | null;
   onCancelAppClose: () => void;
   onConfirmAppClose: () => void;
 };
@@ -80,6 +88,43 @@ export function appCloseLines(blocker: AppCloseBlocker): string[] {
   return lines;
 }
 
+/**
+ * What a Quit could not save, each thing on its own line with why. Words not
+ * on the board are said to be on this device only, and no more: a store that
+ * took them is not proof they outlive the quit.
+ */
+export function QuitNotSaved({ notSaved }: { notSaved: NotSaved }) {
+  const { layout, drafts } = notSaved;
+  return (
+    <div
+      role="alert"
+      data-tone="error"
+      data-testid="quit-not-saved"
+      className="flex min-w-0 flex-col gap-2 break-words text-body"
+    >
+      <p>Hylla did not quit yet. This was not saved:</p>
+      <ul className="flex list-disc flex-col gap-1 pl-5">
+        {drafts.map((d) => (
+          <li key={d.id}>
+            <span className="font-bold">{d.what}.</span> {d.why}
+          </li>
+        ))}
+        {layout !== null && (
+          <li>
+            <span className="font-bold">The window layout.</span> {layout}
+          </li>
+        )}
+      </ul>
+      {drafts.length > 0 && (
+        <p>
+          These words are only on this device, and Hylla cannot promise they are
+          still here after it quits. To keep them, choose Cancel and copy them.
+        </p>
+      )}
+    </div>
+  );
+}
+
 /** Confirmation dialogs for closing dirty editors and terminals with live processes. */
 export function CloseDialogs({
   tabs,
@@ -95,6 +140,8 @@ export function CloseDialogs({
   onConfirmDeleteClose,
   pendingAppClose,
   appCloseError,
+  appCloseSaving,
+  appCloseNotSaved,
   onCancelAppClose,
   onConfirmAppClose,
 }: Props) {
@@ -234,16 +281,35 @@ export function CloseDialogs({
               </div>
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {appCloseNotSaved !== null && (
+            <QuitNotSaved notSaved={appCloseNotSaved} />
+          )}
           {appCloseError !== null && (
             <p role="alert" data-tone="error" className="break-words text-body">
               Hylla did not quit. {appCloseError}
             </p>
           )}
+          {/* Said as it happens: the wait is bounded, but a person pressing
+              Quit sees nothing close for that long. */}
+          <p
+            role="status"
+            className="text-small text-muted-foreground empty:hidden"
+          >
+            {appCloseSaving ? "Saving before Hylla quits…" : ""}
+          </p>
           <AlertDialogFooter>
             <AlertDialogCancel data-ask-cancel="" onClick={onCancelAppClose}>
               Cancel
             </AlertDialogCancel>
-            <Button onClick={onConfirmAppClose}>Quit</Button>
+            {/* Never disabled: a disabled button drops the keyboard's focus
+                out of the question. A press while saving changes nothing. */}
+            <Button aria-disabled={appCloseSaving} onClick={onConfirmAppClose}>
+              {appCloseSaving
+                ? "Saving…"
+                : appCloseNotSaved !== null
+                  ? "Quit anyway"
+                  : "Quit"}
+            </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

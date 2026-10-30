@@ -632,8 +632,11 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # `real_app_board_specs` runs `app/tests/real-app/{board,board-send,compose,links,atpicker,board-control}.test.ts`, each on an
 # app of its own, one after another, then `links-relaunch-{before,after}.test.ts` on one app that
 # quits and relaunches under the same identity and data, then `quit-flush-{before,after}.test.ts`
-# the same way, four times: a localStorage key and a comment draft's board copy written just before
-# an answered quit, each with a control quitting 3 s later; the board specs' orchestrator writes through `hylla serve` on
+# the same way, nine times: a localStorage key and a comment draft's board copy written just before
+# an answered quit, each with a control quitting 3 s later; a burst of localStorage writes; and a
+# draft the board cannot take (unreachable, its answer lost, another device's newer draft, the data
+# folder moved away), where "Quit Hylla?" must say what it did not save before "Quit anyway" ends
+# the app; the board specs' orchestrator writes through `hylla serve` on
 # that app's data dir, with the app binary as the CLI. The gate excludes the standalone full-links,
 # Show N more and newest-first entries: the six-spec loop already runs their cases. Their standalone
 # entry points remain available for diagnosis and stay in nextest's painting-window group.
@@ -656,7 +659,8 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # Quit to end the app with the terminal service and its shell still running; Cmd-Q with the main
 # window minimised behind Settings must bring it back in front to ask, the app never made active.
 # `real_app_exit_failure_visual` holds layout writes at a page-local IPC fault, then rejects them:
-# quit and update must show an inline alert and keep keyboard Cancel or Not now usable. It writes
+# quit and update must show an inline alert and keep keyboard Cancel or Not now usable; a quit whose
+# layout write never answers says so after its bound, and keyboard "Quit anyway" ends the app. It writes
 # screenshots and axe results under HYLLA_REALAPP_SHOT_DIR for review.
 # `real_app_settings_request` asks for a settings change through `hylla serve`, quits the app
 # through its own exit, relaunches it and approves in the UI: the change applies exactly once.

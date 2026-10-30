@@ -813,6 +813,7 @@ function AnswerForm({
     // A closed question's reply is kept to copy, never sent: not the board's.
     target: closed ? null : target,
     key: answerDraftKey(cardId, question.id),
+    label: `Your answer on “${cardTitle}”`,
     text,
     setText,
     to,
@@ -1821,6 +1822,7 @@ function CommentForm({
     client,
     target,
     key: commentDraftKey(cardId),
+    label: `Your comment on “${cardTitle}”`,
     text,
     setText,
     to,

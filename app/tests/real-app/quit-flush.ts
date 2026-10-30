@@ -1,3 +1,4 @@
+import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { CLI, DATA, WEBDRIVER } from "./links-relaunch";
@@ -5,8 +6,9 @@ import type { WebDriver } from "./webdriver";
 
 /**
  * WHAT THE PAGE KEPT JUST BEFORE AN ANSWERED QUIT IS THERE AFTER A RELAUNCH,
- * on the real desktop app. Two specs on one data dir, home and bundle id
- * (`quit_flush` in `src-tauri/tests/real_app_board_specs.rs`):
+ * AND WHAT IT COULD NOT KEEP IS SAID BEFORE IT QUITS, on the real desktop
+ * app. Two specs on one data dir, home and bundle id (`quit_flush` in
+ * `src-tauri/tests/real_app_board_specs.rs`):
  *
  *   quit-flush-before.test.ts  writes, then quits
  *                              `HYLLA_REALAPP_QUIT_FLUSH_WAIT_MS` after the
@@ -16,13 +18,27 @@ import type { WebDriver } from "./webdriver";
  *
  * `HYLLA_REALAPP_QUIT_FLUSH_MODE` says what is written:
  *
- *   storage  one localStorage key, nothing else, then `app_quit`, the exit
- *            the page's answered Quit takes
- *   board    words typed into a comment box, whose board copy follows the
- *            typing only once it rests, then a quit answered in
- *            "Quit Hylla?" as a person answers it; read back from the board
- *            before the box opens, so the relaunched box's own save cannot
- *            hide a loss
+ *   storage   one localStorage key, nothing else, then `app_quit`, the exit
+ *             the page's answered Quit takes
+ *   burst     many localStorage writes in a row, the last just before
+ *             `app_quit`
+ *   board     words typed into a comment box, whose board copy follows the
+ *             typing only once it rests, then a quit answered in
+ *             "Quit Hylla?" as a person answers it; read back from the board
+ *             before the box opens, so the relaunched box's own save cannot
+ *             hide a loss
+ *
+ * and, as `board` but with the board unable to take the last words, so
+ * "Quit Hylla?" must say what it did not save, then quit on "Quit anyway":
+ *
+ *   offline   every draft save the page sends fails, as a board it cannot
+ *             reach does
+ *   lost      the save reaches the board, which takes it, and its answer
+ *             never comes back to the page
+ *   newer     another device saved newer words first: they must stay
+ *   readonly  the data folder is moved away while the app runs, as on the
+ *             developer's own machine, so every write to its databases
+ *             fails; moved back before "Quit anyway"
  */
 
 export const PHASE = process.env.HYLLA_REALAPP_QUIT_FLUSH;
@@ -31,6 +47,12 @@ export const MODE = process.env.HYLLA_REALAPP_QUIT_FLUSH_MODE;
 export const WAIT_MS = Number(
   process.env.HYLLA_REALAPP_QUIT_FLUSH_WAIT_MS ?? "0",
 );
+const SHOTS = process.env.HYLLA_REALAPP_SHOTS;
+
+/** The modes whose last words the board cannot take before the quit. */
+export const REFUSED = ["offline", "lost", "newer", "readonly"] as const;
+export type Refused = (typeof REFUSED)[number];
+const MODES = ["storage", "burst", "board", ...REFUSED];
 
 export function declaredFor(phase: "before" | "after"): boolean {
   return (
@@ -38,7 +60,7 @@ export function declaredFor(phase: "before" | "after"): boolean {
     DATA !== undefined &&
     CLI !== undefined &&
     FILE !== undefined &&
-    (MODE === "storage" || MODE === "board") &&
+    MODES.includes(MODE ?? "") &&
     PHASE === phase
   );
 }
@@ -46,11 +68,16 @@ export function declaredFor(phase: "before" | "after"): boolean {
 /** What the first phase wrote, for the second to find. */
 export type Made =
   | { mode: "storage"; key: string; value: string; quitAt: number }
+  | { mode: "burst"; prefix: string; count: number; quitAt: number }
   | {
-      mode: "board";
+      mode: "board" | Refused;
       host: string;
       first: string;
       last: string;
+      /** What another device saved, for `newer`. */
+      other?: string;
+      /** What "Quit Hylla?" said it did not save. */
+      said?: string;
       quitAt: number;
     };
 
@@ -60,6 +87,8 @@ const NATIVE_REPORT = path.join(
   `hylla-quit-flush-native-${process.pid}.json`,
 );
 const QUIT_BUTTON = `[...document.querySelectorAll('[role="alertdialog"] button')].find((b) => b.textContent.trim() === "Quit")`;
+const QUIT_ANYWAY = `[...document.querySelectorAll('[role="alertdialog"] button')].find((b) => b.textContent.trim() === "Quit anyway")`;
+export const NOT_SAVED = '[data-testid="quit-not-saved"]';
 
 /**
  * Starts a quit as a person does, the menu's Quit through AppKit, and waits
@@ -97,6 +126,101 @@ export async function answerQuit(
 }
 
 /**
+ * Runs `edit` in the page, then saves `text` as `host`'s draft over `base`
+ * as another of the person's devices does, straight to the desktop, then
+ * presses Quit: the box holds words typed here that the board has not seen,
+ * over a version the other device already wrote on.
+ */
+export async function answerQuitAfterAnotherDevice(
+  wd: WebDriver,
+  edit: string,
+  host: string,
+  text: string,
+  base: string,
+): Promise<void> {
+  const out = await wd.runAsync<unknown>(
+    `const done = arguments[arguments.length - 1];
+     ${edit}
+     window.__TAURI_INTERNALS__.invoke("hylla_draft_save", {
+       request: { card_id: arguments[0], text: arguments[1], to: [], links: [], base: arguments[2] },
+     }).then((out) => {
+       ${QUIT_BUTTON}.click();
+       done(out);
+     }, (e) => done({ error: String(e) }));`,
+    host,
+    text,
+    base,
+  );
+  if ((out as { outcome?: string }).outcome !== "saved") {
+    throw new Error(`another device's save: ${JSON.stringify(out)}`);
+  }
+}
+
+/**
+ * Waits for "Quit Hylla?" to say what it did not save, with the app still
+ * open, and returns what it says.
+ */
+export async function notSavedSaid(wd: WebDriver): Promise<string> {
+  return wd.until(
+    "what the quit did not save",
+    () =>
+      wd.run<string | null>(
+        `const a = document.querySelector(arguments[0]);
+         const quit = ${QUIT_ANYWAY};
+         return a && quit && a.getAttribute("role") === "alert" ? a.textContent : null;`,
+        NOT_SAVED,
+      ),
+    // The quit's own bound is 5 s; the rest is the page's.
+    20_000,
+  );
+}
+
+/** Presses "Quit anyway". The answer may never come: the app may be gone. */
+export async function quitAnyway(wd: WebDriver): Promise<void> {
+  await wd
+    .runAsync(
+      `const done = arguments[arguments.length - 1];
+       setTimeout(() => ${QUIT_ANYWAY}.click(), 0);
+       done(true);`,
+    )
+    .catch(() => null);
+}
+
+/**
+ * Makes the page's draft saves fail as `mode` says, at the page's own IPC:
+ * `offline` answers each with an error before it reaches the desktop;
+ * `lost` lets it reach the desktop, which saves it, and never answers.
+ * Every other command goes through as it is.
+ */
+export async function breakDraftSaves(
+  wd: WebDriver,
+  mode: "offline" | "lost",
+): Promise<void> {
+  const ok = await wd.runAsync<boolean>(
+    `const done = arguments[arguments.length - 1];
+     const mode = arguments[0];
+     const internals = window.__TAURI_INTERNALS__;
+     const original = window.fetch.bind(window);
+     const save = internals.convertFileSrc("hylla_draft_save", "ipc");
+     window.__quitFlushFault = { saves: 0 };
+     window.fetch = (input, options) => {
+       if (input !== save) return original(input, options);
+       window.__quitFlushFault.saves++;
+       if (mode === "offline") {
+         return Promise.resolve(new Response(JSON.stringify("the board cannot be reached (test fault)"), {
+           headers: { "Content-Type": "application/json", "Tauri-Response": "error" },
+         }));
+       }
+       original(input, options);
+       return new Promise(() => {});
+     };
+     done(true);`,
+    mode,
+  );
+  if (ok !== true) throw new Error("the draft-save fault was not installed");
+}
+
+/**
  * Script text appending `more` to the comment box as typing does, through
  * the setter React reads, so the box's own change handler runs.
  */
@@ -113,12 +237,12 @@ export function appendToBox(box: string, more: string): string {
 export async function boardDraft(
   wd: WebDriver,
   host: string,
-): Promise<{ text: string; at: string } | null> {
+): Promise<{ text: string; at: string; version: string } | null> {
   const read = await wd.invoke("hylla_draft_get", {
     request: { card_id: host },
   });
   if (!("ok" in read)) throw new Error(`draft_get: ${JSON.stringify(read)}`);
-  return read.ok as { text: string; at: string } | null;
+  return read.ok as { text: string; at: string; version: string } | null;
 }
 
 /** This device's own copy of `host`'s comment text, or `null`. */
@@ -129,5 +253,15 @@ export function deviceDraft(
   return wd.run<string | null>(
     "return localStorage.getItem(arguments[0]);",
     `hylla:field-draft:board-comment:${encodeURIComponent(host)}`,
+  );
+}
+
+/** A screenshot of the app, for a person to read, when shots are asked for. */
+export async function quitShot(wd: WebDriver, name: string): Promise<void> {
+  if (!SHOTS) return;
+  mkdirSync(SHOTS, { recursive: true });
+  writeFileSync(
+    path.join(SHOTS, `quit-flush-${MODE}-${PHASE}-${name}.png`),
+    await wd.screenshot(),
   );
 }

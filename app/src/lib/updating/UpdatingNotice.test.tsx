@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import type { UnsavedDraft } from "@/features/kanban/boardDraft";
 import {
   layoutRowIpc,
   deferredLayoutWrite as layoutWriteGate,
@@ -119,6 +120,9 @@ function updateBoundary() {
     shown: vi.fn(async () => {}),
     hold: vi.fn(async () => {}),
     decline: vi.fn(async () => {}),
+    flushDrafts: vi.fn(async (): Promise<UnsavedDraft[]> => []),
+    unsavedDrafts: vi.fn((): UnsavedDraft[] => []),
+    saveWithinMs: 60_000,
   };
   return {
     client,
@@ -136,6 +140,91 @@ function updateBoundary() {
     },
   };
 }
+
+const LEFT: UnsavedDraft = {
+  id: "hylla.work@main/card/plan|",
+  what: "Your comment on “Plan”",
+  why: "The board had not answered its save.",
+};
+
+describe("an update's drafts", () => {
+  it("saves every draft owed to the board before it says shown", async () => {
+    await savedLayout(false);
+    const app = updateBoundary();
+    let saved!: () => void;
+    vi.mocked(app.client.flushDrafts).mockImplementationOnce(
+      () =>
+        new Promise<UnsavedDraft[]>((r) => {
+          saved = () => r([]);
+        }),
+    );
+    render(<UpdatingNotice client={app.client} />);
+    await act(() => app.ask());
+    await app.paint();
+    await waitFor(() => expect(app.client.flushDrafts).toHaveBeenCalledOnce());
+    expect(app.client.shown).not.toHaveBeenCalled();
+    await act(async () => saved());
+    await waitFor(() => expect(app.client.shown).toHaveBeenCalledOnce());
+    expect(screen.queryByTestId("update-drafts-not-saved")).toBeNull();
+  });
+
+  it("past the bound, says which drafts the board does not hold, then goes on", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await savedLayout(false);
+    const app = updateBoundary();
+    app.client.saveWithinMs = 50;
+    vi.mocked(app.client.flushDrafts).mockImplementationOnce(
+      () => new Promise<UnsavedDraft[]>(() => {}),
+    );
+    vi.mocked(app.client.unsavedDrafts).mockReturnValue([LEFT]);
+    render(<UpdatingNotice client={app.client} />);
+    await act(() => app.ask());
+    await app.paint();
+    const told = await screen.findByTestId("update-drafts-not-saved");
+    expect(told.getAttribute("role")).toBe("alert");
+    expect(told.textContent).toContain(
+      "Your comment on “Plan”. The board had not answered its save.",
+    );
+    expect(told.textContent).toContain("cannot promise");
+    // Painted before the update is told to go on.
+    expect(app.client.shown).not.toHaveBeenCalled();
+    await app.paint();
+    await waitFor(() => expect(app.client.shown).toHaveBeenCalledOnce());
+    expect(app.client.flushDrafts).toHaveBeenCalledOnce();
+  });
+});
+
+describe("an update's drafts, the edges", () => {
+  it("Not now while the unsaved drafts are said sends no shown", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await savedLayout(false);
+    const app = updateBoundary();
+    vi.mocked(app.client.flushDrafts).mockResolvedValueOnce([LEFT]);
+    render(<UpdatingNotice client={app.client} />);
+    await act(() => app.ask());
+    await app.paint();
+    await screen.findByTestId("update-drafts-not-saved");
+    fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+    await app.paint();
+    await act(() => new Promise((r) => setTimeout(r, 0)));
+    expect(app.client.decline).toHaveBeenCalledOnce();
+    expect(app.client.shown).not.toHaveBeenCalled();
+  });
+
+  it("a drafts' flush that throws still says what the boxes hold, and goes on", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await savedLayout(false);
+    const app = updateBoundary();
+    vi.mocked(app.client.flushDrafts).mockRejectedValueOnce(new Error("boom"));
+    vi.mocked(app.client.unsavedDrafts).mockReturnValue([LEFT]);
+    render(<UpdatingNotice client={app.client} />);
+    await act(() => app.ask());
+    await app.paint();
+    await screen.findByTestId("update-drafts-not-saved");
+    await app.paint();
+    await waitFor(() => expect(app.client.shown).toHaveBeenCalledOnce());
+  });
+});
 
 describe("UpdatingNotice", () => {
   it("awaits the real layout save before shown, with no duplicate acknowledgement", async () => {

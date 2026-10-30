@@ -270,6 +270,92 @@ async fn real_app_quit_after_a_wait_keeps_the_board_draft() {
     .await;
 }
 
+/// Many localStorage writes in a row, the last just before an answered Quit,
+/// are all there after a relaunch, each as its last write left it.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_quit_at_once_keeps_a_burst_of_stored_writes() {
+    quit_flush(
+        "real_app_quit_at_once_keeps_a_burst_of_stored_writes",
+        "burst",
+        "0",
+    )
+    .await;
+}
+
+/// The control for the test above: the same burst, the quit 3 s later.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_quit_after_a_wait_keeps_a_burst_of_stored_writes() {
+    quit_flush(
+        "real_app_quit_after_a_wait_keeps_a_burst_of_stored_writes",
+        "burst",
+        "3000",
+    )
+    .await;
+}
+
+/// A board the page cannot reach: "Quit Hylla?" says which draft it did not
+/// save and why, the app stays open until "Quit anyway", and the words are
+/// on this device after a relaunch.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_quit_says_a_draft_an_unreachable_board_did_not_take() {
+    quit_flush(
+        "real_app_quit_says_a_draft_an_unreachable_board_did_not_take",
+        "offline",
+        "0",
+    )
+    .await;
+}
+
+/// A save the board took whose answer never came back: the quit says it had
+/// no answer, never that the words are saved, and the relaunched box takes
+/// the landed words for its own, with no clash.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_quit_says_a_draft_whose_save_was_never_answered() {
+    quit_flush(
+        "real_app_quit_says_a_draft_whose_save_was_never_answered",
+        "lost",
+        "0",
+    )
+    .await;
+}
+
+/// Another device saved newer words first: the quit never writes over them,
+/// says so, and the relaunched box shows both.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_quit_never_writes_over_another_devices_draft() {
+    quit_flush(
+        "real_app_quit_never_writes_over_another_devices_draft",
+        "newer",
+        "0",
+    )
+    .await;
+}
+
+/// The data folder moved away while the app runs, so settings.db and work.db
+/// refuse every write: Quit says the layout and the draft were not saved,
+/// and "Quit anyway" ends the app.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_quit_still_quits_when_its_data_cannot_be_written() {
+    quit_flush(
+        "real_app_quit_still_quits_when_its_data_cannot_be_written",
+        "readonly",
+        "0",
+    )
+    .await;
+}
+
 /// The `quit-flush` specs on `mode`, the quit `wait_ms` after the last write.
 #[cfg(target_os = "macos")]
 async fn quit_flush(test: &str, mode: &str, wait_ms: &str) {

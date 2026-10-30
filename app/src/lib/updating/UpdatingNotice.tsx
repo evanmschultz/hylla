@@ -1,4 +1,10 @@
+import { SAVE_WITHIN_MS } from "@/app/hooks/useAppCloseGuard";
 import { Button } from "@/components/ui/button";
+import {
+  flushBoardDrafts,
+  type UnsavedDraft,
+  unsavedBoardDrafts,
+} from "@/features/kanban/boardDraft";
 import { flushWorkbench } from "@/modules/workbench/store";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -21,6 +27,41 @@ export interface UpdatingClient {
   hold(unsaved: number): Promise<void>;
   /** The person said not now: the update is called off. */
   decline(): Promise<void>;
+  /**
+   * Saves now what every open draft owes the board, then names each draft
+   * the board still does not hold.
+   */
+  flushDrafts(): Promise<UnsavedDraft[]>;
+  /** Each draft the board does not hold now, read at once. */
+  unsavedDrafts(): UnsavedDraft[];
+  /** How long the update waits for `flushDrafts`. */
+  saveWithinMs: number;
+}
+
+/**
+ * Every draft's board copy saved, or what is not once the bound passes. An
+ * update quits as an answered Quit does, so a save still waiting for typing
+ * to rest would never run. Never throws: the words stay on this device.
+ */
+async function draftsLeft(client: UpdatingClient): Promise<UnsavedDraft[]> {
+  let bound: ReturnType<typeof setTimeout> | undefined;
+  const passed = new Promise<UnsavedDraft[]>((resolve) => {
+    bound = setTimeout(
+      () => resolve(client.unsavedDrafts()),
+      client.saveWithinMs,
+    );
+  });
+  try {
+    return await Promise.race([
+      client.flushDrafts().catch((e: unknown) => {
+        console.error("update: the drafts' save failed:", e);
+        return client.unsavedDrafts();
+      }),
+      passed,
+    ]);
+  } finally {
+    clearTimeout(bound);
+  }
 }
 
 const answer = (args: Record<string, unknown>) =>
@@ -34,6 +75,9 @@ export const tauriUpdatingClient: UpdatingClient = {
   shown: () => answer({ answer: "shown" }),
   hold: (unsaved) => answer({ answer: "held", unsaved }),
   decline: () => answer({ answer: "declined" }),
+  flushDrafts: flushBoardDrafts,
+  unsavedDrafts: unsavedBoardDrafts,
+  saveWithinMs: SAVE_WITHIN_MS,
 };
 
 /** Resolves once the browser has painted what was rendered before it. */
@@ -71,6 +115,8 @@ export function UpdatingNotice({
   dirtyEditors?: number;
 }): JSX.Element | null {
   const [update, setUpdate] = useState<Update | null>(null);
+  // Apart from `update`, so saying it never restarts the update's own steps.
+  const [notSaved, setNotSaved] = useState<UnsavedDraft[]>([]);
   const dirty = useRef(dirtyEditors);
   dirty.current = dirtyEditors;
   const live = useRef(update);
@@ -87,6 +133,7 @@ export function UpdatingNotice({
       };
       live.current = next;
       setUpdate(next);
+      setNotSaved((was) => (was.length === 0 ? was : []));
       if (unsaved > 0) {
         client.hold(unsaved).catch((e) => {
           console.error("the update was not told files are unsaved:", e);
@@ -125,8 +172,19 @@ export function UpdatingNotice({
       try {
         await afterPaint();
         if (cancelled || live.current !== current) return;
-        await flushWorkbench({ reportError: "caller" });
+        const [, left] = await Promise.all([
+          flushWorkbench({ reportError: "caller" }),
+          draftsLeft(client),
+        ]);
         if (cancelled || live.current !== current) return;
+        if (left.length > 0) {
+          // The update goes on: the words stay on this device, and their box
+          // sends them when it next opens. Said first, never silently.
+          console.error("update: drafts not on the board:", left);
+          setNotSaved(left);
+          await afterPaint();
+          if (cancelled || live.current !== current) return;
+        }
         const unsaved = dirty.current;
         if (unsaved > 0) {
           const next: Update = { ...current, phase: "waiting" };
@@ -234,6 +292,27 @@ export function UpdatingNotice({
             Hylla opens again when the update is in.
           </p>
         </div>
+        {notSaved.length > 0 && (
+          <div
+            role="alert"
+            data-testid="update-drafts-not-saved"
+            className="mt-3 flex flex-col gap-1 break-words text-body"
+          >
+            <p>Not saved to the board:</p>
+            <ul className="list-disc pl-5">
+              {notSaved.map((d) => (
+                <li key={d.id}>
+                  <span className="font-bold">{d.what}.</span> {d.why}
+                </li>
+              ))}
+            </ul>
+            <p>
+              These words are only on this device, and Hylla cannot promise they
+              are still here after the update. Open the card again after it to
+              send them to the board.
+            </p>
+          </div>
+        )}
         <div className="mt-3 flex justify-end">
           <Button type="button" variant="outline" onClick={decline}>
             Not now

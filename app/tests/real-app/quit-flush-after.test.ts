@@ -1,12 +1,13 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { openDriver } from "./links-relaunch";
+import { BOX, openComment, openDriver } from "./links-relaunch";
 import {
   boardDraft,
   declaredFor,
   deviceDraft,
   FILE,
   type Made,
+  quitShot,
   WAIT_MS,
 } from "./quit-flush";
 import type { WebDriver } from "./webdriver";
@@ -36,19 +37,90 @@ describe.skipIf(!declaredFor("after"))("after the app relaunched", () => {
       expect(value).toBe(made.value);
       return;
     }
+    if (made.mode === "burst") {
+      const kept = await wd.run<{ found: number; last: number[] }>(
+        `const [prefix, count] = arguments;
+         let found = 0; const last = [];
+         for (let i = 0; i < count; i++) {
+           const v = localStorage.getItem(prefix + i);
+           if (v === null) continue;
+           found++;
+           last.push(Number(v.slice(prefix.length).split(":")[1]));
+         }
+         return { found, last: [...new Set(last)] };`,
+        made.prefix,
+        made.count,
+      );
+      console.log(
+        `QUIT_FLUSH_RESULT mode=burst wait_ms=${WAIT_MS} count=${made.count} found=${kept.found} rounds_kept=${JSON.stringify(kept.last)}`,
+      );
+      // Every key, each as its last write left it.
+      expect(kept).toEqual({ found: made.count, last: [2] });
+      return;
+    }
     // Read before the box opens: an open box saves its own copy to the board.
     const board = await boardDraft(wd, made.host);
     const device = await deviceDraft(wd, made.host);
     console.log(
-      `QUIT_FLUSH_RESULT mode=board wait_ms=${WAIT_MS} board=${JSON.stringify(board?.text ?? null)} board_at=${board?.at ?? null} quit_at=${new Date(made.quitAt).toISOString()} device=${JSON.stringify(device)}`,
+      `QUIT_FLUSH_RESULT mode=${made.mode} wait_ms=${WAIT_MS} board=${JSON.stringify(board?.text ?? null)} board_at=${board?.at ?? null} quit_at=${new Date(made.quitAt).toISOString()} device=${JSON.stringify(device)}`,
     );
+    // The device keeps every word typed; the board holds the last ones only
+    // where it could take them, and another device's words where they came
+    // first.
     expect({ board: board?.text ?? null, device }).toEqual({
-      board: made.last,
+      board: {
+        board: made.last,
+        // The board took the save; only its answer never came back.
+        lost: made.last,
+        offline: made.first,
+        readonly: made.first,
+        newer: made.other,
+      }[made.mode],
       device: made.last,
     });
-    // Saved before the quit, never by the relaunched page.
-    expect(Date.parse(board?.at as string)).toBeLessThanOrEqual(
-      made.quitAt + 1000,
+    if (made.mode === "board") {
+      // Saved before the quit, never by the relaunched page.
+      expect(Date.parse(board?.at as string)).toBeLessThanOrEqual(
+        made.quitAt + 1000,
+      );
+      return;
+    }
+    // The box opened again holds this device's words, and says a clash
+    // only where another device's words are there instead.
+    await openComment(wd, made.host);
+    const shown = await wd.until(
+      "the box settled",
+      async () => {
+        const read = await wd.run<{ text: string; clash: string | null }>(
+          `return { text: document.querySelector(arguments[0])?.value ?? "",
+                    clash: document.querySelector('[data-testid="draft-clash"]')?.textContent ?? null };`,
+          BOX,
+        );
+        if (made.mode === "newer" ? read.clash === null : read.text === "") {
+          return null;
+        }
+        return read;
+      },
+      30_000,
     );
+    // Its own save, landed unanswered, is never taken for another device's.
+    await new Promise((r) => setTimeout(r, 2000));
+    const settled = await wd.run<string | null>(
+      `return document.querySelector('[data-testid="draft-clash"]')?.textContent ?? null;`,
+    );
+    await quitShot(wd, "reopened");
+    expect(shown.text).toBe(made.last);
+    if (made.mode === "newer") {
+      expect(settled).toContain(made.other as string);
+    } else {
+      expect(settled).toBeNull();
+      // The box sends what the board missed once it can.
+      await wd.until(
+        "the last words on the board",
+        async () =>
+          (await boardDraft(wd, made.host))?.text === made.last ? true : null,
+        30_000,
+      );
+    }
   }, 240_000);
 });
