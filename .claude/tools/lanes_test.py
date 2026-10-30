@@ -472,8 +472,36 @@ def recovery_requires_complete_generation():
             remove.assert_not_called()
 
 
+def compatible_seed_requires_every_build_input():
+    from unittest.mock import patch
+
+    wanted = lanes.STEPS["workspace"]
+    state = {key: {} if key.endswith("env") else "control" for key in lanes.STATE_KEYS}
+    stamp = {**state, "inputs": {"app/src/main.rs": "digest"},
+             "steps": [name for name, _ in wanted],
+             "step_inputs_sha256": {name: lanes.step_input_shas("workspace", argv)
+                                    for name, argv in wanted}}
+    assert lanes.reusable_seed(stamp, state, "workspace", wanted)
+    for key in lanes.STATE_KEYS:
+        missing = {name: value for name, value in stamp.items() if name != key}
+        assert not lanes.reusable_seed(missing, state, "workspace", wanted), key
+        assert not lanes.reusable_seed({**stamp, key: "different"}, state, "workspace", wanted), key
+    assert not lanes.reusable_seed({**stamp, "step_inputs_sha256": {}}, state, "workspace", wanted)
+    assert not lanes.reusable_seed({**stamp, "steps": []}, state, "workspace", wanted)
+    with patch.dict(os.environ):
+        for key in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"):
+            os.environ.pop(key, None)
+        assert lanes.rustflags_env() == {"RUSTFLAGS": None, "CARGO_ENCODED_RUSTFLAGS": None}
+        for key in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"):
+            os.environ[key] = ""
+            assert lanes.rustflags_env()[key] == ""
+            os.environ[key] = "--cfg=control"
+            assert lanes.rustflags_env()[key] == "--cfg=control"
+            del os.environ[key]
+
+
 LIGHT_REUSE_CASES = (preparation_guards_without_reseed_debt, clone_marks_before_copying_any_stamp,
-                     recovery_requires_complete_generation)
+                     recovery_requires_complete_generation, compatible_seed_requires_every_build_input)
 
 
 def unchanged_units_and_preparation_controls():
@@ -2730,6 +2758,75 @@ def gate_env_is_the_lane_env():
             if got != lanes.lane_target(root, "gateenv", set_name):
                 fail(f"{set_name}: the gate line builds in {got}, the lane owns "
                      f"{lanes.lane_target(root, 'gateenv', set_name)}")
+
+
+def warm_shared_and_refresh(expect_reuse=True):
+    repo, root = make_case("warm-paths")
+    lanes.refresh(repo, ["workspace"], root)
+    write(f"{repo}/app/src/main.rs", 'fn main() { println!("changed {}", util::v()); }\n')
+    git("commit", "-q", "-am", "feat(x): one source changed", cwd=repo)
+    target = os.path.join(root, "hylla-shared-probe")
+    measurements = []
+
+    def build(src):
+        start = time.monotonic()
+        p = subprocess.run(["cargo", "build", "--locked", "--offline", "--message-format=json"],
+                           cwd=src, env=lanes.cargo_env(target), capture_output=True, text=True)
+        assert p.returncode == 0, p.stderr
+        rebuilt = sorted(json.loads(line)["target"]["name"] for line in p.stdout.splitlines()
+                         if json.loads(line).get("reason") == "compiler-artifact"
+                         and not json.loads(line)["fresh"])
+        measurements.append((rebuilt, time.monotonic() - start))
+
+    lanes._shared_build(repo, root, "main", "workspace", target,
+                        [("probe", [os.path.join(target, "debug", "app")], build)])
+    units, seconds = measurements[0]
+    print(f"MEASURE shared one-file rebuilt={units!r} wall={seconds:.6f}s")
+    assert subprocess.check_output([os.path.join(target, "debug", "app")], text=True).strip() == "changed 1"
+    if expect_reuse:
+        assert units == ["app"], units
+    log = os.path.join(root, "refresh.log")
+    saved = lanes.STEPS["workspace"]
+    try:
+        lanes.STEPS["workspace"] = [(n, a + ["-v"]) for n, a in saved]
+        # Both seed generations use the same declared command.
+        lanes.refresh(repo, ["workspace"], root, log=log)
+        write(f"{repo}/app/src/main.rs", 'fn main() { println!("refreshed {}", util::v()); }\n')
+        git("commit", "-q", "-am", "feat(x): second source changed", cwd=repo)
+        write(log, "")
+        start = time.monotonic()
+        lanes.refresh(repo, ["workspace"], root, log=log)
+        seconds = time.monotonic() - start
+        with open(log) as fh:
+            units = sorted(re.findall(r"^\s*Compiling ([\w-]+) ", fh.read(), re.M))
+        print(f"MEASURE refresh one-file rebuilt={units!r} wall={seconds:.6f}s")
+        assert subprocess.check_output([os.path.join(lanes.seed_path(root, "workspace"),
+                                                    "debug", "app")], text=True).strip() == "refreshed 1"
+        if expect_reuse:
+            assert units == ["app"], units
+    finally:
+        lanes.STEPS["workspace"] = saved
+
+
+def seed_stamp_records_rustflags():
+    from unittest.mock import patch
+    repo, root = make_case("rustflags")
+    with patch.dict(os.environ):
+        for key in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"):
+            os.environ.pop(key, None)
+        lanes.refresh(repo, ["workspace"], root)
+        seed = lanes.seed_path(root, "workspace")
+        stamp = lanes.read_stamp(seed)
+        assert stamp.get("rustflags_env") == {"RUSTFLAGS": None, "CARGO_ENCODED_RUSTFLAGS": None}, stamp
+        for key in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"):
+            os.environ[key] = "--cfg=warm_probe"
+            state, why = lanes.seed_status(root, "workspace", repo)
+            assert state == "stale" and "flags" in why, (key, state, why)
+            del os.environ[key]
+        assert lanes.seed_status(root, "workspace", repo)[0] == "fresh"
+        del stamp["rustflags_env"]
+        write(os.path.join(seed, lanes.STAMP), json.dumps(stamp))
+        assert lanes.seed_status(root, "workspace", repo)[0] == "stale"
 
 
 def seed_stamp_records_profile_tables():
@@ -5623,7 +5720,7 @@ def budget_caps_a_higher_caller_value_loudly():
     got = {k: env[k] for k in lanes.BUDGET_VARS}
     assert got == {"CARGO_BUILD_JOBS": "4", "NEXTEST_TEST_THREADS": "4",
                    "PLAYWRIGHT_WORKERS": "1", "STRYKER_CONCURRENCY": "4",
-                   "RUST_TEST_THREADS": "4"}, got
+                   "RUST_TEST_THREADS": "4", "TOKIO_WORKER_THREADS": "4"}, got
     for line in ("run caps: CARGO_BUILD_JOBS=64 asked, capped to this run's budget 4",
                  "run caps: STRYKER_CONCURRENCY=99 asked, capped to this run's budget 4",
                  "run caps: PLAYWRIGHT_WORKERS=1 kept, the caller's own (budget 4)"):
@@ -6001,7 +6098,7 @@ def budget_cap_fires_at_exactly_the_edge():
 
 
 BUDGET_NAMES = ("CARGO_BUILD_JOBS", "NEXTEST_TEST_THREADS", "PLAYWRIGHT_WORKERS",
-                "STRYKER_CONCURRENCY", "RUST_TEST_THREADS")
+                "STRYKER_CONCURRENCY", "RUST_TEST_THREADS", "TOKIO_WORKER_THREADS")
 
 
 def budget_marker(root):
@@ -6050,6 +6147,45 @@ def budget_refuses_an_unset_or_a_cleared_env():
     # Control: the same line with no unset runs.
     runs_and_clears(root, "unset", ["bash", "-c", f"false && cargo build; {touch}"], environ=target)
     runs_and_clears(root, "unset", ["env", "-u", "OTHER_VAR", "bash", "-c", touch])
+
+
+def budget_covers_tokio_worker_threads():
+    from unittest.mock import patch
+    with patch.object(lanetest, "identity", return_value=("test-start", "test-process")):
+        root = queue_root()
+        command, dump = env_probe(root)
+        for given, expected in (({}, "2"), ({"TOKIO_WORKER_THREADS": "1"}, "1"),
+                                ({"TOKIO_WORKER_THREADS": "3"}, "2")):
+            env = lanes.run_env("tokio", BOX, root,
+                                environ={"PATH": os.environ["PATH"], **given},
+                                out=lambda _: None)
+            code, error, notes = budget_run(root, "tokio", command, cores=2, environ=env)
+            assert code == 0 and error is None, (error, notes)
+            with open(dump) as source:
+                actual = json.load(source).get("TOKIO_WORKER_THREADS")
+            assert actual == expected, (given, actual, expected)
+            if given:
+                action = "kept" if expected == "1" else "asked, capped"
+                assert any(f"TOKIO_WORKER_THREADS={given['TOKIO_WORKER_THREADS']} {action}"
+                           in note for note in notes), notes
+
+
+def budget_enforces_tokio_worker_threads():
+    from unittest.mock import patch
+    with patch.object(lanetest, "identity", return_value=("test-start", "test-process")):
+        root = queue_root()
+        for value in ("1", "2", "3", "invalid"):
+            command, dump = env_probe(root, f"tokio-{value}.json")
+            code, error, notes = budget_run(
+                root, "tokio", ["env", f"TOKIO_WORKER_THREADS={value}", *command], cores=2)
+            if value in ("1", "2"):
+                assert code == 0 and error is None, (value, error, notes)
+                with open(dump) as source:
+                    assert json.load(source)["TOKIO_WORKER_THREADS"] == value
+            else:
+                assert isinstance(error, lanes.LaneError), (value, code, error, notes)
+                assert "TOKIO_WORKER_THREADS" in str(error), error
+                assert not os.path.exists(dump), (value, "refused child ran")
 
 
 def budget_covers_libtest_test_threads():
@@ -6145,12 +6281,19 @@ def budget_refuses_a_bad_caller_value_before_the_wait():
 
     def waited():
         raise AssertionError("the run read the load, so it waited before refusing")
-    for name in ("CARGO_BUILD_JOBS", "PLAYWRIGHT_WORKERS"):
+    for name in ("CARGO_BUILD_JOBS", "PLAYWRIGHT_WORKERS", "TOKIO_WORKER_THREADS"):
         _, error = attempt(lambda n=name: lanes.queued_run(
             "early", ["bash", "-c", touch], root=root, load=waited, out=lambda _: None, cores=4,
             environ={"PATH": os.environ["PATH"], n: "lots"}))
         assert isinstance(error, lanes.LaneError) and f"{name}='lots'" in str(error), error
         assert not os.path.exists(marker) and not queue_snapshot(root)["waiters"]
+    notes = []
+    code = lanes.queued_run(
+        "early", ["bash", "-c", touch], root=root, load=lambda: (0, 0, 0),
+        out=notes.append, cores=4,
+        environ={"PATH": os.environ["PATH"], "TOKIO_WORKER_THREADS": "2"})
+    assert code == 0 and os.path.exists(marker) and not queue_snapshot(root)["waiters"]
+    assert "run early: TOKIO_WORKER_THREADS=2 kept, the caller's own (budget 4)" in notes, notes
 
 
 def history_row_is_rewritten_while_the_run_holds_its_slot():
@@ -6263,6 +6406,7 @@ BUDGET_CASES = (budget_is_a_share_of_the_cores_by_holders, budget_caps_a_higher_
                 budget_refuses_tool_flags_over_the_budget, budget_cap_fires_at_exactly_the_edge,
                 budget_never_raises_a_tool_above_its_own_default,
                 budget_refuses_an_unset_or_a_cleared_env, budget_covers_libtest_test_threads,
+                budget_covers_tokio_worker_threads, budget_enforces_tokio_worker_threads,
                 budget_reads_tool_flags_on_any_word, budget_refuses_a_budget_name_it_cannot_read,
                 budget_refuses_an_unreadable_command_naming_a_tool,
                 budget_refuses_a_bad_caller_value_before_the_wait,

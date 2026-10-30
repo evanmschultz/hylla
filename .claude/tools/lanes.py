@@ -192,9 +192,9 @@ WHY REFRESH IS SAFE WHILE LANES RUN: lanes hold clones, never the seed. A refres
 `hylla-seeds/build-<set>-<pid>` from a detached worktree of <base>, and swaps it in under an
 exclusive lock that every clone takes shared. A failed build leaves the current seed untouched.
 
-WHY A REFRESH STARTS EMPTY: cargo has no GC, so a build dir cloned from the previous seed keeps every
-unit any earlier build made, and the seed only grows. A refresh is a cold build of each step, and
-the seed holds exactly what those steps make: `--steps` names everything the new seed carries.
+WHY REFRESH REUSES ONLY COMPATIBLE SEEDS: unchanged dependency units stay warm only when their
+lock, compiler, profiles, flags and declared steps agree. Incompatible generations start empty;
+changed materialized package inputs invalidate that package before Cargo can trust its mtimes.
 
 EVERY LANE GETS ITS OWN GRAPHIFY GRAPH OF ITS OWN BRANCH (`lanegraph.rebuild`), built last in
 `new`; `new` and `env` print the line an agent in the lane queries it with. A failed build is a
@@ -595,7 +595,12 @@ def profile_sha_at(repo, base, set_name):
 
 # What a build dir's dependency units rest on besides the sources: what a stamp records, and what
 # `reseed` compares a lane's checkout against.
-STATE_KEYS = ("lock_sha256", "toolchain", "profile_sha256", "profile_env")
+STATE_KEYS = ("lock_sha256", "toolchain", "profile_sha256", "profile_env", "rustflags_env")
+
+
+def rustflags_env():
+    """Absent and empty flags are distinct Cargo inputs."""
+    return {key: os.environ.get(key) for key in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS")}
 
 
 def checkout_state(checkout, set_name):
@@ -606,7 +611,8 @@ def checkout_state(checkout, set_name):
     except OSError as e:
         raise LaneError(f"{lock} unreadable ({e})") from None
     return {"lock_sha256": lock_sha, "toolchain": toolchain(checkout),
-            "profile_sha256": profile_sha_in(checkout, set_name), "profile_env": dict(PROFILE_ENV)}
+            "profile_sha256": profile_sha_in(checkout, set_name), "profile_env": dict(PROFILE_ENV),
+            "rustflags_env": rustflags_env()}
 
 
 def toolchain(cwd):
@@ -756,6 +762,8 @@ def seed_status(root, set_name, repo, base="main"):
         return "stale", f"{seed} has no {STAMP}: built by nothing this tool can vouch for"
     if not stamp.get("inputs"):
         return "stale", f"{seed} records no materialized input identity"
+    if stamp.get("rustflags_env") != rustflags_env():
+        return "stale", "compiler flags differ or their identity is missing"
     want = lock_sha_at(repo, base, set_name)
     if stamp.get("lock_sha256") != want:
         return "stale", (f"built from Cargo.lock {stamp.get('lock_sha256', '?')[:12]} at "
@@ -926,6 +934,15 @@ def refresh(repo, sets, root=None, steps=None, base="main", log=None, wait=False
     return times
 
 
+def reusable_seed(stamp, state, set_name, wanted):
+    """Only fully identified, compatible units may warm a new seed generation."""
+    return (isinstance(stamp, dict) and bool(stamp.get("inputs"))
+            and all(key in stamp and stamp[key] == state[key] for key in STATE_KEYS)
+            and all(name in stamp.get("steps", [])
+                    and stamp.get("step_inputs_sha256", {}).get(name)
+                    == step_input_shas(set_name, argv) for name, argv in wanted))
+
+
 def _refresh_one(root, src, set_name, commit, steps, pid, log):
     wanted = [(n, a) for n, a in STEPS[set_name] if steps is None or n in steps]
     if not wanted:
@@ -934,15 +951,22 @@ def _refresh_one(root, src, set_name, commit, steps, pid, log):
     seed = seed_path(root, set_name)
     build = os.path.join(seeds_dir(root), f"build-{set_name}-{pid}")
     _minted_seed_child(root, build, "build-")
-    # Always EMPTY, never a clone of the current seed: cargo has no GC, so a seed cloned forward
-    # keeps every unit any earlier build made and only grows. Made here, before cargo runs, so
-    # cargo will not tag it.
-    os.mkdir(build)
-    reap.write_cargo_tag(build)
-    inputs = materialized_inputs(src)
-    _placeholder_frontend(src, set_name)
+    state = checkout_state(src, set_name)
     times = {}
     try:
+        with _seed_lock(root, exclusive=False):
+            prior = read_stamp(seed)
+            reuse = reusable_seed(prior, state, set_name, wanted)
+            if reuse:
+                clone(seed, build, preparing=True)
+        if reuse:
+            clean_changed_inputs(src, build, set_name, prior)
+            prepare_inputs(src, build, set_name, preparing=True)
+        else:
+            os.mkdir(build)
+            reap.write_cargo_tag(build)
+        inputs = materialized_inputs(src)
+        _placeholder_frontend(src, set_name)
         env = cargo_env(build)
         override = os.path.join(src, f".seed-override-{set_name}.json")
         with open(override, "w", encoding="utf-8") as fh:
@@ -1233,6 +1257,38 @@ def prepare_inputs(checkout, target, set_name, preparing=False):
     dropped, units = drop_stale_env_units(target, checkout)
     os.unlink(pending)
     return kept, len(current) - kept, dropped, units
+
+
+def clean_changed_inputs(checkout, target, set_name, stamp):
+    """Invalidate changed package bytes; shared inputs conservatively affect every local package."""
+    current = materialized_inputs(checkout)
+    if not isinstance(stamp, dict) or not stamp.get("inputs"):
+        raise LaneError(f"{target}: missing materialized input identity; refusing invalidation")
+    before = stamp["inputs"]
+    changed = {path for path in set(before) | set(current)
+               if before.get(path) != current.get(path)}
+    if not changed:
+        return []
+    argv = _argv(set_name, ["cargo", "metadata", "--format-version", "1", "--locked"])[0]
+    p = subprocess.run(argv, cwd=checkout, capture_output=True, text=True,
+                       env=cargo_env(target))
+    if p.returncode:
+        raise LaneError(f"cargo metadata ({set_name}) in {checkout}: {p.stderr.strip()}")
+    packages = {pkg["name"]: os.path.relpath(os.path.dirname(pkg["manifest_path"]), checkout)
+                for pkg in json.loads(p.stdout)["packages"] if pkg.get("source") is None}
+    if not packages:
+        raise LaneError(f"{checkout}: metadata has no local packages; refusing invalidation")
+    names = set()
+    for path in changed:
+        owners = {name for name, directory in packages.items()
+                  if directory == "." or path.startswith(directory + os.sep)}
+        names.update(owners or packages)
+    pending = os.path.join(target, ".hylla-preparing")
+    if not os.path.lexists(pending):
+        with open(pending, "x", encoding="utf-8") as fh:
+            fh.write(stamp["commit"] + "\n")
+    _clean_packages(checkout, target, set_name, sorted(names))
+    return sorted(names)
 
 
 def clean_local(checkout, target, set_name):
@@ -2127,19 +2183,22 @@ def _shared_build(repo, root, base, set_name, target, products, may_build=True):
         try:
             if reclone:
                 with _seed_lock(root, exclusive=False):
-                    clone(seed_path(root, set_name), target)
-                clean_local(src, target, set_name)
-                rewrite_baked(target, set_name)
-                dropped, units = drop_stale_env_units(target, src)
-                _say(f"ok shared {set_name}: dropped {dropped} stale-path units of {units}")
+                    clone(seed_path(root, set_name), target, preparing=True)
                 stamp = {"seed": seed.get("built_at")}
                 todo = [(key, build) for key, _, build in products]
+            prior = read_stamp(target, preparing=reclone)
+            clean_changed_inputs(src, target, set_name, prior)
+            _, _, dropped, units = prepare_inputs(src, target, set_name, preparing=True)
+            inputs = materialized_inputs(src)
+            _say(f"ok shared {set_name}: dropped {dropped} stale-path units of {units}")
             for key, build in todo:
                 t0 = time.monotonic()
                 build(src)
                 stamp[key] = commit
                 _say(f"ok shared {key}: {base} {commit[:12]} built in "
                      f"{time.monotonic() - t0:.0f}s -> {target}")
+            with open(os.path.join(target, STAMP), "w", encoding="utf-8") as fh:
+                json.dump({**prior, "commit": commit, "inputs": inputs}, fh, indent=1)
         finally:
             _git(repo, "worktree", "remove", "--force", src)
             # What did build is recorded even when a later product failed; a failed one keeps
@@ -4177,7 +4236,7 @@ INTERRUPT_GRACE_S = 2.0
 # doctests run one test thread per core without it) are the tools' own; Playwright and Stryker
 # read no env var, so app/playwright.config.ts and app/stryker.config.mjs read these two.
 BUDGET_VARS = ("CARGO_BUILD_JOBS", "NEXTEST_TEST_THREADS", "PLAYWRIGHT_WORKERS",
-               "STRYKER_CONCURRENCY", "RUST_TEST_THREADS")
+               "STRYKER_CONCURRENCY", "RUST_TEST_THREADS", "TOKIO_WORKER_THREADS")
 # A tool whose own default is under the cores: the budget may only lower it, never raise it, so a
 # run alone keeps the load the tool had before it was queued. Playwright's default is half the
 # logical cores (TestConfig.workers); Stryker's is the 4 app/stryker.config.mjs falls back to.
