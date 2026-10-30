@@ -10,6 +10,7 @@ and `frontend`, so "released" means those processes are gone and the test dir de
 import atexit
 import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -110,6 +111,24 @@ def released_within(job, pids, seconds=60):
         if not any(alive(p) for p in pids) and not os.path.lexists(lanetest.testdir(job, ROOT)):
             return True
         time.sleep(0.2)
+    # Capture before atexit removes the fixture log and hides detached cleanup errors.
+    log = Path(SCRATCH) / "lane_owner.log"
+    try:
+        release_output = log.read_text(encoding="utf-8", errors="replace")
+    except OSError as error:
+        release_output = f"{type(error).__name__}: {error}"
+    live_pids = [pid for pid in pids if alive(pid)]
+    testdir = lanetest.testdir(job, ROOT)
+    diagnostic = {
+        "job": job,
+        "live_recorded_pids": live_pids,
+        "recorded_processes_ended": not live_pids,
+        "testdir": testdir,
+        "testdir_exists": os.path.lexists(testdir),
+        "detached_release_log": str(log),
+        "detached_release_output": release_output,
+    }
+    print("lane_owner detached release diagnostic: " + json.dumps(diagnostic), flush=True)
     return False
 
 
