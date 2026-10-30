@@ -961,7 +961,7 @@ describe("a card shows its header and its details once", () => {
     expect(
       screen
         .getByTestId("kanban-card-gone")
-        .textContent?.includes("You can still send a reply."),
+        .textContent?.includes("An archived card can still save a reply."),
     ).toBe(state.canReply);
   });
 

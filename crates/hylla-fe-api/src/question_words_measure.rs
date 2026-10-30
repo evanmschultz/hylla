@@ -29,6 +29,7 @@ async fn question_words_board_samples(rounds: usize) {
             .collect();
         for (i, id) in cards.into_iter().enumerate() {
             let card = head.node(&id).unwrap();
+            let maker = work.maker(&card.id).await.unwrap();
             let question = work
                 .ask_about_card(&card, author("orchestrator"), &limits, None)
                 .await
@@ -37,7 +38,7 @@ async fn question_words_board_samples(rounds: usize) {
                 hylla_work::Board::new(&work, &settings)
                     .edit(
                         &card,
-                        &author("orchestrator"),
+                        &maker,
                         None,
                         Some("Edited card words".into()),
                         &limits,
@@ -52,7 +53,7 @@ async fn question_words_board_samples(rounds: usize) {
                 hylla_work::Board::new(&work, &settings)
                     .edit(
                         &card,
-                        &author("orchestrator"),
+                        &maker,
                         None,
                         Some("Edited card words".into()),
                         &limits,
