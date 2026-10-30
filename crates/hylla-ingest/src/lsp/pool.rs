@@ -429,6 +429,12 @@ impl SessionLease {
             .sessions
     }
 
+    /// Failed toolchain state must be reloaded after the dependency is installed.
+    pub(crate) async fn discard(mut self) -> Vec<SessionCloseFailure> {
+        self.policy.max_idle = 0;
+        self.release().await
+    }
+
     /// Returns the sessions to the pool under the lease's policy, closing
     /// whatever the policy does not keep warm. Returns the sessions that did
     /// not shut down within their declared bounds; each was killed regardless.
@@ -544,6 +550,7 @@ mod tests {
             experimental_capabilities: None,
             ready_failures: Vec::new(),
             ready_signals: Vec::new(),
+            missing_executable_patterns: Vec::new(),
             diagnostic_failures: Vec::new(),
             hover_content_format: SessionBounds::default().hover_content_format,
             stderr_tail_bytes: 16 * 1024,
@@ -878,12 +885,17 @@ mod tests {
     /// session lets go of it, for the next ingest of its key to sync.
     fn unheld(checkout: &Utf8Path) -> bool {
         let lock = checkout.parent().expect("keyed dir").join("lock");
-        std::fs::OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
             .write(true)
             .open(lock.as_std_path())
-            .expect("lock file")
-            .try_lock()
-            .is_ok()
+            .expect("lock file");
+        match file.try_lock() {
+            Ok(()) => true,
+            Err(std::fs::TryLockError::WouldBlock) => false,
+            Err(std::fs::TryLockError::Error(error)) => {
+                panic!("cannot inspect checkout lock {lock}: {error}");
+            }
+        }
     }
 
     /// A declared zero idle lifetime closes the session at release: server

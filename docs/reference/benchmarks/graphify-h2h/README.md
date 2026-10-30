@@ -82,7 +82,7 @@ CARGO_TARGET_DIR=<dir> cargo build --locked -p hylla-cli --bin hylla -p hylla-be
   --repo <git repo holding the graph commit> --graph <graphify-out/graph.json> \
   --graphify-bin <graphify> --graphify-budget 2000 --depth 10 \
   --metrics recall@1,recall@5,recall@10,mrr@10,ndcg@10 \
-  --run-dir docs/evidence/benchmarks/graphify-h2h/runs/<name> \
+  --run-dir docs/reference/benchmarks/graphify-h2h/runs/<name> \
   --work-dir <lane>/.hylla/h2h-work/<name> \
   --step-timeout-secs 120 --ingest-timeout-secs 3600 \
   --hylla-bin <dir>/debug/hylla --hylla-embed-config <your embed declaration .toml> \
@@ -96,7 +96,7 @@ Exit is non-zero when any arm is BLOCKED; the run directory and table are still 
 Tree = graph `built_at_commit` `c4b3091f06d30e2a70bb014a559263e854154174` (includes the
 empty-name / reject-before-spend ingest fix). Same route file, same Reproduce block
 (`--repo` = the `cas-wt-fd-b2run` lane, `--graph main/graphify-out/graph.json`). Work/data dir
-`/Volumes/HyllaBuild/hylla-fd-b2-data/2026-09-19-c4b3091f`. PATH held `rust-analyzer`,
+`hylla-fd-b2-data/2026-09-19-c4b3091f` under the declared build scratch root. PATH held `rust-analyzer`,
 `gopls`, `pyright-langserver`, `typescript-language-server`, and TypeScript 7 `tsc`.
 
 | arm | status | recall@1 | recall@5 | recall@10 | mrr@10 | ndcg@10 |
@@ -136,7 +136,8 @@ dims, `fallback_policy = "reject"`, key variable NAME `OPENROUTER_API_KEY`, exac
 search. Work/data dir `/private/tmp/hylla-fd-b2-data/2026-09-19-8b3fb8ce` (never the app
 data dir). Command: the Reproduce block with `--repo main/`, `--graph
 main/graphify-out/graph.json`, `--hylla-embed-config
-docs/evidence/benchmarks/graphify-h2h/hylla-embed.toml`.
+docs/evidence/benchmarks/graphify-h2h/hylla-embed.toml` (that file is in git history at commit
+54510fe6e).
 
 | arm | status | recall@1 | recall@5 | recall@10 | mrr@10 | ndcg@10 |
 |---|---|---|---|---|---|---|
@@ -169,7 +170,7 @@ missed), which is the axis the Hylla vector arm exists for — still unmeasured.
 
 ## Run 2026-09-19-39972155
 
-`runs/2026-09-19-39972155/`: `manifest.json` (commit, graph sha256, graphify 0.9.55, hylla
+`runs/2026-09-19-39972155/` (under the evidence path above, at commit 54510fe6e): `manifest.json` (commit, graph sha256, graphify 0.9.55, hylla
 bin sha256, key hashes, hardware), `raw/graphify/<qid>.stdout` (every raw answer),
 `results.json` (projected rankings, unresolved counts, per-query scores), `table.md`.
 

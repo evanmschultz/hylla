@@ -1,28 +1,26 @@
-import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import {
+  type FileHandle,
   open,
   readFile,
   realpath,
   stat,
   writeFile,
-  type FileHandle,
 } from "node:fs/promises";
 import { arch, cpus, platform, release } from "node:os";
 import { isAbsolute, resolve } from "node:path";
-
-import {
-  expect,
-  test,
-  type APIRequestContext,
-  type Page,
-  type TestInfo,
-} from "@playwright/test";
-
 import { collectConsoleErrors, collectPageErrors } from "./console-collectors";
 import { skipUnlessDogfoodCorpus } from "./corpus-scope";
 import { pickCandidateNode } from "./hover-sweep";
+import {
+  type APIRequestContext,
+  expect,
+  type Page,
+  type TestInfo,
+  test,
+} from "./protocol-capture";
 
 /**
  * FE3b — exact declaration-view Cosmos scale lock against the LIVE devserver.

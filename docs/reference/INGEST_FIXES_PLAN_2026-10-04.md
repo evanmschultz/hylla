@@ -7,7 +7,7 @@ Rulings it serves: DL-494, DL-495, DL-345..DL-351, DL-386, DL-486, DL-490, HYLLA
 How to read it:
 - **Measured** = someone ran it. **Code** = read in the source, not run. **Inferred** = not proven.
 - Line numbers are hints. Re-derive them before editing.
-- Evidence files: `/Volumes/HyllaBuild/hylla-evidence-ingest-research/`.
+- Evidence files: `hylla-evidence-ingest-research/` under the declared build scratch root.
 
 ---
 

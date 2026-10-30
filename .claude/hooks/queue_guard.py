@@ -17,7 +17,7 @@ HEAVY = {
                     '--help', '-h', 'locate-project', 'fetch'},
     'executables': {'nextest', 'clippy', 'playwright', 'wdio', 'tauri', 'vitest'},
     'scripts': {'gate.sh', 'pre-push.sh', 'self-pair.sh', 'pre-push', 'gate.py',
-                'build-desktop-wdio.sh', 'sim-run.ts', 'ios-build-sim-signed.ts'},
+                'sim-run.ts', 'ios-build-sim-signed.ts'},
     'interpreters': {'python3', 'python', 'node', 'tsx', 'ts-node'},
     'package_managers': {'pnpm', 'npm', 'npx', 'yarn', 'bun', 'bunx'},
     'package_actions': {'build', 'test', 'test:e2e', 'e2e', 'test:unit', 'test:wdio'},

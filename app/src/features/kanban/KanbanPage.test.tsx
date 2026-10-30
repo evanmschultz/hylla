@@ -635,7 +635,8 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
       JSON.stringify([BOARD_Q]),
     );
     unmount();
-    render(<KanbanPage client={readOnly(() => read).client} />);
+    const relaunched = readOnly(() => read);
+    render(<KanbanPage client={relaunched.client} />);
     const again = await screen.findByRole("button", {
       name: "Open Release name, 1 open question",
     });
@@ -643,6 +644,7 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
 
     // A question asked since brings it back.
     read = twoQuestions();
+    relaunched.wrote();
     await screen.findByRole(
       "button",
       { name: "Open Release name, 2 open questions, new" },
@@ -672,6 +674,7 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
 
     // His own comment is never news to him.
     read = withComments(["c-old", "orchestrator"], ["c-own", "developer"]);
+    d.wrote();
     const before = reads();
     await waitFor(() => expect(reads()).toBeGreaterThan(before), {
       timeout: POLL_INTERVAL_MS * 2,
@@ -685,6 +688,7 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
       ["c-own", "developer"],
       ["c-new", "orchestrator"],
     );
+    d.wrote();
     const fresh = await screen.findByRole(
       "button",
       { name: "Open Release name, new" },
@@ -723,7 +727,8 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
     push("hylla.work@main/question/elsewhere");
 
     let read = boardOnly(false);
-    render(<KanbanPage client={readOnly(() => read).client} />);
+    const d = readOnly(() => read);
+    render(<KanbanPage client={d.client} />);
     fireEvent.click(
       await screen.findByRole("button", {
         name: "Open Release name, 1 open question, new",
@@ -738,6 +743,7 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
     read.free_cards[0].questions[1].answers = [
       { id: "a2", author: "developer", body: "yes" },
     ];
+    d.wrote();
     await waitFor(() => expect(bell()).not.toContain(BOARD_Q2), {
       timeout: POLL_INTERVAL_MS * 2,
     });
@@ -763,7 +769,8 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
 
     // Nothing is opened here, so only the page's own read can drop it.
     let read = twoQuestions();
-    render(<KanbanPage client={readOnly(() => read).client} />);
+    const d = readOnly(() => read);
+    render(<KanbanPage client={d.client} />);
     await screen.findByRole("button", {
       name: "Open Release name, 2 open questions, new",
     });
@@ -773,6 +780,7 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
     read.free_cards[0].questions[1].answers = [
       { id: "a2", author: "developer", body: "yes" },
     ];
+    d.wrote();
     await waitFor(() => expect(bell()).not.toContain(BOARD_Q2), {
       timeout: POLL_INTERVAL_MS * 2,
     });

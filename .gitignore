@@ -24,12 +24,10 @@ playwright-report/
 /.playwright-mcp/
 
 # --- Local runtime state (Hylla) ---
-# All .hylla/ contents are local-only state; only config.example.toml is tracked.
+# All .hylla/ contents are local-only state.
 /.hylla/*
-!/.hylla/config.example.toml
 **/.hylla/runtime/
 **/.hylla/blobs/
-**/.hylla/debriefs/
 
 # --- Environment / secrets ---
 .env
@@ -101,9 +99,6 @@ Thumbs.db
 .claude/tools/__pycache__/
 .claude/hooks/*.pyc
 .claude/agent-runs/
-!.claude/agents/
-.claude/agents/*
-!.claude/agents/*.md
 # `cargo xtask constitution install` writes these from constitutions/hylla.json; it refuses any
 # target git does not ignore, so a skill added there needs its line here. (.claude/constitution/
 # is already ignored by `.claude/*`.)
@@ -126,23 +121,7 @@ vendor/
 !crates/*/tests/fixtures/**/vendor/
 !crates/*/tests/fixtures/**/vendor/**
 
-# local dogfood corpora (multi-MB, fetched per-host)
-fixtures/papers/
-
 # graphify + playwright spike artifacts
 .playwright-mcp/
 app/.playwright-mcp/
-
-# Codex CLI runtime state written when CODEX_HOME points at main/.codex
-# (sessions, sqlite state/logs/memories, installation id, tmp). Config files
-# under .codex/ are tracked deliberately; this ignores only the runtime spill.
-.codex/.tmp/
-.codex/tmp/
-.codex/sessions/
-.codex/skills/
-.codex/*.sqlite
-.codex/*.sqlite-shm
-.codex/*.sqlite-wal
-.codex/installation_id
-.codex/.sandbox_migration
 

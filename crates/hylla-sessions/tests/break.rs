@@ -113,6 +113,9 @@ fn read_until(client: &mut Client, needle: &str) -> String {
             Ok(Event::Exit(exit)) => {
                 panic!("shell exited ({exit:?}) before {needle:?}; saw {text:?}")
             }
+            Ok(dropped @ Event::InputDropped { .. }) => {
+                panic!("waiting for {needle:?}: {dropped:?}")
+            }
             Err(ClientError::NoReply { .. }) => {}
             Err(e) => panic!("waiting for {needle:?}: {e}"),
         }
@@ -132,6 +135,7 @@ fn wait_exit(client: &mut Client, limit: Duration) -> Option<hylla_sessions::Exi
         match client.next_event() {
             Ok(Event::Exit(exit)) => return Some(exit),
             Ok(Event::Output(_)) | Err(ClientError::NoReply { .. }) => {}
+            Ok(dropped @ Event::InputDropped { .. }) => panic!("waiting for exit: {dropped:?}"),
             Err(e) => panic!("waiting for exit: {e}"),
         }
     }
@@ -568,6 +572,9 @@ fn the_shells_last_output_arrives_before_its_exit_while_a_background_job_holds_t
             match client.next_event() {
                 Ok(Event::Output(bytes)) => seen.extend(bytes),
                 Ok(Event::Exit(_)) => break,
+                Ok(dropped @ Event::InputDropped { .. }) => {
+                    panic!("attempt {attempt}: {dropped:?}")
+                }
                 Err(ClientError::NoReply { .. }) => {}
                 Err(e) => panic!("attempt {attempt}: {e}"),
             }

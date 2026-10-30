@@ -1,8 +1,8 @@
-import { expect, test } from "@playwright/test";
 import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
 import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, test } from "./protocol-capture";
 import { workWrite, workWrites } from "./work-writes";
 
 /**

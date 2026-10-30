@@ -150,7 +150,15 @@ import {
   linkTargetWhat,
   questionText,
 } from "./board";
+import {
+  DraftClashNotice,
+  DraftNotKeptNotice,
+  DraftUnreachedNotice,
+  notKept,
+  useBoardDraft,
+} from "./boardDraft";
 import { BoardNamesContext } from "./boardNames";
+import { CardEditText } from "./CardEditText";
 import { CardRecipients } from "./CardRecipients";
 import {
   CardText,
@@ -165,6 +173,7 @@ import {
   COMPOSER_MAX_LINES,
   Composer,
   focusComposerBox,
+  namesInWords,
   newKey,
   type SendFailure,
   SendRefused,
@@ -211,6 +220,8 @@ import {
 import { canMarkUp } from "./markup/phoneMarkup";
 import {
   type Aliases,
+  cardRecipients,
+  currentName,
   defaultRecipients,
   keptOnCard,
   lastRecipientsChange,
@@ -220,6 +231,7 @@ import {
   respondAllDiffers,
   respondAllTo,
   respondTo,
+  sentTo,
 } from "./recipients";
 import {
   decidedAs,
@@ -791,6 +803,23 @@ function AnswerForm({
     keepRecipients(toKey, names, seen);
     setKept({ names, seen });
   };
+  // Kept on the board too, so every device the person uses opens it (DL-738).
+  const target = useMemo(
+    () => ({ card_id: cardId, question_id: question.id }),
+    [cardId, question.id],
+  );
+  const board = useBoardDraft({
+    client,
+    // A closed question's reply is kept to copy, never sent: not the board's.
+    target: closed ? null : target,
+    key: answerDraftKey(cardId, question.id),
+    text,
+    setText,
+    to,
+    setTo,
+    links,
+    setLinks,
+  });
 
   // The board keeps polling through a slow send, so the counts that matter are
   // the ones when the send gave up, not when it began.
@@ -824,7 +853,7 @@ function AnswerForm({
   // and the rest find it on its way.
   const inFlight = useRef(false);
   const submit = async (decision?: CardDecision): Promise<void> => {
-    if (inFlight.current || !sendable || closed) return;
+    if (inFlight.current || !sendable || closed || board.gone) return;
     if (to.length === 0) return;
     // A settings request is answered by a decision, never by words alone.
     if (asks !== (decision !== undefined)) return;
@@ -854,6 +883,7 @@ function AnswerForm({
       // Sent: the one moment the kept copy goes, and the text with it, so
       // the answered question never reads as still holding text to send.
       draftSent();
+      void board.sent();
       keepRecipients(toKey, null);
       setText("");
       setFiles([]);
@@ -880,6 +910,7 @@ function AnswerForm({
           : null;
       if (decision !== undefined && decided !== null) {
         draftSent();
+        void board.sent();
         keepRecipients(toKey, null);
         setText("");
         setState({ kind: "answered" });
@@ -1031,6 +1062,7 @@ function AnswerForm({
       filesTestId="kanban-answer-files"
       sending={sending}
       sendable={sendable && !closed}
+      heldWhy={board.gone ? CARD_DELETED_HELD : undefined}
       sendLabel={
         state.kind === "checking"
           ? "Checking…"
@@ -1077,8 +1109,21 @@ function AnswerForm({
       // A settings decision carries words only.
       linking={asks ? undefined : { links, setLinks, cardId, cardTitle }}
       boxRef={boxRef}
-      notices={notices}
-      refused={refused}
+      notices={
+        <>
+          {notices}
+          <DraftUnreachedNotice draft={board} />
+        </>
+      }
+      refused={
+        (refused || board.clash !== null || notKept(board)) && (
+          <>
+            <DraftClashNotice draft={board} />
+            <DraftNotKeptNotice draft={board} />
+            {refused}
+          </>
+        )
+      }
       footer={
         closed ? (
           <>
@@ -1724,6 +1769,10 @@ export function commentDraftKey(cardId: string): string {
   return fieldDraftKey(COMMENT_SURFACE, cardId);
 }
 
+/** Why Send is held once the card's draft was refused as deleted. */
+const CARD_DELETED_HELD =
+  "This card was deleted, so nothing can be sent to it.";
+
 /**
  * The pinned box writing a comment on a card, in the one composer (DL-540
  * item 3), with its "+" for files. The files hang on the comment, so the card
@@ -1766,6 +1815,19 @@ function CommentForm({
   const [text, setText, draftSent] = useFieldDraft(commentDraftKey(cardId));
   const [files, setFiles] = useState<SavedAttachment[]>([]);
   const [links, setLinks] = useKeptLinks(commentDraftKey(cardId));
+  // Kept on the board too, so every device the person uses opens it (DL-738).
+  const target = useMemo(() => ({ card_id: cardId }), [cardId]);
+  const board = useBoardDraft({
+    client,
+    target,
+    key: commentDraftKey(cardId),
+    text,
+    setText,
+    to,
+    setTo,
+    links,
+    setLinks,
+  });
   // Kept until the comment is saved, so sending again never saves it twice.
   const [key, setKey] = useState(newKey);
   const [sending, setSending] = useState(false);
@@ -1773,7 +1835,7 @@ function CommentForm({
   const inFlight = useRef(false);
   const sendable = text.trim() !== "" && !sending;
   const send = async (): Promise<void> => {
-    if (inFlight.current || !sendable) return;
+    if (inFlight.current || !sendable || board.gone) return;
     if (to.length === 0) return;
     inFlight.current = true;
     setSending(true);
@@ -1791,6 +1853,7 @@ function CommentForm({
         linksInText(text, links),
       );
       draftSent();
+      void board.sent();
       setText("");
       setFiles([]);
       setLinks([]);
@@ -1821,6 +1884,7 @@ function CommentForm({
       filesTestId="kanban-comment-files"
       sending={sending}
       sendable={sendable}
+      heldWhy={board.gone ? CARD_DELETED_HELD : undefined}
       sendLabel={sending ? "Sending…" : "Send comment"}
       sendLabelShort={sending ? undefined : "Send"}
       onSend={() => void send()}
@@ -1829,14 +1893,21 @@ function CommentForm({
       maxLines={COMPOSER_MAX_LINES}
       linking={{ links, setLinks, cardId, cardTitle }}
       refused={
-        failure !== null && (
-          <SendRefused
-            what="Comment"
-            failure={failure}
-            onDismiss={() => setFailure(null)}
-          />
+        (failure !== null || board.clash !== null || notKept(board)) && (
+          <>
+            <DraftClashNotice draft={board} />
+            <DraftNotKeptNotice draft={board} />
+            {failure !== null && (
+              <SendRefused
+                what="Comment"
+                failure={failure}
+                onDismiss={() => setFailure(null)}
+              />
+            )}
+          </>
         )
       }
+      notices={<DraftUnreachedNotice draft={board} />}
     />
   );
 }
@@ -2361,10 +2432,13 @@ function CardActions({
   onWorking: (words: string | null) => void;
 }): ReactElement {
   const [working, setWorking] = useState<CardAction | null>(null);
+  // The question last asked stays after it is answered: it is still drawn
+  // while it closes, and must say what it asked, not the other question.
   const [asking, setAsking] = useState<{
     what: "archive" | "delete";
     card: KanbanFreeCard;
   } | null>(null);
+  const [askOpen, setAskOpen] = useState(false);
   const [picking, setPicking] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const [find, setFind] = useState("");
@@ -2401,9 +2475,33 @@ function CardActions({
       onWorking(null);
     }
   };
+  // A card leaving the person's own column for one that is not is sent to
+  // whom it names, so the move says so before and after (DL-720 item 2).
+  const ownColumn = (name: string) =>
+    columns.some((c) => c.name === name && c.private === true);
+  const sends = (to: string) => ownColumn(card.column) && !ownColumn(to);
+  const whoGets = sentTo(card);
+  const moveLabel = (way: "left" | "right", to: KanbanColumn): string =>
+    sends(to.name)
+      ? `Send to ${label(to)}: ${
+          whoGets.length === 0
+            ? "no one picked yet"
+            : `goes to ${namesInWords(whoGets)}`
+        }`
+      : `Move ${way} to ${label(to)}`;
   const move = (column: string) =>
     void run("move", async () => {
-      onMoved(await client.kanbanCardMove(card.id, card.version, column));
+      const outcome = await client.kanbanCardMove(
+        card.id,
+        card.version,
+        column,
+      );
+      onMoved(
+        outcome,
+        sends(column)
+          ? `Sent to ${namesInWords(whoGets)}. It is in ${columnLabel(columns, outcome.column)} now.`
+          : undefined,
+      );
     });
   // Pinning keeps the card at the top of its column, and nowhere else
   // (DL-619 item 3).
@@ -2474,6 +2572,7 @@ function CardActions({
   ): void => {
     trigger.current = from;
     setAsking({ what, card });
+    setAskOpen(true);
   };
   // The moves, the list's first rows. `from` is the button the list hangs
   // on, for focus to go back to once the column list closes.
@@ -2484,14 +2583,14 @@ function CardActions({
         onSelect={() => left !== null && move(left.name)}
       >
         <HugeiconsIcon icon={MoveLeftIcon} aria-hidden="true" />
-        {left === null ? "Move left" : `Move left to ${label(left)}`}
+        {left === null ? "Move left" : moveLabel("left", left)}
       </DropdownMenuItem>
       <DropdownMenuItem
         disabled={right === null}
         onSelect={() => right !== null && move(right.name)}
       >
         <HugeiconsIcon icon={MoveRightIcon} aria-hidden="true" />
-        {right === null ? "Move right" : `Move right to ${label(right)}`}
+        {right === null ? "Move right" : moveLabel("right", right)}
       </DropdownMenuItem>
       {/* Every declared column, in a window of its own: listed in the
           menu or beside it, they run off a phone's screen. */}
@@ -2712,8 +2811,8 @@ function CardActions({
         </DialogContent>
       </Dialog>
       <AlertDialog
-        open={asking !== null}
-        onOpenChange={(open) => !open && setAsking(null)}
+        open={askOpen}
+        onOpenChange={(open) => !open && setAskOpen(false)}
       >
         <AlertDialogContent
           data-readable=""
@@ -2945,13 +3044,16 @@ function CardGone({
   onClose: () => void;
 }): ReactElement {
   const kept = open ? keptOn(card) : [];
+  // A comment typed stays in its own box, which stays open under this.
+  const commented =
+    open && readFieldDraft(commentDraftKey(card.id)).trim() !== "";
   // A store that could not be asked has not said anything was typed either.
   // An empty one says what is kept, not what was typed: an answer that was
   // sent and saved leaves nothing kept.
   const said =
     kept === null
       ? "Hylla could not check for text you typed."
-      : kept.length === 0
+      : kept.length === 0 && !commented
         ? "Nothing you typed is kept here."
         : "What you typed is kept here to copy.";
   return (
@@ -3352,10 +3454,15 @@ export function KanbanCardDetail({
   );
   const choices = recipientChoices(names, writers, person);
   const kept = card === null ? null : readKept(commentToKey(card.id));
+  // A reply on a board card starts with the card's own recipients (card
+  // 98ade94c item 4); a run's step card names no one, so its replies start
+  // from the board's defaults.
+  const startTo =
+    card !== null && isBoardCard(card)
+      ? cardRecipients(card, person, aliases)
+      : defaultRecipients(names, person, card);
   const commentRecipients =
-    kept === null
-      ? defaultRecipients(names, person, card)
-      : keptOnCard(kept, names, card);
+    kept === null ? startTo : keptOnCard(kept, names, card);
   // Only on what someone else wrote: the reader does not respond to themself.
   // A desktop that names no reader cannot say which entries are someone
   // else's, nor leave the reader out of Respond all, so it offers neither.
@@ -3526,6 +3633,7 @@ export function KanbanCardDetail({
     parent?: string | null,
   ): void => {
     if (card === null || !isBoardCard(card)) return;
+    setActionFailure(null);
     // The card the change was made on: the last kept change's, while the
     // board still shows a version it passed.
     const before = keeps ? moved : null;
@@ -4020,8 +4128,23 @@ export function KanbanCardDetail({
               id={`${detailsId}-routing`}
               data-card-head-routing=""
               hidden={head.hidden}
-              className="pb-2"
+              className="flex flex-wrap gap-2 pb-2"
             >
+              {/* Only who made a card changes its words (the desktop checks
+                  it too); a reader no board names cannot be told apart. */}
+              {isBoardCard(card) &&
+                !removed &&
+                person !== null &&
+                currentName(card.author, { aliases }) ===
+                  currentName(person, { aliases }) && (
+                  <CardEditText
+                    key={card.id}
+                    card={card}
+                    client={client}
+                    phone={isPhoneBuild()}
+                    onChanged={afterMove}
+                  />
+                )}
               {isBoardCard(card) && !removed && (
                 <CardRecipients
                   key={`${card.id}\n${card.version}`}
@@ -4059,7 +4182,9 @@ export function KanbanCardDetail({
             >
               {actionUnderway ?? savedText}
             </p>
-            {actionFailure !== null && (
+            {/* A refusal says the card is still here; once it has left the
+                board, the notice below says what holds instead. */}
+            {actionFailure !== null && !left && (
               <div className="pb-2">
                 <ActionRefused
                   failure={actionFailure}
@@ -4136,10 +4261,8 @@ export function KanbanCardDetail({
                   {answerable && (
                     <>
                       <br />
-                      You can still send a reply.
-                      <br />
-                      An archived card saves it.
-                      <br />A deleted card refuses it, and your text stays here.
+                      An archived card can still save a reply.
+                      <br />A deleted card cannot. Your text stays here.
                     </>
                   )}
                 </AlertDescription>
@@ -4386,15 +4509,9 @@ export function KanbanCardDetail({
                   choices={choices}
                   onSending={() => setSaved(null)}
                   onSaved={(nodeId, sentTo) => {
-                    // The next comment starts from the defaults again, in
+                    // The next comment starts where a reply starts again, in
                     // the order the person put them in.
-                    setCommentTo(
-                      card,
-                      nextAfterSend(
-                        defaultRecipients(names, person, card),
-                        sentTo,
-                      ),
-                    );
+                    setCommentTo(card, nextAfterSend(startTo, sentTo));
                     setSaved({ cardId: card.id, text: "Comment saved." });
                     // Said in the header, which a short window folded for the
                     // writing.

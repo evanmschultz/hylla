@@ -20,6 +20,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DraftBoard } from "./boardDraft.test-support";
 import { pickCardAction } from "./cardActions.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
 
@@ -47,8 +48,13 @@ beforeEach(() => {
   mockWindows("main");
   // Event listens (the card's file drop zone) go to Tauri's own event mock,
   // as in the app; everything else is a command the desktop answers.
+  // The box's draft, kept as the desktop keeps it, is no card action: kept
+  // apart from what the card sent.
+  const drafts = new DraftBoard().answers();
   mockIPC(
     (cmd, args) => {
+      const draft = drafts[cmd];
+      if (draft !== undefined) return draft(args as Record<string, unknown>);
       sent.push({ cmd, args });
       const answer = desktop[cmd];
       if (answer === undefined) throw `the test's desktop has no ${cmd}`;
@@ -369,6 +375,104 @@ describe("the card actions control", () => {
     );
     expect(onMoved).not.toHaveBeenCalled();
     expect(status()).toBe("In Waiting on you");
+  });
+});
+
+/**
+ * A card leaving Drafts is sent, so the move says so before and after, and
+ * names who gets it (DL-720 item 2). One that names no one is refused by the
+ * desktop, in its words, and stays a draft.
+ */
+describe("a draft's move out of Drafts", () => {
+  const WITH_DRAFTS: KanbanColumn[] = [
+    ...COLUMNS,
+    { name: "drafts", label: "Drafts", position: 3, private: true },
+  ];
+  const draft = (to: string[]): KanbanFreeCard => ({
+    ...boardCard(),
+    column: "drafts",
+    author: "developer",
+    attachments: [],
+    to,
+  });
+  const show = (card: KanbanFreeCard) =>
+    render(
+      <KanbanCardDetail
+        card={card}
+        columns={WITH_DRAFTS}
+        person="developer"
+        client={createHyllaClient({ transport: { kind: "tauri" } })}
+        onAnswered={vi.fn()}
+        onClose={vi.fn()}
+        onDeleted={vi.fn()}
+        onArchived={vi.fn()}
+        onMoved={vi.fn()}
+      />,
+    );
+
+  it("says it sends, to whom, and says it was sent", async () => {
+    desktop.hylla_card_move = () => ({
+      card_id: ID,
+      version: "v2",
+      column: "done",
+      archived: false,
+    });
+    show(draft(["planner", "valv"]));
+    await pick("Send to Done: goes to planner and valv");
+    await waitFor(() =>
+      expect(screen.getByTestId("kanban-answer-status").textContent).toBe(
+        "Sent to planner and valv. It is in Done now.",
+      ),
+    );
+    expect(sent.map((s) => s.args)).toEqual([
+      { request: { card_id: ID, card_version: "v1", column: "done" } },
+    ]);
+  });
+
+  it("says no one is picked yet, and shows the desktop's refusal when it is tried", async () => {
+    desktop.hylla_card_move = () => {
+      throw "“Release name” goes to no one yet, so it stays in Drafts. Pick who gets it first, then send it. Nothing was sent";
+    };
+    show(draft([]));
+    await pick("Send to Done: no one picked yet");
+    const alert = await screen.findByTestId("kanban-card-actions-error");
+    expect(alert.getAttribute("role")).toBe("alert");
+    expect(alert.textContent).toContain(
+      "goes to no one yet, so it stays in Drafts",
+    );
+  });
+
+  it("drops the old refusal once a later change to the card lands", async () => {
+    desktop.hylla_card_move = () => {
+      throw "“Release name” goes to no one yet, so it stays in Drafts. Pick who gets it first, then send it. Nothing was sent";
+    };
+    desktop.hylla_card_edit = () => ({
+      card_id: ID,
+      version: "v2",
+      column: "drafts",
+      archived: false,
+    });
+    show(draft([]));
+    await pick("Send to Done: no one picked yet");
+    await screen.findByTestId("kanban-card-actions-error");
+    const head = screen.getByTestId("kanban-card-head-toggle");
+    if (head.getAttribute("aria-expanded") !== "true") fireEvent.click(head);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Edit title and text" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText("Title"), {
+      target: { value: "Release name, sharper" },
+    });
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("kanban-answer-status").textContent).toBe(
+        "Saved the title and text.",
+      ),
+    );
+    expect(screen.queryByTestId("kanban-card-actions-error")).toBeNull();
   });
 });
 
