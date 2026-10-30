@@ -299,17 +299,25 @@ export class BoardReader {
 
   /**
    * The board from the copy, with the threads of cards held open laid in. A
-   * whole read of another version than the copy's is not laid in: the copy
-   * is newer, and the read its change started is on its way.
+   * whole read of another version than the copy's lays in only its thread:
+   * the card itself is the copy's, which is newer, and the read its change
+   * started is on its way. Until then the thread read before stays shown,
+   * since a thread that drops out and comes back is drawn anew, and an
+   * answer just given would fold away under the person who gave it.
    */
   private shown(copy: BoardCopy): KanbanBoard {
     const board = boardOf(copy);
     if (this.whole.size === 0) return board;
     const lay = <T extends WholeCard>(c: T): T => {
       const w = this.whole.get(c.id) as T | undefined;
-      return w === undefined || stamp(w) !== stamp(c)
-        ? c
-        : { ...w, position: c.position };
+      if (w === undefined) return c;
+      if (stamp(w) === stamp(c)) return { ...w, position: c.position };
+      return {
+        ...c,
+        questions: w.questions,
+        comments: w.comments,
+        thread_held: w.thread_held,
+      };
     };
     return {
       ...board,
