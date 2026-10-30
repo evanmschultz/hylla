@@ -22,6 +22,15 @@ for _name in lanes._hook('cargo_target_guard').TARGET_VARS + lanes.BUDGET_VARS:
     os.environ.pop(_name, None)
 
 
+def legacy_reader():
+    source = subprocess.run(['git', '-C', os.path.dirname(lanes.__file__), 'show',
+        '7a0ba1278ac4f46b748e97ac3dfc191dc5ef3129:.claude/tools/lanes.py'],
+        check=True, capture_output=True, text=True).stdout
+    namespace = {'__name__': 'legacy_queue_probe', '__file__': lanes.__file__}
+    exec(compile(source, 'legacy_lanes.py', 'exec'), namespace)
+    return namespace
+
+
 class Admission(unittest.TestCase):
     def setUp(self):
         # Admission tests use synthetic job names; cwd enforcement has its own real CLI test.
@@ -54,10 +63,7 @@ class Admission(unittest.TestCase):
         with open(os.path.join(root, lanes.QUEUE_STATE)) as source:
             state = json.load(source)
         self.assertIsInstance(state['settings']['wait_s'], (int, float))
-        old_source = subprocess.run(['git', '-C', os.path.dirname(lanes.__file__),
-            'show', 'HEAD:.claude/tools/lanes.py'], check=True, capture_output=True, text=True).stdout
-        namespace = {'__name__': 'legacy_queue_probe', '__file__': lanes.__file__}
-        exec(compile(old_source, 'legacy_lanes.py', 'exec'), namespace)
+        namespace = legacy_reader()
         with namespace['queue_state'](root) as state:
             namespace['queue_settings'](state['settings'])
         self.assertEqual(lanes.queue_policy(root),
@@ -167,13 +173,24 @@ class Admission(unittest.TestCase):
     def test_budget_capacity_keeps_legacy_readers_and_active_runs(self):
         root = existing.queue_root()
         lanes.show_queue(root, {'budget_capacity': 24}, out=lambda _: None)
-        old_source = subprocess.run(['git', '-C', os.path.dirname(lanes.__file__),
-            'show', 'HEAD:.claude/tools/lanes.py'], check=True, capture_output=True, text=True).stdout
-        namespace = {'__name__': 'legacy_budget_probe', '__file__': lanes.__file__}
-        exec(compile(old_source, 'legacy_lanes.py', 'exec'), namespace)
+        namespace = legacy_reader()
+        self.assertNotIn('budget_capacity', namespace)
+        self.assertEqual(namespace['run_budget'](1, cores=12), 12)
         with namespace['queue_state'](root) as state:
-            namespace['queue_settings'](state['settings'])
-        self.assertEqual(namespace['queue_policy'](root), lanes.queue_policy(root))
+            self.assertEqual(state, {'settings': {'load_limit': 36.0, 'slots': 1,
+                'wait_s': 15.0, 'poll_s': 0.02}, 'holders': [], 'waiters': []})
+            self.assertIsNone(namespace['queue_settings'](state['settings']))
+        self.assertEqual(namespace['queue_policy'](root),
+                         {'priorities': {}, 'no_deadline': False})
+        with patch.dict(os.environ):
+            incompatible = existing.queue_root()
+        with lanes.queue_state(incompatible) as state:
+            state['settings']['budget_capacity'] = 24
+        with self.assertRaisesRegex(namespace['LaneError'],
+                'settings must declare load_limit, slots, wait_s and poll_s'):
+            with namespace['queue_state'](incompatible):
+                self.fail('legacy reader accepted capacity in its strict settings schema')
+        self.assertEqual(lanes.budget_capacity(root, cores=12), 24)
         leases = existing.held_by(root, 1)
         try:
             with self.assertRaises(lanes.LaneError):
