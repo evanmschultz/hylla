@@ -26,16 +26,23 @@ export const NOT_LIVE_AFTER_MS = 800;
 /**
  * What a mirrored terminal's screen is. `live`: the terminal as it is now.
  * `connecting`: no screen has come yet and the link is up or dialling, so the
- * view is still on its way. `away`: a screen came and its stream has gone, so
- * the grid holds the last one. `unreached`: no screen came and the link is
+ * view is still on its way. `reconnecting`: a last screen remains while the
+ * link dials or its attach waits. `away`: a screen came and the link is gone,
+ * so the grid holds the last one. `unreached`: no screen came and the link is
  * gone. Each holds only after {@link NOT_LIVE_AFTER_MS} without a stream; a
  * view that ended is `live` here, because its end is said in the grid.
  */
-export type MirrorShown = "live" | "connecting" | "away" | "unreached";
+export type MirrorShown =
+  | "live"
+  | "connecting"
+  | "reconnecting"
+  | "away"
+  | "unreached";
 
 /** What a view not live is, from whether a screen came and where the link is. */
 function notLive(came: boolean): MirrorShown {
-  return came ? "away" : linkStatus() === "lost" ? "unreached" : "connecting";
+  if (came) return linkStatus() === "lost" ? "away" : "reconnecting";
+  return linkStatus() === "lost" ? "unreached" : "connecting";
 }
 
 /**
@@ -115,6 +122,10 @@ export function useMirrorShown(
         setShown("connecting");
         return;
       }
+      if (waited) {
+        setShown(away());
+        return;
+      }
       timer = setTimeout(() => {
         timer = null;
         if (connection.state !== "closed" && !isLive()) {
@@ -160,8 +171,8 @@ function NotLiveCover({
 }): React.ReactElement {
   return (
     <MirrorNotLive
-      connecting={shown === "connecting"}
-      nothingCame={shown !== "away"}
+      connecting={shown === "connecting" || shown === "reconnecting"}
+      nothingCame={shown === "connecting" || shown === "unreached"}
       typing={typing}
       waiting={waiting}
     />
@@ -308,7 +319,7 @@ export function MirrorNotLive({
   waiting?: string;
   /** No screen ever reached this view, so its grid is empty, not a last screen. */
   nothingCame?: boolean;
-  /** No screen yet, and the link is up or dialling. */
+  /** The link is dialling or the view still awaits its stream. */
   connecting?: boolean;
 } = {}): React.ReactElement {
   const computer = computerWord(false, useDesktopName());
@@ -355,7 +366,7 @@ export function MirrorNotLive({
     >
       {/* One idea per line: what this is, what typing does, the way out. */}
       {/* What the reader must notice: bold, at the body size (DL-598). */}
-      {connecting ? (
+      {connecting && nothingCame ? (
         <>
           <span className="text-body font-bold text-foreground">
             Connecting to {computer}…
@@ -371,6 +382,11 @@ export function MirrorNotLive({
               : `This is the last screen from ${computer}.`}
           </span>
           <span className="text-small text-muted-foreground">{typing}</span>
+          {connecting && (
+            <span className="text-body font-bold text-foreground">
+              Connecting to {computer}…
+            </span>
+          )}
         </>
       )}
     </TerminalCover>
