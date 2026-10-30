@@ -262,7 +262,11 @@ fn close_tree(mode: &str, daemon_backed: bool) {
                 role => panic!("unexpected owned role {role}"),
             }
             let expected_sid = if mode == "own-session" {
-                if fields[1] == "child" { pid } else { parent }
+                if fields[1] == "child" {
+                    pid
+                } else {
+                    parent
+                }
             } else {
                 sid
             };

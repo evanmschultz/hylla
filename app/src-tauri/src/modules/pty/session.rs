@@ -16,9 +16,9 @@ use super::fanout::{Fanout, FanoutLimits, ReplayRing};
 use super::shell_init;
 use crate::modules::workspace::WorkspaceEnv;
 
-use super::AGENT_EVENT;
 #[cfg(unix)]
 use super::daemon;
+use super::AGENT_EVENT;
 
 // Flusher coalesces a short window after first-byte arrival so we send chunks,
 // not single bytes. MAX_IDLE is only a safety net for missed signals.

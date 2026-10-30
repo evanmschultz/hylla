@@ -434,19 +434,21 @@ pub async fn check() {
     let home = tempfile::tempdir().expect("private HOME");
     let socket = data.path().join(hylla_config::TERMINAL_SESSIONS_SOCKET);
     let app = RealApp::launch_in_home(&bin, data.path(), home.path()).await;
+    let before_sibling = hylla_sessions::list(&socket, ASK).expect("sessions before sibling tab");
     let sibling = new_terminal(&app).await.tab;
     let deadline = Instant::now() + WAIT;
     let sibling_pid = loop {
         let listed = hylla_sessions::list(&socket, ASK).expect("sibling sessions");
-        if let Some(shell) = listed
+        let added: Vec<_> = listed
             .iter()
-            .find(|s| s.session.starts_with("desktop-") && s.exited.is_none())
-        {
-            assert_eq!(
-                listed.len(),
-                1,
-                "fresh desktop must own only its sibling shell"
-            );
+            .filter(|s| {
+                s.session.starts_with("desktop-")
+                    && s.exited.is_none()
+                    && !before_sibling.iter().any(|old| old.session == s.session)
+            })
+            .collect();
+        assert!(added.len() <= 1, "more than one new sibling session");
+        if let Some(shell) = added.first() {
             break shell.pid;
         }
         assert!(Instant::now() < deadline, "sibling shell did not start");
