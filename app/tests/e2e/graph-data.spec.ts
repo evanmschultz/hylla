@@ -1,6 +1,10 @@
 import { expect, type Request, test } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
-import { ingestStandalone, makeStandaloneRepo } from "./standalone-repo";
+import {
+  ingestStandalone,
+  makeStandaloneRepo,
+  type StandaloneRepo,
+} from "./standalone-repo";
 
 /**
  * FE1b — graph data wiring @ corpus scale, vs the LIVE devserver (never a
@@ -67,7 +71,7 @@ const GROWTH_ARTIFACT = {
 
 /** Synthesised: see `standalone-repo.ts` for why no in-repo crate can be an
  * ingest root, and why this tree is smaller than the seeded fixture. */
-const growthRepo = makeStandaloneRepo("graph-data-growth");
+let growthRepo: StandaloneRepo;
 
 /** Spec-owned artifact for the not-drawn arithmetic. A literal owned by this
  * file alone, and DISTINCT from {@link GROWTH_ARTIFACT}: the growth test
@@ -79,11 +83,15 @@ const EXCLUSION_ARTIFACT = {
   branch: "main",
 };
 
-const exclusionRepo = makeStandaloneRepo("graph-data-exclusions");
+let exclusionRepo: StandaloneRepo;
 
+test.beforeAll(() => {
+  growthRepo = makeStandaloneRepo("graph-data-growth");
+  exclusionRepo = makeStandaloneRepo("graph-data-exclusions");
+});
 test.afterAll(() => {
-  growthRepo.remove();
-  exclusionRepo.remove();
+  growthRepo?.remove();
+  exclusionRepo?.remove();
 });
 
 test.describe("graph data wiring (live devserver)", () => {

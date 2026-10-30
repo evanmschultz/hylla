@@ -1,9 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { refuseDataDirInCheckout, refuseInCheckout } from "../checkout-own";
 import { HYLLA_CLI, pinnedBinary } from "../e2e-bins";
+import { takeServeFolder } from "../serve-folder";
 import embeddingsDeclarationEnv from "./fixtures/embedding-declaration.json" with {
   type: "json",
 };
@@ -66,28 +65,14 @@ function dataDir(): string {
   return dir;
 }
 
-let ownFolder: string | undefined;
-
 /**
- * The folder a `hylla serve` starts in when the test names none: an empty
- * folder of this process's own, in no repository, so it is no project and
- * nothing is copied anywhere. It sits in the run's open folder when there is
- * one (`HYLLA_E2E_OPEN_DIR`), which the run's sweep removes, else in the
- * system's temporary folder; a process that ends normally removes it.
- *
- * WHY not the data dir: the e2e data dir sits in this checkout, and serve
- * takes the nearest repository above the folder it starts in as its project.
+ * The folder a `hylla serve` starts in when the test names none
+ * (`takeServeFolder`), refused if it is in this checkout.
  */
 export function serveFolder(): string {
-  if (ownFolder === undefined) {
-    const open = process.env.HYLLA_E2E_OPEN_DIR;
-    const base = open !== undefined && open !== "" ? open : tmpdir();
-    const made = mkdtempSync(path.join(realpathSync(base), "hylla-serve-"));
-    process.once("exit", () => rmSync(made, { recursive: true, force: true }));
-    ownFolder = made;
-  }
-  refuseInCheckout(ownFolder, "the folder hylla serve starts in");
-  return ownFolder;
+  const folder = takeServeFolder();
+  refuseInCheckout(folder, "the folder hylla serve starts in");
+  return folder;
 }
 
 /**

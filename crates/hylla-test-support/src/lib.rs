@@ -27,6 +27,7 @@ pub mod gate_probe;
 pub mod lock;
 pub mod pdf;
 pub mod pdfium;
+pub mod tmp_leak;
 
 pub use contract::storage_contract_suite;
 pub use fixtures::embed_content_rows;

@@ -214,12 +214,28 @@ mod tests {
         (work, SettingsDb::open_in_memory().await.expect("settings"))
     }
 
-    fn write_decl(body: &str) -> Utf8PathBuf {
-        let dir = Utf8PathBuf::from_path_buf(tempfile::tempdir().expect("tempdir").keep())
-            .expect("utf8 tempdir");
-        let path = dir.join("board.json");
+    /// A declaration written for one test is gone once that test's process
+    /// has ended.
+    #[test]
+    fn a_written_declaration_leaves_nothing_behind() {
+        let left = hylla_test_support::tmp_leak::left_in_tmp(
+            "board_seed::tests::a_follow_up_naming_an_undeclared_question_refuses",
+            false,
+        );
+        assert_eq!(
+            left,
+            Vec::<String>::new(),
+            "a declaration outlived its test"
+        );
+    }
+
+    /// `body` as a declaration file, in a folder that goes when the returned
+    /// guard does.
+    fn write_decl(body: &str) -> (tempfile::TempDir, Utf8PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("board.json")).expect("utf8 tempdir");
         std::fs::write(path.as_std_path(), body).expect("write decl");
-        path
+        (dir, path)
     }
 
     /// The committed fixture seeds, per viewport, a board card with a follow-up
@@ -359,7 +375,7 @@ mod tests {
     #[tokio::test]
     async fn a_follow_up_naming_an_undeclared_question_refuses() {
         let (work, settings) = stores().await;
-        let path = write_decl(
+        let (_dir, path) = write_decl(
             r#"{"author": "seed", "honesty": "test", "cards": [{
                 "key": "c", "title": "T", "column": "backlog", "body": "",
                 "questions": [{"key": "q2", "body": "and?", "follows_up": "q1"}]
@@ -385,7 +401,7 @@ mod tests {
             {"key": "b", "title": "B", "column": "backlog", "body": "", "questions": [],
              "attachments": ["gone.png"]}
         ]}"#;
-        let path = write_decl(decl);
+        let (_dir, path) = write_decl(decl);
 
         let err = seed_board(&work, &settings, &path)
             .await
