@@ -1159,6 +1159,44 @@ impl WorkGraph {
                     .or_default()
                     .push(edge);
             }
+            // A whole-card reveal suppresses the original card even after receipt filtering
+            // or pagination excludes the reveal from the delivery candidates.
+            let cards: Vec<_> = frontier
+                .iter()
+                .filter(|id| WorkNodeKind::of_id(id) == Some(WorkNodeKind::Card))
+                .cloned()
+                .collect();
+            let incoming: Vec<Edge> = self
+                .storage
+                .edges_by_ids_at(&self.scope, &cards, true, &["on".into()], at)
+                .try_collect()
+                .await?;
+            let line_ids: Vec<_> = incoming
+                .iter()
+                .filter(|edge| WorkNodeKind::of_id(&edge.from) == Some(WorkNodeKind::Comment))
+                .map(|edge| edge.from.clone())
+                .collect();
+            let metadata: Vec<Node> = self
+                .storage
+                .work_validation_nodes_at(&self.scope, &line_ids, at)
+                .try_collect()
+                .await?;
+            let mut reveals = std::collections::HashSet::new();
+            for row in metadata {
+                if matches!(
+                    decode(&row)?.change,
+                    Some(crate::BoardChange::Moved { revealed: true, .. })
+                ) {
+                    reveals.insert(row.core.id.clone());
+                    support.push(row.core.id.clone());
+                    // Validation rows omit display text; support traversal fetches full rows.
+                }
+            }
+            edges.extend(
+                incoming
+                    .into_iter()
+                    .filter(|edge| reveals.contains(&edge.from)),
+            );
             let questions: Vec<_> = frontier
                 .iter()
                 .filter(|id| {

@@ -2351,10 +2351,46 @@ mod tests {
             .place(&draft, &developer, "ready", None)
             .await
             .expect("sent");
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
         let events = take(&mut watcher).await;
-        let kinds: Vec<&str> = events.iter().map(|e| e.meta["kind"].as_str()).collect();
-        assert_eq!(events.len(), 1, "told more than once: {kinds:?} {events:?}");
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].meta["kind"], "board_change");
+        assert_eq!(events[0].meta["action"], "moved");
+        assert_eq!(
+            events[0].content,
+            "developer changed idea \"An idea\":\nMoved from Drafts to Ready.\n\nAn idea\nthe draft text"
+        );
+        let reveal = events[0].item.clone();
+        let mut replay = Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
+        let replayed = take(&mut replay).await;
+        assert_eq!(replayed.len(), 1, "{replayed:?}");
+        assert_eq!(replayed[0].item, reveal);
+        work.record_receipt(&reveal, &author("orchestrator"), ReceiptStage::Received)
+            .await
+            .expect("received reveal only");
+        let mut fresh = Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
+        assert!(
+            take(&mut fresh).await.is_empty(),
+            "received reveal must not resurrect card"
+        );
+        let comment = work
+            .create_entry(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "later-message".into(),
+                    author: developer,
+                    body: "later ordinary message".into(),
+                    to: names(&["orchestrator"]),
+                },
+                &[(WorkEdgeKind::On, draft.id.clone())],
+                hylla_work::EntryMeta::default(),
+            )
+            .await
+            .expect("later comment");
+        let mut later = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        let events = take(&mut later).await;
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].item, comment.id);
     }
 
     /// The person's unsent comment, naming the orchestrator, is the person's
