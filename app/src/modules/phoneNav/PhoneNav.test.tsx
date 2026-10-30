@@ -297,7 +297,7 @@ describe("what is new shows as a dot on its place, never a count (DL-612)", () =
   const item = (name: RegExp) => within(bar()).getByRole("button", { name });
   const dot = (name: RegExp) => item(name).querySelector("[data-new-dot]");
 
-  it("puts a dot, with no number, on Terminals and Board, and says 'new' in each name", () => {
+  it("puts a dot, with no number, on Terminals and Board, and describes Board's news separately", () => {
     useAgentStore.setState({
       sessions: { 30: waitingIn(3, 30) },
       // A board notice is the board's, never the terminals'.
@@ -307,7 +307,11 @@ describe("what is new shows as a dot on its place, never a count (DL-612)", () =
     expect(item(/^Terminals/).getAttribute("aria-label")).toBe(
       "Terminals, new",
     );
-    expect(item(/^Board/).getAttribute("aria-label")).toBe("Board, new");
+    const board = within(bar()).getByRole("button", {
+      name: "Board",
+      description: "New updates",
+    });
+    expect(board.getAttribute("aria-current")).toBe("page");
     expect(dot(/^Terminals/)).not.toBeNull();
     expect(dot(/^Board/)).not.toBeNull();
     expect(dot(/^Sidebar/)).toBeNull();
@@ -318,7 +322,7 @@ describe("what is new shows as a dot on its place, never a count (DL-612)", () =
     for (const b of within(bar()).getAllByRole("button")) {
       expect(b.getAttribute("aria-label") ?? "").not.toMatch(/\d/);
     }
-    // Drawn only: the item's name says it.
+    // The description carries the news, not the decorative dot.
     expect(dot(/^Board/)?.getAttribute("aria-hidden")).toBe("true");
   });
 
