@@ -199,6 +199,47 @@ def _evidence_stat(path):
             info.st_mtime_ns, info.st_ctime_ns)
 
 
+def _evidence_root(path, aliases):
+    """Keep descendant redirects visible while normalizing the verified OS ancestor alias."""
+    original = Path(os.path.abspath(path))
+    canonical = original
+    for ancestor in (original, *original.parents):
+        info = ancestor.lstat()
+        if not stat.S_ISLNK(info.st_mode):
+            if ancestor in aliases:
+                raise WorktreeError(f"browser evidence platform alias changed: {ancestor}")
+            continue
+        target = Path("/private/var")
+        if (sys.platform != "darwin" or ancestor != Path("/var")
+                or original == ancestor):
+            raise WorktreeError(f"browser evidence symlink refused: {ancestor}")
+        link_identity = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
+        link_target = os.readlink(ancestor)
+        if Path(os.path.abspath(ancestor.parent / link_target)) != target:
+            raise WorktreeError(f"browser evidence platform alias target mismatch: {ancestor}")
+        for parent in (target, *target.parents):
+            _evidence_stat(parent)
+        target_identity = _evidence_stat(target)
+        alias_identity = (link_identity, link_target, target_identity[:3])
+        if aliases.setdefault(ancestor, alias_identity) != alias_identity:
+            raise WorktreeError(f"browser evidence platform alias changed: {ancestor}")
+        if ancestor.resolve(strict=True) != target or not ancestor.samefile(target):
+            raise WorktreeError(f"browser evidence platform alias identity mismatch: {ancestor}")
+        canonical = target / original.relative_to(ancestor)
+        # Only the trusted prefix changes; neither a lane nor its evidence is realpathed.
+        for parent in (canonical, *canonical.parents):
+            _evidence_stat(parent)
+        if not original.samefile(canonical):
+            raise WorktreeError(f"browser evidence platform alias identity mismatch: {original}")
+        current = ancestor.lstat()
+        if (not stat.S_ISLNK(current.st_mode)
+                or (current.st_dev, current.st_ino, current.st_mtime_ns, current.st_ctime_ns)
+                != link_identity or os.readlink(ancestor) != link_target
+                or _evidence_stat(target) != target_identity):
+            raise WorktreeError(f"browser evidence platform alias changed: {ancestor}")
+    return canonical
+
+
 def _evidence_inventory(checkout):
     inventory, retained, empty_runs = {}, {}, []
 
@@ -274,7 +315,9 @@ def preserve_browser_evidence(repo, path, job, tmp_root=None):
     """
     _check_job(job)
     checkout = Path(os.path.abspath(path))
+    aliases = {}
     try:
+        checkout = _evidence_root(checkout, aliases)
         identity = _evidence_stat(checkout)
         if not stat.S_ISDIR(identity[2]):
             raise WorktreeError(f"lane is not a plain directory: {checkout}")
@@ -284,14 +327,17 @@ def preserve_browser_evidence(repo, path, job, tmp_root=None):
         inventory, files, empty_runs = _evidence_inventory(checkout)
         if not files and not empty_runs:
             if (_evidence_inventory(checkout) != (inventory, files, empty_runs)
-                    or _evidence_stat(checkout) != identity):
+                    or _evidence_stat(checkout) != identity
+                    or _evidence_root(path, aliases) != checkout):
                 raise WorktreeError(f"browser evidence changed before retirement: {checkout}")
             return
         head = _git(str(checkout), "rev-parse", "--verify", "HEAD^{commit}").strip()
         card = lane_config(repo).get(job, {}).get("card")
         _check_card(card)
         reap._check_card(card)
-        root = Path(reap._root(tmp_root))
+        declared_root = Path(reap._root(tmp_root))
+        root = _evidence_root(declared_root, aliases)
+        root_identity = _evidence_stat(root)
         for parent in (root, *root.parents):
             _evidence_stat(parent)
         key = hashlib.sha256(str(checkout).encode()).hexdigest()[:16]
@@ -342,6 +388,9 @@ def preserve_browser_evidence(repo, path, job, tmp_root=None):
                 os.close(fd)
         if (_evidence_inventory(checkout) != (inventory, files, empty_runs)
                 or _evidence_stat(checkout) != identity
+                or _evidence_root(path, aliases) != checkout
+                or _evidence_root(declared_root, aliases) != root
+                or _evidence_stat(root)[:3] != root_identity[:3]
                 or _git(str(checkout), "rev-parse", "--verify", "HEAD^{commit}").strip() != head
                 or lane_config(repo).get(job, {}).get("card") != card):
             raise WorktreeError(f"browser evidence source changed during transfer: {checkout}")
