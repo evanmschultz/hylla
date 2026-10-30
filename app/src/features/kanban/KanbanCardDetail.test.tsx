@@ -1624,8 +1624,19 @@ describe("an answer that fails", () => {
 
   function mount(answer: AnswerDesk) {
     const onStale = vi.fn();
+    let shown: DetailCard = card();
+    let readError: string | null = null;
+    let linkUp = true;
     const props = {
-      client: clientWith(answer),
+      client: replyDesktop(answer, vi.fn(), {
+        hylla_kanban_card: () => {
+          if (readError !== null) {
+            if (!linkUp) throw droppedInFlight();
+            throw { error: readError };
+          }
+          return { card: shown, free_card: null };
+        },
+      }).client,
       onAnswered: vi.fn(),
       onClose: vi.fn(),
       onDeleted: vi.fn(),
@@ -1635,7 +1646,6 @@ describe("an answer that fails", () => {
     };
     let reads = 3;
     let misses = 1;
-    let shown: DetailCard = card();
     const view = render(
       <KanbanCardDetail
         card={shown}
@@ -1651,6 +1661,8 @@ describe("an answer that fails", () => {
     const show = (next: DetailCard) => {
       reads += 1;
       shown = next;
+      readError = null;
+      linkUp = true;
       view.rerender(
         <KanbanCardDetail
           card={next}
@@ -1662,8 +1674,10 @@ describe("an answer that fails", () => {
       );
     };
     /** The next board read failing, with the link up or down. */
-    const fail = (error: string, linkUp: boolean) => {
-      if (linkUp) misses += 1;
+    const fail = (error: string, up: boolean) => {
+      readError = error;
+      linkUp = up;
+      if (up) misses += 1;
       view.rerender(
         <KanbanCardDetail
           card={shown}
@@ -1727,7 +1741,7 @@ describe("an answer that fails", () => {
     await sendUnanswered("late");
     // Only the answer itself is kept: nothing notes the send beside it.
     expect(keptTexts()).toBe(1);
-    act(() => show(card()));
+    await act(async () => show(card()));
 
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
@@ -1740,7 +1754,7 @@ describe("an answer that fails", () => {
     const { show } = mount(vi.fn(never));
     await sendUnanswered("late");
 
-    act(() => show(card()));
+    await act(async () => show(card()));
 
     const alert = screen.getByRole("alert");
     expect(alert.getAttribute("data-tone")).toBe("error");
@@ -1758,7 +1772,7 @@ describe("an answer that fails", () => {
     const { fail } = mount(vi.fn(never));
     await sendUnanswered("late");
 
-    act(() => fail("500 /kanban_board: store locked", true));
+    await act(async () => fail("500 /kanban_board: store locked", true));
 
     expect(screen.queryByTestId("kanban-answer-checking")).toBeNull();
     const alert = screen.getByRole("alert");
@@ -1882,7 +1896,7 @@ describe("an answer that fails", () => {
     const { show } = mount(vi.fn().mockRejectedValue(droppedInFlight()));
     await send("late");
 
-    act(() => show(card()));
+    await act(async () => show(card()));
 
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain("No response yet");

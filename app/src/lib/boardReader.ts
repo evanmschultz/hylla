@@ -181,6 +181,7 @@ export class BoardReader {
   private readonly whole = new Map<string, WholeCard>();
   /** How many whole reads of each held card were asked for. */
   private readonly wholeAsked = new Map<string, number>();
+  private readonly wholeFailed = new Set<string>();
   private unlink: (() => void) | null = null;
 
   constructor(client: HyllaClient, store: BoardCopyStore | null = null) {
@@ -256,6 +257,7 @@ export class BoardReader {
       else {
         this.held.delete(id);
         this.whole.delete(id);
+        this.wholeFailed.delete(id);
       }
     };
   }
@@ -299,15 +301,19 @@ export class BoardReader {
 
   /**
    * The board from the copy, with the threads of cards held open laid in. A
-   * whole read of another version than the copy's is not laid in: the copy
-   * is newer, and the read its change started is on its way.
+   * whole read must match its card revision: a card keeps its content version
+   * when a new comment or answer changes the thread.
    */
   private shown(copy: BoardCopy): KanbanBoard {
     const board = boardOf(copy);
     if (this.whole.size === 0) return board;
     const lay = <T extends WholeCard>(c: T): T => {
       const w = this.whole.get(c.id) as T | undefined;
-      return w === undefined || stamp(w) !== stamp(c)
+      return w === undefined ||
+        stamp(w) !== stamp(c) ||
+        (w.touched_seq !== undefined &&
+          c.touched_seq !== undefined &&
+          w.touched_seq !== c.touched_seq)
         ? c
         : { ...w, position: c.position };
     };
@@ -326,6 +332,7 @@ export class BoardReader {
   private async readWhole(id: string): Promise<void> {
     const asked = (this.wholeAsked.get(id) ?? 0) + 1;
     this.wholeAsked.set(id, asked);
+    this.wholeFailed.delete(id);
     try {
       const read = await this.client.kanbanCard(id);
       const card = read.free_card ?? read.card;
@@ -336,8 +343,8 @@ export class BoardReader {
         this.publish({ ...this.state, board: this.shown(this.copy) });
       }
     } catch (err) {
-      // The light card stays shown, saying its thread is loading; the next
-      // change to the card, or the next open, reads it again.
+      if (!this.held.has(id) || this.wholeAsked.get(id) !== asked) return;
+      this.wholeFailed.add(id);
       console.warn(
         `board: the thread of ${id} could not be read: ${message(err)}`,
       );
@@ -426,6 +433,7 @@ export class BoardReader {
       const { mark } = await this.client.kanbanBoardMark();
       const matched = this.copy !== null && !this.state.stale;
       if (!force && matched && mark === this.mark) {
+        for (const id of this.wholeFailed) void this.readWhole(id);
         if (this.state.error !== this.declError)
           this.publish({ ...this.state, error: this.declError });
         return { ok: true };
@@ -443,7 +451,8 @@ export class BoardReader {
         else if (
           was === undefined ||
           readsDifferently(was, now) ||
-          !this.whole.has(id)
+          !this.whole.has(id) ||
+          this.wholeFailed.has(id)
         )
           void this.readWhole(id);
       }

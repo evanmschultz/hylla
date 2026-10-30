@@ -408,6 +408,77 @@ describe("BoardReader", () => {
     w.stop();
   });
 
+  it("a released pending read cannot publish into a reopened hold", async () => {
+    const b = backend();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    let land = () => {};
+    b.nextAnswer(
+      "hylla_kanban_card",
+      () =>
+        new Promise((resolve) => {
+          const old = b.world.cards.get(ID("k"));
+          land = () =>
+            resolve({
+              card: null,
+              free_card: { ...old, title: "Old held reply", thread_held: true },
+            });
+        }),
+    );
+    const release = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    release();
+    const reopened = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().board?.free_cards[0].title).toBe("First");
+    reopened();
+    w.stop();
+  });
+
+  it("does not lay a held thread over a newer revision of the same card version", async () => {
+    const b = backend();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const release = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    b.nextAnswer("hylla_kanban_card", () => new Promise(() => {}));
+    const old = b.world.cards.get(ID("k"));
+    if (!old) throw new Error("missing fixture card");
+    b.write("k", "After new comment");
+    const changed = b.world.cards.get(ID("k"));
+    if (!changed) throw new Error("missing changed fixture card");
+    b.world.cards.set(ID("k"), { ...changed, version: old.version });
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(w.last().board?.free_cards[0].title).toBe("After new comment");
+    expect(w.last().board?.free_cards[0].thread_held).toBe(false);
+    release();
+    w.stop();
+  });
+
+  it("retries a failed changed thread even when the next poll's mark is unchanged", async () => {
+    const b = backend();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const release = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    b.failOnce("hylla_kanban_card", "transport unavailable");
+    b.write("k", "Changed after answer");
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(b.cardReads()).toBe(2);
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(w.last().board?.free_cards[0].comments[0].body).toBe(
+      "the words of Changed after answer",
+    );
+    expect(b.cardReads()).toBe(3);
+    release();
+    w.stop();
+  });
+
   // A card's whole read is on its way while the light list already holds a
   // newer version: the newer card shows, never the older whole one laid over
   // it (an older version and parent shown would send the next change from
