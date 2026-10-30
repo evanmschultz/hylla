@@ -269,10 +269,10 @@ fn document_defects(doc: &Document, shared_references: bool) -> Result<Vec<Strin
             if !is_slug(&r.id) {
                 bad.push(format!("rule id {:?} in {owner} is not a plain slug", r.id));
             }
-            if let Some(previous) = rule_ids.insert(r.id.clone(), r.clone()) {
-                if !shared_references || previous != *r {
-                    bad.push(format!("rule id {:?} is used twice", r.id));
-                }
+            if let Some(previous) = rule_ids.insert(r.id.clone(), r.clone())
+                && (!shared_references || previous != *r)
+            {
+                bad.push(format!("rule id {:?} is used twice", r.id));
             }
             if r.title.trim().is_empty() || r.body.trim().is_empty() || r.source.trim().is_empty() {
                 bad.push(format!(
@@ -945,10 +945,10 @@ fn hook_context() -> Result<String> {
             format!("{ROLE_ENV} is not set in the launch line; no role is ever assumed")
         })?;
     let installed = read_stamp(&root)?;
-    if let Some(stamp) = &installed {
-        if let Some(board) = &stamp.board {
-            return board_hook_context(&root, &role, stamp, board);
-        }
+    if let Some(stamp) = &installed
+        && let Some(board) = &stamp.board
+    {
+        return board_hook_context(&root, &role, stamp, board);
     }
     let doc = valid(&root)?;
     if !doc.roles.contains(&role) {
