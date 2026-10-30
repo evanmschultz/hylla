@@ -9,7 +9,8 @@ import { WebDriver } from "./webdriver";
 const DRIVER = process.env.HYLLA_REALAPP_WEBDRIVER;
 const DATA = process.env.HYLLA_REALAPP_DATA_DIR;
 const CLI = process.env.HYLLA_REALAPP_CLI;
-const SHOTS = process.env.HYLLA_REALAPP_SHOTS;
+const SHOTS =
+  process.env.HYLLA_REALAPP_SHOT_DIR ?? process.env.HYLLA_REALAPP_SHOTS;
 /**
  * The open button's least width in a compact row, in CSS px: about fourteen
  * characters, as many as the mockup's one-line rows show before the cut.
@@ -472,8 +473,22 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
       }
     }, 60_000);
 
-    it("shows the full selected state in the opened narrow header", async () => {
-      await wd.setSize(1280, 900);
+    it("shows whole state words and moves through actions in the actual narrow card bar", async ({
+      onTestFailed,
+    }) => {
+      onTestFailed(async () => {
+        if (!SHOTS) return;
+        mkdirSync(SHOTS, { recursive: true });
+        try {
+          writeFileSync(
+            path.join(SHOTS, "nested-long-state-failure.png"),
+            await wd.screenshot(),
+          );
+        } catch (error) {
+          console.error(`Failure screenshot unavailable: ${String(error)}`);
+        }
+      });
+      await wd.setSize(800, 900);
       if (!(await wd.find('nav[aria-label="Card breadcrumb"]'))) {
         const child = await wd.find(`[data-sub-card-id="${ids.child}"]`);
         expect(child).not.toBeNull();
@@ -482,70 +497,209 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
           wd.find('nav[aria-label="Card breadcrumb"]'),
         );
       }
-      await wd.run(`const breadcrumb = document.querySelector('nav[aria-label="Card breadcrumb"]');
-      const header = breadcrumb.parentElement.querySelector('[data-card-header]');
-      if (!header) throw new Error('Opened card header is missing');
-      header.style.width = '360px';
-      header.style.maxWidth = '100%';
-      header.setAttribute('data-narrow-header-probe', '');`);
-      const picker = `[data-narrow-header-probe] [aria-label="State of Nested child ${stamp}"]`;
-      await wd.until("the opened narrow header is visible", async () =>
-        (await wd.run<boolean>(
-          "return Array.from(document.querySelectorAll(arguments[0])).some(select => select.getBoundingClientRect().width > 0)",
-          picker,
-        ))
-          ? true
-          : null,
+      const detail = '[data-testid="kanban-card-detail"]';
+      const geometry = () =>
+        wd.run<{
+          container: Rect;
+          bar: Rect;
+          display: string;
+          head: string | null;
+          state: string | null;
+          stateVisible: boolean;
+          wordsFit: boolean;
+          controls: Rect[];
+          selectWidth: number;
+          selectRequired: number;
+          selected: string | null;
+          sizer: string | null;
+          alert: string | null;
+          innerWidth: number;
+          visibility: string;
+          detailCount: number;
+          cardId: string | null;
+        }>(
+          `const detail = document.querySelector(arguments[0]);
+        if (!detail) throw new Error('Opened card is missing');
+        const bar = detail.querySelector('[data-testid="kanban-card-bar"]');
+        const container = bar.parentElement;
+        const box = e => { const r=e.getBoundingClientRect(); return {left:r.left,right:r.right,top:r.top,bottom:r.bottom}; };
+        const visible = e => !!e && e.getClientRects().length > 0 && e.getBoundingClientRect().width > 0 && getComputedStyle(e).visibility !== 'hidden';
+        const state = bar.querySelector('[data-card-state]');
+        const words = state?.lastElementChild;
+        const select = detail.querySelector('[data-card-state-row] select');
+        let required = 0;
+        if (select) {
+          const styles = getComputedStyle(select);
+          const text = document.createElement('span');
+          text.style.font = styles.font;
+          text.style.whiteSpace = 'pre';
+          text.textContent = select.selectedOptions[0].textContent;
+          document.body.append(text);
+          required = text.getBoundingClientRect().width + Math.max(32, parseFloat(styles.paddingLeft) + parseFloat(styles.paddingRight));
+          text.remove();
+        }
+        return {innerWidth,visibility:document.visibilityState,detailCount:document.querySelectorAll(arguments[0]).length,
+          cardId:detail.getAttribute('data-card-id'),container:box(container),bar:box(bar),display:getComputedStyle(container).display,
+          head:detail.getAttribute('data-card-head'),state:words?.textContent ?? null,
+          stateVisible:visible(state),wordsFit:visible(words) && words.scrollWidth <= words.clientWidth && words.scrollHeight <= words.clientHeight
+            && words.getBoundingClientRect().left >= bar.getBoundingClientRect().left
+            && words.getBoundingClientRect().right <= bar.getBoundingClientRect().right
+            && words.getBoundingClientRect().top >= bar.getBoundingClientRect().top
+            && words.getBoundingClientRect().bottom <= bar.getBoundingClientRect().bottom,
+          controls:Array.from(bar.querySelectorAll('button')).filter(visible).map(box),
+          selectWidth:select?.getBoundingClientRect().width ?? 0,selectRequired:required,
+          selected:select?.selectedOptions[0].textContent ?? null,sizer:select?.previousElementSibling?.textContent ?? null,
+          alert:detail.querySelector('[role="alert"], [data-tone="error"]')?.textContent ?? null};`,
+          detail,
+        );
+      const assertNarrow = (
+        at: Awaited<ReturnType<typeof geometry>>,
+        state: string,
+      ) => {
+        const evidence = JSON.stringify(at);
+        expect(
+          at.container.right - at.container.left,
+          evidence,
+        ).toBeGreaterThan(0);
+        expect(
+          at.container.right - at.container.left,
+          evidence,
+        ).toBeLessThanOrEqual(256);
+        expect(at.display, evidence).not.toBe("none");
+        expect(at.state, evidence).toBe(state);
+        expect(at.stateVisible, evidence).toBe(true);
+        expect(at.wordsFit, evidence).toBe(true);
+        expect(at.controls.length, evidence).toBeGreaterThanOrEqual(3);
+        for (const control of at.controls) {
+          expect(control.left, evidence).toBeGreaterThanOrEqual(at.bar.left);
+          expect(control.right, evidence).toBeLessThanOrEqual(at.bar.right);
+          expect(control.top, evidence).toBeGreaterThanOrEqual(at.bar.top);
+          expect(control.bottom, evidence).toBeLessThanOrEqual(at.bar.bottom);
+        }
+        expect(at.alert, evidence).toBeNull();
+      };
+      console.info(
+        `Actual card bar before wait: ${JSON.stringify(await geometry())}`,
       );
+      await wd.until("the actual narrow card bar", async () => {
+        const at = await geometry();
+        return at.stateVisible ? at : null;
+      });
+      assertNarrow(await geometry(), "Ready");
       await wd.run(
-        `const select = Array.from(document.querySelectorAll(arguments[0])).find(select => select.getBoundingClientRect().width > 0);
-      const option = Array.from(select.options).find(option => option.textContent === 'Waiting on you');
-      if (!option) throw new Error('Waiting on you is not declared');
-      select.value = option.value;
-      select.dispatchEvent(new Event('change', { bubbles: true }));`,
-        picker,
+        "document.querySelector(arguments[0]).focus()",
+        `${detail} [aria-label="Card actions"]`,
       );
-      // Saved means the move came back: the chip is free again and its own
-      // sizing label names the new state, not only the value set above.
-      await wd.until("the actual long state is saved", async () =>
-        (await wd.run<boolean>(
-          `const select = Array.from(document.querySelectorAll(arguments[0])).find(select => select.getBoundingClientRect().width > 0);
-          return !!select && !select.disabled
-            && select.selectedOptions[0].textContent === 'Waiting on you'
-            && select.previousElementSibling.textContent === 'Waiting on you';`,
-          picker,
-        ))
-          ? true
-          : null,
+      await wd.press("");
+      await wd.click(
+        await wd.until("Move to… in Card actions", async () => {
+          const found = await wd.run<boolean>(
+            `const item = [...document.querySelectorAll('[role="menu"] [role^="menuitem"]')].find(e => e.textContent.trim() === 'Move to…');
+          item?.setAttribute('data-nesting-move-to', ''); return !!item;`,
+          );
+          return found ? wd.find("[data-nesting-move-to]") : null;
+        }),
       );
-      const width = await wd.run<{
-        available: number;
-        required: number;
-        sizer: string;
-        alert: string | null;
-      }>(
-        `const select = Array.from(document.querySelectorAll(arguments[0])).find(select => select.getBoundingClientRect().width > 0);
-       const styles = getComputedStyle(select);
-       const text = document.createElement('span');
-       text.style.font = styles.font;
-       text.style.whiteSpace = 'pre';
-       text.textContent = select.selectedOptions[0].textContent;
-       document.body.append(text);
-       const required = text.getBoundingClientRect().width + 32;
-       text.remove();
-       return { available: select.getBoundingClientRect().width, required,
-         sizer: select.previousElementSibling.textContent,
-         alert: document.querySelector('[data-narrow-header-probe] [role="alert"]')?.textContent ?? null };`,
-        picker,
+      await wd.click(
+        await wd.until("Waiting on you in the column list", () =>
+          wd.find(
+            '[data-testid="kanban-card-move-to"] [data-move-column="waiting_on_human"]',
+          ),
+        ),
       );
-      expect(width.available, JSON.stringify(width)).toBeGreaterThanOrEqual(
-        width.required,
+      console.info(
+        `Actual card bar after move, before wait: ${JSON.stringify(await geometry())}`,
       );
-      if (SHOTS)
+      await wd.until("the accepted move reaches the narrow bar", async () => {
+        const at = await geometry();
+        return at.state === "Waiting on you" &&
+          at.selected === "Waiting on you" &&
+          !(await wd.find('[data-testid="kanban-card-move-to"]'))
+          ? at
+          : null;
+      });
+      assertNarrow(await geometry(), "Waiting on you");
+      const board = await wd.invoke("hylla_kanban_board");
+      expect("ok" in board, JSON.stringify(board)).toBe(true);
+      if (!("ok" in board)) throw new Error(JSON.stringify(board));
+      const saved = (
+        board.ok as { free_cards: { id: string; column: string }[] }
+      ).free_cards.find((card) => card.id === ids.child);
+      expect(saved?.column, JSON.stringify(board)).toBe("waiting_on_human");
+
+      // A window resize must enlarge the real container, not only an inner header.
+      const narrowWidth = (await geometry()).container;
+      await wd.setSize(1920, 900);
+      const resizeHandle = await wd.run<string>(
+        `const detail = document.querySelector(arguments[0]);
+        const panel = detail.closest('[data-slot="resizable-panel"]');
+        const handle = panel?.previousElementSibling;
+        if (!handle?.matches('[role="separator"]')) throw new Error('Trailing sidebar separator is missing');
+        handle.setAttribute('data-nesting-sidebar-resize', '');
+        handle.focus();
+        if (document.activeElement !== handle) throw new Error('Trailing sidebar separator did not take focus');
+        return '[data-nesting-sidebar-resize]';`,
+        detail,
+      );
+      expect(resizeHandle).toBe("[data-nesting-sidebar-resize]");
+      // AppKit delivers the named key without activating the test app.
+      await wd.nativeInput(
+        path.join(
+          SHOTS ?? process.env.HYLLA_REALAPP_HOME!,
+          "nested-sidebar-home.json",
+        ),
+        {
+          kind: "key",
+          chars: "",
+          key_code: 0x73,
+          window: "main",
+        },
+      );
+      console.info(
+        `Actual wider card bar before wait: ${JSON.stringify(await geometry())}`,
+      );
+      const wide = await wd.until(
+        "a genuinely wider card container with its state editor",
+        async () => {
+          const at = await geometry();
+          return at.container.right - at.container.left > 256 &&
+            at.selectWidth > 0
+            ? at
+            : null;
+        },
+      );
+      expect(
+        wide.container.right - wide.container.left,
+        JSON.stringify(wide),
+      ).toBeGreaterThan(narrowWidth.right - narrowWidth.left);
+      expect(wide.selected, JSON.stringify(wide)).toBe("Waiting on you");
+      expect(wide.sizer, JSON.stringify(wide)).toBe("Waiting on you");
+      expect(wide.selectRequired, JSON.stringify(wide)).toBeGreaterThan(32);
+      expect(wide.selectWidth, JSON.stringify(wide)).toBeGreaterThanOrEqual(
+        wide.selectRequired,
+      );
+      for (const control of wide.controls) {
+        expect(control.left, JSON.stringify(wide)).toBeGreaterThanOrEqual(
+          wide.bar.left,
+        );
+        expect(control.right, JSON.stringify(wide)).toBeLessThanOrEqual(
+          wide.bar.right,
+        );
+        expect(control.top, JSON.stringify(wide)).toBeGreaterThanOrEqual(
+          wide.bar.top,
+        );
+        expect(control.bottom, JSON.stringify(wide)).toBeLessThanOrEqual(
+          wide.bar.bottom,
+        );
+      }
+      expect(wide.alert, JSON.stringify(wide)).toBeNull();
+      if (SHOTS) {
+        mkdirSync(SHOTS, { recursive: true });
         writeFileSync(
           path.join(SHOTS, "nested-long-state.png"),
           await wd.screenshot(),
         );
+      }
       const back = await wd.find('[data-testid="kanban-card-back"]');
       expect(back).not.toBeNull();
       await wd.click(back as string);
