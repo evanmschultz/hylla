@@ -3,7 +3,7 @@ import { Note01Icon } from "@hugeicons/core-free-icons";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PHONE_BARS, type PhoneBarItem } from "./bar";
-import { PhoneTabBar } from "./PhoneTabBar";
+import { PHONE_TAB_BAR, PhoneTabBar } from "./PhoneTabBar";
 import { barStateOf, type DrawerShowing } from "./route";
 
 afterEach(cleanup);
@@ -46,6 +46,43 @@ describe("the phone's tab bar", () => {
   it("puts Sidebar at the left end and Board at the right", () => {
     drawBar(WORKSPACE, undefined, null);
     expect(names()).toEqual(["Sidebar", "Terminals", "Graph", "Board"]);
+  });
+
+  it("has no update description or dot when news is not supplied", () => {
+    drawBar(WORKSPACE, undefined, null);
+    for (const item of WORKSPACE) {
+      const button = screen.getByRole("button", {
+        name: item.label,
+        description: "",
+      });
+      expect(button.getAttribute("aria-describedby")).toBeNull();
+      expect(button.querySelector("[data-new-dot]")).toBeNull();
+    }
+    expect(document.querySelector(PHONE_TAB_BAR)).toBe(
+      screen.getByRole("navigation", { name: "Main" }),
+    );
+  });
+
+  it.each([
+    { current: false, expanded: undefined, lit: false },
+    { current: false, expanded: false, lit: false },
+    { current: false, expanded: true, lit: true },
+    { current: true, expanded: undefined, lit: true },
+    { current: true, expanded: false, lit: true },
+    { current: true, expanded: true, lit: true },
+  ])("shows current=$current expanded=$expanded with lit=$lit", (state) => {
+    render(
+      <PhoneTabBar
+        items={[{ item: byId("terminals"), state }]}
+        onTap={vi.fn()}
+      />,
+    );
+    const button = screen.getByRole("button", { name: "Terminals" });
+    expect(button.classList.contains("text-primary")).toBe(state.lit);
+    expect(button.classList.contains("text-muted-foreground")).toBe(!state.lit);
+    expect(button.querySelector("svg")?.getAttribute("stroke-width")).toBe(
+      state.lit ? "2" : "1.75",
+    );
   });
 
   it("draws the list it is given, not a fixed four", () => {
