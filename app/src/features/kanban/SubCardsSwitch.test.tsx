@@ -71,15 +71,20 @@ it("enables the additive view and blocks another write until it finishes", async
     />,
   );
   const box = screen.getByRole("checkbox");
-  expect(box.hasAttribute("disabled")).toBe(false);
+  expect(box.getAttribute("aria-disabled")).toBeNull();
+  box.focus();
   fireEvent.click(box);
-  await waitFor(() => expect(box.hasAttribute("disabled")).toBe(true));
+  await waitFor(() => expect(box.getAttribute("aria-disabled")).toBe("true"));
+  // Saving says busy without `disabled`, which would drop the focus.
+  expect(box.hasAttribute("disabled")).toBe(false);
+  expect(document.activeElement).toBe(box);
+  fireEvent.click(box);
   expect(desk.calls("hylla_board_sub_cards")).toEqual([
     { request: { separate: true } },
   ]);
   finish({ separate: true });
   await waitFor(() => expect(onChanged).toHaveBeenCalledOnce());
-  await waitFor(() => expect(box.hasAttribute("disabled")).toBe(false));
+  await waitFor(() => expect(box.getAttribute("aria-disabled")).toBeNull());
   expect(screen.queryByRole("alert")).toBeNull();
 });
 it("blocks a second toggle until the board refresh finishes", async () => {
@@ -102,11 +107,15 @@ it("blocks a second toggle until the board refresh finishes", async () => {
   const box = screen.getByRole("checkbox");
   fireEvent.click(box);
   await waitFor(() => expect(onChanged).toHaveBeenCalledOnce());
-  expect(box.hasAttribute("disabled")).toBe(true);
+  expect(box.getAttribute("aria-disabled")).toBe("true");
   fireEvent.click(box);
   expect(desk.calls("hylla_board_sub_cards")).toHaveLength(1);
   await act(async () => refreshed());
-  await waitFor(() => expect(box.hasAttribute("disabled")).toBe(false));
+  await waitFor(() => expect(box.getAttribute("aria-disabled")).toBeNull());
+  fireEvent.click(box);
+  await waitFor(() =>
+    expect(desk.calls("hylla_board_sub_cards")).toHaveLength(2),
+  );
 });
 
 it("shows a refresh refusal and releases the switch without claiming the board changed", async () => {
@@ -127,10 +136,38 @@ it("shows a refresh refusal and releases the switch without claiming the board c
       "Board refresh failed",
     ),
   );
-  expect(screen.getByRole("checkbox").hasAttribute("disabled")).toBe(false);
+  expect(screen.getByRole("checkbox").getAttribute("aria-disabled")).toBeNull();
   expect(screen.getByRole("checkbox").getAttribute("aria-checked")).toBe(
     "true",
   );
+});
+
+it("clears an earlier refusal once a later change goes through", async () => {
+  let refuse = true;
+  const desk = desktop({
+    hylla_board_sub_cards: () => {
+      if (refuse) throw "stopped";
+      return { separate: false };
+    },
+  });
+  render(
+    <SubCardsSwitch
+      client={desk.client}
+      separate
+      writesOff={null}
+      onChanged={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("checkbox"));
+  await waitFor(() =>
+    expect(screen.getByRole("alert").textContent).toContain("stopped"),
+  );
+  refuse = false;
+  fireEvent.click(screen.getByRole("checkbox"));
+  await waitFor(() =>
+    expect(desk.calls("hylla_board_sub_cards")).toHaveLength(2),
+  );
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 });
 
 it("keeps the actual preference and shows a refused write", async () => {

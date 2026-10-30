@@ -478,8 +478,7 @@ function descendantAttention(card: KanbanFreeCard, nesting: Nesting) {
   const pending = [...(nesting.children.get(card.id) ?? [])];
   let questions = 0;
   let draft = false;
-  while (pending.length > 0) {
-    const next = pending.pop()!;
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     if (seen.has(next.id)) continue;
     seen.add(next.id);
     const attention = cardAttention(next);
@@ -800,8 +799,11 @@ export function KanbanBoardView({
             data-column={name}
             data-drop-target={landing?.column === name ? "" : undefined}
             aria-label={label}
+            // Wide enough for a readable title beside its state, yet never
+            // wider than the strip, so on a narrow phone or a narrow desktop
+            // pane every state chip stays in view.
             className={cn(
-              "flex w-[78%] min-w-84 shrink-0 snap-start flex-col gap-2 rounded-lg border bg-card/40 p-2 @min-[28rem]:w-[44%] @min-[40rem]:w-84",
+              "flex w-[78%] min-w-[min(21rem,100%)] shrink-0 snap-start flex-col gap-2 rounded-lg border bg-card/40 p-2 @min-[28rem]:w-[44%] @min-[40rem]:w-84",
               landing?.column === name && "border-primary",
             )}
           >

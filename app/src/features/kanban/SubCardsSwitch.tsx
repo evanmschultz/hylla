@@ -1,6 +1,6 @@
 import { Checkbox } from "@/components/ui/checkbox";
 import type { HyllaClient } from "@/lib/hylla";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 
 export function SubCardsSwitch({
   client,
@@ -15,6 +15,8 @@ export function SubCardsSwitch({
 }) {
   const id = useId();
   const [busy, setBusy] = useState(false);
+  // Read by a second press before the first one's render lands.
+  const saving = useRef(false);
   const [failure, setFailure] = useState<string | null>(null);
   return (
     <div className="flex min-w-0 flex-col">
@@ -25,9 +27,14 @@ export function SubCardsSwitch({
         <Checkbox
           id={id}
           checked={separate}
-          disabled={busy || writesOff !== null}
+          // Busy is said, never `disabled`: a disabled button drops the
+          // keyboard's focus, and the person is left nowhere.
+          disabled={writesOff !== null}
+          aria-disabled={busy || undefined}
           data-testid="kanban-sub-cards-separate"
           onCheckedChange={async (on) => {
+            if (saving.current) return;
+            saving.current = true;
             setBusy(true);
             setFailure(null);
             try {
@@ -38,6 +45,7 @@ export function SubCardsSwitch({
                 error instanceof Error ? error.message : String(error),
               );
             } finally {
+              saving.current = false;
               setBusy(false);
             }
           }}

@@ -7,6 +7,7 @@
  */
 
 import { judge } from "@/a11y.test-support";
+import { fieldDraftKey, writeFieldDraft } from "@/lib/fieldDraft";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { KanbanBoard, KanbanFreeCard } from "@/lib/hylla";
 import {
@@ -14,6 +15,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -105,6 +107,266 @@ describe("sub-cards inside their parent", () => {
     ).toBeNull();
     expect(screen.getByRole("button", { name: "Open Card ask" })).toBeTruthy();
     expect(screen.getByText("1 open question")).toBeTruthy();
+  });
+  it("keeps a child with only an unsent draft visible when its parent collapses (DL-701 item 7)", () => {
+    writeFieldDraft(fieldDraftKey("board-comment", "drafty"), "Not sent yet");
+    writeFieldDraft(
+      fieldDraftKey("board-answer", "deep", "q"),
+      "An answer not sent yet",
+    );
+    render(
+      <KanbanBoardView
+        board={board([
+          card("p", "ready"),
+          card("drafty", "ready", "p"),
+          card("middle", "doing", "p"),
+          card("deep", "done", "middle"),
+          card("quiet", "done", "p"),
+        ])}
+        runId={null}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Collapse sub-cards of Card p" }),
+    );
+    const kept = screen.getByRole("list", {
+      name: "Attention in sub-cards of Card p",
+    });
+    expect(
+      within(kept)
+        .getAllByRole("button", { name: /^Open / })
+        .map((b) => b.textContent),
+    ).toEqual(["Card drafty", "Card middle"]);
+    expect(within(kept).getByText("Unsent draft")).toBeTruthy();
+    expect(within(kept).getByText(/Unsent draft in sub-cards/)).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: /Open Card quiet/ }),
+    ).toBeNull();
+  });
+  it("moves a tile, a nested row and a kept row from their own state chips", async () => {
+    const onMoveCard = vi.fn().mockResolvedValue("moved");
+    const asking = {
+      ...card("ask", "ready", "p"),
+      questions: [{ id: "q", answers: [] }],
+    } as unknown as KanbanFreeCard;
+    const onOpenCard = vi.fn();
+    render(
+      <KanbanBoardView
+        board={board([card("p", "ready"), asking])}
+        runId={null}
+        onMoveCard={onMoveCard}
+        onOpenCard={onOpenCard}
+      />,
+    );
+    fireEvent.change(
+      screen.getByRole("combobox", { name: "State of Card p" }),
+      {
+        target: { value: "done" },
+      },
+    );
+    await waitFor(() =>
+      expect(onMoveCard).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "p" }),
+        { column: "done", before: null },
+      ),
+    );
+    fireEvent.change(
+      screen.getByRole("combobox", { name: "State of Card ask" }),
+      { target: { value: "doing" } },
+    );
+    await waitFor(() =>
+      expect(onMoveCard).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id: "ask" }),
+        { column: "doing", before: null },
+      ),
+    );
+    // Folded: the asking child is kept, and moves and opens from there.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Collapse sub-cards of Card p" }),
+    );
+    fireEvent.change(
+      screen.getByRole("combobox", { name: "State of Card ask" }),
+      { target: { value: "done" } },
+    );
+    await waitFor(() => expect(onMoveCard).toHaveBeenCalledTimes(3));
+    expect(onMoveCard).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: "ask" }),
+      { column: "done", before: null },
+    );
+    const open = screen.getByRole("button", { name: "Open Card ask" });
+    fireEvent.click(open);
+    expect(onOpenCard).toHaveBeenCalledWith("ask", open);
+    // Every move came back "moved": no row says it was not moved.
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+  it("opens nothing, and throws nothing, where the board has no opener", () => {
+    const asking = {
+      ...card("ask", "ready", "p"),
+      questions: [{ id: "q", answers: [] }],
+    } as unknown as KanbanFreeCard;
+    render(
+      <KanbanBoardView
+        board={board([card("p", "ready"), asking, card("c", "done", "p")])}
+        runId={null}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Open Card p/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Open Card c/ }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Collapse sub-cards of Card p" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open Card ask" }));
+    expect(screen.getByRole("button", { name: /^Open Card p/ })).toBeTruthy();
+  });
+  it("paints each tile's bar in its column's colour and draws no empty count", () => {
+    const b = board([card("p", "ready"), { ...card("solo", "doing") }]);
+    b.columns = b.columns.map((c) =>
+      c.name === "ready" ? { ...c, colour: "blue" } : c,
+    );
+    render(<KanbanBoardView board={b} runId={null} />);
+    const bar = (id: string) =>
+      document
+        .querySelector(`[data-board-card-id="${id}"]`)
+        ?.closest("[data-card-header]")?.parentElement as HTMLElement;
+    expect(bar("p").style.borderLeftColor).toBe(
+      "var(--board-colour-blue, var(--muted-foreground))",
+    );
+    expect(bar("solo").style.borderLeftColor).toBe("var(--muted-foreground)");
+    expect(document.querySelector("[data-sub-card-counts]")).toBeNull();
+  });
+  it("keeps a child visible when this device cannot read its drafts", () => {
+    vi.stubGlobal("localStorage", {
+      getItem: () => {
+        throw new Error("unavailable");
+      },
+      get length() {
+        throw new Error("unavailable");
+      },
+    });
+    render(
+      <KanbanBoardView
+        board={board([card("p", "ready"), card("c", "done", "p")])}
+        runId={null}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Collapse sub-cards of Card p" }),
+    );
+    expect(
+      within(
+        screen.getByRole("list", { name: "Attention in sub-cards of Card p" }),
+      ).getByRole("button", { name: "Open Card c" }),
+    ).toBeTruthy();
+  });
+  it("names only a draft below, with no count of questions", () => {
+    writeFieldDraft(fieldDraftKey("board-comment", "deep"), "Not sent");
+    render(
+      <KanbanBoardView
+        board={board([
+          card("p", "ready"),
+          card("mid", "ready", "p"),
+          card("deep", "done", "mid"),
+        ])}
+        runId={null}
+      />,
+    );
+    expect(
+      screen.getByText(
+        "Unsent draft in sub-cards (or draft status unavailable)",
+      ),
+    ).toBeTruthy();
+  });
+  it("says a refused move on a nested row in words", async () => {
+    const onMoveCard = vi.fn().mockResolvedValue("refused");
+    render(
+      <KanbanBoardView
+        board={board([card("p", "ready"), card("c", "ready", "p")])}
+        runId={null}
+        onMoveCard={onMoveCard}
+      />,
+    );
+    for (const name of ["State of Card p", "State of Card c"]) {
+      fireEvent.change(screen.getByRole("combobox", { name }), {
+        target: { value: "done" },
+      });
+      await waitFor(() =>
+        expect(
+          screen
+            .getAllByRole("alert")
+            .some((a) => a.textContent?.includes("not moved")),
+        ).toBe(true),
+      );
+    }
+    expect(screen.getAllByRole("alert")).toHaveLength(2);
+  });
+  it("names attention below in exact words, and counts only what is open or written", () => {
+    writeFieldDraft(fieldDraftKey("board-comment", "blank"), "   ");
+    writeFieldDraft(fieldDraftKey("board-answer", "blank", "q"), "  ");
+    const answered = {
+      ...card("answered", "done", "mid"),
+      questions: [{ id: "q", answers: [{}] }],
+    } as unknown as KanbanFreeCard;
+    const twice = {
+      ...card("twice", "done", "mid"),
+      questions: [
+        { id: "a", answers: [] },
+        { id: "b", answers: [] },
+      ],
+    } as unknown as KanbanFreeCard;
+    render(
+      <KanbanBoardView
+        board={board([
+          card("p", "ready"),
+          card("mid", "ready", "p"),
+          answered,
+          twice,
+          card("blank", "done", "mid"),
+        ])}
+        runId={null}
+      />,
+    );
+    expect(screen.getByText("2 open questions in sub-cards")).toBeTruthy();
+    expect(screen.queryByText(/Unsent draft in sub-cards/)).toBeNull();
+  });
+  it("says one open question in the singular, beside a draft below", () => {
+    writeFieldDraft(fieldDraftKey("board-comment", "deep"), "Not sent");
+    const asking = {
+      ...card("ask", "done", "mid"),
+      questions: [{ id: "q", answers: [] }],
+    } as unknown as KanbanFreeCard;
+    render(
+      <KanbanBoardView
+        board={board([
+          card("p", "ready"),
+          card("mid", "ready", "p"),
+          asking,
+          card("deep", "done", "mid"),
+        ])}
+        runId={null}
+      />,
+    );
+    expect(
+      screen.getByText(
+        "1 open question in sub-cards · Unsent draft in sub-cards (or draft status unavailable)",
+      ),
+    ).toBeTruthy();
+  });
+  it("counts each card once below a stored loop, never a row's own", () => {
+    const asking = (id: string, parent: string) =>
+      ({
+        ...card(id, "ready", parent),
+        questions: [{ id: `q-${id}`, answers: [] }],
+      }) as unknown as KanbanFreeCard;
+    render(
+      <KanbanBoardView
+        board={board([asking("a", "b"), asking("b", "a")])}
+        runId={null}
+      />,
+    );
+    expect(
+      screen.getAllByText("1 open question in sub-cards").length,
+    ).toBeGreaterThan(0);
+    expect(screen.queryByText(/2 open questions in sub-cards/)).toBeNull();
   });
   it("keeps a route to a grandchild's open question when the root collapses", () => {
     const asking = {

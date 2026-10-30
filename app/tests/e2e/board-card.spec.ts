@@ -126,7 +126,17 @@ test.describe("board card (live devserver)", () => {
     expect(card.column).toBe("waiting_on_human");
     await openCardHeader(detail);
     await expect(detail).toContainText("In Waiting on you");
-    await expect(detail).not.toContainText("Run ");
+    // The state chip lists every declared column, other specs' own among
+    // them, so its choices are left out: the card itself says no run words.
+    await expect
+      .poll(() =>
+        detail.evaluate((d) => {
+          const copy = d.cloneNode(true) as HTMLElement;
+          for (const option of copy.querySelectorAll("option")) option.remove();
+          return copy.textContent ?? "";
+        }),
+      )
+      .not.toContain("Run ");
 
     const q1 = detail.getByRole("listitem", { name: FIRST });
     const q2 = detail.getByRole("listitem", { name: FOLLOW });

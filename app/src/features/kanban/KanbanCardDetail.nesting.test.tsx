@@ -320,10 +320,220 @@ describe("the card's immediate sub-cards", () => {
     expect(pendingQuestion()).toMatchObject({ id: x.id, what: "card" });
   });
 
+  it("says each child's open questions, and moves a child from its own chip", async () => {
+    const p = card("p", "ready");
+    const one = {
+      ...card("one", "ready", "p"),
+      questions: [{ id: "q1", answers: [] }],
+    } as unknown as KanbanFreeCard;
+    const two = {
+      ...card("two", "done", "p"),
+      questions: [
+        { id: "q2", answers: [] },
+        { id: "q3", answers: [] },
+        { id: "q4", answers: [{}] },
+      ],
+    } as unknown as KanbanFreeCard;
+    desktop.hylla_card_move = () => ({
+      card_id: one.id,
+      version: "one-v2",
+      column: "done",
+      archived: false,
+    });
+    const { onMoved } = open(p, [p, one, two]);
+    const tree = screen.getByRole("list", { name: "Sub-cards of Card p" });
+    expect(
+      within(tree).getByRole("button", {
+        name: "Open Card one, in Ready, 1 open question",
+      }),
+    ).toBeTruthy();
+    expect(
+      within(tree).getByRole("button", {
+        name: "Open Card two, in Done, 2 open questions",
+      }),
+    ).toBeTruthy();
+    fireEvent.click(
+      within(tree).getByRole("button", { name: "Expand Card one" }),
+    );
+    expect(
+      tree.querySelector(`[data-tree-card="${one.id}"]`)?.textContent,
+    ).toBe("In Ready · 1 open");
+    fireEvent.change(
+      within(tree).getByRole("combobox", { name: "State of Card one" }),
+      { target: { value: "done" } },
+    );
+    await waitFor(() => expect(onMoved).toHaveBeenCalledTimes(1));
+    expect(sent.map((s) => s.args)).toEqual([
+      { request: { card_id: one.id, card_version: "one-v1", column: "done" } },
+    ]);
+    expect(
+      screen.queryByText("Card not moved. Its state has not changed."),
+    ).toBeNull();
+  });
+
+  it("says only where a quiet child is, and draws no section without children", () => {
+    const p = card("p", "ready");
+    const quiet = card("quiet", "done", "p");
+    open(p, [p, quiet]);
+    fireEvent.click(screen.getByRole("button", { name: "Expand Card quiet" }));
+    expect(
+      document.querySelector(`[data-tree-card="${quiet.id}"]`)?.textContent,
+    ).toBe("In Done");
+    cleanup();
+    const lone = card("lone", "ready");
+    open(lone, [lone]);
+    expect(screen.queryByTestId("kanban-card-sub-cards")).toBeNull();
+  });
+
   it("shows no tree for a card with no sub-cards", () => {
     const a = card("a", "ready");
     open(a, [a]);
     expect(screen.queryByRole("list", { name: /Sub-cards of/ })).toBeNull();
+  });
+});
+
+describe("the opened card's top", () => {
+  const header = (title: string) =>
+    screen
+      .getByRole("region", { name: title })
+      .querySelector('[data-slot="card-header"] [data-card-header]');
+
+  it("is the board's own header, with a breadcrumb to its parent", () => {
+    const p = card("p", "ready");
+    const kid = card("kid", "done", "p");
+    const coloured = COLUMNS.map((c) =>
+      c.name === "done" ? { ...c, colour: "green" } : c,
+    );
+    render(
+      <KanbanCardDetail
+        card={kid}
+        columns={coloured}
+        boardCards={[p, kid]}
+        client={createHyllaClient({ transport: { kind: "tauri" } })}
+        onAnswered={vi.fn()}
+        onClose={vi.fn()}
+        onDeleted={vi.fn()}
+        onArchived={vi.fn()}
+        onMoved={vi.fn()}
+      />,
+    );
+    // The top wears the card's column colour, as its board tile does.
+    const top = screen
+      .getByRole("region", { name: "Card kid" })
+      .querySelector('[data-slot="card-header"]') as HTMLElement;
+    expect(top.style.borderLeftColor).toBe(
+      "var(--board-colour-green, var(--muted-foreground))",
+    );
+    expect(header("Card kid")).not.toBeNull();
+    expect(
+      screen.getByRole("combobox", { name: "State of Card kid" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("navigation", { name: "Card breadcrumb" }).textContent,
+    ).toContain("Card p");
+  });
+
+  it("shows a move from its state chip at once, and the next move sends the new version", async () => {
+    const a = card("a", "ready");
+    let version = 1;
+    desktop.hylla_card_move = (args) => {
+      version += 1;
+      const { request } = args as { request: { column: string } };
+      return {
+        card_id: a.id,
+        version: `a-v${version}`,
+        column: request.column,
+        archived: false,
+      };
+    };
+    const { onMoved } = open(a, [a]);
+    const chip = () =>
+      screen.getByRole("combobox", {
+        name: "State of Card a",
+      }) as HTMLSelectElement;
+    fireEvent.change(chip(), { target: { value: "done" } });
+    await waitFor(() => expect(onMoved).toHaveBeenCalledTimes(1));
+    // The board has not read the move yet: the chip and the bar show it anyway.
+    await waitFor(() => expect(chip().value).toBe("done"));
+    await waitFor(() => expect(chip().disabled).toBe(false));
+    fireEvent.change(chip(), { target: { value: "ready" } });
+    await waitFor(() => expect(onMoved).toHaveBeenCalledTimes(2));
+    expect(sent.map((s) => s.args)).toEqual([
+      { request: { card_id: a.id, card_version: "a-v1", column: "done" } },
+      { request: { card_id: a.id, card_version: "a-v2", column: "ready" } },
+    ]);
+    // Both moves landed: the chip says nothing failed.
+    expect(
+      screen.queryByText("Card not moved. Its state has not changed."),
+    ).toBeNull();
+  });
+
+  it("wears the colour of the column a move left it in, before the board reads it", async () => {
+    const a = card("a", "ready");
+    desktop.hylla_card_move = () => ({
+      card_id: a.id,
+      version: "a-v2",
+      column: "done",
+      archived: false,
+    });
+    const coloured = COLUMNS.map((c) =>
+      c.name === "done" ? { ...c, colour: "green" } : c,
+    );
+    const onMoved = vi.fn();
+    render(
+      <KanbanCardDetail
+        card={a}
+        columns={coloured}
+        boardCards={[a]}
+        client={createHyllaClient({ transport: { kind: "tauri" } })}
+        onAnswered={vi.fn()}
+        onClose={vi.fn()}
+        onDeleted={vi.fn()}
+        onArchived={vi.fn()}
+        onMoved={onMoved}
+      />,
+    );
+    const top = screen
+      .getByRole("region", { name: "Card a" })
+      .querySelector('[data-slot="card-header"]') as HTMLElement;
+    expect(top.style.borderLeftColor).toBe("var(--muted-foreground)");
+    fireEvent.change(
+      screen.getByRole("combobox", { name: "State of Card a" }),
+      {
+        target: { value: "done" },
+      },
+    );
+    await waitFor(() => expect(onMoved).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(top.style.borderLeftColor).toBe(
+        "var(--board-colour-green, var(--muted-foreground))",
+      ),
+    );
+  });
+
+  it("names the state in words, with no chip to change, while writes are off", () => {
+    const p = card("p", "ready");
+    const kid = card("kid", "done", "p");
+    render(
+      <KanbanCardDetail
+        card={p}
+        columns={COLUMNS}
+        boardCards={[p, kid]}
+        writesOff="The desktop is out of reach."
+        client={createHyllaClient({ transport: { kind: "tauri" } })}
+        onAnswered={vi.fn()}
+        onClose={vi.fn()}
+        onDeleted={vi.fn()}
+        onArchived={vi.fn()}
+        onMoved={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(
+      screen
+        .getByRole("region", { name: "Card p" })
+        .querySelector("[data-card-state-row] [data-card-state]")?.textContent,
+    ).toBe("Ready");
   });
 });
 

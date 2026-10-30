@@ -1222,7 +1222,8 @@ describe("the pinned box's To row on a narrow screen", () => {
   }
 
   it("holds the To row alone where the area is too short for it and the label's line both", () => {
-    const restore = pinnedAreaOf(120);
+    // Row, editor and Send need 132 px; adding the label needs 176 px.
+    const restore = pinnedAreaOf(160);
     try {
       panel(boardCard());
       opened();
@@ -1714,7 +1715,9 @@ describe("the pinned box's To row on a narrow screen", () => {
   it("gives the To row's room back while the phone's keyboard hides it, so nothing is held for a row not drawn", () => {
     // Too short for the label line, the row and the box: the row alone is
     // held, 44 px of it.
-    const area = { room: 200, head: 30, rowShown: true };
+    // The 134 px editor and 44 px Send row fit with either held row,
+    // but not with the 30 px label and 44 px To row together.
+    const area = { room: 240, head: 30, rowShown: true };
     const restore = smallestWindow(area);
     try {
       panel(boardCard());
@@ -1860,9 +1863,9 @@ describe("the pinned box's To row on a narrow screen", () => {
   });
 
   it("counts the pinned area's top padding as room it does not have", () => {
-    // 134 px: the label line, the row and the box at one line, 44 px each,
-    // fit in it whole, but not in the 130 px its 4 px top padding leaves.
-    const restore = pinnedAreaOf(134);
+    // Label, To row, one-line editor and Send need 176 px, 44 px each.
+    // They fit in 178 px, but not in the 174 px its top padding leaves.
+    const restore = pinnedAreaOf(178);
     try {
       panel(boardCard());
       const form = screen.getByTestId("kanban-comment-form");

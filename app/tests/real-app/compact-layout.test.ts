@@ -53,6 +53,21 @@ it("rejects a third row and a tall wrapped control", () => {
   expect(tall.bounded).toBe(false);
 });
 
+it("bounds a declared third line, and no fourth", () => {
+  const controls = [rect(4, 4, 192), rect(4, 52, 150), rect(4, 100, 100)];
+  // Three lines of 44 with two gaps of 4 and 12 of padding: 152, one to spare.
+  const three = compactLayout(rect(0, 0, 300, 152), controls, 44, 4, 12, 3);
+  expect(three).toEqual({
+    rows: 3,
+    overlap: false,
+    contained: true,
+    bounded: true,
+  });
+  expect(
+    compactLayout(rect(0, 0, 300, 154), controls, 44, 4, 12, 3).bounded,
+  ).toBe(false);
+});
+
 it.each([0, 1, 2])("detects overlap at control position %i", (position) => {
   const controls = [rect(4, 4, 90), rect(104, 4, 90), rect(4, 52, 90)];
   controls.splice(position, 0, rect(20, 10, 44));

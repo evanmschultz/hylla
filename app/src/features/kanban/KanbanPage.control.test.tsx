@@ -574,6 +574,7 @@ describe("moving cards on the board", () => {
       );
     expect(alert).toBeDefined();
     expect(box.hasAttribute("disabled")).toBe(false);
+    expect(box.getAttribute("aria-disabled")).toBeNull();
     expect(calls("hylla_board_sub_cards")).toHaveLength(1);
   });
 

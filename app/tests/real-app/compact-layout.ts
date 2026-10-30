@@ -12,6 +12,7 @@ export function compactLayout(
   rowHeight: number,
   gap: number,
   padding: number,
+  lines = 2,
 ): { rows: number; overlap: boolean; contained: boolean; bounded: boolean } {
   const visible = controls.filter((r) => r.right > r.left && r.bottom > r.top);
   const bands: { top: number; bottom: number }[] = [];
@@ -48,6 +49,7 @@ export function compactLayout(
       visible.length > 0 &&
       rowHeight > 0 &&
       visible.every((r) => r.bottom - r.top <= rowHeight + 1) &&
-      bounds.bottom - bounds.top <= 2 * rowHeight + gap + padding + 1,
+      bounds.bottom - bounds.top <=
+        lines * rowHeight + (lines - 1) * gap + padding + 1,
   };
 }

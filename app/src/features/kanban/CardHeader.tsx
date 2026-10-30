@@ -28,7 +28,8 @@ export function CardHeader({
   card: KanbanFreeCard;
   columns: readonly KanbanColumn[];
   kinds?: readonly KanbanTag[];
-  title: ReactNode;
+  /** Absent where the title is shown elsewhere, as in an opened card's bar. */
+  title?: ReactNode;
   children?: ReactNode;
   onMove?: (column: string) => Promise<boolean>;
 }) {
@@ -72,16 +73,17 @@ export function CardHeader({
   return (
     <div data-card-header="" className="flex min-w-0 flex-col gap-1">
       <div className="flex min-w-0 flex-wrap items-center gap-1">
-        <div
-          className={`${compact ? "min-w-48" : "min-w-32"} max-w-full flex-1`}
-        >
-          {title}
-        </div>
+        {/* Room for a readable title beside a row's expand button, never
+          more than the row has; the title is cut before the state chip
+          leaves the title's line. */}
+        {title !== undefined && (
+          <div className="min-w-[min(10rem,100%)] max-w-full flex-1">
+            {title}
+          </div>
+        )}
         {compact && kindBadge}
         {compact && attention}
-        <span
-          className={`flex ${compact ? "max-w-[50%]" : "max-w-full"} shrink-0 items-center gap-1 rounded-md border bg-card px-1 text-small`}
-        >
+        <span className="flex max-w-full shrink-0 items-center gap-1 rounded-md border bg-card px-1 text-small">
           <span
             aria-hidden
             className="size-2 shrink-0 rounded-full"
