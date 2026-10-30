@@ -1633,6 +1633,8 @@ export interface BoardSearchRequest {
   every_word?: boolean;
   columns?: string[];
   states?: BoardCardState[];
+  /** Any of these declared card kinds; empty matches none. */
+  kinds?: string[];
   /** The most cards one page returns; absent returns every match. */
   limit?: number;
   /** The `next_cursor` of the page before. */

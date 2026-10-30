@@ -1184,6 +1184,74 @@ fn an_agent_reads_the_board_declarations() {
     }
 }
 
+#[test]
+fn constitution_and_skill_are_declared_card_kinds() {
+    let env = env();
+    for kind in ["constitution", "skill"] {
+        create(&env.data_dir, kind, None);
+        let styled = ok(
+            &env.data_dir,
+            "hylla_card_style",
+            json!({"card_key": kind, "author": ORCH, "kind": kind}),
+        );
+        assert_eq!(styled["kind"], json!(kind), "{styled}");
+        let read = ok(&env.data_dir, "hylla_card_get", json!({"card_id": kind}));
+        assert_eq!(read["kind"], json!(kind), "{read}");
+    }
+    for tool in ["hylla_board_get", "hylla_board_search"] {
+        for kind in ["constitution", "skill"] {
+            let found = ok(&env.data_dir, tool, json!({"kinds": [kind]}));
+            let cards = found["cards"].as_array().expect("cards");
+            assert_eq!(cards.len(), 1, "{found}");
+            assert_eq!(cards[0]["card_id"], json!(kind), "{found}");
+        }
+    }
+}
+
+#[test]
+fn undeclared_kind_filters_refuse_on_reads_and_search() {
+    let env = env();
+    create(&env.data_dir, "plain", None);
+    for tool in ["hylla_board_get", "hylla_board_search"] {
+        for kind in ["Skill", " skill", "run_step", "removed-kind"] {
+            let answers = serve(&env.data_dir, &[], &[(tool, json!({"kinds": [kind]}))]);
+            refused(&answers[0], "declaration-undeclared");
+            assert_eq!(answers[0]["error"]["code"], json!(-32602), "{}", answers[0]);
+        }
+    }
+}
+
+#[test]
+fn board_reads_and_search_filter_declared_kinds_before_the_cap() {
+    let env = env();
+    for (key, kind) in [("a-note", "note"), ("b-question", "question")] {
+        create(&env.data_dir, key, None);
+        ok(
+            &env.data_dir,
+            "hylla_card_style",
+            json!({"card_key": key, "author": ORCH, "kind": kind}),
+        );
+    }
+    create(&env.data_dir, "c-untagged", None);
+    for tool in ["hylla_board_get", "hylla_board_search"] {
+        let matched = ok(
+            &env.data_dir,
+            tool,
+            json!({"kinds": ["question"], "limit": 1}),
+        );
+        let cards = matched["cards"].as_array().expect("cards");
+        assert_eq!(cards.len(), 1, "{matched}");
+        assert_eq!(cards[0]["card_id"], json!("b-question"), "{matched}");
+        assert_eq!(matched["filtered"]["not_in_kinds"], json!(2), "{matched}");
+        let empty = ok(&env.data_dir, tool, json!({"kinds": []}));
+        assert_eq!(empty["cards"], json!([]), "{empty}");
+        let both = ok(&env.data_dir, tool, json!({"kinds": ["question", "note"]}));
+        assert_eq!(both["cards"].as_array().expect("cards").len(), 2, "{both}");
+        let all = ok(&env.data_dir, tool, json!({}));
+        assert_eq!(all["cards"].as_array().expect("cards").len(), 3, "{all}");
+    }
+}
+
 /// A comment carries its own label and notify flag; an undeclared label is
 /// refused and writes nothing.
 #[test]

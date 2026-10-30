@@ -649,6 +649,10 @@ async fn seed_shipped(settings: &SettingsDb) -> Result<(), BoxError> {
     settings.seed_default_board_search().await?;
     // Insert-if-absent: older board names that still reach their session.
     settings.seed_default_board_aliases().await?;
+    let kinds = settings.seed_board_card_kinds_report().await?;
+    for (kind, reason) in kinds.skipped {
+        tracing::warn!(%kind, %reason, "board card kind was not seeded; its seed key remains unrecorded; declare the kind by hand or offer the colour again");
+    }
     // Insert-if-absent: what the person writes starts addressed to these.
     settings.seed_default_board_recipients().await?;
     // Insert-if-absent: a board view refuses to keep up without it.
@@ -889,6 +893,31 @@ mod tests {
         fn make_writer(&self) -> Self::Writer {
             self.clone()
         }
+    }
+
+    #[tokio::test]
+    async fn the_startup_seed_warns_when_a_kind_colour_is_unavailable() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .board_colour_remove("teal")
+            .await
+            .expect("remove colour");
+        let capture = CaptureWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        let _default = tracing::subscriber::set_default(subscriber);
+        seed_shipped(&settings).await.expect("startup");
+        let text = String::from_utf8(capture.0.lock().expect("capture").clone()).expect("utf8");
+        assert!(
+            text.lines().any(|line| line.contains("WARN")
+                && line.contains("skill")
+                && line.contains("teal")
+                && line.contains("seed key remains unrecorded")),
+            "{text}"
+        );
     }
 
     /// A restart over a kept language-server edit and a kept route edit names both at WARN,

@@ -53,16 +53,18 @@ fn assert_warned(out: &Output, ids: &[&str]) {
     }
 }
 
-/// `routes list` opens through the shared settings door and seeds the profiles a route can
-/// name: a kept server edit and a kept profile edit are both named.
+/// Startup warnings name kept edits and skipped kinds with a repair action.
 #[tokio::test]
-async fn routes_list_names_a_kept_server_edit_and_a_kept_profile_edit() {
+async fn routes_list_warns_on_kept_edits_and_a_skipped_kind() {
     let dir = tempfile::tempdir().expect("tempdir");
     let data = dir.path();
     let db = settings(data).await;
     db.seed_default_ingest_declarations().await.expect("seed");
     db.seed_default_harness_profiles().await.expect("seed");
     edit_rust_server(&db).await;
+    db.board_colour_remove("teal")
+        .await
+        .expect("remove unused colour");
     let mut claude = db
         .harness_get("claude")
         .await
@@ -82,6 +84,14 @@ async fn routes_list_names_a_kept_server_edit_and_a_kept_profile_edit() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_warned(&out, &["lsp_servers/rust", "harness_profiles/claude"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.lines().any(|line| line.contains("WARN")
+            && line.contains("skill")
+            && line.contains("teal")
+            && line.contains("declare the kind by hand or offer the colour again")),
+        "{stderr}"
+    );
 }
 
 /// `workflow run` seeds the shipped process and the routes after admission: a kept route edit

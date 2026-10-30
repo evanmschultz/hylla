@@ -44,6 +44,9 @@ pub struct BoardSearchRequest {
     /// Keep cards in any of these states; absent keeps every state.
     #[serde(default)]
     pub states: Option<Vec<CardState>>,
+    /// Keep cards with any of these declared kinds; an empty list keeps none.
+    #[serde(default)]
+    pub kinds: Option<Vec<String>>,
     /// The most cards one page returns; absent returns every match.
     #[serde(default)]
     pub limit: Option<u32>,
@@ -89,6 +92,9 @@ pub enum BoardSearchRefusal {
         "board embeddings are on, but this host was started without its model declarations; restart it"
     )]
     ModelsNotWired,
+    /// A declaration filter needs the host's settings registry.
+    #[error("the board settings database is not wired; restart the host with settings")]
+    SettingsNotWired,
     /// The named model does not resolve through the one embedding route. The
     /// message carries every cause, so it names the key or variable at fault.
     #[error("the board embedding model can't be used: {}", .0.explain())]
@@ -237,7 +243,10 @@ impl BoardSearchRefusal {
                 e.is_declaration_refusal()
                     || matches!(**e, SettingsError::UnreadableBoardSearch { .. })
             }
-            Self::ModelsNotWired | Self::Weights(_) | Self::IndexFailed { .. } => false,
+            Self::ModelsNotWired
+            | Self::SettingsNotWired
+            | Self::Weights(_)
+            | Self::IndexFailed { .. } => false,
         }
     }
 }
@@ -341,6 +350,12 @@ pub async fn search_board_withholding(
     req: BoardSearchRequest,
     withheld: BTreeSet<String>,
 ) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
+    if let Some(kinds) = &req.kinds {
+        match settings {
+            Some(settings) => settings.check_board_kind_filter(kinds).await?,
+            None => return Err(BoardSearchRefusal::SettingsNotWired),
+        }
+    }
     let mode = req.mode.unwrap_or(SearchMode::Keyword);
     // A row that cannot be read is the board embedding declaration's fault,
     // so keyword search, which needs none, reads past it as undeclared, and
@@ -391,6 +406,7 @@ pub async fn search_board_withholding(
     let search = BoardSearch {
         columns: req.columns.map(|c| c.into_iter().collect::<BTreeSet<_>>()),
         states: req.states.map(|s| s.into_iter().collect::<BTreeSet<_>>()),
+        kinds: req.kinds.map(|k| k.into_iter().collect::<BTreeSet<_>>()),
         query,
         every_word: req.every_word,
         limit,

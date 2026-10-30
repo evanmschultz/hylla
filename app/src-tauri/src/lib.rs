@@ -2327,6 +2327,12 @@ fn log_kept_edits(rows: &[String]) {
     }
 }
 
+fn log_skipped_kinds(rows: &[(String, String)]) {
+    for (kind, reason) in rows {
+        log::warn!("board card kind {kind:?} was not seeded: {reason}; its seed key remains unrecorded; declare the kind by hand or offer the colour again");
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(windows)]
@@ -2398,6 +2404,7 @@ pub fn run() {
     let remote_settings = hylla_state.settings().clone();
     let notify_settings = remote_settings.clone();
     let kept_edits = hylla_state.kept_edits().to_vec();
+    let skipped_kinds = hylla_state.skipped_kinds().to_vec();
     let data_dirs = match hylla_config::resolve_data_dirs(&locating_cascade(), None) {
         Ok(dirs) => dirs,
         Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
@@ -2475,6 +2482,7 @@ pub fn run() {
             file_drop::macos::install(_app.handle(), drops);
             // Here, not in the seed: the seed runs before the log plugin exists.
             log_kept_edits(&kept_edits);
+            log_skipped_kinds(&skipped_kinds);
             // Here for the same reason: the file is found before the plugin.
             if let desktop_settings::Retired::CommentsOnly(path) = &retired {
                 log::info!("{path} holds only comments; nothing reads it, and it may be deleted");

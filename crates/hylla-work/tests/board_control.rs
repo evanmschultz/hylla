@@ -835,6 +835,92 @@ async fn archive_restore_and_edit_are_versioned_lines() {
     assert_eq!(s.work.high_water().await.expect("mark"), unchanged);
 }
 
+#[tokio::test]
+async fn authority_kinds_refuse_before_the_seed_and_succeed_after_it() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let card = card(&s, "authority", "ready").await;
+    let before = s.work.high_water().await.expect("mark");
+    for kind in ["constitution", "skill"] {
+        let refusal = board
+            .style(&card, &agent(), Some(Some(kind.to_owned())), None)
+            .await
+            .expect_err("unseeded kind must refuse");
+        assert!(matches!(refusal,
+            BoardControlError::Settings(error)
+                if matches!(error.as_ref(), SettingsError::UnknownBoardDeclaration { name, .. } if name == kind)
+        ));
+    }
+    assert_eq!(s.work.high_water().await.expect("mark"), before);
+    s.settings
+        .seed_board_card_kinds_report()
+        .await
+        .expect("seed");
+    for kind in ["constitution", "skill"] {
+        let current = s.work.node(&card.id).await.expect("current");
+        let styled = board
+            .style(&current, &agent(), Some(Some(kind.to_owned())), None)
+            .await
+            .expect("declared kind");
+        assert_eq!(styled.card_kind.as_deref(), Some(kind));
+    }
+}
+
+#[tokio::test]
+async fn kind_filters_combine_with_columns_and_report_each_exclusion() {
+    use hylla_work::BoardSearch;
+    use std::collections::BTreeSet;
+
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    for (key, column, kind) in [
+        ("wanted", "ready", Some("note")),
+        ("wrong-kind", "ready", Some("question")),
+        ("untagged", "ready", None),
+        ("wrong-column", "backlog", Some("note")),
+    ] {
+        let made = card(&s, key, column).await;
+        if let Some(kind) = kind {
+            board
+                .style(&made, &agent(), Some(Some(kind.to_owned())), None)
+                .await
+                .expect("style");
+        }
+    }
+    let mut request = BoardSearch {
+        columns: Some(BTreeSet::from(["ready".to_owned()])),
+        kinds: Some(BTreeSet::from(["note".to_owned()])),
+        ..BoardSearch::default()
+    };
+    let found = s.work.search_board(&request, None).await.expect("search");
+    assert_eq!(
+        found
+            .cards
+            .iter()
+            .map(|card| card.key.as_str())
+            .collect::<Vec<_>>(),
+        ["wanted"]
+    );
+    assert_eq!(found.report.not_in_columns, 1);
+    assert_eq!(found.report.not_in_kinds, 2);
+    request.kinds = Some(BTreeSet::new());
+    let empty = s
+        .work
+        .search_board(&request, None)
+        .await
+        .expect("empty filter");
+    assert!(empty.cards.is_empty());
+    assert_eq!(empty.report.not_in_kinds, 3);
+    request.kinds = None;
+    let all = s
+        .work
+        .search_board(&request, None)
+        .await
+        .expect("no kind filter");
+    assert_eq!(all.cards.len(), 3);
+    assert_eq!(all.report.not_in_kinds, 0);
+}
+
 /// A kind and a colour must be declared; an undeclared one is refused naming
 /// the board's own, and nothing is written.
 #[tokio::test]

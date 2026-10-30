@@ -56,6 +56,34 @@ async fn settings(embeddings_on: bool) -> SettingsDb {
     db
 }
 
+#[tokio::test]
+async fn a_kind_filter_without_settings_names_the_unwired_host() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = board(&dir, 1).await;
+    for kinds in [vec!["skill".to_owned()], vec![]] {
+        let error = search_board_as_declared(
+            &work,
+            None,
+            None,
+            BoardSearchRequest {
+                kinds: Some(kinds),
+                ..asking(SearchMode::Keyword)
+            },
+        )
+        .await
+        .expect_err("no settings");
+        assert!(matches!(error, BoardSearchRefusal::SettingsNotWired));
+        assert!(
+            error.to_string().contains("settings database is not wired"),
+            "{error}"
+        );
+        assert!(
+            !error.is_caller_error(),
+            "host wiring is not the caller's fault"
+        );
+    }
+}
+
 fn asking(mode: SearchMode) -> BoardSearchRequest {
     BoardSearchRequest {
         query: Some("plover".to_owned()),

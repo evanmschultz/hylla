@@ -90,9 +90,9 @@ impl From<&BoardSearchRefusal> for BoardSearchRefusalWire {
                 _ => (BoardSearchRefusalKind::Other, None),
             },
             BoardSearchRefusal::Work(_) => (BoardSearchRefusalKind::Failed, None),
-            BoardSearchRefusal::Weights(_) | BoardSearchRefusal::ZeroLimit => {
-                (BoardSearchRefusalKind::Other, None)
-            }
+            BoardSearchRefusal::Weights(_)
+            | BoardSearchRefusal::ZeroLimit
+            | BoardSearchRefusal::SettingsNotWired => (BoardSearchRefusalKind::Other, None),
         };
         Self {
             error: e.to_string(),
@@ -253,6 +253,61 @@ mod tests {
         let db = SettingsDb::open_in_memory().await.expect("settings");
         db.seed_default_board_search().await.expect("seed");
         db
+    }
+
+    #[tokio::test]
+    async fn declared_kind_filter_reaches_the_shared_search() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = board(&dir).await;
+        let db = seeded().await;
+        let id = work
+            .id_for(hylla_work::WorkNodeKind::Card, "b")
+            .expect("id");
+        let card = work.node(&id).await.expect("card");
+        hylla_work::Board::new(&work, &db)
+            .style(
+                &card,
+                &Author::new("person").expect("author"),
+                Some(Some("note".to_owned())),
+                None,
+            )
+            .await
+            .expect("style");
+        let request: BoardSearchRequest = serde_json::from_value(serde_json::json!({
+            "query": "kestrel", "kinds": ["note"], "limit": 1
+        }))
+        .expect("request");
+        let out = board_search(&work, &db, Some(&cascade()), request)
+            .await
+            .expect("search");
+        assert_eq!(
+            out.cards
+                .iter()
+                .map(|card| card.key.as_str())
+                .collect::<Vec<_>>(),
+            ["b"]
+        );
+        assert_eq!(out.filtered.not_in_kinds, 1);
+    }
+
+    #[tokio::test]
+    async fn undeclared_kind_filter_is_a_caller_refusal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = board(&dir).await;
+        let db = seeded().await;
+        let request = serde_json::from_value(serde_json::json!({
+            "query": "kestrel", "kinds": ["Skill"]
+        }))
+        .expect("request");
+        let error = board_search(&work, &db, Some(&cascade()), request)
+            .await
+            .expect_err("undeclared kind");
+        assert!(matches!(&error, BoardSearchRefusal::Settings(source)
+            if matches!(**source, hylla_settings::SettingsError::UnknownBoardDeclaration { .. })));
+        assert!(error.is_caller_error(), "{error:?}");
+        let wire = serde_json::to_value(BoardSearchRefusalWire::from(&error)).expect("wire");
+        assert_eq!(wire["error"], error.to_string());
+        assert_eq!(wire["refusal"], "other");
     }
 
     #[tokio::test]

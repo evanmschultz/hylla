@@ -401,6 +401,13 @@ pub async fn open_settings_db(env: &HostEnv) -> anyhow::Result<SettingsDb> {
     db.seed_default_board_aliases()
         .await
         .with_context(|| format!("seed the board aliases into {path}"))?;
+    let kinds = db
+        .seed_board_card_kinds_report()
+        .await
+        .with_context(|| format!("seed the board card kinds into {path}"))?;
+    for (kind, reason) in kinds.skipped {
+        tracing::warn!(%kind, %reason, "board card kind was not seeded; its seed key remains unrecorded; declare the kind by hand or offer the colour again");
+    }
     // Insert-if-absent: what the person writes starts addressed to these.
     db.seed_default_board_recipients()
         .await

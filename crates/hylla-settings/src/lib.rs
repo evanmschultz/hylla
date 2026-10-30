@@ -35,6 +35,8 @@ mod attachment_folders;
 mod attachment_limits;
 mod board_claim;
 mod board_control;
+mod board_kinds;
+pub use board_kinds::BoardKindSeedReport;
 mod board_names;
 mod board_recipients;
 mod board_search;

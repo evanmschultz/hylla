@@ -775,7 +775,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_board_get",
-        summary: "Orch-only: lists kanban cards with their comments, questions and outcomes. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, given cards (card_ids), or changed after an updated_seq (changed_since); include_threads false leaves threads out and keeps their counts. The filtered field counts what each filter left out.",
+        summary: "Orch-only: lists kanban cards with their comments, questions and outcomes. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, with given declared kinds, given cards (card_ids), or changed after an updated_seq (changed_since); include_threads false leaves threads out and keeps their counts. The filtered field counts what each filter left out.",
         category: ToolCategory::Work,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -787,8 +787,8 @@ pub const REGISTRY: &[ToolSpec] = &[
     ToolSpec {
         wire_name: "hylla_board_search",
         summary: "Orch-only: searches the board in one call. Filters keep cards in any of the \
-                  given columns and any of the given states (active, archived, waiting); omit \
-                  both for every card. A query matches by keyword (any word in a card's title, \
+                  given columns, declared kinds and states (active, archived, waiting); omit \
+                  these filters for every card. A query matches by keyword (any word in a card's title, \
                   text, comments, questions, answers, outcomes or file names, ranked by \
                   relevance; the last word, with nothing after it, also matches words it \
                   begins), vector (nearest meaning, only cards at or above the model's declared \

@@ -155,6 +155,8 @@ pub struct BoardSearch {
     pub columns: Option<BTreeSet<String>>,
     /// Keep cards in any of these states.
     pub states: Option<BTreeSet<CardState>>,
+    /// Keep cards with any of these declared tags; an empty set keeps none.
+    pub kinds: Option<BTreeSet<String>>,
     /// Rank the kept cards against this text; `None` keeps them all, in id
     /// order.
     pub query: Option<BoardQuery>,
@@ -259,6 +261,8 @@ pub struct BoardSearchReport {
     pub not_in_columns: usize,
     /// Left out by `states`.
     pub not_in_states: usize,
+    /// Left out by `kinds`.
+    pub not_in_kinds: usize,
     /// Kept by the filters, matched by no part of the query.
     pub not_matched: usize,
     /// Keyword index hits holding no query word in the card text itself,
@@ -608,6 +612,14 @@ impl Board {
                 .is_some_and(|keep| !states.iter().any(|s| keep.contains(s)))
             {
                 report.not_in_states += 1;
+                false
+            } else if req.kinds.as_ref().is_some_and(|keep| {
+                !node
+                    .card_kind
+                    .as_ref()
+                    .is_some_and(|kind| keep.contains(kind))
+            }) {
+                report.not_in_kinds += 1;
                 false
             } else {
                 true
