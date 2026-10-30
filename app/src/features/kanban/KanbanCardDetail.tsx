@@ -3590,43 +3590,60 @@ export function KanbanCardDetail({
     setActionFailure(null);
     setActionUnderway(null);
   }, [cardId]);
-  // A move the desktop answered, shown until the board's next read holds it:
-  // the card as the move left it, so its status and a second move are right.
+  // The changes the desktop answered, shown until the board's next read holds
+  // them: the card as the last one left it, so its status and the next change
+  // are right. A board read formed before the last change can land after it,
+  // so one that shows a version these changes passed through is older than
+  // the last, and is not shown.
   const [moved, setMoved] = useState<{
-    from: string;
+    /** Every board version the changes went on from, oldest first. */
+    passed: readonly string[];
     outcome: CardChangeOutcome;
     /** The card it went under, `null` for none; absent when unchanged. */
     parent?: string | null;
+    pinned?: boolean;
   } | null>(null);
-  const shownCard: DetailCard | null =
+  const keeps =
     card !== null &&
     isBoardCard(card) &&
     moved !== null &&
     moved.outcome.card_id === card.id &&
-    moved.from === card.version
+    moved.passed.includes(card.version);
+  // Any other version wins at once: the board holds the last change, or
+  // another writer changed the card since.
+  if (moved !== null && card !== null && !keeps) setMoved(null);
+  const shownCard: DetailCard | null =
+    keeps && card !== null && isBoardCard(card) && moved !== null
       ? {
           ...card,
           version: moved.outcome.version,
           column: moved.outcome.column,
-          pinned: moved.outcome.pinned ?? card.pinned,
+          pinned: moved.pinned ?? card.pinned,
           parent:
             moved.parent === undefined
               ? card.parent
               : (moved.parent ?? undefined),
         }
       : card;
-  // Keyed to the version the board showed, so the board's next read, which
-  // holds the move, replaces it.
   const afterMove = (
     outcome: CardChangeOutcome,
     words?: string,
     parent?: string | null,
   ): void => {
     if (card === null || !isBoardCard(card)) return;
-    // A change that landed makes an earlier refusal stale: it may name a
-    // reason the person has just put right.
     setActionFailure(null);
-    setMoved({ from: card.version, outcome, parent });
+    // The card the change was made on: the last kept change's, while the
+    // board still shows a version it passed.
+    const before = keeps ? moved : null;
+    setMoved({
+      passed: [
+        ...(before?.passed ?? [card.version]),
+        ...(before === null ? [] : [before.outcome.version]),
+      ],
+      outcome,
+      parent: parent !== undefined ? parent : before?.parent,
+      pinned: outcome.pinned ?? before?.pinned,
+    });
     setSaved({
       cardId: card.id,
       text: words ?? `Moved to ${columnLabel(columns, outcome.column)}.`,

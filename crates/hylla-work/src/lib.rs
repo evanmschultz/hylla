@@ -2874,6 +2874,8 @@ impl WorkGraph {
             ..NodeQuery::default()
         });
         let mut routes = Vec::new();
+        let mut validated_windows: std::collections::HashMap<NodeId, Vec<SnapshotWindow>> =
+            std::collections::HashMap::new();
         while let Some(row) = rows.try_next().await? {
             let carries_receipt = row
                 .core
@@ -2927,11 +2929,53 @@ impl WorkGraph {
                 }
                 Err(error) => return Err(error),
             };
+            if is_receipt_source {
+                validated_windows
+                    .entry(row.core.id.clone())
+                    .or_default()
+                    .push(row.version);
+            }
             routes.push(hylla_storage::WorkReceiptRoute {
                 node_id: row.core.id,
                 version_start: row.version.version_start,
                 recipient: record.to,
             });
+        }
+        for (id, edges) in source_windows {
+            let mut windows = validated_windows.remove(&id).unwrap_or_default();
+            windows.sort_unstable_by_key(|window| window.version_start);
+            for edge in edges {
+                let mut covered_until = edge.version_start;
+                let mut covered = false;
+                for window in &windows {
+                    if window.version_start > covered_until {
+                        break;
+                    }
+                    match window.version_end {
+                        None => {
+                            covered = true;
+                            break;
+                        }
+                        Some(end) => {
+                            covered_until = covered_until.max(end);
+                            if edge.version_end.is_some_and(|end| covered_until >= end) {
+                                covered = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if !covered {
+                    let reason =
+                        "receipt source does not cover the full receipt_of edge window".to_owned();
+                    *failure = Some(ReceiptProjectionFailure {
+                        generation: state.generation,
+                        id: id.clone(),
+                        reason: reason.clone(),
+                    });
+                    return Err(WorkError::Corrupt { id, reason });
+                }
+            }
         }
         self.storage
             .publish_work_receipt_routes(&self.scope, state.generation, &routes)
