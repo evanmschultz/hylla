@@ -505,6 +505,157 @@ class Accounting(unittest.TestCase):
         self.assertIn("FOREIGN", fake.devices)
         self.assertEqual(self.read()["simulators"], [])
 
+    def deletion_route(self, route, fake):
+        import devices
+        from contextlib import redirect_stdout
+        import io
+        with patch.object(devices, "_run", side_effect=lambda argv, runner=None:
+                          (0, "", "") if argv == [lanetest.PS, "-Ao", "pid=,args="]
+                          else fake(argv)), \
+                patch.object(devices, "alive", return_value=False), \
+                patch.object(lanetest, "identity", return_value=None), \
+                redirect_stdout(io.StringIO()) as output:
+            if route == "release":
+                return lanetest.release("proof", self.root, sim_runner=fake,
+                                       lsof=lambda: "p1\nfcwd\nn/nowhere\n")
+            if route == "direct":
+                devices.main(["sim", "release", "proof"])
+            else:
+                with patch.object(devices, "container_sweep", return_value={
+                        "deleted": [], "kept": [], "failed": [], "notes": [], "dry_run": False}):
+                    reap.sweep_devices(False)
+            return output.getvalue()
+
+    def test_all_deletion_routes_require_bound_mint(self):
+        import lanes_test as existing
+        self.reserve()
+        for route in ("sweep", "direct", "release"):
+            with self.subTest(route=route):
+                fake = existing.FakeXcode("/fixture", devices=[self.device,
+                    {**self.device, "udid": "FOREIGN"}])
+                self.deletion_route(route, fake)
+                self.assertIn("FOREIGN", fake.devices, fake.calls)
+                self.assertNotIn("MINTED", fake.devices, fake.calls)
+                if route != "release":
+                    self.assertTrue(os.path.isfile(os.path.join(self.path, lanetest.PIDS)))
+
+    def test_direct_and_sweep_legacy_name_dead_pid_control(self):
+        import lanes_test as existing
+        for route in ("direct", "sweep"):
+            with self.subTest(route=route):
+                fake = existing.FakeXcode("/fixture", devices=[self.device])
+                self.deletion_route(route, fake)
+                self.assertNotIn("MINTED", fake.devices)
+
+    def test_all_deletion_routes_refuse_unreadable_schema(self):
+        import lanes_test as existing
+        with open(os.path.join(self.root, lanes.QUEUE_STATE), "w") as target:
+            target.write("{")
+        for route in ("sweep", "direct", "release"):
+            with self.subTest(route=route):
+                fake = existing.FakeXcode("/fixture", devices=[self.device])
+                try:
+                    result = self.deletion_route(route, fake)
+                except Exception as error:
+                    result = str(error)
+                self.assertIn("cannot read run queue", str(result))
+                self.assertIn("MINTED", fake.devices, fake.calls)
+                self.assertFalse(any(c[2] in ("delete", "shutdown") for c in fake.calls))
+
+    def test_unrelated_admission_listing_error_keeps_slots_weight_and_rechecks(self):
+        import devices
+        import sys
+        self.reserve()
+        with lanes.queue_state(self.root) as state:
+            state["settings"].update(slots=2)
+            state["simulator_weight"] = 3
+        before = self.read()["simulators"]
+        for payload in ((1, "", "exact injected listing failure"),
+                        (0, '{"devices":{"rt":[{}]}}', "")):
+            lines = []
+            with patch.object(devices, "_run", return_value=payload) as external, \
+                    patch.object(lanes, "queue_cwd", return_value=self.root), \
+                    patch.object(lanetest, "identity", return_value=("run", "/python")), \
+                    patch.object(lanetest, "lease_holders", return_value=[]):
+                result = lanes.queued_run("unrelated", [sys.executable, "-c", "pass"],
+                    root=self.root, main=True, load=lambda: (0, 0, 0), cores=8,
+                    environ={"PATH": os.environ["PATH"]}, out=lines.append, procs=lambda _: 1)
+                self.assertGreater(external.call_count, 0)
+            self.assertEqual(result, 0)
+            self.assertTrue(any("simctl list devices:" in line and "retained" in line
+                                for line in lines), lines)
+            if payload[0]:
+                self.assertTrue(any(payload[2] in line for line in lines), lines)
+            self.assertEqual(self.read()["simulators"], before)
+            self.assertEqual(lanes.queue_occupancy(self.read()), (1, 3))
+            with lanes.queue_history(self.root) as history:
+                self.assertEqual(history["rows"][-1]["budget"], 2)
+
+    def test_listing_failure_full_queue_waits_and_rechecks_without_freeing_slot(self):
+        import devices
+        import sys
+        self.reserve()
+        with lanes.queue_state(self.root) as state:
+            state["settings"].update(slots=1)
+            state["simulator_weight"] = 3
+        before = self.read()["simulators"]
+        class EndWait(Exception):
+            pass
+        lines, sleeps = [], []
+        def sleep(_seconds):
+            self.assertEqual(self.read()["simulators"], before)
+            self.assertEqual(lanes.queue_occupancy(self.read()), (1, 3))
+            sleeps.append(True)
+            if len(sleeps) == 2:
+                raise EndWait()
+        with patch.object(devices, "_run", return_value=(1, "", "exact full listing failure")) as external, \
+                patch.object(lanes, "queue_cwd", return_value=self.root), \
+                patch.object(lanetest, "identity", return_value=("run", "/python")), \
+                patch.object(lanes, "_held_run", side_effect=AssertionError("must not admit")):
+            with self.assertRaises(EndWait):
+                lanes.queued_run("unrelated", [sys.executable, "-c", "pass"],
+                    root=self.root, main=True, load=lambda: (0, 0, 0), cores=8,
+                    environ={"PATH": os.environ["PATH"]}, out=lines.append,
+                    sleep=sleep, procs=lambda _: 1)
+            self.assertEqual(external.call_count, 2)
+        self.assertEqual(sum("exact full listing failure" in line for line in lines), 2)
+        self.assertEqual(self.read()["simulators"], before)
+
+    def test_all_deletion_routes_failed_listing_never_mutate_devices(self):
+        import lanes_test as existing
+        self.reserve()
+        class FailedListing(existing.FakeXcode):
+            def __call__(self, argv):
+                if argv == ["xcrun", "simctl", "list", "devices", "--json"]:
+                    self.calls.append(list(argv))
+                    return 1, "", "exact cleanup listing failure"
+                return super().__call__(argv)
+        for route in ("sweep", "direct", "release"):
+            with self.subTest(route=route):
+                fake = FailedListing("/fixture", devices=[self.device])
+                try:
+                    result = self.deletion_route(route, fake)
+                except Exception as error:
+                    result = str(error)
+                self.assertIn("exact cleanup listing failure", str(result))
+                self.assertIn("MINTED", fake.devices)
+                self.assertFalse(any(c[2] in ("delete", "shutdown") for c in fake.calls))
+        self.assertEqual(lanes.queue_occupancy(self.read()), (1, 1))
+
+    def test_unrelated_admission_corrupt_record_still_fails_closed(self):
+        import devices
+        import sys
+        self.reserve()
+        with lanes.queue_state(self.root) as state:
+            state["simulators"][0]["pid"] = True
+        with patch.object(devices, "_run", return_value=(1, "", "listing unavailable")), \
+                patch.object(lanes, "queue_cwd", return_value=self.root), \
+                patch.object(lanes, "_held_run", side_effect=AssertionError("must not admit")):
+            with self.assertRaisesRegex(lanes.LaneError, "invalid simulator queue record"):
+                lanes.queued_run("unrelated", [sys.executable, "-c", "pass"],
+                    root=self.root, main=True, load=lambda: (0, 0, 0), cores=8,
+                    environ={"PATH": os.environ["PATH"]}, out=lambda _: None)
+
     def test_legacy_schema_upgrades_explicitly_on_first_reservation(self):
         self.assertNotIn("schema", self.read())
         self.reserve()

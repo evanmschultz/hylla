@@ -1459,7 +1459,7 @@ def _release_sims(job, report, dry_run, sim_runner, root=None):
                       and devices.parse_sim(d["name"])[0] == job
                       and lanes.legacy_sim_owned(d, root)]
         sims = devices.sim_sweep(dry_run=dry_run, runner=sim_runner or SIM_RUNNER,
-                                 only_job=job, devices=listed)
+                                 only_job=job, devices=listed, root=root)
         if accounted and not dry_run:
             lanes.sim_reconcile(root, sim_runner or SIM_RUNNER, job=job)
             with lanes.queue_state(root) as state:

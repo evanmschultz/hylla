@@ -5288,7 +5288,12 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
         out("Queue policy applies to new runners only; old runners retain FIFO and finite waits.")
         slow_looks = 0
         while slot is None:
-            sim_reconcile(root)
+            import devices
+            try:
+                sim_reconcile(root)
+            except devices.DeviceError as error:
+                out(f"run {job}: {error}; all simulator slots and weights retained; "
+                    "admission uses conservative occupancy; listing rechecked next admission")
             now = clock()
             loads = tuple(load())
             current_load = loads[1]
