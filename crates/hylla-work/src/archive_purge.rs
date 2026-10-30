@@ -197,10 +197,10 @@ pub struct ArchivePurgePlan {
     /// Kept drafts on the selected cards, closed with them.
     #[serde(skip)]
     draft_rows: Vec<Node>,
-    /// Draft targets on the selected cards with no row at the pin, claimed
-    /// in the purge's own write.
+    /// Drafts on the selected cards with no row at the pin, which must still
+    /// have none when the purge writes.
     #[serde(skip)]
-    draft_claims: Vec<crate::DraftTarget>,
+    draft_absent: BTreeSet<NodeId>,
 }
 
 /// The committed result of one archive purge.
@@ -586,7 +586,7 @@ impl WorkGraph {
                                     expected_content_hash: row.core.content_fingerprint(),
                                 },
                             )]),
-                            claims: BTreeSet::new(),
+                            absent: BTreeSet::new(),
                             creates: BTreeSet::new(),
                         },
                     },
@@ -678,8 +678,6 @@ impl WorkGraph {
             });
         };
         let rows: Vec<Node> = plan.rows.iter().chain(&plan.draft_rows).cloned().collect();
-        let claims = self.draft_claims(&plan.draft_claims).await?;
-        let claimed: BTreeSet<NodeId> = claims.iter().map(|c| c.id().clone()).collect();
         let files = plan
             .rows
             .iter()
@@ -746,9 +744,6 @@ impl WorkGraph {
                         })
                     })
                     .collect::<Result<Vec<_>, WorkError>>()?;
-                for claim in &claims {
-                    nodes.push(claim.row(self, at)?);
-                }
                 if let Some((record, node, key)) = &journal {
                     let record = AttachmentCleanup {
                         retired_at: Some(at.value()),
@@ -787,7 +782,7 @@ impl WorkGraph {
                         expected_version_start: first.version.version_start,
                         intent: CasIntent::Retire {
                             anchors: anchors.clone(),
-                            claims: claimed.clone(),
+                            absent: plan.draft_absent.clone(),
                             creates: created.clone(),
                         },
                     },
@@ -874,7 +869,7 @@ impl WorkGraph {
             edges: Vec::new(),
             cards_closed: 0,
             draft_rows: Vec::new(),
-            draft_claims: Vec::new(),
+            draft_absent: BTreeSet::new(),
         };
         let mut owners = BTreeMap::<NodeId, BTreeSet<NodeId>>::new();
         let mut members = BTreeMap::<NodeId, BTreeSet<NodeId>>::new();
@@ -1103,11 +1098,14 @@ impl WorkGraph {
                 // Read at the pin like the rest, so a draft written since
                 // refuses the purge instead of being taken unseen.
                 for target in crate::draft::drafts_on(&id, questions) {
-                    match head.row_of(&self.draft_id(&target)?) {
+                    let draft = self.draft_id(&target)?;
+                    match head.row_of(&draft) {
                         Ok(row) => plan.draft_rows.push(row.clone()),
                         Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound {
                             ..
-                        })) => plan.draft_claims.push(target),
+                        })) => {
+                            plan.draft_absent.insert(draft);
+                        }
                         Err(other) => return Err(other),
                     }
                 }

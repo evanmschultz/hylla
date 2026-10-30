@@ -505,7 +505,7 @@ struct RetirePlan {
     rows: Vec<Node>,
     anchors: BTreeMap<NodeId, RetireAnchor>,
     edges: Vec<Edge>,
-    claims: Vec<draft::DraftClaim>,
+    absent: BTreeSet<NodeId>,
 }
 
 /// The refusal of a write anchored on `card`'s thread as it was read, which
@@ -4260,18 +4260,56 @@ impl WorkGraph {
             .0)
     }
 
+    /// Creates `fresh`, linked to nothing, only while every node in `under`
+    /// is still open when the write runs: a node that hangs on another by
+    /// what it records rather than by an edge is never created under one
+    /// closed since it was read. A closed one refuses as not found.
+    async fn insert_under(
+        &self,
+        fresh: WorkNode,
+        key: &str,
+        under: BTreeSet<NodeId>,
+    ) -> Result<WorkNode, WorkError> {
+        Ok(self
+            .insert_guarded(fresh, key, &[], Vec::new(), None, under)
+            .await?
+            .0)
+    }
+
     /// Creates `fresh` with its links and every rider with theirs, in one
     /// guarded write: all of them land, or none. With a `guard`, the write
     /// also lands the column node's next version by its author, anchored on
     /// the version the guard read, so it is refused once the column changed.
     async fn insert_with(
         &self,
+        fresh: WorkNode,
+        key: &str,
+        links: &[(WorkEdgeKind, NodeId)],
+        riders: Vec<Rider>,
+        guard: Option<(&ColumnGuard, &Author)>,
+    ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
+        self.insert_guarded(fresh, key, links, riders, guard, BTreeSet::new())
+            .await
+    }
+
+    /// [`insert_with`](Self::insert_with), also requiring every node in
+    /// `under` still open when the write runs. `under` rides only a plain
+    /// create, with no rider and no guard.
+    async fn insert_guarded(
+        &self,
         mut fresh: WorkNode,
         key: &str,
         links: &[(WorkEdgeKind, NodeId)],
         mut riders: Vec<Rider>,
         guard: Option<(&ColumnGuard, &Author)>,
+        under: BTreeSet<NodeId>,
     ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
+        if !under.is_empty() && (!riders.is_empty() || guard.is_some()) {
+            return Err(WorkError::Corrupt {
+                id: fresh.id.clone(),
+                reason: "a create under open nodes takes no rider and no guard".to_owned(),
+            });
+        }
         match (&fresh.user_read, fresh.kind == WorkNodeKind::UserRead) {
             (Some(record), true) => record.check()?,
             (None, false) => {}
@@ -4374,6 +4412,7 @@ impl WorkGraph {
                         intent: if riders.is_empty() && guarded.is_none() {
                             CasIntent::InitializeContent {
                                 expected: InitializeContentExpected::Missing,
+                                requires_open: under.clone(),
                             }
                         } else {
                             CasIntent::CreateGroup {
@@ -4412,10 +4451,11 @@ impl WorkGraph {
                 id: drifted,
                 cause: CasDriftCause::TargetAbsent,
                 ..
-            }) if links
-                .iter()
-                .chain(riders.iter().flat_map(|r| r.links.iter()))
-                .any(|(_, target)| *target == drifted) =>
+            }) if under.contains(&drifted)
+                || links
+                    .iter()
+                    .chain(riders.iter().flat_map(|r| r.links.iter()))
+                    .any(|(_, target)| *target == drifted) =>
             {
                 return Err(WorkError::Storage(StorageError::NodeNotFound {
                     scope: self.scope.clone(),
@@ -4726,17 +4766,18 @@ impl WorkGraph {
         // alone and no edge ties them to it, so they are found by what they
         // are for. Anchored like the rest, a save over one of them that lands
         // meanwhile refuses the delete rather than being lost unseen; one
-        // with no row is claimed in the delete's own write.
-        let mut unwritten = Vec::new();
+        // with no row must still have none when the delete's write runs.
+        let mut absent = BTreeSet::new();
         for target in draft::drafts_on(&expected.id, questions) {
             let id = self.draft_id(&target)?;
             match self.storage.get_node(&self.scope, &id).await {
                 Ok(_) => doomed.push(id),
-                Err(StorageError::NodeNotFound { .. }) => unwritten.push(target),
+                Err(StorageError::NodeNotFound { .. }) => {
+                    absent.insert(id);
+                }
                 Err(other) => return Err(other.into()),
             }
         }
-        let claims = self.draft_claims(&unwritten).await?;
         let in_thread: std::collections::BTreeSet<&NodeId> = doomed.iter().collect();
 
         let mut edges = Vec::new();
@@ -4800,7 +4841,7 @@ impl WorkGraph {
             rows,
             anchors,
             edges,
-            claims,
+            absent,
         })
     }
 
@@ -4815,17 +4856,16 @@ impl WorkGraph {
             rows,
             anchors,
             edges,
-            claims,
+            absent,
         } = plan;
         let edges_closed = edges.len();
-        let claimed: BTreeSet<NodeId> = claims.iter().map(|c| c.id().clone()).collect();
 
         // The thread was read outside the write, so the write re-checks it:
         // every node still as read, and no open edge left on any of them — a
         // comment or answer that landed since refuses the whole delete.
         let (closed_at, retired) = self
             .land_forward(|at| {
-                let mut nodes = rows
+                let nodes = rows
                     .iter()
                     .map(|row| {
                         Ok(Node {
@@ -4834,9 +4874,6 @@ impl WorkGraph {
                         })
                     })
                     .collect::<Result<Vec<_>, WorkError>>()?;
-                for claim in &claims {
-                    nodes.push(claim.row(self, at)?);
-                }
                 let edges = edges
                     .iter()
                     .map(|e| {
@@ -4858,7 +4895,7 @@ impl WorkGraph {
                         expected_version_start: anchors[&expected.id].expected_version_start,
                         intent: CasIntent::Retire {
                             anchors: anchors.clone(),
-                            claims: claimed.clone(),
+                            absent: absent.clone(),
                             creates: BTreeSet::new(),
                         },
                     },
@@ -7198,6 +7235,7 @@ mod tests {
                         expected_version_start: window.version_start,
                         intent: CasIntent::InitializeContent {
                             expected: InitializeContentExpected::Missing,
+                            requires_open: BTreeSet::new(),
                         },
                     },
                 ))

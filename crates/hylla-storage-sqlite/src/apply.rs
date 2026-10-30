@@ -643,7 +643,18 @@ impl SqliteStorage {
         // sourced at it exists, so those edges overwrite nobody's state, while
         // any other edge or an eviction would ride an unanchored write through
         // the first-content decision.
-        if let CasIntent::InitializeContent { expected } = &expect.intent {
+        if let CasIntent::InitializeContent {
+            expected,
+            requires_open,
+        } = &expect.intent
+        {
+            if requires_open.contains(&expect.node_id) {
+                return Err(SqliteError::CasDrift {
+                    id: expect.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
+                    detail: "InitializeContent requires_open names the node it creates".to_string(),
+                });
+            }
             if !cs.evict_file_paths.is_empty() {
                 return Err(SqliteError::CasDrift {
                     id: expect.node_id.clone(),
@@ -797,11 +808,11 @@ impl SqliteStorage {
 
         if let CasIntent::Retire {
             anchors,
-            claims,
+            absent,
             creates,
         } = &expect.intent
         {
-            validate_retire_batch(&cs, &expect.node_id, anchors, claims, creates)?;
+            validate_retire_batch(&cs, &expect.node_id, anchors, absent, creates)?;
         }
 
         // AF7(c): the Structural GDD arm allows working-band NODES (the legit edit
@@ -1065,9 +1076,7 @@ impl SqliteStorage {
         // what this exists to catch. A create carries no edge, so an open
         // edge naming one was written by someone else onto a fresh identity.
         if let CasIntent::Retire {
-            anchors,
-            claims,
-            creates,
+            anchors, creates, ..
         } = &expect.intent
         {
             reject_dangling_edges(
@@ -1075,7 +1084,7 @@ impl SqliteStorage {
                 scope_kind,
                 artifact_id,
                 branch,
-                anchors.keys().chain(claims).chain(creates),
+                anchors.keys().chain(creates),
             )?;
         }
 
@@ -3570,16 +3579,37 @@ fn cas_gate(
     batch_edges: &[Edge],
 ) -> Result<(), SqliteError> {
     match &expect.intent {
-        CasIntent::InitializeContent { expected } => gate_initialize_content(
-            tx,
-            scope_kind,
-            artifact_id,
-            branch,
-            &expect.node_id,
-            *expected,
-            expect.expected_version_start,
-            batch_edges,
-        ),
+        CasIntent::InitializeContent {
+            expected,
+            requires_open,
+        } => {
+            gate_initialize_content(
+                tx,
+                scope_kind,
+                artifact_id,
+                branch,
+                &expect.node_id,
+                *expected,
+                expect.expected_version_start,
+                batch_edges,
+            )?;
+            // Read under the write lock: the caller's own read of these
+            // proves nothing once another writer can close them first.
+            for id in requires_open {
+                if open_row_version_start(tx, scope_kind, artifact_id, branch, id)?.is_none() {
+                    return Err(SqliteError::CasDrift {
+                        id: id.clone(),
+                        cause: CasDriftCause::TargetAbsent,
+                        detail: format!(
+                            "InitializeContent of {} requires an open row of {}",
+                            expect.node_id.as_str(),
+                            id.as_str()
+                        ),
+                    });
+                }
+            }
+            Ok(())
+        }
         CasIntent::CreateGroup { anchors, .. } => gate_create_group(
             tx,
             scope_kind,
@@ -3847,12 +3877,12 @@ fn cas_gate(
         }
         CasIntent::Retire {
             anchors,
-            claims,
+            absent,
             creates,
         } => {
             // Read under the write lock, so a first write of the identity
             // that committed after the caller read refuses the whole batch.
-            for id in claims.iter().chain(creates) {
+            for id in absent.iter().chain(creates) {
                 reject_any_node_row(tx, scope_kind, artifact_id, branch, id)?;
             }
             for (id, anchor) in anchors {
@@ -4011,7 +4041,7 @@ fn reject_dangling_edges<'a>(
     Ok(())
 }
 
-/// Refuses a [`CasIntent::Retire`] claim or create whose identity already
+/// Refuses a [`CasIntent::Retire`] absent or created identity that already
 /// has a row, open or closed: an open row is a write the caller never read,
 /// and closed history is an identity that was retired before.
 ///
@@ -4104,10 +4134,10 @@ fn reject_stale_landing(
 }
 
 /// Checks a [`CasIntent::Retire`] batch's shape before any transaction opens:
-/// it closes exactly its anchored nodes at their anchored windows, writes one
-/// tombstone per claim and one open row per create, both landing where the
-/// gated node closes, and every edge it carries is a close touching an
-/// anchored node and no claim or create.
+/// it closes exactly its anchored nodes at their anchored windows, opens one
+/// row per create where the gated node closes, writes no row for an absent
+/// identity, and every edge it carries is a close touching an anchored node
+/// and no absent or created identity.
 ///
 /// # Errors
 /// [`SqliteError::CasDrift`] (`MalformedIntent`) naming the first offence, or
@@ -4116,7 +4146,7 @@ fn validate_retire_batch(
     cs: &ChangeSet,
     gated: &NodeId,
     anchors: &BTreeMap<NodeId, hylla_storage::RetireAnchor>,
-    claims: &BTreeSet<NodeId>,
+    absent: &BTreeSet<NodeId>,
     creates: &BTreeSet<NodeId>,
 ) -> Result<(), SqliteError> {
     let malformed = |id: &NodeId, detail: String| SqliteError::CasDrift {
@@ -4137,27 +4167,24 @@ fn validate_retire_batch(
         ));
     }
     reject_working_band(cs)?;
-    if let Some(id) = claims
+    if let Some(id) = absent
         .iter()
         .chain(creates)
         .find(|id| anchors.contains_key(*id))
-        .or_else(|| claims.intersection(creates).next())
+        .or_else(|| absent.intersection(creates).next())
     {
         return Err(malformed(
             id,
-            "Retire names one identity in more than one of anchors, claims and creates".to_string(),
+            "Retire names one identity in more than one of anchors, absent and creates".to_string(),
         ));
     }
-    // Claims and creates land where the gated node closes: that is the
-    // snapshot the whole batch commits at.
+    // Creates land where the gated node closes: that is the snapshot the
+    // whole batch commits at.
     let close = cs
         .nodes
         .iter()
         .find(|n| &n.core.id == gated)
         .and_then(|n| n.version.version_end);
-    // A claim spans exactly the committed snapshot before the close, so it
-    // reaches no further into history than the shortest committed window.
-    let claim_start = close.and_then(|end| Snapshot::committed(end.band() - 1).ok());
     for node in &cs.nodes {
         let id = &node.core.id;
         let window = node.version;
@@ -4167,17 +4194,6 @@ fn validate_retire_batch(
                 return Err(malformed(
                     id,
                     "Retire node row must close the anchored window".to_string(),
-                ));
-            }
-        } else if claims.contains(id) {
-            if close.is_none()
-                || window.version_end != close
-                || Some(window.version_start) != claim_start
-            {
-                return Err(malformed(
-                    id,
-                    "Retire claim row must span the committed snapshot before the gated node's close"
-                        .to_string(),
                 ));
             }
         } else if creates.contains(id) {
@@ -4193,16 +4209,15 @@ fn validate_retire_batch(
         } else {
             return Err(malformed(
                 id,
-                "Retire batch carries a node it does not anchor, claim or create".to_string(),
+                "Retire batch carries a node it does not anchor or create".to_string(),
             ));
         }
     }
     // Duplicate identities are refused before this runs, so equal counts
     // with every row named means every name has its row.
-    if cs.nodes.len() != anchors.len() + claims.len() + creates.len() {
+    if cs.nodes.len() != anchors.len() + creates.len() {
         let missing = anchors
             .keys()
-            .chain(claims)
             .chain(creates)
             .find(|id| !cs.nodes.iter().any(|n| &n.core.id == *id))
             .unwrap_or(gated);
@@ -4212,7 +4227,7 @@ fn validate_retire_batch(
         ));
     }
     if let Some(edge) = cs.edges.iter().find(|edge| {
-        let born = |id: &NodeId| claims.contains(id) || creates.contains(id);
+        let born = |id: &NodeId| absent.contains(id) || creates.contains(id);
         edge.version.version_end.is_none()
             || !(anchors.contains_key(&edge.from) || anchors.contains_key(&edge.to))
             || born(&edge.from)
@@ -5899,6 +5914,7 @@ mod tests {
                         expected_version_start: card.version.version_start,
                         intent: CasIntent::InitializeContent {
                             expected: InitializeContentExpected::Missing,
+                            requires_open: BTreeSet::new(),
                         },
                     },
                 )
@@ -6835,7 +6851,10 @@ mod tests {
         CasExpectation {
             node_id: initialize_id(),
             expected_version_start,
-            intent: CasIntent::InitializeContent { expected },
+            intent: CasIntent::InitializeContent {
+                expected,
+                requires_open: BTreeSet::new(),
+            },
         }
     }
 
