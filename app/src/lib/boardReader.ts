@@ -326,6 +326,7 @@ export class BoardReader {
         questions: w.questions,
         comments: w.comments,
         thread_held: w.thread_held,
+        thread_stale: true,
       };
     };
     return {

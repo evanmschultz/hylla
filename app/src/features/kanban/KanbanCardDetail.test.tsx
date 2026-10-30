@@ -30,6 +30,7 @@ import { unfold } from "./cardOpening.test-support";
 import {
   type AnswerDesk,
   type DeleteDesk,
+  desktop,
   replyDesktop,
 } from "./desktop.test-support";
 import { hasBlockRoom, ringOf } from "./focusRing.test-support";
@@ -47,6 +48,13 @@ import {
   threadSummary,
 } from "./KanbanCardDetail";
 import { openPinnedBox } from "./pinnedBox.test-support";
+import {
+  ASKER,
+  DECIDED,
+  SETTINGS_CARD,
+  SETTINGS_QUESTION,
+  settingsCard,
+} from "./settingsRequest.test-support";
 
 // The panel and Hylla's own client run for real; only the desktop answers,
 // through Tauri's own IPC mock (`desktop.test-support.ts`), each test its own.
@@ -1622,7 +1630,7 @@ describe("an answer that fails", () => {
     return c;
   }
 
-  function mount(answer: AnswerDesk) {
+  function mount(answer: AnswerDesk, readCard?: () => unknown, notify = true) {
     const onStale = vi.fn();
     let shown: DetailCard = card();
     let readError: string | null = null;
@@ -1630,6 +1638,7 @@ describe("an answer that fails", () => {
     const props = {
       client: replyDesktop(answer, vi.fn(), {
         hylla_kanban_card: () => {
+          if (readCard !== undefined) return readCard();
           if (readError !== null) {
             if (!linkUp) throw droppedInFlight();
             throw { error: readError };
@@ -1642,7 +1651,7 @@ describe("an answer that fails", () => {
       onDeleted: vi.fn(),
       onArchived: vi.fn(),
       onMoved: vi.fn(),
-      onStale,
+      onStale: notify ? onStale : undefined,
     };
     let reads = 3;
     let misses = 1;
@@ -1674,7 +1683,8 @@ describe("an answer that fails", () => {
       );
     };
     /** The next board read failing, with the link up or down. */
-    const fail = (error: string, up: boolean) => {
+    const fail = (error: string, up: boolean, lightReadLanded = false) => {
+      if (lightReadLanded) reads += 1;
       readError = error;
       linkUp = up;
       if (up) misses += 1;
@@ -1714,6 +1724,100 @@ describe("an answer that fails", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByTestId("kanban-answer-checking").textContent).toContain(
       "Checking",
+    );
+  });
+
+  it.each([
+    "run",
+    "free",
+  ] as const)("a full %s card read finds this answer even while the light thread is unchanged", async (kind) => {
+    const read = vi.fn(() => ({
+      card: kind === "run" ? answeredCard() : null,
+      free_card:
+        kind === "free"
+          ? { ...boardCard(), id: CARD_ID, questions: answeredCard().questions }
+          : null,
+    }));
+    const { show, onStale } = mount(vi.fn(never), read);
+    await sendUnanswered("late");
+    expect(onStale).toHaveBeenCalledTimes(1);
+    await act(async () => show(card()));
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(onStale).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByTestId("kanban-answer-checking")).toBeTruthy();
+  });
+
+  it("a full answered read is safe without a refresh callback", async () => {
+    const read = vi.fn(() => ({ card: answeredCard(), free_card: null }));
+    const { show } = mount(vi.fn(never), read, false);
+    await sendUnanswered("late");
+    await act(async () => show(card()));
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByTestId("kanban-answer-checking")).toBeTruthy();
+  });
+
+  it.each([
+    "missing card",
+    "missing question",
+  ] as const)("a full read with %s reports uncertainty, not a read failure", async (missing) => {
+    const read = vi.fn(() => ({
+      card:
+        missing === "missing card"
+          ? null
+          : {
+              ...card(),
+              questions: card().questions.filter((q) => q.id !== OPEN_Q),
+            },
+      free_card: null,
+    }));
+    const { show } = mount(vi.fn(never), read);
+    await sendUnanswered("late");
+    await act(async () => show(card()));
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("alert").textContent).toContain(
+      "The desktop did not respond, so Hylla cannot tell if your reply was saved.",
+    );
+    expect(screen.getByRole("alert").textContent).not.toContain(
+      "could not be read",
+    );
+    expect((screen.getByLabelText(BOX) as HTMLTextAreaElement).value).toBe(
+      "late",
+    );
+  });
+
+  it.each([
+    "answered",
+    "failed",
+  ] as const)("ignores an obsolete %s question read while the newer read is pending", async (result) => {
+    let resolveOld!: (value: unknown) => void;
+    let rejectOld!: (reason: unknown) => void;
+    const read = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            resolveOld = resolve;
+            rejectOld = reject;
+          }),
+      )
+      .mockImplementationOnce(never);
+    const { show, onStale } = mount(vi.fn(never), read);
+    await sendUnanswered("late");
+    await act(async () => show(card()));
+    await act(async () => show(card()));
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      if (result === "answered")
+        resolveOld({ card: answeredCard(), free_card: null });
+      else rejectOld({ error: "obsolete read refused" });
+    });
+    expect(onStale).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByTestId("kanban-answer-checking")).toBeTruthy();
+    expect((screen.getByLabelText(BOX) as HTMLTextAreaElement).value).toBe(
+      "late",
     );
   });
 
@@ -1789,6 +1893,36 @@ describe("an answer that fails", () => {
         .getByRole("button", { name: "Send reply" })
         .hasAttribute("aria-disabled"),
     ).toBe(false);
+  });
+
+  it("a question read that loses the link after a successful light refresh ends honestly without another event", async () => {
+    const { fail } = mount(vi.fn(never));
+    await sendUnanswered("late");
+    await act(async () => fail("question read disconnected", false, true));
+
+    expect(screen.queryByTestId("kanban-answer-checking")).toBeNull();
+    expect(screen.getByRole("alert").textContent).toContain("No response yet");
+    expect(screen.getByRole("alert").textContent).not.toMatch(
+      /not sent|send it again/i,
+    );
+    expect((screen.getByLabelText(BOX) as HTMLTextAreaElement).value).toBe(
+      "late",
+    );
+  });
+
+  it("another question's answer cannot settle this question's uncertain send", async () => {
+    const { show } = mount(vi.fn(never));
+    await sendUnanswered("late");
+    const next = card();
+    next.questions[0].answers = [
+      { id: "another-answer", author: "developer", body: "late" },
+    ];
+    await act(async () => show(next));
+    expect(screen.queryByTestId("kanban-answer-checking")).toBeNull();
+    expect(screen.getByRole("alert").textContent).toContain("No response yet");
+    expect((screen.getByLabelText(BOX) as HTMLTextAreaElement).value).toBe(
+      "late",
+    );
   });
 
   it("a dropped link keeps checking through reads that fail while it is down", async () => {
@@ -2416,6 +2550,334 @@ describe("an answer box opened on a kept answer", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe("retained thread freshness", () => {
+  it.each([
+    "reply",
+    "comment",
+  ] as const)("a whitespace-only %s stays kept without sending, then sends real words", async (kind) => {
+    const answer = vi.fn().mockResolvedValue(outcome);
+    const comment = vi.fn().mockResolvedValue({ node_id: "comment/nonblank" });
+    const desk = replyDesktop(answer, vi.fn(), { hylla_card_comment: comment });
+    render(
+      <KanbanCardDetail
+        card={{ ...card(), thread_held: true }}
+        client={desk.client}
+        person={PERSON}
+        recipientsDefault={DEFAULT_TO}
+        onAnswered={vi.fn()}
+        onClose={vi.fn()}
+        onDeleted={vi.fn()}
+        onArchived={vi.fn()}
+        onMoved={vi.fn()}
+      />,
+    );
+    openPinnedBox();
+    if (kind === "comment") {
+      fireEvent.click(screen.getByRole("button", { name: "Comment instead" }));
+    }
+    const form = screen.getByTestId(
+      `kanban-${kind === "reply" ? "answer" : "comment"}-form`,
+    );
+    const box = within(form).getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: " \n\t " } });
+    await act(async () => {
+      fireEvent.submit(form);
+    });
+    expect(answer).not.toHaveBeenCalled();
+    expect(comment).not.toHaveBeenCalled();
+    expect(box.value).toBe(" \n\t ");
+    expect(keptTexts()).toBe(1);
+    fireEvent.change(box, { target: { value: "Real words" } });
+    await act(async () => {
+      fireEvent.submit(form);
+    });
+    expect(kind === "reply" ? answer : comment).toHaveBeenCalledTimes(1);
+    if (kind === "comment") expect(box.value).toBe("");
+    expect(keptTexts()).toBe(0);
+  });
+
+  it("a comment sent twice before the render sends once and keeps its words until success", async () => {
+    let land!: (value: unknown) => void;
+    const comment = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          land = resolve;
+        }),
+    );
+    const desk = desktop({ hylla_card_comment: comment });
+    render(
+      <KanbanCardDetail
+        card={{ ...card(), thread_held: true }}
+        client={desk.client}
+        person={PERSON}
+        recipientsDefault={DEFAULT_TO}
+        onAnswered={vi.fn()}
+        onClose={vi.fn()}
+        onDeleted={vi.fn()}
+        onArchived={vi.fn()}
+        onMoved={vi.fn()}
+      />,
+    );
+    openPinnedBox();
+    fireEvent.click(screen.getByRole("button", { name: "Comment instead" }));
+    const form = screen.getByTestId("kanban-comment-form");
+    const box = within(form).getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "Send just once" } });
+    await act(async () => {
+      fireEvent.submit(form);
+      fireEvent.submit(form);
+      fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
+    });
+    expect(comment).toHaveBeenCalledTimes(1);
+    expect(box.value).toBe("Send just once");
+    expect(keptTexts()).toBe(1);
+    await act(async () => land({ node_id: "comment/once" }));
+    expect(box.value).toBe("");
+    expect(keptTexts()).toBe(0);
+  });
+
+  it("refuses actual stale comment sends, keeps the input, then sends it once the thread is fresh", async () => {
+    const comment = vi.fn().mockResolvedValue({ node_id: "comment/fresh" });
+    const desk = desktop({ hylla_card_comment: comment });
+    const props = {
+      client: desk.client,
+      person: PERSON,
+      recipientsDefault: DEFAULT_TO,
+      onAnswered: vi.fn(),
+      onClose: vi.fn(),
+      onDeleted: vi.fn(),
+      onArchived: vi.fn(),
+      onMoved: vi.fn(),
+    };
+    const fresh = { ...card(), thread_held: true };
+    const view = render(<KanbanCardDetail card={fresh} {...props} />);
+    openPinnedBox();
+    fireEvent.click(screen.getByRole("button", { name: "Comment instead" }));
+    const box = screen.getByRole("textbox", {
+      name: "Comment",
+    }) as HTMLTextAreaElement;
+    const text = "Keep this comment until the latest thread arrives.";
+    fireEvent.change(box, { target: { value: text } });
+    const retained = { ...fresh, updated_seq: 5, thread_stale: true };
+    view.rerender(<KanbanCardDetail card={retained} {...props} />);
+
+    const notice = screen.getByTestId("kanban-thread-stale");
+    expect(notice.getAttribute("role")).toBe("status");
+    expect(notice.closest("[hidden]")).toBeNull();
+    expect(notice.textContent).toContain("Sending waits for the latest thread");
+    expect(screen.getByRole("textbox", { name: "Comment" })).toBe(box);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send comment" }));
+      fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
+      fireEvent.submit(screen.getByTestId("kanban-comment-form"));
+    });
+    expect(comment).not.toHaveBeenCalled();
+    expect(desk.calls("hylla_card_comment")).toEqual([]);
+    expect(props.onAnswered).not.toHaveBeenCalled();
+    expect(box.value).toBe(text);
+    expect(keptTexts()).toBe(1);
+
+    view.rerender(
+      <KanbanCardDetail
+        card={{ ...retained, thread_stale: false }}
+        {...props}
+      />,
+    );
+    expect(screen.queryByTestId("kanban-thread-stale")).toBeNull();
+    await act(async () => {
+      fireEvent.submit(screen.getByTestId("kanban-comment-form"));
+    });
+    expect(comment).toHaveBeenCalledTimes(1);
+    expect(desk.calls("hylla_card_comment")).toEqual([
+      {
+        request: expect.objectContaining({
+          card_id: CARD_ID,
+          text,
+          to: DEFAULT_TO,
+        }),
+      },
+    ]);
+    expect(box.value).toBe("");
+    expect(keptTexts()).toBe(0);
+  });
+
+  it.each([
+    "approve",
+    "deny",
+  ] as const)("refuses an actual stale settings %s, keeps the reason, then accepts the fresh decision", async (decision) => {
+    const answer = vi.fn().mockResolvedValue(DECIDED);
+    const desk = desktop({ hylla_card_answer: answer });
+    const props = {
+      client: desk.client,
+      person: PERSON,
+      recipientsDefault: DEFAULT_TO,
+      onAnswered: vi.fn(),
+      onClose: vi.fn(),
+      onDeleted: vi.fn(),
+      onArchived: vi.fn(),
+      onMoved: vi.fn(),
+    };
+    const fresh = { ...settingsCard(), thread_held: true };
+    const view = render(<KanbanCardDetail card={fresh} {...props} />);
+    openPinnedBox();
+    const form = screen.getByTestId("kanban-answer-form");
+    const box = within(form).getByRole("textbox") as HTMLTextAreaElement;
+    const text = `Keep my ${decision} reason.`;
+    fireEvent.change(box, { target: { value: text } });
+    const retained = { ...fresh, updated_seq: 2, thread_stale: true };
+    view.rerender(<KanbanCardDetail card={retained} {...props} />);
+
+    const notice = screen.getByTestId("kanban-thread-stale");
+    expect(notice.getAttribute("role")).toBe("status");
+    expect(notice.closest("[hidden]")).toBeNull();
+    expect(notice.textContent).toContain("Sending waits for the latest thread");
+    const buttonName = decision === "approve" ? "Approve" : "Deny";
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: buttonName }));
+      if (decision === "deny") {
+        fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
+        fireEvent.submit(form);
+      }
+    });
+    expect(answer).not.toHaveBeenCalled();
+    expect(desk.calls("hylla_card_answer")).toEqual([]);
+    expect(props.onAnswered).not.toHaveBeenCalled();
+    expect(within(form).getByRole("textbox")).toBe(box);
+    expect(box.value).toBe(text);
+    expect(keptTexts()).toBe(1);
+
+    view.rerender(
+      <KanbanCardDetail
+        card={{ ...retained, thread_stale: false }}
+        {...props}
+      />,
+    );
+    expect(screen.queryByTestId("kanban-thread-stale")).toBeNull();
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: buttonName }));
+    });
+    expect(answer).toHaveBeenCalledExactlyOnceWith({
+      request: {
+        card_id: SETTINGS_CARD,
+        question_id: SETTINGS_QUESTION,
+        decision,
+        text,
+        to: [ASKER, ...DEFAULT_TO],
+      },
+    });
+    expect(props.onAnswered).toHaveBeenCalledTimes(1);
+    expect(keptTexts()).toBe(0);
+  });
+
+  it("keeps the question and draft visible but blocks a stale retained thread's send until its read lands", async () => {
+    const answer = vi.fn().mockResolvedValue(outcome);
+    const props = {
+      client: clientWith(answer),
+      onAnswered: vi.fn(),
+      onClose: vi.fn(),
+      onDeleted: vi.fn(),
+      onArchived: vi.fn(),
+      onMoved: vi.fn(),
+    };
+    const fresh = { ...card(), thread_held: true };
+    const view = render(<KanbanCardDetail card={fresh} {...props} />);
+    openPinnedBox();
+    const box = screen.getByLabelText(BOX) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "Keep this draft" } });
+    const retained = { ...fresh, updated_seq: 5, thread_stale: true };
+    view.rerender(<KanbanCardDetail card={retained} {...props} />);
+
+    expect(
+      screen.getByRole("listitem", { name: "may I publish?" }),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("kanban-thread-loading")).toBeNull();
+    expect(screen.getByTestId("kanban-thread-stale").getAttribute("role")).toBe(
+      "status",
+    );
+    expect(screen.getByTestId("kanban-thread-stale").textContent).toContain(
+      "Sending waits for the latest thread",
+    );
+    expect(screen.getByLabelText(BOX)).toBe(box);
+    expect(box.value).toBe("Keep this draft");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
+      fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
+      fireEvent.submit(screen.getByTestId("kanban-answer-form"));
+    });
+    expect(answer).not.toHaveBeenCalled();
+    expect(props.onAnswered).not.toHaveBeenCalled();
+    expect(box.value).toBe("Keep this draft");
+
+    view.rerender(
+      <KanbanCardDetail
+        card={{ ...retained, thread_stale: false }}
+        {...props}
+      />,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
+    });
+    expect(answer).toHaveBeenCalledExactlyOnceWith(
+      CARD_ID,
+      OPEN_Q,
+      "Keep this draft",
+      ["builder"],
+    );
+    expect(props.onAnswered).toHaveBeenCalledTimes(1);
+  });
+
+  it("an actual submit from an unheld thread sends nothing, then a held thread sends the kept draft", async () => {
+    const answer = vi.fn().mockResolvedValue(outcome);
+    const props = {
+      client: clientWith(answer),
+      onAnswered: vi.fn(),
+      onClose: vi.fn(),
+      onDeleted: vi.fn(),
+      onArchived: vi.fn(),
+      onMoved: vi.fn(),
+    };
+    const fresh = { ...card(), thread_held: true };
+    const view = render(<KanbanCardDetail card={fresh} {...props} />);
+    openPinnedBox();
+    const box = screen.getByLabelText(BOX) as HTMLTextAreaElement;
+    const form = screen.getByTestId("kanban-answer-form");
+    const sendButton = screen.getByRole("button", { name: "Send reply" });
+    fireEvent.change(box, {
+      target: { value: "Only after the thread read" },
+    });
+    view.rerender(
+      <KanbanCardDetail card={{ ...fresh, thread_held: false }} {...props} />,
+    );
+    expect(screen.getByTestId("kanban-thread-loading")).toBeTruthy();
+    // The thread heading that named the box is absent while loading. The
+    // still-mounted form must reject the actual routes, not just hide Send.
+    expect(screen.getByTestId("kanban-answer-form")).toBe(form);
+    expect(form.contains(box)).toBe(true);
+    await act(async () => {
+      fireEvent.click(sendButton);
+      fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
+      fireEvent.submit(form);
+    });
+    expect(answer).not.toHaveBeenCalled();
+    expect(props.onAnswered).not.toHaveBeenCalled();
+    expect(box.value).toBe("Only after the thread read");
+
+    view.rerender(<KanbanCardDetail card={fresh} {...props} />);
+    expect((screen.getByLabelText(BOX) as HTMLTextAreaElement).value).toBe(
+      "Only after the thread read",
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
+    });
+    expect(answer).toHaveBeenCalledExactlyOnceWith(
+      CARD_ID,
+      OPEN_Q,
+      "Only after the thread read",
+      ["builder"],
+    );
   });
 });
 

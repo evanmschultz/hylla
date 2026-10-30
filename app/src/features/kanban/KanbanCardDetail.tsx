@@ -63,7 +63,6 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useAttachmentPlace } from "@/features/attachments/AddFiles";
 import { useBack } from "@/lib/back";
-import { failedOnLink } from "@/lib/boardReader";
 import {
   clearFieldDraft,
   fieldDraftKey,
@@ -735,6 +734,7 @@ function AnswerForm({
   cardTitle,
   question,
   threadHeld,
+  threadStale,
   headingId,
   client,
   onAnswered,
@@ -753,6 +753,7 @@ function AnswerForm({
   cardTitle: string;
   question: KanbanQuestion;
   threadHeld: boolean;
+  threadStale: boolean;
   /** Who the reply goes to unless the person picks otherwise. */
   defaultTo: readonly string[];
   /** Who a pick kept on the device goes to on the card as it is now. */
@@ -833,7 +834,8 @@ function AnswerForm({
   // Which of the two is on its way, for its button's words.
   const [deciding, setDeciding] = useState<CardDecision | null>(null);
   // The server refuses a blank answer too; refusing here spares the round trip.
-  const sendable = threadHeld && (asks || text.trim() !== "") && !sending;
+  const sendable =
+    threadHeld && !threadStale && (asks || text.trim() !== "") && !sending;
 
   useEffect(() => {
     if (state.kind !== "checking") return;
@@ -850,7 +852,7 @@ function AnswerForm({
         else setState({ kind: "failed", message: state.message, unsure: true });
       },
       (err: unknown) => {
-        if (!current || failedOnLink(err)) return;
+        if (!current) return;
         setState({
           kind: "failed",
           message: state.message,
@@ -1797,6 +1799,7 @@ const CARD_DELETED_HELD =
 function CommentForm({
   cardId,
   cardTitle,
+  threadReady,
   client,
   onSaved,
   onSending,
@@ -1810,6 +1813,7 @@ function CommentForm({
   /** The card's title, as a link to one of its own comments names it. */
   cardTitle: string;
   client: HyllaClient;
+  threadReady: boolean;
   /** The comment landed, as this node, to `sentTo`, so the board is stale. */
   onSaved: (nodeId: string, sentTo: readonly string[]) => void;
   /**
@@ -1849,7 +1853,7 @@ function CommentForm({
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<SendFailure | null>(null);
   const inFlight = useRef(false);
-  const sendable = text.trim() !== "" && !sending;
+  const sendable = threadReady && text.trim() !== "" && !sending;
   const send = async (): Promise<void> => {
     if (inFlight.current || !sendable || board.gone) return;
     if (to.length === 0) return;
@@ -4485,6 +4489,16 @@ export function KanbanCardDetail({
                   className="py-1"
                 />
               )}
+              {card.thread_stale === true && (
+                <p
+                  role="status"
+                  data-testid="kanban-thread-stale"
+                  className="py-1 text-body text-muted-foreground"
+                >
+                  Updating this card's thread. Your text is kept. Sending waits
+                  for the latest thread.
+                </p>
+              )}
               {replyTo !== null ? (
                 <AnswerForm
                   key={replyTo.id}
@@ -4492,6 +4506,7 @@ export function KanbanCardDetail({
                   cardTitle={title}
                   question={replyTo}
                   threadHeld={threadHeld}
+                  threadStale={card.thread_stale === true}
                   headingId={replyName?.id ?? titleId}
                   client={client}
                   onAnswered={(outcome, text, to, said) =>
@@ -4518,6 +4533,7 @@ export function KanbanCardDetail({
                   key={card.id}
                   cardId={card.id}
                   cardTitle={title}
+                  threadReady={threadHeld && card.thread_stale !== true}
                   client={client}
                   boxRef={dockBox}
                   dock={dock()}

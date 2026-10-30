@@ -9,6 +9,7 @@ type ScheduleWindow = Window & {
   answerSchedule: {
     client: HyllaClient;
     reader: BoardReader;
+    oldestReadConsumed: Promise<void>;
     release: () => void;
   };
 };
@@ -111,9 +112,19 @@ test("an older real whole-card reply cannot replace a newer held reply", async (
       return;
     }
     const response = await route.fetch();
+    expect(response.ok()).toBe(true);
+    const before = await response.json();
+    expect(before.free_card.id).toBe(id);
+    expect(before.free_card.comments).toEqual([]);
     captured = true;
     await gate;
-    await route.fulfill({ response });
+    await route.fulfill({
+      response,
+      headers: {
+        ...response.headers(),
+        "x-hylla-test-schedule": "old-held-read",
+      },
+    });
   });
   await page.goto("/kanban.html");
   await page.evaluate(
@@ -127,8 +138,26 @@ test("an older real whole-card reply cannot replace a newer held reply", async (
       });
       const reader = new BoardReader(client);
       await reader.read();
+      // Observe completion of the real consumer, including its reject-old branch.
+      const consumer = reader as unknown as {
+        readWhole(cardId: string): Promise<void>;
+      };
+      const readWhole = consumer.readWhole.bind(reader);
+      let first = true;
+      let consumed = () => {};
+      const oldestReadConsumed = new Promise<void>((resolve) => {
+        consumed = resolve;
+      });
+      consumer.readWhole = async (cardId) => {
+        const oldest = first;
+        first = false;
+        await readWhole(cardId);
+        if (oldest) consumed();
+      };
       const release = reader.hold(id);
-      Object.assign(window, { answerSchedule: { client, reader, release } });
+      Object.assign(window, {
+        answerSchedule: { client, reader, release, oldestReadConsumed },
+      });
     },
     { backend: BACKEND_URL, id },
   );
@@ -157,8 +186,17 @@ test("an older real whole-card reply cannot replace a newer held reply", async (
         id,
       );
     await expect.poll(words).toEqual(["New authoritative words"]);
+    const oldResponse = page.waitForResponse(
+      (response) =>
+        response.headers()["x-hylla-test-schedule"] === "old-held-read",
+    );
     release();
-    await expect.poll(words).toEqual(["New authoritative words"]);
+    expect(await (await oldResponse).finished()).toBeNull();
+    await page.evaluate(async () => {
+      await (window as unknown as ScheduleWindow).answerSchedule
+        .oldestReadConsumed;
+    });
+    expect(await words()).toEqual(["New authoritative words"]);
   } finally {
     release();
     await page.evaluate(() =>
