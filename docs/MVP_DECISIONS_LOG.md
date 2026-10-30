@@ -21434,3 +21434,21 @@ Broken if: a code change versions an unchanged card; a card link silently shows 
 version with no mark; a link or store placement copies content or grants access; an agent acts
 outside its declared reach; a remote device parses or ingests; core fetches a version it was not
 given; a web fetch ingests without the trust question.
+
+## DL-753 · THE USER'S WORKFLOW DECLARES WHETHER WORK STATE IS A CARD STATE, A COLUMN, OR BOTH (dev-ruled 2026-10-30, card q-waiting-agent-default-column-2026-10-30: "State and/or column depending on user defined workflow ... if we find that things are slowed, or difficult ... then we can make things more a strick kanban agile trello type thing! We need to test and find out and I need to approve the change!")
+
+1. **The user's workflow declares whether waiting and other work states use metadata state, literal
+   kanban columns, or both.** Hylla enforces that declaration, not one fixed representation.
+2. **Metadata state lets a sub-card reach Done, or another declared state, while it stays inside its
+   parent.** Containment, state and column placement are distinct where the workflow declares them.
+3. **Flexibility is kept and proven:** metadata-state, column and combined modes, with nested cards,
+   at realistic board scale (card board-workflow-state-column-modes-2026-10-30).
+4. **A stricter fixed kanban needs the developer's approval.** If testing shows the Rust core cannot
+   manage the required usages correctly, quickly or usefully, the measurements and a stricter
+   alternative go to the developer. Difficulty or slowness alone grants no fallback.
+5. Blocking and resolution stay declaration-driven. This picks no fixed "Waiting for agent" column
+   and renames no current user column.
+
+Broken if: a metadata declaration is forced into column-only state; a permitted nested child cannot
+finish without leaving its parent; one mode silently behaves as another; or a stricter fixed board
+ships without the developer's approval.
