@@ -447,6 +447,60 @@ describe("BoardReader", () => {
     w.stop();
   });
 
+  // While the changed card's whole read is on its way, the card shows its
+  // newer version over the thread read before, never "loading": a thread
+  // that drops out and comes back is drawn anew, and an answer the person
+  // has just given folds away under them.
+  it("a card held open keeps the thread read before until its changed card's whole read lands", async () => {
+    const b = backend();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const letGo = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    const shown = () => w.last().board?.free_cards[0];
+
+    let land: () => void = () => {};
+    b.nextAnswer(
+      "hylla_kanban_card",
+      (args) =>
+        new Promise((resolve) => {
+          land = () => {
+            const card = b.world.cards.get(String(args.cardId));
+            resolve({
+              card: null,
+              free_card: {
+                ...card,
+                thread_held: true,
+                comments: card?.comments.map((c) => ({
+                  ...c,
+                  body: `the words of ${card.title}`,
+                })),
+              },
+            });
+          };
+        }),
+    );
+    b.write("k", "Changed");
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect([
+      shown()?.title,
+      shown()?.version,
+      shown()?.thread_held,
+      shown()?.comments[0].body,
+    ]).toEqual(["Changed", "v2", true, "the words of First"]);
+    land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([
+      shown()?.title,
+      shown()?.version,
+      shown()?.thread_held,
+      shown()?.comments[0].body,
+    ]).toEqual(["Changed", "v2", true, "the words of Changed"]);
+    letGo();
+    w.stop();
+  });
+
   it("a card held open keeps its latest whole read when an earlier one lands after it", async () => {
     const b = backend();
     const reader = new BoardReader(b.client);
