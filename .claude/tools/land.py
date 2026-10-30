@@ -555,45 +555,47 @@ def remove_worktree(lane: Path, ref: str | None = None) -> int:
                    if entry["worktree"] == str(lane)), "")
 
     def relock():
-        if any(entry["worktree"] == str(lane)
-               for entry in worktrees.list_lanes(str(REPO))):
-            worktrees._git(str(REPO), "worktree", "lock", "--reason",
-                           reason or "browser evidence removal failed", str(lane))
+        entry = next((entry for entry in worktrees.list_lanes(str(REPO))
+                      if entry["worktree"] == str(lane)), None)
+        if entry is not None and entry.get("locked") != reason:
+            worktrees._git(str(REPO), "worktree", "lock", "--reason", reason, str(lane))
 
     cmd = ["git", "worktree", "remove", "--force", str(lane)]
     try:
         run(["git", "worktree", "unlock", str(lane)], REPO)
         done = run(cmd, REPO)
-    except BaseException:
-        relock()
-        raise
-    if done.returncode == 0:
-        print(f"ok {step}")
-        return 0
-    err = done.stderr.strip() or done.stdout.strip()
-    if "not empty" in err:
-        shutil.rmtree(lane / GENERATED, ignore_errors=True)
-        try:
-            done = run(cmd, REPO)
-        except BaseException:
-            relock()
-            raise
         if done.returncode == 0:
-            print(f"ok {step} (after regenerated output)")
+            print(f"ok {step}")
             return 0
         err = done.stderr.strip() or done.stdout.strip()
-    if "is not a working tree" in err:
-        if os.path.lexists(lane) and not (_only_generated(lane) and _drop_generated_lane(lane)):
-            if ref is not None and lane.is_dir():
-                return recover_deregistered(lane, ref)
-            held = sorted(p.name for p in lane.iterdir()) if lane.is_dir() else ["<not a dir>"]
-            print(f"FAILED at {step}: deregistered but still holds {held}", file=sys.stderr)
-            return 1
-        print(f"ok {step} (already deregistered)")
-        return 0
-    relock()
-    print(f"FAILED at {step}: {err}", file=sys.stderr)
-    return 1
+        if "not empty" in err:
+            shutil.rmtree(lane / GENERATED, ignore_errors=True)
+            done = run(cmd, REPO)
+            if done.returncode == 0:
+                print(f"ok {step} (after regenerated output)")
+                return 0
+            err = done.stderr.strip() or done.stdout.strip()
+        if "is not a working tree" in err:
+            if os.path.lexists(lane) and not (_only_generated(lane) and _drop_generated_lane(lane)):
+                if ref is not None and lane.is_dir():
+                    return recover_deregistered(lane, ref)
+                held = sorted(p.name for p in lane.iterdir()) if lane.is_dir() else ["<not a dir>"]
+                print(f"FAILED at {step}: deregistered but still holds {held}", file=sys.stderr)
+                return 1
+            print(f"ok {step} (already deregistered)")
+            return 0
+        print(f"FAILED at {step}: {err}", file=sys.stderr)
+        return 1
+    finally:
+        primary = sys.exception()
+        try:
+            relock()
+        except BaseException as error:
+            if primary is None:
+                raise
+            message = f"FAILED at {step}: cannot restore lock on {lane}: {error}"
+            primary.add_note(message)
+            print(message, file=sys.stderr)
 
 
 def delete_branch(branch: str, tip: str | None) -> int:

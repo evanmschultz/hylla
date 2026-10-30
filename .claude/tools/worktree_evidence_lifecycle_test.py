@@ -46,6 +46,9 @@ class EvidenceLifecycle(unittest.TestCase):
         manifest = self.verified_copy()
         self.assertEqual(manifest["files"], [])
         self.assertEqual(manifest["empty_runs"], [str(run.relative_to(self.lane))])
+        archived_run = self.destination / run.relative_to(self.lane)
+        self.assertTrue(archived_run.is_dir(), "manifest alone does not retain an empty run")
+        self.assertEqual(list(archived_run.iterdir()), [])
         self.assertFalse(self.lane.exists())
 
     def test_directory_syncs_follow_manifest_and_precede_unlock(self):
@@ -213,6 +216,104 @@ class EvidenceLifecycle(unittest.TestCase):
                 land.remove_worktree(self.lane)
         self.assertEqual(len(hit), 1)
         self.assert_lane_locked()
+        self.verified_copy()
+
+    def registered_lock_reason(self):
+        entry = next(w for w in wt.list_lanes(str(self.repo))
+                     if w["worktree"] == str(self.lane))
+        self.assertIn("locked", entry)
+        return entry["locked"]
+
+    def test_land_notempty_rmtree_interrupt_restores_exact_lock(self):
+        self.run_dir(None)
+        land = self.load_land()
+        reason = self.registered_lock_reason()
+        run, rmtree = land.run, land.shutil.rmtree
+        removals, interruptions = [], []
+
+        def refuse_remove(args, cwd, *rest, **kwargs):
+            if args[:3] == ["git", "worktree", "remove"]:
+                removals.append(args)
+                return fixtures.subprocess.CompletedProcess(args, 1, "", "Directory not empty")
+            return run(args, cwd, *rest, **kwargs)
+
+        def interrupt_generated(path, *args, **kwargs):
+            if path == self.lane / land.GENERATED:
+                interruptions.append(path)
+                raise KeyboardInterrupt("fixture generated-output cleanup interrupted")
+            return rmtree(path, *args, **kwargs)
+
+        with patch.object(land, "run", side_effect=refuse_remove), \
+                patch.object(land.shutil, "rmtree", side_effect=interrupt_generated):
+            with self.assertRaisesRegex(KeyboardInterrupt, "fixture generated-output"):
+                land.remove_worktree(self.lane)
+        self.assertEqual(len(removals), 1)
+        self.assertEqual(interruptions, [self.lane / land.GENERATED])
+        self.verified_copy()
+        self.assertEqual(self.registered_lock_reason(), reason)
+
+    def assert_land_registered_notworkingtree(self, recovery=None):
+        self.run_dir(None)
+        land = self.load_land()
+        reason = self.registered_lock_reason()
+        run = land.run
+        removals, recoveries = [], []
+
+        def refuse_remove(args, cwd, *rest, **kwargs):
+            if args[:3] == ["git", "worktree", "remove"]:
+                removals.append(args)
+                return fixtures.subprocess.CompletedProcess(args, 1, "", "is not a working tree")
+            return run(args, cwd, *rest, **kwargs)
+
+        def fail_recovery(lane, ref):
+            self.assertEqual((lane, ref), (self.lane, self.head))
+            recoveries.append((lane, ref))
+            if isinstance(recovery, BaseException):
+                raise recovery
+            return 1
+
+        with patch.object(land, "run", side_effect=refuse_remove), \
+                patch.object(land, "recover_deregistered", side_effect=fail_recovery):
+            if isinstance(recovery, BaseException):
+                with self.assertRaisesRegex(type(recovery), "fixture recovery"):
+                    land.remove_worktree(self.lane, self.head)
+            else:
+                self.assertEqual(land.remove_worktree(
+                    self.lane, self.head if recovery else None), 1)
+        self.assertEqual(len(removals), 1)
+        self.assertEqual(recoveries, [(self.lane, self.head)] if recovery else [])
+        self.verified_copy()
+        self.assertEqual(self.registered_lock_reason(), reason)
+
+    def test_land_registered_notworkingtree_earlyreturn_restores_exact_lock(self):
+        self.assert_land_registered_notworkingtree()
+
+    def test_land_registered_notworkingtree_recovery_failure_restores_exact_lock(self):
+        self.assert_land_registered_notworkingtree(recovery=True)
+
+    def test_land_registered_notworkingtree_recovery_interrupt_restores_exact_lock(self):
+        self.assert_land_registered_notworkingtree(
+            recovery=KeyboardInterrupt("fixture recovery interrupted"))
+
+    def test_land_actual_deregistration_notworkingtree_control_keeps_verified_copy(self):
+        self.run_dir(None)
+        land = self.load_land()
+        run = land.run
+        removals = []
+
+        def lose_remove_response(args, cwd, *rest, **kwargs):
+            result = run(args, cwd, *rest, **kwargs)
+            if args[:3] == ["git", "worktree", "remove"]:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                removals.append(args)
+                return fixtures.subprocess.CompletedProcess(args, 1, "", "is not a working tree")
+            return result
+
+        with patch.object(land, "run", side_effect=lose_remove_response):
+            self.assertEqual(land.remove_worktree(self.lane, self.head), 0)
+        self.assertEqual(len(removals), 1)
+        self.assertNotIn(str(self.lane), [w["worktree"] for w in wt.list_lanes(str(self.repo))])
+        self.assertFalse(self.lane.exists())
         self.verified_copy()
 
     def test_land_live_foreign_owner_refuses_before_inventory(self):
