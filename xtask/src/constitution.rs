@@ -18,6 +18,8 @@
 //! budget's `hook_char_cap`), an `@import` is not; the hook proves the imported file is the
 //! installed one, because a missing import drops out silently.
 
+pub mod board_source;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{BufRead, Read};
