@@ -476,14 +476,16 @@ pub enum CasIntent {
         /// Identities the batch closes for good without ever opening them:
         /// each must have no row, open or closed, when the transaction runs,
         /// and its batch row is a closed tombstone ending where the gated
-        /// node closes, starting at a committed snapshot before that. A
-        /// later create of the identity then meets closed history and is
-        /// refused, so nothing can open under a node this batch retires.
+        /// node closes, starting at the committed snapshot just before that.
+        /// No open edge may name it once the batch lands. A later create of
+        /// the identity then meets closed history and is refused, so nothing
+        /// can open under a node this batch retires.
         claims: BTreeSet<NodeId>,
         /// Identities the batch opens beside its closes, so a record of the
         /// retirement lands or fails with it: each must have no row, open or
         /// closed, when the transaction runs, and its batch row is open at
-        /// the snapshot the gated node closes at, with no edge.
+        /// the snapshot the gated node closes at. No edge may name it, in the
+        /// batch or already open.
         creates: BTreeSet<NodeId>,
     },
 }
@@ -2200,16 +2202,16 @@ pub trait Storage: Send + Sync {
     /// - [`CasIntent::Retire`] — closes exactly the anchored nodes, and edges
     ///   that touch them, in one write. Pre-transaction the batch must carry
     ///   one committed CLOSED row per anchor at its anchored `version_start`,
-    ///   one closed tombstone per claim and one open row per create (both
-    ///   landing where the gated node closes), and nothing else; only closed
-    ///   edges each touching an anchored node, none touching a claim or
-    ///   create; no eviction, and no working-band snapshot. In the
-    ///   transaction every anchor's open row must still match its
-    ///   `version_start` and content fingerprint, and every claim and create
-    ///   must have no row at all; then, after the batch lands and before
-    ///   commit, no open edge in the batch scope may still start or end at an
-    ///   anchored or claimed node. Any failure is `AnchorDrift` naming the
-    ///   node, with zero writes.
+    ///   one closed tombstone per claim spanning the committed snapshot just
+    ///   before the gated node's close, one open row per create at that
+    ///   close, and nothing else; only closed edges each touching an anchored
+    ///   node, none touching a claim or create; no eviction, and no
+    ///   working-band snapshot. In the transaction every anchor's open row
+    ///   must still match its `version_start` and content fingerprint, and
+    ///   every claim and create must have no row at all; then, after the
+    ///   batch lands and before commit, no open edge in the batch scope may
+    ///   still start or end at an anchored, claimed or created node. Any
+    ///   failure is `AnchorDrift` naming the node, with zero writes.
     ///
     /// KNOWN WINDOWS (AF7 (f)/(g), trait-doc'd this unit per DL-60 fork 5 — NOT
     /// closed here, no live caller hits them): a `Structural` CAS gates the SINGLE

@@ -1130,6 +1130,58 @@ where
     assert_eq!(rows_ever(&store, &scope, &claim.core.id).await, 0);
     assert_eq!(rows_ever(&store, &scope, &made.core.id).await, 0);
 
+    // An open edge already naming a claimed or created identity, from a node
+    // the batch does not touch, refuses the whole Retire with zero writes.
+    for (label, claimed) in [("edge onto a claim", true), ("edge onto a create", false)] {
+        let store = mk_fresh_store().await;
+        let (scope, a, b, edge) = seed_retire_pair(&store).await;
+        let outsider = make_node(&artifact, "retire-outsider", c1.value());
+        let named = make_node(&artifact, "retire-named", c1.value()).core.id;
+        let rival = contract_contains(scope.clone(), outsider.core.id.clone(), named.clone(), c1);
+        store
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![outsider],
+                edges: vec![rival],
+            })
+            .await
+            .expect(label);
+        let row = if claimed {
+            tombstone(&artifact, "retire-named", c1, c2)
+        } else {
+            make_node(&artifact, "retire-named", c2.value())
+        };
+        let (claims, creates): (Vec<&NodeId>, Vec<&NodeId>) = if claimed {
+            (vec![&named], Vec::new())
+        } else {
+            (Vec::new(), vec![&named])
+        };
+        let err = store
+            .apply_cas(
+                ChangeSet {
+                    scope: scope.clone(),
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![closed_at(&a, c2), closed_at(&b, c2), row],
+                    edges: vec![edge_closed_at(&edge, c2)],
+                },
+                retire_claiming(&a, &[&a, &b], &claims, &creates),
+            )
+            .await
+            .expect_err(label);
+        assert!(
+            matches!(
+                &err,
+                StorageError::CasDrift { id, cause: CasDriftCause::AnchorDrift, .. }
+                    if *id == named
+            ),
+            "{label}: got {err:?}"
+        );
+        assert_eq!(open_node_ids(&store, &scope).await.len(), 3, "{label}");
+        assert_eq!(open_edge_total(&store, &scope).await, 2, "{label}");
+        assert_eq!(rows_ever(&store, &scope, &named).await, 0, "{label}");
+    }
+
     // Shapes the intent forbids.
     let store = mk_fresh_store().await;
     let (scope, a, b, edge) = seed_retire_pair(&store).await;
@@ -1160,6 +1212,21 @@ where
             "closed create row",
             with(tombstone(&artifact, "retire-claim", c1, c2)),
             retire_claiming(&a, &[&a, &b], &[], &[&claim_id]),
+        ),
+        (
+            "create opening at the close but closed later",
+            with(tombstone(&artifact, "retire-claim", c2, c3)),
+            retire_claiming(&a, &[&a, &b], &[], &[&claim_id]),
+        ),
+        (
+            "claim backdated past the snapshot before the close",
+            with(tombstone(
+                &artifact,
+                "retire-claim",
+                Snapshot::committed(0).expect("c0"),
+                c2,
+            )),
+            retire_claiming(&a, &[&a, &b], &[&claim_id], &[]),
         ),
         (
             "create opening elsewhere",

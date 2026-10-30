@@ -1062,9 +1062,12 @@ impl SqliteStorage {
 
         // After the batch, never before: its own closes are what clear the
         // edges it retires, and an edge committed since the caller read is
-        // what this exists to catch.
+        // what this exists to catch. A create carries no edge, so an open
+        // edge naming one was written by someone else onto a fresh identity.
         if let CasIntent::Retire {
-            anchors, claims, ..
+            anchors,
+            claims,
+            creates,
         } = &expect.intent
         {
             reject_dangling_edges(
@@ -1072,7 +1075,7 @@ impl SqliteStorage {
                 scope_kind,
                 artifact_id,
                 branch,
-                anchors.keys().chain(claims),
+                anchors.keys().chain(claims).chain(creates),
             )?;
         }
 
@@ -4152,6 +4155,9 @@ fn validate_retire_batch(
         .iter()
         .find(|n| &n.core.id == gated)
         .and_then(|n| n.version.version_end);
+    // A claim spans exactly the committed snapshot before the close, so it
+    // reaches no further into history than the shortest committed window.
+    let claim_start = close.and_then(|end| Snapshot::committed(end.band() - 1).ok());
     for node in &cs.nodes {
         let id = &node.core.id;
         let window = node.version;
@@ -4166,11 +4172,11 @@ fn validate_retire_batch(
         } else if claims.contains(id) {
             if close.is_none()
                 || window.version_end != close
-                || !window.version_start.is_committed()
+                || Some(window.version_start) != claim_start
             {
                 return Err(malformed(
                     id,
-                    "Retire claim row must be a committed tombstone closed where the gated node closes"
+                    "Retire claim row must span the committed snapshot before the gated node's close"
                         .to_string(),
                 ));
             }
