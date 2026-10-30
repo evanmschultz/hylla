@@ -2741,12 +2741,12 @@ def sim_runtimes(runner=None):
         raise LaneError(f"xcrun simctl list runtimes --json printed no JSON: {e}") from None
 
 
-def booted_sims_of(job, runner=None):
-    """`job`'s booted `cas-sim-<job>-<pid>` devices, as listed by simctl."""
+def booted_sims_of(job, runner=None, root=None):
+    """A name alone cannot prove a device belongs to this job."""
     import devices
+    root = reap._root(root)
     return [d for d in devices.list_devices(runner)
-            if d["state"].lower() == "booted"
-            and (devices.parse_sim(d["name"]) or ("",))[0] == job]
+            if d["state"].lower() == "booted" and sim_owned(job, d, root)]
 
 
 def sim_run(job, app, bundle_id, device_type, runtime, ttl_s, root=None, runner=None, show=False,
@@ -2767,25 +2767,38 @@ def sim_run(job, app, bundle_id, device_type, runtime, ttl_s, root=None, runner=
     # Before the slot, the keeper and the watch: a type the runtime cannot take refuses here,
     # having started nothing, instead of as simctl's bare "Incompatible device" after a keeper.
     runtime, device_type = sim_pick(sim_runtimes(runner), runtime, device_type)
+    root = reap._root(root)
+    sim_reconcile(root, runner, job=job)
     w = focus.Watch(focus.SIM_VIEWERS, runner=focus_runner).start()
     viewer = None
     try:
         # `sleep` here is the caller's focus-watch pause; the slot's poll is a real wait.
         with sim_boot_slot(job, root, load=load, wait_s=boot_wait_s, poll_s=boot_poll_s):
-            booted = booted_sims_of(job, runner)
+            booted = booted_sims_of(job, runner, root)
             if booted:
                 names = ", ".join(f"{d['name']} ({d['udid']})" for d in booted)
                 raise LaneError(f"job {job} already has a booted simulator: {names}; one per job. "
                                 f"Use it, or `lanes.py release {job}` first")
             keeper = lanetest.spawn_keeper(job, ttl_s, root)
+            udid = None
+            reserved = False
             try:
-                udid = devices.sim_create(job, device_type, runtime, boot=True, runner=runner,
+                sim_reserve(job, keeper, root, runner)
+                reserved = True
+                udid = devices.sim_create(job, device_type, runtime, boot=False, runner=runner,
                                           pid=keeper)
-                for argv in (["xcrun", "simctl", "install", udid, app],
+                sim_bind(job, keeper, udid, root, runner)
+                for argv in (["xcrun", "simctl", "boot", udid],
+                             ["xcrun", "simctl", "bootstatus", udid],
+                             ["xcrun", "simctl", "install", udid, app],
                              ["xcrun", "simctl", "launch", udid, bundle_id]):
                     code, out, err = devices._run(argv, runner)
                     if code:
                         raise LaneError(f"{' '.join(argv)}: {(err or out).strip()}")
+                with queue_state(root) as state:
+                    for sim in state["simulators"]:
+                        if sim["job"] == job and sim["udid"] == udid:
+                            sim["booting"] = False
             except BaseException as error:
                 cleanup = []
                 report = {"killed": [], "gone": [], "kept": [], "failed": []}
@@ -2796,9 +2809,15 @@ def sim_run(job, app, bundle_id, device_type, runtime, ttl_s, root=None, runner=
                 try:
                     name = devices.sim_name(job, keeper)
                     for device in devices.list_devices(runner):
-                        if device["name"] == name:
+                        if device["name"] == name and sim_owned(job, device, root):
                             devices._delete_device(device["udid"], runner)
-                except devices.DeviceError as failure:
+                    if reserved and udid is not None:
+                        with queue_state(root) as state:
+                            for sim in state["simulators"]:
+                                if sim["job"] == job and sim["udid"] == udid:
+                                    sim["booting"] = False
+                    _sim_reconcile_locked(root, runner, job=job)
+                except (devices.DeviceError, LaneError) as failure:
                     cleanup.append(str(failure))
                 if cleanup:
                     raise LaneError(f"{error}; failed mint cleanup: {'; '.join(cleanup)}") from error
@@ -3156,6 +3175,9 @@ def lane_sim(job, root, udid=None, refused=PairRefused, runner=None):
     keeper recorded in the job's test dir that still runs as recorded. Any other device, the
     developer's own above all, is refused, named or not."""
     import devices
+    # Legacy device records keep their recorded-keeper contract until explicit queue migration.
+    with queue_state(root) as state:
+        accounted = "simulators" in state
     keepers = set()
     for rec in lanetest.records(lanetest.testdir(job, root)):
         pid = rec.get("pid")
@@ -3175,6 +3197,8 @@ def lane_sim(job, root, udid=None, refused=PairRefused, runner=None):
             return f"its owner pid {parsed[1]} is no live keeper `lanes.py sim {job}` recorded"
         if d["state"] != "Booted":
             return f"it is {d['state'] or 'in no state'}, not booted"
+        if accounted and not sim_owned(job, d, root):
+            return "its UDID has no minted simulator ownership record"
         return None
     if udid is not None:
         named = [d for d in listed if d["udid"] == udid]
@@ -4687,6 +4711,260 @@ def write_queue_policy(root, policy):
     os.replace(temporary, os.path.join(root, QUEUE_POLICY))
 
 
+def legacy_sim_owned(device, root):
+    import devices
+    parsed = devices.parse_sim(device["name"])
+    if parsed is None:
+        return False
+    job, pid = parsed
+    path = lanetest.testdir(job, root)
+    if lanetest.refusal(path, job, root):
+        return False
+    stored = lanetest.records(path)
+    if any(not isinstance(r, dict) for r in stored):
+        raise LaneError("legacy simulator keeper records are invalid")
+    records = [r for r in stored
+               if r.get("role") == "keeper" and type(r.get("pid")) is int
+               and r["pid"] == pid and pid > 1]
+    return len(records) == 1 and all(isinstance(records[0].get(k), str) and records[0][k]
+                                     for k in ("start", "comm"))
+
+
+def simulator_schema(state, weight=1, root=None, runner=None):
+    # Strict old readers must refuse rather than admit against incomplete occupancy.
+    if "schema" not in state:
+        import devices
+        listed = devices.list_devices(runner)
+        if any(d["state"] != "Shutdown" and legacy_sim_owned(d, root) for d in listed):
+            raise LaneError("legacy owned simulator remains; release its job before schema upgrade")
+        state.update(schema=2, simulators=[], simulator_weight=weight)
+
+
+def validate_simulators(state):
+    if type(state["schema"]) is not int or state["schema"] != 2 \
+            or type(state["simulator_weight"]) is not int or state["simulator_weight"] <= 0 \
+            or not isinstance(state["simulators"], list):
+        raise LaneError("invalid simulator queue schema or weight")
+    jobs, udids = set(), set()
+    for rec in state["simulators"]:
+        if not isinstance(rec, dict) or set(rec) != {"job", "pid", "identity", "udid", "booting"} \
+                or type(rec["booting"]) is not bool \
+                or type(rec["pid"]) is not int or rec["pid"] <= 1 \
+                or not isinstance(rec["identity"], list) or len(rec["identity"]) != 2 \
+                or not all(isinstance(v, str) and v for v in rec["identity"]) \
+                or not isinstance(rec["job"], str) \
+                or (rec["udid"] is not None and
+                    (not isinstance(rec["udid"], str) or not rec["udid"])):
+            raise LaneError("invalid simulator queue record")
+        lanetest.check_stored_job(rec["job"])
+        if rec["job"] in jobs or (rec["udid"] is not None and rec["udid"] in udids):
+            raise LaneError("duplicate simulator queue job or UDID")
+        jobs.add(rec["job"])
+        udids.add(rec["udid"])
+
+
+def queue_occupancy(state, candidate=None):
+    holders = [h["job"] for h in state["holders"]]
+    if candidate is not None:
+        holders.append(candidate)
+    slots = budget = len(holders)
+    for sim in state.get("simulators", []):
+        shared = int(sim["job"] in holders)
+        slots += 1 - shared
+        budget += state["simulator_weight"] - shared
+    return slots, budget
+
+
+def sim_reserve(job, keeper, root, runner=None):
+    path = lanetest.testdir(job, root)
+    why = lanetest.refusal(path, job, root)
+    if why:
+        raise LaneError(f"simulator ownership: {why}")
+    with queue_state(root) as state:
+        if any(s["job"] == job for s in state.get("simulators", [])):
+            raise LaneError(f"job {job} already has a simulator reservation; release it first")
+        records = [r for r in lanetest.records(path)
+                   if r.get("role") == "keeper" and r.get("pid") == keeper]
+        ident = lanetest.identity(keeper)
+        if len(records) != 1 or ident is None or ident != (
+                records[0].get("start"), records[0].get("comm")):
+            raise LaneError(f"simulator keeper {keeper} is not the recorded live owner")
+        queue_prune(state, root, waiters=False)
+        proposed = {**state, "simulators": state.get("simulators", []) + [{"job": job}],
+                    "simulator_weight": state.get("simulator_weight", 1)}
+        slots, _ = queue_occupancy(proposed)
+        if slots > state["settings"]["slots"]:
+            raise LaneError(f"simulator {job}: no queue slot; retry through lanes.py run {job}")
+        if "schema" not in state:
+            if state["holders"] or state["waiters"]:
+                raise LaneError("simulator accounting needs an idle queue schema upgrade; "
+                                "declare queue --simulator-weight before launching")
+            simulator_schema(state, root=root, runner=runner)
+        state["simulators"].append({"job": job, "pid": keeper,
+                                    "identity": list(ident), "udid": None, "booting": True})
+
+
+def sim_bind(job, keeper, udid, root, runner=None):
+    import devices
+    with queue_state(root) as state:
+        found = [s for s in state.get("simulators", []) if s["job"] == job
+                 and s["pid"] == keeper]
+        if len(found) != 1 or not isinstance(udid, str) or not udid:
+            raise LaneError(f"simulator ownership could not bind minted UDID {udid!r}")
+        if found[0]["udid"] not in (None, udid):
+            raise LaneError("simulator ownership already bound to another UDID")
+        # The returned identity must survive an unavailable external listing.
+        found[0]["udid"] = udid
+    listed = devices.list_devices(runner)
+    matching = [d for d in listed if d["udid"] == udid
+                and d["name"] == devices.sim_name(job, keeper)]
+    if len(matching) != 1:
+        raise LaneError(f"simulator ownership could not bind minted UDID {udid!r}")
+
+
+def sim_owned(job, device, root):
+    import devices
+    with queue_state(root) as state:
+        found = [s for s in state.get("simulators", [])
+                 if s["job"] == job and s["udid"] == device["udid"]
+                 and device["name"] == devices.sim_name(job, s["pid"])]
+        if not found:
+            return False
+        path = lanetest.testdir(job, root)
+        if lanetest.refusal(path, job, root):
+            return False
+        return any(r.get("role") == "keeper" and r.get("pid") == found[0]["pid"]
+                   and [r.get("start"), r.get("comm")] == found[0]["identity"]
+                   for r in lanetest.records(path))
+
+
+def sim_recover_operator(job, udid, root=None):
+    """An operator attests mint provenance that an interrupted create cannot prove."""
+    root = reap._root(root)
+    lanetest.check_job(job)
+    with queue_state(root) as state:
+        found = [s for s in state.get("simulators", []) if s["job"] == job and s["udid"] is None]
+        if len(found) != 1:
+            raise LaneError("simulator ownership recovery requires one unbound reservation")
+        expected = {**found[0], "identity": list(found[0]["identity"])}
+
+    def confirm(record, device):
+        if record != expected:
+            raise LaneError("simulator ownership changed before operator confirmation")
+        print("Listing, reservation and keeper records agree. They cannot prove who minted this UDID.")
+        print("Confirm only if you independently know this exact device came from this job's interrupted mint.")
+        print(json.dumps({"testdir": lanetest.testdir(job, root), "reservation": record,
+                          "device": device}, sort_keys=True))
+        token = f'confirm mint {job} {record["pid"]} {udid} {json.dumps(record["identity"])}'
+        try:
+            answer = input(f"Operator attestation (recorded). Type exactly {token!r}: ")
+        except (EOFError, KeyboardInterrupt):
+            raise LaneError("simulator ownership operator confirmation unavailable") from None
+        if answer != token:
+            return False
+        path = lanetest.testdir(job, root)
+        why = lanetest.refusal(path, job, root)
+        if why:
+            raise LaneError(f"simulator ownership: {why}")
+        journal = os.path.join(path, "sim-recovery.jsonl")
+        # Never follow a substituted journal into someone else's state.
+        fd = os.open(journal, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as target:
+            target.write(json.dumps({"reservation": record, "udid": udid,
+                                     "confirmation": answer, "testdir": path,
+                                     "scope": "operator attests interrupted mint provenance; not machine-proven"}) + "\n")
+            target.flush()
+            os.fsync(target.fileno())
+        return True
+
+    sim_recover(job, expected["pid"], udid, root, verify_ownership=confirm)
+
+
+def sim_recover(job, keeper, udid, root, *, verify_ownership=None, runner=None):
+    """Bind an interrupted mint only with independent ownership evidence.
+
+    The caller supplies a verifier(record, listed_device) backed by its declared recovery
+    evidence. A supplied UDID, matching name, or keeper record alone is not that evidence.
+    Only literal True authorizes binding. This API never boots, stops or deletes a device.
+    """
+    import devices
+    if not callable(verify_ownership) or not isinstance(udid, str) or not udid:
+        raise LaneError("simulator recovery requires declared ownership verification")
+    with open(os.path.join(root, SIM_BOOT_LOCK), "a+") as boot:
+        try:
+            fcntl.flock(boot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise LaneError("simulator ownership recovery waits for the active boot") from None
+        with queue_state(root) as state:
+            found = [s for s in state.get("simulators", [])
+                     if s["job"] == job and s["pid"] == keeper and s["udid"] is None]
+            if len(found) != 1:
+                raise LaneError("simulator ownership recovery requires one unbound reservation")
+            observed = {**found[0], "identity": list(found[0]["identity"])}
+        listed = devices.list_devices(runner)
+        matching = [d for d in listed if d["udid"] == udid
+                    and d["name"] == devices.sim_name(job, keeper)]
+        path = lanetest.testdir(job, root)
+        if len(matching) != 1 or lanetest.refusal(path, job, root):
+            raise LaneError("simulator ownership recovery identity is not verified")
+        records = [r for r in lanetest.records(path)
+                   if r.get("role") == "keeper" and r.get("pid") == keeper]
+        if len(records) != 1 or [records[0].get("start"), records[0].get("comm")] != observed["identity"]:
+            raise LaneError("simulator ownership recovery keeper evidence differs")
+        if verify_ownership({**observed, "identity": list(observed["identity"])},
+                            dict(matching[0])) is not True:
+            raise LaneError("simulator ownership verification refused recovery")
+        records = [r for r in lanetest.records(path)
+                   if isinstance(r, dict) and r.get("role") == "keeper" and r.get("pid") == keeper]
+        if lanetest.refusal(path, job, root) or len(records) != 1 or [
+                records[0].get("start"), records[0].get("comm")] != observed["identity"]:
+            raise LaneError("simulator ownership keeper evidence changed during recovery")
+        with queue_state(root) as state:
+            if observed not in state["simulators"] or any(s["udid"] == udid for s in state["simulators"]):
+                raise LaneError("simulator ownership changed during recovery")
+            state["simulators"][state["simulators"].index(observed)]["udid"] = udid
+
+
+def sim_reconcile(root, runner=None, job=None):
+    with open(os.path.join(root, SIM_BOOT_LOCK), "a+") as boot:
+        try:
+            fcntl.flock(boot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        _sim_reconcile_locked(root, runner, job)
+
+
+def _sim_reconcile_locked(root, runner=None, job=None):
+    # Caller holds SIM_BOOT_LOCK through the complete listing and the absence decision.
+    import devices
+    with queue_state(root) as state:
+        if not state.get("simulators"):
+            return
+        observed = [dict(s) for s in state["simulators"]]
+    listed = devices.list_devices(runner)
+    uncertain = []
+    with queue_state(root) as state:
+        kept = []
+        for sim in state["simulators"]:
+            if sim not in observed or (job is not None and sim["job"] != job):
+                kept.append(sim)
+                continue
+            name = devices.sim_name(sim["job"], sim["pid"])
+            if sim["udid"] is None:
+                if any(d["name"] == name for d in listed):
+                    kept.append(sim)
+                    uncertain.append(sim["job"])
+                continue
+            found = [d for d in listed if d["udid"] == sim["udid"]]
+            if found and (len(found) != 1 or found[0]["name"] != name or
+                          found[0]["state"] != "Shutdown"):
+                kept.append(sim)
+        state["simulators"] = kept
+    if uncertain and job is not None:
+        raise LaneError(f"simulator reservation retained for {', '.join(uncertain)}; "
+                        "explicit recovery requires declared ownership verification")
+
+
 @contextlib.contextmanager
 def queue_state(root):
     # One stable inode guards the state even when a writer replaces the JSON file.
@@ -4701,7 +4979,11 @@ def queue_state(root):
             write_queue_policy(root, {"priorities": {}, "no_deadline": True})
         except (ValueError, OSError) as e:
             raise LaneError(f"cannot read run queue {path}: {e}") from None
-        if not isinstance(state, dict) or set(state) != {"settings", "holders", "waiters"} \
+        legacy = {"settings", "holders", "waiters"}
+        current = legacy | {"schema", "simulators", "simulator_weight"}
+        if isinstance(state, dict) and set(state) == current:
+            validate_simulators(state)
+        if not isinstance(state, dict) or set(state) not in (legacy, current) \
                 or not isinstance(state["settings"], dict) \
                 or not isinstance(state["holders"], list) or not isinstance(state["waiters"], list):
             raise LaneError(f"invalid run queue state in {path}")
@@ -4882,10 +5164,19 @@ def show_queue(root=None, changes=None, out=_say):
     with queue_state(root) as state:
         queue_prune(state, root)
         changes = dict(changes or {})
+        weight_change = "simulator_weight" in changes
+        weight = changes.pop("simulator_weight", None)
+        if weight_change:
+            if type(weight) is not int or weight <= 0:
+                raise LaneError("simulator_weight must be a positive integer")
+            if state["holders"] or state["waiters"] or state.get("simulators"):
+                raise LaneError("simulator_weight can change only while the queue is idle")
+            simulator_schema(state, weight, root=root)
+            state["simulator_weight"] = weight
         capacity_change = "budget_capacity" in changes
         capacity = (_positive_capacity(changes.pop("budget_capacity")) if capacity_change else
                     budget_capacity(root))
-        if capacity_change and (state["holders"] or state["waiters"]):
+        if capacity_change and (state["holders"] or state["waiters"] or state.get("simulators")):
             raise LaneError("budget_capacity can change only while the queue is idle")
         no_deadline = changes.get("wait_s", False) is None
         if no_deadline:
@@ -4907,6 +5198,10 @@ def show_queue(root=None, changes=None, out=_say):
         state["settings"] = settings
         lines.append("queue budget: " + json.dumps({"budget_capacity": capacity}))
         lines.append("Old runners ignore budget capacity and keep their cores-based budgets.")
+        if "schema" in state:
+            lines.append(f"queue schema {state['schema']}: old runners refuse this state; "
+                         f"simulator_weight {state['simulator_weight']}; "
+                         f"simulators {json.dumps(state['simulators'])}")
         lines.append("queue settings: " + json.dumps(settings, sort_keys=True))
         lines.append("queue policy: " + json.dumps(policy, sort_keys=True))
         lines.append("Old runners ignore policy: FIFO and captured finite deadline remain in force.")
@@ -4993,6 +5288,12 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
         out("Queue policy applies to new runners only; old runners retain FIFO and finite waits.")
         slow_looks = 0
         while slot is None:
+            import devices
+            try:
+                sim_reconcile(root)
+            except devices.DeviceError as error:
+                out(f"run {job}: {error}; all simulator slots and weights retained; "
+                    "admission uses conservative occupancy; listing rechecked next admission")
             now = clock()
             loads = tuple(load())
             current_load = loads[1]
@@ -5008,13 +5309,25 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                 self_unread = any(w["token"] == ticket["token"] for w in unread)
                 settings["slots"] = state["settings"]["slots"]
                 settings["load_limit"] = state["settings"]["load_limit"]
-                position = next(i for i, w in enumerate(queue_order(state, policy), 1)
+                ordered = queue_order(state, policy)
+                if state.get("simulators"):
+                    # A full simulator slot must still admit its own proof or release command.
+                    eligible = [w for w in ordered
+                                if queue_occupancy(state, w["job"])[0] <= settings["slots"]
+                                and not (any(h["job"] == w["job"] for h in state["holders"])
+                                         and any(s["job"] == w["job"]
+                                                 for s in state["simulators"]))]
+                    ordered = eligible + [w for w in ordered if w not in eligible]
+                position = next(i for i, w in enumerate(ordered, 1)
                                 if w["token"] == ticket["token"])
                 expired = settings["wait_s"] is not None and now - began >= settings["wait_s"]
                 at = wall()
                 gap = admit_gap_left(root, state["holders"], at)
-                if not expired and position == 1 and not self_unread \
-                        and len(state["holders"]) < settings["slots"] \
+                occupied, _ = queue_occupancy(state, job)
+                same_job_running = any(h["job"] == job for h in state["holders"]) \
+                    and any(s["job"] == job for s in state.get("simulators", []))
+                if not expired and position == 1 and not self_unread and not same_job_running \
+                        and occupied <= settings["slots"] \
                         and current_load < settings["load_limit"] and not gap:
                     for number in range(settings["slots"]):
                         slot = queue_slot(root, number)
@@ -5025,7 +5338,8 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                 holder_rows = list(state["holders"])
                 if slot is not None:
                     # Written under the queue lock, so the next waiter's gap already counts it.
-                    budget = run_budget(len(holder_rows), capacity=budget_capacity(root, cores))
+                    _, weighted_holders = queue_occupancy(state)
+                    budget = run_budget(weighted_holders, capacity=budget_capacity(root, cores))
                     row = {"token": ticket["token"], "job": job,
                            "program": os.path.basename(command[0]), "slot": number,
                            "holders": len(holder_rows), "budget": budget,
@@ -5341,6 +5655,8 @@ def main(argv):
     queue = sub.add_parser("queue", help="show heavy-run holders, waiters and settings")
     queue.add_argument("--load-limit", type=float)
     queue.add_argument("--slots", type=int)
+    queue.add_argument("--simulator-weight", type=int,
+                       help="budget holders per owned simulator; positive integer; idle only")
     queue.add_argument("--budget-capacity", type=int,
                        help="positive parallelism capacity; default logical cores; idle queue only")
     queue.add_argument("--wait-s", type=float)
@@ -5447,6 +5763,10 @@ def main(argv):
     s.add_argument("--show", action="store_true",
                    help="also show the device in the simulator viewer (reused if one runs; "
                         "`release` closes one this lane opened)")
+    sr = sub.add_parser("sim-recover", help="bind one interrupted mint after recorded operator "
+                        "attestation; never boot, stop or delete a device")
+    sr.add_argument("job")
+    sr.add_argument("--udid", required=True, help="exact device identity independently verified by the operator")
     sp = sub.add_parser("sim-pick", help="print `<runtime> <device type>` that `sim` would create")
     for p in (s, sp):
         p.add_argument("--device-type", default=None,
@@ -5515,7 +5835,7 @@ def main(argv):
         queue_priority(args.job, args.value)
         return 0
     if args.cmd == "queue":
-        changes = {key: getattr(args, key) for key in (*QUEUE_DEFAULTS, "budget_capacity")
+        changes = {key: getattr(args, key) for key in (*QUEUE_DEFAULTS, "budget_capacity", "simulator_weight")
                    if getattr(args, key) is not None}
         if args.no_deadline:
             if args.wait_s is not None:
@@ -5548,6 +5868,9 @@ def main(argv):
     if foreign and args.cmd not in ("new", "env", "graph"):
         raise LaneError(f"`{args.cmd}` is this repository's; a lane of another repository ({repo}) "
                         "takes only new, env and graph, and builds cold with no seed")
+    if args.cmd == "sim-recover":
+        sim_recover_operator(args.job, args.udid)
+        return 0
     # The commands a lane's work starts from: none builds on a dir an earlier merge left owing.
     if not foreign and args.cmd in ("env", "cli", "app", "graph"):
         settle_owed(repo, args.job)
