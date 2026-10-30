@@ -2200,7 +2200,74 @@ def scratch_guard_failures() -> list[str]:
     return bad
 
 
+def handover_fixture_failures() -> list[str]:
+    """Real foreign-owner control before the orchestrator-only transfer is implemented."""
+    import laneclaim
+    import worktrees
+
+    bad = []
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        repo, _, lane, _ = make_lane(Path(tmp), "handback")
+        owner = subprocess.Popen(["/bin/sleep", "300"])
+        try:
+            reason = worktrees.lock_reason("handback", owner.pid)
+            locked = git("worktree", "lock", "--reason", reason, str(lane), cwd=repo)
+            if locked.returncode:
+                return ["control: fixture lock failed: " + locked.stderr]
+            if not land.owner_refusal(lane):
+                return ["control: live foreign owner was not refused before transfer"]
+
+            def identity(pid):
+                value = lanetest.identity(pid)
+                if value is None:
+                    raise AssertionError(f"fixture process {pid} disappeared")
+                return {"pid": pid, "start": value[0], "executable": lanetest.executable(pid)}
+
+            parent = land.run([lanetest.PS, "-o", "ppid=", "-p", str(owner.pid)], repo)
+            if parent.returncode or parent.stdout.strip() != str(os.getpid()):
+                return ["control: could not prove fixture owner parent identity"]
+            selected = identity(os.getpid())
+            observed = {
+                "job": "handback", "path": str(lane.resolve()), "lock_reason": reason,
+                "head": git("rev-parse", "HEAD", cwd=lane).stdout.strip(),
+                "clean": not land.changed_paths(lane), "runs": [],
+                "owner": identity(owner.pid), "target": selected,
+                "owner_ancestry": [owner.pid, os.getpid()],
+                "target_ancestry": sorted(land._ancestry()),
+                "selected_orchestrator": selected,
+            }
+            payload = laneclaim.emit(observed, now=100, until=200)
+            transfer = getattr(land, "transfer_claim", None)
+            if transfer is None:
+                return ["RED: land.transfer_claim is absent; live foreign guard control passed"]
+            try:
+                transfer(lane, payload, observed, now=200)
+            except land.Refusal:
+                pass
+            else:
+                bad.append("stale claim was not refused")
+            if land.lock_reason(lane) != reason:
+                bad.append("stale claim changed the owner lock")
+                return bad
+            transfer(lane, payload, observed, now=101)
+            expected = worktrees.lock_reason("handback", os.getpid())
+            if land.lock_reason(lane) != expected:
+                bad.append("valid claim did not transfer to the selected orchestrator")
+            if land.owner_refusal(lane):
+                bad.append("selected orchestrator cannot use its transferred lane")
+        finally:
+            owner.kill()
+            owner.wait()
+    return bad
+
+
 def main() -> int:
+    if sys.argv[1:] == ["--handover-fixture"]:
+        failures = handover_fixture_failures()
+        for failure in failures:
+            print(failure)
+        print(f"handover fixture: {len(failures)} failure(s)")
+        return int(bool(failures))
     failures = []
     for subject, expect in REFUSED:
         got = subject_problem(subject)
