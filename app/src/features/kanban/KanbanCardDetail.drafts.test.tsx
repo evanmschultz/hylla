@@ -348,6 +348,9 @@ describe("an answer draft on the board", () => {
     const { d } = panel(asked(), board);
     await waitFor(() => expect(box("kanban-answer-form").value).toBe("Yes"));
     const form = screen.getByTestId("kanban-answer-form");
+    expect(form.querySelector("[data-composer-hint]")?.textContent).toBe(
+      "Ctrl+Enter or ⌘+Enter sends.",
+    );
     board.deleteCard();
     fireEvent.change(box("kanban-answer-form"), {
       target: { value: "Yes, on a card now gone" },
@@ -368,6 +371,7 @@ describe("an answer draft on the board", () => {
       fireEvent.click(send);
     });
     expect(d.calls("hylla_card_answer")).toEqual([]);
+    expect(form.querySelector("[data-composer-hint]")).toBeNull();
     expect(box("kanban-answer-form").value).toBe("Yes, on a card now gone");
   });
 
@@ -445,6 +449,9 @@ describe("an answer draft on the board", () => {
       { timeout: 3000 },
     );
     expect(archived.closest("[data-composer-alerts]")).not.toBe(null);
+    expect(form.querySelector("[data-composer-hint]")?.textContent).toBe(
+      "Ctrl+Enter or ⌘+Enter sends.",
+    );
     expect(box("kanban-answer-form").value).toBe("Yes, on a card now archived");
   });
 
