@@ -597,7 +597,8 @@ const MARKUP_REFUSALS = {
 /**
  * The phone build's board over a link, every command answered in the page:
  * the desktop's with a card holding one picture, whose marked copy's save is
- * refused with `refusal` in the shape `attachment_save.rs` sends; the phone's
+ * refused with `refusal` in the shape `attachment_save.rs` sends, and no
+ * draft kept for it; the phone's
  * own markup commands as `mobile/src-tauri/src/markup.rs` answers, the native
  * drawing screen having kept one marked copy. A command nobody answers is recorded
  * and refused, and the caller fails on the list.
@@ -774,6 +775,12 @@ async function openPhoneMarkup(
             case "hylla_attachment_place":
             case "hylla_attachment_save":
               throw JSON.stringify(refused);
+            case "hylla_draft_get":
+              // No draft is kept for the card: `Option::None` from
+              // `hylla_fe_api::drafts::kanban_draft_get`. The sheet saves and
+              // clears none, so a save or clear reaching here fails as
+              // unanswered.
+              return null;
             case "markup_stage": {
               const head = options?.headers?.["hylla-markup"] ?? "{}";
               staged = { ...JSON.parse(head), copies: [] };

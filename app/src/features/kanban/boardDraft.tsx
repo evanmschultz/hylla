@@ -64,6 +64,23 @@ interface Meta {
 const NO_META: Meta = { base: null, synced: null, sent: null };
 
 /**
+ * Every open box's way to save now what it owes the board. A quit ends the
+ * page at once, so a save still waiting for typing to rest would never run:
+ * the board would keep older words than this device, and every other device
+ * would open those.
+ */
+const owed = new Set<() => Promise<void>>();
+
+/**
+ * Saves now what every open box owes the board, and waits for saves already
+ * on their way. A save the board refuses or cannot take is kept here as
+ * always, so this never throws; the caller bounds how long it waits.
+ */
+export async function flushBoardDrafts(): Promise<void> {
+  await Promise.all([...owed].map((flush) => flush()));
+}
+
+/**
  * Where this device keeps a box's place with the board: apart from the
  * typed text's own store, since it is no text the person typed, and any
  * reader of what is typed must never count it as such.
@@ -231,6 +248,17 @@ export function useBoardDraft({
     target === null ? null : `${target.card_id}|${target.question_id ?? ""}`;
   const targetRef = useRef(target);
   targetRef.current = target;
+  // This opening of the box: a new one for each target, `null` once the box
+  // closes. A save or send begun under another opening speaks to the board
+  // no more, so a closed box never writes over what a later box keeps.
+  const life = useRef<object | null>(null);
+  const awake = useCallback((): (() => boolean) => {
+    const mine = life.current;
+    return () => mine !== null && life.current === mine;
+  }, []);
+  // The newest save, for a save of an earlier target to hand its owed
+  // follow-up on to.
+  const latestSave = useRef<() => Promise<void>>(async () => {});
 
   const stopTimer = useCallback((): void => {
     if (timer.current !== undefined) clearTimeout(timer.current);
@@ -281,12 +309,25 @@ export function useBoardDraft({
   }, []);
 
   /**
+   * Arms the save asked for while the line to the board was taken. It goes
+   * to the box open now, which may name another target than the one whose
+   * save or send held the line; a closed box saves nothing.
+   */
+  const follow = useCallback((): void => {
+    if (!again.current) return;
+    again.current = false;
+    if (life.current === null) return;
+    stopTimer();
+    timer.current = setTimeout(() => void latestSave.current(), SAVE_AFTER_MS);
+  }, [stopTimer]);
+
+  /**
    * Takes away the board's copy of text sent from here. `false` when another
    * device's newer text is there instead: it stays, taken into an empty box
    * or shown beside what the box holds by then.
    */
   const removeSent = useCallback(
-    async (on: DraftTarget): Promise<boolean> => {
+    async (on: DraftTarget, alive: () => boolean): Promise<boolean> => {
       const meta = readMeta(key);
       if (meta.sent === null && meta.posted !== true) return true;
       const pending = meta.pending ?? null;
@@ -297,11 +338,13 @@ export function useBoardDraft({
         // A first draft whose save's answer was lost: the board's copy is
         // the sent text only when it carries what that save did.
         const board = await client.kanbanDraftGet(on);
+        if (!alive()) return false;
         if (board !== null && ours(board)) version = board.version;
       }
       let hopped = false;
       while (version !== null) {
         const out = await client.kanbanDraftClear(on, version);
+        if (!alive()) return false;
         if (out.outcome !== "stale" || out.current === undefined) break;
         // This device's own save landed over the version it knew, its
         // answer lost: that copy is the sent text too.
@@ -336,6 +379,8 @@ export function useBoardDraft({
    * archived.
    */
   const save = useCallback(async (): Promise<void> => {
+    const alive = awake();
+    if (!alive()) return;
     const on = targetRef.current;
     if (on === null || clashing.current || goneRef.current) return;
     if (busy.current) {
@@ -350,7 +395,9 @@ export function useBoardDraft({
     const give = take();
     try {
       // A copy still to be removed for text sent from here goes first.
-      if (!(await removeSent(on))) {
+      const removed = await removeSent(on, alive);
+      if (!alive()) return;
+      if (!removed) {
         setUnsaved(null);
         return;
       }
@@ -367,6 +414,7 @@ export function useBoardDraft({
         // Nothing left to keep: the board's copy goes too.
         if (base !== null) {
           const out = await client.kanbanDraftClear(on, base);
+          if (!alive()) return;
           // Text typed and sent meanwhile: the send's own place stays.
           if (sends.current !== round) return;
           if (out.outcome === "stale") {
@@ -392,6 +440,9 @@ export function useBoardDraft({
         { text: now.text, to: [...now.to], links: [...now.links] },
         base,
       );
+      // Closed meanwhile: `pending` stays, so the box opened next knows
+      // these words as this device's own if the board took them.
+      if (!alive()) return;
       const after = readMeta(key);
       if (out.outcome === "gone") {
         // Nothing of it is on the board, so nothing is left to remove.
@@ -409,7 +460,7 @@ export function useBoardDraft({
         // never says whether the draft was sent, cleared or written on
         // elsewhere meanwhile; the draft itself does.
         const board = await client.kanbanDraftGet(on);
-        if (sends.current !== round) return;
+        if (!alive() || sends.current !== round) return;
         const held = readMeta(key);
         if (
           (board?.version ?? null) !== held.base &&
@@ -480,6 +531,8 @@ export function useBoardDraft({
       }
       setUnsaved(null);
     } catch (e) {
+      // A closed box tries nothing again: the box opened next owns the key.
+      if (!alive()) return;
       // Kept here all the same; tried again until the board takes it. A
       // question to the board stays one when tried again, its answer owed.
       if (ask) probe.current = true;
@@ -487,13 +540,42 @@ export function useBoardDraft({
       timer.current = setTimeout(() => void save(), RETRY_AFTER_MS);
     } finally {
       give();
-      if (again.current) {
-        again.current = false;
-        stopTimer();
-        timer.current = setTimeout(() => void save(), SAVE_AFTER_MS);
-      }
+      follow();
     }
-  }, [client, key, adopt, removeSent, showClash, stopTimer, take]);
+  }, [
+    client,
+    key,
+    adopt,
+    awake,
+    follow,
+    removeSent,
+    showClash,
+    stopTimer,
+    take,
+  ]);
+  latestSave.current = save;
+
+  // A quit's flush: the save typing armed runs now, and any save on its way
+  // is waited for. A save that finds the line taken arms its follow-up for
+  // when the line is given back, so that follow-up is run now as well.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: registered once per target; `targetKey` names it
+  useEffect(() => {
+    const flush = async (): Promise<void> => {
+      for (let round = 0; round < 3; round++) {
+        if (!opened.current) return;
+        if (timer.current !== undefined) {
+          stopTimer();
+          await latestSave.current();
+        }
+        if (flight.current === null && timer.current === undefined) return;
+        while (flight.current !== null) await flight.current;
+      }
+    };
+    owed.add(flush);
+    return () => {
+      owed.delete(flush);
+    };
+  }, [targetKey]);
 
   // Opening the box: the board's copy, or this device's where it is newer.
   // biome-ignore lint/correctness/useExhaustiveDependencies: opened once per target; `targetKey` names it
@@ -506,8 +588,13 @@ export function useBoardDraft({
     archivedRef.current = false;
     setArchived(null);
     stopTimer();
+    life.current = {};
+    const close = (): void => {
+      life.current = null;
+      stopTimer();
+    };
     const on = targetRef.current;
-    if (on === null) return;
+    if (on === null) return close;
     let live = true;
     const open = async (): Promise<void> => {
       let board: KanbanDraft | null;
@@ -552,7 +639,7 @@ export function useBoardDraft({
     void open();
     return () => {
       live = false;
-      stopTimer();
+      close();
     };
   }, [targetKey, client, key]);
 
@@ -659,24 +746,26 @@ export function useBoardDraft({
     });
     const on = targetRef.current;
     if (on === null) return;
+    const alive = awake();
     // A save on its way names the version the board holds once it lands.
     while (flight.current !== null) await flight.current;
+    // Closed meanwhile: the copy stays marked sent, for the box opened next
+    // to take away.
+    if (!alive()) return;
     const give = take();
     try {
-      await removeSent(on);
+      await removeSent(on, alive);
+      if (!alive()) return;
       setUnsaved(null);
     } catch (e) {
+      if (!alive()) return;
       setUnsaved(e instanceof Error ? e.message : String(e));
       timer.current = setTimeout(() => void save(), RETRY_AFTER_MS);
     } finally {
       give();
-      if (again.current) {
-        again.current = false;
-        stopTimer();
-        timer.current = setTimeout(() => void save(), SAVE_AFTER_MS);
-      }
+      follow();
     }
-  }, [key, removeSent, save, showClash, stopTimer, take]);
+  }, [key, awake, follow, removeSent, save, showClash, stopTimer, take]);
 
   return { clash, unsaved, gone, archived, keepMine, takeTheirs, sent };
 }

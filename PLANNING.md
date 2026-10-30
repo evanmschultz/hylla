@@ -5609,75 +5609,36 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Shapes:** [A7](#a7), [A6](#a6), [A5](#a5), [A4](#a4)
 
 <a id="a3"></a>
-### A3 · Applet data and the graph
+### A3 · Applet-local progress
 
-- **In short:** What is asked: must an applet's own saved data (like a half-done crossword) be stored as a Hylla graph under DL-466, or stay the applet's own files?
-  - You ruled every Hylla database except settings is a graph (DL-466 item 1). Does an applet's own saved data count?
-  - Example: the crossword saves your half-done grid. Is that grid a node in a graph, or just the applet's own file, like a document you wrote?
-  - Why it matters: if applet data must be a graph, every applet is tied to Hylla's storage layout and breaks when that layout changes.
-  - Either way Hylla still records what the applet does: its manifest, what you granted, its syncs, its calls into Hylla.
-  - Only you can say how far DL-466 reaches.
-- **Words used:**
-  - *Foundation, Path, Person*: the three planning agents that argued each decision (also called debaters, designers or reviewers here). Foundation wants the fewest fixed rules, Path the shortest road to daily use; Person speaks for you, on Mac and phone.
-  - *graph*: Data stored as nodes and the links between them, which you and agents can walk.
-  - *manifest*: The applet's own description file: its name, files, and the calls it asks for.
-  - *grants*: The calls you approved for that applet, which you can take back.
-  - *audit log*: Hylla's record of what ran and what it did. DL-466 item 1 makes it a graph too, so 'logged in audit' and 'recorded as graph nodes' end in the same place.
-- **Q:** Does "every database is a graph" reach applet data?
-- **Options:** **a** applet data stays outside the graph · **b** applet saves become graph nodes and edges · **c** a, plus an optional 'publish to graph' call.
-- **Rec: a.** No: an applet's saves stay its own files, outside the graph. Hylla still logs what the applet does: its manifest, what you granted, its syncs and its calls into Hylla. All three reviewers agree. **Needs you:** this says how far DL-466 item 1 reaches.
-  - *Means (a, Rec):* Each applet keeps its saves in its own folder, as plain files or a small database, as it likes. Hylla records the applet's manifest, grants, syncs and calls.
-  - *Costs (a):* Small.
-  - *Opens or blocks (a):* A board card can link to the crossword project, but not to a row inside its saves. Keeps applets free of Hylla's storage layout.
-  - *Means (b, applet saves become graph nodes and edges):* Every save by the crossword is written as nodes you can walk from the board.
-  - *Costs (b):* Large.
-  - *Opens or blocks (b):* Ties every applet to Hylla's storage layout; a schema change can break user applets.
-  - *Means (c, a plus an optional 'publish to graph' call):* An applet may choose to write some nodes into its project's graph, declared in its manifest.
-  - *Costs (c):* Medium on top of a.
-  - *Opens or blocks (c):* Research leaned to adding this after MVP.
-  - *Why:* It keeps applets independent of Hylla's storage layout, and the actions that matter (what was granted, synced, called) are still recorded. All three debaters agreed.
-- **Missing to decide:** Needs your ruling on whether DL-466 item 1 reaches applet data.
-- **Card:** none (new).
-- **Unblocks:** Wave 6: where an applet's own saves live.
-- **Depends on:** [U1](#u1) — the case that 'logged in audit' and 'graph nodes' end in one place holds only under U1 a or b.
-- **Note:** valv's vault ([K2](#k2)) is its own database and also holds your personal data for the scan; say whether DL-466 item 1 covers it.
-- **Shapes:** none
+- **Ruled (DL-749):** an offline applet keeps its activity state and progress in its own local store or graph on the device, never the project corpus. A crossword's filled cells and a flash-card activity's progress are local applet data, not hosted source changes.
+- **Graph contract:** DL-466's graph requirements remain subject to DL-467's corrected edge meanings and audit boundary. DL-749 does not require ingesting activity progress into the project corpus or approve an arbitrary non-graph Hylla database. Design the applet-local identities, relationships and payload association together.
+- **Authority:** running an applet, retaining its progress or linking its runtime to source grants no source access (DL-665). GDD, source/root-code changes and OpenUI UI changes require the connected desktop/server hosting the source; they never occur offline (DL-749).
+- **Remaining design:** local-store shape; applet/save/revision identity; payload association; declared access; retention; restart/recovery; and migration compatibility. These are design and proof duties, not another graph-versus-file scope vote.
+- **Audit:** preserve declared tracking of grants, calls and synchronization. Do not add an automatic auditing agent or copy superseded dependency-edge meanings from DL-466; DL-467 governs.
+- **Lifecycle:** ending, keeping a result, saving and deleting remain separate (DL-682). No implicit discard or erasure policy follows from closing an applet.
+- **Work home:** research-applet-offline-progress-2026-10-30; p-oai1 leads with r-oai2; orch confers before a new developer question. APPLET WAVE remains the programme home. This text is not implementation acceptance.
+- **Unblocks:** a checked local-progress storage contract for applets.
+- **Depends on:** [A1](#a1) runtime/source separation; [A4](#a4) reconnect design; [U1](#u1) applicable audit representation.
+- **Separate question:** valv's vault ([K2](#k2)) storage contract is not decided by an applet-progress ruling.
+- **Shapes:** [A4](#a4), [A5](#a5).
 
 <a id="a4"></a>
-### A4 · Applet sync
+### A4 · Applet progress synchronization
 
-- **In short:** What is asked: how does applet data stay the same on phone and Mac, when the phone saves offline?
-  - [A0](#a0)'s comparison uses this question (DL-682). Its fact table and changed-assumption test expose the choices; they do not approve owner split or another sync policy.
-  - Your requirement: a crossword-type applet works on the phone OFFLINE (card 6015ec56).
-  - Ruled: SQLite files do not merge (DL-301). A desktop applet may sync with the phone only in ways the phone's rules allow (DL-437 item 4).
-  - Example: you fill in half the crossword on a train with no link. Later the phone reconnects. What happens to those answers?
-  - If left alone: either offline saving breaks, or two copies can clash and lose answers.
-- **Words used:**
-  - *Foundation, Path, Person*: the three planning agents that argued each decision (also called debaters, designers or reviewers here). Foundation wants the fewest fixed rules, Path the shortest road to daily use; Person speaks for you, on Mac and phone.
-  - *sync*: Copying changes between phone and Mac so both have the same data.
-  - *owner split*: Each piece of data has one owner who may write it: the applet's files come from the Mac; data written on the phone belongs to the phone.
-  - *last writer wins*: When both sides changed the same thing, the later change silently replaces the other.
-  - *merge rule*: A declared rule for combining two changed copies; Hylla fails loudly when it cannot.
-- **Ruled:** "SQLite files do not merge" (DL-301).
-- **Options:** **a** owner split, the rule named in the manifest · **b** live only · **c** last writer wins · **d** each applet declares its merge rule.
-  - *Means (a, Rec):* One folder per user-marked offline applet, with packaged runtime assets and its own data, not development source or a corpus database. Owner split is a proposed applet conflict policy, not a second development-data authority. Offline answers reconcile with the desktop while the app is open and linked; after initial load only changes cross either way. Background sync defaults off; an opt-in needs platform support.
-  - *Costs (a):* Medium: two one-way syncs per applet folder.
-  - *Opens or blocks (a):* Offline crossword works with no conflicts by design. Because the rule is named in the manifest, a declared merge can be added later.
-  - *Means (b):* The phone can save applet data only while linked.
-  - *Costs (b):* Small.
-  - *Opens or blocks (b):* Breaks your offline crossword.
-  - *Means (c):* Both sides save; the later save replaces the earlier one.
-  - *Costs (c):* Medium: an offline queue and a history.
-  - *Opens or blocks (c):* Works offline, but a clash silently loses answers unless shown, which goes against fail-loud.
-  - *Means (d):* The applet's author writes how to combine two copies; a clash fails loudly and keeps both.
-  - *Costs (d):* Large: merge declarations plus an engine.
-  - *Opens or blocks (d):* Most flexible. The Rec leaves room for it later.
-- **Rec: a.** One folder per offline applet; owner split for its own data, named in the manifest, so a declared merge can come later. Applet assets and saves are part of the user's broader retention choices, not the only data allowed locally. Reconcile changes against host authority; background sync defaults off, with opt-in subject to platform support. The conflict policy remains a recommendation.
-  - *Why:* It is the only small option that lets the phone save offline with no chance of a silent clash, and it leaves the door open to declared merges. All three debaters agreed.
-- **Missing to decide:** The applet conflict policy: whether the Mac may also write data assigned to the phone. DL-635 requires retained data and change-only sync while open; background sync defaults off, with opt-in subject to platform support.
+- **Ruled (DL-749):** desktop and phone may change the same applet progress offline. Progress syncs on reconnection. A genuine conflict prompts the user to choose; nothing is silently overwritten. Affected settings reflect on the other device, with another confirmation where the checked design says one is needed.
+- **Scope:** synchronize applet-local activity progress, not hosted project-corpus data or development source. GDD, source/root-code and OpenUI UI changes need the connected host (DL-749). Offline board permissions remain separate: only Send queues; moves, edits, pins and archive need a connection (DL-649).
+- **Storage boundary:** SQLite files do not merge (DL-301). Design change exchange and conflict detection at the applet-state boundary; copying database files is not reconciliation.
+- **Settings boundary:** distinguish activity progress, declared applet preferences, device-local settings and host-owned settings (DL-362). Reflect only affected settings within their declared scope. Agent settings approval and reconnect confirmation are different contracts; neither implies a universal two-device handshake.
+- **Retention and connection:** retain required local data under per-device controls; exchange changes while open rather than reload everything. Background sync defaults off and any opt-in depends on platform support (DL-635). Files/photos remain opt-in. Provide actual per-applet retention choices when applets exist (DL-670). Retained host-query results have their own pinned read/invalidation contract under [A2](#a2).
+- **Correctness duties:** identify common revisions and competing changes; retain unresolved inputs; reject a stale choice when its inputs changed; make retries idempotent; survive disconnect/restart before and after a choice; and converge when another device reconnects. These duties are not runtime proof.
+- **Design debate:** compare meaningful applet-specific conflict units, compatible changes versus reset, continued activity while a conflict waits, and consequential settings effects that need confirmation. A declared merge cannot silently decide a genuine conflict. Neither generic field merging nor whole-save selection is assumed correct.
+- **Prototype:** [A0](#a0)'s three-form comparison precedes the applet design session (DL-682). Its single-writer assumption is illustrative, not policy; the comparison must honor both permitted writers under DL-749.
+- **Not compliant alternatives:** a universal owner-only writer rule, live-only saving, and silent last-writer-wins cannot replace DL-749's requirements.
+- **Work home:** research-applet-offline-progress-2026-10-30; p-oai1 and r-oai2 reconcile rulings, ledger and current code, then confer with orch. Ask only genuine surviving product decisions on one new card. No repeated offline-source or permitted-writers question.
 - **Card:** `6015ec56`.
-- **Unblocks:** Wave 6: applet sync between phone and Mac.
-- **Depends on:** [A2](#a2) — fresh pinned reads use the host. This box designs applet assets and saves, not all retained project data; retained-query scope and raw corpus replication remain unresolved.
+- **Unblocks:** checked applet reconnect, conflict and confirmation design before implementation.
+- **Depends on:** [A2](#a2) declared reads and retention; [A3](#a3) applet-local state; [A5](#a5) declared settings and runtime boundary.
 - **Shapes:** none
 
 <a id="a5"></a>

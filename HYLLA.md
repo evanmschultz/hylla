@@ -352,6 +352,9 @@ Workflow design is Claude Code's own best practice (DL-355, DL-368). What is our
 
 - **EVERY WORKFLOW AGENT RUNS ON OPUS 5.5, EXCEPT A SIMPLE READ-ONLY TASK (DL-392)**: Sonnet only for
   a lookup, a count, or one known file; when unsure, Opus; never haiku or luna. Set in the dispatch.
+  **This line governs Anthropic (`-an`) agents. EVERY AGENT'S WORKERS INHERIT ITS OWN MODEL FAMILY
+  (DL-743)**: an `-oai` or `-ki` agent's workers run on its session route with NO model override,
+  each reporting the model it ran on and never claiming another. Checks: DL-690 item 2, DL-743 item 2.
 - **WORK THAT CAN BE WRONG EXPENSIVELY GETS A VERIFY STAGE**: a separate agent mutates the guarded
   code and confirms the guard fires. Findings are claims; uncertain = "not proven".
 - **A BOUNDED PASS SAYS WHAT IT DROPPED.**
@@ -363,7 +366,8 @@ Workflow design is Claude Code's own best practice (DL-355, DL-368). What is our
 - **A mutating agent works in its own lane and build dir** — never the live tree or another's lane.
 - **LANES POOL FREELY; HEAVY RUNS GO THROUGH THE ONE LOAD-AWARE QUEUE (DL-704, amending DL-431 and
   DL-600).** Builds, tests, real-app, simulator and e2e runs wait their turn in `lanes.py run`; its
-  threshold and admission are declared data. A front-end-only lane runs no cargo tests, after a check
+  threshold and admission are declared data. **The load limit is 108 (DL-747, amending DL-745)**;
+  72 only once every load fix has landed and load is still the limit. A front-end-only lane runs no cargo tests, after a check
   that no Rust file changed, and still proves itself on the real app and a simulator, seen.
 - **UNTIL MVP, SPEED FIRST (DL-436).** Each lane brings **every package it touches, whole,** up to
   DL-435 (DL-566); its independent check refuses a lane that leaves a stand-in for Hylla's own code
