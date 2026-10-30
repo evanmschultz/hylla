@@ -5951,7 +5951,6 @@ mod tests {
                     IngestRunOptions {
                         cancel: &cancel,
                         concurrency: 1,
-                        allow_dirty: false,
                         publication_mapping: None,
                         operation_identity: None,
                     },
@@ -7019,16 +7018,43 @@ while True:
         let pool = crate::LspSessionPool::new();
         let storage = vector_store(crate::testing::dimension()).await;
         let (blobs, _bd) = blob_store();
-        let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blobs)
+        let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(declared)
             .with_session_pool(pool.clone());
         let artifact = ArtifactRef::new("fixture/warm-missing", "main").expect("artifact");
+        std::fs::write(
+            root.join("lib.rs"),
+            format!("{LOADING_LIB}\n// uncommitted\n"),
+        )
+        .expect("dirty included file");
+        let refused = pipeline
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect_err("included dirt refuses before a server starts");
+        assert!(
+            matches!(&refused, IngestError::DirtyTree { repo, paths }
+                if repo == &root && paths == &["lib.rs"]),
+            "{refused:?}"
+        );
+        assert!(pool.spawned().is_empty());
+        assert!(pool.warm().is_empty());
+        assert_untouched(&storage, &artifact).await;
+
+        std::fs::write(root.join("lib.rs"), LOADING_LIB).expect("restore committed bytes");
+        assert_eq!(
+            crate::git::dirty_paths(&root).expect("clean control"),
+            Vec::<String>::new()
+        );
         let result = pipeline
-            .ingest_allow_dirty(&root, artifact, Snapshot::committed(1).unwrap(), true)
+            .ingest(&root, artifact, Snapshot::committed(1).unwrap())
             .await;
-        let error = result.expect_err("server refuses");
+        let error = result.expect_err("clean tree reaches the server refusal");
+        assert!(
+            matches!(&error, IngestError::CallEdges(_)),
+            "the clean control must reach the calls phase: {error:?}"
+        );
         assert_eq!(error.missing_server_executable().is_some(), missing);
         let spawned = pool.spawned();
         let held = pool.warm();
