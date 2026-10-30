@@ -5820,14 +5820,14 @@ impl HyllaServer {
             Some(settings) => settings
                 .board_names()
                 .await
-                .map_err(|source| CardToolError::settings(TOOL, source))?
+                .map_err(|source| CardToolError::settings(TOOL, READING_NAMES, source))?
                 .all_names_of(channel.author().as_str()),
             None => vec![channel.author().as_str().to_owned()],
         };
         let private = match &self.settings {
             Some(settings) => hylla_work::board_columns(settings)
                 .await
-                .map_err(|source| CardToolError::settings(TOOL, source))?
+                .map_err(|source| CardToolError::settings(TOOL, READING_COLUMNS, source))?
                 .private(),
             None => Default::default(),
         };
