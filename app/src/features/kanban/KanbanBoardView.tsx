@@ -16,7 +16,7 @@ import type {
   KanbanTag,
 } from "@/lib/hylla";
 import { cn } from "@/lib/utils";
-import { PinIcon } from "@hugeicons/core-free-icons";
+import PinIcon from "@hugeicons/core-free-icons/PinIcon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   Fragment,

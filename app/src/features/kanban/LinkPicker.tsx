@@ -29,11 +29,9 @@ import type {
   LinkRequest,
   LinkRequestTarget,
 } from "@/lib/hylla";
-import {
-  Comment01Icon,
-  File01Icon,
-  Note01Icon,
-} from "@hugeicons/core-free-icons";
+import Comment01Icon from "@hugeicons/core-free-icons/Comment01Icon";
+import File01Icon from "@hugeicons/core-free-icons/File01Icon";
+import Note01Icon from "@hugeicons/core-free-icons/Note01Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type Dispatch,

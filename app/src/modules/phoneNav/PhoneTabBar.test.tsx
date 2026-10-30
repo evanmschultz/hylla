@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { Note01Icon } from "@hugeicons/core-free-icons";
+import Note01Icon from "@hugeicons/core-free-icons/Note01Icon";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PHONE_BARS, type PhoneBarItem } from "./bar";

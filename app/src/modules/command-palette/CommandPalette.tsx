@@ -17,13 +17,11 @@ import {
   type ShortcutId,
 } from "@/modules/shortcuts";
 import { listBuiltinThemes, useTheme } from "@/modules/theme";
-import {
-  AlertCircleIcon,
-  ArrowTurnBackwardIcon,
-  CommandIcon,
-  TerminalIcon,
-  Tick02Icon,
-} from "@hugeicons/core-free-icons";
+import AlertCircleIcon from "@hugeicons/core-free-icons/AlertCircleIcon";
+import ArrowTurnBackwardIcon from "@hugeicons/core-free-icons/ArrowTurnBackwardIcon";
+import CommandIcon from "@hugeicons/core-free-icons/CommandIcon";
+import TerminalIcon from "@hugeicons/core-free-icons/TerminalIcon";
+import Tick02Icon from "@hugeicons/core-free-icons/Tick02Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { COMMAND_GROUPS } from "./commands";

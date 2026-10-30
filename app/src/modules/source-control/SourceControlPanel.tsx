@@ -52,22 +52,20 @@ import {
   COMPACT_ITEM,
 } from "@/modules/explorer/lib/menuItemClass";
 import { joinPath } from "@/modules/explorer/lib/useFileTree";
-import {
-  AiContentGenerator02Icon,
-  Alert02Icon,
-  ArrowDown01Icon,
-  ArrowRight01Icon,
-  ArrowUp01Icon,
-  CheckmarkCircle01Icon,
-  Download01Icon,
-  Folder01Icon,
-  FolderCloudIcon,
-  FolderGitTwoIcon,
-  GitBranchIcon,
-  Refresh01Icon,
-  RemoveSquareIcon,
-  Tick02Icon,
-} from "@hugeicons/core-free-icons";
+import AiContentGenerator02Icon from "@hugeicons/core-free-icons/AiContentGenerator02Icon";
+import Alert02Icon from "@hugeicons/core-free-icons/Alert02Icon";
+import ArrowDown01Icon from "@hugeicons/core-free-icons/ArrowDown01Icon";
+import ArrowRight01Icon from "@hugeicons/core-free-icons/ArrowRight01Icon";
+import ArrowUp01Icon from "@hugeicons/core-free-icons/ArrowUp01Icon";
+import CheckmarkCircle01Icon from "@hugeicons/core-free-icons/CheckmarkCircle01Icon";
+import Download01Icon from "@hugeicons/core-free-icons/Download01Icon";
+import Folder01Icon from "@hugeicons/core-free-icons/Folder01Icon";
+import FolderCloudIcon from "@hugeicons/core-free-icons/FolderCloudIcon";
+import FolderGitTwoIcon from "@hugeicons/core-free-icons/FolderGitTwoIcon";
+import GitBranchIcon from "@hugeicons/core-free-icons/GitBranchIcon";
+import Refresh01Icon from "@hugeicons/core-free-icons/Refresh01Icon";
+import RemoveSquareIcon from "@hugeicons/core-free-icons/RemoveSquareIcon";
+import Tick02Icon from "@hugeicons/core-free-icons/Tick02Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { invoke } from "@tauri-apps/api/core";

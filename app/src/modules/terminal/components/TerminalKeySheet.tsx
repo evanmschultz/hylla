@@ -10,11 +10,9 @@ import {
 } from "@/components/ui/sheet";
 import { labelInName } from "@/lib/labelInName";
 import { cn } from "@/lib/utils";
-import {
-  ArrowDown01Icon,
-  ArrowRightToLineIcon,
-  ArrowUp01Icon,
-} from "@hugeicons/core-free-icons";
+import ArrowDown01Icon from "@hugeicons/core-free-icons/ArrowDown01Icon";
+import ArrowRightToLineIcon from "@hugeicons/core-free-icons/ArrowRightToLineIcon";
+import ArrowUp01Icon from "@hugeicons/core-free-icons/ArrowUp01Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ComponentProps,

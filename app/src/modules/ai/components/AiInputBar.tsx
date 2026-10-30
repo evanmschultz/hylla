@@ -1,5 +1,5 @@
 import { Button } from "@/components/ui/button";
-import { Key01Icon } from "@hugeicons/core-free-icons";
+import Key01Icon from "@hugeicons/core-free-icons/Key01Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 
 export function AiInputBarConnect({ onAdd }: { onAdd: () => void }) {

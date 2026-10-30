@@ -47,19 +47,17 @@ import { applyMark, type MarkdownMark } from "@/modules/markdown/markdownMarks";
 import { PHONE_TAB_BAR } from "@/modules/phoneNav/PhoneTabBar";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { useTap } from "@/modules/terminal/lib/useTap";
-import {
-  ArrowDown01Icon,
-  Cancel01Icon,
-  CheckListIcon,
-  HeadingIcon,
-  LeftToRightListBulletIcon,
-  Link01Icon,
-  QuoteDownIcon,
-  SourceCodeIcon,
-  TextBoldIcon,
-  TextItalicIcon,
-  UserAdd01Icon,
-} from "@hugeicons/core-free-icons";
+import ArrowDown01Icon from "@hugeicons/core-free-icons/ArrowDown01Icon";
+import Cancel01Icon from "@hugeicons/core-free-icons/Cancel01Icon";
+import CheckListIcon from "@hugeicons/core-free-icons/CheckListIcon";
+import HeadingIcon from "@hugeicons/core-free-icons/HeadingIcon";
+import LeftToRightListBulletIcon from "@hugeicons/core-free-icons/LeftToRightListBulletIcon";
+import Link01Icon from "@hugeicons/core-free-icons/Link01Icon";
+import QuoteDownIcon from "@hugeicons/core-free-icons/QuoteDownIcon";
+import SourceCodeIcon from "@hugeicons/core-free-icons/SourceCodeIcon";
+import TextBoldIcon from "@hugeicons/core-free-icons/TextBoldIcon";
+import TextItalicIcon from "@hugeicons/core-free-icons/TextItalicIcon";
+import UserAdd01Icon from "@hugeicons/core-free-icons/UserAdd01Icon";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import {
   type ComponentProps,

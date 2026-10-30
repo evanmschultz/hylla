@@ -41,12 +41,10 @@ import {
 import { TickToggle } from "@/components/ui/tick-toggle";
 import type { BoardSearchMode, KanbanColumn } from "@/lib/hylla";
 import type { PlainWords } from "@/lib/hylla/boardSearchWords";
-import {
-  Cancel01Icon,
-  FilterHorizontalIcon,
-  Search01Icon,
-  Sorting05Icon,
-} from "@hugeicons/core-free-icons";
+import Cancel01Icon from "@hugeicons/core-free-icons/Cancel01Icon";
+import FilterHorizontalIcon from "@hugeicons/core-free-icons/FilterHorizontalIcon";
+import Search01Icon from "@hugeicons/core-free-icons/Search01Icon";
+import Sorting05Icon from "@hugeicons/core-free-icons/Sorting05Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ReactElement,

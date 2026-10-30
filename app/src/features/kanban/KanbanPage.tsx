@@ -58,11 +58,9 @@ import {
   dropOpenedQuestions,
 } from "@/modules/notices/bell";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
-import {
-  Add01Icon,
-  LayoutTwoColumnIcon,
-  Search01Icon,
-} from "@hugeicons/core-free-icons";
+import Add01Icon from "@hugeicons/core-free-icons/Add01Icon";
+import LayoutTwoColumnIcon from "@hugeicons/core-free-icons/LayoutTwoColumnIcon";
+import Search01Icon from "@hugeicons/core-free-icons/Search01Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ReactElement,

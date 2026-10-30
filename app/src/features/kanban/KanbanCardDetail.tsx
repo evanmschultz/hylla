@@ -102,20 +102,18 @@ import type { HeadingLevel } from "@/modules/markdown/MarkdownText";
 import { plainWords } from "@/modules/markdown/plainWords";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { useTap } from "@/modules/terminal/lib/useTap";
-import {
-  Archive02Icon,
-  Cancel01Icon,
-  Delete02Icon,
-  HierarchySquare02Icon,
-  MoreHorizontalIcon,
-  MoveLeftIcon,
-  MoveRightIcon,
-  MoveToIcon,
-  PinIcon,
-  PinOffIcon,
-  Tick02Icon,
-  Unlink02Icon,
-} from "@hugeicons/core-free-icons";
+import Archive02Icon from "@hugeicons/core-free-icons/Archive02Icon";
+import Cancel01Icon from "@hugeicons/core-free-icons/Cancel01Icon";
+import Delete02Icon from "@hugeicons/core-free-icons/Delete02Icon";
+import HierarchySquare02Icon from "@hugeicons/core-free-icons/HierarchySquare02Icon";
+import MoreHorizontalIcon from "@hugeicons/core-free-icons/MoreHorizontalIcon";
+import MoveLeftIcon from "@hugeicons/core-free-icons/MoveLeftIcon";
+import MoveRightIcon from "@hugeicons/core-free-icons/MoveRightIcon";
+import MoveToIcon from "@hugeicons/core-free-icons/MoveToIcon";
+import PinIcon from "@hugeicons/core-free-icons/PinIcon";
+import PinOffIcon from "@hugeicons/core-free-icons/PinOffIcon";
+import Tick02Icon from "@hugeicons/core-free-icons/Tick02Icon";
+import Unlink02Icon from "@hugeicons/core-free-icons/Unlink02Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type MouseEvent,

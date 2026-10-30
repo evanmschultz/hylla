@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
-import { TextBoldIcon } from "@hugeicons/core-free-icons";
+import TextBoldIcon from "@hugeicons/core-free-icons/TextBoldIcon";
 import {
   act,
   cleanup,

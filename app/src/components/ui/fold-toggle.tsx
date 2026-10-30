@@ -14,7 +14,8 @@ import { Button } from "@/components/ui/button";
 import { labelFirst } from "@/lib/labelInName";
 import { cn } from "@/lib/utils";
 import { useTap } from "@/modules/terminal/lib/useTap";
-import { ArrowDown01Icon, ArrowUp01Icon } from "@hugeicons/core-free-icons";
+import ArrowDown01Icon from "@hugeicons/core-free-icons/ArrowDown01Icon";
+import ArrowUp01Icon from "@hugeicons/core-free-icons/ArrowUp01Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { ComponentProps, ReactElement } from "react";
 

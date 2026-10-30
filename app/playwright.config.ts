@@ -210,6 +210,11 @@ const mintedRunId = process.env.HYLLA_E2E_RUN_ID === undefined;
 process.env.HYLLA_E2E_RUN_ID = runId;
 
 const runDir = path.join(runsRoot, runId);
+const pageServerRunnerPid = process.pid;
+process.env.XTASK_E2E_PAGE_SERVER_FAILURE ??= path.join(
+  runDir,
+  "page-server-failure.json",
+);
 
 /**
  * The one folder the devserver treats as open, as the desktop treats a folder
@@ -476,13 +481,15 @@ export default defineConfig({
       reuseExistingServer,
     },
     {
-      command: `pnpm dev --port ${VITE_PORT} --strictPort`,
+      command: `${JSON.stringify(process.execPath)} tests/page-server.mjs ${JSON.stringify(process.execPath)} node_modules/vite/bin/vite.js --port ${VITE_PORT} --strictPort`,
+      name: "page-server",
       stdout: "pipe",
       url: `http://localhost:${VITE_PORT}`,
       // The browser's backend URL is baked at dev-server start, so it is
       // declared HERE rather than left to the compiled default — otherwise an
       // offset run serves a frontend pointing at the pinned devserver.
       env: {
+        XTASK_E2E_RUNNER_PID: String(pageServerRunnerPid),
         HYLLA_VITE_PORT: String(VITE_PORT),
         VITE_HYLLA_FE_API_URL: `http://${DEVSERVER_ADDR}`,
       },
@@ -509,7 +516,7 @@ export default defineConfig({
     ].map(([width, height]) => ({
       name: `webkit-${width}x${height}`,
       testMatch:
-        /(board-answer-header|board-nesting|board-link-view|board-finder-narrow|board-search-dock|board-settings-request|board-columns-focus|board-way-back|resize-loop|board-card-actions|board-card-load-error|board-fold-keys|board-card-in-place|board-send-once|board-card-markdown|board-new-attachment|board-sort-filter|board-typed-line|console-errors|listen-refused|board-long-question|phone-compose|phone-files|phone-keyboard-bar|phone-keyboard-typing|phone-link-picker|phone-nav|phone-select-copy|phone-board-hold|phone-status-strip|phone-terminal-cover|phone-terminal-drag|phone-terminal-edit|phone-terminal-keys|phone-terminal-select|phone-terminal-typing|settings-search|status-bar-path|terminal-cover-focus|zoom)\.spec\.ts$/,
+        /(board-answer-header|board-nesting|board-link-view|board-finder-narrow|board-search-dock|board-settings-request|board-columns-focus|board-way-back|resize-loop|board-card-actions|board-card-load-error|board-fold-keys|board-card-in-place|board-send-once|board-card-markdown|board-new-attachment|board-sort-filter|board-typed-line|console-errors|listen-refused|board-long-question|phone-compose|phone-files|phone-keyboard-bar|phone-keyboard-typing|phone-link-picker|phone-nav|phone-select-copy|phone-board-hold|phone-status-strip|phone-terminal-cover|phone-terminal-drag|phone-terminal-edit|phone-terminal-keys|phone-terminal-select|phone-terminal-typing|settings-search|status-bar-path|terminal-cover-focus|icon-imports|zoom)\.spec\.ts$/,
       use: {
         ...devices["Desktop Safari"],
         viewport: { width, height },

@@ -1,10 +1,8 @@
 import type { FeatureKind } from "@/modules/tabs/lib/useTabs";
-import {
-  ComputerTerminal02Icon,
-  HierarchyCircle01Icon,
-  KanbanIcon,
-  SidebarLeftIcon,
-} from "@hugeicons/core-free-icons";
+import ComputerTerminal02Icon from "@hugeicons/core-free-icons/ComputerTerminal02Icon";
+import HierarchyCircle01Icon from "@hugeicons/core-free-icons/HierarchyCircle01Icon";
+import KanbanIcon from "@hugeicons/core-free-icons/KanbanIcon";
+import SidebarLeftIcon from "@hugeicons/core-free-icons/SidebarLeftIcon";
 import type { IconSvgElement } from "@hugeicons/react";
 
 /** What a tap on a bar item asks the app for. */

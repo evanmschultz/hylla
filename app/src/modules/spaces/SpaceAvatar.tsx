@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils";
-import { Layers01Icon } from "@hugeicons/core-free-icons";
+import Layers01Icon from "@hugeicons/core-free-icons/Layers01Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { accentFor, spaceInitial } from "./lib/spaceColor";
 import type { SpaceMeta } from "./lib/store";

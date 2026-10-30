@@ -300,7 +300,15 @@ export default defineConfig(
       : {
           // Browser fixtures import this outside the HTML entry graph, so their
           // mocks dependency must be known before they mount.
-          optimizeDeps: { include: ["@tauri-apps/api/mocks"] },
+          optimizeDeps: {
+            entries: [
+              "index.html",
+              "settings.html",
+              "kanban.html",
+              "graph.html",
+            ],
+            include: ["@tauri-apps/api/mocks"],
+          },
         }),
     resolve: {
       alias: {

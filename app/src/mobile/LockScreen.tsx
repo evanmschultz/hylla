@@ -4,7 +4,7 @@ import {
   computerWord,
   useKnownDesktopName,
 } from "@/modules/terminal/lib/desktopName";
-import { LockIcon } from "@hugeicons/core-free-icons";
+import LockIcon from "@hugeicons/core-free-icons/LockIcon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type * as React from "react";
 

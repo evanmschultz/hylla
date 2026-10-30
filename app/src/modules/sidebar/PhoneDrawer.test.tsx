@@ -1,10 +1,8 @@
 // @vitest-environment jsdom
-import {
-  FolderTreeIcon,
-  HierarchyCircle01Icon,
-  KanbanIcon,
-  Note01Icon,
-} from "@hugeicons/core-free-icons";
+import FolderTreeIcon from "@hugeicons/core-free-icons/FolderTreeIcon";
+import HierarchyCircle01Icon from "@hugeicons/core-free-icons/HierarchyCircle01Icon";
+import KanbanIcon from "@hugeicons/core-free-icons/KanbanIcon";
+import Note01Icon from "@hugeicons/core-free-icons/Note01Icon";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { type ComponentProps, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";

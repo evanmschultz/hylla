@@ -11,7 +11,8 @@ import type {
   SidebarPanelContext,
 } from "@/modules/sidebar/panels";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
-import { FolderGitTwoIcon, FolderTreeIcon } from "@hugeicons/core-free-icons";
+import FolderGitTwoIcon from "@hugeicons/core-free-icons/FolderGitTwoIcon";
+import FolderTreeIcon from "@hugeicons/core-free-icons/FolderTreeIcon";
 import {
   act,
   cleanup,

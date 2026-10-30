@@ -1,5 +1,6 @@
 import { cn } from "@/lib/utils";
-import { CodeIcon, ViewIcon } from "@hugeicons/core-free-icons";
+import CodeIcon from "@hugeicons/core-free-icons/CodeIcon";
+import ViewIcon from "@hugeicons/core-free-icons/ViewIcon";
 import { HugeiconsIcon } from "@hugeicons/react";
 
 type Mode = "rendered" | "raw";

@@ -31,11 +31,9 @@ import { BELOW_EVERY_SCREEN, goBack, useBack } from "@/lib/back";
 import { cn } from "@/lib/utils";
 import { trackFileSwipe } from "@/mobile/fileSwipe";
 import { trackTap } from "@/mobile/tapToggle";
-import {
-  ArrowLeft01Icon,
-  ArrowRight01Icon,
-  Search01Icon,
-} from "@hugeicons/core-free-icons";
+import ArrowLeft01Icon from "@hugeicons/core-free-icons/ArrowLeft01Icon";
+import ArrowRight01Icon from "@hugeicons/core-free-icons/ArrowRight01Icon";
+import Search01Icon from "@hugeicons/core-free-icons/Search01Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type CSSProperties,

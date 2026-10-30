@@ -9,7 +9,8 @@ import { LspStatusPill } from "@/modules/lsp";
 import { DiagnosticsBadge } from "@/modules/statusbar/DiagnosticsBadge";
 import { WorkspaceEnvSelector } from "@/modules/statusbar/WorkspaceEnvSelector";
 import type { WorkspaceEnv } from "@/modules/workspace";
-import { CommandIcon, Settings01Icon } from "@hugeicons/core-free-icons";
+import CommandIcon from "@hugeicons/core-free-icons/CommandIcon";
+import Settings01Icon from "@hugeicons/core-free-icons/Settings01Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { ReactNode } from "react";
 

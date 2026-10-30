@@ -1,8 +1,6 @@
-import {
-  CodeIcon,
-  HashtagIcon,
-  TerminalIcon,
-} from "@hugeicons/core-free-icons";
+import CodeIcon from "@hugeicons/core-free-icons/CodeIcon";
+import HashtagIcon from "@hugeicons/core-free-icons/HashtagIcon";
+import TerminalIcon from "@hugeicons/core-free-icons/TerminalIcon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { ReactNode } from "react";
 import type { FileAttachment } from "../lib/composer";

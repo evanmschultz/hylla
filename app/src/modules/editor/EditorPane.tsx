@@ -21,7 +21,9 @@ import {
 } from "@codemirror/search";
 import { Compartment, EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap, type ViewUpdate } from "@codemirror/view";
-import { FloppyDiskIcon, RedoIcon, UndoIcon } from "@hugeicons/core-free-icons";
+import FloppyDiskIcon from "@hugeicons/core-free-icons/FloppyDiskIcon";
+import RedoIcon from "@hugeicons/core-free-icons/RedoIcon";
+import UndoIcon from "@hugeicons/core-free-icons/UndoIcon";
 import { vim } from "@replit/codemirror-vim";
 import CodeMirror, { type ReactCodeMirrorRef } from "@uiw/react-codemirror";
 import {

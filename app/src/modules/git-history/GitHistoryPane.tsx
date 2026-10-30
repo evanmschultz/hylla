@@ -14,11 +14,9 @@ import {
 } from "@/modules/ai/lib/native";
 import { fileIconUrl, useIconMode } from "@/modules/explorer/lib/iconResolver";
 import { useWorkspaceEnvStore, workspaceScopeKey } from "@/modules/workspace";
-import {
-  Copy01Icon,
-  File02Icon,
-  LinkSquare02Icon,
-} from "@hugeicons/core-free-icons";
+import Copy01Icon from "@hugeicons/core-free-icons/Copy01Icon";
+import File02Icon from "@hugeicons/core-free-icons/File02Icon";
+import LinkSquare02Icon from "@hugeicons/core-free-icons/LinkSquare02Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { openUrl } from "@tauri-apps/plugin-opener";
