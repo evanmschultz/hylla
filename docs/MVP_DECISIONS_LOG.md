@@ -21321,3 +21321,16 @@ once, or in any form other than the one named.
 
 Broken if: a heavy run waits on load with no recorded load failure behind it; a load limit returns
 with no ruling.
+
+## DL-747 · THE QUEUE'S LOAD LIMIT IS 108; 72 ONLY AFTER EVERY LOAD FIX LANDS (dev-ruled 2026-10-29 on card q-load-limit-back, amending DL-745 item 1; DL-746 is reserved for the navigation ruling)
+
+1. **Load blocking is back, at a declared limit of 108** (load5), with 12 slots. A real load
+   problem returned (load 60-97 from work the queue did not count), so DL-745 item 2's condition is
+   met. The limit is never lowered blindly.
+2. **The limit drops to 72 only when every fix on card load-fixes-2026-10-30 has landed and load
+   is still what limits work**, measured before and after.
+3. The fix is to bring unqueued load under the queue (seed refresh, constitution install, graph
+   builds, git hooks, test runners using every core), not to lower the limit.
+
+Broken if: the limit is lowered with load fixes still unlanded; a load fix lands with no before and
+after measurement.
