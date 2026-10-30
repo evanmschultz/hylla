@@ -478,8 +478,8 @@ try:
         logged = fh.read()
 except OSError as e:
     logged = str(e)
-if "released" not in logged or "could not record" not in logged:
-    fail(f"the hook's log does not say what it released and what it failed: {logged!r}")
+if "release started" not in logged or "could not record" not in logged:
+    fail(f"the hook's log does not say what release it started and what it failed: {logged!r}")
 
 for f in failures:
     print("FAIL", f)
