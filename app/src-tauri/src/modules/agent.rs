@@ -63,7 +63,7 @@ const AGENTS: &[AgentSpec] = &[
 pub(crate) const MARKER: &str = "notify;Hylla;";
 /// Set in every shell this app spawns; a hook outside one stays silent.
 pub(crate) const TERMINAL_ENV: &str = "HYLLA_TERMINAL";
-/// argv[1] of the Windows hook helper.
+/// `argv[1]` of the Windows hook helper.
 pub(crate) const NOTIFY_ARG: &str = "__hylla_notify";
 
 /// Forms an older build installed under the forked name. Still recognised so

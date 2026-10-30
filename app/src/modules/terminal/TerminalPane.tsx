@@ -205,6 +205,37 @@ export const TerminalPane = memo(
       });
     }, [leafId, visible, touch]);
 
+    useEffect(() => {
+      const surface = surfaceRef.current;
+      if (!surface || !visible) return;
+      let pendingRows = 0;
+      const wheel = (event: WheelEvent) => {
+        if (!(event.target instanceof Element)) return;
+        if (!event.target.closest('[data-testid="terminal-owner-blur"]'))
+          return;
+        const term = getLiveSlotForLeaf(leafId)?.term;
+        if (!term) return;
+        event.preventDefault();
+        // Reading under a cover must never send mouse reports or arrow keys
+        // to the program that the other device controls.
+        if (term.buffer.active.type !== "normal") return;
+        const rowHeight = drawnRowHeight(term);
+        if (!(rowHeight > 0) || !Number.isFinite(rowHeight)) return;
+        const rows =
+          event.deltaMode === WheelEvent.DOM_DELTA_LINE
+            ? event.deltaY
+            : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+              ? event.deltaY * term.rows
+              : event.deltaY / rowHeight;
+        pendingRows += rows;
+        const whole = Math.trunc(pendingRows);
+        pendingRows -= whole;
+        if (whole !== 0) term.scrollLines(whole);
+      };
+      surface.addEventListener("wheel", wheel, { passive: false });
+      return () => surface.removeEventListener("wheel", wheel);
+    }, [leafId, visible]);
+
     const session = useTerminalSession({
       leafId,
       container: containerRef,
@@ -255,6 +286,7 @@ export const TerminalPane = memo(
               ref={containerRef}
               className="absolute inset-0 z-0"
               style={ended ? NO_SHELL_GRID : undefined}
+              inert={ended}
               onMouseDown={(e) => {
                 downYRef.current = e.clientY;
               }}
@@ -326,6 +358,7 @@ export const TerminalPane = memo(
               ref={containerRef}
               className="w-full"
               style={{ height: HELD_GRID_HEIGHT }}
+              inert={ended}
             />
           </div>
           {/* Who has control is said only of a live screen: one that is not
@@ -372,6 +405,7 @@ export const TerminalPane = memo(
               ref={containerRef}
               className="w-full"
               style={{ height: HELD_GRID_HEIGHT }}
+              inert={ended}
             />
           </div>
         ) : (
@@ -381,6 +415,11 @@ export const TerminalPane = memo(
               ref={containerRef}
               className="h-full w-full"
               style={ended ? NO_SHELL_GRID : undefined}
+              // Under a cover the grid's own input is out of reach: the
+              // terminal keeps Tab, so a keyboard would never leave it for
+              // the cover's way on, and a screen reader would find an input
+              // nobody sees.
+              inert={ended}
             />
           </TerminalClipboardMenu>
         )}

@@ -72,10 +72,11 @@ def case(fn):
     return fn
 
 
-def click(*argv):
-    """(exit code, stdout, stderr) of the real CLI."""
+def click(*argv, timeout=120):
+    """(exit code, stdout, stderr) of the real CLI. One that does not end is its own hang, a
+    plain failure."""
     p = subprocess.run([sys.executable, "-B", LANES, "click", *argv],
-                       capture_output=True, text=True, timeout=120)
+                       capture_output=True, text=True, timeout=timeout)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -100,22 +101,48 @@ def page(port, script, *args):
         dt.wd(port, "DELETE", f"/session/{sid}")
 
 
-def until(what, check, wait_s=dt.REAL_WAIT_S):
+def until(what, check, wait_s=dt.REAL_WAIT_S, slow=False):
+    """Until `check` holds. `slow` marks a wait on the machine being slow (the page drawn), the
+    one kind the gate may re-run; any other is what the case proves."""
     deadline = time.monotonic() + wait_s
     while True:
         got = check()
         if got:
             return got
         if time.monotonic() > deadline:
-            raise AssertionError(f"{what}: not within {wait_s}s")
+            raise (lanetest.BoundExpired if slow else AssertionError)(
+                f"{what}: not within {wait_s}s")
         time.sleep(0.25)
+
+
+@case
+def only_a_wait_on_a_slow_machine_is_a_deadline():
+    """The page being drawn is the machine's speed, so its wait is the gate's to re-run; a menu
+    that does not open or shut, and a click that does not end, are what the cases prove, so
+    each is a plain failure."""
+    for slow, want in ((False, AssertionError), (True, lanetest.BoundExpired)):
+        got = None
+        try:
+            until("probe", lambda: False, 0, slow=slow)
+        except Exception as e:  # noqa: BLE001 - the type is what is checked
+            got = e
+        if type(got) is not want:
+            fail(f"until(slow={slow}) raised {got!r}, not {want.__name__}")
+    try:
+        click("x", NEW_TAB, timeout=0.001)
+    except lanetest.BoundExpired as e:
+        fail(f"a click that did not end is a deadline: {e}")
+    except subprocess.TimeoutExpired:
+        pass
+    else:
+        fail("control: lanes.py click ended within 1 ms")
 
 
 def drawn(port):
     """Until New tab is on screen: the page answers before the app has drawn it."""
     until("the tab bar's New tab", lambda: page(
         port, "const b = document.querySelector(arguments[0]);"
-              "return b !== null && b.getBoundingClientRect().width > 0;", NEW_TAB))
+              "return b !== null && b.getBoundingClientRect().width > 0;", NEW_TAB), slow=True)
 
 
 def quiet_after(port, label):
@@ -162,10 +189,8 @@ def clicks_the_one_match_on_the_jobs_own_app_as_the_os_does_where_webdriver_does
         if not seen or seen[0] != OS_PRESS or not all(s.endswith(":os") for s in seen):
             fail(f"click on x's own app: New tab got {seen}, not the OS's press first and "
                  "nothing script-made")
-        try:
-            until("the menu open after click", lambda: page(port, MENU_OPEN), MENU_WAIT_S)
-        except AssertionError as e:
-            fail(f"click on x's own app: {e}")
+        until("click on x's own app: the menu open after click", lambda: page(port, MENU_OPEN),
+              MENU_WAIT_S)
 
 
 @case
@@ -308,23 +333,12 @@ def record_refuses_a_port_that_is_not_one():
 
 def main():
     global REAL
-    only = [n for n in os.environ.get(CASES_VAR, "").split(",") if n]
-    unknown = sorted(set(only) - {fn.__name__ for fn in ran})
-    if unknown:
-        print(f"no case {unknown} in this suite ({CASES_VAR})")
-        return 1
-    selected = [fn for fn in ran if not only or fn.__name__ in only]
+    ended = []
     with dt.real_desktops() as REAL:
-        for fn in selected:
-            try:
-                fn()
-            except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
-                fail(f"{fn.__name__} crashed: {type(e).__name__}: {e}")
+        ended = lanetest.run_cases(ran, failures, CASES_VAR)
+    # What the real tier's build and release add is no case's (lanetest.finish_cases).
     failures.extend(dt.failures)
-    for f in failures:
-        print(f)
-    print(f"lanes_click: {len(selected)} case(s), {len(failures)} failure(s)")
-    return 1 if failures or not selected else 0
+    return lanetest.finish_cases("lanes_click", CASES_VAR, ended, failures)
 
 
 if __name__ == "__main__":

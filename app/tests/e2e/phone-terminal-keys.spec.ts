@@ -208,7 +208,20 @@ for (const zoom of [1, 1.5, 1.55]) {
         body: JSON.stringify(scan.violations, null, 2),
         contentType: "application/json",
       });
-      expect(scan.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
+      // Hosted CI keeps no attachment, so the failure itself names each
+      // element and the colours axe read: a scan inside the sheet's fade
+      // flags every label at once, a real defect one element.
+      expect(
+        scan.violations.map((v) => `${v.id}: ${v.help}`),
+        scan.violations
+          .flatMap((v) =>
+            v.nodes.map(
+              (n) =>
+                `${n.target.join(" ")}: ${n.failureSummary ?? "axe gave no summary"}`,
+            ),
+          )
+          .join("\n"),
+      ).toEqual([]);
 
       // A sheet that rises from the screen's edge reads as one by its rounded
       // top corners (`Sheet`); its bottom edge is the screen's, and square.
@@ -669,6 +682,59 @@ for (const zoom of [1, 1.5, 1.55]) {
     });
   });
 }
+
+/**
+ * A loaded phone draws the sheet a frame after the press, so its enter
+ * animation does not exist when the press returns. The scan still judges the
+ * sheet at rest: one taken inside the fade reads every label too faint.
+ */
+test("a sheet that opens a frame late is scanned at rest", async ({
+  page,
+}, info) => {
+  oneProjectPerEngine(info);
+  await phonePage(page, 1);
+  await page.addScriptTag({
+    type: "module",
+    content:
+      'import { mountTerminalKeys } from "/tests/e2e/mount/terminalKeys.tsx"; mountTerminalKeys(true, true);',
+  });
+  const keys = page.getByRole("button", { name: "Keys" });
+  await expect(keys).toBeVisible({ timeout: 30_000 });
+  await page.evaluate(() => document.fonts.ready);
+  // The enter drawn long, as on a loaded host, so a scan that does not wait
+  // for it lands inside it rather than after it.
+  await page.addStyleTag({
+    content:
+      "[data-terminal-keys-sheet][data-state=open]{animation-duration:2s!important}",
+  });
+  // No pointer: a hover or press transition on the button would be waited
+  // for, and give the sheet time to start its own. Control: the press
+  // returned before the sheet was drawn.
+  expect(
+    await keys.evaluate((el) => {
+      (el as HTMLElement).click();
+      return document.querySelector("[data-terminal-keys-sheet]") !== null;
+    }),
+    "sheet drawn when the press returned",
+  ).toBe(false);
+  const scan = await new AxeBuilder({ page })
+    .include("[data-terminal-keys-sheet]")
+    .withTags(WCAG_TAGS)
+    .analyze();
+  expect(
+    scan.violations.map((v) => `${v.id}: ${v.help}`),
+    scan.violations
+      .flatMap((v) =>
+        v.nodes.map(
+          (n) =>
+            `${n.target.join(" ")}: ${n.failureSummary ?? "axe gave no summary"}`,
+        ),
+      )
+      .join("\n"),
+  ).toEqual([]);
+  // Control: the scan judged the sheet, not an empty page.
+  expect(scan.passes.length, "rules the sheet passed").toBeGreaterThan(0);
+});
 
 /**
  * Two upright phones at the usual text size, in points, with the status and

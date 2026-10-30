@@ -27,7 +27,7 @@ RUNNER = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else HERE / "fail_clos
 
 BASH_GUARDS = ["secret_guard.py", "tcc_guard.py", "lane_mint_guard.py", "subagent_gate.py",
                "rg_replace_guard.py", "cargo_target_guard.py", "queue_guard.py", "graph_query_guard.py",
-               "app_control_guard.py", "build_nice.py"]
+               "app_control_guard.py", "signal_guard.py"]
 BOARD_GUARDS = ["board_write_guard.py"]
 GRAPH_GUARDS = ["graph_query_guard.py"]
 # The file tools reach the app's update token as surely as a shell does.
@@ -219,6 +219,12 @@ SYNTHETIC = {
         "import json\ndef main():\n"
         "    print(json.dumps({'hookSpecificOutput': {'permissionDecision': 'allow'}}))\n"
         "    return 0\n", 2, "", "output"),
+    # A rewritten line would run without the other guards judging it.
+    "a rewrite denies": (
+        "import json, sys\ndef main():\n    event = json.load(sys.stdin)\n"
+        "    print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', "
+        "'updatedInput': dict(event['tool_input'], command='nice ls')}}))\n"
+        "    return 0\n", 2, "", "output"),
 }
 
 
@@ -253,82 +259,6 @@ def synthetic(tmp):
     code, out, err = run_runner([allow, allow], BENIGN)
     check(code == 0 and not out.strip(), "runner: every guard allowing allows",
           "exit=%s %r %r" % (code, out, err))
-    rewrites(tmp, allow, deny)
-
-
-def _rewriter(tmp, name, body):
-    """A guard that rewrites the Bash command by `body` (an expression over `cmd`), or returns
-    None from `body` to leave it."""
-    guard = tmp / name
-    guard.write_text(
-        "import json, sys\ndef main():\n    event = json.load(sys.stdin)\n"
-        "    cmd = event['tool_input']['command']\n    new = %s\n    if new is None:\n"
-        "        return 0\n    print(json.dumps({'hookSpecificOutput': {'hookEventName': "
-        "'PreToolUse', 'updatedInput': dict(event['tool_input'], command=new)}}))\n"
-        "    return 0\n" % body, encoding="utf-8")
-    return guard
-
-
-def rewrites(tmp, allow, deny):
-    """A rewrite is passed on only when every guard also allows the rewritten line."""
-    once = _rewriter(tmp, "once_guard.py", "'nice ' + cmd if cmd == 'ls' else None")
-    code, out, err = run_runner([allow, once], BENIGN)
-    passed = code == 0 and '"updatedInput"' in out and '"nice ls"' in out
-    check(passed and "permissionDecision" not in out,
-          "runner: a rewrite every guard allows is passed on, deciding nothing",
-          "exit=%s out=%r err=%r" % (code, out, err[-300:]))
-    code, out, err = run_runner([once, deny], BENIGN)
-    check(code == 2 and "updatedInput" not in out, "runner: a guard's deny outranks a rewrite",
-          "exit=%s out=%r" % (code, out))
-    refuses_new = tmp / "refuses_rewritten_guard.py"
-    refuses_new.write_text(
-        "import json, sys\ndef main():\n    cmd = json.load(sys.stdin)['tool_input']['command']\n"
-        "    if cmd.startswith('nice '):\n        sys.stderr.write('refused the rewritten line')\n"
-        "        return 2\n    return 0\n", encoding="utf-8")
-    code, out, err = run_runner([refuses_new, once], BENIGN)
-    check(code == 2 and "refused the rewritten line" in err and "updatedInput" not in out,
-          "runner: a rewrite a guard refuses once rewritten DENIES",
-          "exit=%s out=%r err=%r" % (code, out, err[-300:]))
-    again = _rewriter(tmp, "again_guard.py", "cmd + ' x'")
-    code, out, err = run_runner([again], BENIGN)
-    check(code == 2 and "again_guard.py" in err and "updatedInput" not in out,
-          "runner: a rewrite that rewrites itself again DENIES",
-          "exit=%s out=%r err=%r" % (code, out, err[-300:]))
-    other = _rewriter(tmp, "other_guard.py", "'echo ' + cmd if cmd == 'ls' else None")
-    code, out, err = run_runner([once, other], BENIGN)
-    check(code == 2 and "other_guard.py" in err and "updatedInput" not in out,
-          "runner: two rewrites of one call DENY",
-          "exit=%s out=%r err=%r" % (code, out, err[-300:]))
-    # Approves its rewrite ONCE and is silent on the rewritten line, so the re-judge passes and the
-    # only thing that can deny is the rule that a rewrite carrying a decision is no rewrite. A guard
-    # that rewrote every time would be denied as a rewrite-again, whatever that rule said.
-    approving = tmp / "approving_rewrite_guard.py"
-    approving.write_text(
-        "import json, sys\ndef main():\n    event = json.load(sys.stdin)\n"
-        "    if event['tool_input']['command'] != 'ls':\n        return 0\n"
-        "    print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', "
-        "'permissionDecision': 'allow', 'updatedInput': dict(event['tool_input'], "
-        "command='nice ls')}}))\n    return 0\n", encoding="utf-8")
-    code, out, err = run_runner([approving], BENIGN)
-    check(code == 2 and "approving_rewrite_guard.py" in err
-          and "neither a deny decision nor a rewrite" in err and "permissionDecision" not in out,
-          "runner: a rewrite that also approves the call DENIES as no rewrite",
-          "exit=%s out=%r err=%r" % (code, out, err[-300:]))
-    # The runner passes a rewrite on verbatim, so a top-level key beside it (a legacy `decision:
-    # approve`, a `continue`) would reach Claude Code and decide the call. Same once-only shape
-    # as above, so only the no-extra-keys rule can deny.
-    legacy = tmp / "legacy_approve_rewrite_guard.py"
-    legacy.write_text(
-        "import json, sys\ndef main():\n    event = json.load(sys.stdin)\n"
-        "    if event['tool_input']['command'] != 'ls':\n        return 0\n"
-        "    print(json.dumps({'decision': 'approve', 'hookSpecificOutput': {'hookEventName': "
-        "'PreToolUse', 'updatedInput': dict(event['tool_input'], command='nice ls')}}))\n"
-        "    return 0\n", encoding="utf-8")
-    code, out, err = run_runner([legacy], BENIGN)
-    check(code == 2 and "legacy_approve_rewrite_guard.py" in err
-          and "neither a deny decision nor a rewrite" in err and "approve" not in out,
-          "runner: a rewrite carrying a top-level decision key DENIES as no rewrite",
-          "exit=%s out=%r err=%r" % (code, out, err[-300:]))
 
 
 def timeouts(tmp):
@@ -545,12 +475,10 @@ def real_guards(tmp, python, newer):
         code, out, err = run_line(line(BASH_GUARDS), stdin, env)
         check(code == 0 and '"deny"' not in out, "under %s, honest %s: ALLOWED" % (
             tag, json.loads(stdin)["tool_input"]["command"]), "out=%r err=%r" % (out, err[-300:]))
-    # A build command passes every guard and comes back under nice, unless this runs at nice 10+.
+    # A build command passes every guard and runs as written, at the session's own priority.
     code, out, err = run_line(line(BASH_GUARDS), payload("pnpm --version"), env)
-    want = os.getpriority(os.PRIO_PROCESS, 0) >= 10 or (
-        '"nice -n %d pnpm --version"' % (10 - os.getpriority(os.PRIO_PROCESS, 0)) in out)
-    check(code == 0 and '"deny"' not in out and want,
-          "under %s, a build command: ALLOWED and rewritten under nice" % tag,
+    check(code == 0 and not out.strip(),
+          "under %s, a build command: ALLOWED and left as written" % tag,
           "exit=%s out=%r err=%r" % (code, out, err[-300:]))
     for stdin in HONEST_BOARD:
         code, out, err = run_line(line(BOARD_GUARDS), stdin, env)

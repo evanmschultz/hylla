@@ -19,9 +19,8 @@ import { invoke } from "@tauri-apps/api/core";
  * terminal then draws with a fallback, and the person has to know why.
  */
 
-/** Families the page has without help: the bundled face and CSS generics. */
+/** CSS generics the page has without help. Named faces need a host lookup. */
 const PAGE_FAMILIES = new Set([
-  "jetbrains mono",
   "monospace",
   "ui-monospace",
   "sans-serif",

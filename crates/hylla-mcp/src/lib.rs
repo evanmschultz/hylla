@@ -616,7 +616,7 @@ pub struct HyllaServer {
     ///
     /// A plain `std::sync::Mutex` (NOT `tokio`): the guard SPECULATIVELY claims
     /// adoption with a single non-`await` `insert`, then verifies off-lock — it
-    /// never holds the lock across the [`Storage::working_band_state`] read, so it
+    /// never holds the lock across the [`Storage::working_band_state`](hylla_storage::Storage::working_band_state) read, so it
     /// adds NO serialization window that would order two concurrent same-band first
     /// edits (which must still RACE their region_hash/StaleSeq CAS to one winner —
     /// the [`gdd_write_locks`] concurrency invariant). The shared `Arc` rides every
@@ -817,7 +817,7 @@ impl HyllaServer {
 
     /// Overrides the weighted-graph rerank tuning the `hylla_search` leg
     /// blends with. Builder-style so the existing
-    /// [`HyllaServer::new`]/[`HyllaServer::with_gdd_wal`] signatures stay
+    /// `HyllaServer::new`/[`HyllaServer::with_gdd_wal`] signatures stay
     /// untouched (every read-only/test server keeps the `WEIGHTS_DEFAULTS_TOML`
     /// defaults); a production serve path resolves the ONE config cascade and
     /// injects the result here so search ranks with the operator's tuning.
@@ -852,7 +852,7 @@ impl HyllaServer {
 
     /// Wires the persisted-trust gate (DL-1/DL-10/DL-12) every GDD/edit leg
     /// consults before touching disk. Builder-style so the existing
-    /// [`HyllaServer::new`]/[`HyllaServer::with_gdd_wal`] signatures — used by
+    /// `HyllaServer::new`/[`HyllaServer::with_gdd_wal`] signatures — used by
     /// read-only servers and every non-GDD tool test — stay untouched; only a
     /// server that must serve GDD attaches a [`TrustGate`]. Absent, GDD legs
     /// fail closed (refuse as `Unknown`).
@@ -1653,19 +1653,46 @@ impl rmcp::ServerHandler for HyllaServer {
 /// can fail to join after the transport closes — both are real, distinct
 /// failure modes a caller may want to branch on, so neither is flattened
 /// into the other.
+///
+/// A person reads the line a failed serve leaves, so a variant a person can
+/// meet names its cause once, in plain words, and the way back. Such a cause
+/// is held, not chained: the CLI prints a chained cause again after the line.
 #[derive(Debug, thiserror::Error)]
 pub enum ServeStdioError {
-    /// The MCP initialize handshake failed (bad client, closed pipe before
-    /// handshake, unsupported protocol version, etc).
-    #[error("mcp stdio server failed to initialize: {0}")]
-    Initialize(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
-    /// The service task panicked or was aborted after a successful
-    /// handshake.
-    #[error("mcp stdio server task failed to join: {0}")]
-    Join(#[from] tokio::task::JoinError),
+    /// The MCP initialize handshake failed: the client left or spoke out of
+    /// turn, or the start could not be answered. No session exists yet, so the
+    /// way back is to start the server again.
+    #[error(
+        "mcp stdio server could not start a session: {}; the serve ends, so start it again \
+         (/mcp)",
+        plain_start(.0)
+    )]
+    Initialize(Box<rmcp::service::ServerInitializeError>),
+    /// A task of the session panicked or was cancelled after a successful
+    /// handshake. A panic's own report already names its message and place on
+    /// stderr, so the line names only what happened.
+    #[error(
+        "mcp stdio server task failed: {}; the serve ends so the session can reconnect (/mcp)",
+        plain_join(.0)
+    )]
+    Join(tokio::task::JoinError),
     /// The declared board channel could not start or stopped with an error.
     #[error(transparent)]
     BoardChannel(#[from] board_channel::BoardChannelError),
+    /// The board channel stopped while the session still served tools. A session left with its
+    /// tools and no channel waits for board items that never come, so the serve ends instead and
+    /// the client can start it again.
+    #[error(
+        "the board channel stopped while the session still ran; the serve ends so the session can \
+         reconnect (/mcp)"
+    )]
+    ChannelStopped,
+    /// The service loop ended for a reason other than its transport closing.
+    #[error("mcp stdio server stopped without its client leaving: {reason}")]
+    Stopped {
+        /// rmcp's quit reason, as it prints.
+        reason: String,
+    },
     /// The session ended but its `audit.db` run could not be closed, so it would read as still
     /// running.
     #[error("close audit run {run_id} as `{outcome}`")]
@@ -1686,6 +1713,51 @@ pub enum ServeStdioError {
         /// The clock's failure.
         detail: String,
     },
+}
+
+impl From<tokio::task::JoinError> for ServeStdioError {
+    fn from(error: tokio::task::JoinError) -> Self {
+        Self::Join(error)
+    }
+}
+
+/// Why the handshake failed, in words a person reads. rmcp's own text dumps the client's message
+/// as Rust data and names the transport's Rust types.
+fn plain_start(error: &rmcp::service::ServerInitializeError) -> String {
+    use rmcp::service::ServerInitializeError as Start;
+    match error {
+        Start::ConnectionClosed(_) => {
+            "the client closed the connection before it asked to start".to_owned()
+        }
+        Start::ExpectedInitializeRequest(_) => {
+            "the client's first message did not ask to start a session".to_owned()
+        }
+        Start::UnexpectedInitializeResponse(_) => {
+            "the serve answered the start with something other than a session".to_owned()
+        }
+        Start::InitializeFailed(refused) => {
+            format!(
+                "the serve refused the start: {}",
+                board_channel::one_line(&refused.message)
+            )
+        }
+        Start::TransportError { error, .. } => format!(
+            "the answer to the client could not be written: {}",
+            board_channel::write_cause(&*error.error)
+        ),
+        Start::Cancelled => "the start was cancelled".to_owned(),
+        // Only variants rmcp marks deprecated and never constructs reach this arm.
+        other => board_channel::one_line(other),
+    }
+}
+
+/// What happened to a session task, in words a person reads.
+fn plain_join(error: &tokio::task::JoinError) -> &'static str {
+    if error.is_panic() {
+        "a session task panicked; its report is above"
+    } else {
+        "a session task was cancelled"
+    }
 }
 
 /// The live run's outcome when its session ends on the client closing the pipe.
@@ -1780,25 +1852,55 @@ async fn serve_session(server: HyllaServer) -> Result<(), ServeStdioError> {
     let running = server
         .serve(rmcp::transport::io::stdio())
         .await
-        .map_err(|e| ServeStdioError::Initialize(Box::new(e)))?;
+        .map_err(|start| ServeStdioError::Initialize(Box::new(start)))?;
     let Some(watcher) = watcher else {
-        running.waiting().await?;
-        return Ok(());
+        return session_ended(running.waiting().await?);
     };
-    let mut watch = tokio::spawn(watcher.run(running.peer().clone()));
+    let watch = watcher.run(running.peer().clone());
+    supervise(running, watch).await
+}
+
+/// Serves until the session ends, with `watch` delivering its board channel alongside. A session
+/// never outlives its channel: one left with its tools and no channel would wait for board items
+/// that never come.
+async fn supervise<W>(
+    running: rmcp::service::RunningService<rmcp::RoleServer, HyllaServer>,
+    watch: W,
+) -> Result<(), ServeStdioError>
+where
+    W: std::future::Future<Output = Result<(), board_channel::BoardChannelError>> + Send + 'static,
+{
+    let stop = running.cancellation_token();
+    let mut watch = tokio::spawn(watch);
     let served = running.waiting();
     tokio::pin!(served);
     tokio::select! {
         done = &mut served => {
             watch.abort();
-            done?;
+            session_ended(done?)
         }
         stopped = &mut watch => {
             stopped??;
-            served.await?;
+            // The watcher saw its transport closed. A loop that had already ended keeps the reason
+            // it ended with; only one still serving ends as cancelled here.
+            stop.cancel();
+            match served.await? {
+                rmcp::service::QuitReason::Cancelled => Err(ServeStdioError::ChannelStopped),
+                ended => session_ended(ended),
+            }
         }
     }
-    Ok(())
+}
+
+/// A closed transport is the session's normal end; nothing else ends it cleanly.
+fn session_ended(reason: rmcp::service::QuitReason) -> Result<(), ServeStdioError> {
+    match reason {
+        rmcp::service::QuitReason::Closed => Ok(()),
+        rmcp::service::QuitReason::JoinError(source) => Err(ServeStdioError::Join(source)),
+        other => Err(ServeStdioError::Stopped {
+            reason: format!("{other:?}"),
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -4813,5 +4915,348 @@ mod tests_conformance {
             }
         );
         assert_tagged_and_leak_free("explicit @LATEST", err, "snapshot-bound-exceeded", &[]);
+    }
+}
+
+/// How a served session ends, over the pinned rmcp's real service loop and an in-process byte
+/// pipe each way, so a client can stop reading while it still holds its write end open.
+#[cfg(test)]
+mod tests_session_end {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use hylla_storage_sqlite::SqliteStorage;
+    use rmcp::RoleServer;
+    use rmcp::service::{Peer, QuitReason, RunningService, ServiceError};
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, DuplexStream};
+
+    use super::*;
+
+    /// Only a backstop for a serve that never ends; every verdict is the serve's own result.
+    const BACKSTOP: Duration = Duration::from_secs(30);
+
+    /// The client's side: what it writes is the serve's stdin, what it reads is its stdout.
+    struct Client {
+        writes: Option<DuplexStream>,
+        reads: Option<BufReader<DuplexStream>>,
+    }
+
+    impl Client {
+        async fn send(&mut self, line: &serde_json::Value) {
+            let writes = self.writes.as_mut().expect("client still writing");
+            writes
+                .write_all(format!("{line}\n").as_bytes())
+                .await
+                .expect("write to the serve");
+            writes.flush().await.expect("flush to the serve");
+        }
+
+        /// The next line the serve wrote; `None` once it closed its end.
+        async fn line(&mut self) -> Option<serde_json::Value> {
+            let mut raw = String::new();
+            let read = self
+                .reads
+                .as_mut()
+                .expect("client still reading")
+                .read_line(&mut raw)
+                .await
+                .expect("read from the serve");
+            (read > 0).then(|| serde_json::from_str(&raw).expect("a JSON-RPC line"))
+        }
+    }
+
+    async fn server() -> HyllaServer {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+    }
+
+    /// A served session past its handshake, with the client holding both ends.
+    async fn served() -> (RunningService<RoleServer, HyllaServer>, Client) {
+        use rmcp::ServiceExt as _;
+        let (client_writes, server_reads) = tokio::io::duplex(64 * 1024);
+        let (server_writes, client_reads) = tokio::io::duplex(64 * 1024);
+        let mut client = Client {
+            writes: Some(client_writes),
+            reads: Some(BufReader::new(client_reads)),
+        };
+        let server = server().await;
+        let (running, ()) = tokio::join!(server.serve((server_reads, server_writes)), async {
+            client
+                .send(&serde_json::json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {},
+                        "clientInfo": {"name": "session-end-test", "version": "0.1.0"},
+                    },
+                }))
+                .await;
+            let init = client.line().await.expect("initialize answered");
+            assert_eq!(init["id"], serde_json::json!(1), "{init}");
+            client
+                .send(&serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+                .await;
+        });
+        (running.expect("handshake"), client)
+    }
+
+    /// Sends until the transport reports itself closed, as the board watcher does.
+    async fn watch_until_closed(
+        peer: Peer<RoleServer>,
+    ) -> Result<(), board_channel::BoardChannelError> {
+        loop {
+            match peer.notify_tool_list_changed().await {
+                Ok(()) => tokio::time::sleep(Duration::from_millis(5)).await,
+                Err(ServiceError::TransportClosed) => return Ok(()),
+                Err(other) => return Err(board_channel::BoardChannelError::Send(other)),
+            }
+        }
+    }
+
+    /// The pinned rmcp's contract the session's ending rests on: a send reports the transport
+    /// closed only once the service loop has ended, whatever ended it. A failed write while the
+    /// loop runs is a different error, and the loop goes on.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rmcp_reports_a_closed_transport_only_once_its_service_loop_has_ended() {
+        // The client stops reading but keeps writing.
+        let (running, mut client) = served().await;
+        let peer = running.peer().clone();
+        drop(client.reads.take());
+        for attempt in 0..2 {
+            match peer.notify_tool_list_changed().await {
+                Err(ServiceError::TransportSend(_)) => {}
+                other => panic!("attempt {attempt}: a failed write, not {other:?}"),
+            }
+            assert!(!peer.is_transport_closed(), "attempt {attempt}");
+        }
+        // A line the serve must answer, and cannot: the loop ends with the client still writing.
+        client.send(&serde_json::json!({"jsonrpc": "2.0"})).await;
+        let quit = tokio::time::timeout(BACKSTOP, running.waiting())
+            .await
+            .expect("the loop ends")
+            .expect("join");
+        assert!(matches!(quit, QuitReason::Closed), "{quit:?}");
+        assert!(client.writes.is_some(), "the client still writes");
+        assert!(matches!(
+            peer.notify_tool_list_changed().await,
+            Err(ServiceError::TransportClosed)
+        ));
+
+        // Cancelled, with the client holding both ends.
+        let (running, client) = served().await;
+        let peer = running.peer().clone();
+        running.cancellation_token().cancel();
+        let quit = running.waiting().await.expect("join");
+        assert!(matches!(quit, QuitReason::Cancelled), "{quit:?}");
+        assert!(matches!(
+            peer.notify_tool_list_changed().await,
+            Err(ServiceError::TransportClosed)
+        ));
+        drop(client);
+
+        // The client leaves: EOF on the serve's stdin.
+        let (running, mut client) = served().await;
+        let peer = running.peer().clone();
+        drop(client.writes.take());
+        let quit = running.waiting().await.expect("join");
+        assert!(matches!(quit, QuitReason::Closed), "{quit:?}");
+        assert!(matches!(
+            peer.notify_tool_list_changed().await,
+            Err(ServiceError::TransportClosed)
+        ));
+    }
+
+    /// A watcher that reports the transport closed while the session still serves ends the serve
+    /// loudly, and the session stops answering, though its client still holds stdin open.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_channel_that_stops_while_the_session_serves_ends_the_serve_loudly() {
+        let (running, mut client) = served().await;
+        client
+            .send(&serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
+            .await;
+        let tools = client.line().await.expect("the session serves tools");
+        assert_eq!(tools["id"], serde_json::json!(2), "{tools}");
+        let ended = tokio::time::timeout(BACKSTOP, supervise(running, async { Ok(()) }))
+            .await
+            .expect("the serve kept serving with no board channel");
+        let err = ended.expect_err("a session with no channel must not end cleanly");
+        assert!(matches!(err, ServeStdioError::ChannelStopped), "{err:?}");
+        let said = err.to_string();
+        assert!(!said.contains('\n'), "one line: {said:?}");
+        assert!(said.contains("/mcp"), "names the way back: {said:?}");
+        assert_eq!(client.line().await, None, "the session's stdout stays open");
+        assert!(client.writes.is_some(), "the client still writes");
+    }
+
+    /// The client leaving ends the serve cleanly, whether the loop or the watcher sees it first.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_client_that_leaves_ends_the_serve_cleanly_whoever_sees_it_first() {
+        for round in 0..16 {
+            let (running, mut client) = served().await;
+            let watch = watch_until_closed(running.peer().clone());
+            drop(client.writes.take());
+            let ended = tokio::time::timeout(BACKSTOP, supervise(running, watch))
+                .await
+                .unwrap_or_else(|_| panic!("round {round}: the serve outlived its client"));
+            assert!(ended.is_ok(), "round {round}: {ended:?}");
+        }
+    }
+
+    /// Only a closed transport ends a session cleanly.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_a_closed_transport_ends_a_session_cleanly() {
+        assert!(session_ended(QuitReason::Closed).is_ok());
+        let cancelled = session_ended(QuitReason::Cancelled).expect_err("cancelled is not clean");
+        assert!(
+            matches!(&cancelled, ServeStdioError::Stopped { reason } if reason == "Cancelled"),
+            "{cancelled:?}"
+        );
+        let panicked = tokio::spawn(async { panic!("a send task panics") })
+            .await
+            .expect_err("the task panicked");
+        let joined =
+            session_ended(QuitReason::JoinError(panicked)).expect_err("a panic is not clean");
+        assert!(matches!(joined, ServeStdioError::Join(_)), "{joined:?}");
+    }
+
+    /// `err` and its causes as the CLI prints them: each cause after the last, joined by ": ".
+    fn as_the_cli_prints(err: &(dyn std::error::Error + 'static)) -> String {
+        let mut said = vec![err.to_string()];
+        let mut cause = err.source();
+        while let Some(current) = cause {
+            said.push(current.to_string());
+            cause = current.source();
+        }
+        said.join(": ")
+    }
+
+    /// Each way the pinned rmcp fails a start, and a cancelled session task, leaves its own plain
+    /// words, once, on one line, nothing chained after them, and the way back at the end.
+    #[tokio::test(flavor = "multi_thread")]
+    #[allow(deprecated, reason = "builds a variant the pin never constructs")]
+    async fn a_failed_start_or_task_says_its_cause_once_in_plain_words() {
+        use rmcp::service::ServerInitializeError as Start;
+        let wire = |error: Box<dyn std::error::Error + Send + Sync>| Start::TransportError {
+            error: rmcp::transport::DynamicTransportError::from_parts(
+                "rmcp::transport::async_rw::AsyncRwTransport<Stdin, Stdout>",
+                std::any::TypeId::of::<()>(),
+                error,
+            ),
+            context: "sending initialize response".into(),
+        };
+        let cases = [
+            (
+                Start::ConnectionClosed("initialize request".to_owned()),
+                "the client closed the connection before it asked to start",
+            ),
+            (
+                Start::ExpectedInitializeRequest(None),
+                "the client's first message did not ask to start a session",
+            ),
+            (
+                Start::UnexpectedInitializeResponse(rmcp::model::ServerResult::EmptyResult(
+                    rmcp::model::EmptyObject {},
+                )),
+                "the serve answered the start with something other than a session",
+            ),
+            (
+                Start::InitializeFailed(rmcp::ErrorData::internal_error(
+                    "could not record\n the name",
+                    None,
+                )),
+                "the serve refused the start: could not record the name",
+            ),
+            (
+                wire(Box::new(std::io::Error::from(
+                    std::io::ErrorKind::BrokenPipe,
+                ))),
+                "the answer to the client could not be written: broken pipe",
+            ),
+            (
+                wire("rmcp::Opaque<T>".into()),
+                "the answer to the client could not be written: the client's connection refused \
+                 the write",
+            ),
+            (Start::Cancelled, "the start was cancelled"),
+            // Never constructed by rmcp 2.1.0; built here so the arm that keeps its words is seen.
+            (
+                Start::UnsupportedProtocolVersion(rmcp::model::ProtocolVersion::V_2024_11_05),
+                "unsupported protocol version: 2024-11-05",
+            ),
+        ];
+        for (start, cause) in cases {
+            let err = ServeStdioError::Initialize(Box::new(start));
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "mcp stdio server could not start a session: {cause}; the serve ends, so \
+                     start it again (/mcp)"
+                )
+            );
+            assert!(std::error::Error::source(&err).is_none(), "{err}");
+        }
+
+        let cancelled = tokio::spawn(std::future::pending::<()>());
+        cancelled.abort();
+        let err = ServeStdioError::from(cancelled.await.expect_err("aborted"));
+        assert_eq!(
+            err.to_string(),
+            "mcp stdio server task failed: a session task was cancelled; the serve ends so the \
+             session can reconnect (/mcp)"
+        );
+        assert!(std::error::Error::source(&err).is_none(), "{err}");
+    }
+
+    /// A watcher that panics ends the serve with one plain line. The panic's own report already
+    /// names its message and place on stderr, so the line names the panic and not its message.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_watcher_that_panics_ends_the_serve_in_one_plain_line() {
+        let (running, _client) = served().await;
+        let ended = tokio::time::timeout(
+            BACKSTOP,
+            supervise(running, async { panic!("the watcher panics") }),
+        )
+        .await
+        .expect("the serve ends");
+        let err = ended.expect_err("a panic is not a clean end");
+        assert!(matches!(err, ServeStdioError::Join(_)), "{err:?}");
+        let line = as_the_cli_prints(&err);
+        assert!(!line.contains('\n'), "one line: {line:?}");
+        assert!(!line.contains("::"), "no Rust paths: {line}");
+        assert!(!line.contains('<'), "no Rust types: {line}");
+        assert!(
+            !line.contains("the watcher panics"),
+            "the panic report says that: {line}"
+        );
+        assert_eq!(
+            line.matches("panicked").count(),
+            1,
+            "the cause once: {line}"
+        );
+        assert!(line.ends_with("reconnect (/mcp)"), "the way back: {line}");
+    }
+
+    /// A watcher that fails ends the serve with that failure, never as a clean end.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_channel_that_fails_ends_the_serve_with_its_failure() {
+        let (running, _client) = served().await;
+        let ended = tokio::time::timeout(
+            BACKSTOP,
+            supervise(running, async {
+                Err(board_channel::BoardChannelError::NoWorkGraph)
+            }),
+        )
+        .await
+        .expect("the serve ends");
+        assert!(
+            matches!(
+                ended,
+                Err(ServeStdioError::BoardChannel(
+                    board_channel::BoardChannelError::NoWorkGraph
+                ))
+            ),
+            "{ended:?}"
+        );
     }
 }

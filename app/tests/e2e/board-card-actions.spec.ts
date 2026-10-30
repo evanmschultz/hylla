@@ -1,15 +1,15 @@
+import { AxeBuilder } from "./a11y-scan";
+import { BACKEND_URL, backendRoute } from "./backend";
+import { ownCard } from "./board-own-card";
+import { cardActionsTrigger, openCardHeader, pickCardAction } from "./card-box";
+import { collectBrowserErrors } from "./console-collectors";
 import {
   expect,
   type Locator,
   type Page,
   type TestInfo,
   test,
-} from "@playwright/test";
-import { AxeBuilder } from "./a11y-scan";
-import { BACKEND_URL, backendRoute } from "./backend";
-import { ownCard } from "./board-own-card";
-import { cardActionsTrigger, openCardHeader, pickCardAction } from "./card-box";
-import { collectBrowserErrors } from "./console-collectors";
+} from "./protocol-capture";
 
 /**
  * A board card moved and archived from its actions, each named at the right

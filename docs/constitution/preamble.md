@@ -82,6 +82,12 @@ not a method this file restates** (DL-355, DL-368). What belongs here is only wh
   Opus. Effort is still picked per task — a small Opus job runs low. Never haiku or luna.
   These are the harness's own per-agent settings, set in the dispatch. Never a compiled routing table
   and never new orchestration code.
+  **This bullet governs Anthropic (`-an`) agents. Every agent's workers inherit that agent's own
+  model family (DL-743 item 1, generalising DL-690 item 1 and DL-707 items 1-2)**: an `-oai` or
+  `-ki` agent's workers, planner and librarian included, run on the session's own route with NO
+  model override. Each worker reports the model it actually ran on and never claims another. Its
+  independent check follows DL-690 item 2, and for b-ki lanes DL-743 item 2. A worker on one of
+  these routes that stops on the Opus wording above has hit this summary, not a rule.
 - **WORK THAT CAN BE WRONG EXPENSIVELY GETS A VERIFY STAGE.** A separate agent tries to break it:
   it mutates the code the change guards, runs the test, and confirms the guard fires. A finding is a
   CLAIM until verified — verify in both directions, since a review can invent a defect as readily as

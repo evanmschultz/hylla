@@ -1,7 +1,7 @@
 # hylla-fixture-mixed — expected graph and doc links per commit
 
 The answer key for the mixed-language fixture. It is built to serve as the doc-link plan's **D1**
-set (`docs/evidence/DOC_LINKING_PLAN_2026-10-04.md` §5b) and as DL-484 item 4's mixed repo.
+set (`docs/reference/DOC_LINKING_PLAN_2026-10-04.md` §5b) and as DL-484 item 4's mixed repo.
 Rulings: DL-348 items 1-10, DL-217, DL-479, DL-484 items 1 and 4, DL-485 items 1, 4 and 5.
 
 ## How to read this

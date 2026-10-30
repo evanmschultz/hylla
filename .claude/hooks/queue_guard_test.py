@@ -1,9 +1,13 @@
 """The queue guard judges executable positions, not mentions."""
+import contextlib
+import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 import queue_guard
 
 
@@ -30,7 +34,6 @@ class Guard(unittest.TestCase):
         for command in ('cargo test', 'cargo nextest run', 'cargo clippy',
                         'cargo xtask gate', 'cargo xtask ci', 'bash scripts/gate.sh',
                         'pnpm test:real-app', 'node mobile/scripts/sim-run.ts',
-                        'bash scripts/selfpair/build-desktop-wdio.sh',
                         'pnpm exec playwright test', 'pnpm wdio run config.ts',
                         'pnpm tauri build', 'xcodebuild test -scheme App',
                         'pnpm exec vitest run', 'nice -n 10 cargo build',
@@ -112,6 +115,57 @@ class Guard(unittest.TestCase):
                     self.assertEqual(got is None, trusted, got)
         finally:
             queue_guard._CHECKOUT = saved
+
+        main = os.path.join(bare, 'trunk')
+        lane = os.path.join(bare, 'lanes', 'wt-x')
+        runner = os.path.join(main, '.claude', 'tools', 'lanes.py')
+        saved_runner = queue_guard.RUNNER
+        queue_guard._CHECKOUT, queue_guard.RUNNER = main, runner
+        self.addCleanup(setattr, queue_guard, '_CHECKOUT', saved)
+        self.addCleanup(setattr, queue_guard, 'RUNNER', saved_runner)
+        payload = ['env', 'LABEL=two words', 'python3', '-B', 'suite.py', 'arg with spaces']
+        for options in ([], ['--main']):
+            for prefix in ([], ['env', 'LABEL=two words']):
+                for global_options in ([], ['--repo', '.'], ['--repo=.']):
+                    args = [*global_options, 'run', *options, 'same-job', '--', *payload]
+                    command = shlex.join([*prefix, 'python3', '-B',
+                                          '.claude/tools/lanes.py', *args])
+                    expected = shlex.join([*prefix, 'python3', '-B', runner, *args])
+                    with self.subTest(options=options, prefix=prefix,
+                                      global_options=global_options), contextlib.chdir(lane):
+                        message = queue_guard.reason(command, True, cwd=lane)
+                        self.assertIsNotNone(message)
+                        self.assertIn('Use ' + expected + '. ', message)
+                        self.assertNotIn('bash -c', message)
+                        self.assertNotIn('<job>', message)
+                        self.assertIsNone(queue_guard.reason(expected, True, cwd=lane))
+                        request = {'tool_name': 'Bash', 'cwd': lane,
+                                   'tool_input': {'command': command, 'run_in_background': True}}
+                        output = io.StringIO()
+                        with patch('sys.stdin', io.StringIO(json.dumps(request))), \
+                                contextlib.redirect_stdout(output):
+                            queue_guard.main()
+                        result = json.loads(output.getvalue())['hookSpecificOutput']
+                        self.assertEqual(result['hookEventName'], 'PreToolUse')
+                        self.assertEqual(result['permissionDecision'], 'deny')
+                        self.assertEqual(result['permissionDecisionReason'], message)
+        for tail in (' && git status', '; git status', ' | tee output', ' > output',
+                     '\n git status', ' *.py', ' ~', ' {one,two}', ' "$HOME"'):
+            command = ('env LABEL=two python3 -B .claude/tools/lanes.py --repo . '
+                       'run same-job -- python3 -B suite.py' + tail)
+            with self.subTest(tail=tail), contextlib.chdir(lane):
+                message = queue_guard.reason(command, True, cwd=lane)
+                self.assertIn('bash -c ' + shlex.quote(command), message)
+        with contextlib.chdir(lane):
+            message = queue_guard.reason('cargo test', True, cwd=lane)
+            self.assertIn('python3 -B ' + runner + ' run <job> -- bash -c', message)
+            queue_guard._CHECKOUT = base
+            control = 'python3 -B ' + os.path.join(base, 'main', '.claude/tools/lanes.py')
+            self.assertIsNotNone(queue_guard.reason(control + ' run job -- cargo test', True))
+            self.assertIsNotNone(queue_guard.reason(
+                'python3 -B .claude/tools/lanes.py run job -- cargo test', True, cwd=lane))
+            message = queue_guard.reason('cargo test', True, cwd=base)
+            self.assertIn('python3 -B ' + runner + ' run <job> -- bash -c', message)
 
     def test_message_from_main_names_run_main(self):
         import tempfile

@@ -332,6 +332,48 @@ function toFrame(message: unknown): ServerFrame | null {
   return null;
 }
 
+function badReplaySize(message: unknown): string {
+  const raw = (message as { sizes?: unknown }).sizes;
+  const entries = Array.isArray(raw) ? raw : [raw];
+  const index = Array.isArray(raw)
+    ? entries.findIndex(
+        (entry) =>
+          !Array.isArray(entry) ||
+          entry.length !== 3 ||
+          !entry.every((n) => Number.isSafeInteger(n) && n >= 0),
+      )
+    : 0;
+  const short = shortReplayValue(entries[index]);
+  return `Resize history entry ${index} could not be read: ${short}. Earlier output may wrap differently; the terminal is still connected.`;
+}
+
+function shortReplayValue(value: unknown): string {
+  const preview = (v: unknown, depth: number): string => {
+    if (typeof v === "string") {
+      return `${JSON.stringify(clean(v.slice(0, 120)))}${v.length > 120 ? "…" : ""}`;
+    }
+    if (v === null) return "null";
+    if (Array.isArray(v)) {
+      if (depth === 2) return "[…]";
+      const parts = [];
+      for (let i = 0; i < Math.min(v.length, 4); i++) {
+        parts.push(preview(v[i], depth + 1));
+      }
+      if (v.length > 4) parts.push("…");
+      return `[${parts.join(",")}]`;
+    }
+    if (typeof v === "object") return "{…}";
+    if (typeof v === "number" || typeof v === "boolean") return String(v);
+    return typeof v;
+  };
+  try {
+    const text = preview(value, 0);
+    return text.length > 120 ? `${text.slice(0, 120)}…` : text;
+  } catch {
+    return "unreadable value";
+  }
+}
+
 function clean(text: string): string {
   return text.replace(/[\x00-\x1f\x7f]/g, " ");
 }
@@ -676,6 +718,8 @@ export function desktopSession(device: string): {
     if (sessionId === null) return;
     setStreaming(false);
     let next = 0;
+    let replaying = false;
+    const replayNotices: string[] = [];
     const held = new Map<number, ChannelMessage | ChannelEnd>();
     const receive = (raw: ChannelMessage | ChannelEnd) => {
       if (state !== "attached" || gen !== generation) return;
@@ -691,6 +735,16 @@ export function desktopSession(device: string): {
         }
         const frame = toFrame(r.message);
         if (frame === null) {
+          if (
+            typeof r.message === "object" &&
+            r.message !== null &&
+            (r.message as { replay?: unknown }).replay === "sizes"
+          ) {
+            const warning = badReplaySize(r.message);
+            if (replaying) replayNotices.push(warning);
+            else notice(warning);
+            continue;
+          }
           fail(
             new ConnectionError(
               "protocol",
@@ -702,7 +756,12 @@ export function desktopSession(device: string): {
         if (frame.kind === "output" && frame.data.length > 0) drawn = true;
         // The first frame may overtake the attach's own reply.
         setStreaming(true);
+        if (frame.kind === "replay-begin") replaying = true;
         emit("frame", frame);
+        if (frame.kind === "replay-end") {
+          replaying = false;
+          for (const warning of replayNotices.splice(0)) notice(warning);
+        }
       }
     };
 

@@ -485,17 +485,17 @@ describe("an override wins only while its switch is on", () => {
 });
 
 describe("uiFontStack", () => {
-  it("blank is the bundled face", () => {
-    expect(uiFontStack("  ")).toBe("'Inter Variable', sans-serif");
+  it("blank is the system face", () => {
+    expect(uiFontStack("  ")).toBe("system-ui, -apple-system, sans-serif");
   });
   it("one name is quoted, and a stray quote cannot end it early", () => {
     expect(uiFontStack('Atkinson "Hyperlegible')).toBe(
-      "\"Atkinson Hyperlegible\", 'Inter Variable', sans-serif",
+      '"Atkinson Hyperlegible", system-ui, -apple-system, sans-serif',
     );
   });
-  it("a full stack is kept, with the bundled face last", () => {
+  it("a full stack is kept, with the system chain last", () => {
     expect(uiFontStack("Lexend, Arial")).toBe(
-      "Lexend, Arial, 'Inter Variable', sans-serif",
+      "Lexend, Arial, system-ui, -apple-system, sans-serif",
     );
   });
 });

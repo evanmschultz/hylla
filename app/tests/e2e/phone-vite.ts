@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { FixtureBoundExpired, fixtureFailure } from "../fixture-bound";
 import { stopOwnedProcess, withinBound } from "../owned-process";
 import { warmPhoneVite } from "../vite-warm-entry";
 
@@ -77,24 +78,30 @@ export function launchPhoneVite(app: string): {
           throw new Error(`Vite exited ${vite.exitCode}/${vite.signalCode}`);
         const remaining = deadline - Date.now();
         if (remaining <= 0)
-          throw new Error(`Vite never answered on ${at} within 60000ms`);
+          throw new FixtureBoundExpired(
+            `Vite never answered on ${at} within 60000ms`,
+          );
+        let response: Response | undefined;
         try {
-          if (
-            (
-              await fetch(`${at}/mobile.html`, {
-                signal: AbortSignal.any([
-                  signal,
-                  AbortSignal.timeout(remaining),
-                ]),
-              })
-            ).ok
-          )
-            break;
+          response = await fetch(`${at}/mobile.html`, {
+            signal: AbortSignal.any([signal, AbortSignal.timeout(remaining)]),
+          });
         } catch {
           signal.throwIfAborted();
           // Socket readiness only; entry compilation below gets one attempt.
         }
-        await delay(250, undefined, { signal });
+        if (response) {
+          if (!response.ok)
+            throw new Error(`Vite document HTTP ${response.status}`);
+          break;
+        }
+        try {
+          await delay(250, undefined, { signal });
+        } catch (error) {
+          // Node wraps the owner's reason in AbortError at this timer boundary.
+          signal.throwIfAborted();
+          throw error;
+        }
       }
       await warmPhoneVite(at, signal);
       signal.throwIfAborted();
@@ -110,11 +117,9 @@ export function launchPhoneVite(app: string): {
         );
       }
       if (signal.aborted && failure === signal.reason) throw failure;
-      const detail =
-        failure instanceof Error ? failure.message : String(failure);
-      throw new Error(
-        `phone Vite (${app}) failed:\n${detail}\n${log.join("")}`,
-        { cause: failure },
+      throw fixtureFailure(
+        `phone Vite (${app}) failed:\n${log.join("")}`,
+        failure,
       );
     }
   })();
@@ -133,9 +138,9 @@ export function launchPhoneVite(app: string): {
             : [],
         );
         if (failures.length)
-          throw new AggregateError(
-            failures,
+          throw fixtureFailure(
             "phone Vite startup or teardown failed",
+            new AggregateError(failures, "owned startup and cleanup results"),
           );
       })();
       return stopping;

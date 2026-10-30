@@ -63,6 +63,8 @@ function boardCard(): KanbanFreeCard {
     questions: [],
     outcomes: [],
     writers: ["lead", "builder", ME, "planner"],
+    // A reply starts with the card's own recipients.
+    to: ["lead"],
   };
 }
 

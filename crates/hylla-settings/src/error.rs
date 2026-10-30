@@ -523,8 +523,9 @@ pub enum SettingsError {
     },
 
     /// `PRAGMA secure_delete=ON` was issued but read back as something other
-    /// than `1`. The pragma is per-connection and OFF by default (probed:
-    /// `docs/evidence/D2A_V10_MECHANISM.txt` — `secure_delete_default=0`, and
+    /// than `1`. The pragma is per-connection and OFF by default (probed,
+    /// `docs/evidence/D2A_V10_MECHANISM.txt` at commit 54510fe6e:
+    /// `secure_delete_default=0`, and
     /// the pragma IS honoured today), so every downstream claim that dropped
     /// secret bytes were actually zeroed rests on it. An engine that
     /// silently ignored the pragma would make those erase claims vacuous;

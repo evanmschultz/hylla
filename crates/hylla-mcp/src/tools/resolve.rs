@@ -2,17 +2,17 @@
 //! the typed temporal predicates (SPEC §3.1.2, F12).
 //!
 //! Storage stays snapshot-domain: it filters node/edge history by
-//! [`hylla_model::SnapshotPredicate`] over the raw [`Snapshot`] axis and knows
+//! [`hylla_model::SnapshotPredicate`] over the raw [`Snapshot`](hylla_model::Snapshot) axis and knows
 //! nothing about release identities or commit hashes. This module is where a
 //! caller-facing RELEASE range (`v1.2.0..=v2.0.0`) or a GIT-HASH range
-//! (`abc..def`) is turned into concrete [`SnapshotBounds`] by walking the
+//! (`abc..def`) is turned into concrete [`SnapshotBounds`](crate::tools::resolve::SnapshotBounds) by walking the
 //! persisted `snapshot_versions` mapping (`storage.snapshot_versions(r)`), so
 //! the MCP tool can then issue an ordinary snapshot-predicate read. Keeping the
 //! resolution HERE (never in storage) is the F12 layering: one place owns the
 //! release↔snapshot join; storage owns only integers.
 //!
 //! Fail-loud, never silent: an empty mapping set, an out-of-range release
-//! bound, or an unknown git hash is a TYPED [`ResolveError`] with zero result —
+//! bound, or an unknown git hash is a TYPED [`ResolveError`](crate::tools::resolve::ResolveError) with zero result —
 //! never a silently-unbounded read that would leak the whole history when the
 //! caller asked for a window that does not exist.
 
@@ -73,7 +73,7 @@ impl ReleaseBound {
 /// end).
 ///
 /// Each side is already the concrete committed [`Snapshot`] of the boundary
-/// mapping row; [`SnapshotBounds::lower_predicate`]/[`upper_predicate`] turn a
+/// mapping row; [`SnapshotBounds::lower_predicate`]/[`upper_predicate`](SnapshotBounds::upper_predicate) turn a
 /// side into the matching [`SnapshotPredicate`] for a storage read. A closed
 /// two-sided range needs BOTH predicates (storage takes one comparator per
 /// query), so a caller applies them as an intersection of two reads — this
@@ -462,7 +462,7 @@ fn scheme_present(mappings: &[SnapshotVersion], scheme: VersionScheme) -> bool {
 /// First-match is UNIQUE-match by construction: the hash->ordinal mapping is
 /// INJECTIVE (write-once per hash, DL-82(3)), enforced at every write door
 /// ([`hylla_storage::StorageError::DuplicateGitHash`] +
-/// [`GddToolError::NoOpSession`] on the GDD-commit path), so no two rows can
+/// [`GddToolError::NoOpSession`](crate::tools::gdd::GddToolError::NoOpSession) on the GDD-commit path), so no two rows can
 /// share a hash. A `debug_assert` locks that invariant here — a second match
 /// would mean a corrupt/non-injective mapping that first-match would silently
 /// mask, so it panics loud in test/dev rather than resolving ambiguously.

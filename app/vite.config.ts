@@ -117,8 +117,8 @@ const SPEC_EXCLUDE = [
 const PDFJS_ROOT = path.dirname(require.resolve("pdfjs-dist/package.json"));
 
 /**
- * The data files pdf.js fetches by NAME while it reads a PDF: character maps,
- * the standard fonts a PDF may leave out, and the image decoders that run
+ * The data files pdf.js fetches by NAME while it reads a PDF: character maps
+ * and the image decoders that run
  * without WebAssembly. A hashed import cannot serve a name pdf.js builds
  * itself, so they are served at `/pdfjs/` in dev and written there in a build.
  * From the app's own origin on purpose: the viewer must work offline and under
@@ -127,10 +127,6 @@ const PDFJS_ROOT = path.dirname(require.resolve("pdfjs-dist/package.json"));
 const PDFJS_DATA: Readonly<Record<string, (file: string) => boolean>> = {
   // Each folder's licence files ship beside what they cover.
   cmaps: (file) => file.endsWith(".bcmap") || file.startsWith("LICENSE"),
-  // The Foxit fonts only. pdf.js also carries Liberation Sans, which is
-  // licensed under the GPL: it must never be served or shipped, so a PDF
-  // that leaves Helvetica out is drawn with the device's own font instead.
-  standard_fonts: (file) => file.endsWith(".pfb") || file === "LICENSE_FOXIT",
   wasm: (file) =>
     file.endsWith("_nowasm_fallback.js") ||
     /^LICENSE_(PDFJS_)?(JBIG2|OPENJPEG)$/.test(file),
@@ -140,7 +136,6 @@ function pdfjsData(): Plugin {
   const MIME: Record<string, string> = {
     ".js": "text/javascript",
     ".bcmap": "application/octet-stream",
-    ".pfb": "application/octet-stream",
   };
   return {
     name: "hylla:pdfjs-data",
@@ -295,10 +290,18 @@ export default defineConfig(
     // under each other.
     ...(mode === "mobile"
       ? {
-          optimizeDeps: { exclude: TAURI_PACKAGES },
+          // Paired settings also load the desktop shell under the phone graph.
+          optimizeDeps: {
+            entries: ["mobile.html", "index.html"],
+            exclude: TAURI_PACKAGES,
+          },
           cacheDir: "node_modules/.vite-mobile",
         }
-      : {}),
+      : {
+          // Browser fixtures import this outside the HTML entry graph, so their
+          // mocks dependency must be known before they mount.
+          optimizeDeps: { include: ["@tauri-apps/api/mocks"] },
+        }),
     resolve: {
       alias: {
         "@": path.resolve(__dirname, "./src"),
@@ -313,6 +316,9 @@ export default defineConfig(
       },
     },
     build: {
+      // The no-fonts gate uses the dynamic entry's resolved source identity,
+      // never a guessed chunk name, to locate pdf.js's runtime font encoder.
+      manifest: true,
       target:
         process.env.TAURI_ENV_PLATFORM === "windows" ? "chrome120" : "es2022",
       chunkSizeWarningLimit: 1500,
