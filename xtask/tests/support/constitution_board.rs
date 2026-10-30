@@ -8,6 +8,9 @@ use std::fs;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
+#[path = "constitution_harness2.rs"]
+mod harness2;
+
 const APPROVAL: &str = "hylla.work@main/comment/installer-fixture-approval";
 const WORK_CARD: &str = "constitution-board-only-source-2026-10-24";
 const SHARED_BODY: &str =
