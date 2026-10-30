@@ -231,6 +231,237 @@ pub fn spawn_recording_fixture_server(
     (format!("http://{addr}"), seen)
 }
 
+/// Serves one caller-supplied response per chat request, in order, and records
+/// every raw request. This is an external-provider wire boundary, not a model.
+pub fn spawn_scripted_chat_server(
+    replies: Vec<(u16, Vec<u8>)>,
+) -> (String, Arc<Mutex<Vec<RecordedRequest>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback port");
+    let addr = listener.local_addr().expect("read bound addr");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+
+    std::thread::spawn(move || {
+        for (status, body) in replies {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let (request_line, headers, request_body) = read_request(&stream);
+            if let Ok(mut entries) = log.lock() {
+                entries.push(RecordedRequest {
+                    request_line,
+                    headers,
+                    body: request_body,
+                });
+            }
+            let header = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
+                reason = reason_phrase(status),
+                len = body.len(),
+            );
+            // A cancelled request leaves no peer to report a fixture write to.
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(&body);
+        }
+    });
+
+    (format!("http://{addr}"), seen)
+}
+
+/// Wire observations distinguish a live request from a cancelled one.
+pub struct CancellationProbe {
+    /// Resolves only after the complete request has arrived.
+    pub arrived: futures::channel::oneshot::Receiver<()>,
+    /// Resolves after a read timeout while the peer remains connected.
+    pub pending: futures::channel::oneshot::Receiver<()>,
+    /// EOF or reset succeeds; fixture patience and other I/O errors fail.
+    pub disconnected: futures::channel::oneshot::Receiver<std::io::Result<()>>,
+}
+
+/// Holds one chat request unanswered; read timeouts never count as disconnects.
+pub fn spawn_cancellation_probe() -> (String, CancellationProbe) {
+    let (url, probe, _worker) = cancellation_probe(Duration::from_secs(10));
+    (url, probe)
+}
+
+fn cancellation_probe(
+    patience: Duration,
+) -> (String, CancellationProbe, std::thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback port");
+    listener.set_nonblocking(true).expect("nonblocking accept");
+    let addr = listener.local_addr().expect("read bound addr");
+    let (arrived_tx, arrived) = futures::channel::oneshot::channel();
+    let (pending_tx, pending) = futures::channel::oneshot::channel();
+    let (disconnected_tx, disconnected) = futures::channel::oneshot::channel();
+    let worker = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + patience;
+        let mut arrived_tx = Some(arrived_tx);
+        let mut pending_tx = Some(pending_tx);
+        let check = |arrived: &Option<futures::channel::oneshot::Sender<()>>,
+                     pending: &Option<futures::channel::oneshot::Sender<()>>| {
+            if disconnected_tx.is_canceled()
+                || arrived.as_ref().is_some_and(|tx| tx.is_canceled())
+                || pending.as_ref().is_some_and(|tx| tx.is_canceled())
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "probe observer dropped",
+                ));
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "cancellation probe patience expired",
+                ));
+            }
+            Ok(())
+        };
+        let result = (|| {
+            let mut stream = loop {
+                check(&arrived_tx, &pending_tx)?;
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        // Only accept polling waits; a socket timeout supplies the live-peer oracle.
+                        std::thread::park_timeout(
+                            Duration::from_millis(10)
+                                .min(deadline.saturating_duration_since(std::time::Instant::now())),
+                        );
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(error) => return Err(error),
+                }
+            };
+            // Accepted sockets can inherit nonblocking mode; pending must mean a real read timeout.
+            stream.set_nonblocking(false)?;
+            let mut request = Vec::new();
+            let mut expected = None;
+            let mut bytes = [0_u8; 4096];
+            loop {
+                check(&arrived_tx, &pending_tx)?;
+                stream.set_read_timeout(Some(
+                    Duration::from_millis(100)
+                        .min(deadline.saturating_duration_since(std::time::Instant::now()))
+                        .max(Duration::from_millis(1)),
+                ))?;
+                match stream.read(&mut bytes) {
+                    Ok(0) if arrived_tx.is_none() => return Ok(()),
+                    Ok(0) => {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::UnexpectedEof,
+                            "incomplete HTTP request",
+                        ));
+                    }
+                    Ok(_) if arrived_tx.is_none() => {
+                        return Err(std::io::Error::other("unexpected bytes after request"));
+                    }
+                    Ok(n) => {
+                        request.extend_from_slice(&bytes[..n]);
+                        if expected.is_none() {
+                            expected = cancellation_request_length(&request)?;
+                        }
+                        if let Some(expected) = expected {
+                            if request.len() > expected {
+                                return Err(std::io::Error::other(
+                                    "unexpected bytes after request",
+                                ));
+                            }
+                            if request.len() == expected {
+                                arrived_tx
+                                    .take()
+                                    .expect("arrival sent once")
+                                    .send(())
+                                    .map_err(|()| {
+                                        std::io::Error::new(
+                                            std::io::ErrorKind::Interrupted,
+                                            "arrival observer dropped",
+                                        )
+                                    })?;
+                            }
+                        }
+                    }
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::ConnectionReset
+                            && arrived_tx.is_none() =>
+                    {
+                        return Ok(());
+                    }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                        ) =>
+                    {
+                        if arrived_tx.is_none()
+                            && let Some(tx) = pending_tx.take()
+                        {
+                            tx.send(()).map_err(|()| {
+                                std::io::Error::new(
+                                    std::io::ErrorKind::Interrupted,
+                                    "pending observer dropped",
+                                )
+                            })?;
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        })();
+        drop(arrived_tx);
+        drop(pending_tx);
+        drop(listener);
+        // An abandoned receiver needs no result, but still stops the worker.
+        let _ = disconnected_tx.send(result);
+    });
+    (
+        format!("http://{addr}"),
+        CancellationProbe {
+            arrived,
+            pending,
+            disconnected,
+        },
+        worker,
+    )
+}
+
+fn cancellation_request_length(request: &[u8]) -> std::io::Result<Option<usize>> {
+    let Some(end) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n") else {
+        return Ok(None);
+    };
+    let invalid = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "invalid HTTP request framing",
+        )
+    };
+    let header = std::str::from_utf8(&request[..end]).map_err(|_| invalid())?;
+    let mut lines = header.split("\r\n");
+    if lines
+        .next()
+        .is_none_or(|line| line.split_whitespace().count() != 3)
+    {
+        return Err(invalid());
+    }
+    let mut length = None;
+    for line in lines {
+        let (name, value) = line.split_once(':').ok_or_else(invalid)?;
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            return Err(invalid());
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            if length.is_some() {
+                return Err(invalid());
+            }
+            length = Some(value.trim().parse::<usize>().map_err(|_| invalid())?);
+        }
+    }
+    (end + 4)
+        .checked_add(length.unwrap_or(0))
+        .map(Some)
+        .ok_or_else(invalid)
+}
+
 /// Spins up a loopback server that ACCEPTS every connection, drains the
 /// request, and NEVER answers. Returns its `http://addr` base URL.
 ///
@@ -848,6 +1079,7 @@ mod tests {
         ChatReply, EmbeddingsReply, bag_of_words_vector, spawn_bag_of_words_embeddings_server,
         spawn_chat_server, spawn_echo_embeddings_server, spawn_embeddings_server,
         spawn_fixture_server, spawn_recording_fixture_server, spawn_repeating_fixture_server,
+        spawn_scripted_chat_server,
     };
 
     /// Real captured Ollama `/v1/embeddings` body — the SAME artifact
@@ -863,6 +1095,180 @@ mod tests {
     /// connection lock below runs on the bytes a real provider emitted.
     const LENGTH_REJECTION_FIXTURE: &[u8] =
         include_bytes!("../../hylla-llm/tests/fixtures/openai_input_too_long_400.json");
+
+    #[test]
+    fn scripted_chat_replies_in_order_and_records_null_content_and_large_bodies() {
+        let replies = vec![
+            (
+                200,
+                br#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"one","type":"function","function":{"name":"lookup","arguments":"{\"n\":9007199254740993}"}}]}}]}"#
+                    .to_vec(),
+            ),
+            (503, b"provider unavailable".to_vec()),
+        ];
+        let (base_url, seen) = spawn_scripted_chat_server(replies);
+        let large = "λ\"\\\n".repeat(200_000);
+        let first = serde_json::json!({
+            "messages": [{"role": "assistant", "content": null}, {"role": "tool", "tool_call_id": "one", "content": large}]
+        })
+        .to_string();
+
+        let response = request(&base_url, "POST", "/v1/chat/completions", first.as_bytes());
+        assert_eq!(split_response(&response).0, "HTTP/1.1 200 OK");
+        let response = request(&base_url, "POST", "/v1/chat/completions", b"{}");
+        let (status, _, body) = split_response(&response);
+        assert_eq!(status, "HTTP/1.1 503 ERROR");
+        assert_eq!(body, b"provider unavailable");
+
+        let seen = seen.lock().expect("request log");
+        assert_eq!(seen.len(), 2);
+        assert_eq!(
+            seen[0].json()["messages"][0]["content"],
+            serde_json::Value::Null
+        );
+        assert_eq!(seen[0].json()["messages"][1]["content"], large);
+        assert_eq!(seen[0].body, first.as_bytes());
+    }
+
+    #[test]
+    fn cancellation_probe_keeps_a_live_peer_through_read_timeout_then_observes_eof() {
+        let (base_url, mut probe) = super::spawn_cancellation_probe();
+        let mut peer = TcpStream::connect(base_url.strip_prefix("http://").expect("HTTP URL"))
+            .expect("connect probe");
+        peer.write_all(
+            b"POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}",
+        )
+        .expect("send complete request");
+        futures::executor::block_on(probe.arrived).expect("request arrived");
+        futures::executor::block_on(probe.pending).expect("read timeout observed");
+        assert!(matches!(probe.disconnected.try_recv(), Ok(None)));
+        peer.shutdown(std::net::Shutdown::Write).expect("send EOF");
+        futures::executor::block_on(probe.disconnected)
+            .expect("probe completed")
+            .expect("EOF, not a read timeout");
+    }
+
+    #[test]
+    fn cancellation_probe_bounds_accept_and_partial_requests() {
+        for request in [
+            None,
+            Some(&b"POST / HTTP/1.1\r\nHost: local"[..]),
+            Some(&b"POST / HTTP/1.1\r\nContent-Length: 4\r\n\r\n{}"[..]),
+        ] {
+            let start = std::time::Instant::now();
+            let (url, mut probe, worker) =
+                super::cancellation_probe(std::time::Duration::from_millis(200));
+            let _peer = request.map(|request| {
+                let mut peer = TcpStream::connect(url.strip_prefix("http://").unwrap()).unwrap();
+                peer.write_all(request).unwrap();
+                peer
+            });
+            let error = futures::executor::block_on(probe.disconnected)
+                .expect("probe completed")
+                .expect_err("incomplete request expired");
+            assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+            assert!(
+                probe.arrived.try_recv().is_err(),
+                "incomplete request never arrived"
+            );
+            assert!(
+                probe.pending.try_recv().is_err(),
+                "incomplete request is not a live complete request"
+            );
+            worker.join().expect("bounded worker stopped");
+            assert!(start.elapsed() < std::time::Duration::from_secs(2));
+            assert!(
+                TcpStream::connect(url.strip_prefix("http://").unwrap()).is_err(),
+                "listener released"
+            );
+        }
+    }
+
+    #[test]
+    fn cancellation_probe_observer_drop_stops_accept_and_request_drain() {
+        for request in [
+            None,
+            Some(&b"POST / HTTP/1.1\r\nHost: local"[..]),
+            Some(&b"POST / HTTP/1.1\r\nContent-Length: 4\r\n\r\n{}"[..]),
+        ] {
+            let start = std::time::Instant::now();
+            let (url, probe, worker) =
+                super::cancellation_probe(std::time::Duration::from_secs(10));
+            let _peer = request.map(|request| {
+                let mut peer = TcpStream::connect(url.strip_prefix("http://").unwrap()).unwrap();
+                peer.write_all(request).unwrap();
+                peer
+            });
+            let super::CancellationProbe {
+                arrived,
+                pending,
+                disconnected,
+            } = probe;
+            drop(arrived);
+            drop(pending);
+            let error = futures::executor::block_on(disconnected)
+                .expect("worker reported shutdown")
+                .expect_err("observer drop stops worker");
+            assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+            worker.join().expect("worker stopped");
+            assert!(start.elapsed() < std::time::Duration::from_secs(2));
+            assert!(TcpStream::connect(url.strip_prefix("http://").unwrap()).is_err());
+        }
+    }
+
+    #[test]
+    fn cancellation_probe_drop_releases_listener_and_connected_peer() {
+        for request in [
+            None,
+            Some(&b"POST / HTTP/1.1\r\nContent-Length: 4\r\n\r\n{}"[..]),
+        ] {
+            let start = std::time::Instant::now();
+            let (url, probe, worker) =
+                super::cancellation_probe(std::time::Duration::from_secs(10));
+            let mut peer = request.map(|request| {
+                let mut peer = TcpStream::connect(url.strip_prefix("http://").unwrap()).unwrap();
+                peer.write_all(request).unwrap();
+                peer
+            });
+            if let Some(peer) = &peer {
+                peer.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                    .unwrap();
+            }
+            drop(probe);
+            worker.join().expect("worker stopped on drop");
+            assert!(start.elapsed() < std::time::Duration::from_secs(2));
+            assert!(TcpStream::connect(url.strip_prefix("http://").unwrap()).is_err());
+            if let Some(peer) = &mut peer {
+                match peer.read(&mut [0]) {
+                    Ok(0) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+                    other => panic!("fixture must close its connected socket: {other:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cancellation_probe_rejects_partial_header_and_short_body_eof() {
+        for request in [
+            &b"POST / HTTP/1.1\r\nHost: local"[..],
+            &b"POST / HTTP/1.1\r\nContent-Length: 4\r\n\r\n{}"[..],
+        ] {
+            let (base_url, mut probe) = super::spawn_cancellation_probe();
+            let mut peer = TcpStream::connect(base_url.strip_prefix("http://").unwrap()).unwrap();
+            peer.write_all(request).unwrap();
+            peer.shutdown(std::net::Shutdown::Write).unwrap();
+            let result = futures::executor::block_on(probe.disconnected).expect("probe completed");
+            assert_eq!(
+                result.expect_err("incomplete request must fail").kind(),
+                std::io::ErrorKind::UnexpectedEof
+            );
+            assert!(
+                probe.arrived.try_recv().is_err(),
+                "incomplete request never arrived"
+            );
+        }
+    }
 
     const TWO_INPUT_PAYLOAD: &[u8] =
         br#"{"model":"qwen3-embedding:8b","input":["hello world","second string"]}"#;

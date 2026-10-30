@@ -385,6 +385,53 @@ impl From<ConceptToolError> for rmcp::ErrorData {
                 | hylla_llm::LlmError::NonObjectRequestExtra { .. }
                 | hylla_llm::LlmError::RequestExtraCollision { .. },
             ) => internal_tagged(other.to_string(), "invalid-declaration"),
+            // Conversation state belongs to the server, not the MCP request.
+            // Free-form reasons can quote argument content, so expose correlation
+            // fields without replaying those reasons to the client.
+            ConceptToolError::Llm(hylla_llm::LlmError::InvalidConversation { .. }) => {
+                internal_tagged(
+                    "invalid LLM conversation".into(),
+                    "llm-invalid-conversation",
+                )
+            }
+            ConceptToolError::Llm(hylla_llm::LlmError::DuplicateToolCallId { id, index }) => {
+                rmcp::ErrorData::internal_error(
+                    "LLM conversation repeated a tool call ID",
+                    Some(serde_json::json!({
+                        "hylla_error": "llm-duplicate-tool-call-id",
+                        "id": id,
+                        "index": index,
+                    })),
+                )
+            }
+            ConceptToolError::Llm(hylla_llm::LlmError::DuplicateToolResult { id }) => {
+                rmcp::ErrorData::internal_error(
+                    "LLM conversation repeated a tool result",
+                    Some(serde_json::json!({
+                        "hylla_error": "llm-duplicate-tool-result",
+                        "id": id,
+                    })),
+                )
+            }
+            ConceptToolError::Llm(hylla_llm::LlmError::UnknownToolCall { id, name }) => {
+                rmcp::ErrorData::internal_error(
+                    "LLM provider called an undeclared tool",
+                    Some(serde_json::json!({
+                        "hylla_error": "llm-unknown-tool-call",
+                        "id": id,
+                        "name": name,
+                    })),
+                )
+            }
+            ConceptToolError::Llm(hylla_llm::LlmError::InvalidToolArguments { id, .. }) => {
+                rmcp::ErrorData::internal_error(
+                    "LLM tool call arguments must be one complete JSON object",
+                    Some(serde_json::json!({
+                        "hylla_error": "llm-invalid-tool-arguments",
+                        "id": id,
+                    })),
+                )
+            }
             // The same split one carrier deeper. `link_corpus` reads both
             // per-model thresholds and the over-cap fallback policy out of the
             // user's declared rows before it touches an embedder or a judge, so a
@@ -1936,6 +1983,88 @@ mod tests {
 
     use super::*;
     use crate::ScopeBinding;
+
+    #[test]
+    fn conversation_errors_preserve_protocol_tags_and_safe_context() {
+        use hylla_llm::LlmError;
+
+        let cases = [
+            (
+                LlmError::InvalidConversation {
+                    reason: "private conversation content".into(),
+                },
+                "invalid LLM conversation",
+                serde_json::json!({ "hylla_error": "llm-invalid-conversation" }),
+            ),
+            (
+                LlmError::DuplicateToolCallId {
+                    id: "call-duplicate".into(),
+                    index: 7,
+                },
+                "LLM conversation repeated a tool call ID",
+                serde_json::json!({
+                    "hylla_error": "llm-duplicate-tool-call-id",
+                    "id": "call-duplicate",
+                    "index": 7,
+                }),
+            ),
+            (
+                LlmError::DuplicateToolResult {
+                    id: "result-duplicate".into(),
+                },
+                "LLM conversation repeated a tool result",
+                serde_json::json!({
+                    "hylla_error": "llm-duplicate-tool-result",
+                    "id": "result-duplicate",
+                }),
+            ),
+            (
+                LlmError::UnknownToolCall {
+                    id: "call-unknown".into(),
+                    name: "undeclared-tool".into(),
+                },
+                "LLM provider called an undeclared tool",
+                serde_json::json!({
+                    "hylla_error": "llm-unknown-tool-call",
+                    "id": "call-unknown",
+                    "name": "undeclared-tool",
+                }),
+            ),
+            (
+                LlmError::InvalidToolArguments {
+                    id: "call-invalid".into(),
+                    reason: "private argument content".into(),
+                },
+                "LLM tool call arguments must be one complete JSON object",
+                serde_json::json!({
+                    "hylla_error": "llm-invalid-tool-arguments",
+                    "id": "call-invalid",
+                }),
+            ),
+        ];
+        for (error, message, data) in cases {
+            let wire: rmcp::ErrorData = ConceptToolError::Llm(error).into();
+            assert_eq!(wire.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
+            assert_eq!(wire.message.as_ref(), message);
+            assert_eq!(wire.data, Some(data));
+        }
+
+        let timeout: rmcp::ErrorData = ConceptToolError::Llm(LlmError::Timeout {
+            connect_phase: true,
+        })
+        .into();
+        assert_eq!(
+            timeout.data,
+            Some(serde_json::json!({
+                "hylla_error": "llm-timeout",
+                "connect_phase": true,
+            }))
+        );
+        let transport: rmcp::ErrorData =
+            ConceptToolError::Llm(LlmError::Transport("connection refused".into())).into();
+        assert_eq!(transport.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
+        assert_eq!(transport.data, None);
+    }
 
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/hylla-io/mcp-concepts-fixture", "main").unwrap()
