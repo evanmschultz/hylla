@@ -2604,9 +2604,10 @@ def _run_capture(argv, runner=None):
     return p.returncode, p.stdout, p.stderr
 
 
-def sim_boot_load_limit(cores=None):
-    """The 1-minute load under which a simulator may start booting: LOAD_PER_CORE per core."""
-    return LOAD_PER_CORE * (cores or os.cpu_count() or 1)
+def sim_boot_load_limit(cores=None, root=None):
+    """Share queue admission's declared limit, while booting still measures 1-minute load."""
+    with queue_state(reap._root(root)) as state:
+        return state["settings"]["load_limit"]
 
 
 @contextlib.contextmanager
@@ -2621,8 +2622,8 @@ def sim_boot_slot(job, root=None, load=os.getloadavg, wait_s=SIM_BOOT_WAIT_S,
     WHY A BOUNDED WAIT: a boot that cannot start is a wait the agent sees, never a retry loop; when
     `wait_s` runs out it raises, naming what it waited on, with nothing created.
     """
-    path = os.path.join(reap._root(root), SIM_BOOT_LOCK)
-    limit = sim_boot_load_limit()
+    root = reap._root(root)
+    path = os.path.join(root, SIM_BOOT_LOCK)
     deadline = clock() + wait_s
     next_note = 0.0
     fh = open(path, "a+")
@@ -2649,13 +2650,14 @@ def sim_boot_slot(job, root=None, load=os.getloadavg, wait_s=SIM_BOOT_WAIT_S,
         fh.flush()
         next_note = 0.0
         while True:
+            limit = sim_boot_load_limit(root=root)
             now = load()[0]
             if now < limit:
                 break
             if clock() >= deadline:
                 raise LaneError(f"no simulator boot after waiting {wait_s:g}s: the 1-minute load "
                                 f"is {now:.1f}, at or over the limit {limit:g} "
-                                f"({LOAD_PER_CORE} per core); retry when the machine is quieter")
+                                "declared by the run queue; retry when the machine is quieter")
             if clock() >= next_note:
                 print(f"sim: waiting for the 1-minute load {now:.1f} to drop under {limit:g}; "
                       f"up to {wait_s:g}s in all", flush=True)
