@@ -375,6 +375,41 @@ describe("a mirrored terminal whose stream is away", () => {
     }
   });
 
+  it("does not restart a drawn leaf's outage grace when another leaf draws", async () => {
+    const v = await view();
+    await v.stream(true);
+    await v.draw();
+    act(() => markLeafScreen(511));
+    const mounted = render(
+      <MirrorLiveCover connection={v.connection} leafId={511}>
+        <span>who has control</span>
+      </MirrorLiveCover>,
+    );
+    try {
+      expect(v.connection.streaming).toBe(true);
+      expect([cover(), owner() !== null]).toEqual([null, true]);
+
+      await v.stream(false);
+      expect(v.connection.streaming).toBe(false);
+      await pass(400);
+      act(() => markLeafScreen(512));
+      expect([cover(), owner() !== null]).toEqual([null, true]);
+      await pass(NOT_LIVE_AFTER_MS - 401);
+      expect([cover(), owner() !== null]).toEqual([null, true]);
+      await pass(1);
+      expect(lines()).toEqual([
+        "Not live.",
+        "This is the last screen from Evans-MacBook-Pro.",
+        "Typing waits until it is back.",
+      ]);
+      expect(owner()).toBeNull();
+    } finally {
+      mounted.unmount();
+      forgetLeafScreen(511);
+      forgetLeafScreen(512);
+    }
+  });
+
   it("never covers a stream that came back inside the wait", async () => {
     const v = await view();
     await v.stream(true);
