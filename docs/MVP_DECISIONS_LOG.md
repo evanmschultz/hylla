@@ -21379,3 +21379,27 @@ without the user's choice; applet progress lands in the project corpus.
 
 Broken if: a rule is edited in a file and not on the board; a card change does not reach the files
 of the agents it is for; an agent loads a rule its declared scope excludes.
+
+## DL-751 · AN APPLET PROGRESS CONFLICT SHOWS EVERY CLASH FOR THE USER TO PICK, AND LOCAL PLAY CONTINUES WHILE IT WAITS (dev-ruled 2026-10-30 on card q-applet-conflict-choice-continuation-2026-10-30: "ask the fucking user what to maintain and point to each and every place and have them decide with a pick the one they are at option"; "local not being changed keeps local", extending DL-749)
+
+1. **The crossword is only a plain-words example.** Hylla hardcodes no game, item type or merge
+   rule; each applet declares its meaningful items and their constraints, and Hylla enforces the
+   declaration. Source, GDD, OpenUI and project-corpus limits stay as DL-749 rules.
+2. **Every conflicting item is shown with where it is, and the user picks what to keep.** Items are
+   offered one by one only where the result stays a valid activity; an opaque save offers whole
+   attempts and says what else the choice leaves out. "Keep the version on this device" is always
+   an option, with the device and attempt named.
+3. **While the choice waits, the user may keep playing** on this device as a labelled local
+   attempt. Local progress is kept; an arriving version never replaces it, and newer local changes
+   join the choice instead of silently winning.
+4. Before a choice applies, its exact inputs are rechecked; an older choice never discards newer
+   progress. Reopening restores the pending choice; closing is not discarding; reset, clone or
+   unlink never silently resolve a conflict or erase a candidate.
+5. Changes combine without asking only when the applet's declared constraints show they cannot
+   clash; different keys alone prove nothing. A real clash always asks; never silent
+   last-writer-wins.
+6. Keeping candidates until the clash is resolved is separate from long-term history retention;
+   DL-635 and DL-670 still govern retention, and neither sets an expiry here.
+
+Broken if: a clash resolves without the user's pick; an arriving version overwrites local
+progress; an older choice discards newer progress; any game-specific rule is compiled into Hylla.
