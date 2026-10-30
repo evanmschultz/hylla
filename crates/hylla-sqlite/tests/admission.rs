@@ -188,7 +188,8 @@ async fn abandoned_blocking_waiter_keeps_permit_until_closure_finishes() {
     let (started, running) = tokio::sync::oneshot::channel();
     let (release, finish) = std::sync::mpsc::channel();
     let (ended, done) = tokio::sync::oneshot::channel();
-    let task = tokio::spawn(op.run_blocking(move |_| {
+    let task = tokio::spawn(op.run_blocking(move |argument| {
+        drop(argument);
         started.send(()).unwrap();
         finish.recv_timeout(WAIT).unwrap();
         ended.send(()).unwrap();
@@ -297,6 +298,81 @@ async fn cancelled_operation_waiter_and_expired_copy_leave_no_lock() {
     let second = gate.operation(Duration::ZERO, RETRY).await.unwrap();
     drop((op, second));
     let _copy = gate.exclusive_copy(Duration::ZERO, RETRY).await.unwrap();
+}
+
+#[tokio::test]
+async fn contended_attempt_cannot_succeed_after_deadline() {
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+
+    for copy in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let gate = RootAdmission::open(dir.path()).unwrap();
+        let held = gate.exclusive_copy(Duration::ZERO, RETRY).await.unwrap();
+        let attempt = async {
+            if copy {
+                gate.exclusive_copy(SHORT, RETRY).await.map(drop)
+            } else {
+                gate.operation(SHORT, RETRY).await.map(drop)
+            }
+        };
+        tokio::pin!(attempt);
+        assert!(matches!(
+            attempt
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Pending
+        ));
+        // A free lock after scheduler delay must not revive an expired wait.
+        tokio::time::sleep(SHORT + RETRY).await;
+        drop(held);
+        let result = attempt.await;
+        assert!(
+            matches!(result, Err(AdmissionError::Busy)),
+            "late lock success must be refused (copy={copy}): {result:?}"
+        );
+        let accepted = gate.operation(Duration::ZERO, RETRY).await.unwrap();
+        drop(accepted);
+        let _accepted = gate.exclusive_copy(Duration::ZERO, RETRY).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn retry_sleep_is_bounded_by_remaining_wait() {
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+
+    let dir = tempfile::tempdir().unwrap();
+    let gate = RootAdmission::open(dir.path()).unwrap();
+    let _held = gate.exclusive_copy(Duration::ZERO, RETRY).await.unwrap();
+    for copy in [false, true] {
+        let attempt = async {
+            if copy {
+                gate.exclusive_copy(SHORT, WAIT).await.map(drop)
+            } else {
+                gate.operation(SHORT, WAIT).await.map(drop)
+            }
+        };
+        tokio::pin!(attempt);
+        assert!(matches!(
+            attempt
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Pending
+        ));
+        let result = tokio::time::timeout(SHORT + SHORT, &mut attempt)
+            .await
+            .expect("long retry must not extend the short admission wait");
+        assert!(matches!(result, Err(AdmissionError::Busy)));
+    }
+    assert!(matches!(
+        gate.operation(Duration::ZERO, RETRY).await,
+        Err(AdmissionError::Busy)
+    ));
+    assert!(matches!(
+        gate.exclusive_copy(Duration::ZERO, RETRY).await,
+        Err(AdmissionError::Busy)
+    ));
 }
 
 #[test]

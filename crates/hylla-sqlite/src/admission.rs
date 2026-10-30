@@ -119,7 +119,12 @@ async fn acquire(
     wait: Duration,
     retry: Duration,
 ) -> Result<(), AdmissionError> {
+    let mut first = true;
     loop {
+        if !first && started.elapsed() >= wait {
+            return Err(AdmissionError::Busy);
+        }
+        first = false;
         let result = if shared {
             file.try_lock_shared()
         } else {
