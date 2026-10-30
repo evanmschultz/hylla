@@ -174,33 +174,31 @@ fn endpoint(value: &BoardEndpoint, axes: &BoardAxes, path: &str, errs: &mut Vec<
             "transition endpoint must name at least one coordinate",
         );
     }
-    if let Some(state) = &value.state {
-        if !axes
+    if let Some(state) = &value.state
+        && !axes
             .metadata
             .as_ref()
             .is_some_and(|axis| axis.states.contains(state))
-        {
-            violation(
-                errs,
-                ValidationCode::BoardEndpointInvalid,
-                &format!("{path}/state"),
-                format!("state {state:?} is not declared on the metadata axis"),
-            );
-        }
+    {
+        violation(
+            errs,
+            ValidationCode::BoardEndpointInvalid,
+            &format!("{path}/state"),
+            format!("state {state:?} is not declared on the metadata axis"),
+        );
     }
-    if let Some(column) = &value.column {
-        if !axes
+    if let Some(column) = &value.column
+        && !axes
             .placement
             .as_ref()
             .is_some_and(|axis| axis.columns.contains(column))
-        {
-            violation(
-                errs,
-                ValidationCode::BoardEndpointInvalid,
-                &format!("{path}/column"),
-                format!("column {column:?} is not declared on the placement axis"),
-            );
-        }
+    {
+        violation(
+            errs,
+            ValidationCode::BoardEndpointInvalid,
+            &format!("{path}/column"),
+            format!("column {column:?} is not declared on the placement axis"),
+        );
     }
 }
 
