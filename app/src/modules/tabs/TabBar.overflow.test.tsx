@@ -7,9 +7,9 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Tab } from "./lib/useTabs";
-import { edgeFade, TabBar } from "./TabBar";
+import { edgeFade, endRoom, TabBar } from "./TabBar";
 
 const noop = () => {};
 
@@ -74,7 +74,11 @@ function layOut(width: number, content: number, scrolled: number) {
     ["scrollWidth", content],
     ["scrollLeft", scrolled],
   ] as const) {
-    Object.defineProperty(strip, key, { configurable: true, value });
+    Object.defineProperty(strip, key, {
+      configurable: true,
+      writable: true,
+      value,
+    });
   }
   act(() => {
     fireEvent.scroll(strip);
@@ -240,6 +244,52 @@ describe("a tab strip with more tabs than room", () => {
     const button = label.closest("button") as HTMLElement;
     expect(button.classList.contains("flex-none")).toBe(false);
     expect(button.classList.contains("min-w-0")).toBe(true);
+  });
+});
+
+// A tab cut by the near edge reads as a shorter, different word ("lcome"):
+// every resting place of the strip starts a whole tab just past the fade.
+describe("where the strip comes to rest", () => {
+  it("snaps each tab's start to the edge", () => {
+    bar();
+    const strip = layOut(200, 400, 0);
+    expect({
+      strip: strip.style.scrollSnapType,
+      tabs: tabCells().map((t) => t.style.scrollSnapAlign),
+    }).toEqual({ strip: "x mandatory", tabs: ["start", "start", "start"] });
+  });
+
+  // Each small wheel step alone would snap straight back to the tab it left.
+  it("holds snapping off while the wheel turns, and settles once it stops", () => {
+    vi.useFakeTimers();
+    try {
+      bar();
+      const strip = layOut(200, 400, 0);
+      fireEvent.wheel(strip, { deltaY: 20, deltaX: 0 });
+      const turning = strip.style.scrollSnapType;
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect({ turning, stopped: strip.style.scrollSnapType }).toEqual({
+        turning: "none",
+        stopped: "x mandatory",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("adds room past the last tab so its end is a tab start too", () => {
+    // Tabs start at 0, 90 and 170; 300 wide, in a 200 strip: the plain end
+    // (100) cuts the second tab, so the end moves to where the third starts
+    // just past the 36px edge (134).
+    expect(endRoom([0, 90, 170], 300, 200)).toBe(34);
+    // The plain end already lands on a tab start past the edge.
+    expect(endRoom([0, 136, 170], 300, 200)).toBe(0);
+    // Everything fits: no scrolling, no room.
+    expect(endRoom([0, 90], 150, 200)).toBe(0);
+    // One tab wider than the strip: no start to reach, nothing added.
+    expect(endRoom([0], 500, 200)).toBe(0);
   });
 });
 

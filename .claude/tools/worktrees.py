@@ -3,7 +3,7 @@
 A builder works on its OWN branch in its OWN worktree, never in `main/` (HYLLA §6: each unit of work
 gets its own branch and worktree, merged then deleted).
 
-WHY THESE FLAGS, each measured or documented (docs/evidence/AGENT_ISOLATION_RESEARCH_2026-09-17.md):
+WHY THESE FLAGS, each measured or documented (docs/evidence/AGENT_ISOLATION_RESEARCH_2026-09-17.md at commit 54510fe6e):
 - `--no-track` from a SHA: tracking writes `.git/config`, and concurrent adds then collide on its lock.
 - `--lock --reason "... pid=N"`: a concurrent `git worktree prune` cannot remove a live job's worktree,
   and recovery can tell a dead job's worktree from a live one by the PID in the reason.
@@ -83,15 +83,6 @@ def common_dir(repo):
     return os.path.realpath(d if os.path.isabs(d) else os.path.join(repo, d))
 
 
-def main_checkout(checkout):
-    """The integration checkout for `checkout`, a `pathlib.Path`: a lane's copy of a tool acts for
-    `main/` beside its lanes dir, so a tool run from any checkout in the layout acts on the same
-    one, and no tool names this machine's path to it."""
-    if checkout.parent.name == "lanes":
-        return checkout.parent.parent / "main"
-    return checkout
-
-
 def lanes_root(repo):
     """Where job worktrees live: BESIDE every working tree, never inside one.
 
@@ -138,18 +129,24 @@ def _ensure_free(repo, paths, env, tmp_root, free, sweep):
     need = reap.min_free_bytes(env)
     if all(free(p) >= need for p in paths):
         return
-    report = sweep(root=tmp_root, repo=repo, env=env, hold_worktrees_lock=False)
+    report = (sweep or reap.sweep_all)(root=tmp_root, repo=repo, env=env,
+                                       hold_worktrees_lock=False)
     failed = report.get("failed", [])
     for path, size, why in report["deleted"]:
         print(f"disk guard sweep: deleted {path} ({reap._gib(size)}): {why}", file=sys.stderr)
     for path, err in failed:
         print(f"disk guard sweep: FAILED delete {path}: {err}", file=sys.stderr)
+    # Said, never a refusal: this guard decides on free space alone.
+    for label, err in report.get("leftover_failed", []):
+        print(f"disk guard sweep: FAILED leftover pass {label}: {err}", file=sys.stderr)
     try:
         reap.check_free(paths, env=env, root=tmp_root, free=free)
     except reap.DiskGuardError as e:
         kept = "\n".join(f"  kept {p}: {why}" for p, why in report["kept"]) or "  (nothing kept)"
         notes = "".join(f"\n  NOTE {n}" for n in report["notes"])
         fails = "".join(f"\n  FAILED delete {p}: {err}" for p, err in failed)
+        fails += "".join(f"\n  FAILED leftover pass {label}: {err}"
+                         for label, err in report.get("leftover_failed", []))
         raise reap.DiskGuardError(f"{e}\nstill short after an automatic sweep that deleted "
                                   f"{len(report['deleted'])} paths{notes}{fails}\n{kept}") from None
 
@@ -182,7 +179,7 @@ def create(repo, job, base="HEAD", pid=None, tmp_root=None, env=None, free=None,
     with _locked(repo):
         try:
             _ensure_free(repo, [scratch, common_dir(repo)], env, tmp_root,
-                         free or reap.free_bytes, sweep or reap.sweep)
+                         free or reap.free_bytes, sweep)
         except (reap.ReapError, OSError) as e:
             raise WorktreeError(str(e)) from e
         _git(repo, "worktree", "add", "--lock", "--reason", reason, "--no-track",
@@ -274,13 +271,121 @@ def list_worktrees(repo):
     return out
 
 
+def primary_checkout(repo):
+    """The main checkout's real path, as git records it: the primary worktree of an ordinary
+    repository; in a bare one, which has no primary, the ONE worktree holding the default branch.
+    Refuses rather than guess, since a queued run started there acts on integration state.
+
+    The ONE rule every tool names main by, from any checkout of the repository, so a lane's copy
+    of a tool acts on the same checkout main's copy does. Never a rule on folder names: a lane
+    outside a `lanes` dir (an ordinary repository's `<name>-lanes`, a workflow's worktree) or a
+    main worktree under another name would read as its own main, or as a path that is not one."""
+    entries = list_worktrees(repo)
+    if entries and "bare" not in entries[0]:
+        return os.path.realpath(entries[0]["worktree"])
+    branch = "refs/heads/" + default_branch(repo)
+    holding = [w["worktree"] for w in entries if "bare" not in w and w.get("branch") == branch]
+    if len(holding) != 1:
+        raise WorktreeError(f"no single worktree holds {branch} in the bare repository "
+                            f"{common_dir(repo)} (found {holding or 'none'}): cannot name the main "
+                            "checkout")
+    return os.path.realpath(holding[0])
+
+
 def list_lanes(repo):
     """Every job worktree git knows about, with its lock reason."""
     return [w for w in list_worktrees(repo)
             if w.get("worktree", "").rsplit("/", 1)[-1].startswith(PREFIX)]
 
 
-def recover(repo, remove=False, prefix=None):
+# Dirty paths a draft lists; the rest are counted, never dropped silently.
+DRAFT_FILES_SHOWN = 30
+
+
+def _dirty_files(path):
+    lines = [line for line in _git(path, "status", "--porcelain", "--untracked-files=normal")
+             .splitlines() if line.strip()]
+    shown = [line[3:] if len(line) > 3 else line for line in lines[:DRAFT_FILES_SHOWN]]
+    more = len(lines) - len(shown)
+    return shown + ([f"(+{more} more)"] if more > 0 else [])
+
+
+def _draft(job, path, branch, state, detail):
+    """The card a stranded lane needs: what is held, where, and the ways out."""
+    what = ("uncommitted changes" if state == "dirty" else "commits main does not have")
+    listed = "\n".join(f"- `{d}`" for d in detail)
+    body = (f"**Stranded lane `{job}`:** its owner is gone and it holds {what}, so `recover` "
+            f"keeps it.\n\n- Lane: `{path}`\n- Branch: `{branch or 'none'}`\n\n"
+            f"**What it holds:**\n{listed}\n\n**Ways out:** land it (`land.py {job}`), keep it "
+            f"with a lease, or discard it (`land.py {job} --discard`). Owner: orch assigns.")
+    return {"job": job, "lane": path, "branch": branch, "state": state, "detail": detail,
+            "title": f"Stranded lane {job}: owner gone, {what} kept", "body": body}
+
+
+def _drafts_dir():
+    return os.path.join(reap.scratch_root(), reap.RECOVER_DRAFTS_DIR)
+
+
+def write_card_drafts(stranded, drafts):
+    """Bring `drafts` in line with `stranded`: a draft per stranded lane, written only when it
+    changed and keeping the card it was posted as; a draft whose lane is no longer stranded goes.
+    Returns {"dir", "new", "changed", "unchanged", "removed"}, by job."""
+    result = {"dir": drafts, "new": [], "changed": [], "unchanged": [], "removed": []}
+    reap._confine(drafts)
+    os.makedirs(drafts, exist_ok=True)
+    wanted = {d["job"]: d for d in stranded}
+    for job, draft in sorted(wanted.items()):
+        path = os.path.join(drafts, f"{job}.json")
+        old = None
+        if os.path.isfile(path):
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    old = json.load(fh)
+            except (OSError, ValueError):
+                old = None
+        card = (old or {}).get("card")
+        if old is not None and {k: v for k, v in old.items() if k != "card"} == draft:
+            result["unchanged" if card else "new"].append(job)
+            continue
+        with tempfile.NamedTemporaryFile("w", dir=drafts, prefix=".draft-", delete=False,
+                                         encoding="utf-8") as fh:
+            json.dump({**draft, "card": card}, fh, indent=1)
+            temporary = fh.name
+        os.replace(temporary, path)
+        result["changed" if card else "new"].append(job)
+    for name in sorted(os.listdir(drafts)):
+        if name.endswith(".json") and name[:-len(".json")] not in wanted:
+            os.remove(os.path.join(drafts, name))
+            result["removed"].append(name[:-len(".json")])
+    return result
+
+
+def carded(job, card, drafts=None):
+    """Record that `job`'s draft was posted as board card `card`, so `recover` stops calling it
+    new; the draft itself stays until its lane is no longer stranded."""
+    _check_job(job)
+    if not isinstance(card, str) or not reap._ID.fullmatch(card):
+        raise WorktreeError(f"card key {card!r} is not a single safe name component")
+    try:
+        drafts = drafts or _drafts_dir()
+    except reap.ReapError as e:
+        raise WorktreeError(str(e)) from e
+    path = os.path.join(drafts, f"{job}.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            draft = json.load(fh)
+    except (OSError, ValueError) as e:
+        raise WorktreeError(f"no readable card draft for {job} at {path}: {e}") from None
+    draft["card"] = card
+    with tempfile.NamedTemporaryFile("w", dir=drafts, prefix=".draft-", delete=False,
+                                     encoding="utf-8") as fh:
+        json.dump(draft, fh, indent=1)
+        temporary = fh.name
+    os.replace(temporary, path)
+    return path
+
+
+def recover(repo, remove=False, prefix=None, drafts=None):
     """Clean up after crashed jobs: a lane goes only when its owner is PROVABLY gone and it is clean.
 
     `prefix` names the build dirs of another repository's lanes (`reap.lane_prefix`); left out,
@@ -304,6 +409,7 @@ def recover(repo, remove=False, prefix=None):
     """
     report = {"removed": [], "kept_live": [], "kept_unstamped": [], "kept_dirty": [],
               "kept_unmerged": [], "orphan_branches": [], "remove": remove}
+    stranded = []
     with _locked(repo):
         try:
             base = default_branch(repo)
@@ -319,17 +425,23 @@ def recover(repo, remove=False, prefix=None):
             if not m:
                 report["kept_unstamped"].append(path)
                 continue
+            job = os.path.basename(path)[len(PREFIX):]
+            branch = lane.get("branch", "").removeprefix("refs/heads/")
             if os.path.isdir(path):
                 try:
                     if _dirty(path):
                         report["kept_dirty"].append(path)
+                        stranded.append(_draft(job, path, branch, "dirty", _dirty_files(path)))
                         continue
-                except WorktreeError:
+                except WorktreeError as e:
                     report["kept_dirty"].append(path)
+                    stranded.append(_draft(job, path, branch, "dirty",
+                                           [f"status unreadable: {e}"]))
                     continue
             unmerged = _unmerged(repo, lane.get("HEAD", ""), base, base_sha, base_error)
             if unmerged:
                 report["kept_unmerged"].append(f"{path}: {unmerged}")
+                stranded.append(_draft(job, path, branch, "unmerged", [unmerged]))
                 continue
             if not remove:
                 report["removed"].append(path)
@@ -364,6 +476,10 @@ def recover(repo, remove=False, prefix=None):
         report["unaccounted"] = unaccounted(repo)
     except (WorktreeError, OSError) as e:
         report["unaccounted"], report["unaccounted_error"] = [], str(e)
+    try:
+        report["drafts"] = write_card_drafts(stranded, drafts or _drafts_dir())
+    except (reap.ReapError, OSError) as e:
+        report["drafts_error"] = str(e)
     return report
 
 
@@ -1315,6 +1431,7 @@ def hook(repo, which, stdin_text, environ=None):
 
 USAGE = ("usage: worktrees.py stale [--delete] [--delete-remote] [--repo PATH] [--base BRANCH] "
          "[--remote NAME]\n       worktrees.py recover [--remove] [--repo PATH]\n"
+         "       worktrees.py carded <job> <card>\n"
          "       worktrees.py unlanded [--repo PATH] [--hook session-start|stop]\n"
          "       worktrees.py lease --checkout DIR")
 
@@ -1342,6 +1459,15 @@ def format_recover(report):
         lines.append(f"UNACCOUNTED lanes could not be read: {report['unaccounted_error']}")
     lines += [f"orphan branch (never auto-deleted): {b}" for b in report["orphan_branches"]]
     lines += report.get("dispositions", [])
+    drafts = report.get("drafts")
+    if drafts and (drafts["new"] or drafts["changed"]):
+        lines.append(
+            f"card drafts in {drafts['dir']}: {len(drafts['new'])} new "
+            f"({', '.join(drafts['new']) or 'none'}), {len(drafts['changed'])} changed "
+            f"({', '.join(drafts['changed']) or 'none'}); post each new one as a card, then "
+            "`worktrees.py carded <job> <card>`")
+    if report.get("drafts_error"):
+        lines.append(f"card drafts not written: {report['drafts_error']}")
     return "\n".join(lines) or "no crashed lanes, no orphan branches"
 
 
@@ -1377,6 +1503,9 @@ def main(argv):
         if bad:
             print("\nWays out for each UNACCOUNTED lane:\n" + format_refusal(bad))
         return 1 if bad else 0
+    if len(argv) == 3 and argv[0] == "carded":
+        print(f"draft for {argv[1]} recorded as card {argv[2]}: {carded(argv[1], argv[2])}")
+        return 0
     if argv and argv[0] == "recover":
         opts, kw = list(argv[1:]), {}
         while opts:

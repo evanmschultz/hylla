@@ -3,7 +3,7 @@
 //!
 //! A direct id lookup bypasses `hylla-search`'s ranking entirely (a caller
 //! already has an exact id, from a prior search/nav hit). It is a thin wrapper
-//! over the authority-bounded [`super::search::read_node_at`] (the node + its
+//! over the authority-bounded [`super::search::read_node_at`](crate::tools::search::read_node_at) (the node + its
 //! window read AS OF the pin, the latest when none is given) plus the
 //! visibility gate every read tool in this crate applies.
 

@@ -13,7 +13,7 @@
 //! *score distributions* differ per model — a 0.8 cosine from model A is
 //! not a 0.8 from model B (§1.1.25). These weights are a DIFFERENT thing:
 //! they parameterise how the three already-normalised graph signals
-//! (veracity ∈ [0,1], activation, UCB visit counts) are BLENDED into a
+//! (veracity ∈ \[0,1\], activation, UCB visit counts) are BLENDED into a
 //! rank. That blend is a property of the corpus/ranking policy, not of any
 //! embedding or judge model, so a single global value is correct and a
 //! per-model table here would be speculative structure with no second

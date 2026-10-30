@@ -276,6 +276,9 @@ fn optional_millis<S: serde::Serializer>(
 /// The call pass could not build its edges.
 #[derive(Debug, Error)]
 pub enum CallEdgeError {
+    /// Missing toolchains cannot be repaired by a longer deadline.
+    #[error(transparent)]
+    MissingExecutable(Box<crate::lsp::session::MissingServerExecutable>),
     /// The units to query could not be gathered.
     #[error(transparent)]
     Symbols(#[from] SymbolError),
@@ -348,10 +351,6 @@ pub struct CallEdges {
     /// Units the server, while ready, placed no call-hierarchy item at,
     /// sorted: never asked for their calls.
     pub unplaced: Vec<NodeId>,
-    /// How long the slowest server took to load its project. Each server is
-    /// asked for calls as soon as it is ready, so this overlaps the queries
-    /// of the servers that were ready sooner.
-    pub warm_up: Duration,
 }
 
 /// One outgoing call as the server reported it: the caller unit queried, where
@@ -419,161 +418,166 @@ pub async fn build(
     version: Snapshot,
     nodes: &[Node],
     depth: &ContainmentDepth,
-) -> Result<CallEdges, CallEdgeError> {
-    let served: HashSet<String> = sessions.languages().map(str::to_owned).collect();
-    // Every unit resolves an answer; only a declared callable is asked. A type
-    // is a unit too, and gopls refuses it outright ("X is not a function")
-    // rather than answering it empty.
-    let mut by_language = symbols::collect(
-        &served,
-        units,
-        documents,
-        names,
-        nodes,
-        depth,
-        EmbeddingUnits::is_unit as symbols::Select,
-        EmbeddingUnits::asks_call_hierarchy as symbols::Select,
-    )?;
-    if let Some(language) = by_language
-        .keys()
-        .find(|language| !units.declares_call_hierarchy(language))
-    {
-        return Err(CallEdgeError::NoCallHierarchyKinds {
-            language: language.clone(),
-        });
-    }
-    let (queries, unnamed_units) = symbols::plan(&mut by_language);
+) -> (Duration, Result<CallEdges, CallEdgeError>) {
+    let mut warm_up = Duration::ZERO;
+    let outcome = async {
+        let served: HashSet<String> = sessions.languages().map(str::to_owned).collect();
+        // Every unit resolves an answer; only a declared callable is asked. A type
+        // is a unit too, and gopls refuses it outright ("X is not a function")
+        // rather than answering it empty.
+        let mut by_language = symbols::collect(
+            &served,
+            units,
+            documents,
+            names,
+            nodes,
+            depth,
+            EmbeddingUnits::is_unit as symbols::Select,
+            EmbeddingUnits::asks_call_hierarchy as symbols::Select,
+        )?;
+        if let Some(language) = by_language
+            .keys()
+            .find(|language| !units.declares_call_hierarchy(language))
+        {
+            return Err(CallEdgeError::NoCallHierarchyKinds {
+                language: language.clone(),
+            });
+        }
+        let (queries, unnamed_units) = symbols::plan(&mut by_language);
 
-    let queries = Arc::new(queries);
-    let absolute = root.to_owned();
-    let started = std::time::Instant::now();
-    let loading: Arc<std::sync::Mutex<BTreeSet<String>>> = Arc::new(std::sync::Mutex::new(
-        sessions.scopes().map(|s| s.label().to_owned()).collect(),
-    ));
-    let reporter = still_loading(Arc::clone(&loading), sessions.ready_deadline(), started);
-    let answers = {
-        let queries = Arc::clone(&queries);
-        let waiting = Arc::clone(ready);
-        let ready = Arc::clone(ready);
-        let wait_root = absolute.clone();
-        let loading = Arc::clone(&loading);
-        sessions
-            .run_each_ready(
-                parallelism,
-                move |scope, client| {
-                    let outcome = waiting.wait(scope, client, &wait_root, None);
-                    tracing::info!(
-                        server = scope.label(),
-                        elapsed_ms = started.elapsed().as_millis() as u64,
-                        ready = outcome.is_ok(),
-                        "language server warm-up ended"
-                    );
-                    loading
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .remove(scope.label());
-                    outcome
-                },
-                move |scope, client| {
-                    let Some(plan) = queries.get(scope.language()) else {
-                        return Ok((Vec::new(), Vec::new()));
-                    };
-                    outgoing(
-                        client,
-                        &absolute,
-                        scope,
-                        &plan.within(scope),
-                        &ready,
-                        in_flight,
-                    )
-                },
-            )
-            .await
-    };
-    reporter.abort();
-    let warm_up = answers
-        .iter()
-        .map(|answer| answer.output.0)
-        .max()
-        .unwrap_or_default();
-
-    let mut pairs: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
-    let mut external: BTreeMap<NodeId, BTreeSet<ExternalCall>> = BTreeMap::new();
-    let mut record_external = |from: &NodeId, callee: &Callee| {
-        external
-            .entry(from.clone())
-            .or_default()
-            .insert(callee.external(root));
-    };
-    let session_call_timeout = sessions.call_timeout();
-    let mut unplaced: Vec<NodeId> = Vec::new();
-    for answer in answers {
-        let query_bounds = answer.query_bounds;
-        let (callees, placed_nowhere) = answer.output.1.map_err(|failed| {
-            refusal(
-                &answer.language,
-                &answer.command,
-                failed,
-                session_call_timeout,
-                query_bounds,
-            )
-        })?;
-        unplaced.extend(placed_nowhere);
-        let Some(units) = by_language.get(&answer.language) else {
-            callees
-                .iter()
-                .for_each(|callee| record_external(&callee.from, callee));
-            continue;
+        let queries = Arc::new(queries);
+        let absolute = root.to_owned();
+        let started = std::time::Instant::now();
+        let loading: Arc<std::sync::Mutex<BTreeSet<String>>> = Arc::new(std::sync::Mutex::new(
+            sessions.scopes().map(|s| s.label().to_owned()).collect(),
+        ));
+        let reporter = still_loading(Arc::clone(&loading), sessions.ready_deadline(), started);
+        let answers = {
+            let queries = Arc::clone(&queries);
+            let waiting = Arc::clone(ready);
+            let ready = Arc::clone(ready);
+            let wait_root = absolute.clone();
+            let loading = Arc::clone(&loading);
+            sessions
+                .run_each_ready(
+                    parallelism,
+                    move |scope, client| {
+                        let outcome = waiting.wait(scope, client, &wait_root, None);
+                        tracing::info!(
+                            server = scope.label(),
+                            elapsed_ms = started.elapsed().as_millis() as u64,
+                            ready = outcome.is_ok(),
+                            "language server warm-up ended"
+                        );
+                        loading
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .remove(scope.label());
+                        outcome
+                    },
+                    move |scope, client| {
+                        let Some(plan) = queries.get(scope.language()) else {
+                            return Ok((Vec::new(), Vec::new()));
+                        };
+                        outgoing(
+                            client,
+                            &absolute,
+                            scope,
+                            &plan.within(scope),
+                            &ready,
+                            in_flight,
+                        )
+                    },
+                )
+                .await
         };
-        for callee in callees {
-            let from = calling_unit(&callee, units);
-            let Some((path, (document, file_units))) = Utf8Path::new(&callee.path)
-                .strip_prefix(root)
-                .ok()
-                .and_then(|rel| units.files.get_key_value(rel))
-            else {
-                record_external(&from, &callee);
+        reporter.abort();
+        warm_up = answers
+            .iter()
+            .map(|answer| answer.output.0)
+            .max()
+            .unwrap_or_default();
+
+        let mut pairs: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
+        let mut external: BTreeMap<NodeId, BTreeSet<ExternalCall>> = BTreeMap::new();
+        let mut record_external = |from: &NodeId, callee: &Callee| {
+            external
+                .entry(from.clone())
+                .or_default()
+                .insert(callee.external(root));
+        };
+        let session_call_timeout = sessions.call_timeout();
+        let mut unplaced: Vec<NodeId> = Vec::new();
+        for answer in answers {
+            let query_bounds = answer.query_bounds;
+            let (callees, placed_nowhere) = answer.output.1.map_err(|failed| {
+                refusal_with_hint(
+                    &answer.language,
+                    &answer.command,
+                    answer.install_hint.as_deref(),
+                    failed,
+                    session_call_timeout,
+                    query_bounds,
+                )
+            })?;
+            unplaced.extend(placed_nowhere);
+            let Some(units) = by_language.get(&answer.language) else {
+                callees
+                    .iter()
+                    .for_each(|callee| record_external(&callee.from, callee));
                 continue;
             };
-            let byte = document
-                .byte_offset(callee.line, callee.character)
-                .map_err(|e| CallEdgeError::Position {
-                    language: answer.language.clone(),
-                    path: path.clone(),
-                    line: callee.line,
-                    character: callee.character,
-                    cause: e.to_string(),
-                })? as u64;
-            let Some(target) = symbols::innermost(file_units, byte) else {
-                record_external(&from, &callee);
-                continue;
-            };
-            // Only a TRUE self-loop is recursion, so this is judged against the
-            // unit the call is ATTRIBUTED to. A later piece calling its own
-            // head is a real dependency: without the edge that piece computes
-            // dependency level 0 and is never re-summarised when the head
-            // changes (DL-348 items 2, 3).
-            if target.id != from {
-                pairs.insert((from, target.id.clone()));
+            for callee in callees {
+                let from = calling_unit(&callee, units);
+                let Some((path, (document, file_units))) = Utf8Path::new(&callee.path)
+                    .strip_prefix(root)
+                    .ok()
+                    .and_then(|rel| units.files.get_key_value(rel))
+                else {
+                    record_external(&from, &callee);
+                    continue;
+                };
+                let byte = document
+                    .byte_offset(callee.line, callee.character)
+                    .map_err(|e| CallEdgeError::Position {
+                        language: answer.language.clone(),
+                        path: path.clone(),
+                        line: callee.line,
+                        character: callee.character,
+                        cause: e.to_string(),
+                    })? as u64;
+                let Some(target) = symbols::innermost(file_units, byte) else {
+                    record_external(&from, &callee);
+                    continue;
+                };
+                // Only a TRUE self-loop is recursion, so this is judged against the
+                // unit the call is ATTRIBUTED to. A later piece calling its own
+                // head is a real dependency: without the edge that piece computes
+                // dependency level 0 and is never re-summarised when the head
+                // changes (DL-348 items 2, 3).
+                if target.id != from {
+                    pairs.insert((from, target.id.clone()));
+                }
             }
         }
-    }
 
-    let scope = Scope::Artifact(artifact.clone());
-    unplaced.sort();
-    Ok(CallEdges {
-        unplaced,
-        edges: pairs
-            .into_iter()
-            .map(|(from, to)| calls_edge(from, to, &scope, version))
-            .collect(),
-        external: external
-            .into_iter()
-            .map(|(from, calls)| (from, calls.into_iter().collect()))
-            .collect(),
-        unnamed_units,
-        warm_up,
-    })
+        let scope = Scope::Artifact(artifact.clone());
+        unplaced.sort();
+        Ok(CallEdges {
+            unplaced,
+            edges: pairs
+                .into_iter()
+                .map(|(from, to)| calls_edge(from, to, &scope, version))
+                .collect(),
+            external: external
+                .into_iter()
+                .map(|(from, calls)| (from, calls.into_iter().collect()))
+                .collect(),
+            unnamed_units,
+        })
+    }
+    .await;
+    (warm_up, outcome)
 }
 
 /// Why one server's share of the pass failed: a server failure and the
@@ -630,14 +634,20 @@ fn still_loading(
 /// The typed refusal for one server's failure: an expired declared bound is
 /// told apart from every other cause, because only it is cured by time, and a
 /// server that stayed not ready is told apart from one that stayed silent.
-fn refusal(
+fn refusal_with_hint(
     language: &str,
     command: &str,
+    install_hint: Option<&str>,
     failed: Failed,
     session_call_timeout: Duration,
     own: Option<crate::lsp::detect::QueryBounds>,
 ) -> CallEdgeError {
     let NotReady { path, source } = failed;
+    if let Some(missing) =
+        crate::lsp::session::MissingServerExecutable::of(language, command, install_hint, &source)
+    {
+        return CallEdgeError::MissingExecutable(missing);
+    }
     // The limits the session really ran under: the server's own when its
     // declaration carries them, else the session-wide ones.
     let call_timeout = own.map_or(session_call_timeout, |b| b.call_timeout);
@@ -1049,9 +1059,10 @@ mod tests {
             when: serde_json::json!({"quiescent": true}),
             mode: bage::lsp::ReadyMode::Latest,
         };
-        let refused = refusal(
+        let refused = refusal_with_hint(
             "rust",
             "rust-analyzer",
+            None,
             not_ready_deadline(Some(signal)),
             Duration::from_secs(30),
             None,
@@ -1097,9 +1108,10 @@ mod tests {
     /// fell while the answer was on its way rather than naming a signal.
     #[test]
     fn a_withdrawal_while_the_answer_was_on_its_way_is_named() {
-        let refused = refusal(
+        let refused = refusal_with_hint(
             "rust",
             "rust-analyzer",
+            None,
             not_ready_deadline(None),
             Duration::from_secs(30),
             None,
@@ -1134,9 +1146,10 @@ mod tests {
                 last: "no response".to_owned(),
             }),
         };
-        let refused = refusal(
+        let refused = refusal_with_hint(
             "rust",
             "rust-analyzer",
+            None,
             expired,
             Duration::from_secs(120),
             own,
@@ -1156,9 +1169,10 @@ mod tests {
         }
         assert!(!told.contains("lsp.session_bounds"), "{told}");
 
-        let not_ready = refusal(
+        let not_ready = refusal_with_hint(
             "rust",
             "rust-analyzer",
+            None,
             not_ready_deadline(None),
             Duration::from_secs(120),
             own,
@@ -1183,9 +1197,10 @@ mod tests {
                 stderr: bage::lsp::StderrTail::default(),
             }),
         };
-        let loading = refusal(
+        let loading = refusal_with_hint(
             "rust",
             "rust-analyzer",
+            None,
             probe,
             Duration::from_secs(120),
             own,
@@ -1202,9 +1217,10 @@ mod tests {
     /// file and the server's own words, never as a timeout.
     #[test]
     fn a_ready_servers_refusal_of_a_call_question_is_named_plainly() {
-        let refused = refusal(
+        let refused = refusal_with_hint(
             "go",
             "gopls",
+            None,
             NotReady {
                 path: Utf8PathBuf::from("pkg/a.go"),
                 source: Box::new(LspError::Refused {
@@ -1265,6 +1281,77 @@ mod tests {
             end_line: line,
             end_char: character,
         }
+    }
+
+    /// A classified RPC failure keeps its typed tool and declared server advice.
+    #[test]
+    fn missing_tool_rpc_keeps_typed_dependency_and_server_hint() {
+        let script = r#"
+import json, sys
+while True:
+    length = 0
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            sys.exit(0)
+        if line == b'\r\n':
+            break
+        if line.lower().startswith(b'content-length:'):
+            length = int(line.split(b':')[1])
+    msg = json.loads(sys.stdin.buffer.read(length))
+    method = msg.get('method')
+    if method == 'exit':
+        break
+    if 'id' not in msg:
+        continue
+    if method == 'initialize':
+        reply = {'result': {'capabilities': {'definitionProvider': True}}}
+    elif method == 'shutdown':
+        reply = {'result': None}
+    else:
+        reply = {'error': {'code': -32603, 'message': 'needed [compiler-tool] missing'}}
+    body = json.dumps(dict(jsonrpc='2.0', id=msg['id'], **reply)).encode()
+    sys.stdout.buffer.write(b'Content-Length: %d\r\n\r\n' % len(body) + body)
+    sys.stdout.buffer.flush()
+"#;
+        let mut client =
+            Client::new_stdio(&["python3".into(), "-u".into(), "-c".into(), script.into()])
+                .expect("spawn");
+        client
+            .configure(bage::lsp::ClientConfig {
+                missing_executable_patterns: vec![bage::lsp::MissingExecutablePattern {
+                    prefix: "needed [".into(),
+                    suffix: "] missing".into(),
+                }],
+                ..bage::lsp::ClientConfig::default()
+            })
+            .expect("configure");
+        client.initialize("file:///work").expect("initialize");
+        let failure = client
+            .definition("/work/lib.rs", "fn main() {}", 0, 3)
+            .expect_err("missing tool");
+        client.close().expect("close");
+        assert!(
+            matches!(&failure, LspError::MissingExecutable { executable, .. } if executable == "compiler-tool")
+        );
+        let error = refusal_with_hint(
+            "rust",
+            "custom-server",
+            Some("install-custom-server"),
+            NotReady {
+                path: Utf8PathBuf::from("lib.rs"),
+                source: Box::new(failure),
+            },
+            Duration::from_secs(5),
+            None,
+        );
+        assert!(matches!(&error, CallEdgeError::MissingExecutable(missing)
+            if missing.command == "custom-server" && missing.executable == "compiler-tool"));
+        let message = error.to_string();
+        assert!(
+            message.contains("the server's declared install hint is `install-custom-server`"),
+            "{message}"
+        );
     }
 
     #[test]

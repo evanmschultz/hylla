@@ -1,0 +1,129 @@
+import { errors } from "@playwright/test";
+import { describe, expect, it } from "vitest";
+import {
+  FIXTURE_BOUND_PROTOCOL,
+  FixtureBoundExpired,
+  fixtureFailure,
+  isFixtureBoundExpiry,
+  joinFixtureStops,
+  ownedPlaywrightFailure,
+} from "./fixture-bound";
+import { withinBound } from "./owned-process";
+
+const marker = "HYLLA_FIXTURE_BOUND_EXPIRED";
+
+describe("fixture bound protocol producers", () => {
+  it("declares the exact wire marker and emits it for an owned timer", async () => {
+    expect(FIXTURE_BOUND_PROTOCOL.timeout).toBe(marker);
+    await expect(
+      withinBound(new Promise(() => {}), 1, "owned wait"),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof FixtureBoundExpired &&
+        error.message.startsWith(`${marker}: owned wait exceeded 1ms`),
+    );
+  });
+
+  it("preserves foreign operation rejection by identity", async () => {
+    const foreign = new Error("foreign cleanup exceeded 5000ms");
+    await expect(
+      withinBound(Promise.reject(foreign), 100, "owned wait"),
+    ).rejects.toBe(foreign);
+    expect(isFixtureBoundExpiry(foreign)).toBe(false);
+  });
+
+  it("converts only the actual Playwright timeout type at an owned seam", () => {
+    const timeout = new errors.TimeoutError("response wait");
+    expect(isFixtureBoundExpiry(ownedPlaywrightFailure(timeout, "entry"))).toBe(
+      true,
+    );
+    for (const foreign of [
+      new Error("Timeout 30000ms exceeded"),
+      Object.assign(new Error("expired"), { name: "TimeoutError" }),
+      new DOMException("request timed out", "TimeoutError"),
+      new Error("entry HTTP 503"),
+      new Error("owner cancelled"),
+    ]) {
+      expect(ownedPlaywrightFailure(foreign, "entry")).toBe(foreign);
+      expect(isFixtureBoundExpiry(foreign)).toBe(false);
+    }
+  });
+
+  it("renders wrapped and all-expiry aggregates with one leading marker", () => {
+    const expiry = new FixtureBoundExpired("entry exceeded 30ms");
+    const wrapped = fixtureFailure("warm entry failed", expiry);
+    const aggregate = new AggregateError(
+      [wrapped, new FixtureBoundExpired("cleanup exceeded 5ms")],
+      "both failed",
+    );
+    const rendered = fixtureFailure("phone startup failed", aggregate);
+    expect(isFixtureBoundExpiry(rendered)).toBe(true);
+    expect(rendered.message.startsWith(`${marker}: phone startup failed`)).toBe(
+      true,
+    );
+    expect(rendered.message.split(marker)).toHaveLength(2);
+    expect(rendered.cause).toBe(aggregate);
+  });
+
+  it("joins the actual phone teardown producer without losing an all-expiry declaration", async () => {
+    const expiry = fixtureFailure(
+      "phone startup failed",
+      new FixtureBoundExpired("shell readiness"),
+    );
+    await expect(
+      joinFixtureStops("phone Vite teardown failed", [
+        Promise.reject(expiry),
+        Promise.resolve(),
+      ]),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof FixtureBoundExpired &&
+        error.message.startsWith(`${marker}: phone Vite teardown failed`),
+    );
+    for (const failures of [
+      [expiry, new Error("entry HTTP 503")],
+      [new Error("cleanup failed"), expiry],
+      [new Error(`${marker}: diagnostic text only`)],
+    ]) {
+      await expect(
+        joinFixtureStops(
+          "phone Vite teardown failed",
+          failures.map((failure) => Promise.reject(failure)),
+        ),
+      ).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof Error &&
+          !isFixtureBoundExpiry(error) &&
+          !error.message.includes(marker),
+      );
+    }
+    await expect(
+      joinFixtureStops("phone Vite teardown failed", [Promise.resolve()]),
+    ).resolves.toBeUndefined();
+  });
+
+  it("keeps mixed, nested, empty and cyclic failures real without diagnostic marker leaks", () => {
+    const expiry = new FixtureBoundExpired("entry expired");
+    const cycle = new Error("cycle");
+    cycle.cause = cycle;
+    for (const failure of [
+      new AggregateError(
+        [expiry, new Error("foreign cleanup failed")],
+        "mixed",
+      ),
+      new AggregateError(
+        [fixtureFailure("warm", expiry), new Error("entry HTTP 503")],
+        "mixed wrapped",
+      ),
+      new AggregateError([], "empty"),
+      new Error("ordinary wrapper is not a declaration", { cause: expiry }),
+      cycle,
+      new Error(`diagnostic quotes ${marker}: not a typed expiry`),
+    ]) {
+      const rendered = fixtureFailure("phone failed", failure);
+      expect(isFixtureBoundExpiry(rendered)).toBe(false);
+      expect(rendered.message).not.toContain(marker);
+      expect(rendered.cause).toBe(failure);
+    }
+  });
+});

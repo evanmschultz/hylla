@@ -173,14 +173,30 @@ async fn real_app_pastes_the_clipboard_into_a_terminal() {
     app.put_text(&report, &by_menu).await;
     // WebKit's own page menu is modal and would open over whatever is in front
     // of this window, so the click is sent only where the terminal answers it.
+    // The click goes to the menu around the terminal `cat` runs in: more than
+    // one terminal can be open, and a hidden one's grid is parked off the page,
+    // so its menu holds no screen to click.
     let target = app
         .run_async(&page(
-            "const trigger = document.querySelector('[data-testid=\"terminal-clipboard-trigger\"]');
-             if (!trigger) { done({ ok: false, error: 'the terminal has no menu of its own' }); return; }
-             const r = trigger.querySelector('.xterm-screen').getBoundingClientRect();
-             done({ ok: true, x: r.left + 40, y: r.top + 40, dpr: window.devicePixelRatio });",
+            "const triggers = document.querySelectorAll('[data-testid=\"terminal-clipboard-trigger\"]');
+             const trigger = ta.closest('[data-testid=\"terminal-clipboard-trigger\"]');
+             const screen = trigger && trigger.querySelector('.xterm-screen');
+             if (!screen) {
+               const up = [];
+               for (let n = ta; n && n !== document.body; n = n.parentElement)
+                 up.push(n.tagName + (n.dataset.testid ? '#' + n.dataset.testid : '')
+                   + (n.hasAttribute('data-hylla-slot') ? '[slot]' : '')
+                   + (n.hasAttribute('data-hylla-recycler') ? '[recycler]' : ''));
+               done({ ok: false, error: 'the terminal typed into has no menu of its own',
+                 triggers: triggers.length, up });
+               return;
+             }
+             const r = screen.getBoundingClientRect();
+             done({ ok: true, x: r.left + 40, y: r.top + 40, dpr: window.devicePixelRatio,
+               triggers: triggers.length });",
         ))
         .await;
+    println!("right-click target: {target}");
     assert_eq!(target["ok"], serde_json::Value::Bool(true), "{target}");
     let clicked = native(
         &app,

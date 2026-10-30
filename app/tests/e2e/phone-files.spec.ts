@@ -1,10 +1,4 @@
-import {
-  expect,
-  type Locator,
-  type Page,
-  type TestInfo,
-  test,
-} from "@playwright/test";
+import type { Locator, Page, TestInfo } from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import {
   fakeKeyboard,
@@ -12,6 +6,7 @@ import {
   showKeyboard,
 } from "./fake-keyboard";
 import { picture } from "./picture";
+import { expect, test } from "./strict-page";
 import { installTauriStub } from "./tauri-stub";
 
 /**

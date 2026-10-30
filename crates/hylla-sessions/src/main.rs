@@ -1,6 +1,12 @@
 #[cfg(unix)]
 fn main() -> std::process::ExitCode {
-    hylla_sessions::serve::main_from(std::env::args_os())
+    let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    // The app's own entry first, so this crate's suites run a daemon the way
+    // an older app ran it: from its executable, behind the app's argument.
+    if let Some(code) = hylla_sessions::serve::app_entry(&argv) {
+        return code;
+    }
+    hylla_sessions::serve::main_from(argv)
 }
 
 #[cfg(not(unix))]

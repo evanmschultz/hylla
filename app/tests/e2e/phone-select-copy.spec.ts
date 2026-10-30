@@ -1,8 +1,10 @@
-import { expect, type Page, type TestInfo, test } from "@playwright/test";
+import type { Page, TestInfo } from "@playwright/test";
 import { BACKEND_ADDR, BACKEND_URL } from "./backend";
+import { clearCardDrafts } from "./board-drafts";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { framePhoneShell } from "./fake-keyboard";
+import { expect, test } from "./strict-page";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 
 /**
@@ -49,6 +51,8 @@ async function longCard(page: Page, testInfo: TestInfo): Promise<FreeCard> {
     throw new Error(
       `no long card seeded for ${size}; the devserver runs without --seed-board`,
     );
+  // A draft outlives its test: the box starts empty only once it is cleared.
+  await clearCardDrafts(page.request, card.id);
   return card;
 }
 

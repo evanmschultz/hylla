@@ -15,7 +15,80 @@
 
 use std::future::Future;
 use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+
+/// Explicitly owned observations. Clones share counts; independent handles do not.
+///
+/// Counts exclude SQLite's internal busy-handler waits. Take differences only
+/// around quiescent operations: concurrent snapshots are not one atomic sample.
+#[derive(Debug, Clone, Default)]
+pub struct RetryCounters(Arc<RetryCountState>);
+
+#[derive(Debug, Default)]
+struct RetryCountState {
+    lock_retries: AtomicU64,
+    unknown_retries: AtomicU64,
+    final_failures: AtomicU64,
+    exhausted: AtomicU64,
+    undeclared: AtomicU64,
+}
+
+/// Cumulative counts for the retry boundaries explicitly given this observer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RetrySnapshot {
+    /// Fresh whole-operation attempts after an actual BUSY/LOCKED refusal.
+    pub lock_retries: u64,
+    /// Fresh attempts after an unclassified refusal, never counted as locks.
+    pub unknown_retries: u64,
+    /// Operations stopped by a deterministic or still-unknown failure.
+    pub final_failures: u64,
+    /// Operations stopped by a lock that spent the declared attempt budget.
+    pub exhausted: u64,
+    /// Operations stopped by a lock with no declared policy.
+    pub undeclared: u64,
+}
+
+impl RetryCounters {
+    /// Reads cumulative counts without resetting another caller's observations.
+    #[must_use]
+    pub fn snapshot(&self) -> RetrySnapshot {
+        RetrySnapshot {
+            lock_retries: self.0.lock_retries.load(Ordering::Relaxed),
+            unknown_retries: self.0.unknown_retries.load(Ordering::Relaxed),
+            final_failures: self.0.final_failures.load(Ordering::Relaxed),
+            exhausted: self.0.exhausted.load(Ordering::Relaxed),
+            undeclared: self.0.undeclared.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Records a fresh attempt, not a retry decision that cancellation can skip.
+    /// Call immediately before invoking the operation again.
+    pub fn record_retry(&self, refusal: Refusal) {
+        match refusal {
+            Refusal::Lock => increment(&self.0.lock_retries),
+            Refusal::Unknown => increment(&self.0.unknown_retries),
+            Refusal::Final => {}
+        }
+    }
+
+    /// Records the terminal outcome without inspecting or replacing its error.
+    pub fn record_stop<E>(&self, stopped: &Stopped<E>) {
+        match stopped {
+            Stopped::Final(_) => increment(&self.0.final_failures),
+            Stopped::Exhausted { .. } => increment(&self.0.exhausted),
+            Stopped::Undeclared(_) => increment(&self.0.undeclared),
+        }
+    }
+}
+
+fn increment(counter: &AtomicU64) {
+    // Saturation keeps a long-lived observer from reporting a wrapped low count.
+    let _previous = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+        Some(n.saturating_add(1))
+    });
+}
 
 /// A [`LockPolicy`] declaration that describes no coherent policy.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -208,6 +281,27 @@ pub enum Stopped<E> {
 pub async fn retry_on_lock<T, E, F, Fut, C>(
     policy: Option<&LockPolicy>,
     classify: C,
+    attempt: F,
+) -> Result<T, Stopped<E>>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, E>>,
+    C: Fn(&E) -> Refusal,
+{
+    retry_on_lock_observed(policy, None, classify, attempt).await
+}
+
+/// [`retry_on_lock`] with explicitly scoped production counters.
+///
+/// A retry is counted only when the next attempt starts, so cancellation during
+/// backoff cannot report an attempt that never ran. Errors and policy are unchanged.
+///
+/// # Errors
+/// The same [`Stopped`] outcomes as [`retry_on_lock`].
+pub async fn retry_on_lock_observed<T, E, F, Fut, C>(
+    policy: Option<&LockPolicy>,
+    counters: Option<&RetryCounters>,
+    classify: C,
     mut attempt: F,
 ) -> Result<T, Stopped<E>>
 where
@@ -216,7 +310,11 @@ where
     C: Fn(&E) -> Refusal,
 {
     let mut made: u32 = 0;
+    let mut previous = None;
     loop {
+        if let (Some(counters), Some(refusal)) = (counters, previous.take()) {
+            counters.record_retry(refusal);
+        }
         made += 1;
         let err = match attempt().await {
             Ok(value) => return Ok(value),
@@ -224,7 +322,11 @@ where
         };
         let refusal = classify(&err);
         if refusal == Refusal::Final {
-            return Err(Stopped::Final(err));
+            let stopped = Stopped::Final(err);
+            if let Some(counters) = counters {
+                counters.record_stop(&stopped);
+            }
+            return Err(stopped);
         }
         if let Some(policy) = policy
             && made < policy.max_attempts.get()
@@ -233,16 +335,21 @@ where
             // A sleep already due may not suspend at all, and a holder on
             // this runtime must get a turn to release.
             tokio::task::yield_now().await;
+            previous = Some(refusal);
             continue;
         }
-        return Err(match (refusal, policy) {
+        let stopped = match (refusal, policy) {
             (Refusal::Unknown, _) => Stopped::Final(err),
             (_, None) => Stopped::Undeclared(err),
             (_, Some(_)) => Stopped::Exhausted {
                 attempts: made,
                 last: err,
             },
-        });
+        };
+        if let Some(counters) = counters {
+            counters.record_stop(&stopped);
+        }
+        return Err(stopped);
     }
 }
 
@@ -263,6 +370,129 @@ mod tests {
             5 | 6 => Refusal::Lock,
             0 => Refusal::Unknown,
             _ => Refusal::Final,
+        }
+    }
+
+    #[tokio::test]
+    async fn observed_retry_counts_real_lock_retries_and_normal_success_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("counter.db");
+        let holder = rusqlite::Connection::open(&path).unwrap();
+        let writer = rusqlite::Connection::open(&path).unwrap();
+        writer.busy_timeout(Duration::ZERO).unwrap();
+        holder
+            .execute_batch("CREATE TABLE t (v INTEGER); BEGIN IMMEDIATE")
+            .unwrap();
+        let counts = RetryCounters::default();
+        let independent = RetryCounters::default();
+        let shared = counts.clone();
+        let p = policy(3, 0, 0);
+        let mut calls = 0;
+        let affected = retry_on_lock_observed(
+            Some(&p),
+            Some(&counts),
+            |e| {
+                if is_lock_refusal(e) {
+                    Refusal::Lock
+                } else {
+                    Refusal::Final
+                }
+            },
+            || {
+                calls += 1;
+                if calls == 2 {
+                    holder.execute_batch("COMMIT").unwrap();
+                }
+                std::future::ready(writer.execute("INSERT INTO t VALUES (1)", []))
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(affected, 1);
+        assert_eq!(calls, 2);
+        assert_eq!(
+            shared.snapshot(),
+            RetrySnapshot {
+                lock_retries: 1,
+                ..RetrySnapshot::default()
+            }
+        );
+        assert_eq!(independent.snapshot(), RetrySnapshot::default());
+        let before = counts.snapshot();
+        retry_on_lock_observed(
+            Some(&p),
+            Some(&counts),
+            |_| Refusal::Lock,
+            || std::future::ready(writer.execute("INSERT INTO t VALUES (2)", [])),
+        )
+        .await
+        .unwrap();
+        assert_eq!(counts.snapshot(), before);
+        assert_eq!(
+            writer
+                .query_row("SELECT count(*) FROM t", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn observed_retry_distinguishes_unknown_final_exhausted_and_undeclared() {
+        let p = policy(3, 0, 0);
+        for (code, policy, expected) in [
+            (
+                0,
+                Some(&p),
+                RetrySnapshot {
+                    unknown_retries: 2,
+                    final_failures: 1,
+                    ..RetrySnapshot::default()
+                },
+            ),
+            (
+                19,
+                Some(&p),
+                RetrySnapshot {
+                    final_failures: 1,
+                    ..RetrySnapshot::default()
+                },
+            ),
+            (
+                5,
+                Some(&p),
+                RetrySnapshot {
+                    lock_retries: 2,
+                    exhausted: 1,
+                    ..RetrySnapshot::default()
+                },
+            ),
+            (
+                6,
+                None,
+                RetrySnapshot {
+                    undeclared: 1,
+                    ..RetrySnapshot::default()
+                },
+            ),
+            (
+                0,
+                None,
+                RetrySnapshot {
+                    final_failures: 1,
+                    ..RetrySnapshot::default()
+                },
+            ),
+        ] {
+            let counts = RetryCounters::default();
+            let _error = retry_on_lock_observed::<(), _, _, _, _>(
+                policy,
+                Some(&counts),
+                classify,
+                || async { Err(code) },
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(counts.snapshot(), expected, "code {code}");
         }
     }
 

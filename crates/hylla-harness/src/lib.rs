@@ -38,11 +38,12 @@ pub use deny::{
     BuiltinDenySet, DenySetDocument, FLOOR_ENV_SWITCH_ON, FLOOR_ENV_SWITCHES, FloorEnvError,
 };
 pub use gate::{
-    AuthorityAdmission, CardScope, CompiledOverlay, GateError, MintRecord, MintedGate,
-    NODE_PIN_ARG, NodeScope, Policy, ResolvedPolicy, RouteScope, SnapshotPin, SpawnScope, ToolDef,
-    UpstreamCommand, compile_authority_overlay, kept_tools, load_mint,
-    materialize_authority_upstream, mint_and_seed, mint_gate, persist_mint, refire,
-    seed_mcp_config, verify_authority_pins, verify_narrows, verify_upstream_authority,
+    AuthorityAdmission, CardReach, CardScope, CompiledOverlay, CorpusScope, GateError, MintRecord,
+    MintedGate, NODE_PIN_ARG, NodeScope, Policy, ResolvedPolicy, RouteScope, SessionScope,
+    SnapshotPin, SpawnScope, ToolDef, UpstreamCommand, compile_authority_overlay,
+    compile_session_overlay, kept_tools, load_mint, materialize_authority_upstream, mint_and_seed,
+    mint_gate, persist_mint, refire, seed_mcp_config, verify_authority_pins, verify_narrows,
+    verify_session_pins, verify_upstream_authority,
 };
 pub use lagom_gate::{
     GATE_ACTION, GATE_SUBCOMMAND, GateInvocation, GateProgram, LagomGateError, gate_args,
@@ -56,7 +57,9 @@ pub use profile::{
 pub use promote::{
     PromoteError, RecoveryReport, promote_on_completion, recover_pending_promotions,
 };
-pub use rundir::{ExtraSeedError, ExtraSeedFile, RunDir, RunDirError, SeededRunDir, SpawnSpec};
+pub use rundir::{
+    ExtraSeedError, ExtraSeedFile, RunDir, RunDirError, SeededRunDir, SpawnSpec, fresh_run_id,
+};
 pub use seed::{SensitiveCopy, SensitiveCopyError, SpawnCredentials};
 pub use settings_boundary::{from_settings_json, to_settings_json};
 pub use spawn::{LineParser, RawLineParser, SpawnEngine, SpawnError, SpawnRequest};

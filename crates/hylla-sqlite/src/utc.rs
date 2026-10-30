@@ -5,7 +5,7 @@
 //! for every year from 0000 to 9999, text order is time order. A time outside
 //! those years has no such form and is refused, never widened.
 //!
-//! Rust writes through [`format`], [`format_ms`] and [`now`]; SQL writes
+//! Rust writes through [`format()`],[`format_ms`] and [`now`]; SQL writes
 //! through [`SQL_NOW`] and [`crate::utc_from_ms_sql`], which SQLite renders in the same
 //! shape (a test holds the two together). Anything read back is checked by
 //! [`parse`] or [`parse_ms`], which accept this exact shape and nothing else.
@@ -15,7 +15,7 @@ use ::time::macros::format_description;
 use ::time::{Duration, OffsetDateTime, UtcOffset};
 
 /// The stored shape. `[year]` pads to four digits; the year range check in
-/// [`format`] keeps it from ever carrying a sign or a fifth digit.
+/// [`format()`] keeps it from ever carrying a sign or a fifth digit.
 const FORM: &[BorrowedFormatItem<'static>] =
     format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z");
 

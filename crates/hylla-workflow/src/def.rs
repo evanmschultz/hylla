@@ -1,7 +1,7 @@
 //! Declarative typed-DAG workflow definition (INV-209).
 //!
 //! The definition is the FE-renderable, serde-JSON skeleton persisted in
-//! `settings.db` and statically validated ([`crate::validate`]) before a run.
+//! `settings.db` and statically validated ([`fn@crate::validate`]) before a run.
 //! It is a *nested* graph: container nodes (`parallel`/`pipeline`/`conditional`/
 //! `loop`) carry a sub-[`Graph`] body, so nesting depth + loop-scoped cycles are
 //! structural properties the validator can enforce.
@@ -72,7 +72,7 @@ impl PromptKey {
 /// about who is asked, how long the run waits or what expiry does is compiled
 /// in.
 ///
-/// Every field is `Option` at the serde layer ONLY so [`crate::validate`] can
+/// Every field is `Option` at the serde layer ONLY so [`fn@crate::validate`] can
 /// refuse an absent one BY NAME, the way `loop.max_iterations` is refused,
 /// instead of serde defaulting a gate that waits forever.
 ///
@@ -460,7 +460,7 @@ pub fn conditional_input_hash(resolved_inputs: &Value, step_def_hash: u64, hook_
 /// (`tag = "kind"`, snake_case) as a `oneOf` of `kind`-const subschemas.
 ///
 /// PUBLICATION-ONLY: runtime raw-JSON validation stays serde `deny_unknown_fields`
-/// plus [`crate::validate`] (W1b-1) — NO `jsonschema` runtime dep. `schema_for!`
+/// plus [`fn@crate::validate`] (W1b-1) — NO `jsonschema` runtime dep. `schema_for!`
 /// walks the derives, so adding a `Node` variant / field auto-extends the schema.
 pub fn definition_json_schema() -> schemars::Schema {
     schemars::schema_for!(WorkflowDefinition)

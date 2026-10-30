@@ -1,10 +1,12 @@
 import { CountBubble } from "@/components/ui/count-bubble";
+import { linkStatus, onLinkStatus } from "@/lib/remote/linkStatus";
 import { cn } from "@/lib/utils";
 import { givenTitle, sessionName } from "@/modules/tabs/lib/sessionName";
 import { mirrorsShell } from "@/modules/tabs/lib/shellTabs";
 import { labelFor } from "@/modules/tabs/lib/tabLabel";
 import type { Tab, TerminalTab } from "@/modules/tabs/lib/useTabs";
 import { runsOn } from "@/modules/terminal/lib/desktopName";
+import { useSyncExternalStore } from "react";
 import type { DesktopSessionInfo } from "./lib/desktopSession";
 import { SessionWord } from "./SessionWord";
 
@@ -16,8 +18,8 @@ import { SessionWord } from "./SessionWord";
 export type TerminalRow = {
   key: string;
   name: string;
-  /** The computer's number for it, or null before its shell has started. */
-  sessionId: number | null;
+  /** The computer's number for it. */
+  sessionId: number;
   /** The tab showing it on this phone, or null where none does yet. */
   tabId: number | null;
   /** What to open where no tab shows it: the computer's own listing of it. */
@@ -27,89 +29,108 @@ export type TerminalRow = {
    * is that folder, so the row carries it too and the two are matched by eye.
    */
   folder: string | null;
+  /**
+   * A desktop tab whose shell ended with nobody closing it (DL-661): listed
+   * as the desktop shows it, under its name there, and said to have ended.
+   */
+  ended: boolean;
 };
 
 /**
  * Every terminal once, in the computer's own order. A tab and the listed
  * terminal it shows are one row. A listed terminal no tab shows is a row that
- * opens it. A tab whose number the computer now lists for another shell stays
- * its own row, beside that shell's: they are two terminals.
+ * opens it. A tab whose terminal the computer no longer lists is no row: that
+ * terminal was closed, and a closed terminal is on no list (DL-660 item 2).
+ * Its number listed for another shell is that shell's row. A tab whose shell
+ * never started is no row: no terminal stands behind it.
  */
 export function terminalRows(
   terminals: readonly Tab[],
-  sessions: readonly DesktopSessionInfo[],
+  /** The computer's listing; null while none has been read, so tabs stand. */
+  sessions: readonly DesktopSessionInfo[] | null,
   ptyOf: (leafId: number) => number | null,
   /**
    * The computer removed this device: no terminal runs for it any more, so a
-   * row is what it now is, the last screen the phone kept of one. "New
-   * terminal" read as an action that starts one.
+   * row is what it now is, the last screen the phone kept of one.
    */
   removed = false,
+  /**
+   * A terminal's name by its number, as the terminal service names it. Handed
+   * in by a caller that re-renders when the names arrive.
+   */
+  nameOf: (sessionId: number) => string = sessionName,
 ): TerminalRow[] {
-  const named = (name: string | null): string =>
-    removed
-      ? `Last screen of ${name ?? "a terminal"}`
-      : (name ?? "New terminal");
+  const named = (name: string): string =>
+    removed ? `Last screen of ${name}` : name;
   const rows: TerminalRow[] = [];
   const shown = new Set<DesktopSessionInfo>();
   for (const t of terminals) {
     if (t.kind !== "terminal") continue;
     if (t.remote !== undefined) {
-      const listed = sessions.find(
+      const sessionId = t.remote.sessionId;
+      // A kept tab has no shell, so it is matched by its number alone, which
+      // is never handed out again.
+      const listed = sessions?.find(
         (s) =>
           !shown.has(s) &&
-          mirrorsShell(t, { sessionId: s.id, shellPid: s.shell_pid }),
+          (s.kept !== undefined
+            ? s.id === sessionId
+            : mirrorsShell(t, { sessionId: s.id, shellPid: s.shell_pid })),
       );
       if (listed) shown.add(listed);
+      else if (sessions !== null) continue;
       rows.push({
         key: `tab-${t.id}`,
         name: named(
-          givenTitle(t.customTitle, t.remote.sessionId) ??
-            sessionName(t.remote.sessionId),
+          listed?.kept?.name ??
+            givenTitle(t.customTitle, sessionId) ??
+            nameOf(sessionId),
         ),
-        sessionId: t.remote.sessionId,
+        sessionId,
         tabId: t.id,
         session: null,
         folder: null,
+        ended: listed?.kept !== undefined,
       });
       continue;
     }
     const pty = ptyOf(t.activeLeafId);
+    // No shell behind it, so no terminal: a row here would name one that the
+    // computer never ran. It is listed once its shell has a number.
+    if (pty === null) continue;
     rows.push({
       key: `tab-${t.id}`,
-      name: named(ownName(t, pty)),
+      name: named(ownName(t, pty, nameOf)),
       sessionId: pty,
       tabId: t.id,
       session: null,
       folder: t.customTitle || !t.cwd ? null : labelFor(t),
+      ended: false,
     });
   }
-  for (const s of sessions) {
+  for (const s of sessions ?? []) {
     if (shown.has(s)) continue;
     rows.push({
       key: `session-${s.id}-${s.shell_pid}`,
-      name: named(sessionName(s.id)),
+      name: named(s.kept?.name ?? nameOf(s.id)),
       sessionId: s.id,
       tabId: null,
       session: s,
       folder: null,
+      ended: s.kept !== undefined,
     });
   }
   // Stable, so two rows carrying one number keep the order they were found in.
-  return rows.sort(
-    (a, b) =>
-      (a.sessionId ?? Number.POSITIVE_INFINITY) -
-      (b.sessionId ?? Number.POSITIVE_INFINITY),
-  );
+  return rows.sort((a, b) => a.sessionId - b.sessionId);
 }
 
-/**
- * A terminal this phone started: the reader's name for it, else its number,
- * or null before its shell has one.
- */
-function ownName(tab: TerminalTab, pty: number | null): string | null {
-  if (tab.customTitle) return tab.customTitle;
-  return pty === null ? null : sessionName(pty);
+/** A terminal this phone started: the reader's name for it, else its number. */
+function ownName(
+  tab: TerminalTab,
+  pty: number,
+  nameOf: (sessionId: number) => string,
+): string {
+  return tab.customTitle || nameOf(pty);
 }
 
 type Props = {
@@ -138,6 +159,10 @@ export function PhoneDrawerSection({
   onOpen,
   counts = NO_COUNTS,
 }: Props) {
+  const live = useSyncExternalStore(
+    onLinkStatus,
+    () => linkStatus() === "live",
+  );
   return (
     <ul data-testid="terminal-rows">
       {rows.map((row) => {
@@ -179,12 +204,23 @@ export function PhoneDrawerSection({
                 {row.folder !== null ? (
                   <span className="min-w-0 break-words">in {row.folder}</span>
                 ) : null}
+                {/* Away from the link the pane shows its last screen and says
+                    "Not live"; the row says the same, never "On screen". */}
                 {onScreen ? (
-                  <span data-testid="on-screen" className="text-foreground">
-                    On screen
-                  </span>
+                  live ? (
+                    <span data-testid="on-screen" className="text-foreground">
+                      On screen
+                    </span>
+                  ) : (
+                    <span data-testid="shown-not-live">Not live</span>
+                  )
                 ) : null}
-                <SessionWord pty={row.sessionId} computer={computer} />
+                {/* No shell runs in it, so nobody is in it either. */}
+                {row.ended ? (
+                  <span data-testid="shell-ended-mark">Shell ended</span>
+                ) : (
+                  <SessionWord pty={row.sessionId} computer={computer} />
+                )}
               </span>
             </button>
             <CountBubble

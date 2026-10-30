@@ -333,6 +333,19 @@ pub enum IngestDigestError {
 /// replacing the Go MVP's ambiguous zero-value-vs-error return shape.
 #[derive(Debug, Error)]
 pub enum StorageError {
+    /// A compact Work read cannot decode the stored node content.
+    #[error("work node {id} has corrupt content: {reason}")]
+    WorkNodeCorrupt {
+        /// The stored node identity.
+        id: NodeId,
+        /// The failed content invariant.
+        reason: String,
+    },
+
+    /// The adapter cannot atomically maintain validated Work receipt routes.
+    #[error("validated work receipt projection is not supported by this storage adapter")]
+    WorkReceiptProjectionUnsupported,
+
     /// `get_artifact`/`delete_artifact` was asked for a key with no row —
     /// never a silently-returned zero-value `ArtifactMeta`.
     #[error("artifact not found: {0}")]
@@ -860,6 +873,14 @@ pub enum StorageError {
     /// than answering "never made" for a snapshot that exists.
     #[error("snapshot times are not supported by this storage adapter")]
     SnapshotTimesUnsupported,
+
+    /// A pinned identity read cannot fall back to current or broad payload rows.
+    #[error("pinned node identity reads are not supported by this storage adapter")]
+    NodeIdentityReadUnsupported,
+
+    /// Board facts require a compact projection, never a full-payload fallback.
+    #[error("compact work board reads are not supported by this storage adapter")]
+    WorkBoardReadUnsupported,
 
     /// The store's schema version is newer than this build reads: a newer
     /// build wrote it. Nothing was read or written.

@@ -8,7 +8,7 @@ use hylla_bench::prep;
 
 #[derive(Clone, Copy, ValueEnum)]
 enum SourceKind {
-    /// BEIR layout: corpus.jsonl, queries.jsonl, qrels/<split>.tsv.
+    /// BEIR layout: corpus.jsonl, queries.jsonl, `qrels/<split>.tsv`.
     Beir,
     /// Hugging Face dataset-viewer `/rows` pages (CoIR/MTEB columns).
     HfRows,

@@ -113,7 +113,11 @@ beforeEach(() => {
   toastError.mockClear();
   // A fresh device store per spec; a relaunch inside one spec keeps it.
   stubDraftStorage();
-  useAgentStore.setState({ notifications: [] });
+  useAgentStore.setState({
+    notifications: [],
+    notificationsBarred: false,
+    notificationChangesBarred: false,
+  });
   // Each spec starts with the link away, so its own "live" is a change.
   setLinkStatus("lost");
 });
@@ -279,6 +283,216 @@ describe("the bell's store", () => {
     }
     expect(useAgentStore.getState().notifications).toHaveLength(1);
     expect(toastError).not.toHaveBeenCalled();
+  });
+
+  /**
+   * The computer's list does not let this device use the bell: its owner's
+   * choice, or an older computer. Nothing went wrong there, so no toast says
+   * it did; the bell says why it is empty until a read goes through.
+   */
+  it("a bell the computer's list does not allow is no error: the bell is marked barred, then cleared by a read", async () => {
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    failing = "hylla_bell_list";
+    const seen: boolean[] = [];
+    for (const words of [
+      '"hylla_bell_list" is not declared in Settings > Pairing > What the phone may start',
+      '"hylla_bell_list" is declared in Settings > Pairing > What the phone may start but is not yet remotable',
+    ]) {
+      useAgentStore.setState({ notificationsBarred: false });
+      failure = () => words;
+      await useAgentStore.getState().loadNotifications();
+      seen.push(useAgentStore.getState().notificationsBarred);
+    }
+    failing = "hylla_bell_add";
+    failure = () =>
+      '"hylla_bell_add" is not declared in Settings > Pairing > What the phone may start';
+    useAgentStore.setState({ notificationsBarred: false });
+    push();
+    await bellSettled();
+    seen.push(useAgentStore.getState().notificationChangesBarred);
+
+    failing = null;
+    listed = [stored("y")];
+    await useAgentStore.getState().loadNotifications();
+
+    expect([seen, useAgentStore.getState().notificationsBarred]).toEqual([
+      [true, true, true],
+      false,
+    ]);
+    expect(toastError).not.toHaveBeenCalled();
+    expect(logged).not.toHaveBeenCalled();
+    // Why, for whoever reads the phone's log: the computer's own words.
+    expect(warned.mock.calls.map((c) => String(c[0]))).toEqual([
+      "[hylla] bell: notices not read; this device is not allowed to:",
+      "[hylla] bell: notices not read; this device is not allowed to:",
+      "[hylla] bell: notices not saved; this device is not allowed to:",
+    ]);
+    vi.restoreAllMocks();
+  });
+
+  /**
+   * A change the computer's list refused was never kept: the bell shows the
+   * kept list again, and keeps saying why, quietly, through later good reads
+   * until a change goes through.
+   */
+  it("a refused change shows the kept list again, and the bell keeps saying why", async () => {
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    listed = [stored("x")];
+    await useAgentStore.getState().loadNotifications();
+    const ids = () => useAgentStore.getState().notifications.map((n) => n.id);
+
+    failing = "hylla_bell_add";
+    failure = () =>
+      '"hylla_bell_add" is not declared in Settings > Pairing > What the phone may start';
+    push();
+    expect(ids()).toHaveLength(2);
+    await bellSettled();
+    await vi.waitFor(() => expect(ids()).toEqual(["x"]));
+
+    failing = "hylla_bell_clear";
+    failure = () =>
+      '"hylla_bell_clear" is not declared in Settings > Pairing > What the phone may start';
+    useAgentStore.getState().dismissNotification("x");
+    expect(ids()).toEqual([]);
+    await bellSettled();
+    await vi.waitFor(() => expect(ids()).toEqual(["x"]));
+
+    failing = null;
+    await useAgentStore.getState().loadNotifications();
+    expect([
+      ids(),
+      useAgentStore.getState().notificationChangesBarred,
+      toastError.mock.calls.length,
+    ]).toEqual([["x"], true, 0]);
+    expect(warned).toHaveBeenCalled();
+
+    // A change that goes through says the computer allows it now.
+    push();
+    await bellSettled();
+    expect(useAgentStore.getState().notificationChangesBarred).toBe(false);
+    vi.restoreAllMocks();
+  });
+
+  /**
+   * A computer that lists nothing refuses the read that would show the kept
+   * list again, so the bell itself must take out what was never kept, and
+   * only that.
+   */
+  it("a change refused while the list is refused too shows nothing the computer never kept", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const g = globalThis as unknown as {
+      __bell: (cmd: string, args: Record<string, unknown>) => unknown;
+    };
+    const answer = g.__bell;
+    const refusedNow = new Set([
+      "hylla_bell_list",
+      "hylla_bell_add",
+      "hylla_bell_read",
+    ]);
+    g.__bell = (cmd, args) => {
+      if (!refusedNow.has(cmd)) return answer(cmd, args);
+      calls.push({ cmd, args });
+      throw `"${cmd}" is not declared in Settings > Pairing > What the phone may start`;
+    };
+    try {
+      useAgentStore.setState({
+        notifications: [
+          {
+            id: "x",
+            source: "terminal",
+            agent: "shell",
+            kind: "command",
+            tabId: 1,
+            leafId: 1,
+            at: Date.now() - 1000,
+            read: true,
+            title: "kept",
+          },
+        ],
+      });
+      const ids = () => useAgentStore.getState().notifications.map((n) => n.id);
+
+      push();
+      expect(ids()).toHaveLength(2);
+      await bellSettled();
+      await vi.waitFor(() =>
+        expect(useAgentStore.getState().notificationsBarred).toBe(true),
+      );
+      expect([
+        ids(),
+        useAgentStore.getState().notificationChangesBarred,
+        toastError.mock.calls.length,
+      ]).toEqual([["x"], true, 0]);
+
+      // A refused mark-read has no notice of its own to take out.
+      useAgentStore.setState((s) => ({
+        notifications: s.notifications.map((n) => ({ ...n, read: false })),
+      }));
+      useAgentStore.getState().markAllRead();
+      await bellSettled();
+      expect(ids()).toEqual(["x"]);
+    } finally {
+      g.__bell = answer;
+    }
+  });
+
+  /** Only the newest read says what the bell shows, as with the list itself. */
+  it("a refusal that comes back after a newer read went through leaves the bell allowed", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const g = globalThis as unknown as {
+      __bell: (cmd: string, args: Record<string, unknown>) => unknown;
+    };
+    const plain = g.__bell;
+    const held: { refuse: (() => void) | null } = { refuse: null };
+    g.__bell = (cmd, args) => {
+      if (cmd === "hylla_bell_list" && held.refuse === null) {
+        return new Promise((_, no) => {
+          held.refuse = () =>
+            no(
+              '"hylla_bell_list" is not declared in Settings > Pairing > What the phone may start',
+            );
+        });
+      }
+      return plain(cmd, args);
+    };
+    try {
+      const older = useAgentStore.getState().loadNotifications();
+      await vi.waitFor(() => expect(held.refuse).not.toBeNull());
+      listed = [stored("z")];
+      await useAgentStore.getState().loadNotifications();
+      held.refuse?.();
+      await older;
+    } finally {
+      g.__bell = plain;
+    }
+    expect(useAgentStore.getState().notificationsBarred).toBe(false);
+    vi.restoreAllMocks();
+  });
+
+  it("starts allowed: nothing has refused this device yet", async () => {
+    vi.resetModules();
+    const fresh = await import("./agentStore");
+    expect(fresh.useAgentStore.getState().notificationsBarred).toBe(false);
+  });
+
+  /** Only the computer's own refusal of a bell command is a list's no. */
+  it("words that only mention a bell command, or name another, are still a fault on the computer", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    failing = "hylla_bell_list";
+    for (const words of [
+      'work.db: "hylla_bell_list" is not declared in a table',
+      '"hylla_kanban_board" is not declared in Settings > Pairing > What the phone may start',
+      '"hylla_bell_list"  is not declared',
+    ]) {
+      failure = () => words;
+      await useAgentStore.getState().loadNotifications();
+    }
+    expect([
+      toastError.mock.calls.length,
+      useAgentStore.getState().notificationsBarred,
+    ]).toEqual([3, false]);
+    vi.restoreAllMocks();
   });
 
   it("a list the desktop refuses says so in plain words, and its reason goes to the log", async () => {

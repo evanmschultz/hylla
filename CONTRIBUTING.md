@@ -72,7 +72,7 @@ doesn't fit the roadmap.
   lowercase except proper nouns/acronyms. The PR title becomes the squash commit.
 - Merge gate: `cargo xtask ci` — fmt, clippy `-D warnings`, nextest and the storage contract
   suite are blocking. **The 70% coverage floor is NOT one of them locally**: with `cargo-llvm-cov`
-  absent it degrades to a reported SKIP (`coverage()` in `xtask/src/main.rs`). The nightly
+  absent it degrades to a reported SKIP (`coverage()` in `xtask/src/main.rs`). The weekly
   `.github/workflows/coverage.yml` IS blocking where it runs. Size is a measured DL-111
   regression tripwire: its command may be red until the result is diagnosed and either fixed
   or explicitly rebaselined. Never silently skip it, and never treat an old numeric goal as a
@@ -104,6 +104,12 @@ exec "$tracked" "$@"
   turns off every other hook in the clone.
 - The shim fails loud when the tracked hook is missing, so a commit is never silently unchecked.
 - There is no pre-push hook to install. Push after the local gate passes (`HYLLA.md` §2.1).
+- A clone set up before the pre-push hook was retired may still hold its shim at
+  `<git common dir>/hooks/pre-push`, which starts `# hylla-xtask-pre-push-shim`. It runs the
+  deleted `.githooks/pre-push`, so every plain `git push` fails. Its own advice,
+  `cargo xtask install-hooks --uninstall`, names a verb that no longer exists, so delete that file
+  by hand. A `pre-push.local` beside it is the hook the shim displaced: rename it back to
+  `pre-push`.
 
 ## Run CI locally
 
@@ -114,12 +120,12 @@ command, so a local green is the CI result without spending runner minutes. Run 
   its install command, and a closing `DOCTOR_RESULT:` line. It exits non-zero only when a
   REQUIRED item is missing: rustc from rustup (a Homebrew `rustc` first on PATH breaks the coverage
   step), the `rust-toolchain.toml` components, cargo-nextest, Node and pnpm as `app/package.json`
-  declares them, TypeScript 7, the pinned `python3` (3.14.8), rust-analyzer, gopls and
+  declares them, TypeScript 7, the pinned `python3` (3.14.10), rust-analyzer, gopls and
   basedpyright.
-  OPTIONAL items are cargo-llvm-cov (nightly coverage), and Docker plus act (only Linux-only
+  OPTIONAL items are cargo-llvm-cov (weekly coverage), and Docker plus act (only Linux-only
   changes need them, and `ci-job pre-push` stops and says so when they are missing).
 - `cargo xtask ci-job list` — the jobs: `lint`, `frontend-static`, `test`, `tauri-suites`, and
-  `coverage` (nightly, by name only).
+  `coverage` (weekly, by name only).
 - `cargo xtask ci-job all` — every per-push job. Prints PASS/FAIL per job, ends with a
   `CI_JOB_RESULT:` line, and exits non-zero on any failure.
 - `cargo xtask ci-job changed [--base <rev>]` — only the jobs whose path filters match your

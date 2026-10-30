@@ -4,7 +4,7 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -13,6 +13,27 @@ use clap::{Parser, Subcommand};
 /// The first argument that turns an app's executable into the daemon; what
 /// follows it is this crate's own command line.
 pub const APP_ARG: &str = "sessions-daemon";
+
+/// The daemon's own program, a file beside the app's executable. A process
+/// is listed under the name of the file it runs, so a daemon run from the
+/// app's executable reads as the app in `ps` and Activity Monitor, and a
+/// person ending what looks like a stuck app ends every terminal with it.
+pub const PROGRAM: &str = "hylla-sessions";
+
+/// Where the daemon's own program sits for an app whose executable is `exe`.
+pub fn program_beside(exe: &Path) -> Option<PathBuf> {
+    exe.parent().map(|dir| dir.join(PROGRAM))
+}
+
+/// An app's entry for `argv`, its whole command line: `Some` with the exit
+/// status when the app was started as the daemon ([`APP_ARG`] first), `None`
+/// when it should go on as whatever else it is.
+pub fn app_entry(argv: &[OsString]) -> Option<ExitCode> {
+    if argv.get(1).is_some_and(|a| a == APP_ARG) {
+        return Some(main_from(argv.iter().skip(1).cloned()));
+    }
+    None
+}
 
 #[derive(Parser)]
 #[command(
@@ -74,6 +95,22 @@ enum Command {
         #[arg(long)]
         reply_timeout_ms: u64,
     },
+    /// Print, as one JSON line, which daemon serves `socket`: its pid and the
+    /// program it runs. Starts nothing.
+    Identify {
+        #[arg(long)]
+        socket: PathBuf,
+        #[arg(long)]
+        timeout_ms: u64,
+    },
+    /// Print, as one JSON line, every session the daemon on `socket` holds.
+    /// Starts nothing.
+    List {
+        #[arg(long)]
+        socket: PathBuf,
+        #[arg(long)]
+        timeout_ms: u64,
+    },
 }
 
 /// Parses `args`, the first being the program's name, and serves until
@@ -81,7 +118,11 @@ enum Command {
 pub fn main_from(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     let args: Vec<OsString> = args.into_iter().collect();
     let relaunch = relaunch(&args);
-    match run(Cli::parse_from(args), relaunch) {
+    let own_program_args = args
+        .first()
+        .is_some_and(|a| a == APP_ARG)
+        .then(|| args[1..].to_vec());
+    match run(Cli::parse_from(args), relaunch, own_program_args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             // Not `eprintln!`, which panics when stderr's reader has gone.
@@ -102,7 +143,34 @@ fn relaunch(args: &[OsString]) -> Option<Vec<OsString>> {
     Some(prefix)
 }
 
-fn run(cli: Cli, relaunch: Option<Vec<OsString>>) -> anyhow::Result<()> {
+/// Replaces this process with the daemon's own program beside this executable,
+/// given `args`. Returns only on failure, which the old daemon sees as the new
+/// one exiting, and rolls back.
+fn become_own_program(args: &[OsString]) -> anyhow::Error {
+    use std::os::unix::process::CommandExt;
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(e) => return anyhow::anyhow!("this program's own path is unknown: {e}"),
+    };
+    let Some(program) = program_beside(&exe) else {
+        return anyhow::anyhow!("{} has no folder to find {PROGRAM} in", exe.display());
+    };
+    if !program.is_file() {
+        return anyhow::anyhow!(
+            "the session daemon's own program {} is missing; the terminals stay with the daemon \
+             that has them",
+            program.display()
+        );
+    }
+    let e = std::process::Command::new(&program).args(args).exec();
+    anyhow::anyhow!("{} did not start: {e}", program.display())
+}
+
+fn run(
+    cli: Cli,
+    relaunch: Option<Vec<OsString>>,
+    own_program_args: Option<Vec<OsString>>,
+) -> anyhow::Result<()> {
     match cli.command {
         Command::Serve { socket, bounds } => {
             crate::leave_launcher_session()?;
@@ -123,6 +191,13 @@ fn run(cli: Cli, relaunch: Option<Vec<OsString>>) -> anyhow::Result<()> {
             timeout_ms,
             bounds,
         } => {
+            // A daemon an older app ran from its own executable restarts that
+            // executable to hand over. The new daemon becomes its own program
+            // here, before reading a byte: exec keeps this pid, which the old
+            // daemon is watching, and the channel, which is not close-on-exec.
+            if let Some(args) = &own_program_args {
+                return Err(become_own_program(args));
+            }
             crate::leave_launcher_session()?;
             // SAFETY: the old daemon placed the channel on this descriptor
             // for this process alone, and nothing else here opened it.
@@ -163,6 +238,14 @@ fn run(cli: Cli, relaunch: Option<Vec<OsString>>) -> anyhow::Result<()> {
                 Duration::from_millis(reply_timeout_ms),
             )?;
             let _ = writeln!(io::stdout(), "{pid}");
+        }
+        Command::Identify { socket, timeout_ms } => {
+            let identity = crate::identify(&socket, Duration::from_millis(timeout_ms))?;
+            writeln!(io::stdout(), "{}", serde_json::to_string(&identity)?)?;
+        }
+        Command::List { socket, timeout_ms } => {
+            let listed = crate::list(&socket, Duration::from_millis(timeout_ms))?;
+            writeln!(io::stdout(), "{}", serde_json::to_string(&listed)?)?;
         }
     }
     Ok(())

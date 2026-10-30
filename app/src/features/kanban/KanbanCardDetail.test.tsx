@@ -66,6 +66,18 @@ let kept: Storage;
 beforeEach(() => {
   kept = stubDraftStorage();
 });
+
+/**
+ * How many typed texts the device keeps; the same store holds its place
+ * with the board's copy too, which is no typed text.
+ */
+function keptTexts(): number {
+  let n = 0;
+  for (let i = 0; i < kept.length; i++) {
+    if (kept.key(i)?.startsWith("hylla:field-draft:")) n += 1;
+  }
+  return n;
+}
 afterEach(() => {
   cleanup();
   clearMocks();
@@ -781,7 +793,7 @@ describe("an unsent answer is kept", () => {
     fireEvent.change(screen.getByLabelText(Q_BOX), {
       target: { value: "Fjord" },
     });
-    expect(kept.length).toBe(1);
+    expect(keptTexts()).toBe(1);
     await act(async () => {
       fireEvent.keyDown(screen.getByLabelText(Q_BOX), {
         key: "Enter",
@@ -792,7 +804,7 @@ describe("an unsent answer is kept", () => {
       "orchestrator",
       ...DEFAULT_TO,
     ]);
-    expect(kept.length).toBe(0);
+    expect(keptTexts()).toBe(0);
     // The board has not re-read yet: the same open question holds no old text.
     cleanup();
     renderPanel(vi.fn(), boardCard());
@@ -804,7 +816,7 @@ describe("an unsent answer is kept", () => {
     const box = screen.getByLabelText(Q_BOX);
     fireEvent.change(box, { target: { value: "Fjord" } });
     fireEvent.change(box, { target: { value: "" } });
-    expect(kept.length).toBe(0);
+    expect(keptTexts()).toBe(0);
   });
 
   it("under the card and the question it answers", () => {
@@ -1396,6 +1408,49 @@ describe("deleting a card", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("asks about the delete while its question closes, never about an archive", async () => {
+    // Held in its closing state, as a browser holds it while it fades out:
+    // jsdom runs no animation, so the question's exit has one named here.
+    const real = globalThis.getComputedStyle;
+    const held = vi
+      .spyOn(globalThis, "getComputedStyle")
+      .mockImplementation((el, pseudo) => {
+        const style = real.call(globalThis, el, pseudo);
+        if (el.getAttribute("role") !== "alertdialog") return style;
+        return new Proxy(style, {
+          get(target, prop) {
+            if (prop === "animationName")
+              return el.getAttribute("data-state") === "closed"
+                ? "leave"
+                : "enter";
+            const v = Reflect.get(target, prop, target);
+            return typeof v === "function" ? v.bind(target) : v;
+          },
+        });
+      });
+    try {
+      const remove = vi
+        .fn()
+        .mockRejectedValue({ error: "the card changed meanwhile" });
+      renderPanel(vi.fn(), boardCard(), remove);
+      await pickCardAction("Delete…");
+      const ask = await screen.findByRole("alertdialog", { name: CONFIRM });
+      await act(async () => {
+        fireEvent.click(within(ask).getByRole("button", { name: DELETE }));
+      });
+      expect(remove).toHaveBeenCalled();
+      const closing = document.querySelector<HTMLElement>(
+        '[role="alertdialog"][data-state="closed"]',
+      );
+      expect(closing).not.toBeNull();
+      expect(closing?.textContent).toContain(CONFIRM);
+      expect(closing?.textContent).toContain("This can't be undone.");
+      expect(closing?.textContent).not.toMatch(/archive|leaves the board/i);
+    } finally {
+      held.mockRestore();
+    }
+  });
+
   it("asks about the card as it stood when asked, and deletes only that version and thread", async () => {
     const remove = vi
       .fn()
@@ -1660,7 +1715,7 @@ describe("an answer that fails", () => {
     expect(item.textContent).toContain("Closed");
     expect(item.textContent).toContain("late");
     // Landed: the kept copy goes.
-    await waitFor(() => expect(kept.length).toBe(0));
+    await waitFor(() => expect(keptTexts()).toBe(0));
   });
 
   it("an answer sent again after no reply leaves nothing kept once it is saved", async () => {
@@ -1671,14 +1726,14 @@ describe("an answer that fails", () => {
     const { show } = mount(answer);
     await sendUnanswered("late");
     // Only the answer itself is kept: nothing notes the send beside it.
-    expect(kept.length).toBe(1);
+    expect(keptTexts()).toBe(1);
     act(() => show(card()));
 
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
     expect(answer).toHaveBeenCalledTimes(2);
-    expect(kept.length).toBe(0);
+    expect(keptTexts()).toBe(0);
   });
 
   it("a timed-out answer the board does not show turns red and keeps the text", async () => {
@@ -2591,6 +2646,88 @@ describe("card text as Markdown (DL-464)", () => {
  * next read, marked new. A reader at the end of the card is taken to it; one
  * reading higher up is offered a button instead, so nothing moves under them.
  */
+describe("a growing dock keeps the thread's reading place", () => {
+  for (const question of [true, false]) {
+    for (const away of [false, true]) {
+      it(`${question ? "question" : "comment end"}, ${away ? "scrolled away" : "visible"}`, () => {
+        let height = 101;
+        let dockHeight = 167;
+        let body: HTMLElement | null = null;
+        const callbacks: (() => void)[] = [];
+        vi.stubGlobal(
+          "ResizeObserver",
+          class {
+            constructor(callback: ResizeObserverCallback) {
+              callbacks.push(() =>
+                callback([], this as unknown as ResizeObserver),
+              );
+            }
+            observe() {}
+            disconnect() {}
+          },
+        );
+        const rect = (top: number, size: number) => ({
+          top,
+          bottom: top + size,
+          height: size,
+          left: 0,
+          right: 268,
+          width: 268,
+          x: 0,
+          y: top,
+          toJSON() {},
+        });
+        const bounds = vi
+          .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+          .mockImplementation(function (this: HTMLElement) {
+            if (this.dataset.testid === "kanban-card-body")
+              return rect(45, height);
+            if (this.hasAttribute("data-card-dock"))
+              return rect(45 + height, dockHeight);
+            if (this.matches("[data-question-id] h3"))
+              return rect(134 - (body?.scrollTop ?? 0), 40);
+            return rect(0, 0);
+          });
+        const client = vi
+          .spyOn(HTMLElement.prototype, "clientHeight", "get")
+          .mockImplementation(function (this: HTMLElement) {
+            return this.dataset.testid === "kanban-card-body" ? height : 0;
+          });
+        const scroll = vi
+          .spyOn(HTMLElement.prototype, "scrollHeight", "get")
+          .mockImplementation(function (this: HTMLElement) {
+            return this.dataset.testid === "kanban-card-body" ? 603 : 0;
+          });
+        try {
+          renderPanel(vi.fn(), {
+            ...boardCard(),
+            questions: question ? boardCard().questions : [],
+          });
+          body = screen.getByTestId("kanban-card-body");
+          body.scrollTop = question ? (away ? 200 : 28) : away ? 120 : 502;
+          fireEvent.scroll(body);
+          const before = body.scrollTop;
+          height = 81;
+          dockHeight = 187;
+          act(() => {
+            for (const callback of callbacks) callback();
+          });
+          expect(body.scrollTop).toBe(away ? before : question ? 48 : 522);
+          // A repeated resize delivery must not walk farther past the question.
+          act(() => {
+            for (const callback of callbacks) callback();
+          });
+          expect(body.scrollTop).toBe(away ? before : question ? 48 : 522);
+        } finally {
+          bounds.mockRestore();
+          client.mockRestore();
+          scroll.mockRestore();
+        }
+      });
+    }
+  }
+});
+
 describe("a comment arriving while the card is open", () => {
   const EARLIER = {
     id: "hylla.work@main/comment/earlier",

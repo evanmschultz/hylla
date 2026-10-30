@@ -257,6 +257,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn b_group_over_rpc_equals_the_direct_call() {
+        let _fresh = testing::fresh();
         // Every git this process spawns, fixture and command alike, reads only
         // the twins' own config and stamps the same dates.
         for (k, v) in [

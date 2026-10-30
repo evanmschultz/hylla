@@ -237,7 +237,7 @@ fn left_list(left: &[LeftPath]) -> String {
 /// so two edits to the same file serialize ONLY when they go through the
 /// SAME `Session` instance (a fresh per-call `Session` would carry its own
 /// empty lock map and let concurrent same-file writers interleave, SPEC
-/// §6.7.6.1). The resolver is NOT owned — it is passed per [`apply_edit`]
+/// §6.7.6.1). The resolver is NOT owned — it is passed per [`Self::apply_edit`]
 /// call, since the node→locator lookup is request-scoped (the caller already
 /// holds the node it fetched) while the WAL-backed `Session` is not.
 pub struct Coordinator {

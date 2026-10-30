@@ -44,6 +44,152 @@ const INTERVAL_MS: u64 = 50;
 /// A column every `settings.db` declares from its first migration.
 const COLUMN: &str = "backlog";
 
+#[tokio::test]
+async fn live_delivery_during_delivered_only_replay() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+    for index in 0..300 {
+        let item = raw_comment(&work, CARD, &format!("replay-{index}"), PERSON, &[ASKER]).await;
+        work.record_receipt(&item.id, &author(ASKER), ReceiptStage::Delivered)
+            .await
+            .expect("delivered fixture");
+    }
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    serve.initialize();
+    let first = serve.next_event();
+    assert!(
+        first["content"]
+            .as_str()
+            .expect("content")
+            .contains(SENT_AGAIN)
+    );
+    let started = Instant::now();
+    let live = raw_comment(&work, CARD, "live-during-replay", PERSON, &[ASKER]).await;
+    let mut replay_before_live = 1;
+    loop {
+        let event = serve.next_event();
+        if event["meta"]["item_id"] == live.id.to_string() {
+            break;
+        }
+        replay_before_live += 1;
+        assert!(
+            replay_before_live < 300,
+            "live delivery waited for all replay"
+        );
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "live delivery took {:?}",
+        started.elapsed()
+    );
+    let remaining = 300 - replay_before_live;
+    for _ in 0..remaining {
+        let event = serve.next_event();
+        assert!(
+            event["content"]
+                .as_str()
+                .expect("content")
+                .contains(SENT_AGAIN)
+        );
+    }
+    serve.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pending_inventory_and_batch_ack_work_over_stdio() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+    let mut ids = Vec::new();
+    for index in 0..4 {
+        ids.push(
+            raw_comment(
+                &work,
+                CARD,
+                &format!("pending-wire-{index}"),
+                PERSON,
+                &[ASKER],
+            )
+            .await
+            .id
+            .to_string(),
+        );
+    }
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    serve.initialize();
+    for _ in 0..4 {
+        serve.next_event();
+    }
+    for id in &ids {
+        await_receipt(&work, id, ReceiptStage::Delivered).await;
+    }
+    let pending = serve.call("hylla_board_pending", json!({"limit": 2}));
+    let first = &pending["result"]["structuredContent"];
+    assert_eq!(
+        first.get("receipt_projection_warning"),
+        Some(&Value::Null),
+        "{pending}"
+    );
+    assert_eq!(first.get("total"), Some(&Value::Null), "{pending}");
+    assert_eq!(first["truncated"], true, "{pending}");
+    assert_eq!(first["items"].as_array().expect("items").len(), 2);
+    assert!(
+        first["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .all(|item| item["delivered"] == true)
+    );
+    let page = serve.call(
+        "hylla_board_pending",
+        json!({"cursor": first["next_cursor"], "limit": 2}),
+    );
+    assert_eq!(
+        page["result"]["structuredContent"]["items"]
+            .as_array()
+            .expect("page")
+            .len(),
+        2
+    );
+    let mut listed: Vec<_> = first["items"]
+        .as_array()
+        .expect("first page")
+        .iter()
+        .chain(
+            page["result"]["structuredContent"]["items"]
+                .as_array()
+                .expect("second page"),
+        )
+        .map(|item| item["item_id"].as_str().expect("item id").to_owned())
+        .collect();
+    listed.sort();
+    let mut expected = ids.clone();
+    expected.sort();
+    assert_eq!(listed, expected);
+    let known = serve.call("hylla_board_pending", json!({"limit": 3}));
+    assert_eq!(known["result"]["structuredContent"]["total"], 4, "{known}");
+    assert_eq!(
+        known["result"]["structuredContent"]["truncated"], true,
+        "{known}"
+    );
+    let acked = serve.call(
+        "hylla_card_ack_batch",
+        json!({"items": ids.iter().map(|id|
+        json!({"card_key": CARD, "item_id": id})).collect::<Vec<_>>()}),
+    );
+    assert_eq!(
+        acked["result"]["structuredContent"]["items"]
+            .as_array()
+            .expect("ack results")
+            .len(),
+        4
+    );
+    let empty = serve.call("hylla_board_pending", json!({}));
+    assert_eq!(empty["result"]["structuredContent"]["total"], 0, "{empty}");
+    serve.finish();
+}
+
 struct Fixture {
     _dir: tempfile::TempDir,
     data_dir: PathBuf,
@@ -299,7 +445,7 @@ impl Serve {
     /// launches it: `record` is a persisted mint record naming that serve as its upstream. The
     /// gate runs with an EMPTY `PATH`, so no separate `lagom` can stand in for it.
     fn spawn_behind_gate(record: &Path, data_dir: &Path, no_path: &Path) -> Self {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+        let mut command = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"));
         command.env("HYLLA_DATA_DIR", data_dir).env("PATH", no_path);
         command.args([
             hylla_harness::GATE_SUBCOMMAND,
@@ -946,6 +1092,397 @@ async fn a_session_that_fails_closes_its_audit_run_as_failed() {
     assert!(runs.items[0].ended_ms.is_some(), "{:?}", runs.items[0]);
 }
 
+/// A client that keeps the serve's stdin open but no longer reads its stdout: what the serve
+/// writes next fails, while what it is sent still arrives.
+struct Unread {
+    child: Child,
+    stdin: ChildStdin,
+    stderr: std::sync::Arc<std::sync::Mutex<String>>,
+}
+
+impl Unread {
+    /// A `--board-channel` serve past its handshake, whose stdout the client has closed.
+    fn spawn(data_dir: &Path) -> Self {
+        use std::io::{BufRead as _, BufReader, Read as _};
+        let mut child = settings_rows::hylla(data_dir)
+            .args(["serve", "--board-channel", ASKER])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn hylla serve");
+        let mut stdin = child.stdin.take().expect("stdin");
+        let stdout = child.stdout.take().expect("stdout");
+        let mut stderr_pipe = child.stderr.take().expect("stderr");
+        let stderr = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let sink = std::sync::Arc::clone(&stderr);
+        std::thread::spawn(move || {
+            let mut chunk = [0_u8; 4096];
+            while let Ok(read) = stderr_pipe.read(&mut chunk) {
+                if read == 0 {
+                    break;
+                }
+                sink.lock()
+                    .expect("stderr sink")
+                    .push_str(&String::from_utf8_lossy(&chunk[..read]));
+            }
+        });
+        send_line(
+            &mut stdin,
+            &json!({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "board-channel-test", "version": "0.1.0"},
+                },
+            }),
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            let read = reader.read_line(&mut line);
+            // The reader goes back with the line: dropping it is the client stopping reading.
+            let _sent_back = tx.send((read.map(|_| line), reader));
+        });
+        let (line, reader) = rx
+            .recv_timeout(response_ceiling())
+            .expect("the serve answers initialize");
+        let init: Value = serde_json::from_str(&line.expect("read stdout")).expect("JSON");
+        assert_eq!(init["id"], json!(1), "{init}");
+        send_line(
+            &mut stdin,
+            &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        );
+        drop(reader);
+        Self {
+            child,
+            stdin,
+            stderr,
+        }
+    }
+
+    /// Writes `msg` if the serve still reads; a serve that has already exited cannot.
+    fn try_send(&mut self, msg: &Value) {
+        use std::io::Write as _;
+        let _ended_first = writeln!(self.stdin, "{msg}").and_then(|()| self.stdin.flush());
+    }
+
+    fn stderr(&self) -> String {
+        self.stderr.lock().expect("stderr sink").clone()
+    }
+
+    /// The exit the serve reaches on its own, the client still holding stdin open.
+    fn exit(&mut self) -> std::process::ExitStatus {
+        let deadline = Instant::now() + response_ceiling();
+        loop {
+            if let Some(status) = self.child.try_wait().expect("poll hylla serve") {
+                // The drain may still hold the last bytes the serve wrote.
+                std::thread::sleep(Duration::from_millis(INTERVAL_MS));
+                return status;
+            }
+            if Instant::now() >= deadline {
+                // Best effort before the verdict: a child that just exited rejects the kill.
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                panic!(
+                    "the serve kept running with stdin open\n--- stderr ---\n{}",
+                    self.stderr()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(INTERVAL_MS));
+        }
+    }
+}
+
+/// A client that stops reading the serve's stdout but keeps stdin open: the next board item
+/// cannot be written, so the serve ends on its own, says why in one line, and frees its name.
+/// The session then starts again under that name, and the item it lost arrives.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_serve_that_cannot_write_its_channel_ends_loudly_and_frees_its_name() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+
+    let mut unread = Unread::spawn(&fixture.data_dir);
+    let held = refused_serve(&fixture.data_dir, &["--board-channel", ASKER]);
+    assert!(
+        held.contains(&format!("--board-channel {ASKER} is already connected")),
+        "{held}"
+    );
+
+    let lost = fixture
+        .comment(CARD, "c-lost", "Are you there?", &[ASKER])
+        .await;
+    let deadline = Instant::now() + response_ceiling();
+    while !unread
+        .stderr()
+        .contains("board channel could not send an event")
+    {
+        if unread.child.try_wait().expect("poll").is_some() || Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(INTERVAL_MS));
+    }
+    unread.try_send(&json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "hylla_board_get", "arguments": {}},
+    }));
+    let status = unread.exit();
+    let stderr = unread.stderr();
+    assert!(
+        !status.success(),
+        "a serve that lost its channel exited clean\n{stderr}"
+    );
+    let errors: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with("error: "))
+        .collect();
+    assert_eq!(errors.len(), 1, "one line says why\n{stderr}");
+    assert!(
+        errors[0].contains("board channel could not send an event"),
+        "{stderr}"
+    );
+    assert!(
+        !receipts(&work, &lost)
+            .await
+            .contains(&(ASKER.to_owned(), ReceiptStage::Delivered)),
+        "an item never written is not delivered"
+    );
+
+    let mut again = Serve::spawn(&fixture.data_dir, true);
+    again.initialize();
+    assert_comment_event(&again.next_event(), &lost, "Are you there?");
+    drop(unread);
+    again.finish();
+}
+
+/// A line the serve must answer, written while it cannot write, ends its service loop with the
+/// client still holding stdin: the serve exits rather than keep its tools on a dead transport,
+/// and frees its name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_serve_whose_transport_dies_with_stdin_open_exits_and_frees_its_name() {
+    let fixture = Fixture::new();
+    let mut unread = Unread::spawn(&fixture.data_dir);
+    refused_serve(&fixture.data_dir, &["--board-channel", ASKER]);
+
+    unread.try_send(&json!({"jsonrpc": "2.0"}));
+    let status = unread.exit();
+    // rmcp 2.1.0 ends this loop as `Closed`, the reason stdin EOF gives too, so the serve
+    // cannot tell it from the client leaving.
+    assert!(status.success(), "{status:?}\n{}", unread.stderr());
+
+    let mut again = Serve::spawn(&fixture.data_dir, true);
+    again.initialize();
+    drop(unread);
+    again.finish();
+}
+
+/// A client that holds stdin open and sends nothing more, as an idle harness does: the serve that
+/// cannot write its channel must still exit, say why in one line, and free its name.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_client_still_sees_the_serve_end_and_its_name_freed() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+    let mut unread = Unread::spawn(&fixture.data_dir);
+    let lost = fixture.comment(CARD, "c-idle", "Idle?", &[ASKER]).await;
+    let status = unread.exit();
+    let stderr = unread.stderr();
+    assert!(!status.success(), "{stderr}");
+    let errors: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with("error: "))
+        .collect();
+    assert_eq!(errors.len(), 1, "one line says why\n{stderr}");
+    let mut again = Serve::spawn(&fixture.data_dir, true);
+    again.initialize();
+    assert_comment_event(&again.next_event(), &lost, "Idle?");
+    drop(unread);
+    again.finish();
+}
+
+/// The one line a serve that cannot write its channel leaves is for a person: plain words, the
+/// cause once, and the way back, never Rust type paths.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_serve_that_cannot_write_its_channel_says_why_in_one_plain_line() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+    let mut unread = Unread::spawn(&fixture.data_dir);
+    fixture.comment(CARD, "c-plain", "Plain?", &[ASKER]).await;
+    let status = unread.exit();
+    let stderr = unread.stderr();
+    assert!(!status.success(), "{stderr}");
+    let errors: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with("error: "))
+        .collect();
+    assert_eq!(errors.len(), 1, "one line says why\n{stderr}");
+    let line = errors[0];
+    assert!(
+        line.contains("board channel could not send an event"),
+        "{line}"
+    );
+    assert!(!line.contains("::"), "no Rust paths: {line}");
+    assert!(!line.contains('<'), "no Rust types: {line}");
+    assert_eq!(
+        line.to_lowercase().matches("broken pipe").count(),
+        1,
+        "the cause once: {line}"
+    );
+    assert!(line.ends_with("reconnect (/mcp)"), "the way back: {line}");
+    drop(unread);
+}
+
+impl Serve {
+    /// `hylla serve` with its INFO tracing on, so a test sees every line a person could read.
+    fn spawn_logged(data_dir: &Path, channel: bool) -> Self {
+        let mut command = settings_rows::hylla(data_dir);
+        command.env("RUST_LOG", "info").arg("serve");
+        if channel {
+            command.args(["--board-channel", ASKER]);
+        }
+        Self::spawn_command(command)
+    }
+
+    /// The serve's whole stderr once it has ended on its own, which must be a failure: the
+    /// client still holds stdin open, as a session does.
+    fn failed_stderr(mut self) -> String {
+        let deadline = Instant::now() + response_ceiling();
+        let status = loop {
+            if let Some(status) = self.child.try_wait().expect("poll hylla serve") {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                // Best effort before the verdict: a child that just exited rejects the kill.
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                panic!(
+                    "the serve kept running\n--- stderr ---\n{}",
+                    self.io.stderr_so_far()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(INTERVAL_MS));
+        };
+        drop(self.stdin.take());
+        let stderr = self.io.join_with_stderr();
+        assert!(!status.success(), "a failed serve exited clean\n{stderr}");
+        stderr
+    }
+}
+
+/// The one line a failed serve leaves for a person, checked as a person reads it: exactly one
+/// error line, no Rust type paths, `cause` once in the whole of stderr (so no INFO line repeats
+/// it either), and the way back at its end.
+fn the_one_error_line(stderr: &str, says: &str, cause: &str) -> String {
+    let errors: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with("error: "))
+        .collect();
+    assert_eq!(errors.len(), 1, "one line says why\n{stderr}");
+    let line = errors[0];
+    assert!(line.contains(says), "{line}");
+    assert!(!line.contains("::"), "no Rust paths: {line}");
+    assert!(!line.contains('<'), "no Rust types: {line}");
+    assert_eq!(line.matches(cause).count(), 1, "the cause once: {line}");
+    assert_eq!(
+        stderr.matches(cause).count(),
+        1,
+        "no other stderr line repeats the cause\n{stderr}"
+    );
+    assert!(line.ends_with("(/mcp)"), "the way back: {line}");
+    // Kept in the test's output, so a run shows the line a person reads.
+    eprintln!("the serve's line: {line}");
+    line.to_owned()
+}
+
+/// A `work.db` that fails while the session runs ends the serve with one plain line.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_serve_whose_work_db_fails_says_why_in_one_plain_line() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+    ask(&work, "a-mine", ASKER).await;
+    let mut serve = Serve::spawn_logged(&fixture.data_dir, true);
+    serve.initialize();
+    serve.call("hylla_board_get", json!({}));
+
+    let corrupted: Vec<String> = rusqlite::Connection::open(fixture.work_db.as_std_path())
+        .expect("open work.db")
+        .prepare("UPDATE nodes SET content = 'not a payload' WHERE kind = ?1 RETURNING kind")
+        .expect("prepare the corruption")
+        .query_map([WorkNodeKind::Question.as_str()], |row| row.get(0))
+        .expect("corrupt the question")
+        .collect::<Result<_, _>>()
+        .expect("corrupted rows");
+    assert_eq!(corrupted, [WorkNodeKind::Question.as_str()]);
+    ask(&work, "b-moves-the-head", "someone-else").await;
+
+    let stderr = serve.failed_stderr();
+    let line = the_one_error_line(
+        &stderr,
+        "board channel could not use work.db",
+        "is not a well-formed work row",
+    );
+    assert!(line.ends_with("reconnect (/mcp)"), "{line}");
+}
+
+/// A `settings.db` that fails while the session runs ends the serve with one plain line.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_serve_whose_settings_db_fails_says_why_in_one_plain_line() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+    let mut serve = Serve::spawn_logged(&fixture.data_dir, true);
+    serve.initialize();
+    serve.call("hylla_board_get", json!({}));
+
+    // A declaration no reader accepts, written as any other writer of `settings.db` could.
+    fixture
+        .settings()
+        .await
+        .setting_set(hylla_settings::BOARD_ALIASES_KEY, &json!({"aliases": 42}))
+        .await
+        .expect("a malformed declaration");
+
+    let stderr = serve.failed_stderr();
+    let line = the_one_error_line(
+        &stderr,
+        "board channel could not read settings.db",
+        "settings `board.aliases`",
+    );
+    assert!(line.ends_with("reconnect (/mcp)"), "{line}");
+}
+
+/// A client that fails the handshake ends the serve with one plain line, for each way the
+/// pinned rmcp can fail it from the client's side.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_serve_whose_start_fails_says_why_in_one_plain_line() {
+    let fixture = Fixture::new();
+
+    // The client leaves before it asks to start.
+    let mut serve = Serve::spawn_logged(&fixture.data_dir, true);
+    drop(serve.stdin.take());
+    let stderr = serve.failed_stderr();
+    the_one_error_line(
+        &stderr,
+        "could not start a session",
+        "the client closed the connection",
+    );
+
+    // The client's first message asks for something else.
+    let mut serve = Serve::spawn_logged(&fixture.data_dir, true);
+    serve.send(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+    let stderr = serve.failed_stderr();
+    the_one_error_line(
+        &stderr,
+        "could not start a session",
+        "did not ask to start a session",
+    );
+}
+
 /// No flag: the cadence row alone declares nothing and sends nothing within
 /// forty intervals of a comment the on-test sees within one or two.
 #[tokio::test(flavor = "multi_thread")]
@@ -976,6 +1513,493 @@ async fn with_the_channel_off_nothing_is_declared_or_sent() {
     }
     seen.extend(serve.finish());
     assert!(channel_events(&seen).is_empty(), "sent while off: {seen:?}");
+}
+
+/// Keeps diagnostic children owned through assertion failures as well as normal shutdown.
+struct DiagnosticServe(Option<Serve>);
+
+impl DiagnosticServe {
+    fn command(binary: &Path, data_dir: &Path) -> Command {
+        let mut command = settings_rows::fixture_command(binary);
+        command.env("HYLLA_DATA_DIR", data_dir);
+        command
+    }
+
+    fn spawn(binary: &Path, data_dir: &Path, session: Option<&str>) -> Self {
+        let mut command = Self::command(binary, data_dir);
+        command.arg("serve");
+        if let Some(session) = session {
+            command.args(["--board-channel", session]);
+        }
+        Self(Some(Serve::spawn_command(command)))
+    }
+
+    fn serve(&mut self) -> &mut Serve {
+        self.0.as_mut().expect("diagnostic child owned")
+    }
+
+    fn finish(mut self) {
+        let serve = self.serve();
+        drop(serve.stdin.take());
+        let deadline = Instant::now() + response_ceiling();
+        while serve
+            .child
+            .try_wait()
+            .expect("poll diagnostic child")
+            .is_none()
+        {
+            assert!(Instant::now() < deadline, "diagnostic child did not stop");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let rest = self.0.take().expect("diagnostic child owned").finish();
+        assert!(rest.is_empty(), "unexpected diagnostic output: {rest:?}");
+    }
+}
+
+impl Drop for DiagnosticServe {
+    fn drop(&mut self) {
+        if let Some(mut serve) = self.0.take() {
+            drop(serve.stdin.take());
+            // Cleanup must also run while unwinding; an exited child may reject kill.
+            let _ = serve.child.kill();
+            let _ = serve.child.wait();
+            serve.io.join();
+        }
+    }
+}
+
+impl Fixture {
+    /// No process environment or external database supplies this synthetic template.
+    async fn diagnostic_template(root: &Path, binary: &Path) -> Self {
+        let mut dir = tempfile::Builder::new()
+            .prefix("template-")
+            .tempdir_in(root)
+            .expect("diagnostic template root");
+        dir.disable_cleanup(true);
+        let data_dir = dir.path().join("state");
+        std::fs::create_dir_all(&data_dir).expect("diagnostic template data");
+        let fixture = Self {
+            work_db: Utf8PathBuf::from_path_buf(data_dir.join("work.db")).expect("utf8"),
+            data_dir,
+            _dir: dir,
+        };
+        // Only the baseline executable may initialize the shared source schema.
+        for (key, value) in [
+            ("board.channel", json!({"poll_interval_ms": INTERVAL_MS})),
+            (
+                "board.recipients",
+                json!({"default": [ASKER, "diagnostic-sink"]}),
+            ),
+        ] {
+            let output = DiagnosticServe::command(binary, &fixture.data_dir)
+                .args(["settings", "set", key, &value.to_string()])
+                .output()
+                .expect("baseline settings command");
+            assert!(output.status.success(), "baseline settings: {output:?}");
+        }
+        let mut seed = DiagnosticServe::spawn(binary, &fixture.data_dir, None);
+        seed.serve().initialize();
+        for key in std::iter::once(CARD.to_owned()).chain((0..32).map(|n| format!("seed-{n:02}"))) {
+            let made = seed.serve().call(
+                "hylla_card_create",
+                json!({
+                    "card_id": key, "author": ASKER, "column": COLUMN,
+                    "title": TITLE, "body": "Synthetic fixture card", "to": ["diagnostic-sink"],
+                }),
+            );
+            assert!(made.get("error").is_none(), "{made}");
+            assert!(
+                made["result"]["structuredContent"]["card_id"].is_string(),
+                "{made}"
+            );
+        }
+        seed.finish();
+        fixture
+    }
+
+    fn diagnostic_copy(&self, root: &Path, label: &str) -> Self {
+        let mut dir = tempfile::Builder::new()
+            .prefix(label)
+            .tempdir_in(root)
+            .expect("diagnostic copy root");
+        dir.disable_cleanup(true);
+        let data_dir = dir.path().join("state");
+        std::fs::create_dir_all(&data_dir).expect("diagnostic copy data");
+        for name in ["settings.db", "work.db", "audit.db", "hylla.db"] {
+            let source = self.data_dir.join(name);
+            assert!(source.is_file(), "template database missing: {source:?}");
+            let conn = rusqlite::Connection::open_with_flags(
+                &source,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .expect("open fixture template only");
+            // VACUUM INTO includes committed WAL data without the optional backup feature.
+            conn.execute(
+                "VACUUM INTO ?1",
+                [data_dir.join(name).to_str().expect("utf8")],
+            )
+            .expect("copy synthetic database through SQLite");
+        }
+        Self {
+            work_db: Utf8PathBuf::from_path_buf(data_dir.join("work.db")).expect("utf8"),
+            data_dir,
+            _dir: dir,
+        }
+    }
+}
+
+/// A received and acknowledged sentinel proves each initialized watcher has actually polled.
+async fn diagnostic_barrier(
+    fixture: &Fixture,
+    writer: &mut DiagnosticServe,
+    serves: &mut [(String, DiagnosticServe)],
+    phase: &str,
+) {
+    for (name, child) in serves {
+        let made = writer.serve().call(
+            "hylla_card_comment",
+            json!({
+                "card_key": CARD, "author": "diagnostic-writer",
+                "body": format!("diagnostic barrier {phase}"), "to": [name.as_str()],
+            }),
+        );
+        assert!(made.get("error").is_none(), "{made}");
+        assert_ne!(made["result"]["isError"], json!(true), "{made}");
+        let written = &made["result"]["structuredContent"];
+        assert_eq!(written["card_id"], json!(CARD), "{made}");
+        assert_eq!(written["kind"], WorkNodeKind::Comment.as_str(), "{made}");
+        let item = written["node_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no barrier node id: {made}"));
+        let event = child.serve().next_event();
+        assert_eq!(event["meta"]["card_id"], json!(CARD), "{event}");
+        assert_eq!(event["meta"]["item_id"], json!(item), "{event}");
+        diagnostic_receipt(fixture, item, name, ReceiptStage::Delivered).await;
+        let ack = child.serve().ack(CARD, item);
+        assert_eq!(
+            ack["result"]["structuredContent"]["written"],
+            json!(true),
+            "{ack}"
+        );
+        diagnostic_receipt(fixture, item, name, ReceiptStage::Received).await;
+    }
+}
+
+/// Read-only SQL keeps verification from installing the current adapter's schema.
+async fn diagnostic_receipt(fixture: &Fixture, item: &str, who: &str, stage: ReceiptStage) {
+    let conn = rusqlite::Connection::open_with_flags(
+        fixture.work_db.as_std_path(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("read-only diagnostic receipts");
+    let started = Instant::now();
+    loop {
+        let found: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM edges e JOIN nodes n ON n.node_id = e.from_id
+             AND n.scope_kind = e.scope_kind AND n.artifact_id = e.artifact_id AND n.branch = e.branch
+             WHERE e.to_id = ?1 AND e.relation_kind = 'receipt_of'
+             AND e.version_end IS NULL AND n.version_end IS NULL
+             AND json_extract(n.content, '$.receipt.to') = ?2
+             AND json_extract(n.content, '$.receipt.stage') = ?3)",
+            rusqlite::params![item, who, stage.as_str()], |row| row.get(0),
+        ).expect("read receipt without schema initialization");
+        if found {
+            return;
+        }
+        assert!(
+            started.elapsed() < response_ceiling(),
+            "no {stage:?} receipt for {who} on {item}"
+        );
+        tokio::time::sleep(Duration::from_millis(INTERVAL_MS)).await;
+    }
+}
+
+/// Compares every stored value, including UUIDs, without depending on physical SQLite pages.
+fn diagnostic_rows(data_dir: &Path) -> Vec<(String, Vec<String>)> {
+    let mut snapshot = Vec::new();
+    for db in ["settings.db", "work.db", "audit.db", "hylla.db"] {
+        let conn = rusqlite::Connection::open_with_flags(
+            data_dir.join(db),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .expect("open synthetic database only");
+        let tables: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
+            .expect("tables")
+            .query_map([], |row| row.get(0))
+            .expect("table rows")
+            .collect::<Result<_, _>>()
+            .expect("table names");
+        for table in tables {
+            let sql = format!("SELECT * FROM \"{}\"", table.replace('"', "\"\""));
+            let mut statement = conn.prepare(&sql).expect("read stored table");
+            let columns = statement.column_count();
+            let mut rows: Vec<String> = statement
+                .query_map([], |row| {
+                    let values = (0..columns)
+                        .map(|n| row.get_ref(n).map(|v| format!("{v:?}")))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(format!("{values:?}"))
+                })
+                .expect("stored rows")
+                .collect::<Result<_, _>>()
+                .expect("stored values");
+            rows.sort();
+            snapshot.push((format!("{db}/{table}"), rows));
+        }
+    }
+    snapshot
+}
+
+/// Explicit stress diagnostic, not a production workload or a statistical benchmark.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "explicit diagnostic: baseline/current real writers, copied synthetic DBs, 0/8 watchers"]
+async fn diagnostic_card_and_claim_latency_with_zero_and_eight_idle_serves() {
+    // A small fixed sample bounds the explicit probe's writes and retained evidence, not product work.
+    const SAMPLES: usize = 24;
+    const ARTIFACT: &str = "diagnostic/synthetic";
+    let root = std::env::var_os("HYLLA_TEST_DIAGNOSTIC_DIR")
+        .map(std::path::PathBuf::from)
+        .expect("declare HYLLA_TEST_DIAGNOSTIC_DIR for retained diagnostic evidence");
+    assert!(
+        root.is_absolute(),
+        "diagnostic evidence root must be absolute"
+    );
+    std::fs::create_dir_all(&root).expect("declared diagnostic evidence root");
+    let root = root.as_path();
+    let baseline = root.join("hylla-baseline-0d5fa01b3");
+    let current = Path::new(env!("CARGO_BIN_EXE_hylla"));
+    assert!(baseline.is_file(), "baseline binary missing: {baseline:?}");
+    let template = Fixture::diagnostic_template(root, &baseline).await;
+    let pristine = diagnostic_rows(&template.data_dir);
+    for (table, rows) in &pristine {
+        eprintln!(
+            "servepoll template={} table={table} rows={}",
+            template.data_dir.display(),
+            rows.len()
+        );
+    }
+    eprintln!(
+        "servepoll order=baseline:0,8;current:0,8 samples={SAMPLES} cadence_ms={INTERVAL_MS}; \
+        binary retries=unobserved; claim/release=current implementation; fixed order, no statistical claim"
+    );
+    for (label, binary) in [("baseline", baseline.as_path()), ("current", current)] {
+        for idle in [0, 8] {
+            let fixture = template.diagnostic_copy(root, &format!("{label}-{idle}-"));
+            assert_eq!(
+                diagnostic_rows(&fixture.data_dir),
+                pristine,
+                "pristine logical rows and IDs"
+            );
+            eprintln!(
+                "servepoll binary={label} path={} idle={idle} data={} pristine_rows_equal=true",
+                binary.display(),
+                fixture.data_dir.display()
+            );
+            let mut writer = DiagnosticServe::spawn(binary, &fixture.data_dir, None);
+            writer.serve().initialize();
+            let mut serves = Vec::new();
+            for n in 0..idle {
+                let name = format!("diagnostic-idle-{n}");
+                serves.push((
+                    name.clone(),
+                    DiagnosticServe::spawn(binary, &fixture.data_dir, Some(&name)),
+                ));
+                let init = serves.last_mut().expect("child").1.serve().initialize();
+                assert_eq!(
+                    init["capabilities"]["experimental"]["claude/channel"],
+                    json!({})
+                );
+            }
+            diagnostic_barrier(&fixture, &mut writer, &mut serves, "ready").await;
+            let mut pace = tokio::time::interval(Duration::from_millis(INTERVAL_MS));
+            pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            for sample in 0..SAMPLES {
+                pace.tick().await;
+                let key = format!("measured-{sample:02}");
+                let started = Instant::now();
+                let made = writer.serve().call("hylla_card_create", json!({
+                    "card_id": key, "author": "diagnostic-writer", "column": COLUMN,
+                    "title": "Synthetic measured card", "body": "Fixture-owned diagnostic write",
+                    "to": ["diagnostic-sink"],
+                }));
+                let card_us = started.elapsed().as_micros();
+                assert!(made.get("error").is_none(), "{made}");
+                assert_ne!(made["result"]["isError"], json!(true), "{made}");
+                let written = &made["result"]["structuredContent"];
+                assert_eq!(written["card_id"], json!(key), "{made}");
+                assert_eq!(written["key"], json!(key), "{made}");
+                assert_eq!(written["kind"], WorkNodeKind::Card.as_str(), "{made}");
+                // The card key names the user-facing card; SQL stores the canonical node id.
+                let id = written["node_id"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("no card node id: {made}"));
+                let conn = rusqlite::Connection::open_with_flags(
+                    fixture.work_db.as_std_path(),
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )
+                .expect("read-only measured card verification");
+                let (kind, content): (String, String) = conn.query_row(
+                    "SELECT kind, content FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
+                    [id], |row| Ok((row.get(0)?, row.get(1)?)),
+                ).expect("measured card persisted");
+                let row: Value = serde_json::from_str(&content).expect("stored payload");
+                assert_eq!(kind, WorkNodeKind::Card.as_str());
+                assert_eq!(row["body"], "Fixture-owned diagnostic write");
+                assert_eq!(row["title"], "Synthetic measured card");
+                assert_eq!(row["author"], "diagnostic-writer");
+                assert_eq!(row["to"], json!(["diagnostic-sink"]));
+                eprintln!(
+                    "servepoll binary={label} idle={idle} sample={sample:02} card_key={key} node_id={id} \
+                    binary_card_us={card_us} binary_retries=unobserved"
+                );
+            }
+            diagnostic_barrier(&fixture, &mut writer, &mut serves, "finished").await;
+            for (_, child) in serves {
+                child.finish();
+            }
+            writer.finish();
+            for (table, rows) in diagnostic_rows(&fixture.data_dir) {
+                eprintln!(
+                    "servepoll final binary={label} idle={idle} table={table} rows={}",
+                    rows.len()
+                );
+            }
+        }
+    }
+    // Every binary-write condition is closed before current adapters open independent copies.
+    for (label, binary) in [("baseline", baseline.as_path()), ("current", current)] {
+        for idle in [0, 8] {
+            let fixture =
+                template.diagnostic_copy(root, &format!("current-observer-{label}-{idle}-"));
+            assert_eq!(
+                diagnostic_rows(&fixture.data_dir),
+                pristine,
+                "observer source rows"
+            );
+            let settings = fixture.settings().await;
+            let work = fixture.work().await;
+            let mut writer = DiagnosticServe::spawn(binary, &fixture.data_dir, None);
+            writer.serve().initialize();
+            let mut serves = Vec::new();
+            for n in 0..idle {
+                let name = format!("diagnostic-idle-{n}");
+                let mut child = DiagnosticServe::spawn(binary, &fixture.data_dir, Some(&name));
+                let init = child.serve().initialize();
+                assert_eq!(
+                    init["capabilities"]["experimental"]["claude/channel"],
+                    json!({})
+                );
+                serves.push((name, child));
+            }
+            diagnostic_barrier(&fixture, &mut writer, &mut serves, "ready").await;
+            eprintln!(
+                "servepoll current_observer data={} watcher_binary={label} path={} idle={idle}; \
+                schema=current, not a baseline binary-write measurement",
+                fixture.data_dir.display(),
+                binary.display()
+            );
+            let caller = hylla_settings::ClaimCaller::new("diagnostic-writer").expect("caller");
+            let lease = std::num::NonZeroU64::new(60_000).expect("lease");
+            let mut pace = tokio::time::interval(Duration::from_millis(INTERVAL_MS));
+            pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            for sample in 0..SAMPLES {
+                pace.tick().await;
+                // These counters observe only these handles, never either binary process.
+                let work_before = work
+                    .lock_retry_snapshot()
+                    .expect("file-backed work observer");
+                let settings_before = settings.lock_retry_snapshot();
+                let started = Instant::now();
+                let inprocess = card_create(
+                    &work,
+                    &settings,
+                    &author("diagnostic-writer"),
+                    CardCreateRequest {
+                        key: format!("inprocess-{sample:02}"),
+                        title: "Separate current counter sample".to_owned(),
+                        body: "Not a binary write measurement".to_owned(),
+                        column: COLUMN.to_owned(),
+                        to: Some(names(&["diagnostic-sink"])),
+                        attachments: Vec::new(),
+                        links: Vec::new(),
+                    },
+                )
+                .await;
+                let inprocess_us = started.elapsed().as_micros();
+                let work_after = work
+                    .lock_retry_snapshot()
+                    .expect("file-backed work observer");
+                let settings_after = settings.lock_retry_snapshot();
+                let inprocess = inprocess.expect("current in-process card sample");
+                let stored = work
+                    .node(&hylla_fe_api::parse_node_id(&inprocess.card_id).expect("id"))
+                    .await
+                    .expect("counter sample persisted");
+                assert_eq!(stored.body, "Not a binary write measurement");
+                eprintln!(
+                    "servepoll current_inprocess idle={idle} watcher_binary={label} sample={sample:02} \
+                    card_us={inprocess_us} work_before={work_before:?} work_after={work_after:?} \
+                    settings_before={settings_before:?} settings_after={settings_after:?}"
+                );
+
+                let members = vec![format!("synthetic-node-{sample:02}")];
+                let now = i64::try_from(sample).expect("sample time");
+                let claim_counters_before = settings.lock_retry_snapshot();
+                let started = Instant::now();
+                let claimed = settings
+                    .enrichment_claim_unit(ARTIFACT, "main", &caller, &members, now, lease)
+                    .await;
+                let claim_us = started.elapsed().as_micros();
+                let claim_counters_after = settings.lock_retry_snapshot();
+                assert_eq!(claimed.expect("claim write"), Some(now + 60_000));
+                let held = settings
+                    .enrichment_claim_holder(ARTIFACT, "main", &members[0], now)
+                    .await
+                    .expect("read claimed row")
+                    .expect("claim persisted");
+                assert_eq!(held.node_id, members[0]);
+                assert_eq!(held.caller, caller.as_str());
+                assert_eq!(held.expires_at_ms, now + 60_000);
+                let release_counters_before = settings.lock_retry_snapshot();
+                let started = Instant::now();
+                let released = settings
+                    .enrichment_claim_release(ARTIFACT, "main", &members[0], Some(&caller))
+                    .await;
+                let release_us = started.elapsed().as_micros();
+                let release_counters_after = settings.lock_retry_snapshot();
+                assert!(released.expect("release deleted a row"));
+                eprintln!(
+                    "servepoll current_claim watcher_binary={label} idle={idle} sample={sample:02} \
+                    claim_us={claim_us} before={claim_counters_before:?} after={claim_counters_after:?}"
+                );
+                eprintln!(
+                    "servepoll current_release watcher_binary={label} idle={idle} sample={sample:02} \
+                    release_us={release_us} before={release_counters_before:?} after={release_counters_after:?}"
+                );
+                assert!(
+                    settings
+                        .enrichment_claim_holder(ARTIFACT, "main", &members[0], now)
+                        .await
+                        .expect("read released claim")
+                        .is_none()
+                );
+            }
+            diagnostic_barrier(&fixture, &mut writer, &mut serves, "finished").await;
+            for (_, child) in serves {
+                child.finish();
+            }
+            writer.finish();
+            drop(work);
+            drop(settings);
+            for (table, rows) in diagnostic_rows(&fixture.data_dir) {
+                eprintln!(
+                    "servepoll final current_observer watcher_binary={label} idle={idle} table={table} rows={}",
+                    rows.len()
+                );
+            }
+        }
+    }
 }
 
 const LIST_CHANGED: &str = "notifications/tools/list_changed";
@@ -1094,7 +2118,7 @@ fn refused_serve_with(mut command: Command, args: &[&str]) -> String {
 async fn a_serve_that_never_starts_records_no_board_name() {
     let fixture = Fixture::new();
     let stderr = refused_serve(&fixture.data_dir, &["--board-channel", "planner"]);
-    assert!(stderr.contains("failed to initialize"), "{stderr}");
+    assert!(stderr.contains("could not start a session"), "{stderr}");
     let bound: Vec<String> = fixture
         .settings()
         .await

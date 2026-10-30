@@ -84,6 +84,14 @@ export function TerminalsPanel({
   const link = usePhoneLink(tauriPhoneLinkClient);
   // Who holds a terminal nobody else can reach is not a question.
   const shared = link.live.length > 0;
+  // The name a paired device lists each row under, drawn grey beside the
+  // tab's own; null where it is the same words, which are said once.
+  const grey = terminals.map((t, i) => {
+    const sessions = numbers[i] ?? [];
+    if (sessions.length === 0) return null;
+    const named = sessions.map(sessionName).join(", ");
+    return named === labelFor(t) ? null : named;
+  });
 
   return (
     <section
@@ -133,9 +141,9 @@ export function TerminalsPanel({
                   >
                     <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
                       <span className="min-w-0 break-words">{labelFor(t)}</span>
-                      {sessions.length > 0 ? (
+                      {grey[i] !== null ? (
                         <span className="text-small font-normal text-muted-foreground">
-                          {sessions.map(sessionName).join(", ")}
+                          {grey[i]}
                         </span>
                       ) : null}
                     </span>
@@ -161,9 +169,12 @@ export function TerminalsPanel({
             })}
           </ul>
         )}
-        <p className="px-3 pt-2 pb-1 text-small text-muted-foreground">
-          The grey name is what a paired device calls it.
-        </p>
+        {/* Only beside a grey name: with none on screen it explains nothing. */}
+        {grey.some((g) => g !== null) ? (
+          <p className="px-3 pt-2 pb-1 text-small text-muted-foreground">
+            The grey name is what a paired device calls it.
+          </p>
+        ) : null}
       </div>
     </section>
   );

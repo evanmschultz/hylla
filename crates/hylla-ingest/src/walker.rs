@@ -218,10 +218,11 @@ pub fn walk_source_routed(
     Ok(found)
 }
 
-/// Every file a person could link under `root`, root-relative, in path
+/// The files a person could link under `root`, root-relative, in path
 /// order: what `.gitignore`, `.ignore` and the git excludes leave in, with
-/// dot paths and the repository store left out, since no one links into
-/// those. Nothing is routed or read: this lists names only.
+/// dot paths and the repository store left out. A folder Hylla saves files
+/// into may be left out here; [`folder_files`] lists it. Nothing is routed or
+/// read: this lists names only.
 ///
 /// # Errors
 /// As [`walk_declared`].
@@ -230,6 +231,58 @@ pub fn project_files(root: &Utf8Path) -> Result<Vec<Utf8PathBuf>, WalkError> {
     let mut builder = WalkBuilder::new(root.as_std_path());
     builder.sort_by_file_name(|a, b| a.cmp(b));
     builder.require_git(false);
+    builder.hidden(true);
+    let mut files = Vec::new();
+    for entry in builder.build() {
+        let entry = entry?;
+        if !entry.file_type().is_some_and(|t| t.is_file()) {
+            continue;
+        }
+        let walked = Utf8PathBuf::from_path_buf(entry.into_path()).map_err(WalkError::NonUtf8)?;
+        files.push(root_relative(root, &walked)?);
+    }
+    Ok(files)
+}
+
+/// Every file a person could link inside `folder`, a folder under `root`
+/// named relative to it, root-relative and in path order. Ignore files inside
+/// the folder apply; one above it does not, because a folder Hylla saves
+/// files into is often one git ignores, as `.hylla/attachments` is, and its
+/// files are still the person's to link. Dot paths inside it are left out, as
+/// [`project_files`] leaves them out. A folder that does not exist yet, or
+/// cannot, because a file stands where it or a folder above it would be,
+/// holds nothing, so the rest of the project can still be listed. A folder
+/// whose real path leaves the project holds none of its files: the project
+/// walk follows no link, and a pick of such a file is refused as outside.
+///
+/// # Errors
+/// As [`walk_declared`], and for a folder that exists but cannot be read.
+pub fn folder_files(root: &Utf8Path, folder: &Utf8Path) -> Result<Vec<Utf8PathBuf>, WalkError> {
+    let io = |e| WalkError::Ignore(ignore::Error::Io(e));
+    let top = root.join(folder);
+    match std::fs::metadata(&top) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Ok(Vec::new()),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(Vec::new());
+        }
+        Err(e) => return Err(io(e)),
+    }
+    if !std::fs::canonicalize(&top)
+        .map_err(io)?
+        .starts_with(std::fs::canonicalize(root).map_err(io)?)
+    {
+        return Ok(Vec::new());
+    }
+    let mut builder = WalkBuilder::new(top.as_std_path());
+    builder.sort_by_file_name(|a, b| a.cmp(b));
+    builder.require_git(false);
+    builder.parents(false);
     builder.hidden(true);
     let mut files = Vec::new();
     for entry in builder.build() {
@@ -319,6 +372,119 @@ mod tests {
         std::fs::write(root.join(".github/workflows/ci.yml"), "name: ci\n").expect("write ci.yml");
 
         dir
+    }
+
+    /// The files inside one folder: listed though an ignore file above it
+    /// leaves the folder out, with an ignore file inside it applied and dot
+    /// paths left out; a folder that is the root itself keeps the root's
+    /// ignore rules, and a folder not made yet holds nothing.
+    #[test]
+    fn folder_files_lists_a_folder_git_ignores_by_its_own_rules() {
+        let dir = fixture_repo();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+        let saved = dir.path().join(".hylla/attachments");
+        std::fs::create_dir_all(saved.join("deep")).expect("folder");
+        std::fs::write(dir.path().join(".gitignore"), "ignored_by_git/\n.hylla/\n")
+            .expect("ignore the folder");
+        std::fs::write(saved.join("sketch.png"), "png").expect("a copy");
+        std::fs::write(saved.join("deep/plan.md"), "# plan").expect("a nested copy");
+        std::fs::write(saved.join(".DS_Store"), "x").expect("a dot file");
+        std::fs::write(saved.join(".ignore"), "*.tmp\n").expect("its own rule");
+        std::fs::write(saved.join("half.tmp"), "x").expect("left out by its own rule");
+
+        let listed = folder_files(&root, Utf8Path::new(".hylla/attachments")).expect("listed");
+        let names: Vec<&str> = listed.iter().map(|f| f.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                ".hylla/attachments/deep/plan.md",
+                ".hylla/attachments/sketch.png"
+            ]
+        );
+        assert!(
+            !project_files(&root)
+                .expect("listed")
+                .iter()
+                .any(|f| f.starts_with(".hylla")),
+            "the project walk leaves the folder out"
+        );
+
+        let whole = folder_files(&root, Utf8Path::new("")).expect("listed");
+        assert_eq!(
+            whole,
+            project_files(&root).expect("listed"),
+            "the root keeps its rules"
+        );
+
+        assert!(
+            folder_files(&root, Utf8Path::new("not/made"))
+                .expect("nothing")
+                .is_empty()
+        );
+    }
+
+    /// A folder that cannot exist holds nothing, so the rest of the project
+    /// can still be listed: `.hylla` is a file, or the declared folder is one.
+    #[test]
+    fn folder_files_holds_nothing_where_the_folder_cannot_be() {
+        let dir = fixture_repo();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+        std::fs::write(dir.path().join(".hylla"), "not a folder").expect(".hylla as a file");
+        assert_eq!(
+            folder_files(&root, Utf8Path::new(".hylla/attachments")).expect("nothing"),
+            Vec::<Utf8PathBuf>::new(),
+            "a file where a folder above it should be"
+        );
+        assert_eq!(
+            folder_files(&root, Utf8Path::new("lib.rs")).expect("nothing"),
+            Vec::<Utf8PathBuf>::new(),
+            "a file where the folder should be"
+        );
+    }
+
+    /// A folder that cannot be read fails loud: what is in it is unknown, not
+    /// empty.
+    #[cfg(unix)]
+    #[test]
+    fn folder_files_fails_loud_on_a_folder_it_cannot_read() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = fixture_repo();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+        let shut = dir.path().join("shut");
+        std::fs::create_dir_all(shut.join("attachments")).expect("folder");
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).expect("shut");
+        let listed = folder_files(&root, Utf8Path::new("shut/attachments"));
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o755)).expect("open");
+        assert!(listed.is_err(), "{listed:?}");
+    }
+
+    /// A declared folder that is a link out of the project lists none of the
+    /// files it leads to: the project walk follows no link, and a pick of
+    /// such a file is refused as a file outside the project.
+    #[cfg(unix)]
+    #[test]
+    fn folder_files_lists_nothing_through_a_link_out_of_the_project() {
+        let dir = fixture_repo();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+        let elsewhere = TempDir::new().expect("elsewhere");
+        std::fs::write(elsewhere.path().join("outside.md"), "x").expect("outside file");
+        std::fs::create_dir_all(dir.path().join(".hylla")).expect(".hylla");
+        std::os::unix::fs::symlink(elsewhere.path(), dir.path().join(".hylla/attachments"))
+            .expect("a link out");
+        std::fs::create_dir_all(dir.path().join("kept")).expect("kept");
+        std::fs::write(dir.path().join("kept/in.md"), "x").expect("inside file");
+        std::os::unix::fs::symlink(dir.path().join("kept"), dir.path().join("inner"))
+            .expect("a link within");
+        assert_eq!(
+            folder_files(&root, Utf8Path::new(".hylla/attachments")).expect("listed"),
+            Vec::<Utf8PathBuf>::new()
+        );
+        assert_eq!(
+            folder_files(&root, Utf8Path::new("inner")).expect("listed"),
+            [Utf8PathBuf::from("inner/in.md")],
+            "a link that stays in the project is followed"
+        );
     }
 
     /// The files a person may link: everything git would show, lockfiles and

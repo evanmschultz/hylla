@@ -4,7 +4,9 @@ Every case runs in a fresh temp repo, never this project's, so no test can touch
 """
 
 import atexit
+import contextlib
 import fcntl
+import io
 import json
 import os
 import shutil
@@ -166,6 +168,20 @@ with tempfile.TemporaryDirectory() as tmp, \
     check("a refusal after a sweep with failed deletes names each failure",
           isinstance(err, wt.WorktreeError) and stuck in str(err)
           and "Permission denied" in str(err), repr(err))
+
+    def leftover_failing_sweep(**kw):
+        return {"deleted": [], "kept": [], "notes": [], "dry_run": False, "failed": [],
+                "leftover_failed": [("leftovers of gonejob", "LaneTestError: fixture")]}
+
+    said = io.StringIO()
+    with contextlib.redirect_stderr(said):
+        _, err = attempt(lambda: wt.create(repo, "leftfail", env=env, free=lambda p: 2**30,
+                                           sweep=leftover_failing_sweep, tmp_root=scratch))
+    line = "FAILED leftover pass leftovers of gonejob: LaneTestError: fixture"
+    check("a sweep's failed leftover pass is said on stderr as a FAILED line",
+          f"disk guard sweep: {line}" in said.getvalue(), said.getvalue())
+    check("a refusal after a sweep with a failed leftover pass names it",
+          isinstance(err, wt.WorktreeError) and line in str(err), repr(err))
 
     _, err = attempt(lambda: wt.create(repo, "guard", env=env, free=lambda p: 2**30,
                                        sweep=fake_sweep, tmp_root=scratch))
@@ -384,7 +400,7 @@ with tempfile.TemporaryDirectory() as tmp, \
     held_t = os.path.join(scratch, "hylla-gate-lane-heldtgt")
     mkdirs(held_t)
     saved_lsof = wt.reap.lsof_snapshot
-    wt.reap.lsof_snapshot = lambda: f"p1\nn{os.path.realpath(held_t)}/deps/libsql.rlib\n"
+    wt.reap.lsof_snapshot = lambda: f"p1\nf3\nn{os.path.realpath(held_t)}/deps/libsql.rlib\n"
     try:
         report = wt.recover(repo, remove=True)
     finally:
@@ -954,7 +970,7 @@ with tempfile.TemporaryDirectory() as tmp, \
     for job, path in built.items():
         wt.reap.write_lane_owner(path, bage, job)
     saved_lsof = wt.reap.lsof_snapshot
-    wt.reap.lsof_snapshot = lambda: "p1\nn/nowhere\n"
+    wt.reap.lsof_snapshot = lambda: "p1\nfcwd\nn/nowhere\n"
     try:
         rc = wt.main(["recover", "--remove", "--repo", bage])
     finally:
@@ -1238,6 +1254,57 @@ with tempfile.TemporaryDirectory() as tmp, \
     check("no removal path dropped a live lane's disposition or an unmerged branch's keep",
           {"livelane", "rmunmerged"} <= jobs(), str(jobs()))
     wt.remove(repo, "livelane")
+
+# ONE MAIN CHECKOUT: every tool names main by git's record (`primary_checkout`), never by folder
+# names. Each layout here is one where a folder rule names another path: a bare layout whose
+# default-branch worktree is not called `main`, and an ordinary repository whose lane sits where
+# `lanes_root` puts it. Each tool runs from a copy inside the lane, as a lane's agent runs it.
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+
+
+def tool_copy(lane):
+    dest = os.path.join(lane, ".claude", "tools")
+    os.makedirs(dest)
+    for name in os.listdir(TOOLS):
+        if name.endswith(".py") and not name.endswith("_test.py"):
+            shutil.copy2(os.path.join(TOOLS, name), dest)
+
+
+def mains_named_from(lane):
+    probe = ("import sys; sys.path.insert(0, '.claude/tools'); import land, lanes, statusline; "
+             "print(land.REPO); print(statusline.REPO); print(lanes.pdfium_dir()); "
+             "print(land.LANES); print(statusline.LANES)")
+    p = subprocess.run([sys.executable, "-B", "-c", probe], cwd=lane, capture_output=True,
+                       text=True)
+    return p.stdout.split() if p.returncode == 0 else [f"exit {p.returncode}: {p.stderr[-400:]}"]
+
+
+with tempfile.TemporaryDirectory(dir=BOX, prefix="wt-main-") as tmp:
+    seed = fresh_repo(tmp)
+    bare = os.path.join(tmp, "bare")
+    subprocess.run(["git", "clone", "-q", "--bare", seed, bare], check=True)
+    trunk = os.path.join(bare, "trunk")
+    git(bare, "worktree", "add", "-q", trunk, "main")
+    in_bare = os.path.join(bare, "lanes", "wt-x")
+    git(bare, "worktree", "add", "-q", "-b", "work/x", in_bare, "main")
+    plain = os.path.join(tmp, "plain")
+    subprocess.run(["git", "clone", "-q", seed, plain], check=True)
+    in_plain = os.path.join(wt.lanes_root(plain), "wt-y")
+    git(plain, "worktree", "add", "-q", "-b", "work/y", in_plain, "main")
+    for label, lane, main in (("a bare layout whose main worktree is `trunk`", in_bare, trunk),
+                              ("an ordinary repository's `<name>-lanes` lane", in_plain, plain)):
+        main = os.path.realpath(main)
+        check(f"one main checkout: git names {label}'s main",
+              wt.primary_checkout(lane) == main, wt.primary_checkout(lane))
+        tool_copy(lane)
+        lanes_dir = os.path.realpath(os.path.dirname(lane))
+        want = [main, main, os.path.join(main, "vendor", "pdfium", "lib"), lanes_dir, lanes_dir]
+        got = [os.path.realpath(p) for p in mains_named_from(lane)]
+        check(f"one main checkout: land, statusline and lanes.pdfium_dir from {label} name it, "
+              "and land and statusline name its lanes folder",
+              got == want, f"got {got}, want {want}")
+    check("one main checkout: no folder-name rule is left beside it",
+          not hasattr(wt, "main_checkout"), "worktrees.main_checkout still exists")
 
 for name, ok, detail in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}" + ("" if ok else f"\n        {detail}"))

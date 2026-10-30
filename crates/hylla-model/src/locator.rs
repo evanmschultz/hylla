@@ -166,7 +166,7 @@ mod tests {
 
     #[test]
     fn hash_hex_accepts_bage_parity_vectors() {
-        // Parity vectors pinned in docs/dep-digests/bage.md.
+        // Parity vectors pinned by bage's `hashing::xxhasher_matches_go_parity_vectors`.
         assert!(HashHex::parse("ef46db3751d8e999").is_ok());
         assert!(HashHex::parse("5215e13b207d6d8c").is_ok());
     }

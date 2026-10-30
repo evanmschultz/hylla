@@ -41,10 +41,15 @@ pub enum LinkTarget {
         /// The card's work-graph id.
         id: NodeId,
     },
-    /// A comment, question, answer or outcome.
+    /// A comment, question, answer or outcome, and the card it is on, so the
+    /// link names both as a line link names its file.
     Comment {
         /// The entry's work-graph id.
         id: NodeId,
+        /// The card the entry is on; absent on a link stored before links
+        /// named it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card: Option<NodeId>,
     },
     /// A file, through the attachment that pins it.
     File {
@@ -120,6 +125,45 @@ impl ItemLinks {
     pub fn none() -> Self {
         Self::default()
     }
+}
+
+/// The board identity a mention of `name` links by: the id the name writes
+/// under now, through its alias. The person, and a declared default
+/// recipient, that has never bound a session or written has none yet; one is
+/// made and kept for them now, the one their first write would keep, so a
+/// mention can name them by id. `None` for any other name with no id: it
+/// names no one this board can mention.
+///
+/// # Errors
+/// A `settings.db` read or write failure.
+pub async fn mention_id(
+    settings: &SettingsDb,
+    names: &BoardNames,
+    name: &str,
+) -> Result<Option<Uuid>, hylla_settings::SettingsError> {
+    let current = names.current(name);
+    let id = match names.id_of(current) {
+        Some(id) => Some(id.to_owned()),
+        None => {
+            let defaults = settings
+                .board_recipients()
+                .await?
+                .map(|r| r.default)
+                .unwrap_or_default();
+            let may_mint =
+                current == crate::DEVELOPER || defaults.iter().any(|d| names.current(d) == current);
+            if may_mint {
+                Some(
+                    settings
+                        .board_author_id(current, &Uuid::new_v4().to_string())
+                        .await?,
+                )
+            } else {
+                None
+            }
+        }
+    };
+    Ok(id.and_then(|id| Uuid::parse_str(&id).ok()))
 }
 
 /// The longest key a link may have.
@@ -1165,11 +1209,12 @@ mod tests {
     /// a refusal and the board can never say one item two ways.
     #[test]
     fn plain_words_match_the_apps_pairs() {
-        let vectors: serde_json::Value = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../app/src/modules/markdown/plain-words-vectors.json"
-        )))
-        .expect("the shared pairs are JSON");
+        let path = hylla_config::source_root::test_workspace_root()
+            .expect("runtime workspace")
+            .join("app/src/modules/markdown/plain-words-vectors.json");
+        let vectors: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).expect("read the shared pairs"))
+                .expect("the shared pairs are JSON");
         let pairs = vectors["pairs"].as_array().expect("a list of pairs");
         assert!(!pairs.is_empty(), "the shared file holds no pairs");
         for pair in pairs {

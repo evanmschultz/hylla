@@ -36,9 +36,13 @@ import type {
   CardChangeOutcome,
   CardDecision,
   CardDeleteOutcome,
+  CardMoveOutcome,
   CardWriteOutcome,
   ConceptAnalogyPolicy,
   ConfidenceTier,
+  DraftClearOutcome,
+  DraftSaveOutcome,
+  DraftTarget,
   Edge,
   EdgeFamily,
   EnrichmentCoverage,
@@ -66,6 +70,7 @@ import type {
   KanbanCardRead,
   KanbanCardVersion,
   KanbanColumn,
+  KanbanDraft,
   KanbanLinkRead,
   KanbanLinkStatus,
   LinkCandidates,
@@ -1177,7 +1182,7 @@ export interface HyllaClient {
     cardVersion: string,
     column: string,
     position?: number,
-  ): Promise<CardChangeOutcome>;
+  ): Promise<CardMoveOutcome>;
   /**
    * Takes board card `cardId` off the board into the Archived lane; nothing
    * on it is deleted. Refused as {@link kanbanCardMove} is.
@@ -1199,13 +1204,43 @@ export interface HyllaClient {
   ): Promise<CardChangeOutcome>;
   /**
    * Changes a card's title, its text, or both; the earlier text stays in its
-   * history (HTTP 400 a title or text the board refuses).
+   * history (HTTP 400 a title or text the board refuses). `to`, given on
+   * its own, changes who the card goes to (DL-681 item 6): a line in the
+   * thread says who changed what (HTTP 400 a name no one has). `editors`,
+   * on its own, changes who besides its author may edit it: only its author
+   * names them, and the person's own cards name none (HTTP 400 otherwise).
    */
   kanbanCardEdit(
     cardId: string,
     cardVersion: string,
-    edit: { title?: string; body?: string },
+    edit:
+      | { title?: string; body?: string }
+      | { to: string[] }
+      | { editors: string[] },
   ): Promise<CardChangeOutcome>;
+  /**
+   * The person's draft of a comment on a card or an answer to a question, as
+   * every device reads it (DL-738); `null` when there is none.
+   */
+  kanbanDraftGet(target: DraftTarget): Promise<KanbanDraft | null>;
+  /**
+   * Saves the person's draft over `base`, the version this device read
+   * (`null` for none). A save another device overtook is answered `stale`
+   * with the draft as it is now, and nothing is written.
+   */
+  kanbanDraftSave(
+    target: DraftTarget,
+    draft: { text: string; to: string[]; links: LinkRequest[] },
+    base: string | null,
+  ): Promise<DraftSaveOutcome>;
+  /**
+   * Removes the person's draft, as sent or thrown away, when it is still
+   * `base`; newer text another device saved is kept and answered `stale`.
+   */
+  kanbanDraftClear(
+    target: DraftTarget,
+    base: string,
+  ): Promise<DraftClearOutcome>;
   /**
    * Sets a card's kind or colour, each one the board declares; an empty
    * string clears it (HTTP 400 one the board does not declare, naming those
@@ -1276,12 +1311,14 @@ class HyllaTransportClient implements HyllaClient {
 
   async graphView(query: GraphViewQuery): Promise<GraphView> {
     const t = this.transport;
-    const view =
+    // In the backend's words: the graph page shows this refusal as its alert.
+    const view = await refusedInWords(() =>
       t.kind === "tauri"
-        ? await tauriInvoke<GraphView>("hylla_graph_view", { query })
-        : await httpRequest<GraphView>(t.baseUrl, "/graph_view", {
+        ? tauriInvoke<GraphView>("hylla_graph_view", { query })
+        : httpRequest<GraphView>(t.baseUrl, "/graph_view", {
             body: query,
-          });
+          }),
+    );
     return { ...view, edges: view.edges.map(parseGraphViewEdge) };
   }
 
@@ -2374,7 +2411,7 @@ class HyllaTransportClient implements HyllaClient {
     cardVersion: string,
     column: string,
     position?: number,
-  ): Promise<CardChangeOutcome> {
+  ): Promise<CardMoveOutcome> {
     const t = this.transport;
     const request = {
       card_id: cardId,
@@ -2423,17 +2460,61 @@ class HyllaTransportClient implements HyllaClient {
       : httpRequest(t.baseUrl, "/card_pin", { body: request });
   }
 
-  /** Changes a card's title, its text, or both; the earlier text is kept. */
+  /**
+   * Changes a card's title, its text, or both; the earlier text is kept. Or,
+   * on its own, who the card goes to, or who besides its author may edit it.
+   */
   async kanbanCardEdit(
     cardId: string,
     cardVersion: string,
-    edit: { title?: string; body?: string },
+    edit:
+      | { title?: string; body?: string }
+      | { to: string[] }
+      | { editors: string[] },
   ): Promise<CardChangeOutcome> {
     const t = this.transport;
     const request = { card_id: cardId, card_version: cardVersion, ...edit };
     return t.kind === "tauri"
       ? tauriInvoke("hylla_card_edit", { request })
       : httpRequest(t.baseUrl, "/card_edit", { body: request });
+  }
+
+  /** The person's draft of a comment or an answer, or `null` for none. */
+  async kanbanDraftGet(target: DraftTarget): Promise<KanbanDraft | null> {
+    const t = this.transport;
+    const request = target;
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_draft_get", { request })
+      : httpRequest(t.baseUrl, "/draft_get", { body: request });
+  }
+
+  /** Saves the person's draft over the version `base` this device read. */
+  async kanbanDraftSave(
+    target: DraftTarget,
+    draft: { text: string; to: string[]; links: LinkRequest[] },
+    base: string | null,
+  ): Promise<DraftSaveOutcome> {
+    const t = this.transport;
+    const request = {
+      ...target,
+      ...draft,
+      ...(base === null ? {} : { base }),
+    };
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_draft_save", { request })
+      : httpRequest(t.baseUrl, "/draft_save", { body: request });
+  }
+
+  /** Removes the person's draft, as this device last read it. */
+  async kanbanDraftClear(
+    target: DraftTarget,
+    base: string,
+  ): Promise<DraftClearOutcome> {
+    const t = this.transport;
+    const request = { ...target, base };
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_draft_clear", { request })
+      : httpRequest(t.baseUrl, "/draft_clear", { body: request });
   }
 
   /** Sets a card's kind or colour; an empty string clears one. */

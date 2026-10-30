@@ -1076,10 +1076,13 @@ async fn a_one_letter_beginning_finds_every_card_whatever_it_expands_to() {
         .await;
     }
     card(&work, "none", "backlog", "calm", "sea").await;
-    let page = work
-        .search_board(&search(keyword("w")), None)
-        .await
-        .expect("search");
+    let page = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        work.search_board(&search(keyword("w")), None),
+    )
+    .await
+    .expect("301-card prefix search must finish within ten seconds")
+    .expect("search");
     assert_eq!(page.matched, n, "{:?}", page.report);
     assert_eq!(page.report.not_matched, 1);
 }

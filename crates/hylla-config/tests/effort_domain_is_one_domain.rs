@@ -40,7 +40,7 @@ fn tokens() -> Vec<&'static str> {
 }
 
 fn repo_file(relative: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    Path::new(hylla_config::source_root::test_package_dir_str())
         .join("../..")
         .join(relative)
 }

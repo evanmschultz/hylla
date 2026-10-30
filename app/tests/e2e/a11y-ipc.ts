@@ -1,5 +1,4 @@
 import type { Page } from "@playwright/test";
-
 import { SHIPPED_DEFAULTS_ROUTES } from "./tauri-shell-bridge";
 
 export const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
@@ -28,7 +27,8 @@ export const SETTINGS_ROUTES: Record<string, string> = {
  * command's `Err` crosses the IPC boundary; `{ __pending: true }` never
  * answers, holding a screen on its waiting state;
  * `{ __byArg: field, values, otherwise }` answers `values[args[field]]`, or
- * `otherwise` for a value it does not name, as a store read by key does.
+ * `otherwise` for a value it does not name, as a store read by key does; the
+ * value it picks may itself be `{ __pending: true }`, so one of many is held.
  *
  * Must be installed AFTER the bridge: init scripts run in the order added.
  */
@@ -64,9 +64,17 @@ export async function answerCommands(
           const at = String(
             (args as Record<string, unknown> | undefined)?.[by.__byArg],
           );
-          return structuredClone(
-            Object.hasOwn(by.values, at) ? by.values[at] : by.otherwise,
-          );
+          const picked = Object.hasOwn(by.values, at)
+            ? by.values[at]
+            : by.otherwise;
+          if (
+            typeof picked === "object" &&
+            picked !== null &&
+            "__pending" in picked
+          ) {
+            return new Promise(() => {});
+          }
+          return structuredClone(picked);
         }
       }
       // A copy per call, so a surface mutating its answer cannot change the next.
@@ -203,6 +211,11 @@ export async function settled(page: Page): Promise<void> {
  * fades its mark from the old tab to the new one, and a screenshot or scan
  * taken inside that fade shows the OLD tab as the open one. Only finite
  * animations are awaited; a spinner that runs forever is its own state.
+ *
+ * An animation starts on a frame after the change that causes it: a sheet
+ * opened by a press begins its enter on a later frame, and a font that swaps
+ * in restyles the text. So the fonts are waited for and two frames drawn
+ * first, and rest counts only once it holds across one more frame.
  */
 export async function transitionsDone(page: Page): Promise<void> {
   const left = await page.evaluate(async () => {
@@ -214,8 +227,18 @@ export async function transitionsDone(page: Page): Promise<void> {
             a.playState === "running" &&
             Number.isFinite(a.effect?.getComputedTiming().endTime ?? Infinity),
         );
+    const frame = () =>
+      new Promise<void>((done) => requestAnimationFrame(() => done()));
+    await document.fonts.ready;
+    await frame();
+    await frame();
     const deadline = Date.now() + 10_000;
-    for (let running = finite(); running.length > 0; running = finite()) {
+    for (let running = finite(); ; running = finite()) {
+      if (running.length === 0) {
+        await frame();
+        if (finite().length === 0) break;
+        continue;
+      }
       if (Date.now() > deadline) {
         return running.map((a) =>
           a instanceof CSSTransition

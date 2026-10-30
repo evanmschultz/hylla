@@ -12,7 +12,7 @@
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
 use serde_json::{Value, json};
 
@@ -49,7 +49,7 @@ struct Serve {
 
 impl Serve {
     fn open(data_dir: &Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        let mut child = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
             .env("HYLLA_DATA_DIR", data_dir)
             .arg("serve")
             .stdin(Stdio::piped())
@@ -178,7 +178,7 @@ fn ingest_fixture(dir: &Path, config_path: &Path) {
     std::fs::write(repo.join("Cargo.lock"), CARGO_LOCK).expect("write Cargo.lock");
     std::fs::write(repo.join(".github/workflows/ci.yml"), WORKFLOW).expect("write workflow");
     std::fs::write(repo.join("Dockerfile"), DOCKERFILE).expect("write Dockerfile");
-    let ingest = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let ingest = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", config_path)
         .args([
             "ingest",

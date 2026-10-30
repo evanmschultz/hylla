@@ -1,10 +1,8 @@
 import { rmSync } from "node:fs";
-
-import { expect, test, type Page } from "@playwright/test";
-
 import { BACKEND_ADDR, backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
 import { pressOn } from "./press-on";
+import { expect, type Page, test } from "./protocol-capture";
 import { makeStandaloneRepo } from "./standalone-repo";
 
 /**
@@ -37,14 +35,6 @@ async function allowCors(page: Page): Promise<void> {
       headers: { ...res.headers(), ...cors },
     });
   });
-}
-
-/** Types `path`, chooses the type and prompt set, and clicks Ingest. */
-async function driveIngest(page: Page, path: string): Promise<void> {
-  await page.getByTestId("ingest-repo-input").fill(path);
-  await page.getByTestId("ingest-type").selectOption("code");
-  await page.getByTestId("ingest-prompt-set").selectOption("default");
-  await page.getByTestId("ingest-submit").click();
 }
 
 test.describe("ingest needs no trust (live devserver)", () => {
@@ -95,22 +85,95 @@ test.describe("ingest needs no trust (live devserver)", () => {
     // Standalone by requirement — see `standalone-repo.ts`.
     const repo = makeStandaloneRepo("no-trust-gate").path;
 
-    await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("ingest-repo-input")).toBeVisible({
-      timeout: 30_000,
+    await page.addInitScript(() => {
+      const fetch = window.fetch.bind(window);
+      let consumed = 0;
+      Object.assign(window, { __choicesConsumed: () => consumed });
+      window.fetch = async (...args) => {
+        const response = await fetch(...args);
+        if (new URL(response.url).pathname === "/ingest_choices") {
+          const text = response.text.bind(response);
+          response.text = async () => {
+            const body = await text();
+            consumed += 1;
+            return body;
+          };
+        }
+        return response;
+      };
     });
-    await driveIngest(page, repo);
-
-    await expect(page.getByTestId("ingest-status")).toContainText("Ingested", {
-      timeout: 60_000,
+    let releaseChoices!: () => void;
+    let choicesCount = 0;
+    let choicesHeld = false;
+    let choicesDelivered = false;
+    const gate = new Promise<void>((resolve) => {
+      releaseChoices = resolve;
     });
-    await expect(page.getByTestId("trust-dialog")).toHaveCount(0);
-    expect(trustCalls, trustCalls.join("\n")).toHaveLength(0);
+    await page.route(
+      backendRoute("/ingest_choices(?:\\?|$)"),
+      async (route) => {
+        if (route.request().method() !== "GET") {
+          await route.fallback();
+          return;
+        }
+        choicesCount += 1;
+        const ordinal = choicesCount;
+        const response = await route.fetch();
+        expect(response.ok()).toBe(true);
+        if (ordinal === 1) {
+          choicesHeld = true;
+          await gate;
+        }
+        await route.fulfill({ response });
+        if (ordinal === 1) choicesDelivered = true;
+      },
+    );
+    try {
+      await page.goto(GRAPH_URL);
+      await expect(page.getByTestId("ingest-repo-input")).toBeVisible({
+        timeout: 30_000,
+      });
+      await expect.poll(() => choicesCount).toBe(2);
+      await expect.poll(() => choicesHeld).toBe(true);
+      const type = page.getByTestId("ingest-type");
+      const prompt = page.getByTestId("ingest-prompt-set");
+      await page.getByTestId("ingest-repo-input").fill(repo);
+      await type.selectOption("code");
+      await prompt.selectOption("default");
+      await expect(type).toHaveValue("code");
+      await expect(prompt).toHaveValue("default");
+      releaseChoices();
+      await expect.poll(() => choicesDelivered).toBe(true);
+      await page.waitForFunction(
+        () => Reflect.get(window, "__choicesConsumed")() === 2,
+      );
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+          }),
+      );
+      await expect(type).toHaveValue("code");
+      await expect(prompt).toHaveValue("default");
+      await page.getByTestId("ingest-submit").click();
 
-    const rows = (await (
-      await page.request.get(`http://${BACKEND}/trust_list`)
-    ).json()) as { path: string }[];
-    expect(rows.some((r) => r.path === repo)).toBe(false);
-    rmSync(repo, { recursive: true, force: true });
+      await expect(page.getByTestId("ingest-status")).toContainText(
+        "Ingested",
+        {
+          timeout: 60_000,
+        },
+      );
+      await expect(page.getByTestId("trust-dialog")).toHaveCount(0);
+      expect(trustCalls, trustCalls.join("\n")).toHaveLength(0);
+
+      const rows = (await (
+        await page.request.get(`http://${BACKEND}/trust_list`)
+      ).json()) as { path: string }[];
+      expect(rows.some((r) => r.path === repo)).toBe(false);
+      rmSync(repo, { recursive: true, force: true });
+    } finally {
+      releaseChoices();
+      await page.unrouteAll({ behavior: "wait" });
+    }
   });
 });

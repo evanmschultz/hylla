@@ -172,7 +172,7 @@ fn rust_sources(root: &std::path::Path, into: &mut Vec<std::path::PathBuf>) {
 /// renderer that omits it stays outside this range.
 #[test]
 fn clobber_details_take_their_bound_label_from_the_port() {
-    let crate_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let crate_root = std::path::Path::new(hylla_config::source_root::test_package_dir_str());
     let adapter = crate_root
         .parent()
         .expect("the crates directory")

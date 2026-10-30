@@ -18,7 +18,8 @@ use serde_sarif::sarif::Sarif;
 
 /// The committed corpus directory shared with the `fuzz/` crate's target.
 fn corpus_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/sarif_parse")
+    PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("runtime test package"))
+        .join("fuzz/corpus/sarif_parse")
 }
 
 /// Mirrors `fuzz/fuzz_targets/sarif_parse.rs` byte-for-byte: only a successful
