@@ -2,7 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const FALLBACK = '"JetBrains Mono", SFMono-Regular, Menlo, monospace';
+const FALLBACK = 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace';
 
 /**
  * The `patchedName` of every font in Nerd Fonts v3.4.0
@@ -131,7 +131,7 @@ describe("the auto-detected code face", () => {
     );
   });
 
-  it("is the bundled chain when no candidate is installed", async () => {
+  it("is the system chain when no candidate is installed", async () => {
     machineWith([]);
     const fonts = await import("./fonts");
     expect(await fonts.detectMonoFontFamily()).toBe(FALLBACK);
@@ -143,6 +143,21 @@ describe("the auto-detected code face", () => {
     expect(fonts.resolveFontFamily("")).toBe(FALLBACK);
     await fonts.ensureMonoFontsLoaded();
     expect(fonts.resolveFontFamily("")).toBe(`"Hack Nerd Font", ${FALLBACK}`);
+  });
+
+  it("settles detection without requesting bundled font files", async () => {
+    machineWith([]);
+    const load = vi.fn(() => Promise.resolve([]));
+    Object.defineProperty(document, "fonts", {
+      configurable: true,
+      value: { load },
+    });
+    const fonts = await import("./fonts");
+    const ready = fonts.ensureMonoFontsLoaded();
+    expect(fonts.ensureMonoFontsLoaded()).toBe(ready);
+    await ready;
+    expect(fonts.resolveFontFamily("")).toBe(FALLBACK);
+    expect(load).not.toHaveBeenCalled();
   });
 
   it("asks only for family names Nerd Fonts really installs", async () => {

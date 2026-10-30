@@ -1,7 +1,8 @@
-import { expect, type Page, type TestInfo, test } from "@playwright/test";
+import type { Page, TestInfo } from "@playwright/test";
 import { assertClean, colourAlpha, scan } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
 import { picture } from "./picture";
+import { expect, test } from "./strict-page";
 import { installTauriStub } from "./tauri-stub";
 
 /**

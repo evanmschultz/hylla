@@ -5,7 +5,7 @@
 //! already-tested store-backed handlers
 //! ([`hylla_enrich::enrichment_context`], [`hylla_enrich::submit_summaries`],
 //! [`hylla_enrich::enrichment_ready`]) — this module owns exactly the
-//! wire-shape conversion, the [`StorageAdapter`] that lets those handlers run
+//! wire-shape conversion, the [`StorageAdapter`](crate::tools::enrich::StorageAdapter) that lets those handlers run
 //! against this crate's `Arc<dyn hylla_storage::Storage>` (they're generic
 //! over [`hylla_enrich::EnrichmentStore`], not `dyn Storage`, so they stay
 //! decoupled from the storage crate's full surface), and the SPEC §1.1.16
@@ -4386,7 +4386,6 @@ mod tests {
     mod claims {
         use std::collections::HashSet;
         use std::num::NonZeroU64;
-        use std::time::Duration;
 
         use hylla_settings::{EnrichmentClaimPolicy, OpenLockBudget, SettingsDb};
         use pretty_assertions::assert_eq;
@@ -4514,6 +4513,38 @@ mod tests {
                     .expect("holder")
                     .map(|c| c.caller)
             }
+
+            /// Re-claims `members` for their own holder through the real store
+            /// with a clock already a whole lease in the past, so the claim has
+            /// lapsed however slowly the machine ran the steps before it. A live
+            /// lease made by the clock instead lapses under load mid-test.
+            async fn lapse(&self, caller: &str, members: &[String]) {
+                let lease = NonZeroU64::new(1_000).expect("non-zero lease");
+                let past = super::super::now_ms().expect("clock") - 60_000;
+                let expires = self
+                    .settings()
+                    .await
+                    .enrichment_claim_unit(
+                        self.artifact.artifact_id.as_str(),
+                        self.artifact.branch.as_str(),
+                        &hylla_settings::ClaimCaller::new(caller).expect("caller"),
+                        members,
+                        past,
+                        lease,
+                    )
+                    .await
+                    .expect("lapse the claim")
+                    .expect("the holder re-claims its own unit");
+                assert!(
+                    expires < super::super::now_ms().expect("clock"),
+                    "the re-claimed lease must already be past"
+                );
+                assert_eq!(
+                    self.holder(&members[0]).await,
+                    None,
+                    "a lapsed claim has no live holder"
+                );
+            }
         }
 
         fn ids(out: &EnrichmentReadyOutput) -> Vec<String> {
@@ -4606,7 +4637,7 @@ mod tests {
 
         #[tokio::test]
         async fn an_expired_lease_is_offered_again() {
-            let w = world(1, 100).await;
+            let w = world(1, 600_000).await;
             let (a, b) = (w.server().await, w.server().await);
             let got = a
                 .run_enrichment_ready(w.claim("a", 1, &[]))
@@ -4618,7 +4649,7 @@ mod tests {
                 .await
                 .expect("b");
             assert!(ids(&refused).is_empty(), "a live claim is never re-offered");
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            w.lapse("a", &ids(&got)).await;
             let reoffered = b
                 .run_enrichment_ready(w.claim("b", 1, &[]))
                 .await
@@ -4644,29 +4675,24 @@ mod tests {
 
         #[tokio::test]
         async fn a_restart_keeps_live_claims_and_re_offers_lapsed_ones() {
-            let w = world(2, 100).await;
+            let w = world(2, 600_000).await;
             let first = w
                 .server()
                 .await
                 .run_enrichment_ready(w.claim("a", 1, &[]))
                 .await
-                .expect("short claim");
-            w.settings()
-                .await
-                .enrichment_claim_policy_set(&policy(600_000, false))
-                .await
-                .expect("lengthen lease");
+                .expect("first claim");
             // A second caller: the first would renew its own claim instead.
             let second = w
                 .server()
                 .await
                 .run_enrichment_ready(w.claim("a2", 1, &[]))
                 .await
-                .expect("long claim");
+                .expect("second claim");
             assert_eq!(ids(&first).len(), 1);
             assert_eq!(ids(&second).len(), 1);
             assert_ne!(ids(&first), ids(&second));
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            w.lapse("a", &ids(&first)).await;
 
             let restarted = w.server().await;
             let got = restarted

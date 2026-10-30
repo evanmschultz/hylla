@@ -11,7 +11,7 @@
 //!
 //! The phone sends a file over its link in parts, because one frame of the
 //! link holds less than a photo can weigh. Every caller, the desktop's own
-//! included, goes through [`Uploads::part`], so the phone has no path the
+//! included, goes through [`Uploads::part`](crate::attachment_save::Uploads::part), so the phone has no path the
 //! desktop lacks.
 
 use std::collections::HashMap;

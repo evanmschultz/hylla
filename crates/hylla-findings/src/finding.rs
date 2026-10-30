@@ -52,7 +52,7 @@ pub enum Severity {
 ///
 /// Line/column are optional because some scanners (dependency-manifest
 /// checkers in particular) only resolve a finding to a whole file, not a
-/// byte range within it — `hylla-gdd`'s [`hylla_model::Locator`] region
+/// byte range within it — `hylla-gdd`'s `hylla_model::Locator` region
 /// anchor is a stricter, byte-addressable superset used once a finding is
 /// JOINed onto an actual graph node.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

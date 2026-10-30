@@ -3,7 +3,7 @@
 //! An agent never writes `settings.db` itself (DL-483 item 3, DL-631 item 2).
 //! Its write runs, with every check that write makes, against a private copy
 //! of the file ([`SettingsDb::scratch_copy`]); what the write did to the copy
-//! is read back row by row ([`SettingsDb::changes_from`]) as a
+//! is read back row by row ([`ScratchCopy::changes`]) as a
 //! [`SettingsChangeSet`]. That set is what the person is shown and what an
 //! approval applies, so what they read is exactly what lands.
 //!

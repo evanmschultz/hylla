@@ -1,6 +1,6 @@
-import { expect, test } from "@playwright/test";
 import { collectConsoleErrors } from "./console-collectors";
 import { openCommandPalette } from "./palette";
+import { expect, test } from "./strict-page";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 
 const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";

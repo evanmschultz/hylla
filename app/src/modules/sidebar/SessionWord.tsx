@@ -1,6 +1,7 @@
+import { computerWord } from "@/modules/terminal/lib/desktopName";
 import { type Glance, watchGlance } from "@/modules/terminal/lib/terminalOwner";
-import { whoHasIt } from "./lib/desktopSession";
 import { useEffect, useState } from "react";
+import { whoHasIt } from "./lib/desktopSession";
 
 /**
  * Who is in a terminal, in the words a list row carries, or null where nobody
@@ -15,7 +16,7 @@ export function glanceWords(
   if (glance.kind === "mine") return "Yours";
   const who =
     glance.device === null
-      ? (computer ?? "The computer")
+      ? computerWord(true, computer)
       : whoHasIt(glance.device);
   return glance.typing ? `${who} is typing` : `${who} has control`;
 }

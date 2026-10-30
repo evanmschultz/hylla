@@ -4,7 +4,7 @@
 //!
 //! A one-way latch over an [`AtomicBool`] behind an [`Arc`] so a caller can
 //! hold one clone, hand clones to N `JoinSet` workers, and flip them all at
-//! once. Cooperative (workers poll [`Self::is_cancelled`] between files) plus
+//! once. Cooperative (workers poll [`CancelToken::is_cancelled`] between files) plus
 //! `JoinSet`-drop abort on the pipeline side — no busy-waiting, no extra
 //! crate. Not a full `tokio_util::sync::CancellationToken` (no `await`-able
 //! `cancelled()` future): ingest work is parse/build bursts punctuated by

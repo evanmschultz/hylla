@@ -1,5 +1,5 @@
-import { expect, test } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, type Request, test } from "./protocol-capture";
 import { ingestStandalone, makeStandaloneRepo } from "./standalone-repo";
 
 /**
@@ -16,7 +16,7 @@ import { ingestStandalone, makeStandaloneRepo } from "./standalone-repo";
  * Acceptance:
  *  (1) full-corpus self-consistency: rendered order === node_total (> 0);
  *  (2) out-of-process POST /ingest → view refetches within ~2 poll ticks;
- *  (3) StrictMode: exactly one poll chain (no `/graph_view` storm at steady state);
+ *  (3) a held head suppresses overlapping polls; polling resumes after release;
  *  (4) fetch failure → store error → `[role="alert"]`/`[data-tone="error"]`.
  */
 
@@ -305,46 +305,117 @@ test.describe("graph data wiring (live devserver)", () => {
     expect(after).toBeGreaterThanOrEqual(before);
   });
 
-  test("runs exactly one poll chain (no graph_view storm at steady state)", async ({
+  test("suppresses overlapping head polls and resumes after release", async ({
     page,
   }, testInfo) => {
     test.skip(
       testInfo.project.name !== "tablet-768x1024",
-      "poll-cadence check is viewport-agnostic — runs once",
+      "poll-overlap check is viewport-agnostic — runs once",
     );
+    const stages: { stage: string; ms: number }[] = [];
+    let stageStart = performance.now();
+    const mark = (stage: string) => {
+      const now = performance.now();
+      stages.push({ stage, ms: Math.round(now - stageStart) });
+      stageStart = now;
+    };
+    await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
     await page.goto(GRAPH_URL);
     await expect(page.getByTestId("graph-data-summary")).toBeVisible({
       timeout: 30_000,
     });
 
-    // Count STEADY-STATE polls only (listener attached AFTER bootstrap): the
-    // single-chain invariant is about the poll loop, not bootstrap's one-shot
-    // largest-artifact head probes (N per artifact) or StrictMode's dev-only
-    // double bootstrap. `headCount` is the single-chain signal: one 2s chain
-    // fires `graph_head` ~2-3x in 5s; a duplicated chain would fire ~5-6x.
-    // `viewCount` guards against a refetch STORM (≥2); ≤1 tolerates a single
-    // legitimate refetch (a PARALLEL growth spec can move an unrelated artifact,
-    // but this scope's head is stable, so a refetch here is not expected).
-    let headCount = 0;
-    let viewCount = 0;
-    page.on("request", (r) => {
-      const u = r.url();
-      if (r.method() === "OPTIONS") return; // ignore CORS preflights
-      if (u.includes("/graph_head")) headCount += 1;
-      if (u.includes("/graph_view")) viewCount += 1;
+    mark("shell and summary");
+    let releaseHead!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseHead = resolve;
     });
-    await page.waitForTimeout(5000);
-
-    expect(
-      headCount,
-      `graph_head polled ${headCount}x in 5s (single chain ≈ 2-3)`,
-    ).toBeLessThanOrEqual(3);
-    expect(headCount).toBeGreaterThanOrEqual(1);
-    // ≤1 refetch = no storm (double-chain would refetch ≥2 on any delta).
-    expect(
-      viewCount,
-      `graph_view refetched ${viewCount}x (storm ≥2)`,
-    ).toBeLessThanOrEqual(1);
+    let heldRequest: Request | undefined;
+    let responseHeld = false;
+    const active = new Set<Request>();
+    let maxActive = 0;
+    let started = 0;
+    let completed = 0;
+    const isHead = (request: Request) =>
+      request.method() !== "OPTIONS" &&
+      new URL(request.url()).pathname === "/graph_head";
+    const onRequest = (request: Request) => {
+      if (!isHead(request)) return;
+      started += 1;
+      active.add(request);
+      maxActive = Math.max(maxActive, active.size);
+    };
+    const onFinished = (request: Request) => {
+      if (active.delete(request)) completed += 1;
+    };
+    const onFailed = (request: Request) => active.delete(request);
+    page.on("request", onRequest);
+    page.on("requestfinished", onFinished);
+    page.on("requestfailed", onFailed);
+    try {
+      // Freeze and drain the setup jump before creating the held request:
+      // otherwise that jump can consume its transport deadline.
+      await page.clock.pauseAt(new Date("2026-01-02T00:00:00Z"));
+      await expect.poll(() => active.size).toBe(0);
+      await page.route(/\/graph_head(?:\?|$)/, async (route) => {
+        const request = route.request();
+        if (!isHead(request) || heldRequest) {
+          await route.continue();
+          return;
+        }
+        heldRequest = request;
+        const response = await route.fetch();
+        expect(response.ok()).toBe(true);
+        responseHeld = true;
+        await gate;
+        await route.fulfill({ response });
+      });
+      await page.clock.fastForward(2000);
+      mark("pause and start held head");
+      await expect.poll(() => responseHeld).toBe(true);
+      mark("real head response");
+      const held = heldRequest;
+      if (!held) throw new Error("head response barrier has no request");
+      // A healthy slow reply suppresses ticks, rather than meeting a start quota.
+      // Five seconds crosses multiple poll ticks without reaching the 10 s deadline.
+      const before = started;
+      await page.clock.fastForward(2000);
+      await page.clock.fastForward(2000);
+      await page.clock.fastForward(1000);
+      mark("advance occupied ticks");
+      expect(started).toBe(before);
+      expect(maxActive).toBe(1);
+      expect(active.has(held)).toBe(true);
+      const finished = page.waitForEvent("requestfinished", {
+        predicate: (request) => request === held,
+      });
+      releaseHead();
+      await finished;
+      mark("release head");
+      const afterRelease = started;
+      const resumed = page.waitForResponse(
+        (response) => isHead(response.request()) && response.request() !== held,
+      );
+      await page.clock.fastForward(2000);
+      mark("advance resumed tick");
+      await expect.poll(() => started).toBeGreaterThan(afterRelease);
+      const resumedResponse = await resumed;
+      expect(resumedResponse.ok()).toBe(true);
+      expect(await resumedResponse.finished()).toBeNull();
+      await expect.poll(() => completed).toBeGreaterThanOrEqual(2);
+      expect(maxActive).toBe(1);
+      await expect(
+        page.locator('[role="alert"], [data-tone="error"]'),
+      ).toHaveCount(0);
+    } finally {
+      releaseHead();
+      await page.unrouteAll({ behavior: "wait" });
+      page.off("request", onRequest);
+      page.off("requestfinished", onFinished);
+      page.off("requestfailed", onFailed);
+      mark("assertions and route cleanup");
+      console.info("[graph-poll-stages]", JSON.stringify(stages));
+    }
   });
 
   test("surfaces a fetch failure as an error alert", async ({

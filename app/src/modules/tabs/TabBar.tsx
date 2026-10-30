@@ -94,6 +94,9 @@ type Props = {
 const ARROW = 24;
 const FADE = 12;
 const EDGE = ARROW + FADE;
+const SNAP = "x mandatory";
+/** How long a wheel is still before the strip settles on a tab. */
+const WHEEL_SETTLE_MS = 150;
 
 export function TabBar({
   tabs,
@@ -297,14 +300,26 @@ export function TabBar({
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
+    // Snapping holds off while the wheel turns: each small step alone would
+    // snap straight back to the tab it left. It comes back once the wheel
+    // stops, and the strip settles on the nearest tab.
+    let settle: ReturnType<typeof setTimeout> | undefined;
     const onWheel = (e: WheelEvent) => {
       if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
       if (el.scrollWidth <= el.clientWidth) return;
       e.preventDefault();
+      el.style.scrollSnapType = "none";
       el.scrollLeft += e.deltaY;
+      clearTimeout(settle);
+      settle = setTimeout(() => {
+        el.style.scrollSnapType = SNAP;
+      }, WHEEL_SETTLE_MS);
     };
     el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
+    return () => {
+      clearTimeout(settle);
+      el.removeEventListener("wheel", onWheel);
+    };
   }, []);
 
   // Which edges have tabs past them, and the widest a tab may be. A tab cut at
@@ -314,7 +329,9 @@ export function TabBar({
     before: false,
     after: false,
     cap: 0,
+    end: 0,
   });
+  const endRef = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     const el = scrollRef.current;
     const list = listRef.current;
@@ -324,10 +341,22 @@ export function TabBar({
       const before = el.scrollLeft > 1;
       const after = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
       const cap = room ? tabCap(room, stripRef.current) : 0;
+      const starts = Array.from(
+        list?.querySelectorAll<HTMLElement>("[data-tab-id]") ?? [],
+        (t) => t.offsetLeft,
+      );
+      const end = endRoom(
+        starts,
+        el.scrollWidth - (endRef.current?.offsetWidth ?? 0),
+        el.clientWidth,
+      );
       setOverflow((o) =>
-        o.before === before && o.after === after && o.cap === cap
+        o.before === before &&
+        o.after === after &&
+        o.cap === cap &&
+        o.end === end
           ? o
-          : { before, after, cap },
+          : { before, after, cap, end },
       );
     };
     measure();
@@ -377,8 +406,12 @@ export function TabBar({
     return () => ro.disconnect();
   }, [revealActive]);
 
+  // The menu opens on a pointer's press. A click with no press before it, as
+  // a screen reader's press or WebDriver sends, would otherwise do nothing.
+  const [newTabOpen, setNewTabOpen] = useState(false);
+  const newTabPressed = useRef(false);
   const newTabMenu = (
-    <DropdownMenu>
+    <DropdownMenu open={newTabOpen} onOpenChange={setNewTabOpen}>
       <DropdownMenuTrigger asChild>
         <Button
           variant="ghost"
@@ -386,6 +419,13 @@ export function TabBar({
           className="size-7 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
           title="New tab"
           aria-label="New tab"
+          onPointerDown={() => {
+            newTabPressed.current = true;
+          }}
+          onClick={() => {
+            if (!newTabPressed.current) setNewTabOpen((open) => !open);
+            newTabPressed.current = false;
+          }}
         >
           <HugeiconsIcon icon={PlusSignIcon} size={14} strokeWidth={2} />
         </Button>
@@ -416,9 +456,12 @@ export function TabBar({
       data-more-before={overflow.before ? "" : undefined}
       data-more-after={overflow.after ? "" : undefined}
       className="min-w-0 shrink overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-      // Scrolling a tab into view stops it clear of the fades.
+      // Scrolling a tab into view stops it clear of the fades, and the strip
+      // only ever rests with a whole tab starting there: a tab cut at that
+      // edge reads as a shorter, different word.
       style={{
         scrollPaddingInline: EDGE,
+        scrollSnapType: SNAP,
         maskImage: fade,
         WebkitMaskImage: fade,
       }}
@@ -467,6 +510,7 @@ export function TabBar({
                   {showGap(i) && <DropIndicator />}
                   <div
                     data-tab-id={t.id}
+                    style={{ scrollSnapAlign: "start" }}
                     className={cn(
                       "flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-accent text-label text-foreground",
                       compact ? "px-1.5" : "px-2",
@@ -613,7 +657,10 @@ export function TabBar({
                 )}
                 // Never wider than the strip can be, so the active tab is
                 // always whole and a long label ends in an ellipsis, not a cut.
-                style={{ maxWidth: overflow.cap || undefined }}
+                style={{
+                  maxWidth: overflow.cap || undefined,
+                  scrollSnapAlign: "start",
+                }}
               >
                 {languageMenu}
                 <button
@@ -730,7 +777,14 @@ export function TabBar({
                       e.stopPropagation();
                       onClose(t.id);
                     }}
-                    className="shrink-0 rounded-sm p-0.5 opacity-0 transition-opacity hover:bg-accent hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-60"
+                    // Shown on the active tab and wherever focus is, never
+                    // only under a pointer.
+                    className={cn(
+                      "shrink-0 rounded-sm p-0.5 transition-opacity hover:bg-accent hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      isActive
+                        ? "opacity-100"
+                        : "opacity-0 group-hover:opacity-60 group-focus-within:opacity-100",
+                    )}
                   >
                     <HugeiconsIcon
                       icon={Cancel01Icon}
@@ -808,6 +862,12 @@ export function TabBar({
           })}
         </fieldset>
         {pinned || !newTab ? null : newTabMenu}
+        <span
+          ref={endRef}
+          aria-hidden
+          className="shrink-0 self-stretch"
+          style={{ width: overflow.end }}
+        />
       </div>
       {launchTab && onSetLaunch && (
         <LaunchCommandDialog
@@ -872,6 +932,24 @@ function tabCap(room: HTMLElement, strip: HTMLElement | null): number {
     if (child !== strip) cap -= (child as HTMLElement).offsetWidth + ROOM_GAP;
   }
   return Math.max(0, cap);
+}
+
+/**
+ * Room past the last tab so the strip's far end is also a place where a tab
+ * starts just past the near edge's fade. Without it the far end is wherever
+ * the tabs happen to stop, and a tab sits cut under the near edge there.
+ * `starts` are the tabs' left edges in the content, `content` its width
+ * without this room.
+ */
+export function endRoom(
+  starts: number[],
+  content: number,
+  client: number,
+): number {
+  const end = content - client;
+  if (end <= 0) return 0;
+  const rest = starts.map((s) => s - EDGE).find((at) => at >= end);
+  return rest === undefined ? 0 : Math.ceil(rest - end);
 }
 
 /** A mask that fades each edge the strip's tabs continue past, or none. */

@@ -1,5 +1,6 @@
 # Hylla CI: the Rust lint/test tiers, the Tauri suites, the frontend static and
-# unit tiers, and the e2e browser matrix.
+# unit tiers, and the pull request's e2e browser project (the whole matrix is
+# e2e-full.yml).
 #
 # A PULL REQUEST RUNS ONLY WHAT ITS CHANGE NEEDS (DL-675, DL-676). The `changes`
 # job asks the ONE change map (`cargo xtask gate-plan --github-output`,
@@ -42,12 +43,14 @@
 #   (2026-07-20) · taiki-e/install-action v2.87.18
 #   (2026-09-22) · dtolnay/rust-toolchain: publishes no releases; master at
 #   2026-09-12 · cargo-nextest 0.9.146 (2026-09-21) · cargo-deny 0.20.2
-#   (2026-07-09) · cargo-shear 1.14.0 (2026-09-22) · Python 3.14.8 (CPython
-#   tag 2026-09-30, actions/python-versions build 2026-10-01).
+#   (2026-07-09) · cargo-shear 1.14.0 (2026-09-22) · Python 3.14.10 (CPython
+#   release 2026-10-25, actions/python-versions build 2026-10-26).
 #
 # WHY Python is installed by version (DL-533): the dev tooling is Python, and the
-# runner's own python3 is whatever the image shipped that week. 3.14.8 is the
-# newest stable CPython older than 72h (3.15 is still a release candidate), and
+# runner's own python3 is whatever the image shipped that week. 3.14.10 is the
+# newest stable CPython (3.15 is still a release candidate). It is younger than
+# 72h, which a named security patch allows: it is an expedited security release
+# whose ssl module distrusts the compromised eMudhra intermediate CA keys. It is
 # the version `cargo xtask ci-job lint` and `cargo xtask tool-suites` require
 # locally (`PYTHON` in xtask/src/ci_job.rs). Every job that runs Python — the
 # hook suites in `lint`, the Rust tests that start python3 in `test` — installs
@@ -119,6 +122,9 @@ jobs:
             frontend_unit: ${{ steps.select.outputs.frontend_unit }}
             e2e: ${{ steps.select.outputs.e2e }}
             test_packages: ${{ steps.select.outputs.test_packages }}
+        # The pinned toolchain's own rustup home, as cache-warm.yml's (the WHY is there).
+        env:
+            RUSTUP_HOME: /home/runner/.rustup-pinned
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -139,6 +145,7 @@ jobs:
               with:
                   shared-key: workspace-test
                   save-if: false
+                  prefix-key: v0-rust-${{ hashFiles('.github/workflows/cache-warm.yml') }}
 
             - name: Select jobs
               id: select
@@ -191,7 +198,7 @@ jobs:
             - name: Install Python
               uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
               with:
-                  python-version: 3.14.8
+                  python-version: 3.14.10
 
             # Duplicate crates (cargo-deny bans), every Cargo graph (DL-401).
             - name: Install cargo-deny
@@ -223,6 +230,9 @@ jobs:
         # artifacts so the next run resumes warm and finishes in single-digit
         # minutes. Do NOT lower until a warm run confirms the ~8-19min baseline.
         timeout-minutes: 90
+        # The pinned toolchain's own rustup home, as cache-warm.yml's (the WHY is there).
+        env:
+            RUSTUP_HOME: /home/runner/.rustup-pinned
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -234,13 +244,18 @@ jobs:
                   sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
                   df -h /
 
+            # The terminal-session tests start /bin/zsh, the shell the desktop
+            # runs on macOS; ubuntu-24.04 ships without it.
+            - name: Install zsh
+              run: sudo apt-get update && sudo apt-get install -y zsh
+
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
                   toolchain: 1.99.0
 
             # Restores the cache the merge into main warmed (cache-warm.yml):
-            # the same shared key, toolchain and env. It never saves: a pull
+            # the same shared key, prefix, toolchain and env. It never saves: a pull
             # request's cache is scoped to its merge ref, no other run restores
             # it, and it would only crowd the warm one out of the repository's
             # cache budget.
@@ -249,6 +264,7 @@ jobs:
               with:
                   shared-key: workspace-test
                   save-if: false
+                  prefix-key: v0-rust-${{ hashFiles('.github/workflows/cache-warm.yml') }}
 
             - name: Install cargo-nextest
               uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2.87.18
@@ -262,7 +278,7 @@ jobs:
             - name: Install Python
               uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
               with:
-                  python-version: 3.14.8
+                  python-version: 3.14.10
 
             # BEFORE the entry point: a test that needs a server must run where
             # the server is installed. Pins live in the action, shared with
@@ -422,7 +438,8 @@ jobs:
             - name: Checks
               run: cargo xtask ci-job frontend-static
 
-    # Frontend unit tier: the vitest suites of app/ and mobile/. Without it no
+    # Frontend unit tier: the vitest suites of app/ and mobile/, then the lanes
+    # declare and pair suites (`xtask/src/ci_job.rs`). Without it no hosted
     # gate runs them, so a red unit test ships. Binaries from node_modules/.bin
     # for the same exit-status reason as frontend-static.
     frontend-unit:
@@ -476,34 +493,38 @@ jobs:
             - name: Checks
               run: cargo xtask ci-job frontend-unit
 
-    # The browser tier (DL-676 item 3): Playwright's whole matrix, Chromium and
-    # WebKit at every viewport, then the quiet-board run. app/playwright.config.ts
-    # builds the devserver, seeds `fixtures/e2e-seed` through the real
-    # language-server-first ingest and starts it with Vite, so a green run is
-    # the real backend's. It runs when the map selects the e2e tier; the local
-    # gate leaves this tier to it (`GATE_HEAVY=e2e` runs it locally, unsharded).
+    # The browser tier (DL-676 item 3), on a pull request ONE WebKit project:
+    # `webkit-1280x800` (DL-716 item 3, E2E_PR_PROJECT in xtask/src/ci_job.rs).
+    # Chromium, the other WebKit sizes and the quiet-board and stale-list runs
+    # are the whole matrix, in e2e-full.yml: every other night (DL-741), on
+    # dispatch, and before a release.
+    # app/playwright.config.ts builds the devserver, seeds `fixtures/e2e-seed`
+    # through the real language-server-first ingest and starts it with Vite, so
+    # a green run is the real backend's. It runs when the map selects the e2e
+    # tier; the local gate leaves this tier to it, and `GATE_HEAVY=e2e` runs the
+    # whole matrix locally, once per batch (DL-683).
     #
-    # SHARDED: the whole matrix on one 2-core runner ran past the 90-minute
-    # limit (about 2.8 s a test, nearly 3,000 tests). Each shard is its own
-    # runner and runs its part of BOTH configs (`--shard`, E2E_SHARD_ENV in
-    # xtask/src/ci_job.rs); together they run every test. Each shard builds the
-    # three binaries itself from the warm cache: a restore and a few minutes,
-    # where a build job's artifact would need the binaries' paths and cargo's
-    # freshness records carried across runners for the config to reuse them.
-    # `fail-fast: false` so one red shard never cancels the others' verdicts.
-    # `ci-result` needs `e2e`, whose result is every shard's taken together.
-    # The shard list and the total in the env line are held to E2E_SHARDS.
+    # ONE SHARD: the project measured about 20 minutes of test time against
+    # about 10.5 minutes of setup per shard, so a second shard costs a setup
+    # and does not shorten the pull request, whose test job takes longer. The
+    # matrix stays so a second shard is a change of E2E_SHARDS and this list;
+    # a total of one passes Playwright no `--shard`, which keeps its "No tests
+    # found" refusal armed. `ci-result` needs `e2e`. The shard list and the
+    # total in the env line are held to E2E_SHARDS.
     e2e:
-        name: e2e (Playwright · shard ${{ matrix.shard }}/6)
+        name: e2e (Playwright · shard ${{ matrix.shard }}/1)
         needs: changes
         if: ${{ !cancelled() && needs.changes.outputs.e2e != 'false' }}
         runs-on: ubuntu-24.04
         strategy:
             fail-fast: false
             matrix:
-                shard: [1, 2, 3, 4, 5, 6]
+                shard: [1]
         # The devserver and CLI builds are cold on a pull request's first run.
         timeout-minutes: 90
+        # The pinned toolchain's own rustup home, as cache-warm.yml's (the WHY is there).
+        env:
+            RUSTUP_HOME: /home/runner/.rustup-pinned
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -529,12 +550,13 @@ jobs:
               with:
                   shared-key: workspace-test
                   save-if: false
+                  prefix-key: v0-rust-${{ hashFiles('.github/workflows/cache-warm.yml') }}
 
             # Before the language servers, so uv builds basedpyright on it.
             - name: Install Python
               uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
               with:
-                  python-version: 3.14.8
+                  python-version: 3.14.10
 
             # The seed ingest is language-server first: rust-analyzer must be
             # on PATH before the devserver starts.
@@ -557,15 +579,16 @@ jobs:
               working-directory: app
               run: pnpm install --frozen-lockfile
 
-            # The two engines the projects name, at the version app/package.json
-            # pins, with the system libraries they need on this image.
+            # WebKit, the one engine the pull request's project names, and
+            # Chromium, which the Vite warm-up fixture drives before any spec, at
+            # the version app/package.json pins, with their system libraries.
             - name: Install Playwright browsers
               working-directory: app
               run: node_modules/.bin/playwright install --with-deps chromium webkit
 
             - name: Checks
               env:
-                  XTASK_CI_E2E_SHARD: ${{ matrix.shard }}/6
+                  XTASK_CI_E2E_SHARD: ${{ matrix.shard }}/1
               run: cargo xtask ci-job e2e
 
     # The one required check this workflow adds (DL-676 item 6). It needs every
@@ -596,4 +619,4 @@ jobs:
                   done
 
     # Coverage: see .github/workflows/coverage.yml (own workflow + concurrency
-    # group so nightly and pull-request CI can't starve each other; DL-37).
+    # group so the weekly run and pull-request CI can't starve each other; DL-37).

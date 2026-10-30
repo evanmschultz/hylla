@@ -1,7 +1,0 @@
-{
-  "kind": "Error",
-  "message": "ingest /private/tmp/hylla-fd-b2-data/2026-09-19-8b3fb8ce/tree: apply ingest checkpoint candidate: changeset failed validation, no writes performed: changeset node invalid: node name must not be empty: changeset failed validation, no writes performed: changeset node invalid: node name must not be empty: changeset node invalid: node name must not be empty: node name must not be empty",
-  "error": {
-    "type": "other"
-  }
-}

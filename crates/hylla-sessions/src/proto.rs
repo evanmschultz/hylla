@@ -24,7 +24,42 @@ pub const REPLAY_CHUNK: usize = 1024 * 1024;
 /// The version of everything after [`Tag::Hello`]. The daemon outlives the
 /// app, so an updated app meets the daemon an older one started; each side
 /// must learn that they differ before either reads the other's frames.
-pub const PROTOCOL: u32 = 1;
+///
+/// A build made with [`TEST_PROTOCOL_VAR`] set at compile time speaks that
+/// number instead, so the app's tests run, as real daemons, what an older or
+/// newer build left running. No feature turns it on, so no `--all-features`
+/// build speaks anything but the shipped number.
+pub const PROTOCOL: u32 = match option_env!("HYLLA_SESSIONS_TEST_PROTOCOL") {
+    None => SHIPPED_PROTOCOL,
+    Some(n) => parse_protocol(n),
+};
+
+/// The protocol a release speaks.
+const SHIPPED_PROTOCOL: u32 = 1;
+
+/// The compile-time variable a test sets to build a daemon of another
+/// protocol. Read only by the compiler, never at run time.
+pub const TEST_PROTOCOL_VAR: &str = "HYLLA_SESSIONS_TEST_PROTOCOL";
+
+/// A decimal number, or a build that fails naming the variable.
+const fn parse_protocol(text: &str) -> u32 {
+    let bytes = text.as_bytes();
+    assert!(
+        !bytes.is_empty(),
+        "HYLLA_SESSIONS_TEST_PROTOCOL is empty; give a protocol number"
+    );
+    let mut n: u32 = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        assert!(
+            bytes[i].is_ascii_digit() && n < u32::MAX / 10,
+            "HYLLA_SESSIONS_TEST_PROTOCOL is not a protocol number"
+        );
+        n = n * 10 + (bytes[i] - b'0') as u32;
+        i += 1;
+    }
+    n
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -111,6 +146,17 @@ pub enum Tag {
     ResetModes = 28,
     /// Daemon → client, no payload: the request was carried out.
     Done = 29,
+    /// Client → daemon, the request after `Hello`: [`Own`]; the daemon
+    /// answers [`Tag::Done`] or [`Tag::NoSession`] and closes.
+    Own = 30,
+    /// Client → daemon, the request after `Hello`, no payload: the daemon
+    /// answers with [`Tag::ClosedListing`] and closes.
+    ListClosed = 31,
+    /// Daemon → client, the whole answer to [`Tag::ListClosed`]: a JSON array
+    /// of the session names a person closed in this daemon's life, sorted.
+    /// A saved tab on one of them is gone for good; a saved tab on a session
+    /// that is neither listed nor here lost its shell some other way.
+    ClosedListing = 32,
 }
 
 impl Tag {
@@ -125,6 +171,9 @@ impl Tag {
             27 => Self::Rename,
             28 => Self::ResetModes,
             29 => Self::Done,
+            30 => Self::Own,
+            31 => Self::ListClosed,
+            32 => Self::ClosedListing,
             1 => Self::Open,
             2 => Self::Input,
             3 => Self::Resize,
@@ -188,6 +237,25 @@ pub struct Rename {
     pub max_chars: u64,
 }
 
+/// Record which device has control of `session`, or that nobody has used it
+/// with `None`. Kept by the daemon because control belongs to the terminal: it
+/// must outlive every app and link that draws it (DL-660).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Own {
+    pub session: String,
+    pub owner: Option<Owner>,
+}
+
+/// A device with control of a terminal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Owner {
+    /// What the device is known by however often it reconnects: its enrolled
+    /// id, or the computer's own word for itself.
+    pub device: String,
+    /// What a person reads for it while it is away.
+    pub label: String,
+}
+
 /// Write [`crate::modes::PROMPT_RESET`] into `session`'s output, as if its
 /// shell had: every viewer, and every later replay, reads it in order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,7 +279,9 @@ pub struct Open {
     pub ring_bytes: usize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub use crate::ring::SizeAt;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attached {
     pub pid: u32,
     /// False when an existing session was attached.
@@ -234,6 +304,17 @@ pub struct Attached {
     /// on from what the client already has with nothing missing or repeated.
     #[serde(default)]
     pub resumed: bool,
+    /// The size each part of the replay was drawn at, `at` counted from the
+    /// replay's first byte. A shell draws a wrapped line for the width it
+    /// has, so a part read at another width can erase what it drew. Empty
+    /// when the daemon does not know: the replay then parses at `cols`.
+    #[serde(default)]
+    pub sizes: Vec<SizeAt>,
+    /// How long this daemon waits on a shell that takes no input before it
+    /// drops that input: the bound it started with, which may not be what
+    /// the client declares now. `None` from a daemon that does not say.
+    #[serde(default)]
+    pub input_timeout_ms: Option<u64>,
 }
 
 /// Attach to `session` only if it exists: a client restoring what it had
@@ -317,6 +398,10 @@ pub struct Listed {
     /// The person's own name for it, when they gave one.
     #[serde(default)]
     pub name: Option<String>,
+    /// The device that has control of it, as [`Own`] last recorded; `None`
+    /// when nobody has used it.
+    #[serde(default)]
+    pub owner: Option<Owner>,
     /// The program the session started, and its arguments.
     #[serde(default)]
     pub argv: Vec<String>,
@@ -450,6 +535,27 @@ pub fn parse<T: for<'de> Deserialize<'de>>(tag: Tag, payload: &[u8]) -> Result<T
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The protocol every suite here tests is the one that ships, under any
+    /// feature set the gate turns on: only a build the app's own tests make
+    /// on purpose speaks another.
+    #[test]
+    fn the_protocol_tested_is_the_one_shipped() {
+        assert_eq!(PROTOCOL, 1);
+    }
+
+    /// An older daemon's attach answer, which says nothing of its input
+    /// bound, still reads: the bound is unknown, never a parse error.
+    #[test]
+    fn an_attach_answer_without_the_input_bound_reads_as_unknown() {
+        let older =
+            br#"{"pid":7,"created":false,"truncated":false,"replay_bytes":0,"cols":80,"rows":24}"#;
+        let attached: Attached = parse(Tag::Attached, older).unwrap();
+        assert_eq!((attached.pid, attached.input_timeout_ms), (7, None));
+        let newer = br#"{"pid":7,"created":false,"truncated":false,"replay_bytes":0,"cols":80,"rows":24,"input_timeout_ms":4333}"#;
+        let attached: Attached = parse(Tag::Attached, newer).unwrap();
+        assert_eq!(attached.input_timeout_ms, Some(4333));
+    }
 
     #[test]
     fn a_frame_round_trips_and_a_clean_close_is_not_an_error() {

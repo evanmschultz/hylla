@@ -1,7 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
-
 import { collectConsoleErrors, collectPageErrors } from "./console-collectors";
 import { pickCandidateNode } from "./hover-sweep";
+import { expect, type Page, test } from "./protocol-capture";
 
 /**
  * FE1F — closes the §9 breakpoint gap. graph-canvas.spec.ts asserts the full

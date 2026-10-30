@@ -7,6 +7,10 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
+//! The probes cited below as `docs/evidence/D2A_V10_*.txt` and
+//! `docs/evidence/D2B_V11_PROBE.txt` are read at commit 54510fe6e; that
+//! folder is not tracked.
+//!
 //! [`SCHEMA_VERSION`] versions today (v1 base tables, v2
 //! `trusted_paths`, v3 `workflow_events`, v4 `lsp_servers`, v5
 //! `trusted_paths.artifact_id` target-binding, v6 the `reserve_refs` and
@@ -98,7 +102,9 @@
 //! asked for, then [`LSP_QUERY_BOUNDS_STEP`] `lsp_servers.query_bounds`, a
 //! server's own limits on a code-navigation query, then
 //! [`FILE_TRUST_OWN_ATTACH_STEP`] `file_trust.own_attach`, whether a per-file
-//! "trusted" came from the person attaching the file themselves). Each
+//! "trusted" came from the person attaching the file themselves, then
+//! [`TERMINAL_LIVENESS_STEP`] the shipped `liveness_check_ms` into a
+//! `terminal.sessions` row that predates it). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -113,7 +119,17 @@ use crate::db::{Connection, Query, Transaction, TransactionBehavior, Value};
 use crate::{SealDriverError, SettingsError, retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = FILE_TRUST_OWN_ATTACH_STEP;
+pub const SCHEMA_VERSION: i64 = TERMINAL_LIVENESS_STEP;
+
+/// The version the step writing the shipped `liveness_check_ms` into a
+/// `terminal.sessions` row that predates it stamps. ONE constant, so its place
+/// in the sequence moves in one place.
+pub(crate) const TERMINAL_LIVENESS_STEP: i64 = LSP_MISSING_EXECUTABLE_PATTERNS_STEP + 1;
+
+/// The primary candidate's missing-tool grammar must survive settings storage.
+pub(crate) const LSP_MISSING_EXECUTABLE_PATTERNS_STEP: i64 = FILE_TRUST_OWN_ATTACH_STEP + 1;
+
+const DDL_LSP_MISSING_EXECUTABLE_PATTERNS: &str = "ALTER TABLE lsp_servers ADD COLUMN missing_executable_patterns TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(missing_executable_patterns));";
 
 /// The version the step adding `file_trust.own_attach` stamps: whether a
 /// per-file "trusted" is the person's own attach (DL-534), the one per-file
@@ -366,7 +382,7 @@ CREATE INDEX IF NOT EXISTS idx_workflow_events_run ON workflow_events (run_id, i
 ///      CHECK does not (and a `json_valid` CHECK cannot) enforce array-of-string
 ///      shape.
 ///   2. Array-of-string SHAPE is enforced by the TYPED Rust boundary, not the
-///      CHECK: [`crate::lsp::SettingsDb::lsp_set`] takes `Vec<String>` and
+///      CHECK: [`crate::SettingsDb::lsp_set`] takes `Vec<String>` and
 ///      serializes it, so the write path STRUCTURALLY cannot emit a non-array;
 ///      and the read path [`crate::lsp`]'s `row_to_lsp` reconstructs via
 ///      `Vec<String>`, so a raw-inserted valid-but-non-array blob surfaces as a
@@ -413,8 +429,8 @@ ALTER TABLE trusted_paths ADD COLUMN artifact_id TEXT;
 ///   row seen after a crash is a STALE in-flight reserve. It is NOT auto-cleared
 ///   at open (that would clobber a LIVE cross-process holder's ref); it is left
 ///   conservative-safe (`> 0` blocks the unbind guard, so
-///   the binding is retained) and DIAGNOSABLE via [`SettingsDb::trust_list`],
-///   cleared only by the EXPLICIT [`SettingsDb::trust_repair_stale_reserves`]
+///   the binding is retained) and DIAGNOSABLE via [`crate::SettingsDb::trust_list`],
+///   cleared only by the EXPLICIT [`crate::SettingsDb::trust_repair_stale_reserves`]
 ///   operator repair.
 /// - `bound_durable` = 1 once ANY leg DURABLY mutated under the root (the
 ///   permanent TOFU pin). Once set, a later leg's `reserve_refs`-hits-0 release
@@ -1767,7 +1783,7 @@ const V31_UUID_TABLES: [&str; 14] = [
 /// forget one; the guard refuses an update back to NULL, standing in for the
 /// `NOT NULL` the ALTER cannot declare; the unique index refuses a duplicate.
 ///
-/// Self-idempotent apart from the ALTER, which [`apply_step`] guards with
+/// Self-idempotent apart from the ALTER, which [`apply_step_on`] guards with
 /// [`column_exists`]. Each trigger sits on ONE line with its `CREATE TRIGGER`
 /// so the transaction-opener scan can tell its body keyword from an opener.
 /// FROZEN once shipped.
@@ -1789,7 +1805,7 @@ CREATE TRIGGER IF NOT EXISTS {table}_uuid_required BEFORE UPDATE OF uuid ON {tab
 /// rather than hiding the row. No `CHECK` on length or wording — a description
 /// is the user's text.
 ///
-/// `ALTER ADD COLUMN` is not self-idempotent, so [`apply_step`] guards it with
+/// `ALTER ADD COLUMN` is not self-idempotent, so [`apply_step_on`] guards it with
 /// [`column_exists`]. FROZEN once shipped.
 const DDL_PROMPT_GROUP_DESCRIPTION: &str = r#"
 ALTER TABLE prompt_groups ADD COLUMN description TEXT NOT NULL DEFAULT '';
@@ -2831,6 +2847,35 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
             // As on the `LSP_PRIVATE_HOME_STEP` arm.
             if table_exists(tx, "file_trust")? && !column_exists(tx, "file_trust", "own_attach")? {
                 tx.execute_batch(DDL_FILE_TRUST_OWN_ATTACH).seal()?;
+            }
+        }
+        from if from == LSP_MISSING_EXECUTABLE_PATTERNS_STEP - 1 => {
+            if table_exists(tx, "lsp_servers")?
+                && !column_exists(tx, "lsp_servers", "missing_executable_patterns")?
+            {
+                tx.execute_batch(DDL_LSP_MISSING_EXECUTABLE_PATTERNS)
+                    .seal()?;
+            }
+        }
+        from if from == TERMINAL_LIVENESS_STEP - 1 => {
+            // As on the `TERMINAL_SESSIONS_STEP` arm, whose field SQL it reuses.
+            if table_exists(tx, "settings")? {
+                let shipped = crate::shipped_terminal_sessions()?;
+                let value = i64::try_from(shipped.liveness_check_ms.get()).map_err(|e| {
+                    SettingsError::CorruptRow(format!(
+                        "shipped terminal.sessions $.liveness_check_ms {}: {e}",
+                        shipped.liveness_check_ms
+                    ))
+                })?;
+                tx.execute(
+                    DDL_TERMINAL_SESSIONS_FIELD,
+                    [
+                        Value::Text("$.liveness_check_ms".to_owned()),
+                        Value::Integer(value),
+                        Value::Text(util::now_rfc3339()?),
+                    ],
+                )
+                .seal()?;
             }
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
@@ -6587,11 +6632,12 @@ mod tests {
                 SETTINGS_DECISIONS_STEP,
                 LSP_QUERY_BOUNDS_STEP,
                 FILE_TRUST_OWN_ATTACH_STEP,
+                LSP_MISSING_EXECUTABLE_PATTERNS_STEP,
                 SCHEMA_VERSION,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
-                56, 57, 58, 59, 60, 60
+                56, 57, 58, 59, 60, 61, 62
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -6832,25 +6878,23 @@ mod tests {
         assert_eq!(decl.candidates()[0].workspace, None);
     }
 
-    /// The own-attach step is the last one: no step leaves its version, so a
-    /// step asked for from there refuses by name, and a file stamped one past
-    /// it, written by a later build, is refused before any step runs.
+    /// A newer build's schema must not be opened with incomplete readers.
     #[tokio::test]
-    async fn the_own_attach_step_is_last_and_a_later_version_is_refused() {
-        assert_eq!(SCHEMA_VERSION, FILE_TRUST_OWN_ATTACH_STEP);
+    async fn the_last_step_and_a_later_version_are_refused() {
+        assert_eq!(SCHEMA_VERSION, TERMINAL_LIVENESS_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
-        let past_last = run_step(&conn, FILE_TRUST_OWN_ATTACH_STEP)
+        let past_last = run_step(&conn, SCHEMA_VERSION)
             .await
             .expect_err("no step leaves the last version");
         assert!(
             matches!(&past_last, SettingsError::CorruptRow(m)
-                if m == &format!("no migration step from schema version {FILE_TRUST_OWN_ATTACH_STEP}")),
+                if m == &format!("no migration step from schema version {SCHEMA_VERSION}")),
             "{past_last:?}"
         );
 
         let later = Connection::open_in_memory().await.expect("open");
         later
-            .execute_batch(&stamp_sql(FILE_TRUST_OWN_ATTACH_STEP + 1))
+            .execute_batch(&stamp_sql(SCHEMA_VERSION + 1))
             .await
             .expect("stamp");
         let refused = migrate(&later)
@@ -6860,8 +6904,8 @@ mod tests {
             matches!(
                 refused,
                 SettingsError::UnsupportedSchemaVersion { found, supported }
-                    if found == FILE_TRUST_OWN_ATTACH_STEP + 1
-                        && supported == FILE_TRUST_OWN_ATTACH_STEP
+                    if found == SCHEMA_VERSION + 1
+                        && supported == SCHEMA_VERSION
             ),
             "{refused:?}"
         );
@@ -6907,6 +6951,35 @@ mod tests {
         let decision: String = row.get(0).expect("decision");
         let own: i64 = row.get(1).expect("own_attach");
         assert_eq!((decision.as_str(), own), ("trusted", 0));
+    }
+
+    #[tokio::test]
+    async fn missing_tool_patterns_step_preserves_existing_server_with_empty_grammar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        let early = Connection::open(path.as_std_path()).await.expect("open");
+        for from in 0..LSP_MISSING_EXECUTABLE_PATTERNS_STEP - 1 {
+            advance(&early, from).await.expect("earlier step");
+        }
+        assert!(
+            !column_exists(&early, "lsp_servers", "missing_executable_patterns")
+                .await
+                .expect("probe")
+        );
+        early.execute(
+            "INSERT INTO lsp_servers (language, command, args, updated_at) VALUES ('custom', 'custom-server', '[]', '2026-01-01T00:00:00Z')",
+            (),
+        ).await.expect("server");
+        drop(early);
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        let stored = db.lsp_declaration("custom").await.expect("server retained");
+        assert_eq!(stored.candidates()[0].command, "custom-server");
+        assert!(
+            stored.candidates()[0]
+                .missing_executable_patterns
+                .is_empty()
+        );
     }
 
     /// A file left just before the query-bounds step gains the column, and a

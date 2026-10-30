@@ -41,7 +41,7 @@ impl BoundedEmbedder {
     /// one — including a test build. The deadline bounds the whole `embed`
     /// call, connect phase included, because a double exposes no client whose
     /// `timeout`/`connect_timeout` could be set. Expiry is
-    /// [`LlmError::Timeout`], the same class a bounded HTTP client reports, so
+    /// [`LlmError::Timeout`](crate::LlmError::Timeout), the same class a bounded HTTP client reports, so
     /// callers exercise the real failure path. Tests pass a SHORT value.
     #[cfg(feature = "test-doubles")]
     pub fn from_double_for_tests(inner: Arc<dyn Embedder>, timeout: std::time::Duration) -> Self {

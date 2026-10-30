@@ -1,6 +1,6 @@
 //! Gate: no dependency edge outside `[dev-dependencies]` may enable the
-//! `test-doubles` feature, and no `[features]` key other than the feature
-//! itself may enable it.
+//! `test-doubles` feature or the desktop's `wdio` feature, and no `[features]`
+//! key other than the feature itself may enable either.
 //!
 //! Cargo features are public on stable, so a test double gated behind one
 //! cannot be made unreachable by construction. What IS enforceable is the
@@ -109,8 +109,15 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use toml::de::{DeTable, DeValue};
 
-/// The feature name no production dependency edge may enable.
-const FEATURE: &str = "test-doubles";
+/// The feature names no production dependency edge may enable: the test
+/// doubles, and the desktop's `wdio`, which serves WebDriver and arms test
+/// faults (`app/src-tauri/src/wdio_fault.rs`).
+const FEATURES: [&str; 2] = ["test-doubles", "wdio"];
+
+/// [`FEATURES`] as a report names them.
+fn feature_names() -> String {
+    FEATURES.map(|f| format!("`{f}`")).join(" or ")
+}
 
 /// The one dependency table where enabling it is legitimate.
 const ALLOWED_SECTION: &str = "dev-dependencies";
@@ -120,7 +127,7 @@ const ALLOWED_SECTION: &str = "dev-dependencies";
 /// they read as a gate failure rather than as a table name.
 const UNPARSED_SECTION: &str = "unparsed manifest";
 
-/// One manifest line enabling [`FEATURE`] outside [`ALLOWED_SECTION`].
+/// One manifest line enabling one of [`FEATURES`] outside [`ALLOWED_SECTION`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Violation {
     pub file: PathBuf,
@@ -149,14 +156,16 @@ pub fn check(workspace_root: &Path) -> Result<()> {
     let violations = scan(workspace_root, &manifests)?;
     if violations.is_empty() {
         println!(
-            "test-doubles-guard: no production dependency edge enables `{FEATURE}` ({} manifests swept)",
+            "test-doubles-guard: no production dependency edge enables {} ({} manifests swept)",
+            feature_names(),
             manifests.len()
         );
         return Ok(());
     }
     eprintln!(
-        "\x1b[31mtest-doubles-guard: {} edge(s) enable `{FEATURE}` outside [{ALLOWED_SECTION}]:\x1b[0m",
-        violations.len()
+        "\x1b[31mtest-doubles-guard: {} edge(s) enable {} outside [{ALLOWED_SECTION}]:\x1b[0m",
+        violations.len(),
+        feature_names()
     );
     for v in &violations {
         eprintln!(
@@ -168,8 +177,9 @@ pub fn check(workspace_root: &Path) -> Result<()> {
         );
     }
     anyhow::bail!(
-        "`{FEATURE}` is enabled outside [{ALLOWED_SECTION}]: move the entry under \
-         [{ALLOWED_SECTION}], or drop the feature from it"
+        "{} is enabled outside [{ALLOWED_SECTION}]: move the entry under \
+         [{ALLOWED_SECTION}], or drop the feature from it",
+        feature_names()
     );
 }
 
@@ -317,12 +327,13 @@ fn visit(table: &DeTable<'_>, src: &str, stack: &mut Vec<Key>, out: &mut Vec<(us
             DeValue::Array(array) => {
                 for element in array.iter() {
                     match element.get_ref() {
-                        DeValue::String(s) if names_feature(s) => {
-                            if let Some(section) = classify(src, stack) {
+                        DeValue::String(s) => {
+                            if let Some(feature) = named_feature(s)
+                                && let Some(section) = classify(src, stack, feature)
+                            {
                                 out.push((element.span().start, section));
                             }
                         }
-                        DeValue::String(_) => {}
                         DeValue::Table(nested) => {
                             report_shape(src, stack, element.span().start, out);
                             visit(nested, src, stack, out);
@@ -347,16 +358,16 @@ fn is_opaque_metadata(stack: &[Key]) -> bool {
         && stack[1].name == "metadata"
 }
 
-/// The section to report for an element naming [`FEATURE`], or `None` where it
-/// enables nothing this gate forbids. Only two lists turn a feature on: a
-/// `[features]` key, and a dependency's `features`. Anywhere else the name is
-/// identity, not an enable — `path`, `git`, `package` and `registry` may all
-/// spell it.
-fn classify(src: &str, stack: &[Key]) -> Option<String> {
+/// The section to report for an element naming `feature`, one of
+/// [`FEATURES`], or `None` where it enables nothing this gate forbids. Only two
+/// lists turn a feature on: a `[features]` key, and a dependency's `features`.
+/// Anywhere else the name is identity, not an enable — `path`, `git`,
+/// `package` and `registry` may all spell it.
+fn classify(src: &str, stack: &[Key], feature: &str) -> Option<String> {
     if stack.len() == 2 && stack[0].name == "features" {
         // The same-name passthrough IS the declaration of the feature; only
         // some OTHER key turning it on is an unwanted enable.
-        return (stack[1].name != FEATURE).then(|| features_section(src, stack));
+        return (stack[1].name != feature).then(|| features_section(src, stack));
     }
     if stack.last()?.name != "features" {
         return None;
@@ -387,7 +398,8 @@ fn is_feature_list(names: &[&str]) -> bool {
 /// (`does_not_report_a_malformed_features_value_under_the_dev_table`).
 fn report_shape(src: &str, stack: &[Key], at: usize, out: &mut Vec<(usize, String)>) {
     let names: Vec<&str> = stack.iter().map(|k| k.name.as_str()).collect();
-    if is_feature_list(&names) && classify(src, stack).is_some() {
+    // A forbidden feature's own declaration enables nothing, however shaped.
+    if is_feature_list(&names) && FEATURES.iter().all(|f| classify(src, stack, f).is_some()) {
         out.push((at, UNPARSED_SECTION.to_string()));
     }
 }
@@ -488,14 +500,16 @@ fn kind_at<'a>(parts: &[&'a str]) -> Option<(usize, &'a str)> {
     })
 }
 
-/// Is this feature-list ELEMENT [`FEATURE`]? The bare name, or a
-/// `<dep>/test-doubles` forwarding form including the weak `<dep>?/` and
-/// explicit `dep:<dep>/` spellings. Compared whole, never as a substring, so
-/// `test-doubles-extra` is a different feature.
-fn names_feature(s: &str) -> bool {
-    s == FEATURE
-        || s.strip_suffix(FEATURE)
-            .is_some_and(|prefix| prefix.ends_with('/'))
+/// Which of [`FEATURES`] this feature-list ELEMENT names, if any: the bare
+/// name, or a `<dep>/test-doubles` forwarding form including the weak
+/// `<dep>?/` and explicit `dep:<dep>/` spellings. Compared whole, never as a
+/// substring, so `test-doubles-extra` is a different feature.
+fn named_feature(s: &str) -> Option<&'static str> {
+    FEATURES.into_iter().find(|&feature| {
+        s == feature
+            || s.strip_suffix(feature)
+                .is_some_and(|prefix| prefix.ends_with('/'))
+    })
 }
 
 /// Drops a `#` comment tail that starts outside a string. Used only to recover
@@ -550,6 +564,60 @@ mod tests {
             dir.path(),
             "hylla-fake",
             "[dependencies]\nhylla-ingest = { path = \"../hylla-ingest\" }\n\n[dev-dependencies]\nhylla-ingest = { path = \"../hylla-ingest\", features = [\"test-doubles\"] }\n",
+        );
+
+        assert!(sweep(dir.path()).is_empty());
+    }
+
+    /// The desktop's `wdio` feature serves WebDriver and arms test faults: a
+    /// default that enables it would ship both in every build.
+    #[test]
+    fn flags_a_default_enabling_wdio() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[features]\ndefault = [\"wdio\"]\nwdio = [\"dep:tauri-plugin-wdio-webdriver\"]\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(
+            violations
+                .iter()
+                .map(|v| (v.line, v.section.as_str()))
+                .collect::<Vec<_>>(),
+            [(2, "[features]")]
+        );
+    }
+
+    #[test]
+    fn flags_a_production_dependency_enabling_wdio() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[dependencies]\nhylla-app = { path = \"../hylla-app\", features = [\"hylla-app/wdio\"] }\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(
+            violations
+                .iter()
+                .map(|v| (v.line, v.section.as_str()))
+                .collect::<Vec<_>>(),
+            [(2, "[dependencies]")]
+        );
+    }
+
+    /// Declaring `wdio` itself enables nothing, and a feature named after it is
+    /// another feature.
+    #[test]
+    fn does_not_flag_the_wdio_declaration_or_a_longer_name() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[features]\nwdio = [\"dep:tauri-plugin-wdio-webdriver\"]\ndefault = [\"wdio-extra\"]\nwdio-extra = []\n",
         );
 
         assert!(sweep(dir.path()).is_empty());
@@ -1811,7 +1879,7 @@ mod tests {
 
     /// `xtask`'s own `CARGO_MANIFEST_DIR` is `<root>/xtask`.
     fn repo_root() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
+        Path::new(crate::test_package_dir())
             .parent()
             .expect("xtask/ has a parent workspace root")
             .to_path_buf()
@@ -1828,6 +1896,25 @@ mod tests {
         );
 
         assert!(check(dir.path()).is_err());
+    }
+
+    /// The refusal names every feature it guards, so a reader knows which
+    /// one to move.
+    #[test]
+    fn the_refusal_names_both_guarded_features() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[features]\ndefault = [\"wdio\"]\nwdio = []\n",
+        );
+
+        let refused = check(dir.path()).expect_err("a default enabling wdio");
+        assert_eq!(
+            refused.to_string(),
+            "`test-doubles` or `wdio` is enabled outside [dev-dependencies]: move the entry \
+             under [dev-dependencies], or drop the feature from it"
+        );
     }
 
     /// `[package.metadata]` is Cargo's free-form scratch space: Cargo reads no

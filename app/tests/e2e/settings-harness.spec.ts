@@ -1,5 +1,6 @@
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import type { Page, TestInfo } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, test } from "./strict-page";
 
 /**
  * FE4b — harness-profiles settings e2e. Locks the HarnessSection CRUD surface at
@@ -411,7 +412,11 @@ test.describe("harness profiles settings (live devserver, 3 viewports)", () => {
   // the real cause is replaced by a downstream type error.
   test("a failed list read surfaces the backend status and body", async ({
     page,
+    browserErrors,
   }) => {
+    browserErrors.expect(
+      /^Failed to load resource: the server responded with a status of 500 \(Internal Server Error\)$/,
+    );
     const MARKER = "ecr57-routed-list-failure";
     let routeHits = 0;
     await page.route(

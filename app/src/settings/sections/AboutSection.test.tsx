@@ -277,50 +277,53 @@ describe("credits", () => {
     }
   });
 
-  it("says why a theme names no holder, in that theme's own facts", async () => {
+  /**
+   * Opens one credit's licence on a fresh page. Asked of the credits only, by
+   * the button's own label: a role query weighs the accessible name of every
+   * credit, and under load that alone outran the test's bound.
+   */
+  async function openCredit(name: string): Promise<void> {
     render(<AboutSection loadTexts={loadTexts} />);
-    // Gruvbox has no licence file at all, so "no licence file names one"
-    // would hide that. Its README's own words are quoted: X11 is a licence of
-    // its own.
     fireEvent.click(
-      screen.getByRole("button", { name: "MIT: licence of Gruvbox" }),
-    );
-    expect((await screen.findByTestId("licence-holder")).textContent).toBe(
-      'Gruvbox has no licence file. Its README says "MIT/X11". Its colour file names morhetz as the author.',
-    );
-    fireEvent.keyDown(document.activeElement ?? document.body, {
-      key: "Escape",
-    });
-    await waitFor(() =>
-      expect(screen.queryByTestId("licence-text")).toBeNull(),
-    );
-    // tweakcn's LICENSE is the Apache text, whose only holder slot is the
-    // sample notice most Apache licences leave unfilled, and nothing in the
-    // project names Sahaj Jain: the GitHub account does.
-    fireEvent.click(
-      screen.getByRole("button", { name: "Apache-2.0: licence of Caffeine" }),
-    );
-    expect((await screen.findByTestId("licence-holder")).textContent).toBe(
-      "tweakcn's licence file names no copyright holder. The project is on Sahaj Jain's GitHub account (jnsahaj).",
-    );
-    fireEvent.keyDown(document.activeElement ?? document.body, {
-      key: "Escape",
-    });
-    await waitFor(() =>
-      expect(screen.queryByTestId("licence-text")).toBeNull(),
-    );
-    // A credit whose licence file names its holder shows that line instead.
-    fireEvent.click(
-      screen.getByRole("button", { name: "MIT: licence of Catppuccin" }),
+      within(screen.getByTestId("about-credits")).getByLabelText(name, {
+        selector: "button",
+      }),
     );
     await screen.findByTestId("licence-text");
+  }
+
+  // Gruvbox has no licence file at all, so "no licence file names one" would
+  // hide that. Its README's own words are quoted: X11 is a licence of its own.
+  it("says why a theme names no holder, in that theme's own facts: no licence file", async () => {
+    await openCredit("MIT: licence of Gruvbox");
+    expect(screen.getByTestId("licence-holder").textContent).toBe(
+      'Gruvbox has no licence file. Its README says "MIT/X11". Its colour file names morhetz as the author.',
+    );
+  });
+
+  // tweakcn's LICENSE is the Apache text, whose only holder slot is the sample
+  // notice most Apache licences leave unfilled, and nothing in the project
+  // names Sahaj Jain: the GitHub account does.
+  it("says why a theme names no holder, in that theme's own facts: a blank holder slot", async () => {
+    await openCredit("Apache-2.0: licence of Caffeine");
+    expect(screen.getByTestId("licence-holder").textContent).toBe(
+      "tweakcn's licence file names no copyright holder. The project is on Sahaj Jain's GitHub account (jnsahaj).",
+    );
+  });
+
+  it("shows no reason when the theme's licence file names its holder", async () => {
+    await openCredit("MIT: licence of Catppuccin");
     expect(screen.queryByTestId("licence-holder")).toBeNull();
   });
 
   it("shows Terax's own licence and Hylla's licence and notice", async () => {
     render(<AboutSection loadTexts={loadTexts} />);
+    // Each role query is asked of its own part of the page, never of the
+    // licence lists' thousands of rows.
     fireEvent.click(
-      screen.getByRole("button", { name: "Apache-2.0: licence of Terax" }),
+      within(screen.getByTestId("about-credits")).getByRole("button", {
+        name: "Apache-2.0: licence of Terax",
+      }),
     );
     expect((await screen.findByTestId("licence-text")).textContent).toContain(
       "Copyright 2026 Crynta",
@@ -331,8 +334,10 @@ describe("credits", () => {
     await waitFor(() =>
       expect(screen.queryByTestId("licence-text")).toBeNull(),
     );
+    const facts = screen.getByText("Bundle ID").closest("dl");
+    if (facts === null) throw new Error("the about facts are not a list");
     fireEvent.click(
-      screen.getByRole("button", {
+      within(facts).getByRole("button", {
         name: "Apache 2.0: Hylla's licence and notice",
       }),
     );

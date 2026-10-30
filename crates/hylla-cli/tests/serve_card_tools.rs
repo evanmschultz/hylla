@@ -7,7 +7,7 @@
 //! `RequestContext` cannot be built from a unit test.
 
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
@@ -67,7 +67,7 @@ fn orch_only_list_response(pin: &[&str]) -> Value {
         ":memory:",
         settings_rows::UNREACHABLE_EMBED_BASE_URL,
     );
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let mut child = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", &data_dir)
         .arg("serve")
         .args(pin)
@@ -163,7 +163,7 @@ async fn pinned_card_tools_write_work_db_as_the_pinned_agent_and_refuse_other_ca
         work.id_for(WorkNodeKind::Card, CARD).expect("card id")
     };
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let mut child = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", &data_dir)
         .args(["serve", "--card-id", CARD, "--agent-id", AGENT])
         .stdin(Stdio::piped())

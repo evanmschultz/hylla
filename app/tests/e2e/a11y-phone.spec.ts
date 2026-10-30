@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { boardDigest } from "../../src/lib/boardSync";
 import {
   answerCommands,
@@ -21,6 +21,7 @@ import {
 } from "./a11y-scan";
 import { phoneOrigin, stopPhoneVite } from "./phone-vite";
 import { pressOn } from "./press-on";
+import { expect, test } from "./strict-page";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 import { installTauriStub } from "./tauri-stub";
 
@@ -68,6 +69,8 @@ type Screen = {
   reach: (page: Page) => Promise<void>;
   /** Whether this state is meant to draw an error surface. */
   hasError: boolean;
+  /** The console error the state's answers provoke on purpose, if any. */
+  logs?: RegExp;
 };
 
 const SCREENS: readonly Screen[] = [
@@ -158,6 +161,7 @@ const SCREENS: readonly Screen[] = [
       ).toBeVisible();
     },
     hasError: true,
+    logs: /^hylla: this device's stored pairing is unreadable:.*pin: 3 bytes/,
   },
 ];
 
@@ -194,11 +198,13 @@ for (const scheme of ["light", "dark"] as const) {
     for (const screen of SCREENS) {
       test(`phone ${screen.name}: zero WCAG A/AA and target-size violations`, async ({
         page,
+        browserErrors,
       }, testInfo) => {
         test.skip(
           testInfo.project.name !== "mobile-375x667",
           "phone screens are judged at phone widths inside this one project",
         );
+        if (screen.logs) browserErrors.expect(screen.logs);
         for (const phone of PHONES) {
           await page.setViewportSize(phone);
           await openPhone(page, screen);
@@ -249,6 +255,14 @@ async function openPhoneSettings(page: Page): Promise<void> {
     wsl_list_distros: [],
     // The desktop's terminals, as the link carries them to the phone.
     pty_sessions: terminalSessions(Date.now()),
+    // The same computer's running terminals, as the phone lists them: the
+    // desktop always answers a list, never null.
+    remote_sessions: [1, 2].map((id) => ({
+      id,
+      cols: 80,
+      rows: 24,
+      shell_pid: 40_000 + id,
+    })),
     // The browser leg's answer: no theme authority serves this page.
     theme_authority_snapshot: null,
     // The phone app's own identity, which About shows.
@@ -464,6 +478,104 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
+/**
+ * The screens the settings sheet's Close must clear, in points: what each
+ * edge of the glass gives to the status bar, the notch and the home bar.
+ * `captured` is the phone the proof shots were taken on, read off them: the
+ * notch and clock stand in a strip down its right side and nothing is taken
+ * at the top, which is where Close sat under the clock.
+ */
+const INSET_SCREENS = [
+  {
+    name: "375x667",
+    width: 375,
+    height: 667,
+    top: 20,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  },
+  {
+    name: "393x852",
+    width: 393,
+    height: 852,
+    top: 62,
+    right: 0,
+    bottom: 34,
+    left: 0,
+  },
+  {
+    name: "852x393",
+    width: 852,
+    height: 393,
+    top: 0,
+    right: 62,
+    bottom: 21,
+    left: 62,
+  },
+  {
+    name: "captured",
+    width: 466,
+    height: 678,
+    top: 0,
+    right: 84,
+    bottom: 21,
+    left: 0,
+  },
+] as const;
+
+test("phone settings sheet: Close stands clear of every inset, 44 points or more", async ({
+  page,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== "mobile-375x667",
+    "phone screens are judged at phone widths inside this one project",
+  );
+  await page.setViewportSize(INSET_SCREENS[0]);
+  await openPhoneSettings(page);
+  const close = page.locator(SHEET).getByRole("button", { name: "Close" });
+  for (const screen of INSET_SCREENS) {
+    await page.setViewportSize(screen);
+    await page.evaluate((s) => {
+      const root = document.documentElement.style;
+      root.setProperty("--safe-top", `${s.top}px`);
+      root.setProperty("--safe-right", `${s.right}px`);
+      root.setProperty("--safe-bottom", `${s.bottom}px`);
+      root.setProperty("--safe-left", `${s.left}px`);
+    }, screen);
+    await settled(page);
+    await page.screenshot({
+      path: testInfo.outputPath(`phone-settings-close-${screen.name}.png`),
+    });
+    const box = await close.boundingBox();
+    expect(box, `Close is drawn at ${screen.name}`).not.toBeNull();
+    if (box === null) return;
+    // Soft: one run names every screen Close fails on, not only the first.
+    const where = `${screen.name}: ${JSON.stringify(box)}`;
+    expect.soft(box.y, where).toBeGreaterThanOrEqual(screen.top);
+    // The sheet takes the whole screen: Close sits just below the status
+    // bar, never a second status bar's height further down with the page
+    // behind showing above the sheet.
+    expect.soft(box.y, where).toBeLessThanOrEqual(screen.top + 8);
+    expect.soft(box.x, where).toBeGreaterThanOrEqual(screen.left);
+    expect
+      .soft(box.x + box.width, where)
+      .toBeLessThanOrEqual(screen.width - screen.right);
+    expect
+      .soft(box.y + box.height, where)
+      .toBeLessThanOrEqual(screen.height - screen.bottom);
+    expect.soft(box.width, where).toBeGreaterThanOrEqual(44);
+    expect.soft(box.height, where).toBeGreaterThanOrEqual(44);
+    // What a finger presses there is Close itself, not what is drawn over it.
+    const hit = await page.evaluate(
+      ({ x, y }) =>
+        document.elementFromPoint(x, y)?.closest("button")?.textContent,
+      { x: box.x + box.width / 2, y: box.y + box.height / 2 },
+    );
+    expect.soft(hit, where).toBe("Close");
+  }
+});
+
 /** The folder the card's file is in on the desktop. */
 const MARKUP_FOLDER = "/Users/someone/project/.hylla/attachments";
 
@@ -485,7 +597,8 @@ const MARKUP_REFUSALS = {
 /**
  * The phone build's board over a link, every command answered in the page:
  * the desktop's with a card holding one picture, whose marked copy's save is
- * refused with `refusal` in the shape `attachment_save.rs` sends; the phone's
+ * refused with `refusal` in the shape `attachment_save.rs` sends, and no
+ * draft kept for it; the phone's
  * own markup commands as `mobile/src-tauri/src/markup.rs` answers, the native
  * drawing screen having kept one marked copy. A command nobody answers is recorded
  * and refused, and the caller fails on the list.
@@ -662,6 +775,12 @@ async function openPhoneMarkup(
             case "hylla_attachment_place":
             case "hylla_attachment_save":
               throw JSON.stringify(refused);
+            case "hylla_draft_get":
+              // No draft is kept for the card: `Option::None` from
+              // `hylla_fe_api::drafts::kanban_draft_get`. The sheet saves and
+              // clears none, so a save or clear reaching here fails as
+              // unanswered.
+              return null;
             case "markup_stage": {
               const head = options?.headers?.["hylla-markup"] ?? "{}";
               staged = { ...JSON.parse(head), copies: [] };

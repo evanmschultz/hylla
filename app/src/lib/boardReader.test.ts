@@ -330,6 +330,22 @@ describe("BoardReader", () => {
     notices.stop();
   });
 
+  // The board page takes the reader's state as it renders and watches once it
+  // has drawn; the notices' read() can land in between, with no one watching.
+  it("a watcher that comes after a read is told that board at once, with the mark unmoved", async () => {
+    const b = backend();
+    const reader = new BoardReader(b.client);
+    expect(reader.current.board).toBeNull();
+    await reader.read();
+
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(b.asks()).toEqual([0]);
+    expect(titles(w.last())).toEqual(["First"]);
+    w.stop();
+  });
+
   it("a failed read keeps the board, says why and counts a miss; a link drop is no miss", async () => {
     const b = backend();
     const reader = new BoardReader(b.client);

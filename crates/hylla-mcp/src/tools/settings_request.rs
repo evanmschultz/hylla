@@ -2,7 +2,7 @@
 //! and every settings change made over MCP waits for the person's yes in the
 //! app (DL-483 item 3, DL-631 item 2), on the desktop and the phone alike.
 //!
-//! A call to a settings tool ([`needs_approval`]) never reaches `settings.db`.
+//! A call to a settings tool ([`needs_approval`](crate::tools::settings_request::needs_approval)) never reaches `settings.db`.
 //! The call runs, with every check its tool makes, against a private copy of
 //! the file; what it changed there becomes a question on the board that lists
 //! every setting from and to, pushed like any question. The call returns at

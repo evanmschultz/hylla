@@ -6,7 +6,7 @@ import { entryHeadClashes } from "../e2e/entry-head";
 import { foldBarFaults } from "../e2e/fold-bars";
 import { threadBesideNewComment, typedLineFaults } from "../e2e/typed-line";
 import { workWrite, workWrites } from "../e2e/work-writes";
-import { WebDriver } from "./webdriver";
+import { type PagePoint, WebDriver } from "./webdriver";
 
 /**
  * THE BOARD ON THE REAL DESKTOP APP: a question in the bell opens its card
@@ -1016,17 +1016,8 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     mkdirSync(reports, { recursive: true });
     let n = 0;
     /** One click at a page point, by AppKit's own mouse. */
-    const click = async (at: { x: number; y: number; dpr: number }) => {
-      for (const phase of ["down", "up"]) {
-        await wd.nativeInput(path.join(reports, `click-${n++}.json`), {
-          kind: "left_mouse",
-          phase,
-          x: at.x,
-          y: at.y,
-          device_pixel_ratio: at.dpr,
-        });
-      }
-    };
+    const click = (at: PagePoint) =>
+      wd.nativeClickAt(path.join(reports, `click-${n++}.json`), at);
     /** Where the Details bar's parts are, and whether it is open. */
     const details = () =>
       wd.run<{
@@ -1192,15 +1183,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       );
       // What is under the title is the title's own press.
       expect(at.on).toBe(true);
-      for (const phase of ["down", "up"]) {
-        await wd.nativeInput(path.join(reports, `click-${n++}.json`), {
-          kind: "left_mouse",
-          phase,
-          x: at.x,
-          y: at.y,
-          device_pixel_ratio: at.dpr,
-        });
-      }
+      await wd.nativeClickAt(path.join(reports, `click-${n++}.json`), at);
     };
 
     await pressTitle("the title");

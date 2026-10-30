@@ -26,8 +26,12 @@ declare global {
   }
 }
 
-/** `mac` false stands for a desktop that is not a Mac: Ctrl and Alt, no Command. */
-function Keys({ mac = true }: { mac?: boolean }) {
+/**
+ * `mac` false stands for a desktop that is not a Mac: Ctrl and Alt, no Command.
+ * `openLate` opens the sheet a frame after the press, as a loaded phone does,
+ * so its enter animation does not exist yet when the press returns.
+ */
+function Keys({ mac = true, openLate = false }: KeysOptions) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -36,7 +40,9 @@ function Keys({ mac = true }: { mac?: boolean }) {
         size="touch"
         aria-haspopup="dialog"
         aria-expanded={open}
-        onClick={() => setOpen(true)}
+        onClick={() =>
+          openLate ? requestAnimationFrame(() => setOpen(true)) : setOpen(true)
+        }
       >
         Keys
       </Button>
@@ -60,7 +66,12 @@ function Keys({ mac = true }: { mac?: boolean }) {
   );
 }
 
-export function mountTerminalKeys(mac = true): void {
+interface KeysOptions {
+  mac?: boolean;
+  openLate?: boolean;
+}
+
+export function mountTerminalKeys(mac = true, openLate = false): void {
   window.__terminalKeys = [];
   window.__terminalKeyActions = [];
   const host = document.createElement("div");
@@ -75,7 +86,7 @@ export function mountTerminalKeys(mac = true): void {
     background: "var(--background)",
   });
   document.body.append(host);
-  createRoot(host).render(<Keys mac={mac} />);
+  createRoot(host).render(<Keys mac={mac} openLate={openLate} />);
 }
 
 /**

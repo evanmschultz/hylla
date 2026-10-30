@@ -149,7 +149,10 @@ mod tests {
     #[test]
     fn the_topic_is_the_identifier_each_build_is_made_from() {
         let read = |file: &str| -> serde_json::Value {
-            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
+            let path = std::path::Path::new(
+                &std::env::var("CARGO_MANIFEST_DIR").expect("runtime test package"),
+            )
+            .join(file);
             serde_json::from_str(&std::fs::read_to_string(&path).expect("config"))
                 .expect("json config")
         };

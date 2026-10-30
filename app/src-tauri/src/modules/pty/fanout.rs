@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use hylla_config::{Cascade, ConfigError};
 use hylla_sessions::modes::Modes;
-use hylla_sessions::ring::Ring as KeptOutput;
+use hylla_sessions::ring::{behind, Ring as KeptOutput, SizeAt};
 use tokio::sync::broadcast::{self, error::RecvError};
 
 /// Replay ring bound in bytes; absent = no fanout for new sessions.
@@ -94,6 +94,10 @@ pub struct Replay {
     pub bytes: Vec<u8>,
     /// The ring evicted output, so `bytes` is not the session's whole history.
     pub truncated: bool,
+    /// The size each part of `bytes` was drawn at, `at` counted in `bytes`.
+    /// A shell draws a wrapped line for the width it has, and a part read at
+    /// another width can erase rows it drew. Empty when no size is known.
+    pub sizes: Vec<SizeAt>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,11 +136,25 @@ impl ReplayRing {
     /// start and says older output is gone; the modes its header names are
     /// read like any other bytes, so they come through however this ring
     /// cuts them again.
-    pub fn seed(&mut self, replay: &[u8], truncated: bool) {
-        self.0.push(replay);
+    pub fn seed(&mut self, replay: &[u8], truncated: bool, sizes: &[SizeAt]) {
+        let mut done = 0;
+        for size in sizes {
+            let at = usize::try_from(size.at)
+                .unwrap_or(usize::MAX)
+                .clamp(done, replay.len());
+            self.0.push(&replay[done..at]);
+            done = at;
+            self.0.resized(size.cols, size.rows);
+        }
+        self.0.push(&replay[done..]);
         if truncated {
             self.0.mark_truncated();
         }
+    }
+
+    /// The terminal is `cols` x `rows` from the next byte pushed on.
+    pub fn resized(&mut self, cols: u16, rows: u16) {
+        self.0.resized(cols, rows);
     }
 
     /// An untruncated replay is everything written, as written. A truncated
@@ -152,16 +170,22 @@ impl ReplayRing {
             return Replay {
                 bytes: kept,
                 truncated: false,
+                sizes: self.0.sizes_from(self.0.start()),
             };
         }
         let start = clean_start(&kept);
         let mut modes = self.0.front().clone();
         modes.feed(&kept[..start]);
         let mut bytes = modes.header();
+        let sizes = behind(
+            self.0.sizes_from(self.0.start() + start as u64),
+            bytes.len(),
+        );
         bytes.extend_from_slice(&kept[start..]);
         Replay {
             bytes,
             truncated: true,
+            sizes,
         }
     }
 }
@@ -326,8 +350,13 @@ impl Fanout {
 
     /// Fills the ring from a replay before any viewer can attach; nothing is
     /// broadcast, since nobody has seen the bytes live.
-    pub fn seed(&self, replay: &[u8], truncated: bool) {
-        lock(&self.ring).replay.seed(replay, truncated);
+    pub fn seed(&self, replay: &[u8], truncated: bool, sizes: &[SizeAt]) {
+        lock(&self.ring).replay.seed(replay, truncated, sizes);
+    }
+
+    /// The terminal is `cols` x `rows` from the next byte published on.
+    pub fn resized(&self, cols: u16, rows: u16) {
+        lock(&self.ring).replay.resized(cols, rows);
     }
 
     pub fn attach(&self) -> (Replay, Subscriber) {
@@ -379,6 +408,7 @@ pub(crate) mod model {
             return Replay {
                 bytes: kept.to_vec(),
                 truncated: false,
+                sizes: Vec::new(),
             };
         }
         let line_window = std::cmp::min(1024, kept.len() / 16);
@@ -394,6 +424,7 @@ pub(crate) mod model {
         Replay {
             bytes: [modes.header(), kept[start..].to_vec()].concat(),
             truncated: true,
+            sizes: Vec::new(),
         }
     }
 
@@ -633,7 +664,8 @@ mod tests {
             replay,
             Replay {
                 bytes: b"first".to_vec(),
-                truncated: false
+                truncated: false,
+                sizes: Vec::new(),
             }
         );
         let next = runtime().block_on(sub.recv());
@@ -652,7 +684,8 @@ mod tests {
             replay,
             Replay {
                 bytes: tail,
-                truncated: true
+                truncated: true,
+                sizes: Vec::new(),
             }
         );
     }
@@ -763,12 +796,14 @@ mod tests {
             Replay {
                 bytes: bytes.to_vec(),
                 truncated: true,
+                sizes: Vec::new(),
             }
             .cut_on_alternate_screen()
         };
         let whole = Replay {
             bytes: FULLSCREEN_START.to_vec(),
             truncated: false,
+            sizes: Vec::new(),
         };
         assert_eq!(
             (
@@ -790,7 +825,7 @@ mod tests {
         let from_daemon = [FULLSCREEN_HEADER, &tail].concat();
         for cap in [4 * 1024, from_daemon.len(), 64 * 1024] {
             let mut ring = ReplayRing::new(cap);
-            ring.seed(&from_daemon, true);
+            ring.seed(&from_daemon, true, &[]);
             let replay = ring.snapshot();
             assert_eq!(
                 (replay.truncated, modes_after(&replay.bytes)),
@@ -798,6 +833,61 @@ mod tests {
                 "cap {cap}"
             );
         }
+    }
+
+    fn size(at: u64, cols: u16) -> SizeAt {
+        SizeAt { at, cols, rows: 24 }
+    }
+
+    /// The bytes after each size, before and after a cut: a part read at
+    /// another size than it was drawn at loses the rows a shell wrapped.
+    fn parts(replay: &Replay) -> Vec<(u16, Vec<u8>)> {
+        let ends = replay.sizes.iter().skip(1).map(|s| s.at as usize);
+        replay
+            .sizes
+            .iter()
+            .zip(ends.chain([replay.bytes.len()]))
+            .map(|(s, end)| (s.cols, replay.bytes[s.at as usize..end].to_vec()))
+            .collect()
+    }
+
+    /// A ring started from the daemon's replay keeps the sizes it was drawn
+    /// at, adds the sizes the app sets, and counts them past the header a cut
+    /// opens with.
+    #[test]
+    fn a_seeded_ring_replays_each_part_at_the_size_it_was_drawn_at() {
+        let mut ring = ReplayRing::new(64);
+        ring.seed(
+            b"narrow-part|wide-part|",
+            false,
+            &[size(0, 30), size(12, 90)],
+        );
+        ring.resized(50, 24);
+        ring.push(b"middle|");
+        assert_eq!(
+            parts(&ring.snapshot()),
+            [
+                (30, b"narrow-part|".to_vec()),
+                (90, b"wide-part|".to_vec()),
+                (50, b"middle|".to_vec())
+            ]
+        );
+
+        // The cut drops exactly the mode switch, which the header then puts
+        // back in front of the narrow part.
+        let mut cut = ReplayRing::new(32);
+        cut.seed(b"\x1b[?2004h-narrow\n", false, &[size(0, 30)]);
+        cut.resized(90, 24);
+        cut.push(b"wide-part-wide-part-wid\n");
+        let replay = cut.snapshot();
+        assert!(replay.truncated);
+        assert_eq!(
+            parts(&replay),
+            [
+                (30, b"\x1b[?2004h-narrow\n".to_vec()),
+                (90, b"wide-part-wide-part-wid\n".to_vec())
+            ]
+        );
     }
 
     /// Mode switches on and off at every distance from the cut, in random

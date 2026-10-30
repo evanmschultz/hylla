@@ -5,7 +5,7 @@ use super::presence;
 use super::server::Revocation;
 use super::share::{self, Holder, Live, SessionLimits};
 use crate::modules::pty::fanout::{Delivery, Replay};
-use crate::modules::pty::{remote_attach, remote_sessions};
+use crate::modules::pty::{desktop_sessions, remote_attach};
 
 const TAG_INPUT: u8 = 0x00;
 const TAG_ATTACH: u8 = 0x02;
@@ -45,10 +45,7 @@ impl Typist {
     fn viewing(id: u32, connection: u64) -> Self {
         Self {
             id,
-            me: Holder {
-                device: WS_DEVICE.to_owned(),
-                connection,
-            },
+            me: Holder::of_connection(WS_DEVICE.to_owned(), connection, None),
         }
     }
 
@@ -160,8 +157,7 @@ pub(super) async fn serve_authenticated(
         device_id,
         label,
     });
-    let phone = revocation.phone();
-    let sessions = match serde_json::to_vec(&remote_sessions(phone)) {
+    let sessions = match serde_json::to_vec(&desktop_sessions()) {
         Ok(json) => json,
         Err(e) => {
             log::error!("remote: SESSIONS did not serialize: {e}");
@@ -177,10 +173,8 @@ pub(super) async fn serve_authenticated(
         Next::Closed => return socket.finish().await,
         Next::Gone => return,
     };
-    // Another phone's terminal is refused as unknown, as it was never listed
-    // to this phone.
-    let Some(attach) = remote_attach(id).filter(|a| a.owner.viewable_by(phone)) else {
-        log::debug!("remote: ATTACH to id={id} refused, not a shared live session of this phone's");
+    let Some(attach) = remote_attach(id) else {
+        log::debug!("remote: ATTACH to id={id} refused, not a shared live session");
         return socket.close(CLOSE_UNKNOWN_SESSION).await;
     };
     let typist = Typist::viewing(id, connection);
@@ -211,7 +205,11 @@ fn held_off_notice(held: &share::Held) -> Vec<u8> {
         .chars()
         .filter(|c| !c.is_control())
         .collect();
-    format!("{CAN}\r\n\x1b[31m[hylla] {who} is typing. Your typing was not sent.\x1b[0m\r\n")
+    let did = match held.why {
+        share::HeldWhy::Typing => "is typing",
+        share::HeldWhy::Opened => "just opened this terminal",
+    };
+    format!("{CAN}\r\n\x1b[31m[hylla] {who} {did}. Your typing was not sent.\x1b[0m\r\n")
         .into_bytes()
 }
 
@@ -223,7 +221,6 @@ async fn stream(
     revocation: &mut Revocation,
 ) {
     let crate::modules::pty::RemoteAttach {
-        owner: _,
         session,
         mut size,
         replay,
@@ -546,6 +543,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn phone_and_desktop_share_one_cat_pty_through_the_sanitized_absorbing_path() {
+        let _fresh = testing::fresh();
         const ID: u32 = 4242;
         let (pty, desktop) = cat(ID);
         let server = server().await;
@@ -622,48 +620,39 @@ mod tests {
             .any(|s| s["id"] == id)
     }
 
-    /// A terminal a phone opened is listed to, and attached by, that phone
-    /// alone: another paired phone neither sees it nor reaches it.
+    /// No terminal is a phone's own (DL-645 item 1): every paired phone sees
+    /// every terminal and may attach it, and an id no terminal has is refused
+    /// as unknown.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn another_phones_own_terminal_is_neither_listed_nor_attachable() {
+    async fn every_paired_phone_lists_and_attaches_every_terminal() {
+        let _fresh = testing::fresh();
         const ID: u32 = 4343;
         let server = server().await;
-        let paired = Phone::pair(&server, "/ws").await;
-        let (key, desktop) = (paired.key.clone(), paired.desktop());
-        drop(paired);
         let (channel, _sink) = desktop_channel();
-        let pty = test_support::spawn_phone(
-            ID,
-            crate::modules::pty::PhoneKey(*key.public()),
-            CommandBuilder::new("/bin/cat"),
-            channel,
-        );
+        let pty = test_support::spawn(ID, CommandBuilder::new("/bin/cat"), channel);
 
-        let mut mine = Phone::try_resume(server.addr(), &desktop, key, "/ws")
-            .await
-            .expect("the enrolled phone resumes");
-        let mine_sessions = serde_json::from_slice::<serde_json::Value>(
-            &next_binary(&mut mine).await.expect("SESSIONS")[1..],
-        )
-        .expect("SESSIONS json");
-        let (mut other, other_sessions) = authed(&server).await;
-
-        let other_attach = attach(&mut other, ID).await;
-        let mine_attach = attach(&mut mine, ID).await;
+        let (mut first, first_sessions) = authed(&server).await;
+        let (mut second, second_sessions) = authed(&server).await;
+        let (mut third, _) = authed(&server).await;
+        let first_attach = attach(&mut first, ID).await;
+        let second_attach = attach(&mut second, ID).await;
+        let unknown = attach(&mut third, ID + 1).await;
 
         assert_eq!(
             (
-                listed(&mine_sessions, ID),
-                listed(&other_sessions, ID),
-                other_attach,
-                mine_attach,
+                listed(&first_sessions, ID),
+                listed(&second_sessions, ID),
+                first_attach,
+                second_attach,
+                unknown,
                 pty.alive(),
             ),
             (
                 true,
-                false,
-                Err((4004, "unknown_session".to_owned())),
+                true,
                 Ok(()),
+                Ok(()),
+                Err((4004, "unknown_session".to_owned())),
                 true
             ),
         );
@@ -671,6 +660,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn declared_session_limits_govern_the_live_phone_path() {
+        let _fresh = testing::fresh();
         const ID: u32 = 4444;
         let (pty, desktop) = cat(ID);
         let server = server_with(&[
@@ -713,6 +703,7 @@ mod tests {
     /// for a line written after the phone attached.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_phone_reads_what_the_production_pty_reader_filtered() {
+        let _fresh = testing::fresh();
         const ID: u32 = 4545;
         let dir = tempfile::tempdir().expect("tempdir");
         let ready = dir.path().join("ready");
@@ -754,6 +745,7 @@ mod tests {
     /// wait out the first's burst rather than being refused, and land after.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_second_ws_viewer_attaches_and_its_input_waits_out_the_first() {
+        let _fresh = testing::fresh();
         const ID: u32 = 4343;
         let (pty, desktop) = cat(ID);
         let server = server_with(&[("HYLLA_REMOTE_TERMINAL__TYPING_HOLD_MS", "150")]).await;
@@ -813,6 +805,7 @@ mod tests {
     /// waits and its keystrokes land in the order they were typed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_held_off_ws_burst_keeps_seeing_output_and_lands_in_order() {
+        let _fresh = testing::fresh();
         const ID: u32 = 4747;
         let (pty, desktop) = cat(ID);
         let server = server_with(&[
@@ -891,6 +884,7 @@ mod tests {
     /// dot at all, and `/rpc` alone joining is exactly that hole.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_ws_viewer_is_on_the_link_for_as_long_as_it_is_served() {
+        let _fresh = testing::fresh();
         let server = server().await;
         assert_eq!(presence_settles(0).await, Vec::new(), "nothing before");
 
@@ -927,10 +921,35 @@ mod tests {
         );
     }
 
+    /// The notice says what the holder did: an opener's hold is no typing.
+    #[test]
+    fn a_held_off_notice_says_typing_only_when_someone_typed() {
+        let held = |why| super::share::Held {
+            id: 1,
+            holder: super::share::Holder {
+                device: "iPad".to_owned(),
+                connection: 4,
+                key: "phone-1".to_owned(),
+            },
+            retry_after: Duration::from_millis(100),
+            why,
+        };
+        let said = |why| String::from_utf8(super::held_off_notice(&held(why))).expect("utf-8");
+        assert_eq!(
+            (
+                said(super::share::HeldWhy::Typing).contains("iPad is typing."),
+                said(super::share::HeldWhy::Opened).contains("iPad just opened this terminal."),
+                said(super::share::HeldWhy::Opened).contains("is typing"),
+            ),
+            (true, true, false),
+        );
+    }
+
     /// A pause leaves enrolment standing; told `rejected`, the phone reports
     /// itself unpaired and its user pairs again for nothing.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn pausing_closes_the_viewer_as_paused_and_never_as_revoked() {
+        let _fresh = testing::fresh();
         const ID: u32 = 4848;
         let (pty, _desktop) = cat(ID);
         let server = server().await;
@@ -949,6 +968,7 @@ mod tests {
     /// is told on its own screen; the terminal is never ended under it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_viewer_held_past_the_wait_limit_is_told_and_stays_live() {
+        let _fresh = testing::fresh();
         const ID: u32 = 5050;
         let (pty, desktop) = cat(ID);
         let server = server_with(&[
@@ -961,7 +981,7 @@ mod tests {
         let (mut tx, phone, reader) = collect_output(ws);
         // The desktop's own keystroke holds the viewer off for longer than
         // the declared wait.
-        super::share::typed_locally(ID);
+        super::share::typed_locally(ID).expect("the desktop types");
 
         tx.send(input(b"held-x\n")).await.expect("the viewer types");
         wait_for(
@@ -994,6 +1014,7 @@ mod tests {
     /// desktop's typing nor takes the terminal from it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_ws_viewers_wheel_step_lands_at_once_and_takes_nothing() {
+        let _fresh = testing::fresh();
         const ID: u32 = 5151;
         let (pty, desktop) = cat(ID);
         let server = server_with(&[
@@ -1005,7 +1026,7 @@ mod tests {
         attach(&mut ws, ID).await.expect("the viewer attaches");
         let (mut tx, _phone, reader) = collect_output(ws);
         // The desktop is mid-burst for the next 30 s.
-        super::share::typed_locally(ID);
+        super::share::typed_locally(ID).expect("the desktop types");
 
         tx.send(input(b"\x1b[<64;7;3M"))
             .await
@@ -1136,6 +1157,7 @@ mod tests {
     /// is made to draw its whole screen again, at the size it has.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_ws_viewer_attaching_to_a_cut_full_screen_program_gets_a_repaint() {
+        let _fresh = testing::fresh();
         const ID: u32 = 5161;
         let (channel, desktop) = desktop_channel();
         let pty = test_support::resize_listener(ID, test_support::Flood::AtStart, channel);
@@ -1172,6 +1194,7 @@ mod tests {
     /// so nothing was redrawn before it fell behind.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_ws_viewer_resynced_to_a_cut_full_screen_program_gets_a_repaint() {
+        let _fresh = testing::fresh();
         const ID: u32 = 5162;
         let (channel, desktop) = desktop_channel();
         let pty = test_support::resize_listener(ID, test_support::Flood::Never, channel);
@@ -1216,6 +1239,7 @@ mod tests {
     /// never told of the passing taller size.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_key_typed_while_a_repaint_holds_the_terminal_lands_without_waiting_for_it() {
+        let _fresh = testing::fresh();
         const ID: u32 = 5163;
         let (channel, desktop) = desktop_channel();
         let pty = test_support::resize_listener(ID, test_support::Flood::AtStart, channel);
@@ -1264,6 +1288,7 @@ mod tests {
     /// a named close rather than keystrokes quietly going missing.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_held_off_viewer_past_the_declared_queue_is_closed_by_name() {
+        let _fresh = testing::fresh();
         const ID: u32 = 4949;
         let (pty, _desktop) = cat(ID);
         let server = server_with(&[
@@ -1279,7 +1304,7 @@ mod tests {
         attach(&mut second, ID).await.expect("the second attaches");
         // The desktop's own keystroke holds every viewer off for 30 s, so the
         // second viewer's input can only pile up.
-        super::share::typed_locally(ID);
+        super::share::typed_locally(ID).expect("the desktop types");
 
         // Two fill the declared queue; the third is the one with nowhere to go.
         for _ in 0..3 {

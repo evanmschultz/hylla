@@ -247,4 +247,103 @@ describe("useSpacePersistence", () => {
     });
     expect(JSON.stringify([...file.values()])).not.toContain("desktop 1");
   });
+
+  /**
+   * DL-660 item 3: the phone reopens to what it showed last. iOS ends an app
+   * in the background with no word to the page, so a view saved only after a
+   * wait is lost to a kill inside it, and the phone reopens on the board.
+   */
+  it("the phone writes the view it moves to into its file at once", async () => {
+    vi.resetModules();
+    vi.stubEnv("MODE", "mobile");
+    const phoneFile = new Map<string, unknown>();
+    /** In order: each key set, and `save` for each write to the file. */
+    const writes: string[] = [];
+    const files = new Map<number, string>();
+    mockIPC(
+      (cmd, raw) => {
+        const args = (raw ?? {}) as Record<string, unknown>;
+        switch (cmd) {
+          case "plugin:store|load": {
+            const rid = files.size + 1;
+            files.set(rid, args.path as string);
+            return rid;
+          }
+          case "plugin:store|get_store":
+            return null;
+          case "plugin:store|entries":
+            return [];
+          case "plugin:store|set":
+            if (files.get(args.rid as number) === "hylla-spaces.json") {
+              writes.push(args.key as string);
+              phoneFile.set(args.key as string, args.value);
+            }
+            return null;
+          case "plugin:store|save":
+            if (files.get(args.rid as number) === "hylla-spaces.json") {
+              writes.push("save");
+            }
+            return null;
+          case "plugin:store|clear":
+            return null;
+          default:
+            throw `the test's phone has no ${cmd}`;
+        }
+      },
+      { shouldMockEvents: true },
+    );
+    try {
+      const fresh = await import("./useSpacePersistence");
+      const board = {
+        id: 1,
+        kind: "kanban",
+        spaceId: "s1",
+        title: "Board",
+      } as Tab;
+      const leafId = idleLeaf();
+      const terminal = {
+        id: 2,
+        kind: "terminal",
+        spaceId: "s1",
+        title: "desktop 4",
+        paneTree: { kind: "leaf", id: leafId },
+        activeLeafId: leafId,
+        remote: { connection: {} as never, sessionId: 4, shellPid: 404 },
+      } as Tab;
+      const tabs = [board, terminal];
+      const { rerender } = renderHook(
+        ({ activeId }: { activeId: number }) =>
+          fresh.useSpacePersistence({
+            tabs,
+            activeId,
+            activeSpaceId: "s1",
+            enabled: true,
+          }),
+        { initialProps: { activeId: 1 } },
+      );
+      await waitFor(
+        () =>
+          expect(phoneFile.get("state:s1")).toMatchObject({
+            activeTabIndex: 0,
+          }),
+        { timeout: 5_000 },
+      );
+      writes.length = 0;
+
+      // The reader opens the terminal; the page is ended a moment later.
+      rerender({ activeId: 2 });
+      await waitFor(
+        () => {
+          expect(phoneFile.get("state:s1")).toMatchObject({
+            activeTabIndex: 1,
+          });
+          expect(writes).toEqual(["state:s1", "save"]);
+        },
+        { timeout: 1_000 },
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
 });

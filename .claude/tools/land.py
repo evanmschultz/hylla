@@ -85,6 +85,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -101,8 +102,9 @@ import lanegraph  # noqa: E402
 import lanetest  # noqa: E402
 import worktrees  # noqa: E402
 
-REPO = worktrees.main_checkout(Path(__file__).resolve().parents[2])
-LANES = REPO.parent / "lanes"
+# The main checkout as git records it, so a lane's copy of this tool lands through main.
+REPO = Path(worktrees.primary_checkout(Path(__file__).resolve().parents[2]))
+LANES = Path(worktrees.lanes_root(str(REPO)))
 SUBJECT_MAX = 72
 TYPES = ("feat", "fix", "refactor", "chore", "docs", "test", "ci", "style", "perf")
 
@@ -239,7 +241,7 @@ def _ancestry() -> set[int]:
     pids, pid = set(), os.getpid()
     while pid > 1 and pid not in pids:
         pids.add(pid)
-        parent = run(["ps", "-o", "ppid=", "-p", str(pid)], Path("/")).stdout.strip()
+        parent = run([lanetest.PS, "-o", "ppid=", "-p", str(pid)], Path("/")).stdout.strip()
         if not parent.isdigit():
             break
         pid = int(parent)
@@ -343,6 +345,10 @@ def _under(path: str, lane: Path) -> bool:
                for root in {str(lane), os.path.realpath(lane)})
 
 
+# A whole-system listing; reap's own snapshot of every open file has the same bound.
+LISTING_TIMEOUT_S = 600
+
+
 def lane_processes(lane: Path) -> tuple[list[int], list[int]]:
     """(writers, parked): pids that can write into `lane`, and pids whose only tie to it is a
     working directory there. This process and its ancestors are neither.
@@ -350,20 +356,25 @@ def lane_processes(lane: Path) -> tuple[list[int], list[int]]:
     A writer holds a file under the lane open for writing, or is a graphify run whose cwd is in
     the lane or whose command line names it: graphify's post-commit rebuild runs detached, writes
     by ABSOLUTE path, and between two writes holds nothing open. One `lsof` listing of every open
-    file, and one `ps` listing; a listing that cannot run is a refusal, never "no writers".
+    file, and one `ps` listing; a listing that cannot run, or is not lsof's
+    (`lanetest.listing_failure`), is a refusal, never "no writers": read as none, a reap
+    deregisters a lane something still writes into.
     """
     mine = _ancestry()
+    files, why = lanetest.lsof_run([lanetest.LSOF, "-n", "-P", "-w", "-Fpfan"],
+                                   timeout=LISTING_TIMEOUT_S)
+    why = why or lanetest.listing_failure(files, "an")
+    if why:
+        raise Refusal(f"cannot list the processes working in {lane}: {lanetest.LSOF}: {why}")
     try:
-        files = run(["lsof", "-n", "-P", "-w", "-Fpfan"], Path("/"))
-        procs = run(["ps", "-axo", "pid=,command="], Path("/"))
+        procs = run([lanetest.PS, "-axo", "pid=,command="], Path("/"))
     except OSError as e:
         raise Refusal(f"cannot list the processes working in {lane}: {e}") from e
-    if not files.stdout or procs.returncode != 0:
-        raise Refusal(f"cannot list the processes working in {lane}: lsof exit "
-                      f"{files.returncode}, ps exit {procs.returncode}")
+    if procs.returncode != 0:
+        raise Refusal(f"cannot list the processes working in {lane}: ps exit {procs.returncode}")
     writers, cwd = set(), set()
     pid, fd, mode = None, "", ""
-    for line in files.stdout.splitlines():
+    for line in lanetest.lsof_lines(files.stdout):
         tag, value = line[:1], line[1:]
         if tag == "p":
             pid, fd, mode = int(value), "", ""
@@ -609,6 +620,8 @@ def reap(lane: Path, branch: str, prefix: str | None = None, tip: str | None = N
     job = lane.name[len(PREFIX):]
     if rc := forget_disposition(job):
         return rc
+    if rc := reap_derived_data():
+        return rc
     root = scratch_root()
     if root is None:
         return 1
@@ -617,6 +630,60 @@ def reap(lane: Path, branch: str, prefix: str | None = None, tip: str | None = N
         # Hylla lane's.
         return clean_build_dirs(job, root, prefix)
     return clean_build_dirs(job, root) or release_test_runtime(job, root)
+
+
+# Run last, after every other step of a Hylla lane's land, reap or discard, once its branch is
+# gone: the gate payloads and stamps no ref or worktree reaches any more go with it (`gate-run
+# prune`, xtask/src/gate_run.rs). A suite on a toy repository, which has no xtask, swaps in a
+# stand-in and runs it outside the queue.
+GATE_PRUNE = ["cargo", "xtask", "gate-run", "prune"]
+# It builds xtask, so it waits its turn in the heavy-run queue like every build, in main.
+PRUNE_QUEUE = [sys.executable, "-B", str(Path(__file__).with_name("lanes.py")), "run", "--main",
+               "gate-prune", "--"]
+# Main's standing gate dir (`STANDING` in reap.py): the xtask the gate itself builds there.
+GATE_PRUNE_TARGET = "hylla-gate"
+
+
+def prune_gate_records() -> int:
+    """Loud on failure, with the command to re-run by hand: nothing after it depends on it, and
+    the land, reap or discard before it has already happened."""
+    root = scratch_root()
+    if root is None:
+        print("FAILED at prune gate records: no scratch root; re-run by hand from the main "
+              f"checkout: {' '.join(PRUNE_QUEUE + GATE_PRUNE)}", file=sys.stderr)
+        return 1
+    target = str(root / GATE_PRUNE_TARGET)
+    path = f"{Path.home() / '.cargo' / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}"
+    env = {**os.environ, "CARGO_TARGET_DIR": target, "PATH": path}
+    argv = PRUNE_QUEUE + GATE_PRUNE
+    by_hand = (f"re-run by hand: cd {shlex.quote(str(REPO))} && CARGO_TARGET_DIR="
+               f"{shlex.quote(target)} PATH=\"$HOME/.cargo/bin:$PATH\" "
+               f"{' '.join(shlex.quote(a) for a in argv)}")
+    try:
+        done = run(argv, REPO, env)
+    except OSError as e:
+        print(f"FAILED at prune gate records: could not run: {e}; {by_hand}", file=sys.stderr)
+        return 1
+    if done.stdout.strip():
+        print(done.stdout.strip())
+    if done.returncode:
+        print(f"FAILED at prune gate records: exited {done.returncode}: {done.stderr.strip()}; "
+              f"{by_hand}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def reap_derived_data() -> int:
+    """Xcode's DerivedData of every lane that is gone, this one included: a lane's iOS build leaves
+    one there, outside every build dir this reap cleans."""
+    try:
+        report = reaptool.reap_derived_data(str(LANES))
+    except (reaptool.ReapError, OSError) as e:
+        print(f"FAILED at reap DerivedData: {e}", file=sys.stderr)
+        return 1
+    for path, why in report["deleted"]:
+        print(f"ok removed DerivedData {path}: {why}")
+    return 0
 
 
 ARCHIVE_PREFIX = "archive/"
@@ -665,7 +732,7 @@ def discard(job: str, lane: Path, branch: str) -> int:
         return rc
     print(f"discarded {branch} (unmerged, tip {tip[:12]}); tag {tag} keeps it: recover with "
           f"`git branch {branch} {tag}`")
-    return 0
+    return prune_gate_records()
 
 
 def scratch_root() -> Path | None:
@@ -677,12 +744,13 @@ def scratch_root() -> Path | None:
 
 
 def release_test_runtime(job: str, root: Path) -> int:
-    """Stop what `lanes.py app|sim` launched for the lane, then delete its test data dir."""
+    """Stop what `lanes.py app|sim` launched for the lane and what its ended runs left, then
+    delete its test data dir."""
     if not lanetest.valid_job(job):
         # lanes.py never mints a test runtime for such a name, so there is nothing of it to stop.
         return 0
     try:
-        report = lanetest.release(job, str(root))
+        report = lanetest.release(job, str(root), leftovers=True)
     except (reaptool.ReapError, lanetest.LaneTestError, OSError) as e:
         print(f"FAILED at release test runtime: {e}", file=sys.stderr)
         return 1
@@ -764,6 +832,122 @@ ROLLUP_CHECK = "ci-result"
 GATE_STAMP_DIR = "hylla-gate-stamps"
 # Bounds each single gh call inside the wait, so one hung call cannot outlive --timeout.
 GH_CALL_S = 120.0
+# With no stamp for the tree, a fix commit lands on a gate-run chain instead (DL ruling on card
+# 6804537e): `gate-run accept` proves the chain covers the plan, with e2e, on the exact head.
+GATE_ACCEPT = ["cargo", "xtask", "gate-run", "accept"]
+# It builds xtask, so it waits its turn in the heavy-run queue like every build, in main.
+ACCEPT_QUEUE = [sys.executable, "-B", str(Path(__file__).with_name("lanes.py")), "run", "--main",
+                "gate-accept", "--"]
+GATE_ACCEPT_TARGET = "hylla-gate"
+# The heavy tiers a chain must cover: the stamp path holds a PASS to `e2e-full` too.
+ACCEPT_HEAVY = "e2e"
+ACCEPT_PASS = "GATE_RUN_ACCEPT: PASS"
+PAYLOAD_DIGEST = re.compile(r"[0-9a-f]{64}")
+# `--e2e-waiver <card>` names the board card where the developer ruled that the pull request's
+# hosted e2e stands in for the local full run. A key is checked by shape only: the ruling lives on
+# the board, and the waiver's job is to make the exception loud and traceable, not to judge it.
+CARD_KEY = re.compile(r"[a-z0-9-]+")
+# A waived stamp still has to cover every tier the light plan runs. The record holds no plan, so
+# the plan comes from the map itself, every selected tier included whatever the stamps say.
+GATE_PLAN = ["cargo", "xtask", "gate-plan", "--shell", "--no-stamps"]
+PLAN_QUEUE = [sys.executable, "-B", str(Path(__file__).with_name("lanes.py")), "run", "--main",
+              "gate-plan", "--"]
+PLAN_RUN = re.compile(r"GATE_RUN_([a-z0-9_]+)=([01])")
+PLAN_DONE = "GATE_PLAN_DONE=1"
+PLAN_SCOPE = "GATE_STAMP_SCOPE="
+
+
+def card_key_problem(key: str) -> str | None:
+    """Why `key` is not a board card key, or None."""
+    if not CARD_KEY.fullmatch(key):
+        return (f"--e2e-waiver {key!r} is not a board card key (lowercase letters, digits and "
+                "hyphens): name the card that holds the developer's ruling")
+    return None
+
+
+def scope_key(scope: object) -> dict | None:
+    """The part of a gate scope that decides whether a PASS tested the plan's tiers. The
+    environment is left out, as `gate-run` leaves it out of a tier's definition (it is a part of
+    its own there); every other field, the merge-base and the test arguments included, must agree."""
+    if not isinstance(scope, dict):
+        return None
+    return {k: v for k, v in scope.items() if k != "environment"}
+
+
+def light_plan_refusal(sha: str, on_head: list[dict], base_ref: str) -> str | None:
+    """Refuse unless the PASSes recorded on `sha` hold every tier the light plan for its tree
+    against `base_ref` runs, counting only a PASS run on that plan's own scope: a pass from a
+    narrower base tested fewer packages under the same tier names. The light plan leaves e2e to
+    the pull request's CI, which is exactly what an e2e waiver allows, so only e2e goes unproved
+    here."""
+    root = scratch_root()
+    if root is None:
+        return "no scratch root is declared, so `gate-plan` has no build dir to run in"
+    path = f"{Path.home() / '.cargo' / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}"
+    env = {**os.environ, "CARGO_TARGET_DIR": str(root / GATE_ACCEPT_TARGET), "PATH": path}
+    argv = PLAN_QUEUE + GATE_PLAN + ["--base", base_ref]
+    try:
+        done = run(argv, REPO, env)
+    except OSError as e:
+        return f"`{' '.join(argv)}` could not run: {e}"
+    if done.returncode != 0 or PLAN_DONE not in done.stdout.splitlines():
+        return (f"`{' '.join(argv)}` gave no whole plan (exit {done.returncode}): "
+                f"{(done.stderr or done.stdout).strip()[-600:]}")
+    lines = done.stdout.splitlines()
+    scopes = [line[len(PLAN_SCOPE):] for line in lines if line.startswith(PLAN_SCOPE)]
+    if len(scopes) != 1:
+        return (f"`{' '.join(argv)}` printed {len(scopes) or 'no'} GATE_STAMP_SCOPE line(s), "
+                "not one, so no PASS can be matched to the plan's scope")
+    try:
+        words = shlex.split(scopes[0])
+        planned = scope_key(json.loads(words[0])) if len(words) == 1 else None
+    except ValueError:
+        planned = None
+    if planned is None:
+        return f"`{' '.join(argv)}` printed a GATE_STAMP_SCOPE that is not one JSON object"
+    recorded = {t for p in on_head if scope_key(p.get("scope")) == planned
+                and isinstance(p.get("tiers"), list) for t in p["tiers"] if isinstance(t, str)}
+    runs = [m.group(1).replace("_", "-") for line in lines
+            if (m := PLAN_RUN.fullmatch(line.strip())) and m.group(2) == "1"]
+    missing = [t for t in runs if t not in recorded]
+    if missing:
+        return (f"the gate's PASS on {sha[:12]} lacks {', '.join(missing)}, which the plan "
+                f"against {base_ref} runs; only a PASS on that plan's scope (GATE_STAMP_SCOPE, "
+                "environment aside) counts, and an e2e waiver waives only e2e")
+    return None
+
+
+def chain_refusal(sha: str, digest: str, base_ref: str,
+                  e2e_waiver: str | None = None) -> str | None:
+    """Refuse unless `gate-run accept` proves the chain ending at payload `digest` covers the
+    plan for `sha`'s tree against `base_ref`, heavy e2e included, with `sha` itself as the run's
+    head. Only its PASS line with exit 0 lands. Under an e2e waiver the plan is the light one:
+    every tier but the heavy e2e."""
+    if not PAYLOAD_DIGEST.fullmatch(digest):
+        return (f"--gate-run {digest!r} is not a gate-run payload digest (the GATE_RUN= line "
+                "`cargo xtask gate-run record` printed)")
+    root = scratch_root()
+    if root is None:
+        return "no scratch root is declared, so `gate-run accept` has no build dir to run in"
+    target = str(root / GATE_ACCEPT_TARGET)
+    path = f"{Path.home() / '.cargo' / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}"
+    env = {**os.environ, "CARGO_TARGET_DIR": target, "PATH": path}
+    heavy = [] if e2e_waiver is not None else ["--heavy", ACCEPT_HEAVY]
+    argv = ACCEPT_QUEUE + GATE_ACCEPT + ["--run", digest, "--base", base_ref,
+                                         *heavy, "--head", sha]
+    try:
+        done = run(argv, REPO, env)
+    except OSError as e:
+        return f"`{' '.join(argv)}` could not run: {e}"
+    said = (done.stderr or done.stdout).strip()
+    if done.returncode != 0:
+        return (f"`gate-run accept` refused the chain ending at {digest[:12]}: exited "
+                f"{done.returncode}: {said}")
+    if ACCEPT_PASS not in done.stdout.splitlines():
+        return (f"`gate-run accept` printed no {ACCEPT_PASS} for the chain ending at "
+                f"{digest[:12]}: {said}")
+    print(done.stdout.strip())
+    return None
 
 
 class StepFailed(RuntimeError):
@@ -783,12 +967,15 @@ def step(name: str, cmd: list[str], cwd: Path, env: dict | None = None,
     return done
 
 
-def gate_pass_refusal(sha: str) -> str | None:
-    """Why `sha` may not be sent, or None when the §2.1 gate recorded a PASS on exactly it.
+def gate_pass_refusal(sha: str, base_ref: str | None = None,
+                      e2e_waiver: str | None = None) -> str | None:
+    """Refuse unless the exact commit has a gate PASS that includes full local e2e evidence.
 
-    The gate records each PASS against the clean tree it ran on, naming the commit (DL-676 item 4,
-    xtask/src/gate_stamp.rs). A PASS on another commit with the same tree is not this commit's:
-    DL-675 item 4 asks for the gate on what is sent."""
+    A matching tree alone cannot prove that the commit being sent passed the local matrix.
+    Legacy records lack the scope needed to trust their tier names. Under an e2e waiver the
+    full e2e evidence is not asked for, but the PASSes on the exact commit must still hold every
+    tier the light plan against `base_ref` runs.
+    """
     tree = run(["git", "rev-parse", f"{sha}^{{tree}}"], REPO)
     common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], REPO)
     if tree.returncode or common.returncode:
@@ -804,13 +991,80 @@ def gate_pass_refusal(sha: str) -> str | None:
     except (OSError, ValueError) as e:
         return f"the gate record {path} cannot be read ({e}); {how}"
     passes = doc.get("passes") if isinstance(doc, dict) else None
-    if doc.get("tree") != tree.stdout.strip() or not isinstance(passes, list):
+    if not isinstance(doc, dict) or doc.get("schema") != 2 or \
+            doc.get("tree") != tree.stdout.strip() or not isinstance(passes, list):
         return f"the gate record {path} is not a record of tree {tree.stdout.strip()}; {how}"
     heads = [p.get("head") for p in passes if isinstance(p, dict)]
     if sha not in heads:
         seen = ", ".join(sorted({str(h)[:12] for h in heads})) or "none"
         return (f"the gate passed this tree on {seen}, never on {sha[:12]} itself; {how}")
+    if e2e_waiver is not None:
+        on_head = [p for p in passes if isinstance(p, dict) and p.get("head") == sha]
+        if base_ref is None:
+            return "an e2e waiver needs the base the plan compares against"
+        return light_plan_refusal(sha, on_head, base_ref)
+    if not any(isinstance(p, dict) and p.get("head") == sha
+               and isinstance(p.get("tiers"), list) and "e2e-full" in p["tiers"]
+               for p in passes):
+        return (f"no e2e-full PASS is recorded on {sha[:12]}; run the full local gate with "
+                f"GATE_HEAVY=e2e until GATE_RESULT: PASS before opening a pull request")
     return None
+
+
+def gate_flakes(sha: str) -> list[str]:
+    """The load flakes the gate re-ran alone and passed on exactly `sha` (DL-600), in order.
+
+    Read from the same record `gate_pass_refusal` accepted. A record that names a flake list it
+    cannot read raises, so a pull request never claims "no flakes" over a list it could not see."""
+    tree = run(["git", "rev-parse", f"{sha}^{{tree}}"], REPO)
+    common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], REPO)
+    if tree.returncode or common.returncode:
+        raise StepFailed(f"FAILED at read the gate's flakes: cannot read {sha[:12]}'s tree")
+    path = Path(common.stdout.strip()) / GATE_STAMP_DIR / f"{tree.stdout.strip()}.json"
+    try:
+        doc = json.loads(path.read_text())
+    except (OSError, ValueError) as e:
+        raise StepFailed(f"FAILED at read the gate's flakes: {path} cannot be read ({e})") from e
+    if not isinstance(doc, dict):
+        raise StepFailed(f"FAILED at read the gate's flakes: {path} is not a gate record")
+    out: list[str] = []
+    for p in doc.get("passes", []):
+        if not isinstance(p, dict) or p.get("head") != sha:
+            continue
+        flakes = p.get("flakes", [])
+        if not isinstance(flakes, list) or not all(isinstance(f, str) for f in flakes):
+            raise StepFailed(f"FAILED at read the gate's flakes: {path} holds a `flakes` that is "
+                             f"not a list of test ids: {flakes!r}")
+        out.extend(f for f in flakes if f not in out)
+    return out
+
+
+def waiver_line(card: str) -> str:
+    return (f"WAIVED: local e2e, by {card}. The pull request's hosted e2e job stands in for the "
+            "local full e2e run, and must be green before this merges.")
+
+
+def pr_body(subjects: list[str], flakes: list[str], chain: str | None = None,
+            e2e_waiver: str | None = None) -> str:
+    """The pull request's body: the landings, then every load flake the gate re-ran (DL-600).
+    A landing on a gate-run chain names the chain's last payload, never "the local gate", and
+    says where its re-runs are recorded. A waived local e2e run is named first, so no reader
+    takes the request for a full local pass."""
+    if e2e_waiver is not None:
+        return f"{waiver_line(e2e_waiver)}\n\n{pr_body(subjects, flakes, chain)}"
+    if chain is None:
+        head = "Landed on local main and checked by the local gate:"
+    else:
+        head = (f"Landed on local main and checked by a gate-run chain ending at payload "
+                f"`{chain}` (`cargo xtask gate-run accept`): the tiers the fix touched or that "
+                "failed before re-ran, the rest kept from the chain's earlier runs. The load "
+                "flakes they re-ran are in the chain's payloads:")
+    body = f"{head}\n\n" + "\n".join(f"- {s}" for s in subjects)
+    if flakes:
+        body += (f"\n\nThe gate re-ran {len(flakes)} load flake(s) alone, twice each, and both "
+                 "re-runs passed (DL-600). Each needs a card and a fix, never a raised timeout:"
+                 "\n\n" + "\n".join(f"- `{f}`" for f in flakes))
+    return body
 
 
 def _gh_json(name: str, cmd: list[str], deadline: float, ok: tuple[int, ...] = (0,)):
@@ -964,7 +1218,8 @@ def confirm_merged(url: str) -> None:
                          f"MERGED, after `gh pr merge`; {queue}; local main was left as it was")
 
 
-def pr_land(remote: str, base: str, timeout: float, interval: int) -> int:
+def pr_land(remote: str, base: str, timeout: float, interval: int,
+            gate_run: str | None = None, e2e_waiver: str | None = None) -> int:
     """Land local `base` on the remote through ONE pull request: push a batch branch at local
     `base`'s tip, open the request, wait for its required checks, merge it at exactly that tip,
     fast-forward local `base` to the remote's and delete the batch branch.
@@ -974,18 +1229,32 @@ def pr_land(remote: str, base: str, timeout: float, interval: int) -> int:
     and request stay for a re-run, which finds and reuses them.
     """
     try:
-        return _pr_land(remote, base, timeout, interval)
+        return _pr_land(remote, base, timeout, interval, gate_run, e2e_waiver)
     except StepFailed as e:
         print(str(e), file=sys.stderr)
         return 1
 
 
-def _pr_land(remote: str, base: str, timeout: float, interval: int) -> int:
+def _pr_land(remote: str, base: str, timeout: float, interval: int,
+             gate_run: str | None, e2e_waiver: str | None = None) -> int:
+    if e2e_waiver is not None and (bad := card_key_problem(e2e_waiver)):
+        print(f"REFUSE: {bad}", file=sys.stderr)
+        return 1
     head = step("read the checked-out branch", ["git", "symbolic-ref", "--short", "HEAD"],
                 REPO).stdout.strip()
     if head != base:
         raise StepFailed(f"FAILED at read the checked-out branch: {REPO} is on {head!r}, not "
                          f"{base!r}; the pull request carries local {base}")
+    if e2e_waiver is not None:
+        # The light plan that checks a waived stamp is computed from the working tree, so a
+        # change not in the commit would make it judge bytes the pull request does not carry.
+        dirty = step("read the working tree", ["git", "status", "--porcelain"], REPO).stdout
+        if dirty.strip():
+            shown = "; ".join(dirty.splitlines()[:5])
+            print(f"REFUSE: under an e2e waiver the working tree is not clean ({shown}); the "
+                  "plan the waiver checks against reads the working tree, not the commit, so "
+                  "commit or remove the changes first", file=sys.stderr)
+            return 1
     step(f"fetch {remote}/{base}", ["git", "fetch", "--quiet", remote, base], REPO)
     upstream = f"refs/remotes/{remote}/{base}"
     sha = step(f"read local {base}", ["git", "rev-parse", "--verify", f"refs/heads/{base}"],
@@ -1002,10 +1271,26 @@ def _pr_land(remote: str, base: str, timeout: float, interval: int) -> int:
         print(f"REFUSE: local {base} holds nothing {remote}/{base} lacks; no pull request to "
               "open", file=sys.stderr)
         return 1
-    if why := gate_pass_refusal(sha):
-        print(f"REFUSE: {why}", file=sys.stderr)
-        return 1
-    print(f"ok the gate passed {sha[:12]}")
+    chain = None
+    if why := gate_pass_refusal(sha, f"{remote}/{base}", e2e_waiver):
+        if gate_run is None:
+            print(f"REFUSE: {why}; or, after a fix, land on a gate-run chain with --gate-run "
+                  "<digest> (the GATE_RUN= line `cargo xtask gate-run record` printed)",
+                  file=sys.stderr)
+            return 1
+        if refused := chain_refusal(sha, gate_run, f"{remote}/{base}", e2e_waiver):
+            print(f"REFUSE: {refused}", file=sys.stderr)
+            return 1
+        chain = gate_run
+    flakes = gate_flakes(sha) if chain is None else []
+    if chain is None:
+        print(f"ok the gate passed {sha[:12]}"
+              + (f" ({len(flakes)} flakes re-run: {', '.join(flakes)})" if flakes else ""))
+    else:
+        print(f"ok the gate-run chain ending at {chain[:12]} covers {sha[:12]}")
+    if e2e_waiver is not None:
+        print(f"WAIVED: local e2e, by {e2e_waiver}; the pull request's hosted e2e must pass "
+              "before it merges")
     subjects = step("list the batch", ["git", "log", "--first-parent", "--format=%s",
                                        f"{upstream}..{sha}"], REPO).stdout.splitlines()
     batch = f"{PR_BRANCH_PREFIX}{sha[:12]}"
@@ -1026,11 +1311,16 @@ def _pr_land(remote: str, base: str, timeout: float, interval: int) -> int:
     if found:
         url = found[0]
         print(f"ok reuse the open pull request {url}")
+        if e2e_waiver is not None:
+            # The reused request's body was written by an earlier run, so the waiver is said on
+            # it as a comment, before its checks are waited on and it merges.
+            step("say the waiver on the reused pull request",
+                 ["gh", "pr", "comment", url, "--body", waiver_line(e2e_waiver)], REPO)
+            print(f"ok comment the waiver on {url}")
     else:
         title = (subjects[0] if len(subjects) == 1
                  else f"land: {len(subjects)} landings up to {sha[:12]}")
-        body = "Landed on local main and checked by the local gate:\n\n" + "\n".join(
-            f"- {s}" for s in subjects)
+        body = pr_body(subjects, flakes, chain, e2e_waiver)
         created = step("open the pull request",
                        ["gh", "pr", "create", "--base", base, "--head", batch, "--title", title,
                         "--body", body], REPO).stdout.split()
@@ -1085,9 +1375,17 @@ def pr_main(argv: list[str]) -> int:
                     help="seconds to wait for the required checks before failing")
     ap.add_argument("--interval", type=int, default=PR_INTERVAL_S,
                     help="seconds between check refreshes")
+    ap.add_argument("--gate-run", metavar="DIGEST",
+                    help="with no gate stamp for the tree: land on the gate-run chain ending at "
+                         "this payload digest, when `gate-run accept` passes it")
+    ap.add_argument("--e2e-waiver", metavar="CARD",
+                    help="only where the developer ruled it on board card CARD: land without the "
+                         "local full e2e run, every other tier still required; the pull "
+                         "request's hosted e2e still has to pass")
     args = ap.parse_args(argv)
     try:
-        return pr_land(args.remote, args.base, args.timeout, args.interval)
+        return pr_land(args.remote, args.base, args.timeout, args.interval, args.gate_run,
+                       args.e2e_waiver)
     except Refusal as e:
         print(f"REFUSE: {e}", file=sys.stderr)
         return 1
@@ -1169,7 +1467,8 @@ def _main(args, lane_dir: Path, branch_name: str, base: str = "main",
                 print(f"REFUSE: {r}", file=sys.stderr)
             return 1
         # Here `branch -d` re-checks the merge against HEAD; another repository's lags its remote.
-        return reap(lane_dir, branch_name, prefix, tip if prefix else None, base)
+        rc = reap(lane_dir, branch_name, prefix, tip if prefix else None, base)
+        return rc if rc or prefix else prune_gate_records()
 
     if args.discard:
         return discard(args.lane, lane_dir, branch_name)
@@ -1209,7 +1508,8 @@ def _main(args, lane_dir: Path, branch_name: str, base: str = "main",
     if rc := reap(lane, branch):
         return rc
     print(run(["git", "log", "--oneline", "-1"], REPO).stdout.strip())
-    return rebuild_main_graph()
+    graph = rebuild_main_graph()
+    return prune_gate_records() or graph
 
 
 def forget_disposition(job: str) -> int:

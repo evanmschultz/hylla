@@ -698,6 +698,25 @@ describe("moving cards on the board", () => {
     );
   });
 
+  // A card leaving the person's own column is sent, so the move says to
+  // whom (DL-720 item 2).
+  it("moving a card out of the person's own column says it was sent, and to whom", async () => {
+    board.columns = board.columns.map((c) =>
+      c.name === "backlog" ? { ...c, private: true } : c,
+    );
+    board.free_cards = board.free_cards.map((c) =>
+      c.id === ID("b") ? { ...c, to: ["planner", "valv"] } : c,
+    );
+    page();
+    const b = await screen.findByRole("button", { name: /^Open Card b/ });
+    fireEvent.keyDown(b, { key: "ArrowRight", altKey: true });
+    await waitFor(() =>
+      expect(screen.getByTestId("kanban-notice").textContent).toBe(
+        "Sent “Card b” to planner and valv. It is in Done now.",
+      ),
+    );
+  });
+
   // WCAG 2.4.7, the ring itself, is judged in a real engine by real keys:
   // tests/e2e/board-columns-focus.spec.ts.
 

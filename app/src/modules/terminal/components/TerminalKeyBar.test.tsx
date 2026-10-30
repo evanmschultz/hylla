@@ -81,6 +81,11 @@ beforeEach(() => {
         throw new Error("No such file or directory (os error 2)");
       return 41;
     }
+    // The desktop shell a phone mirrors, answered as `attach` in
+    // `src-tauri/src/modules/remote/rpc/pty.rs` answers it.
+    if (cmd === "remote_pty_attach") {
+      return { cols: 80, rows: 24, typingWaitLimitMs: 10_000, connection: 1 };
+    }
     if (cmd === "desktop_platform") {
       // An older desktop, or a command list that does not declare it.
       if (desktopOs === null) throw new Error("desktop_platform: undeclared");
@@ -130,15 +135,28 @@ function paneContainer(): { current: HTMLDivElement } {
   return { current: el };
 }
 
-/** A live local session, its pty attached, so writes reach `pty_write`. */
+/**
+ * A live session, its pty attached, so writes reach `pty_write`: the
+ * desktop's own shell, or on a phone the desktop shell it mirrors, since the
+ * phone never owns one (DL-645 item 1).
+ */
 async function liveLeaf(signal?: AbortSignal): Promise<number> {
   const mod = await import("../lib/useTerminalSession");
+  const { isPhoneBuild } = await import("@/modules/settings/settingsSheet");
+  const { desktopSession } = await import(
+    "@/modules/sidebar/lib/desktopSession"
+  );
+  const { setLinkStatus } = await import("@/lib/remote/linkStatus");
   // A timed-out case's late body starts no session in the next case's time.
   signal?.throwIfAborted();
   const leafId = nextLeaf++;
   const container = paneContainer();
+  if (isPhoneBuild()) setLinkStatus("live");
+  const remote = isPhoneBuild()
+    ? { ...desktopSession("iPhone"), sessionId: 41 }
+    : undefined;
   renderHook(() =>
-    mod.useTerminalSession({ leafId, container, visible: true }),
+    mod.useTerminalSession({ leafId, container, visible: true, remote }),
   );
   await waitFor(() => expect(getSlotForLeaf(leafId)).not.toBeNull());
   await waitFor(() =>

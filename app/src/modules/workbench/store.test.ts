@@ -7,7 +7,11 @@ import {
 } from "@/modules/sidebar/layout";
 import type { SidebarLayout } from "@/modules/sidebar/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearLayoutRowIpc, layoutRowIpc } from "./layoutIpc.test-support";
+import {
+  clearLayoutRowIpc,
+  deferredLayoutWrite,
+  layoutRowIpc,
+} from "./layoutIpc.test-support";
 import { TABS_VIEW } from "./mainViews";
 
 const toastError = vi.hoisted(() => vi.fn());
@@ -33,9 +37,13 @@ const ROW: WorkbenchLayout = {
   sizes: { primary: 300 },
 };
 
+let activeStore: typeof import("./store") | undefined;
+
 async function load() {
+  await activeStore?.initWorkbench({ persist: false });
   vi.resetModules();
-  return import("./store");
+  activeStore = await import("./store");
+  return activeStore;
 }
 
 // Node's own half-built `localStorage` global shadows jsdom's here.
@@ -50,7 +58,8 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await activeStore?.initWorkbench({ persist: false });
   vi.useRealTimers();
   vi.unstubAllGlobals();
   clearLayoutRowIpc();
@@ -131,6 +140,93 @@ describe("workbench store", () => {
     expect(other.chosenView("secondary")).toBe("graph");
   });
 
+  it("delivers the last sidebar choice when the page leaves before the quiet period", async () => {
+    vi.useFakeTimers();
+    const s = await load();
+    const ipc = layoutRowIpc();
+    await s.initWorkbench({ persist: true, client: ipc.client });
+    s.seedSidebar(SIDEBAR);
+    s.chooseView("secondary", "graph");
+    expect(ipc.sets).toHaveLength(0);
+
+    window.dispatchEvent(new Event("pagehide"));
+    // pagehide can start delivery, but cannot guarantee IPC completes before
+    // reload, a crash, or WebView loss. Orderly exits await their own flush.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ipc.row?.chosen.secondary).toBe("graph");
+  });
+
+  it("removes the same pagehide listener when persistence is turned off", async () => {
+    vi.useFakeTimers();
+    const s = await load();
+    const ipc = layoutRowIpc();
+    const add = window.addEventListener.bind(window);
+    const remove = window.removeEventListener.bind(window);
+    let registered: EventListenerOrEventListenerObject | null = null;
+    const delivered = vi.fn<EventListener>();
+    const addSpy = vi
+      .spyOn(window, "addEventListener")
+      .mockImplementation((type, listener, options) => {
+        if (type === "pagehide" && listener !== null) {
+          registered = listener;
+          delivered.mockImplementation((event) => {
+            if (typeof listener === "function") listener.call(window, event);
+            else listener.handleEvent(event);
+          });
+          add(type, delivered, options);
+        } else {
+          add(type, listener, options);
+        }
+      });
+    const removeSpy = vi
+      .spyOn(window, "removeEventListener")
+      .mockImplementation((type, listener, options) => {
+        remove(type, listener === registered ? delivered : listener, options);
+      });
+
+    try {
+      await s.initWorkbench({ persist: true, client: ipc.client });
+      expect(registered).not.toBeNull();
+      expect(addSpy).toHaveBeenCalledWith("pagehide", registered);
+      s.seedSidebar(SIDEBAR);
+      s.chooseView("secondary", "graph");
+      window.dispatchEvent(new Event("pagehide"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(delivered).toHaveBeenCalledTimes(1);
+      expect(ipc.row?.chosen.secondary).toBe("graph");
+      expect(ipc.sets).toHaveLength(1);
+
+      removeSpy.mockClear();
+      delivered.mockClear();
+      await s.initWorkbench({ persist: false, client: ipc.client });
+      expect(removeSpy).toHaveBeenCalledWith("pagehide", registered);
+      window.dispatchEvent(new Event("pagehide"));
+      await vi.advanceTimersByTimeAsync(s.SAVE_QUIET_MS);
+      expect(delivered).not.toHaveBeenCalled();
+      expect(ipc.sets).toHaveLength(1);
+    } finally {
+      remove("pagehide", delivered);
+      addSpy.mockRestore();
+      removeSpy.mockRestore();
+    }
+  });
+
+  it("clears the pending debounce when an exit flush writes the choice", async () => {
+    vi.useFakeTimers();
+    const s = await load();
+    const ipc = layoutRowIpc();
+    await s.initWorkbench({ persist: true, client: ipc.client });
+    s.seedSidebar(SIDEBAR);
+    s.chooseView("secondary", "graph");
+    expect(ipc.sets).toHaveLength(0);
+
+    await s.flushWorkbench();
+    expect(ipc.sets).toHaveLength(1);
+    expect(ipc.row?.chosen.secondary).toBe("graph");
+    await vi.advanceTimersByTimeAsync(s.SAVE_QUIET_MS * 2);
+    expect(ipc.sets).toHaveLength(1);
+  });
+
   it("never writes a chosen view its sidebar no longer holds", async () => {
     const s = await load();
     const ipc = layoutRowIpc();
@@ -171,6 +267,48 @@ describe("workbench store", () => {
     s.saveSidebar(SIDEBAR);
     await vi.advanceTimersByTimeAsync(s.SAVE_QUIET_MS);
     expect(ipc.sets).toHaveLength(1);
+    expect(toastError).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps error ownership local to each queued flush and still rejects both failures", async () => {
+    const s = await load();
+    const ipc = layoutRowIpc();
+    await s.initWorkbench({ persist: true, client: ipc.client });
+    s.seedSidebar(SIDEBAR);
+    const gate = deferredLayoutWrite();
+    ipc.waitSet = gate.promise;
+    ipc.failSet = "disk full";
+
+    const caller = expect(
+      s.flushWorkbench({ reportError: "caller" }),
+    ).rejects.toThrow("disk full");
+    const ordinary = expect(s.flushWorkbench()).rejects.toThrow("disk full");
+    gate.resolve();
+    await Promise.all([caller, ordinary]);
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(toastError).toHaveBeenCalledWith("Layout not saved", {
+      description: "disk full",
+    });
+
+    ipc.failSet = null;
+    await s.flushWorkbench({ reportError: "caller" });
+    expect(ipc.sets).toHaveLength(1);
+    expect(toastError).toHaveBeenCalledTimes(1);
+  });
+
+  it("a caller-owned failure does not silence the next debounced save", async () => {
+    vi.useFakeTimers();
+    const s = await load();
+    const ipc = layoutRowIpc();
+    await s.initWorkbench({ persist: true, client: ipc.client });
+    s.seedSidebar(SIDEBAR);
+    ipc.failSet = "disk full";
+    await expect(s.flushWorkbench({ reportError: "caller" })).rejects.toThrow(
+      "disk full",
+    );
+    expect(toastError).not.toHaveBeenCalled();
+    s.saveSidebar(SIDEBAR);
+    await vi.advanceTimersByTimeAsync(s.SAVE_QUIET_MS);
     expect(toastError).toHaveBeenCalledTimes(1);
   });
 
@@ -287,6 +425,8 @@ describe("workbench store", () => {
     await s.initWorkbench({ persist: false, client: ipc.client });
     s.seedSidebar(SIDEBAR);
     s.saveSidebar(SIDEBAR);
+    window.dispatchEvent(new Event("pagehide"));
+    await s.flushWorkbench();
     await vi.advanceTimersByTimeAsync(s.SAVE_QUIET_MS);
     expect(ipc.gets).toBe(0);
     expect(ipc.sets).toHaveLength(0);

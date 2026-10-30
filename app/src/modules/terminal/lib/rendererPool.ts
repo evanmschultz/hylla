@@ -494,7 +494,11 @@ export type AcquireParams = {
   // at the time it was released. When set, bindSlot skips ring replay
   // and kicks SIGWINCH so the TUI repaints from scratch.
   altScreen: boolean;
-  drainRing: (write: (bytes: Uint8Array) => void) => void;
+  /**
+   * `term` is the grid the drained bytes are parsed in, which a replay may
+   * resize while it parses; absent when they are dropped unparsed.
+   */
+  drainRing: (write: (bytes: Uint8Array) => void, term?: Terminal) => void;
   shellExited: boolean;
   searchQuery: string | null;
   cols: number;
@@ -609,7 +613,7 @@ function bindSlot(slot: Slot, p: AcquireParams): void {
       // redraw, so what arrived while it had no slot is all it will ever get:
       // dropped, the screen stays as it was when the slot was taken, for as
       // long as the program has nothing new to say about each cell.
-      p.drainRing((bytes) => slot.term.write(bytes));
+      p.drainRing((bytes) => slot.term.write(bytes), slot.term);
     }
     try {
       slot.term.write("\x1b[?25h");
@@ -622,7 +626,7 @@ function bindSlot(slot: Slot, p: AcquireParams): void {
     }
     slot.oscDisposers = p.registerOsc(slot.term);
   } else {
-    p.drainRing((bytes) => slot.term.write(bytes));
+    p.drainRing((bytes) => slot.term.write(bytes), slot.term);
   }
 
   setupResizeObserver(slot, p);

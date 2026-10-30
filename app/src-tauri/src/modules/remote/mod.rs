@@ -30,6 +30,7 @@ pub use requests::{
     decide as decide_pair_request, on_change as on_pair_requests_change, waiting as pair_requests,
     Decided as PairDecided, NotWaiting, PairRequest,
 };
+pub(crate) use rpc::terminal_ended;
 pub use rpc::{COMMANDS_KEY, CONCURRENT_CALLS_KEY, OUTBOUND_FRAMES_KEY};
 pub use server::{
     declared_expiry_recheck, start_if_declared, start_unbound_if_declared, RemoteError,
@@ -38,7 +39,12 @@ pub use server::{
     KEYSTROKE_CHAFF_MIN_KEY, KEYSTROKE_RECORD_KEY, KEYSTROKE_TICK_KEY, ORIGINS_KEY,
     PENDING_HANDSHAKES_KEY, RECORD_BUCKETS_KEY,
 };
-pub(crate) use share::{desktop_resize_held, is_interaction, typed_locally};
+pub(crate) use share::{
+    desktop_resize_held, is_interaction, opened_locally, restore_owner as restore_terminal_owner,
+    typed_locally,
+};
+#[cfg(test)]
+pub(crate) use share::{forget_control, holder_of as control_of, phone_attached};
 pub use share::{
     on_owner_change as on_terminal_owner_change, owner_of as terminal_owner, take as terminal_take,
     Holder, Ownership, REPAINT_HOLD_KEY, TYPING_HOLD_KEY, TYPING_QUEUE_MAX_KEY,

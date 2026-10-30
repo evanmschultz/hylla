@@ -9,7 +9,7 @@
 //! the only observation of the chokepoint.
 
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde_json::{Value, json};
 
@@ -42,7 +42,7 @@ async fn every_served_tool_call_is_recorded_including_refusals() {
         settings_rows::UNREACHABLE_EMBED_BASE_URL,
     );
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let mut child = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", &data_dir)
         .args([
             "serve",
@@ -197,7 +197,7 @@ async fn a_killed_pinned_serve_is_closed_by_whoever_killed_it() {
         ":memory:",
         settings_rows::UNREACHABLE_EMBED_BASE_URL,
     );
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let mut child = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", &data_dir)
         .arg("serve")
         .args(["--artifact-id", ARTIFACT, "--branch", BRANCH])
