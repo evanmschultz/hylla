@@ -4062,10 +4062,6 @@ export function KanbanCardDetail({
                 className="ml-0"
               />
               {cardTitle}
-              {/* The bar's end, at its right on the title's row or, where the
-                title needs the row, on the line under it, still at the
-                right: the view's own controls, then the card's, in reading
-                and in focus order. */}
               <div className="ml-auto flex min-h-11 shrink-0 flex-wrap items-center justify-end gap-x-2 gap-y-1">
                 {barEnd !== undefined && barEnd !== null && (
                   <div className="flex min-h-11 shrink-0 items-center gap-1">
@@ -4104,14 +4100,40 @@ export function KanbanCardDetail({
                   </div>
                 )}
               </div>
+              {/* A separate line keeps the state whole without displacing
+                the folded title and actions. */}
+              {shownCard !== null && isBoardCard(shownCard) && (
+                <div className="hidden w-full min-w-0 pb-1 @max-[16rem]/cardbar:flex">
+                  <span
+                    data-card-state=""
+                    className="inline-flex max-w-full items-center gap-1 rounded-md border bg-card px-1 text-small"
+                  >
+                    <span
+                      aria-hidden
+                      className="size-2 shrink-0 rounded-full bg-current"
+                      style={{
+                        color: colourStyle(
+                          columns.find((c) => c.name === shownCard.column)
+                            ?.colour,
+                        ).borderLeftColor,
+                      }}
+                    />
+                    <span className="min-w-0 wrap-anywhere">
+                      {columnLabel(columns, shownCard.column)}
+                    </span>
+                  </span>
+                </div>
+              )}
             </div>
-            {/* The board's header under the one bar, shown folded or open:
-              the state in words, changed in place, and the kind. The bar keeps
-              back, the title and the ⋯ on one row on the narrowest pane. The
-              card as the last move left it, so the chip and a second move are
-              right before the board reads the move. */}
+            {/* Wider panes have room for the state editor and kind. Narrow
+              panes keep the state words below the bar's actions instead.
+              Use the last move's card so the state stays current while the
+              board refreshes. */}
             {shownCard !== null && isBoardCard(shownCard) && (
-              <div data-card-state-row="" className="pb-2">
+              <div
+                data-card-state-row=""
+                className="pb-2 @max-[16rem]/cardbar:hidden"
+              >
                 <CardHeader
                   card={shownCard}
                   columns={columns}

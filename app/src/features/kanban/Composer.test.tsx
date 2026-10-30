@@ -6,6 +6,7 @@ import {
   fitPinned,
   type PinnedFit,
   type PinnedParts,
+  pinnedBoxRoom,
   revealRefusal,
   revealTyping,
   SendRefused,
@@ -204,6 +205,38 @@ describe("a draft notice over a pinned box, with the area's foot padding", () =>
       squeeze: false,
     });
     expect(laidOut(p, fit).foot + 12).toBe(p.room);
+  });
+});
+
+describe("the pinned editor's room without a refusal", () => {
+  const parts = {
+    room: 301 - 4,
+    gap: 6,
+    send: 309 - 134,
+    foot: 12,
+    boxLeast: 44,
+  };
+
+  it.each([
+    ["both", 100],
+    ["row", 50],
+    ["line", 50],
+  ] as const)("caps the editor below the held %s controls", (_mode, held) => {
+    const cap = pinnedBoxRoom({ ...parts, held });
+    expect(cap).toBe(Math.max(44, 297 - held - 6 - 175 - 12));
+    expect(cap).toBeLessThan(134);
+  });
+
+  it("keeps the row, one line, the whole footer and padding inside the area", () => {
+    const held = 50;
+    const cap = pinnedBoxRoom({ ...parts, held });
+    expect(cap).toBe(54);
+    expect(held + parts.gap + cap + parts.send + parts.foot).toBe(parts.room);
+  });
+
+  it("returns room as the area grows and keeps one line in a smaller area", () => {
+    expect(pinnedBoxRoom({ ...parts, held: 100, room: 649 })).toBe(356);
+    expect(pinnedBoxRoom({ ...parts, held: 50, room: 200 })).toBe(44);
   });
 });
 
