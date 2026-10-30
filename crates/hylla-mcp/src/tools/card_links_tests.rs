@@ -463,6 +463,7 @@ async fn an_edit_replaces_the_cards_links_and_one_without_keeps_them() {
         body: Some(body.into()),
         links,
         to: None,
+        editors: None,
     };
     orch.run_card_edit(edit(
         "[notes](./ref/n)",

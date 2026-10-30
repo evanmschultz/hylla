@@ -898,7 +898,7 @@ describe("theme authority custom-theme client", () => {
       },
       run: () => client.saveCustomTheme(nullPrototypeTheme("null-source")),
     },
-  ])("rejects $label before invoke and restores it", async ({
+  ])("rejects $label (case %#) before invoke and restores it", async ({
     prototype,
     descriptor,
     run,
@@ -1332,7 +1332,7 @@ describe("theme authority custom-theme client", () => {
     "changed restored raw record",
     "unchanged outcome",
     "attached repairs",
-  ])("rejects exact restoration with $label before changing the cache", async (label) => {
+  ])("rejects exact restoration with %s before changing the cache", async (label) => {
     const target = theme("restore-target");
     const existing = theme("existing-theme");
     const authorityBefore = snapshot(2, [existing]);

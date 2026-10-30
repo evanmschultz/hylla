@@ -41,10 +41,21 @@ use hylla_storage_sqlite::SqliteStorage;
 /// # Errors
 /// The running executable cannot be located or its path is not UTF-8.
 pub fn own_gate() -> anyhow::Result<hylla_harness::GateProgram> {
+    Ok(hylla_harness::GateProgram::new(own_binary()?)?)
+}
+
+/// The real path of the running binary. A link onto `PATH` resolves to the binary it points
+/// at, so what a minted entry launches is the build that minted it, and stays that build when
+/// the link is moved to another.
+///
+/// # Errors
+/// The running executable cannot be located or resolved, or its path is not UTF-8.
+pub fn own_binary() -> anyhow::Result<camino::Utf8PathBuf> {
     let exe = std::env::current_exe().context("locate the running hylla binary")?;
-    let exe = camino::Utf8PathBuf::from_path_buf(exe)
-        .map_err(|p| anyhow::anyhow!("hylla binary path is not UTF-8: {}", p.display()))?;
-    Ok(hylla_harness::GateProgram::new(exe)?)
+    let exe = std::fs::canonicalize(&exe)
+        .with_context(|| format!("resolve the running hylla binary {}", exe.display()))?;
+    camino::Utf8PathBuf::from_path_buf(exe)
+        .map_err(|p| anyhow::anyhow!("hylla binary path is not UTF-8: {}", p.display()))
 }
 
 /// The process environment as this invocation read it, once.

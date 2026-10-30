@@ -32,6 +32,7 @@ const REFUSED = "event.listen not allowed on this window";
 const REFUSED_EVENTS = new Set([
   "hylla:agent-signal",
   "hylla:pty-lost",
+  "hylla:pty-input-dropped",
   "hylla:terminal-owner",
 ]);
 
@@ -82,9 +83,22 @@ describe("a desktop that refuses a listen", () => {
     );
     await told("[hylla] a lost shell will not be heard:");
     await shown("hylla:pty-lost", "Hylla cannot hear when a shell is lost.");
+    await told("[hylla] dropped typing will not be said:");
+    await shown(
+      "hylla:pty-input-dropped",
+      "Hylla cannot hear when typing is dropped.",
+    );
+    expect(toast.error).toHaveBeenCalledWith(
+      "Hylla cannot hear when typing is dropped.",
+      expect.objectContaining({
+        description:
+          "If a terminal's program stops taking input, its pane will not say what was lost.",
+      }),
+    );
     expect(tab.pty).toBe(41);
     expect(ipc.listening("hylla:agent-signal")).toBe(0);
     expect(ipc.listening("hylla:pty-lost")).toBe(0);
+    expect(ipc.listening("hylla:pty-input-dropped")).toBe(0);
     tab.close();
   });
 

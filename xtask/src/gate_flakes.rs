@@ -96,7 +96,7 @@ const PATH_SEP: &str = "›";
 impl TestId {
     /// Why this test cannot be named alone, if it cannot. A ledger line or a test-list line that
     /// splits in the wrong place would re-run another test, or none.
-    fn unnameable(&self) -> Option<String> {
+    pub(crate) fn unnameable(&self) -> Option<String> {
         let parts: Vec<&str> = match self {
             TestId::Vitest { file, full_name } => vec![file, full_name],
             TestId::Playwright {
@@ -322,7 +322,9 @@ const TIMEOUT_TEARDOWN: &str = "Target page, context or browser has been closed"
 
 /// One Playwright attempt: a timeout only when its status says so or every error it raised is a
 /// timeout. A soft assertion's wrong value beside a timeout makes the attempt real. Under
-/// `timedOut`, the call the timeout's teardown cut short ([`TIMEOUT_TEARDOWN`]) is part of it.
+/// `timedOut`, the call the timeout's teardown cut short ([`TIMEOUT_TEARDOWN`]), and a press or
+/// an expect or single-method locator/page call that names the same result's own
+/// `Test timeout of Nms exceeded.`, are part of it.
 pub fn classify_playwright(status: &str, errors: &[String]) -> Cause {
     let runner_budgets: Vec<String> = if status == "timedOut" {
         errors
@@ -347,13 +349,28 @@ pub fn classify_playwright(status: &str, errors: &[String]) -> Cause {
                 let text = strip_ansi(e);
                 let line = first_line(&text);
                 let words = line.strip_prefix("Error: ").unwrap_or(&line);
-                let press_budget = words.strip_prefix("locator.press: ");
+                let call_budget = words.split_once(": ").and_then(|(call, budget)| {
+                    let method = call
+                        .strip_prefix("locator.")
+                        .or_else(|| call.strip_prefix("page."))?;
+                    (!method.is_empty()
+                        && method
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+                    .then_some(budget)
+                });
+                let is_runner = |budget: &str| runner_budgets.iter().any(|r| r == budget);
+                // An expect still waiting when the test's budget ran out names that budget on a
+                // line of its own, and has no `Timeout:` line of its own bound.
+                let cut_expect = words.starts_with("expect(")
+                    && text
+                        .lines()
+                        .any(|l| l.strip_prefix("Error: ").is_some_and(is_runner));
                 (status == "timedOut"
                     && (text.contains(TIMEOUT_TEARDOWN)
-                        || press_budget.is_some_and(|budget| {
-                            runner_budgets.iter().any(|runner| runner == budget)
-                        })))
-                .then_some(Signal::StatusTimedOut)
+                        || call_budget.is_some_and(is_runner)
+                        || cut_expect))
+                    .then_some(Signal::StatusTimedOut)
             })
         })
         .collect();
@@ -1572,7 +1589,10 @@ pub fn read_ledger(run: &Path) -> Result<Vec<Flake>> {
         .filter(|l| !l.is_empty())
         .map(|l| match l.split('\t').collect::<Vec<_>>().as_slice() {
             [suite, id, kept, load]
-                if Suite::parse(suite).is_some() && !id.is_empty() && !load.is_empty() =>
+                if (Suite::parse(suite).is_some()
+                    || *suite == crate::tool_suites::LEDGER_SUITE)
+                    && !id.is_empty()
+                    && !load.is_empty() =>
             {
                 Ok(Flake {
                     suite: (*suite).to_owned(),
@@ -1589,7 +1609,7 @@ pub fn read_ledger(run: &Path) -> Result<Vec<Flake>> {
         .collect()
 }
 
-fn append_ledger(run: &Path, f: &Flake) -> Result<()> {
+pub(crate) fn append_ledger(run: &Path, f: &Flake) -> Result<()> {
     use std::io::Write;
     let path = run.join(LEDGER);
     let mut fh = std::fs::OpenOptions::new()
@@ -1734,12 +1754,20 @@ fn run_vitest(p: &Place, args: &[String], out: &Path) -> Result<(bool, Result<Re
     Ok((ok, report))
 }
 
-/// One Playwright run of `config` with a JSON report at `out`.
+/// The e2e setting that keeps a failed test's browser protocol capture
+/// (`app/tests/e2e-failure-evidence.ts`). A re-run declares it: a test that fails alone after
+/// timing out under load is the failure the capture exists to explain, and a first run would
+/// pay its cost on every test.
+pub(crate) const E2E_PROTOCOL_CAPTURE: (&str, &str) = ("E2E_PROTOCOL_CAPTURE", "1");
+
+/// One Playwright run of `config` with a JSON report at `out`; a `rerun` declares
+/// [`E2E_PROTOCOL_CAPTURE`].
 fn run_playwright(
     p: &Place,
     config: &str,
     extra: &[String],
     out: &Path,
+    rerun: bool,
 ) -> Result<(bool, Result<Report>)> {
     let app = p.root.join("app");
     let bin = app.join("node_modules/.bin/playwright");
@@ -1749,6 +1777,9 @@ fn run_playwright(
         .arg("--reporter=list,json")
         .env("PLAYWRIGHT_JSON_OUTPUT_FILE", out)
         .current_dir(&app);
+    if rerun {
+        c.env(E2E_PROTOCOL_CAPTURE.0, E2E_PROTOCOL_CAPTURE.1);
+    }
     let ok = status_ok(
         &mut c,
         &format!("{} test -c {config} {}", bin.display(), extra.join(" ")),
@@ -1851,6 +1882,10 @@ fn step(
         kept: None,
     };
     let mut first_reports = Vec::new();
+    let mut read: Vec<Result<Report, String>> = Vec::new();
+    let mut keep = |r: &Result<Report>| {
+        read.push(r.as_ref().cloned().map_err(|e| format!("{e:#}")));
+    };
     let mut extras: Vec<(String, Vec<String>)> = Vec::new();
     let sampler = Sampler::start();
     let judged_all = match suite {
@@ -1859,6 +1894,7 @@ fn step(
             let (ok, report) = run_vitest(&p, args, &out)?;
             first_reports.push(out.with_extension("gate.json"));
             first_reports.push(out);
+            keep(&report);
             judged(suite.name(), ok, report)
         }
         Suite::E2e => {
@@ -1875,8 +1911,9 @@ fn step(
             let mut all = Judged::default();
             for (config, other) in runs {
                 let out = p.work.join(format!("first-{}.json", stem(&config)));
-                let (ok, report) = run_playwright(&p, &config, &other, &out)?;
+                let (ok, report) = run_playwright(&p, &config, &other, &out, false)?;
                 first_reports.push(out);
+                keep(&report);
                 merge(&mut all, judged(&config, ok, report));
                 extras.push((config, other));
             }
@@ -1887,6 +1924,7 @@ fn step(
             let out = p.work.join("first.xml");
             let (ok, report) = run_nextest(&p, real, &real.filter, &out)?;
             first_reports.push(out.clone());
+            keep(&report);
             // The specs' reports each failed test kept are its evidence too.
             if let Ok(kept) = std::fs::read_dir(out.with_extension("specs")) {
                 first_reports.extend(kept.filter_map(|e| e.ok().map(|e| e.path())));
@@ -1995,7 +2033,7 @@ fn step(
                 let mut a = other.clone();
                 a.push("--test-list".to_owned());
                 a.push(list.display().to_string());
-                run_playwright(&p, config, &a, &out)?
+                run_playwright(&p, config, &a, &out, true)?
             }
         };
         if let Some(k) = &p.kept {
@@ -2044,6 +2082,16 @@ fn step(
             kept.display()
         );
     }
+    // Written before a clean step's reports go, so the gate-run payload names every test.
+    let flaked: Vec<TestId> = settled.flakes.iter().flat_map(|u| u.ids.clone()).collect();
+    let evidence = p
+        .kept
+        .as_ref()
+        .map_or(String::new(), |k| k.display().to_string());
+    crate::gate_run::write_inventory(
+        &p.run,
+        &crate::gate_run::step_inventory(suite.name(), &read, &first_reports, &flaked, &evidence),
+    )?;
     if settled.failed.is_empty() {
         if p.kept.is_none() {
             // A clean step's reports are scratch; only a timeout's are evidence. One that cannot
@@ -2575,6 +2623,89 @@ mod tests {
         }
     }
 
+    /// An expect the runner's test budget cut short, before its own bound fired, is part of that
+    /// timeout: the two errors of gate 6's ingest-wait result, verbatim. Only exact equality with
+    /// the same result's budget counts.
+    #[test]
+    fn an_expect_cut_short_by_the_runner_budget_is_part_of_the_timeout() {
+        let budget = "\u{1b}[31mTest timeout of 180000ms exceeded.\u{1b}[39m".to_owned();
+        let cut = |line: &str| {
+            format!(
+                "Error: \u{1b}[2mexpect(\u{1b}[22m\u{1b}[31mlocator\u{1b}[39m\u{1b}[2m).\u{1b}[22m\
+                 toBeEnabled\u{1b}[2m(\u{1b}[22m\u{1b}[2m)\u{1b}[22m failed\n\nLocator: \
+                 getByRole('combobox', {{ name: 'Type', exact: true }})\nExpected: enabled\n\
+                 {line}\n\nCall log:\n\u{1b}[2m  - Expect \"toBeEnabled\" getByRole('combobox', \
+                 {{ name: 'Type', exact: true }}) with timeout 30000ms\u{1b}[22m\n\u{1b}[2m  - \
+                 waiting for getByRole('combobox', {{ name: 'Type', exact: true }})\u{1b}[22m\n\
+                 \u{1b}[2m  - Test timeout of 180000ms exceeded.\u{1b}[22m\n\n\n  75 | async \
+                 function fillForm(page: Page, path: string): Promise<void> {{\n"
+            )
+        };
+        let expect = cut("Error: Test timeout of 180000ms exceeded.");
+        assert_eq!(
+            classify_playwright("timedOut", &[budget.clone(), expect.clone()]),
+            Cause::Timeout(Signal::StatusTimedOut)
+        );
+        for (why, status, errors) in [
+            (
+                "not timedOut",
+                "failed",
+                vec![budget.clone(), expect.clone()],
+            ),
+            (
+                "no runner budget in the result",
+                "timedOut",
+                vec![expect.clone()],
+            ),
+            (
+                "another budget",
+                "timedOut",
+                vec![
+                    budget.clone(),
+                    cut("Error: Test timeout of 30000ms exceeded."),
+                ],
+            ),
+            (
+                "not the exact line",
+                "timedOut",
+                vec![
+                    budget.clone(),
+                    cut("Error: Test timeout of 180000ms exceeded. Received: 3"),
+                ],
+            ),
+            (
+                "a budget with no count",
+                "timedOut",
+                vec![
+                    "Test timeout of ms exceeded.".to_owned(),
+                    cut("Error: Test timeout of ms exceeded."),
+                ],
+            ),
+            (
+                "a wrong value beside it",
+                "timedOut",
+                vec![
+                    budget.clone(),
+                    expect.clone(),
+                    "expect(received).toBe(expected)\nExpected: 3\nReceived: 2".to_owned(),
+                ],
+            ),
+            (
+                "not an expect",
+                "timedOut",
+                vec![
+                    budget.clone(),
+                    "Error: entry HTTP 503\nError: Test timeout of 180000ms exceeded.".to_owned(),
+                ],
+            ),
+        ] {
+            assert!(
+                matches!(classify_playwright(status, &errors), Cause::Real(_)),
+                "{why}"
+            );
+        }
+    }
+
     /// An attempt is a timeout only when its status says so or every error is one; a soft
     /// assertion's wrong value beside a timeout is real.
     #[test]
@@ -2660,6 +2791,44 @@ mod tests {
         })
     }
 
+    /// A pending page call carries the runner's timeout, not an independent assertion failure.
+    #[test]
+    fn captured_page_call_test_timeouts_survive_report_classification() {
+        for message in [
+            "Error: page.goto: Test timeout of 30000ms exceeded.",
+            "Error: page.screenshot: Test timeout of 30000ms exceeded.",
+            "Error: page.evaluate: Test timeout of 30000ms exceeded.",
+        ] {
+            for wrong in [false, true] {
+                let mut errors = vec![
+                    serde_json::json!({"message": "\u{1b}[31mTest timeout of 30000ms exceeded.\u{1b}[39m"}),
+                    serde_json::json!({"message": message}),
+                ];
+                if wrong {
+                    errors.push(serde_json::json!({"message":
+                        "Error: expect(received).toBeGreaterThan(expected)\nExpected: > 3\nReceived: 2"}));
+                }
+                let doc = pw_report(serde_json::json!([{
+                    "projectName": "desktop-1280x800", "status": "unexpected", "results": [{
+                        "status": "timedOut", "retry": 0, "errors": errors
+                    }]
+                }]));
+                let report = read_playwright(&doc, "playwright.config.ts").unwrap();
+                let judged = judge("e2e", false, &report);
+                assert_eq!(
+                    judged.timeouts.len(),
+                    usize::from(!wrong),
+                    "{message}, wrong={wrong}"
+                );
+                assert_eq!(
+                    judged.real.len(),
+                    usize::from(wrong),
+                    "{message}, wrong={wrong}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn fixture_marker_survives_report_reading_without_hiding_real_errors() {
         let marker = "Error: HYLLA_FIXTURE_BOUND_EXPIRED: phone setup";
@@ -2686,6 +2855,51 @@ mod tests {
             let judged = judge("e2e", false, &report);
             assert_eq!(judged.timeouts.len(), usize::from(timeout));
             assert_eq!(judged.real.is_empty(), timeout);
+        }
+    }
+
+    /// API errors need the matching runner signal; similar text must not enable retries.
+    #[test]
+    fn page_call_budget_requires_matching_runner_and_status() {
+        let runner = "\u{1b}[31mTest timeout of 30000ms exceeded.\u{1b}[39m".to_owned();
+        for message in [
+            "Error: page.goto: net::ERR_ABORTED",
+            "Error: page.goto: Timeout 5000ms exceeded.",
+            "Error: page.goto: Test timeout of ms exceeded.",
+            "Error: page.goto: Test timeout of 30000ms exceeded. trailing",
+            "Error: page.mouse.click: Test timeout of 30000ms exceeded.",
+            "Error: page.goto: Test timeout of 5000ms exceeded.",
+        ] {
+            assert_eq!(playwright_signal(message), None, "{message}");
+            assert!(
+                matches!(
+                    classify_playwright("timedOut", &[runner.clone(), message.to_owned()]),
+                    Cause::Real(_)
+                ),
+                "{message}"
+            );
+        }
+        let malformed_runner = "Test timeout of 30000ms extra ms exceeded.".to_owned();
+        let malformed_page = format!("page.goto: {malformed_runner}");
+        assert!(matches!(
+            classify_playwright("timedOut", &[malformed_runner, malformed_page]),
+            Cause::Real(_)
+        ));
+        for prefix in ["Error: ", ""] {
+            let page = format!("{prefix}page.goto: Test timeout of 30000ms exceeded.");
+            assert_eq!(playwright_signal(&page), None);
+            assert!(matches!(
+                classify_playwright("timedOut", std::slice::from_ref(&page)),
+                Cause::Real(_)
+            ));
+            assert!(matches!(
+                classify_playwright("failed", &[runner.clone(), page.clone()]),
+                Cause::Real(_)
+            ));
+            assert_eq!(
+                classify_playwright("timedOut", &[runner.clone(), page]),
+                Cause::Timeout(Signal::StatusTimedOut)
+            );
         }
     }
 
@@ -3571,6 +3785,7 @@ mod tests {
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 tool=$(basename "$0")
 printf '%s\n' "$tool $*" >> "$root/calls.log"
+printf '%s\n' "$tool ${E2E_PROTOCOL_CAPTURE-unset}" >> "$root/capture.log"
 k=$(grep -c "^$tool " "$root/calls.log")
 plan="$root/plan/$tool-$k"
 if ! test -f "$plan"; then
@@ -4017,6 +4232,42 @@ exit "$CODE"
             "{names:?}"
         );
         assert!(names.contains(&"rerun-4.json".to_owned()), "{names:?}");
+    }
+
+    /// Only a re-run declares the protocol capture: the first run takes whatever its caller
+    /// declared, so a plain gate pays for no capture.
+    #[test]
+    fn only_a_playwright_re_run_declares_the_protocol_capture() {
+        let fake = Fake::new(E2E_ONE);
+        fake.plan(
+            "playwright",
+            1,
+            &probe(PW_PROBES, "serial-timeout-first"),
+            None,
+            1,
+        );
+        plan_reruns(
+            &fake,
+            2,
+            &[
+                "serial-timeout-rerun-desktop",
+                "serial-timeout-rerun-desktop",
+                "serial-timeout-rerun-mobile",
+                "serial-timeout-rerun-mobile",
+            ],
+        );
+        fake.step(Suite::E2e, &[]).unwrap();
+        let caller = std::env::var(E2E_PROTOCOL_CAPTURE.0).unwrap_or_else(|_| "unset".to_owned());
+        let seen: Vec<String> = std::fs::read_to_string(fake.root().join("capture.log"))
+            .unwrap()
+            .lines()
+            .filter(|l| l.starts_with("playwright "))
+            .map(str::to_owned)
+            .collect();
+        let mut want = vec![format!("playwright {caller}")];
+        want.extend(std::iter::repeat_n("playwright 1".to_owned(), 4));
+        assert_eq!(seen, want);
+        assert_eq!(E2E_PROTOCOL_CAPTURE, ("E2E_PROTOCOL_CAPTURE", "1"));
     }
 
     /// A serial group whose first test fails by value is never re-run, and fails the step.

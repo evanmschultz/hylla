@@ -3,12 +3,12 @@ import { readdirSync, readFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
-import { expect, test } from "@playwright/test";
 import {
   collectBrowserErrors,
   collectConsoleErrors,
   collectPageErrors,
 } from "./console-collectors";
+import { expect, test } from "./protocol-capture";
 import { test as strict, expect as strictExpect } from "./strict-page";
 
 /**
@@ -276,7 +276,8 @@ test.describe("console + pageerror collector control", () => {
     // `location().url` empty. Under the dev server a javascript: iframe leaves
     // it empty too and is CAPTURED — `attachConsole` filters on message type
     // alone with no frame component, so a child-frame message reaches the same
-    // sink; `docs/evidence/ECR47_ATTEMPT_3.txt` is that capture. That second
+    // sink; `docs/evidence/ECR47_ATTEMPT_3.txt` at commit 54510fe6e is that
+    // capture. That second
     // origin is CONTROLLED, by the sibling below, so neither path is claimed
     // unique. Both were measured under the dev server; a built target ships a
     // CSP (`src-tauri/tauri.conf.json`) under which neither was measured.

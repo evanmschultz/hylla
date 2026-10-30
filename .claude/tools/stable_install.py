@@ -191,7 +191,8 @@ def update_now(data_dir: Path, notice_ms: int, timeout_s: float,
 def app_running(exe: Path, besides: frozenset[int] = frozenset()) -> list[int]:
     """Pids running exactly `exe`, the old app's own executable, but for `besides`: an older
     build runs its terminal service from that same executable, and the service is no app."""
-    out = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,comm="], capture_output=True,
+    import lanetest  # the system tools' declared paths; only this check needs them
+    out = subprocess.run([lanetest.PS, "-A", "-ww", "-o", "pid=,comm="], capture_output=True,
                          text=True, check=True, timeout=10).stdout
     pids = []
     for line in out.splitlines():

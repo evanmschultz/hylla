@@ -75,6 +75,8 @@ pub struct Job {
     pub strategy: Option<Strategy>,
     /// The reusable workflow a job-level `uses:` calls, when the job is such a call.
     pub uses: Option<String>,
+    /// The job's own `env:` entries, as written, values unquoted.
+    pub env: Vec<(String, String)>,
 }
 
 /// A job's `strategy:`: its own keys, and the keys directly under `matrix:` with their values as
@@ -412,6 +414,12 @@ fn parse_job(id: &str, ls: &[Line<'_>]) -> Result<Job> {
             "uses" => job.uses = Some(unquote(value)),
             "steps" => job.steps = parse_steps(body)?,
             "strategy" => job.strategy = Some(parse_strategy(body)?),
+            "env" => {
+                job.env = mapping(body)?
+                    .into_iter()
+                    .map(|(k, v, _)| (k, unquote(&v)))
+                    .collect();
+            }
             _ => {}
         }
         i += 1 + body.len();
@@ -630,6 +638,26 @@ fn e2e_shard_problems(file: &str, job: &Job, n: u32) -> Vec<String> {
     if env_lines != [env.as_str()] {
         say(format!(
             "must pass `{env}` to its entry point once, found {env_lines:?}"
+        ));
+    }
+    // The nightly full set exists to explain failures, so it keeps their protocol capture; a pull
+    // request's run pays for no capture.
+    let (capture_var, on) = crate::gate_flakes::E2E_PROTOCOL_CAPTURE;
+    let capture = format!("{capture_var}: \"{on}\"");
+    let capture_lines: Vec<&str> = job
+        .body
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with(&format!("{capture_var}:")))
+        .collect();
+    let want_capture: &[&str] = if job.id == ci_job::E2E_FULL {
+        &[capture.as_str()]
+    } else {
+        &[]
+    };
+    if capture_lines != want_capture {
+        say(format!(
+            "must declare {want_capture:?} for the e2e protocol capture, found {capture_lines:?}"
         ));
     }
     let name = format!(
@@ -1120,8 +1148,12 @@ pub fn local_action_problems(file: &str, uses: &str, src: Option<&str>) -> Vec<S
 /// The env-var prefixes rust-cache hashes into its key (its `env-vars` default).
 const CACHE_ENV_PREFIXES: [&str; 6] = ["CARGO", "CC", "CFLAGS", "CXX", "CMAKE", "RUST"];
 
-/// The workflow-level `env:` entries rust-cache hashes, as `KEY: value` lines.
-fn cache_env(src: &str) -> Vec<String> {
+fn hashed_by_rust_cache(key: &str) -> bool {
+    CACHE_ENV_PREFIXES.iter().any(|p| key.starts_with(p))
+}
+
+/// The workflow-level `env:` entries rust-cache hashes, each key with its value unquoted.
+fn workflow_cache_env(src: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut inside = false;
     for line in src.lines() {
@@ -1129,16 +1161,86 @@ fn cache_env(src: &str) -> Vec<String> {
             inside = line.trim_end() == "env:";
             continue;
         }
-        let t = line.trim();
-        if inside
-            && !t.is_empty()
-            && !t.starts_with('#')
-            && CACHE_ENV_PREFIXES.iter().any(|p| t.starts_with(p))
-        {
-            out.push(t.to_owned());
+        let t = match action_pins::comment_at(line) {
+            Some(c) => line[..c].trim(),
+            None => line.trim(),
+        };
+        if !inside || t.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = split_key(t).filter(|(k, _)| hashed_by_rust_cache(k)) {
+            out.push((k.to_owned(), unquote(v)));
         }
     }
-    out.sort();
+    out
+}
+
+/// The env rust-cache hashes in `job` of the workflow `src`: the workflow's `env:`, with the job's
+/// own `env:` over it. A step's own `env:` is not in it; [`rustup_home_problems`] refuses one that
+/// moves the rustup home.
+fn job_cache_env(src: &str, job: &Job) -> Vec<(String, String)> {
+    let mut env: std::collections::BTreeMap<String, String> =
+        workflow_cache_env(src).into_iter().collect();
+    for (k, v) in job.env.iter().filter(|(k, _)| hashed_by_rust_cache(k)) {
+        env.insert(k.clone(), v.clone());
+    }
+    env.into_iter().collect()
+}
+
+/// The rustup home every job under the warm's shared key installs its toolchain into, declared
+/// at job or workflow level so the toolchain step, the rust-cache step and the build all see it.
+///
+/// WHY a home of its own: rust-cache hashes the rustc of EVERY toolchain `rustup toolchain list`
+/// names, not only the active one (`getRustVersions` in src/config.ts at the pin), and the
+/// hosted image ships its own `stable` in the default home. In the default home, an image update
+/// that moves that `stable` moves the key while the pin stays put, and a pull request then misses
+/// the warm cache and builds cold. In this home the only toolchain is the one the toolchain step
+/// installs, the pin, and the home's path is itself in the hashed env (`RUST` prefix).
+/// `add-rust-environment-hash-key: false` is not the way out: at the pin it drops the lockfile
+/// and manifest hash too, and with it the restore key a lockfile change falls back to. An
+/// absolute path, because rustup does not expand `~`; ubuntu-24.04's `HOME` is `/home/runner`,
+/// act's too.
+pub const PINNED_RUSTUP_HOME: &str = "/home/runner/.rustup-pinned";
+
+/// Problems with the rustup home of `job` (in `file`, text `src`): the pinned home must be in the
+/// env it hashes, no step may move it, and the toolchain must be installed before rust-cache
+/// hashes the toolchains it finds.
+fn rustup_home_problems(file: &str, src: &str, job: &Job) -> Vec<String> {
+    let short = file.rsplit('/').next().unwrap_or(file);
+    let id = &job.id;
+    let mut out = Vec::new();
+    let home = job_cache_env(src, job)
+        .into_iter()
+        .find(|(k, _)| k == "RUSTUP_HOME")
+        .map(|(_, v)| v);
+    if home.as_deref() != Some(PINNED_RUSTUP_HOME) {
+        out.push(format!(
+            "{short}: the {id} job's `RUSTUP_HOME` is {home:?}, not `{PINNED_RUSTUP_HOME}` at job \
+             or workflow level; rust-cache hashes every toolchain in the rustup home, so the \
+             runner image's own toolchain would move the key"
+        ));
+    }
+    for st in &job.steps {
+        if let Some((k, _)) = st.env.iter().find(|(k, _)| k.starts_with("RUSTUP")) {
+            out.push(format!(
+                "{short}: step `{}` of the {id} job sets its own `{k}`; the toolchain it \
+                 installs or the rustc the key hashes would not be the pinned home's",
+                st.name.as_deref().unwrap_or("<unnamed>")
+            ));
+        }
+    }
+    let at = |want: &str| {
+        job.steps
+            .iter()
+            .position(|s| s.uses.as_deref().is_some_and(|u| u.starts_with(want)))
+    };
+    match (at(TOOLCHAIN_ACTION), at(RUST_CACHE)) {
+        (Some(t), Some(c)) if t < c => {}
+        (t, c) => out.push(format!(
+            "{short}: the {id} job installs the toolchain at step {t:?} and runs rust-cache at \
+             step {c:?}; the key hashes the toolchains the rustup home holds when rust-cache runs"
+        )),
+    }
     out
 }
 
@@ -1333,14 +1435,18 @@ pub fn cache_warm_problems(sources: &[(&str, &str)], warm_src: &str) -> Vec<Stri
     let Some(w) = find(&warm, ci_job::CACHE_WARM) else {
         return vec!["cache-warm.yml has no `cache-warm` job".to_owned()];
     };
-    let warm_env = cache_env(warm_src);
+    let warm_env = job_cache_env(warm_src, &w);
     let mut out = warm_trigger_problems(&warm, &w);
+    out.extend(rustup_home_problems(
+        ci_job::CACHE_WARM_WORKFLOW,
+        warm_src,
+        &w,
+    ));
     // The saving step's key is the one a restorer must hit; the lookup is held equal to it above.
     let saving_key = warm_cache_steps(&w)
         .into_iter()
         .find(|s| !is_lookup(s))
         .and_then(|s| with_value(s, "shared-key"));
-    let mut env_checked = std::collections::BTreeSet::new();
     for (file, id) in WARM_CACHE_JOBS {
         let short = file.rsplit('/').next().unwrap_or(file);
         let Some(src) = sources.iter().find(|(f, _)| *f == file).map(|(_, s)| *s) else {
@@ -1391,16 +1497,15 @@ pub fn cache_warm_problems(sources: &[(&str, &str)], warm_src: &str) -> Vec<Stri
                  never crowds the warm cache out"
             ));
         }
-        if env_checked.insert(file) {
-            let a = cache_env(src);
-            if a != warm_env {
-                out.push(format!(
-                    "{}: the env rust-cache hashes is {warm_env:?}, {short}'s is {a:?}; the warm \
-                     cache is never hit",
-                    ci_job::CACHE_WARM_WORKFLOW
-                ));
-            }
+        let a = job_cache_env(src, job);
+        if a != warm_env {
+            out.push(format!(
+                "{}: the env rust-cache hashes is {warm_env:?}, {short}'s {id} job's is {a:?}; \
+                 the warm cache is never hit",
+                ci_job::CACHE_WARM_WORKFLOW
+            ));
         }
+        out.extend(rustup_home_problems(file, src, job));
     }
     out
 }
@@ -1499,8 +1604,8 @@ pub fn security_cache_problems(src: &str) -> Vec<String> {
         .collect()
 }
 
-/// The events the whole browser matrix runs on (DL-716 item 3): weekly, on dispatch, and when the
-/// release calls it before publishing. Never a pull request or a push: a pull request runs one
+/// The events the whole browser matrix runs on (DL-716 item 3): every other night (DL-741), on
+/// dispatch, and when the release calls it before publishing. Never a pull request or a push: a pull request runs one
 /// WebKit project in ci.yml.
 const E2E_FULL_EVENTS: [&str; 3] = ["schedule", "workflow_call", "workflow_dispatch"];
 
@@ -1525,7 +1630,8 @@ pub fn e2e_full_problems(src: Option<&str>) -> Vec<String> {
             if ev != E2E_FULL_EVENTS {
                 out.push(format!(
                     "{f}: runs on {ev:?}; the whole matrix runs on exactly {E2E_FULL_EVENTS:?}: \
-                     weekly, on dispatch, and when the release calls it (DL-716 item 3)"
+                     every other night (DL-741), on dispatch, and when the release calls it \
+                     (DL-716 item 3)"
                 ));
             }
         }
@@ -1538,18 +1644,19 @@ pub fn e2e_full_problems(src: Option<&str>) -> Vec<String> {
         .collect();
     if crons.len() != 1 {
         out.push(format!(
-            "{f}: carries {} cron lines; the whole matrix runs on one weekly schedule",
+            "{f}: carries {} cron lines; the whole matrix runs on one schedule, every other \
+             night (DL-741)",
             crons.len()
         ));
     }
     for c in &crons {
         let fields: Vec<&str> = c.split_whitespace().collect();
         let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-        let weekly = matches!(fields.as_slice(), [m, h, "*", "*", d]
-            if number(m) && number(h) && number(d) && d.len() == 1 && d.as_bytes()[0] <= b'6');
-        if !weekly {
+        let every_other_night = matches!(fields.as_slice(), [m, h, "*/2", "*", "*"]
+            if number(m) && number(h));
+        if !every_other_night {
             out.push(format!(
-                "{f}: cron `{c}` is not weekly; write `M H * * D`, one day a week"
+                "{f}: cron `{c}` does not run every other night; write `M H */2 * *` (DL-741)"
             ));
         }
     }
@@ -2345,12 +2452,58 @@ mod tests {
         );
     }
 
-    /// DL-716 item 3: the whole matrix runs weekly, on dispatch, and when the release calls it,
-    /// never on a pull request or a push. Its concurrency group is its own: a called workflow
-    /// sees the caller's name in `github.workflow`, so a group built from it would join the
-    /// release's group. Each mutation is red, and red through the lint's scan.
+    /// The nightly full set keeps a failed test's protocol capture, once and as `1`; a pull
+    /// request's e2e run declares none.
     #[test]
-    fn the_full_matrix_runs_weekly_on_dispatch_and_when_called() {
+    fn only_the_full_matrix_declares_the_protocol_capture() {
+        let on = "                  E2E_PROTOCOL_CAPTURE: \"1\"\n";
+        let shard = "                  XTASK_CI_E2E_SHARD: ${{ matrix.shard }}/";
+        let full = ci_job::E2E_FULL_WORKFLOW;
+        assert!(real(full).contains(on), "{full} declares the capture");
+        for (to, found) in [
+            (String::new(), "found []"),
+            (
+                on.replace("\"1\"", "\"0\""),
+                "found [\"E2E_PROTOCOL_CAPTURE: \\\"0\\\"\"]",
+            ),
+            (
+                format!("{on}{on}"),
+                "found [\"E2E_PROTOCOL_CAPTURE: \\\"1\\\"\", \"E2E_PROTOCOL_CAPTURE: \\\"1\\\"\"]",
+            ),
+        ] {
+            let p = mutated(full, on, &to);
+            assert!(
+                p.iter().any(|m| m.contains("job `e2e-full`")
+                    && m.contains("for the e2e protocol capture")
+                    && m.contains(found)),
+                "{to:?}: {p:?}"
+            );
+        }
+        let src = real(CI_WORKFLOW);
+        let at = src.find(shard).expect("ci.yml's e2e job passes its shard");
+        let end = at + src[at..].find('\n').unwrap() + 1;
+        let armed = format!("{}{on}{}", &src[..end], &src[end..]);
+        let job = parse(&armed)
+            .unwrap()
+            .jobs
+            .into_iter()
+            .find(|j| j.id == ci_job::E2E)
+            .unwrap();
+        let p = e2e_shard_problems(CI_WORKFLOW, &job, ci_job::E2E_SHARDS);
+        assert!(
+            p.iter().any(|m| m.contains("job `e2e`")
+                && m.contains("must declare [] for the e2e protocol capture")),
+            "{p:?}"
+        );
+    }
+
+    /// DL-716 item 3, DL-741: the whole matrix runs every other night, on dispatch, and when the
+    /// release calls it, never on a pull request or a push. A weekly or nightly cron is red. Its
+    /// concurrency group is its own: a called workflow sees the caller's name in
+    /// `github.workflow`, so a group built from it would join the release's group. Each mutation
+    /// is red, and red through the lint's scan.
+    #[test]
+    fn the_full_matrix_runs_every_other_night_on_dispatch_and_when_called() {
         let src = real(ci_job::E2E_FULL_WORKFLOW);
         assert_eq!(e2e_full_problems(Some(&src)), Vec::<String>::new());
         assert!(!e2e_full_problems(None).is_empty(), "a missing file is red");
@@ -2367,10 +2520,12 @@ mod tests {
             ),
             ("    workflow_call:\n", "", "workflow_call"),
             ("    workflow_dispatch:\n", "", "workflow_dispatch"),
-            ("\"0 6 * * 1\"", "\"0 6 * * *\"", "weekly"),
+            ("\"0 6 */2 * *\"", "\"0 6 * * 1\"", "every other night"),
+            ("\"0 6 */2 * *\"", "\"0 6 * * *\"", "every other night"),
+            ("\"0 6 */2 * *\"", "\"0 6 */3 * *\"", "every other night"),
             (
-                "        - cron: \"0 6 * * 1\"\n",
-                "        - cron: \"0 6 * * 1\"\n        - cron: \"0 7 * * 4\"\n",
+                "        - cron: \"0 6 */2 * *\"\n",
+                "        - cron: \"0 6 */2 * *\"\n        - cron: \"0 7 */2 * *\"\n",
                 "one",
             ),
             (
@@ -2673,7 +2828,112 @@ mod tests {
             ),
             &warm,
         );
-        assert!(p.iter().any(|m| m.contains("e2e-full.yml's is")), "{p:?}");
+        assert!(
+            p.iter()
+                .any(|m| m.contains("e2e-full.yml's e2e-full job's is")),
+            "{p:?}"
+        );
+    }
+
+    /// The key hashes the rustc of every toolchain in the rustup home, so each job under the
+    /// warm's shared key, the warm included, installs into the one pinned home: one without it,
+    /// with another, with a step that moves it, or hashing before the toolchain is installed,
+    /// computes a key that follows the runner image rather than the pin.
+    #[test]
+    fn a_warm_cache_job_off_the_pinned_rustup_home_is_red() {
+        let ci = real(CI_WORKFLOW);
+        let full = real(ci_job::E2E_FULL_WORKFLOW);
+        let warm = real(ci_job::CACHE_WARM_WORKFLOW);
+        let check = |ci: &str, full: &str, warm: &str| {
+            cache_warm_problems(
+                &[(CI_WORKFLOW, ci), (ci_job::E2E_FULL_WORKFLOW, full)],
+                warm,
+            )
+        };
+        assert_eq!(check(&ci, &full, &warm), Vec::<String>::new());
+        let line = format!("            RUSTUP_HOME: {PINNED_RUSTUP_HOME}\n");
+        // (file, job, source holding it, which occurrence of the line is that job's)
+        let jobs: [(&str, &str, &str, usize); 5] = [
+            (ci_job::CACHE_WARM_WORKFLOW, ci_job::CACHE_WARM, &warm, 0),
+            (CI_WORKFLOW, SELECTOR_JOB, &ci, 0),
+            (CI_WORKFLOW, "test", &ci, 1),
+            (CI_WORKFLOW, ci_job::E2E, &ci, 2),
+            (ci_job::E2E_FULL_WORKFLOW, ci_job::E2E_FULL, &full, 0),
+        ];
+        for (file, _, src, _) in &jobs {
+            let n = jobs.iter().filter(|(f, ..)| f == file).count();
+            assert_eq!(src.matches(&line).count(), n, "{file}");
+        }
+        let with = |file: &str, mutated: &str| match file {
+            f if f == CI_WORKFLOW => check(mutated, &full, &warm),
+            f if f == ci_job::E2E_FULL_WORKFLOW => check(&ci, mutated, &warm),
+            _ => check(&ci, &full, mutated),
+        };
+        let other = line.replace(PINNED_RUSTUP_HOME, "/home/runner/.rustup");
+        for (file, id, src, n) in jobs {
+            let short = file.rsplit('/').next().unwrap();
+            let named = |p: &[String], what: &str| {
+                p.iter()
+                    .any(|m| m.starts_with(&format!("{short}: the {id} job")) && m.contains(what))
+            };
+            let p = with(file, &replace_nth(src, &line, "", n));
+            assert!(named(&p, "`RUSTUP_HOME` is None"), "{id} absent: {p:?}");
+            let p = with(file, &replace_nth(src, &line, &other, n));
+            assert!(named(&p, "\"/home/runner/.rustup\""), "{id} other: {p:?}");
+            // The toolchain installed after rust-cache has hashed the home.
+            let at = src
+                .find(&format!("\n    {id}:\n"))
+                .unwrap_or_else(|| panic!("{file} has a `{id}` job"));
+            let tc = "            - name: Install Rust toolchain\n";
+            let tc_at = at + src[at..].find(tc).expect("toolchain step");
+            let tc_end = tc_at
+                + tc.len()
+                + src[tc_at + tc.len()..]
+                    .find("            - ")
+                    .expect("a step after the toolchain");
+            let toolchain = &src[tc_at..tc_end];
+            let without = format!("{}{}", &src[..tc_at], &src[tc_end..]);
+            let cache = at + without[at..].find(RUST_CACHE).expect("a rust-cache step");
+            let after = cache
+                + without[cache..]
+                    .find("\n            - ")
+                    .expect("a later step")
+                + 1;
+            let moved = format!("{}{toolchain}{}", &without[..after], &without[after..]);
+            let p = with(file, &moved);
+            assert!(
+                named(&p, "installs the toolchain at step"),
+                "{id} order: {p:?}"
+            );
+        }
+        // A step that moves the home is red, naming the step.
+        let tc = "            - name: Install Rust toolchain\n";
+        let at = ci.find("\n    test:\n").unwrap();
+        let tc_at = at + ci[at..].find(tc).unwrap() + tc.len();
+        let moved = format!(
+            "{}              env:\n                  RUSTUP_HOME: /tmp/elsewhere\n{}",
+            &ci[..tc_at],
+            &ci[tc_at..]
+        );
+        let p = check(&moved, &full, &warm);
+        assert!(
+            p.iter().any(
+                |m| m.contains("step `Install Rust toolchain` of the test job")
+                    && m.contains("`RUSTUP_HOME`")
+            ),
+            "{p:?}"
+        );
+        // Declared once for the whole workflow is the same declaration.
+        let wf_level = full.replacen(&line, "", 1).replacen(
+            "\nenv:\n",
+            &format!("\nenv:\n    RUSTUP_HOME: {PINNED_RUSTUP_HOME}\n"),
+            1,
+        );
+        let p = check(&ci, &wf_level, &warm);
+        assert!(
+            !p.iter().any(|m| m.contains("e2e-full job")),
+            "workflow-level home refused: {p:?}"
+        );
     }
 
     /// `src` with the `n`th occurrence (from 0) of `from` replaced by `to`.
