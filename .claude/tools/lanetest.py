@@ -1179,7 +1179,8 @@ def build_dir_orphans(job, root, report, bound=None):
             continue
         found = _test_bundle(exe, builds)
         if found is None:
-            report["kept"].append((label, f"runs from {exe}, not a lane test app's bundle"))
+            report["kept"].append((label, "not ended: lane test-app ownership cannot be proven; "
+                                   f"runs from {exe}, not a lane test app's bundle"))
             continue
         why = _claimed_elsewhere(pid, *found, claims)
         if why:
