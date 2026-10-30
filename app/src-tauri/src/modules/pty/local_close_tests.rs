@@ -189,6 +189,7 @@ fn close_tree(mode: &str, daemon_backed: bool) {
         on_lost: Box::new(|_| {}),
         on_exited: Box::new(|| {}),
         on_program: Box::new(|| {}),
+        on_input_dropped: Box::new(|_| {}),
     };
     let page = Some((
         Channel::<Response>::new(move |body| {
