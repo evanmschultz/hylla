@@ -10,15 +10,40 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-#[derive(Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct Declaration {
+pub(super) struct Declaration {
     argv: Vec<String>,
     cwd: PathBuf,
     timeout_ms: u64,
 }
 
-struct Tools(UpstreamSession);
+pub(super) struct Tools(UpstreamSession);
+
+impl Declaration {
+    pub(super) fn read(path: &Path) -> Result<Self> {
+        serde_json::from_slice(&fs::read(path)?).context("reading MCP declaration")
+    }
+
+    pub(super) fn connect(&self) -> Result<McpBoard<Tools>> {
+        let Some((program, argv)) = self.argv.split_first() else {
+            bail!("the MCP declaration needs an argv");
+        };
+        if !Path::new(program).is_absolute() || !self.cwd.is_absolute() || self.timeout_ms == 0 {
+            bail!("MCP program/cwd must be absolute and timeout_ms must be positive");
+        }
+        let upstream = UpstreamCommand {
+            command: program.clone(),
+            args: argv.to_vec(),
+            env: Vec::new(),
+        };
+        let session =
+            UpstreamSession::open(&upstream, &self.cwd, Duration::from_millis(self.timeout_ms))?;
+        Ok(McpBoard {
+            tools: Tools(session),
+        })
+    }
+}
 
 impl McpTools for Tools {
     fn call(&mut self, name: &str, arguments: serde_json::Value) -> Result<String, PipelineError> {
@@ -93,29 +118,8 @@ pub fn run(args: &[String]) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("capture refused: {e:?}"))?;
         return publish(&mut board, source, &target, Some(LIMITATION));
     }
-    let declaration: Declaration = serde_json::from_slice(&fs::read(config)?)?;
-    let Some((program, argv)) = declaration.argv.split_first() else {
-        bail!("the MCP declaration needs an argv");
-    };
-    if !Path::new(program).is_absolute()
-        || !declaration.cwd.is_absolute()
-        || declaration.timeout_ms == 0
-    {
-        bail!("MCP program/cwd must be absolute and timeout_ms must be positive");
-    }
-    let upstream = UpstreamCommand {
-        command: program.clone(),
-        args: argv.to_vec(),
-        env: Vec::new(),
-    };
-    let session = UpstreamSession::open(
-        &upstream,
-        &declaration.cwd,
-        Duration::from_millis(declaration.timeout_ms),
-    )?;
-    let mut board = McpBoard {
-        tools: Tools(session),
-    };
+    let declaration = Declaration::read(Path::new(config))?;
+    let mut board = declaration.connect()?;
     publish(&mut board, source, &target, None)
 }
 

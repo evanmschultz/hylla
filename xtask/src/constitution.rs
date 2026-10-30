@@ -119,11 +119,25 @@ struct Stamp {
     /// Checkout-relative path to the SHA-256 of what was written there.
     files: BTreeMap<String, String>,
     hook_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    board: Option<BoardStamp>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct BoardStamp {
+    transport: board_export::Declaration,
+    source: String,
+    approval: String,
+    metadata: serde_json::Value,
 }
 
 pub fn run(args: &[String], default_root: impl FnOnce() -> Result<PathBuf>) -> Result<()> {
     if args.first().is_some_and(|arg| arg == "board-propose") {
         return board_export::run(&args[1..]);
+    }
+    if args.first().is_some_and(|arg| arg == "board-install") {
+        return board_install(&args[1..], default_root);
     }
     let (verb, root) = parse(args)?;
     if verb == "hook" {
@@ -608,9 +622,97 @@ fn ignored(root: &Path, rel: &str) -> Result<bool> {
     }
 }
 
+fn board_install(args: &[String], default_root: impl FnOnce() -> Result<PathBuf>) -> Result<()> {
+    let mut options = BTreeMap::new();
+    for pair in args.chunks(2) {
+        if pair.len() != 2
+            || !matches!(
+                pair[0].as_str(),
+                "--root" | "--mcp" | "--source" | "--approval"
+            )
+            || options.insert(pair[0].as_str(), pair[1].as_str()).is_some()
+        {
+            bail!(
+                "usage: constitution board-install --mcp declaration --source key --approval entry [--root dir]"
+            );
+        }
+    }
+    let transport = board_export::Declaration::read(Path::new(
+        options.get("--mcp").context("--mcp required")?,
+    ))?;
+    let source = *options.get("--source").context("--source required")?;
+    let approval = *options.get("--approval").context("--approval required")?;
+    let root = match options.get("--root") {
+        Some(r) => PathBuf::from(*r),
+        None => default_root()?,
+    };
+    let root = fs::canonicalize(root).context("resolving install root")?;
+    let mut reader = transport.connect().context("current board read failed")?;
+    let prepared = board_pipeline::prepare(&mut reader, source, approval).map_err(|e| match e {
+        board_pipeline::PipelineError::Approval(detail) => {
+            anyhow::anyhow!("board installation approval refused: {detail}")
+        }
+        other => anyhow::anyhow!("board installation refused: {other:?}"),
+    })?;
+    install_approved(
+        &root,
+        &mut std::io::stdin().lock(),
+        transport,
+        source,
+        approval,
+        &prepared,
+        &mut reader,
+    )
+}
+
+fn install_approved(
+    root: &Path,
+    answer: &mut impl BufRead,
+    transport: board_export::Declaration,
+    source: &str,
+    approval: &str,
+    prepared: &board_pipeline::ApprovedPrepared,
+    reader: &mut impl board_pipeline::BoardRead,
+) -> Result<()> {
+    let provenance = BoardStamp {
+        transport,
+        source: source.into(),
+        approval: approval.into(),
+        metadata: prepared.metadata(),
+    };
+    install_generation(
+        root,
+        answer,
+        &prepared.document,
+        prepared.files(),
+        Some(provenance),
+        || {
+            prepared
+                .revalidate(reader)
+                .map_err(|e| anyhow::anyhow!("source/approval drift or read failure: {e:?}"))
+        },
+    )
+}
+
 fn install(root: &Path, answer: &mut impl BufRead) -> Result<()> {
     let doc = within_budget(root)?;
     let files = plan(&doc);
+    install_generation(root, answer, &doc, &files, None, || {
+        if within_budget(root)? != doc {
+            bail!("document changed during install");
+        }
+        Ok(())
+    })
+}
+
+fn install_generation(
+    root: &Path,
+    answer: &mut impl BufRead,
+    doc: &Document,
+    files: &BTreeMap<String, Vec<u8>>,
+    board: Option<BoardStamp>,
+    mut revalidate: impl FnMut() -> Result<()>,
+) -> Result<()> {
     let old = read_stamp(root)?;
     let owned: BTreeSet<&str> = old
         .as_ref()
@@ -651,8 +753,15 @@ fn install(root: &Path, answer: &mut impl BufRead) -> Result<()> {
         );
     }
 
+    let targets: BTreeSet<&str> = files
+        .keys()
+        .map(String::as_str)
+        .chain(removals.iter().copied())
+        .chain([STAMP, HOOK_BIN])
+        .collect();
+    let before = target_state(root, &targets)?;
     println!("constitution install will write, in {}:", root.display());
-    for (rel, bytes) in &files {
+    for (rel, bytes) in files {
         println!(
             "  write {rel} ({} bytes, ~{} tokens)",
             bytes.len(),
@@ -675,12 +784,26 @@ fn install(root: &Path, answer: &mut impl BufRead) -> Result<()> {
         bail!("constitution install not accepted; nothing written");
     }
 
+    revalidate()?;
+    if read_stamp(root)? != old || target_state(root, &targets)? != before {
+        bail!("install ownership or targets changed during acceptance; nothing written");
+    }
+    for rel in &targets {
+        if !ignored(root, rel)? {
+            bail!("{rel} is not ignored; nothing written");
+        }
+    }
+    // An interrupted generation must not inherit a previous generation's usable stamp.
+    if old.is_some() {
+        fs::remove_file(root.join(STAMP)).context("invalidating prior stamp")?;
+    }
     let mut stamp = Stamp {
         document_digest: doc.digest.clone(),
         files: BTreeMap::new(),
         hook_digest: sha256(&exe_bytes),
+        board,
     };
-    for (rel, bytes) in &files {
+    for (rel, bytes) in files {
         write_file(&root.join(rel), bytes)?;
         stamp.files.insert(rel.clone(), sha256(bytes));
     }
@@ -697,6 +820,9 @@ fn install(root: &Path, answer: &mut impl BufRead) -> Result<()> {
     }
     write_file(&root.join(HOOK_BIN), &exe_bytes)?;
     set_executable(&root.join(HOOK_BIN))?;
+    verify_generation(root, files, &stamp.hook_digest)?;
+    revalidate()?;
+    verify_generation(root, files, &stamp.hook_digest)?;
     write_file(
         &root.join(STAMP),
         (serde_json::to_string_pretty(&stamp)? + "\n").as_bytes(),
@@ -706,6 +832,59 @@ fn install(root: &Path, answer: &mut impl BufRead) -> Result<()> {
         files.len() + 1,
         removals.len()
     );
+    Ok(())
+}
+
+fn target_state(
+    root: &Path,
+    targets: &BTreeSet<&str>,
+) -> Result<BTreeMap<String, Option<Vec<u8>>>> {
+    let mut state = BTreeMap::new();
+    for rel in targets {
+        let path = root.join(rel);
+        let mut current = path.as_path();
+        while current != root {
+            match fs::symlink_metadata(current) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    bail!("symlink target refused: {}", current.display())
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e).context("inspecting install target"),
+            }
+            current = current.parent().context("target outside root")?;
+        }
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        state.insert((*rel).to_owned(), bytes);
+    }
+    Ok(state)
+}
+
+fn verify_generation(
+    root: &Path,
+    files: &BTreeMap<String, Vec<u8>>,
+    hook_digest: &str,
+) -> Result<()> {
+    let targets = files.keys().map(String::as_str).chain([HOOK_BIN]).collect();
+    let state = target_state(root, &targets)?;
+    for (rel, bytes) in files {
+        if state.get(rel).and_then(Option::as_ref) != Some(bytes) {
+            bail!("artifact drift: {rel} is missing or was changed");
+        }
+    }
+    if state
+        .get(HOOK_BIN)
+        .and_then(Option::as_ref)
+        .map(|b| sha256(b))
+        .as_deref()
+        != Some(hook_digest)
+    {
+        bail!("hook binary differs from the stamped binary");
+    }
     Ok(())
 }
 
@@ -765,6 +944,12 @@ fn hook_context() -> Result<String> {
         .with_context(|| {
             format!("{ROLE_ENV} is not set in the launch line; no role is ever assumed")
         })?;
+    let installed = read_stamp(&root)?;
+    if let Some(stamp) = &installed {
+        if let Some(board) = &stamp.board {
+            return board_hook_context(&root, &role, stamp, board);
+        }
+    }
     let doc = valid(&root)?;
     if !doc.roles.contains(&role) {
         bail!(
@@ -802,6 +987,54 @@ fn hook_context() -> Result<String> {
     // just proved this one is the file the install wrote.
     let text = fs::read_to_string(root.join(&rel)).with_context(|| format!("reading {rel}"))?;
     Ok(role_context(&role, Some(&text)))
+}
+
+fn board_hook_context(
+    root: &Path,
+    role: &str,
+    stamp: &Stamp,
+    board: &BoardStamp,
+) -> Result<String> {
+    let mut reader = board
+        .transport
+        .connect()
+        .context("current board read failed")?;
+    let prepared =
+        board_pipeline::prepare(&mut reader, &board.source, &board.approval).map_err(|e| {
+            anyhow::anyhow!("current board source/approval drift or read failure: {e:?}")
+        })?;
+    if prepared.metadata() != board.metadata || prepared.document.digest != stamp.document_digest {
+        bail!(
+            "source/approval drift: installed board pins or metadata differ from current authorized reads"
+        );
+    }
+    let expected: BTreeMap<_, _> = prepared
+        .files()
+        .iter()
+        .map(|(p, b)| (p.clone(), sha256(b)))
+        .collect();
+    if expected != stamp.files {
+        bail!("artifact membership or hashes differ from required board generation");
+    }
+    if !prepared.document.roles.iter().any(|r| r == role) {
+        bail!("{ROLE_ENV}={role:?} is not a role the board declares");
+    }
+    verify_generation(root, prepared.files(), &stamp.hook_digest)?;
+    let exe = std::env::current_exe()?;
+    if sha256(&fs::read(exe)?) != stamp.hook_digest {
+        bail!("hook binary is not the stamped binary");
+    }
+    prepared.revalidate(&mut reader).map_err(|e| {
+        anyhow::anyhow!("current board source/approval drift or read failure: {e:?}")
+    })?;
+    verify_generation(root, prepared.files(), &stamp.hook_digest)?;
+    let rel = format!("{ROLES_DIR}/{role}.md");
+    let text = prepared
+        .files()
+        .get(&rel)
+        .map(|b| std::str::from_utf8(b))
+        .transpose()?;
+    Ok(role_context(role, text))
 }
 
 /// What the hook sends for `role`: a header, then its role file when it has one. The budget

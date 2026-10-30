@@ -217,7 +217,17 @@ pub struct GenerationManifest {
     pub warning: String,
 }
 
+pub struct ApprovedPrepared(Prepared);
+
+impl std::ops::Deref for ApprovedPrepared {
+    type Target = Prepared;
+    fn deref(&self) -> &Prepared {
+        &self.0
+    }
+}
+
 pub struct Prepared {
+    pub(super) document: Document,
     source_pin: Pin,
     pins: Vec<Pin>,
     approval_node_id: String,
@@ -227,6 +237,17 @@ pub struct Prepared {
 }
 
 impl Prepared {
+    pub(super) fn metadata(&self) -> serde_json::Value {
+        let approval = self.approval.as_ref().map(|a| {
+            serde_json::json!({
+                "card_id": a.card_id, "node_id": a.entry.node_id,
+                "kind": a.entry.kind, "author": a.entry.author, "body": a.entry.body,
+            })
+        });
+        serde_json::json!({"generation": self.manifest(), "document": self.document,
+            "approval": approval})
+    }
+
     pub fn cost_report(&self) -> &super::CostReport {
         &self.cost_report
     }
@@ -292,8 +313,8 @@ pub fn prepare(
     reader: &mut impl BoardRead,
     source_key: &str,
     approval_id: &str,
-) -> Result<Prepared, PipelineError> {
-    prepare_inner(reader, source_key, Some(approval_id))
+) -> Result<ApprovedPrepared, PipelineError> {
+    prepare_inner(reader, source_key, Some(approval_id)).map(ApprovedPrepared)
 }
 
 /// Collects a proposal only. Its artifacts do not authorize installation.
@@ -485,6 +506,7 @@ fn prepare_inner(
         files: super::plan(&doc),
         approval,
         cost_report: super::cost_report(&doc),
+        document: doc,
     };
     prepared.revalidate(reader)?;
     Ok(prepared)
@@ -904,7 +926,7 @@ mod tests {
         ));
     }
 
-    fn prepared(f: &mut ProtocolFixture) -> Result<Prepared, PipelineError> {
+    fn prepared(f: &mut ProtocolFixture) -> Result<ApprovedPrepared, PipelineError> {
         prepare(f, "selection", "hylla.work@main/comment/fixture")
     }
 
