@@ -24,6 +24,9 @@ use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkGraph, WorkNode, WorkNod
 
 use crate::dto::KanbanBoard;
 
+#[path = "question_words_measure.rs"]
+mod question_words_measure;
+
 /// Counts every storage call a read makes, over the real adapter, changing
 /// nothing it forwards.
 pub(crate) struct CallCount {

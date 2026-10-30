@@ -785,6 +785,10 @@ mod tests {
 
     use super::*;
 
+    mod question_words_measure {
+        include!("question_words_measure.rs");
+    }
+
     fn author(name: &str) -> Author {
         Author::new(name).expect("author")
     }
