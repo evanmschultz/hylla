@@ -9,6 +9,7 @@
  * proven in `app/src-tauri/src/modules/remote/rpc/cmd_hylla.rs`.
  */
 
+import { DraftBoard } from "@/features/kanban/boardDraft.test-support";
 import { KanbanCardDetail } from "@/features/kanban/KanbanCardDetail";
 import { openPinnedBox } from "@/features/kanban/pinnedBox.test-support";
 import {
@@ -54,11 +55,21 @@ function linkedDesktop(
 } {
   const desk = desktopSocket();
   const send = desk.socket.send;
+  // The reply box's draft, kept as the desktop keeps it.
+  const drafts = new DraftBoard().answers();
   desk.socket.send = (data) => {
     send(data);
     const call = desk.sent[desk.sent.length - 1];
     queueMicrotask(() => {
-      const answer = answers[call.cmd];
+      const draft = drafts[call.cmd];
+      const answer =
+        answers[call.cmd] ??
+        (draft === undefined
+          ? undefined
+          : (c: PhoneFrame) =>
+              draft(
+                c.kind === "CALL" ? (c.args as Record<string, unknown>) : {},
+              ));
       if (answer === undefined) {
         desk.deliver({
           kind: "ERR",

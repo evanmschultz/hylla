@@ -3100,6 +3100,7 @@ dependencies = [
  "hylla-storage-sqlite",
  "hylla-test-support",
  "libc",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.11.0",

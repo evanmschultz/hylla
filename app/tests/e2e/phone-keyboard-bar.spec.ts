@@ -10,6 +10,7 @@ import type {
 import { BACKEND, SETTINGS_ROUTES, transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
+import { clearCardDrafts } from "./board-drafts";
 import { openPinnedBox, recipientWordsSight } from "./card-box";
 import {
   fakeKeyboard,
@@ -181,6 +182,8 @@ async function longCardId(page: Page, info: TestInfo): Promise<string> {
       `no long card seeded for ${size}; the devserver runs without --seed-board`,
     );
   expect(card.questions[0].answers, "the spec never answers it").toEqual([]);
+  // A draft outlives its test: the box starts empty only once it is cleared.
+  await clearCardDrafts(page.request, card.id);
   return card.id;
 }
 

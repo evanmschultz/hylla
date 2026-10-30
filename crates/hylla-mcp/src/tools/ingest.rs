@@ -41,7 +41,7 @@ use hylla_ingest::pipeline::EmbeddingExecutionError;
 use hylla_ingest::skiplist::{SkipList, SkipListReport};
 use hylla_ingest::{
     CallIgnore, CallIgnoreError, EmbeddingUnits, EmbeddingUnitsError, IngestError, IngestPipeline,
-    LanguageServerMissing, LanguageServers, ServerCandidate, SkipReason, SkippedFile,
+    LanguageServerMissing, LanguageServers, SkipReason, SkippedFile,
 };
 use hylla_model::release::{ReleaseStamp, SemverParseError, Version};
 use hylla_model::{
@@ -284,81 +284,7 @@ pub async fn declared_language_servers(
     })
 }
 
-/// One declared candidate as the one ingest launches. Every field is named on
-/// both sides, so a member either side adds fails to compile here.
-fn server_candidate(declared: &hylla_settings::LspCandidate) -> ServerCandidate {
-    let hylla_settings::LspCandidate {
-        command,
-        args,
-        install_hint,
-        initialization_options,
-        send_process_id,
-        experimental_capabilities,
-        ready_signals,
-        ready_failures,
-        missing_executable_patterns,
-        private_home,
-        workspace,
-        query_bounds,
-    } = declared;
-    ServerCandidate {
-        command: command.clone(),
-        args: args.clone(),
-        install_hint: install_hint.clone(),
-        initialization_options: initialization_options.clone(),
-        send_process_id: *send_process_id,
-        experimental_capabilities: experimental_capabilities.clone(),
-        ready_signals: ready_signals
-            .iter()
-            .map(|s| hylla_ingest::ReadySignal {
-                method: s.method.clone(),
-                when: s.when.clone(),
-                mode: match s.mode {
-                    hylla_settings::LspReadyMode::Latest => hylla_ingest::ReadyMode::Latest,
-                    hylla_settings::LspReadyMode::Once => hylla_ingest::ReadyMode::Once,
-                },
-            })
-            .collect(),
-        ready_failures: ready_failures
-            .iter()
-            .map(|f| hylla_ingest::ReadyFailure {
-                method: f.method.clone(),
-                when: f.when.clone(),
-                message_pointer: f.message_pointer.clone(),
-                // A failure rule declares no mode, so each is read as a state.
-                mode: hylla_ingest::ReadyMode::Latest,
-            })
-            .collect(),
-        missing_executable_patterns: missing_executable_patterns
-            .iter()
-            .map(|p| hylla_ingest::MissingExecutablePattern {
-                prefix: p.prefix.clone(),
-                suffix: p.suffix.clone(),
-            })
-            .collect(),
-        private_home: *private_home,
-        linked_dirs: workspace
-            .as_ref()
-            .map(|w| w.linked_dirs.clone())
-            .unwrap_or_default(),
-        projects: workspace
-            .as_ref()
-            .and_then(|w| w.projects.as_ref())
-            .map(|p| hylla_ingest::ProjectDiscovery {
-                locate: p.locate.clone(),
-                option: p.option.clone(),
-            }),
-        build_dir: workspace.as_ref().and_then(|w| w.build_dir.clone()),
-        restart_on: workspace
-            .as_ref()
-            .map(|w| w.restart_on.clone())
-            .unwrap_or_default(),
-        query_bounds: query_bounds.as_ref().map(|b| hylla_ingest::QueryBounds {
-            call_timeout: std::time::Duration::from_millis(b.call_timeout_ms),
-            query_deadline: std::time::Duration::from_millis(b.query_deadline_ms),
-        }),
-    }
-}
+use hylla_ingest::settings_translation::server_candidate;
 
 /// The declared pool policy as the one ingest observes.
 pub fn session_pool_policy(
@@ -378,50 +304,7 @@ pub fn session_pool_policy(
     }
 }
 
-/// The declared milliseconds as the bounds a session observes. Every field is
-/// named, so a bound either side adds fails to compile here.
-pub fn session_bounds(declared: &hylla_settings::LspSessionBounds) -> hylla_ingest::SessionBounds {
-    let hylla_settings::LspSessionBounds {
-        initialize_timeout_ms,
-        call_timeout_ms,
-        rename_deadline_ms,
-        rename_retry_ms,
-        query_deadline_ms,
-        query_retry_ms,
-        ready_deadline_ms,
-        ready_retry_ms,
-        shutdown_timeout_ms,
-        exit_deadline_ms,
-        exit_poll_ms,
-    } = *declared;
-    let ms = std::time::Duration::from_millis;
-    hylla_ingest::SessionBounds {
-        initialize_timeout: ms(initialize_timeout_ms),
-        call_timeout: ms(call_timeout_ms),
-        rename_deadline: ms(rename_deadline_ms),
-        rename_retry: ms(rename_retry_ms),
-        query_deadline: ms(query_deadline_ms),
-        query_retry: ms(query_retry_ms),
-        ready_deadline: ms(ready_deadline_ms),
-        ready_retry: ms(ready_retry_ms),
-        shutdown_timeout: ms(shutdown_timeout_ms),
-        exit_deadline: ms(exit_deadline_ms),
-        exit_poll: ms(exit_poll_ms),
-        // Per-candidate declarations replace these before configuration.
-        process_id: None,
-        initialization_options: None,
-        experimental_capabilities: None,
-        ready_failures: Vec::new(),
-        ready_signals: Vec::new(),
-        missing_executable_patterns: Vec::new(),
-        // Nothing declares these yet and no candidate overwrites them, so what
-        // is set here IS what a session sends: no diagnostic stops one, and
-        // bage's own default hover formats and stderr tail.
-        diagnostic_failures: Vec::new(),
-        hover_content_format: hylla_ingest::SessionBounds::default().hover_content_format,
-        stderr_tail_bytes: hylla_ingest::SessionBounds::default().stderr_tail_bytes,
-    }
-}
+pub use hylla_ingest::settings_translation::session_bounds;
 
 /// The typed refusal as JSON-RPC error `data`, so a client reads the install
 /// hint as a field rather than parsing the message.
@@ -796,6 +679,146 @@ impl Storage for StorageAdapter {
 
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
         self.0.get_node(scope, id).await
+    }
+
+    async fn get_node_at(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        at: hylla_model::Snapshot,
+    ) -> Result<Node, StorageError> {
+        self.0.get_node_at(scope, id, at).await
+    }
+
+    async fn work_recipient_removals(
+        &self,
+        scope: &Scope,
+        card: &NodeId,
+        at: hylla_model::Snapshot,
+    ) -> Result<Vec<Vec<String>>, StorageError> {
+        self.0.work_recipient_removals(scope, card, at).await
+    }
+
+    async fn work_card_facts(
+        &self,
+        scope: &Scope,
+        at: hylla_model::Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardFacts>, StorageError> {
+        self.0.work_card_facts(scope, at).await
+    }
+
+    fn work_addressed_ids(
+        &self,
+        scope: Scope,
+        at: hylla_model::Snapshot,
+        recipients: Vec<String>,
+    ) -> BoxStream<'_, Result<NodeId, StorageError>> {
+        self.0.work_addressed_ids(scope, at, recipients)
+    }
+
+    fn work_pending_request_ids(
+        &self,
+        scope: Scope,
+        at: hylla_model::Snapshot,
+    ) -> BoxStream<'_, Result<NodeId, StorageError>> {
+        self.0.work_pending_request_ids(scope, at)
+    }
+
+    fn nodes_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: hylla_model::Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.0.nodes_by_ids_at(scope, ids, at)
+    }
+
+    fn work_validation_nodes_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: hylla_model::Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.0.work_validation_nodes_at(scope, ids, at)
+    }
+
+    fn edges_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        incoming: bool,
+        kinds: &[String],
+        at: hylla_model::Snapshot,
+    ) -> BoxStream<'_, Result<Edge, StorageError>> {
+        self.0.edges_by_ids_at(scope, ids, incoming, kinds, at)
+    }
+
+    async fn ensure_work_receipt_schema(&self) -> Result<(), StorageError> {
+        self.0.ensure_work_receipt_schema().await
+    }
+
+    async fn work_receipt_projection_state(
+        &self,
+        scope: &Scope,
+    ) -> Result<hylla_storage::WorkReceiptProjectionState, StorageError> {
+        self.0.work_receipt_projection_state(scope).await
+    }
+
+    async fn work_addressed_projection_state(
+        &self,
+        scope: &Scope,
+    ) -> Result<hylla_storage::WorkReceiptProjectionState, StorageError> {
+        self.0.work_addressed_projection_state(scope).await
+    }
+    async fn publish_work_addressed_routes(
+        &self,
+        scope: &Scope,
+        generation: i64,
+        routes: &[hylla_storage::WorkAddressedRoute],
+    ) -> Result<bool, StorageError> {
+        self.0
+            .publish_work_addressed_routes(scope, generation, routes)
+            .await
+    }
+    async fn apply_work_addressed_forward(
+        &self,
+        cs: ChangeSet,
+        expect: hylla_storage::CasExpectation,
+        routes: &[hylla_storage::WorkAddressedRoute],
+    ) -> Result<hylla_model::ApplyReport, StorageError> {
+        self.0
+            .apply_work_addressed_forward(cs, expect, routes)
+            .await
+    }
+
+    async fn publish_work_receipt_routes(
+        &self,
+        scope: &Scope,
+        generation: i64,
+        routes: &[hylla_storage::WorkReceiptRoute],
+    ) -> Result<bool, StorageError> {
+        self.0
+            .publish_work_receipt_routes(scope, generation, routes)
+            .await
+    }
+
+    async fn apply_work_receipts_forward(
+        &self,
+        cs: ChangeSet,
+        expect: hylla_storage::CasExpectation,
+        routes: &[hylla_storage::WorkReceiptRoute],
+    ) -> Result<hylla_model::ApplyReport, StorageError> {
+        self.0.apply_work_receipts_forward(cs, expect, routes).await
+    }
+
+    fn work_receipt_edges_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        recipients: &[String],
+        at: hylla_model::Snapshot,
+    ) -> BoxStream<'_, Result<Edge, StorageError>> {
+        self.0.work_receipt_edges_at(scope, ids, recipients, at)
     }
 
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {

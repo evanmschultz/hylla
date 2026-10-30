@@ -65,6 +65,13 @@
 > terminal or anywhere, is only 3-5 words plus a card's title and column. The style above never
 > replaces this rule (`HYLLA.md` §4).
 
+> **LASTING KNOWLEDGE LIVES ON THE BOARD, NEVER IN AGENT MEMORY.** Every rule, procedure or fact
+> that must last goes into a board constitution or a board skill (the files under
+> `.claude/constitution/` and `.claude/skills/` are generated from those cards; edit the card, never
+> the file). Claude Code's auto memory stays off (`autoMemoryEnabled: false` in user settings). A memory note is
+> for temporary things only: it names the board card that replaces it, and it is cleaned up once
+> that card holds the content. Never write a memory file to keep a rule.
+
 @HYLLA.md
 
 @.claude/constitution/shared.md

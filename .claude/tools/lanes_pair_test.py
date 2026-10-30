@@ -104,6 +104,12 @@ if argv[:2] == ["ui", "describe-point"]:
             print(json.dumps({{"AXLabel": label, "type": "Button",
                                "frame": {{"x": x0, "y": row, "width": x1 - x0, "height": 12}}}}))
             sys.exit(0)
+    # A container the point falls in when no label does, as a web view answers between controls.
+    for view in conf.get("views", []):
+        f = view["frame"]
+        if f["x"] <= x < f["x"] + f["width"] and f["y"] <= y < f["y"] + f["height"]:
+            print(json.dumps(view))
+            sys.exit(0)
     print(json.dumps({{"AXLabel": None}}))
     sys.exit(0)
 if argv[:2] == ["ui", "tap"]:
@@ -185,11 +191,12 @@ class PairDesktop(dt.FakeDesktop):
 
 @contextlib.contextmanager
 def phone(job, root, devices=None, keeper=True, text_fails=False, labels=None, hinge=None,
-          elements=None):
+          elements=None, views=None):
     """The stand-in `idb` and `xcrun` and a recorded keeper for `job` in `root`. A device may carry
     a fourth field, its device type; `hinge` is the angle `idb hinge` reads (unset, it is refused
-    as unexpected); `elements` are what describe-all lists after the screen. Yields a dict with the
-    keeper, env, the event log's path and reader, and a work dir."""
+    as unexpected); `elements` are what describe-all lists after the screen; `views` are what
+    describe-point answers at a point no label holds. Yields a dict with the keeper, env, the
+    event log's path and reader, and a work dir."""
     work = tempfile.mkdtemp(dir=dt.BOX, prefix="pair-")
     log, conf = os.path.join(work, "events.jsonl"), os.path.join(work, "conf.json")
     open(log, "w").close()
@@ -209,7 +216,7 @@ def phone(job, root, devices=None, keeper=True, text_fails=False, labels=None, h
     with open(conf, "w", encoding="utf-8") as fh:
         json.dump({"devices": {RUNTIME: entries},
                    "labels": LABELS if labels is None else labels, "screen": SCREEN,
-                   "text_fails": text_fails, "elements": elements or [],
+                   "text_fails": text_fails, "elements": elements or [], "views": views or [],
                    **({} if hinge is None else {"hinge": hinge})}, fh)
     env = {**os.environ, "PATH": bindir + os.pathsep + os.environ["PATH"], LOG_VAR: log,
            CONF_VAR: conf}
@@ -1282,14 +1289,24 @@ def _element(label, x, y, w=80, h=40, kind="Button"):
 
 # iOS's notification prompt: two buttons side by side, neither on the centre column.
 PROMPT = [_element("Don't Allow", 10, 150), _element("Allow", 110, 150)]
+# The app's web view, filling the stand-in screen. The fields that name it a web view are an
+# assumption: no real describe-all or describe-point of the app's WKWebView is recorded.
+WEB_VIEW = {"AXLabel": None, "type": "WebView", "role": "AXWebArea", "role_description": "web area",
+            "frame": {"x": 0, "y": 0, **SCREEN}}
+# What describe-all lists on the Home screen, after the screen, in idb's own documented example
+# (fbidb.io, "idb ui describe-all"): SpringBoard's page group, then each icon as a Button.
+HOME = [{"AXLabel": None, "type": "Group", "role": "AXGroup", "role_description": "group",
+         "frame": {"x": 0, "y": 0, **SCREEN}},
+        {**_element("Hylla", 112, 28, 64, 87), "role_description": "button",
+         "custom_actions": ["Edit mode", "Today"]}]
 
 
 @contextlib.contextmanager
-def tap_rig(devices=None, keeper=True, labels=None, elements=None):
+def tap_rig(devices=None, keeper=True, labels=None, elements=None, views=None):
     """A minted lane test dir for job x, a recorded keeper and the stand-in phone tools."""
     with dt.lane("x") as root, \
             phone("x", root, devices, keeper, labels={} if labels is None else labels,
-                  elements=elements) as p:
+                  elements=elements, views=views) as p:
         yield {"root": root, **p}
 
 
@@ -1388,7 +1405,7 @@ def tap_source_picks_the_native_or_the_web_control_when_both_share_a_label():
     """iOS's own Hide keyboard key, which describe-all lists, and Hylla's Hide keyboard control
     in the web view, which only the walk meets: both Buttons, so --role cannot tell them apart.
     Without --source it refuses naming each match's source; --source picks exactly one."""
-    native = [_element("Hide keyboard", 120, 200, 60, 30)]
+    native = [WEB_VIEW, _element("Hide keyboard", 120, 200, 60, 30)]
     web = {"Hide keyboard": [24, 0, 40]}
     with tap_rig(labels=web, elements=native) as r:
         expect("tap Hide keyboard, both", tap(r, "--label", "Hide keyboard"), 3, "tap refused",
@@ -1412,6 +1429,39 @@ def tap_source_picks_the_native_or_the_web_control_when_both_share_a_label():
                                                           "web"), 3, "tap refused", "native")
         if taps(r):
             fail(f"tap Allow --source web: tapped {taps(r)}")
+
+
+@case
+def tap_source_is_web_only_inside_a_web_view():
+    """describe-all reads the frontmost app alone, and on the Home screen it may not list the
+    icons; the walk's hit test still meets them. A Home-screen icon is native whether
+    describe-all lists it or not, so `--source native` taps it on every read. A control only the
+    walk meets inside the app's web view, which describe-all lists or the walk meets, is web."""
+    icon = {"Hylla": [28, 112, 176]}
+    for label, listed in (("icons listed", HOME), ("icons not listed", HOME[:1])):
+        with tap_rig(labels=icon, elements=listed) as r:
+            got = tap(r, "--label", "Hylla", "--source", "native")
+            expect(f"tap Hylla on Home, {label}", got, 0, "tapped 'Hylla'", "(native)")
+            if len(taps(r)) != 1:
+                fail(f"tap Hylla on Home, {label}: tapped {taps(r)}")
+        with tap_rig(labels=icon, elements=listed) as r:
+            expect(f"tap Hylla on Home --source web, {label}",
+                   tap(r, "--label", "Hylla", "--source", "web"), 3, "tap refused", "(native)")
+            if taps(r):
+                fail(f"tap Hylla on Home --source web, {label}: tapped {taps(r)}")
+    web = {"Pair": 120}
+    for label, elements, views in (("describe-all lists the web view", [WEB_VIEW], None),
+                                   ("the walk meets the web view", None, [WEB_VIEW])):
+        with tap_rig(labels=web, elements=elements, views=views) as r:
+            got = tap(r, "--label", "Pair", "--source", "web")
+            expect(f"tap Pair --source web, {label}", got, 0, "tapped 'Pair'", "(web)")
+            if taps(r) != [["ui", "tap", "--udid", LANE_UDID, "100", "126"]]:
+                fail(f"tap Pair --source web, {label}: tapped {taps(r)}")
+        with tap_rig(labels=web, elements=elements, views=views) as r:
+            expect(f"tap Pair --source native, {label}",
+                   tap(r, "--label", "Pair", "--source", "native"), 3, "tap refused", "(web)")
+            if taps(r):
+                fail(f"tap Pair --source native, {label}: tapped {taps(r)}")
 
 
 @case

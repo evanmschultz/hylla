@@ -3918,6 +3918,7 @@ dependencies = [
  "hylla-doc",
  "hylla-llm",
  "hylla-model",
+ "hylla-settings",
  "hylla-storage",
  "ignore",
  "reqwest 0.13.4",

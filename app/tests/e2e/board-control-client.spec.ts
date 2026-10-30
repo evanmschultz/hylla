@@ -1,6 +1,6 @@
-import { expect, test } from "@playwright/test";
 import { BACKEND_URL } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, test } from "./protocol-capture";
 
 /**
  * The person's board control through the app's own client, on its HTTP arm,

@@ -1,0 +1,925 @@
+/**
+ * A comment or answer draft kept on the board as well as on this device
+ * (DL-738), so the person opens it on every device they use.
+ *
+ * This device's own copy (`fieldDraft.ts`, `keptRecipients.ts`,
+ * `keptLinks.ts`) stays the one typed into: it saves on every key, works
+ * offline, and outlives a relaunch. The board copy follows it a moment after
+ * typing stops, and is retried until the board takes it.
+ *
+ * Each save names the version this device last read. A save another device
+ * overtook is refused with that device's text: this device keeps its own and
+ * shows both, and the person picks which stays. Neither is lost.
+ */
+
+import { Button } from "@/components/ui/button";
+import { onBoardRead } from "@/lib/boardReader";
+import { warnNotKept } from "@/lib/fieldDraft";
+import type {
+  DraftTarget,
+  HyllaClient,
+  KanbanDraft,
+  LinkRequest,
+} from "@/lib/hylla";
+import {
+  type ReactElement,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+
+/** How long typing rests before the board copy follows. */
+const SAVE_AFTER_MS = 600;
+/** How long a save that could not reach the board waits to try again. */
+const RETRY_AFTER_MS = 3000;
+
+/** What the box holds. */
+interface Content {
+  text: string;
+  to: readonly string[];
+  links: readonly LinkRequest[];
+}
+
+/**
+ * Where this device is with the board's copy, kept beside the text so a
+ * relaunch knows it too: the version last read or saved (`base`), what the
+ * box held then (`synced`), a version sent from this device whose board
+ * copy is still to be removed (`sent`), what a save whose answer has not
+ * come back carried (`pending`), and whether text was sent from here whose
+ * board copy is still to go (`posted`).
+ *
+ * `pending` is what tells this device's own copy from another device's when
+ * a save's answer is lost: a board copy that carries it is this box's text,
+ * and once that text is sent it is no draft.
+ */
+interface Meta {
+  base: string | null;
+  synced: string | null;
+  sent: string | null;
+  pending?: string | null;
+  posted?: boolean;
+}
+
+const NO_META: Meta = { base: null, synced: null, sent: null };
+
+/**
+ * Every open box's way to save now what it owes the board. A quit ends the
+ * page at once, so a save still waiting for typing to rest would never run:
+ * the board would keep older words than this device, and every other device
+ * would open those.
+ */
+const owed = new Set<() => Promise<void>>();
+
+/**
+ * Saves now what every open box owes the board, and waits for saves already
+ * on their way. A save the board refuses or cannot take is kept here as
+ * always, so this never throws; the caller bounds how long it waits.
+ */
+export async function flushBoardDrafts(): Promise<void> {
+  await Promise.all([...owed].map((flush) => flush()));
+}
+
+/**
+ * Where this device keeps a box's place with the board: apart from the
+ * typed text's own store, since it is no text the person typed, and any
+ * reader of what is typed must never count it as such.
+ */
+const META_PREFIX = "hylla:board-draft:";
+
+function store(): Storage | null {
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function readMeta(key: string): Meta {
+  try {
+    const raw: unknown = JSON.parse(store()?.getItem(META_PREFIX + key) ?? "");
+    if (typeof raw !== "object" || raw === null) return NO_META;
+    const m = raw as Record<string, unknown>;
+    const str = (v: unknown) => (typeof v === "string" ? v : null);
+    return {
+      base: str(m.base),
+      synced: str(m.synced),
+      sent: str(m.sent),
+      pending: str(m.pending),
+      posted: m.posted === true,
+    };
+  } catch {
+    return NO_META;
+  }
+}
+
+function writeMeta(key: string, meta: Meta): void {
+  const pending = meta.pending ?? null;
+  const posted = meta.posted === true;
+  const empty =
+    meta.base === null &&
+    meta.synced === null &&
+    meta.sent === null &&
+    pending === null &&
+    !posted;
+  try {
+    const s = store();
+    if (empty) {
+      s?.removeItem(META_PREFIX + key);
+      return;
+    }
+    if (s === null) throw new Error("this device has no local storage");
+    // Kept as small as it can be: what is not set is left out.
+    s.setItem(
+      META_PREFIX + key,
+      JSON.stringify({
+        base: meta.base,
+        synced: meta.synced,
+        sent: meta.sent,
+        ...(pending === null ? {} : { pending }),
+        ...(posted ? { posted } : {}),
+      }),
+    );
+  } catch (e) {
+    warnNotKept(e);
+  }
+}
+
+function signature(c: Content): string {
+  return JSON.stringify([c.text, c.to, c.links]);
+}
+
+/** The signature of what a board copy holds, as `signature` writes it. */
+function signatureOf(draft: KanbanDraft): string {
+  return signature({
+    text: draft.text,
+    to: draft.to,
+    links: draft.links ?? [],
+  });
+}
+
+/** Whether `c` holds anything the board does not have as `meta` says. */
+function changed(c: Content, meta: Meta): boolean {
+  if (meta.synced === null) return c.text.trim() !== "";
+  return signature(c) !== meta.synced;
+}
+
+/** What this device's box and the board's copy disagree about. */
+export interface DraftClash {
+  /** The board's draft now; `null` once another device sent or removed it. */
+  current: KanbanDraft | null;
+}
+
+/** The board copy's state, and what the person can do about a clash. */
+export interface BoardDraft {
+  clash: DraftClash | null;
+  /** Why the last save did not reach the board, while it is retried. */
+  unsaved: string | null;
+  /**
+   * The card was deleted, so the board keeps no draft for it and none is
+   * tried again; the text stays in this device's box.
+   */
+  gone: boolean;
+  /**
+   * Why the board refused the text while the card is archived, in the words
+   * the person reads; the text stays in this device's box, and is saved
+   * once the card is unarchived.
+   */
+  archived: string | null;
+  /** Saves this device's text over the board's. */
+  keepMine: () => void;
+  /** Takes the board's text into this device's box. */
+  takeTheirs: () => void;
+  /** The text was sent: the board's copy goes, as this device last had it. */
+  sent: () => Promise<void>;
+}
+
+/**
+ * Keeps the box's text, recipients and links on the board under `target`,
+ * as one draft every device opens. `key` names this box's own copy.
+ * `target` `null` keeps the box on this device alone.
+ */
+export function useBoardDraft({
+  client,
+  target,
+  key,
+  text,
+  setText,
+  to,
+  setTo,
+  links,
+  setLinks,
+}: {
+  client: HyllaClient;
+  target: DraftTarget | null;
+  key: string;
+  text: string;
+  setText: (text: string) => void;
+  to: readonly string[];
+  setTo: (to: string[]) => void;
+  links: readonly LinkRequest[];
+  setLinks: (links: LinkRequest[]) => void;
+}): BoardDraft {
+  const [clash, setClash] = useState<DraftClash | null>(null);
+  const [unsaved, setUnsaved] = useState<string | null>(null);
+  const [gone, setGone] = useState(false);
+  const [archived, setArchived] = useState<string | null>(null);
+  // Read by the saves themselves, which outlive the render that began them.
+  const goneRef = useRef(false);
+  const archivedRef = useRef(false);
+  const content = useRef<Content>({ text, to, links });
+  content.current = { text, to, links };
+  const setters = useRef({ setText, setTo, setLinks });
+  setters.current = { setText, setTo, setLinks };
+  const opened = useRef(false);
+  const clashing = useRef(false);
+  const busy = useRef(false);
+  const again = useRef(false);
+  // Whichever of a save or a send holds the line to the board, for the other
+  // to wait on.
+  const flight = useRef<Promise<void> | null>(null);
+  // Counts the sends, so a save that began before one never writes the sent
+  // text back as a draft.
+  const sends = useRef(0);
+  // The next save is asked what the board holds, even with nothing new.
+  const probe = useRef(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const targetKey =
+    target === null ? null : `${target.card_id}|${target.question_id ?? ""}`;
+  const targetRef = useRef(target);
+  targetRef.current = target;
+  // This opening of the box: a new one for each target, `null` once the box
+  // closes. A save or send begun under another opening speaks to the board
+  // no more, so a closed box never writes over what a later box keeps.
+  const life = useRef<object | null>(null);
+  const awake = useCallback((): (() => boolean) => {
+    const mine = life.current;
+    return () => mine !== null && life.current === mine;
+  }, []);
+  // The newest save, for a save of an earlier target to hand its owed
+  // follow-up on to.
+  const latestSave = useRef<() => Promise<void>>(async () => {});
+
+  const stopTimer = useCallback((): void => {
+    if (timer.current !== undefined) clearTimeout(timer.current);
+    timer.current = undefined;
+  }, []);
+
+  const showClash = useCallback((next: DraftClash | null): void => {
+    clashing.current = next !== null;
+    setClash(next);
+  }, []);
+
+  const adopt = useCallback(
+    (draft: KanbanDraft | null): void => {
+      const taken: Content = {
+        text: draft?.text ?? "",
+        to: draft?.to ?? content.current.to,
+        links: draft?.links ?? [],
+      };
+      content.current = taken;
+      setters.current.setText(taken.text);
+      if (draft !== null) setters.current.setTo([...draft.to]);
+      setters.current.setLinks([...taken.links]);
+      writeMeta(key, {
+        base: draft?.version ?? null,
+        synced: draft === null ? null : signature(taken),
+        sent: null,
+      });
+    },
+    [key],
+  );
+
+  /**
+   * Takes the box's one line to the board: a save or a send that finds it
+   * taken waits, so neither reads a version the other is about to replace.
+   * The returned function gives it back.
+   */
+  const take = useCallback((): (() => void) => {
+    busy.current = true;
+    let done = (): void => {};
+    flight.current = new Promise<void>((r) => {
+      done = r;
+    });
+    return () => {
+      busy.current = false;
+      flight.current = null;
+      done();
+    };
+  }, []);
+
+  /**
+   * Arms the save asked for while the line to the board was taken. It goes
+   * to the box open now, which may name another target than the one whose
+   * save or send held the line; a closed box saves nothing.
+   */
+  const follow = useCallback((): void => {
+    if (!again.current) return;
+    again.current = false;
+    if (life.current === null) return;
+    stopTimer();
+    timer.current = setTimeout(() => void latestSave.current(), SAVE_AFTER_MS);
+  }, [stopTimer]);
+
+  /**
+   * Takes away the board's copy of text sent from here. `false` when another
+   * device's newer text is there instead: it stays, taken into an empty box
+   * or shown beside what the box holds by then.
+   */
+  const removeSent = useCallback(
+    async (on: DraftTarget, alive: () => boolean): Promise<boolean> => {
+      const meta = readMeta(key);
+      if (meta.sent === null && meta.posted !== true) return true;
+      const pending = meta.pending ?? null;
+      const ours = (d: KanbanDraft) =>
+        pending !== null && signatureOf(d) === pending;
+      let version = meta.sent;
+      if (version === null && pending !== null) {
+        // A first draft whose save's answer was lost: the board's copy is
+        // the sent text only when it carries what that save did.
+        const board = await client.kanbanDraftGet(on);
+        if (!alive()) return false;
+        if (board !== null && ours(board)) version = board.version;
+      }
+      let hopped = false;
+      while (version !== null) {
+        const out = await client.kanbanDraftClear(on, version);
+        if (!alive()) return false;
+        if (out.outcome !== "stale" || out.current === undefined) break;
+        // This device's own save landed over the version it knew, its
+        // answer lost: that copy is the sent text too.
+        if (!hopped && ours(out.current) && out.current.version !== version) {
+          hopped = true;
+          version = out.current.version;
+          continue;
+        }
+        // Another device wrote on since: its text is the draft now.
+        writeMeta(key, NO_META);
+        // Read now, not when the removal began: a send empties the box only
+        // on the render after it.
+        if (content.current.text.trim() === "") adopt(out.current);
+        else showClash({ current: out.current });
+        return false;
+      }
+      writeMeta(key, {
+        ...readMeta(key),
+        sent: null,
+        pending: null,
+        posted: false,
+      });
+      return true;
+    },
+    [client, key, adopt, showClash],
+  );
+
+  /**
+   * Saves the box over the version this device read. Asked to (`probe`), it
+   * saves even a box holding just what it last saved: how the board refuses
+   * it tells a draft sent or cleared elsewhere from a card deleted or
+   * archived.
+   */
+  const save = useCallback(async (): Promise<void> => {
+    const alive = awake();
+    if (!alive()) return;
+    const on = targetRef.current;
+    if (on === null || clashing.current || goneRef.current) return;
+    if (busy.current) {
+      again.current = true;
+      return;
+    }
+    const ask = probe.current;
+    probe.current = false;
+    stopTimer();
+    const now = content.current;
+    const round = sends.current;
+    const give = take();
+    try {
+      // A copy still to be removed for text sent from here goes first.
+      const removed = await removeSent(on, alive);
+      if (!alive()) return;
+      if (!removed) {
+        setUnsaved(null);
+        return;
+      }
+      // Sent meanwhile: `now` is the sent text, and no draft.
+      if (sends.current !== round) return;
+      const meta = readMeta(key);
+      const dirty = changed(now, meta);
+      if (!dirty && !ask) {
+        setUnsaved(null);
+        return;
+      }
+      const base = meta.base;
+      if (now.text.trim() === "" && now.links.length === 0) {
+        // Nothing left to keep: the board's copy goes too.
+        if (base !== null) {
+          const out = await client.kanbanDraftClear(on, base);
+          if (!alive()) return;
+          // Text typed and sent meanwhile: the send's own place stays.
+          if (sends.current !== round) return;
+          if (out.outcome === "stale") {
+            showClash({ current: out.current ?? null });
+            setUnsaved(null);
+            return;
+          }
+        }
+        writeMeta(key, NO_META);
+        // No words are left here for an archived card to refuse.
+        archivedRef.current = false;
+        setArchived(null);
+        setUnsaved(null);
+        return;
+      }
+      const mine = signature(now);
+      // What an earlier save carried whose answer never came: a refusal
+      // that names it is this device's own words, not another device's.
+      const lost = meta.pending ?? null;
+      writeMeta(key, { ...meta, pending: mine });
+      const out = await client.kanbanDraftSave(
+        on,
+        { text: now.text, to: [...now.to], links: [...now.links] },
+        base,
+      );
+      // Closed meanwhile: `pending` stays, so the box opened next knows
+      // these words as this device's own if the board took them.
+      if (!alive()) return;
+      const after = readMeta(key);
+      if (out.outcome === "gone") {
+        // Nothing of it is on the board, so nothing is left to remove.
+        writeMeta(key, NO_META);
+        goneRef.current = true;
+        setGone(true);
+        setUnsaved(null);
+        return;
+      }
+      if (out.outcome === "archived") {
+        // Nothing was written: the save before this one stays the one
+        // whose answer may be lost.
+        writeMeta(key, { ...after, pending: lost });
+        // The board checks the card before the version, so this refusal
+        // never says whether the draft was sent, cleared or written on
+        // elsewhere meanwhile; the draft itself does.
+        const board = await client.kanbanDraftGet(on);
+        if (!alive() || sends.current !== round) return;
+        const held = readMeta(key);
+        if (
+          (board?.version ?? null) !== held.base &&
+          !changed(content.current, held)
+        ) {
+          // Nothing typed here since it was last saved: the other device's
+          // send, clear or newer save is the draft now, and no words of this
+          // box's are refused.
+          adopt(board);
+          archivedRef.current = false;
+          setArchived(null);
+          setUnsaved(null);
+          return;
+        }
+        archivedRef.current = true;
+        setArchived(out.message);
+        // Typed here over a draft another device sent, cleared or wrote on
+        // since: said as on a card not archived, so the words it held are
+        // never sent a second time unknowingly. This device's own save,
+        // landed with its answer lost, is no other device's.
+        if (
+          (board?.version ?? null) !== held.base &&
+          (board === null || signatureOf(board) !== lost)
+        )
+          showClash({ current: board });
+        return;
+      }
+      archivedRef.current = false;
+      setArchived(null);
+      if (sends.current !== round) {
+        // Sent while this save was on its way: the copy it wrote is the
+        // sent text, for the send to take away.
+        writeMeta(key, {
+          ...after,
+          sent: out.outcome === "saved" ? out.draft.version : after.sent,
+          pending: null,
+          posted: out.outcome === "saved" ? false : after.posted,
+        });
+        setUnsaved(null);
+        return;
+      }
+      if (out.outcome === "saved") {
+        writeMeta(key, {
+          base: out.draft.version,
+          synced: mine,
+          sent: null,
+        });
+      } else if (
+        out.current !== undefined &&
+        lost !== null &&
+        signatureOf(out.current) === lost
+      ) {
+        // Its own earlier save landed unanswered: the next save goes on
+        // over it.
+        writeMeta(key, {
+          base: out.current.version,
+          synced: lost,
+          sent: null,
+        });
+        again.current = true;
+      } else if (!changed(content.current, after)) {
+        // Nothing typed here since it was last saved: the other device's
+        // send, clear or newer save is the draft now.
+        adopt(out.current ?? null);
+      } else {
+        writeMeta(key, { ...after, pending: null });
+        showClash({ current: out.current ?? null });
+      }
+      setUnsaved(null);
+    } catch (e) {
+      // A closed box tries nothing again: the box opened next owns the key.
+      if (!alive()) return;
+      // Kept here all the same; tried again until the board takes it. A
+      // question to the board stays one when tried again, its answer owed.
+      if (ask) probe.current = true;
+      setUnsaved(e instanceof Error ? e.message : String(e));
+      timer.current = setTimeout(() => void save(), RETRY_AFTER_MS);
+    } finally {
+      give();
+      follow();
+    }
+  }, [
+    client,
+    key,
+    adopt,
+    awake,
+    follow,
+    removeSent,
+    showClash,
+    stopTimer,
+    take,
+  ]);
+  latestSave.current = save;
+
+  // A quit's flush: the save typing armed runs now, and any save on its way
+  // is waited for. A save that finds the line taken arms its follow-up for
+  // when the line is given back, so that follow-up is run now as well.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: registered once per target; `targetKey` names it
+  useEffect(() => {
+    const flush = async (): Promise<void> => {
+      for (let round = 0; round < 3; round++) {
+        if (!opened.current) return;
+        if (timer.current !== undefined) {
+          stopTimer();
+          await latestSave.current();
+        }
+        if (flight.current === null && timer.current === undefined) return;
+        while (flight.current !== null) await flight.current;
+      }
+    };
+    owed.add(flush);
+    return () => {
+      owed.delete(flush);
+    };
+  }, [targetKey]);
+
+  // Opening the box: the board's copy, or this device's where it is newer.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: opened once per target; `targetKey` names it
+  useEffect(() => {
+    opened.current = false;
+    showClash(null);
+    setUnsaved(null);
+    goneRef.current = false;
+    setGone(false);
+    archivedRef.current = false;
+    setArchived(null);
+    stopTimer();
+    life.current = {};
+    const close = (): void => {
+      life.current = null;
+      stopTimer();
+    };
+    const on = targetRef.current;
+    if (on === null) return close;
+    let live = true;
+    const open = async (): Promise<void> => {
+      let board: KanbanDraft | null;
+      try {
+        board = await client.kanbanDraftGet(on);
+      } catch (e) {
+        if (!live) return;
+        // This device's copy is the one shown; the board is asked again.
+        setUnsaved(e instanceof Error ? e.message : String(e));
+        timer.current = setTimeout(() => void open(), RETRY_AFTER_MS);
+        return;
+      }
+      if (!live) return;
+      setUnsaved(null);
+      const now = content.current;
+      const meta = readMeta(key);
+      if (meta.sent !== null || meta.posted === true) {
+        // Sent from here, its copy still to go: the copy is not a draft.
+        opened.current = true;
+        void save();
+        return;
+      }
+      const dirty = changed(now, meta);
+      if (board === null) {
+        // Sent or thrown away on another device: not to be brought back.
+        if (meta.base !== null && !dirty) adopt(null);
+        opened.current = true;
+        if (dirty) void save();
+        return;
+      }
+      // Changed here over the version the board still has, emptied included:
+      // this device's box is the newer one.
+      if (dirty && meta.base === board.version) {
+        opened.current = true;
+        void save();
+        return;
+      }
+      if (!dirty || now.text.trim() === "") adopt(board);
+      else showClash({ current: board });
+      opened.current = true;
+    };
+    void open();
+    return () => {
+      live = false;
+      close();
+    };
+  }, [targetKey, client, key]);
+
+  // Typing: the board's copy follows once typing rests.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: what is typed is read through `content`
+  useEffect(() => {
+    if (!opened.current || clashing.current || target === null) return;
+    // An archived card takes nothing until it is unarchived; a board read
+    // tries again (below), never each key.
+    if (archivedRef.current) return;
+    if (!changed(content.current, readMeta(key))) return;
+    stopTimer();
+    timer.current = setTimeout(() => void save(), SAVE_AFTER_MS);
+  }, [text, to, links]);
+
+  // Another device sent, cleared or wrote on the draft while this box is
+  // open: read only when the box opened, this device would still hold the
+  // sent words, ready to send twice. Each board read that moved asks again.
+  // A box the person typed into since shows the clash, never wiped; a card
+  // deleted meanwhile keeps the words and says so.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: listens once per target; `targetKey` names it
+  useEffect(() => {
+    let live = true;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const ask = async (): Promise<void> => {
+      clearTimeout(retry);
+      retry = undefined;
+      const on = targetRef.current;
+      if (on === null || !opened.current) return;
+      // Unarchived elsewhere moves the board too: the board is asked, even
+      // with nothing new here, so the kept words go and the notice ends.
+      if (archivedRef.current) {
+        probe.current = true;
+        void save();
+        return;
+      }
+      const before = JSON.stringify(readMeta(key));
+      let board: KanbanDraft | null;
+      try {
+        board = await client.kanbanDraftGet(on);
+      } catch {
+        // The mark moves only on a write, so no later board read may come:
+        // this read is tried again until it answers, one at a time, and no
+        // longer once the box closes.
+        if (live) retry = setTimeout(() => void ask(), RETRY_AFTER_MS);
+        return;
+      }
+      // Saved, sent or read again here meanwhile: this answer predates it.
+      const meta = readMeta(key);
+      if (!live || JSON.stringify(meta) !== before) return;
+      // Sent from here, its board copy still to go: that copy is no draft.
+      if (meta.sent !== null || meta.posted === true) return;
+      if ((board?.version ?? null) === meta.base) return;
+      // An empty box takes what another device wrote: no words here to keep.
+      if (content.current.text.trim() === "") {
+        if (!clashing.current) adopt(board);
+        return;
+      }
+      // Gone from the board, or changed under words here: the save's own
+      // answer says which, takes the other device's words into a box that
+      // holds only what it last saved, and never loses words typed since.
+      probe.current = true;
+      void save();
+    };
+    const stop = onBoardRead(() => void ask());
+    return () => {
+      live = false;
+      clearTimeout(retry);
+      stop();
+    };
+  }, [targetKey, client, key, save]);
+
+  const keepMine = useCallback((): void => {
+    const current = clash?.current ?? null;
+    const meta = readMeta(key);
+    writeMeta(key, {
+      base: current?.version ?? null,
+      synced: meta.synced,
+      sent: null,
+    });
+    showClash(null);
+    void save();
+  }, [clash, key, save, showClash]);
+
+  const takeTheirs = useCallback((): void => {
+    adopt(clash?.current ?? null);
+    showClash(null);
+  }, [clash, adopt, showClash]);
+
+  const sent = useCallback(async (): Promise<void> => {
+    stopTimer();
+    showClash(null);
+    sends.current += 1;
+    const meta = readMeta(key);
+    const version = meta.base ?? meta.sent;
+    // Kept until the board says it is gone, so a dropped link, a relaunch or
+    // a save still on its way cannot bring the sent text back as a draft.
+    writeMeta(key, {
+      base: null,
+      synced: null,
+      sent: version,
+      pending: meta.pending ?? null,
+      posted: version === null && (meta.pending ?? null) !== null,
+    });
+    const on = targetRef.current;
+    if (on === null) return;
+    const alive = awake();
+    // A save on its way names the version the board holds once it lands.
+    while (flight.current !== null) await flight.current;
+    // Closed meanwhile: the copy stays marked sent, for the box opened next
+    // to take away.
+    if (!alive()) return;
+    const give = take();
+    try {
+      await removeSent(on, alive);
+      if (!alive()) return;
+      setUnsaved(null);
+    } catch (e) {
+      if (!alive()) return;
+      setUnsaved(e instanceof Error ? e.message : String(e));
+      timer.current = setTimeout(() => void save(), RETRY_AFTER_MS);
+    } finally {
+      give();
+      follow();
+    }
+  }, [key, awake, follow, removeSent, save, showClash, stopTimer, take]);
+
+  return { clash, unsaved, gone, archived, keepMine, takeTheirs, sent };
+}
+
+/**
+ * Says where the board's copy stands when it needs the person, each notice
+ * as a card's box says it: another device wrote on since, with its text
+ * beside this one's; the board keeps none of the words, as the card is
+ * deleted or archived; or the board could not be reached yet.
+ */
+export function DraftConflict({ draft }: { draft: BoardDraft }): ReactElement {
+  return (
+    <>
+      <DraftClashNotice draft={draft} />
+      <DraftNotKeptNotice draft={draft} />
+      <DraftUnreachedNotice draft={draft} />
+    </>
+  );
+}
+
+/** A clash choice: as wide as the notice at most, its words wrapping. */
+const CLASH_CHOICE =
+  "h-auto min-h-(--touch-target) max-w-full whitespace-normal py-1 text-left [overflow-wrap:anywhere]";
+
+/**
+ * Another device wrote on the draft since this one read it: its text beside
+ * this one's, and the two ways on. `null` while they agree.
+ */
+export function DraftClashNotice({
+  draft,
+}: {
+  draft: BoardDraft;
+}): ReactElement | null {
+  const { clash } = draft;
+  if (clash !== null) {
+    return (
+      // Shown whole over the box (`data-composer-whole`): the person chooses
+      // between two texts, so each is read whole, never through a small
+      // scrolling box; the thread above gives way instead.
+      <div
+        role="alert"
+        data-testid="draft-clash"
+        data-composer-whole=""
+        className="flex flex-col gap-2 rounded-md border border-border p-3 text-body"
+      >
+        <p>
+          {clash.current === null
+            ? "This draft was sent or removed on the other device. Your text is kept here."
+            : "This draft changed on the other device. Your text is kept here."}
+        </p>
+        {clash.current !== null && (
+          <>
+            <p className="text-small text-muted-foreground">
+              The other device's text:
+            </p>
+            <blockquote className="whitespace-pre-wrap break-words border-l-2 border-border pl-3">
+              {clash.current.text}
+            </blockquote>
+          </>
+        )}
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            className={CLASH_CHOICE}
+            onClick={draft.keepMine}
+          >
+            Keep my text
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            className={CLASH_CHOICE}
+            onClick={draft.takeTheirs}
+          >
+            {clash.current === null
+              ? "Clear it here too"
+              : "Use the other device's text"}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+  return null;
+}
+
+/** The board keeps none of the box's words: the card is deleted or archived. */
+export function notKept(draft: BoardDraft): boolean {
+  return draft.gone || draft.archived !== null;
+}
+
+/**
+ * The board keeps none of the words: the card was deleted, or is archived.
+ * Said over the box, as a refusal is (`Composer`'s `refused`), and read
+ * whole: the words it speaks of then stay in sight beside it, the thread
+ * giving way where the card is short. Under Send, a short card would scroll
+ * the box under the held "To" row to show it. `null` otherwise.
+ */
+export function DraftNotKeptNotice({
+  draft,
+}: {
+  draft: BoardDraft;
+}): ReactElement | null {
+  if (draft.gone) {
+    return (
+      <p
+        role="status"
+        data-testid="draft-card-gone"
+        data-composer-whole=""
+        className="text-small text-muted-foreground"
+      >
+        This card was deleted, so this draft is no longer kept on the board.
+        Your words are still here: copy them before you leave.
+      </p>
+    );
+  }
+  if (draft.archived !== null) {
+    return (
+      <p
+        role="status"
+        data-testid="draft-card-archived"
+        data-composer-whole=""
+        className="text-small text-muted-foreground"
+      >
+        {draft.archived}
+      </p>
+    );
+  }
+  return null;
+}
+
+/**
+ * The board could not be reached for the last save, while the card still
+ * keeps drafts: the text is kept here and saved once it can be. `null`
+ * otherwise.
+ */
+export function DraftUnreachedNotice({
+  draft,
+}: {
+  draft: BoardDraft;
+}): ReactElement | null {
+  const { unsaved } = draft;
+  if (notKept(draft)) return null;
+  if (unsaved !== null) {
+    return (
+      <p
+        role="status"
+        data-testid="draft-unsaved"
+        className="text-small text-muted-foreground"
+      >
+        Saved on this device. It reaches your other devices once the board can
+        be reached ({unsaved}).
+      </p>
+    );
+  }
+  return null;
+}
