@@ -408,6 +408,92 @@ describe("BoardReader", () => {
     w.stop();
   });
 
+  // A card's whole read is on its way while the light list already holds a
+  // newer version: the newer card shows, never the older whole one laid over
+  // it (an older version and parent shown would send the next change from
+  // that older version, and the desktop would refuse it).
+  it("a card held open never shows an older whole read over a newer light card", async () => {
+    const b = backend();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const letGo = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    const shown = () => w.last().board?.free_cards[0];
+    expect([shown()?.version, shown()?.thread_held]).toEqual(["v1", true]);
+
+    let land: () => void = () => {};
+    b.nextAnswer(
+      "hylla_kanban_card",
+      (args) =>
+        new Promise((resolve) => {
+          land = () => {
+            const card = b.world.cards.get(String(args.cardId));
+            resolve({ card: null, free_card: { ...card, thread_held: true } });
+          };
+        }),
+    );
+    b.write("k", "Changed");
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect([shown()?.title, shown()?.version]).toEqual(["Changed", "v2"]);
+    land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([shown()?.title, shown()?.version, shown()?.thread_held]).toEqual([
+      "Changed",
+      "v2",
+      true,
+    ]);
+    letGo();
+    w.stop();
+  });
+
+  it("a card held open keeps its latest whole read when an earlier one lands after it", async () => {
+    const b = backend();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const letGo = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    const shown = () => w.last().board?.free_cards[0];
+
+    // The read for the second version is slow; the one for the third is not.
+    let land: () => void = () => {};
+    b.nextAnswer("hylla_kanban_card", () => {
+      const card = b.world.cards.get(ID("k"));
+      return new Promise((resolve) => {
+        land = () =>
+          resolve({
+            card: null,
+            free_card: {
+              ...card,
+              thread_held: true,
+              comments: card?.comments.map((c) => ({
+                ...c,
+                body: "old words",
+              })),
+            },
+          });
+      });
+    });
+    b.write("k", "Second");
+    await vi.advanceTimersByTimeAsync(POLL);
+    b.write("k", "Third");
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect([shown()?.title, shown()?.comments[0].body]).toEqual([
+      "Third",
+      "the words of Third",
+    ]);
+    land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([
+      shown()?.title,
+      shown()?.version,
+      shown()?.comments[0].body,
+    ]).toEqual(["Third", "v3", "the words of Third"]);
+    letGo();
+    w.stop();
+  });
+
   // The desktop shows a decision its settings hold before the card's own row
   // has it: the card comes back decided at the same seq. The card held open
   // is read whole again, or its thread would still show the ask.
