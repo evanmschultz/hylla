@@ -539,7 +539,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 |---|---|---|---|
 | [F1](#f1) | How a link crosses stores | Needs you: a link to a small stand-in node (anchor) in the card's own file, holding the far address; it also keeps the last-seen title, as a hint | [F2](#f2) |
 | [F2](#f2) | The address; which file holds what | Needs you: the address names the thing, never the file: artifact, branch and path (`artifact@branch/path`), plus an optional pin to one version; a small table in settings says which file holds each artifact (store registry) | — |
-| [F3](#f3) | Target changed: follow or pin | Needs you: the link follows the code and is marked when it changed; it follows renames and moves; 'made' links (what a card produced) and audit links stay fixed to the version they saw (1c). Cards-only choice: keep the card's version id (2a) or make a new card version (2b); DL-666's content-node rule does not settle card UUID semantics | [F2](#f2) [F4](#f4) [F1](#f1) |
+| [F3](#f3) | Target changed: follow or pin | Answered: the link opens current code, marked when it changed, with the earlier version one action away, like git; it follows renames and moves; 'made' and audit links stay on the version they saw. A card is a work order, not code: a code change never versions an unchanged card. History is always visible | [F2](#f2) [F4](#f4) [F1](#f1) |
 | [F4](#f4) | When version ids get their own columns (DL-217 UUID columns) | Needs you: on cards and board links in the one data step; on code at the doc-comment re-ingest (D3, board Q21); code summaries that re-ingest does not touch are kept | [D3](#d3) (corpus half) [Q2](#q2) |
 | [F5](#f5) | One walker | Grow today's walker, the code that follows links (`neighbourhood`): check reach at every step; count and name every link it cannot follow | [F1](#f1) [L3](#l3) [F6](#f6) |
 | [F6](#f6) | Edge kinds fixed or declared | Link kinds fixed; you declare card kinds | — |
@@ -675,7 +675,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - Example: a card in the board file links to the function parse_x in the code file. F decides how that link is written and followed.
   - Read first: F2 (the address of a thing), then F1 (how a link crosses files).
   - Then: F8 follows F1. F3 follows F2 and F4. F5 follows F1 and L3. F6 and F7 stand alone; F7 is a test to run, not a design choice.
-  - Needs you: F1, F2, F3, F4. The others each have a Rec (recommendation) you can accept as is.
+  - Needs you: F1, F2, F4 (F3 answered 2026-10-30). The others each have a Rec (recommendation) you can accept as is.
 - **Words used:**
   - *store*: one database file. Hylla has several: code (corpus), board, audit, settings.
   - *corpus*: everything Hylla has read in, as one graph.
@@ -814,14 +814,11 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 <a id="f3"></a>
 ### F3 · When the target changes
 
-- **In short:** What is asked: two questions. 1: what does a card's link show when the code changes (cards 1a, 1b, 1c)? 2: does the card keep its own version id then (cards 2a, 2b)? Question 2 is cards-only and needs you; DL-666 settles content-node versions, not card UUID semantics.
+- **In short:** Answered 2026-10-30 (card q-code-changes-projects-share-2026-10-30). A board card is a work order. Code and other corpus items are not cards. A link from a card to code opens the current code, marks a change since the link was made, and offers the earlier version, like git. A change to linked code never versions an unchanged card. History, of code and of cards, is always visible to the person and to agents.
   - A card relies on a function. Later the function changes, is renamed, or is deleted.
   - Example: card 'speed up parse' relies on parse_x. Someone edits parse_x. Next week it is renamed parse_input.
-  - Question 1: what does the card's link show then?
-  - Question 2: when parse_x changes but the card does not, does the card get a new version id? DL-666 removes the blanket content-node cascade premise; the cards-only choice remains unresolved.
-  - Why it matters: a link that quietly shows the new code can mislead; a link frozen on old code can hide that the work is stale.
-  - If left alone: no rule, so each screen behaves differently.
-  - Rec: 1c + 2a.
+  - The card's link opens today's parse_x, marked "changed since linked", with a way to open the version that was linked.
+  - The card itself is unchanged. Only the code's own history records the edit.
 - **Words used:**
   - *Foundation, Path, Person*: the three planning agents that argued each decision (also called debaters, designers or reviewers here). Foundation wants the fewest fixed rules, Path the shortest road to daily use; Person speaks for you, on Mac and phone.
   - *follow*: the link always shows the current version of the target.
@@ -836,8 +833,8 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - *resolver*: the code that looks up what a link points at, each time the link is shown.
   - *pruned*: the target's detail was deleted by the rule that keeps old audit rows only for a set time (U5); the link itself stays.
   - *deny floor*: the limits an agent ran under: what it was refused and allowed.
-- **Q:** A card depends on a function that later changes. What does the link show, and does the card get a new version id?
-- **Ruled:** "Refutation FLAGS and BUBBLES … it NEVER force-recomputes" (HYLLA §1). Content nodes re-version only when their own content changes (DL-666 item 1); endpoint edges close and reopen (DL-669 item 2). These do not settle the card's own UUID policy.
+- **Q:** A card depends on a function that later changes. What does the link show?
+- **Ruled:** "Refutation FLAGS and BUBBLES … it NEVER force-recomputes" (HYLLA §1). Content nodes re-version only when their own content changes (DL-666 item 1); endpoint edges close and reopen (DL-669 item 2). A card is a work order, not a corpus node: it gets a new version only when the card itself is edited (developer, 2026-10-30).
 - **Ruled since:** DL-595 items 5–6 (a card Info fold with its version uuid; a uuid column on every corpus and work row).
 - **Options:**
   - **1a** Always show the code as it is now.
@@ -851,30 +848,20 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - **1c** Show the code as it is now and flag any change since you linked it.
     - *Means:* The card shows today's parse_x, with a mark when it differs from what you linked: gone · changed since linked · renamed to X · moved to another project · pruned · outside your reach · not ingested (only if F2 c). Before saying 'gone', Hylla follows renamed-to and moved-to links. The stored link is never rewritten.
     - *Costs:* A version kept on each anchor, plus a compare on read.
-    - *Opens or blocks:* Matches your 'flags and bubbles, never recomputes' rule. Exception in the Rec: 'made' links and audit links pin the version, because a log describes the past.
-  - **2a** The card keeps its own version id when the code changes; only the link's mark changes.
-    - *Means:* parse_x changes. The unchanged card keeps its version id. Its link shows 'changed since linked'. This proposes an explicit cards-only policy; it does not amend the settled content-node rule.
-    - *Costs:* Your cards-only ruling is still needed. No extra card version is written for the external change.
-    - *Opens or blocks:* A card gets a new version id only when the card itself is edited. What changed under it is read from the link's mark, not from the card's id.
-  - **2b** The card gets a new version id each time the code it relies on changes (cards-only proposal, not a settled DL-217 consequence).
-    - *Means:* parse_x changes. The card's current version closes and a new one opens, with a new version id, though nobody edited the card.
-    - *Costs:* Needs an explicit cards-only ruling and a cross-store design: each relevant corpus change would also write card versions in the board file. Not designed, not sized.
-    - *Opens or blocks:* The card's history gains a version for every change to the code it relies on, even without a card edit. DL-666 does not require this for cards.
-- **Debaters:** Question 1: all three chose 1c for DEPENDS ON and plans; `made` pins. Question 2: no debater position recorded.
-- **Rec: 1c + 2a.** The card shows the code as it is now, with a mark when it changed since you linked it; made links and audit links stay on the version they saw. The unchanged card keeps its own version id under the proposed cards-only policy; you still decide that.
-  - *Why:* 1c. All three debaters chose it for relies-on and plans links. A log must describe the past, so 'made' and audit links pin (W3C PROV, a standard for recording where things came from, treats used things as fixed at that time). Hylla's audit already stores the resolved rule, not just a pointer. 2a: a link mark can show changed external context without a new card version. This is a recommendation for cards, not a summary-based version rule.
+    - *Opens or blocks:* Matches your 'flags and bubbles, never recomputes' rule. Exception: 'made' links and audit links pin the version, because a log describes the past.
+- **Debaters:** all three chose 1c for DEPENDS ON and plans; `made` pins.
+- **Answered: 1c, plus "the option to see old, just like git".** The card shows the code as it is now, with a mark when it changed since you linked it, and an action to open the linked version. Made links and audit links stay on the version they saw.
+  - *Why:* All three debaters chose it for relies-on and plans links. A log must describe the past, so 'made' and audit links pin (W3C PROV, a standard for recording where things came from, treats used things as fixed at that time). Hylla's audit already stores the resolved rule, not just a pointer.
   - States shown on the anchor: gone · changed since linked · renamed to X · moved to ● project · pruned · outside your reach · not ingested (if [F2](#f2) c).
   - "planned" applies to plans links only ([B6](#b6)), never to DEPENDS ON: its target must exist (DL-467 item 2).
   - Before saying "gone", the code that looks up a link's target (the resolver) follows the links that record a rename (renamed-to, in the code graph, [edge.rs](crates/hylla-model/src/edge.rs)) and a move to another project (moved-to, on the board, [B16](#b16)). This also covers a BLOCKED BY whose blocker moved.
   - A link is never rewritten.
   - Made links and every link out of an audit log stay on the version they saw (they pin it): today the ingest count plus the git commit, later a version id ([F4](#f4)). A log describes the past: in W3C PROV, a standard for recording where things came from, a used thing has "fixed aspects" and each use carries a time ([PROV-O](https://www.w3.org/TR/prov-o/)).
   - Hylla's audit log already works this way for an agent's limits (its deny floor): each run stores the full limits as they were when it ran, not a pointer to a rule you could later edit. In the code that is the run record's `applied_deny_json` field: "The RESOLVED declaration, never the reference alone" ([model.rs](crates/hylla-audit/src/model.rs)).
-  - DL-666 item 1 removes the old content-node cascade premise. It does not answer whether changed linked context should create a new card version. Keep that cards-only question open; do not infer its answer from content embeddings or summaries.
-- **Needs you:**
-  - question 2, cards only: when linked code changes but the card does not, 2a (Rec) keeps the card's version id and shows "changed since linked"; 2b writes a new card version. Neither is decided by DL-666.
-  - question 1: the Rec 1c needs no new ruling. "ok" accepts 1c + 2a together.
-- **Your answer so far:** No answer recorded yet.
-- **Missing to decide:** Pick the cards-only policy, 2a or 2b. Not sized: the cross-store write 2b needs. Content-node versioning is settled by DL-666/669, not reopened here.
+  - A change to linked code never versions an unchanged card: code and cards keep separate histories, and both stay visible.
+- **Needs you:** nothing.
+- **Your answer so far:** "current, but the option to see old. just like git!" and "the user, and agent and so on should always be able to see the history" (2026-10-30). A board card is a work order; code is not a card.
+- **Missing to decide:** nothing. Content-node versioning is settled by DL-666/669.
 - **Card:** none (new).
 - **Unblocks:** Wave 2, the one data step: what a card's link shows when the code changes, and the version-id rule for cards.
 - **Shapes:** [B6](#b6), [B12](#b12), [B16](#b16), [U1](#u1), [P10](#p10), [B4](#b4), [F9](#f9)
@@ -1125,7 +1112,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   3. Does a merge refuse until each affected consumer's tests pass?
 - **Rests on:** DL-348 item 3's summary rule, amended by DL-666 item 5 and the configurable checker in DL-667/668; DL-666 item 1's own-content versioning and DL-669 item 2's endpoint-edge windows; DL-489 (GDD edits through Hylla, with language-server edges). Consumer discovery is not a blanket UUID cascade.
 - **Unblocks:** GDD merge checks; safer lanes.
-- **Depends on:** [F3](#f3) — F3's cards-only version policy remains open; 2b would require a consumer walk into board files. DL-666's content-node rule does not choose it.
+- **Depends on:** [F3](#f3) — answered: a code change never versions a card, so no consumer walk into board files is needed.
 - **Depends on:** [F11](#f11) — say whether a child F11 keeps out of the top summary (a CI file) still triggers the artifact's re-summary.
 - **Depends on:** [F1](#f1) — say whether a card that relies on code through an anchor counts as 'affected'.
 - **Shapes:** [F10](#f10), [B13](#b13)
@@ -6983,7 +6970,7 @@ At most two Rust lanes and three front-end lanes at once (DL-431). Each lane cle
     - Card 373fff9b ("14 open questions in ONE place") is answered (DL-534, DL-535) and in Running. The questions still open sit on separate Waiting-on-you cards, on the board, column Waiting on you.
   - Part 2, Earlier, still binding: 11 older rulings this plan must keep: projects are not cards; own level and below; explicit recipients through the live channel (DL-439, DL-636); you make and send cards; scoped board reads; blockers refuse and name themselves; audit per project; Hylla builds the graph; the system agent's own board; one data step per change; adding columns from the app later (reordering and hiding is ruled, DL-531).
   - Part 3, Rulings this file asks you to change: THESE NEED YOU. Each is decided in its linked decision:
-    - P1 (DL-294); F2 and U2 (DL-301); F3 (cards-only UUID policy unresolved after DL-666); B1 (DL-348 item 18); I8 (DL-413 item 3);
+    - P1 (DL-294); F2 and U2 (DL-301); B1 (DL-348 item 18); I8 (DL-413 item 3);
     - L1 2-yes and L4 a (DL-438 item 1); L2 (DL-438 vs DL-423);
     - P8 c (DL-465 item 2); S6 w-yes (DL-462 item 4); A3 a (DL-466 item 1); U6 yes (HYLLA §1);
     - U3 (SPEC INV-209 / 215); B12 e2a (DL-467 item 5, narrowed for a time, only if the F7 test fails).
@@ -7054,7 +7041,6 @@ Every ruling is in the [decisions log](docs/MVP_DECISIONS_LOG.md): resolve by DL
 - DL-438 item 2 vs DL-423 item 6, `main` as the root level — [L2](#l2).
 - SPEC INV-209 and INV-215, which judge — [U3](#u3).
 - DL-467 item 5 narrowed for a time: if the F7 test fails, card links reach only the file until D3 — [B12](#b12) e2a (the Rec).
-- Cards-only UUID policy — [F3](#f3) 2a (Rec) keeps an unchanged card's id when linked code changes; 2b makes a new card version. DL-666 removes the content-node cascade premise but does not decide this cards-only choice. The required ruling must state the card policy, not reopen content-node versioning.
 - DL-438 item 1, own level and below: a new rule beside it, access handed down may only get narrower — [L1](#l1) 2-yes (the Rec).
 - DL-438 item 1, for sub-projects: your L1 a has no sub-project step, so a parent project's orchestrator reading and writing its sub-projects' cards is a new rule — [L4](#l4) a (the Rec).
 - DL-462 item 4's bracket, 'never the whole system': Widen may still reach all your declared projects — [S6](#s6) w-yes (the Rec).
@@ -7107,7 +7093,7 @@ Type after each `>`. "ok" accepts the Rec. The rest: "ok" or object.
 [F2](#f2) — **Needs you** · the address names the thing (e.g. bage@main/src/parse.rs/parse_x) with an optional version pin; a small table in settings.db says which file holds it; a new ruling replaces DL-301's "unique only within a project". Papers not yet ingested: c (Rec) link them by web address or file path, or d they must be ingested first?
 > 
 
-[F3](#f3) — **Needs you** · question 1, 1c (Rec): show the code as it is now and flag "changed since linked"; follow renames and moves; made links and audit links keep the old version (or 1a always now, 1b always as linked). Question 2, cards only: when linked code changes but the card does not, 2a (Rec) keeps its version id, or 2b makes a new card version? DL-666 does not settle this choice.
+[F3](#f3) — **Answered 2026-10-30** · current code, marked "changed since linked", with the earlier version one action away, like git; follow renames and moves; made links and audit links keep the old version. A card is a work order, not code: a code change never versions an unchanged card. Code and card history are always visible to the person and to agents.
 > 
 
 [F4](#f4) — **Needs you** · 1a: version-id columns on cards and board links in the one data step, code at the board Q21 re-ingest; 2a (Rec): code summaries that re-ingest does not touch must survive, or 2b: write them all again?
