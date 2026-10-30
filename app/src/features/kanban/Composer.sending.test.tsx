@@ -35,7 +35,7 @@ afterEach(() => {
  * composer itself must still send nothing while a send is (`sending`). Every
  * caller today folds its own `!sending` into `sendable`; this one does not.
  */
-function open(sending: boolean) {
+function open(sending: boolean, setText: (text: string) => void = () => {}) {
   // With events: the "+" listens for files dropped on the window.
   const d = desktop({}, { events: true });
   answerAttachments(new FakeAttachments("/work/hylla", true));
@@ -46,7 +46,7 @@ function open(sending: boolean) {
       testId="composer"
       label="Comment"
       text="Hello"
-      setText={() => {}}
+      setText={setText}
       files={[]}
       setFiles={() => {}}
       filesLabel="Files to send"
@@ -86,5 +86,17 @@ describe("Send while a send is on its way", () => {
     const { onSend, send } = open(false);
     fireEvent.click(send);
     expect(onSend).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Undo and Redo in a box that holds no links", () => {
+  it("take the text back as any edit does", () => {
+    const setText = vi.fn();
+    const { box } = open(false, setText);
+    for (const inputType of ["historyUndo", "historyRedo"]) {
+      setText.mockClear();
+      fireEvent.input(box, { target: { value: "Hell" }, inputType });
+      expect(setText).toHaveBeenLastCalledWith("Hell");
+    }
   });
 });

@@ -25,6 +25,7 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use hylla_sqlite::Fault;
+use hylla_sqlite::contention::{RetryCounters, RetrySnapshot};
 use rusqlite::Connection;
 
 use crate::contention::with_lock_retry;
@@ -32,6 +33,13 @@ use crate::{BackendError, SqliteCode, SqliteError, WriteContention};
 
 /// What an in-memory store names itself in a contention error.
 const IN_MEMORY: &str = ":memory:";
+
+/// Bytes of the file SQLite may map; a file larger than this maps its first
+/// part and reads the rest as before.
+const MMAP_BYTES: i64 = 1 << 30;
+
+/// Private page cache per connection, in KiB. It grows only as pages are read.
+const CACHE_KIB: i64 = 64 * 1024;
 
 impl SqliteCode {
     /// The code SQLite attached to `error`, if any.
@@ -88,6 +96,8 @@ pub(crate) struct Conn {
     /// Set once the reader waits as declared; until then reads stay on the
     /// write connection.
     reads_apart: Arc<OnceLock<()>>,
+    /// Whole-operation retry observations shared by this handle's clones.
+    retry_counters: RetryCounters,
 }
 
 impl Conn {
@@ -120,6 +130,16 @@ impl Conn {
         Ok(Self::over(database, seam, Some(reader)))
     }
 
+    pub(crate) async fn open_read_only(path: impl AsRef<Path>) -> Result<Self, SqliteError> {
+        let path = path.as_ref().to_path_buf();
+        let database = path.display().to_string().into();
+        let seam = open_seam(move || {
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        })
+        .await?;
+        Ok(Self::over(database, seam, None))
+    }
+
     fn over(
         database: Arc<str>,
         seam: hylla_sqlite::Conn,
@@ -131,6 +151,7 @@ impl Conn {
             database,
             contention: Arc::new(OnceLock::new()),
             reads_apart: Arc::new(OnceLock::new()),
+            retry_counters: RetryCounters::default(),
         }
     }
 
@@ -142,6 +163,28 @@ impl Conn {
             (Some(reader), Some(())) => reader,
             _ => &self.seam,
         }
+    }
+
+    /// A file-change token from the persistent reader. The writer cannot see
+    /// its own commits through `data_version`, so an unsplit store has no token.
+    pub(crate) async fn data_version(&self) -> Result<Option<i64>, SqliteError> {
+        let (Some(reader), Some(())) = (&self.reader, self.reads_apart.get()) else {
+            return Ok(None);
+        };
+        Self::run_on(
+            reader,
+            self.contention.get(),
+            &self.database,
+            &self.retry_counters,
+            |conn| {
+                Ok(Some(conn.pragma_query_value(
+                    None,
+                    "data_version",
+                    |row| row.get(0),
+                )?))
+            },
+        )
+        .await
     }
 
     /// Runs `operation` on the connection once every earlier caller is done,
@@ -168,7 +211,14 @@ impl Conn {
         F: Fn(&mut Connection) -> Result<T, SqliteError> + Send + Sync + 'static,
         T: Send + 'static,
     {
-        Self::run_on(&self.seam, self.contention.get(), &self.database, operation).await
+        Self::run_on(
+            &self.seam,
+            self.contention.get(),
+            &self.database,
+            &self.retry_counters,
+            operation,
+        )
+        .await
     }
 
     /// [`with_conn`](Self::with_conn) for an operation that only reads: it
@@ -201,13 +251,21 @@ impl Conn {
             conn.execute_batch("COMMIT")?;
             Ok(value)
         };
-        Self::run_on(self.read_seam(), policy, &self.database, snapshot).await
+        Self::run_on(
+            self.read_seam(),
+            policy,
+            &self.database,
+            &self.retry_counters,
+            snapshot,
+        )
+        .await
     }
 
     async fn run_on<T, F>(
         seam: &hylla_sqlite::Conn,
         policy: Option<&WriteContention>,
         database: &str,
+        counters: &RetryCounters,
         operation: F,
     ) -> Result<T, SqliteError>
     where
@@ -215,16 +273,84 @@ impl Conn {
         T: Send + 'static,
     {
         let operation = Arc::new(operation);
-        with_lock_retry(policy, database, || {
+        with_lock_retry(policy, database, Some(counters), || {
             let operation = Arc::clone(&operation);
             seam.with_conn(move |conn| operation(conn))
         })
         .await
     }
 
+    pub(crate) fn observe_reads(
+        &self,
+        enabled: bool,
+    ) -> Vec<(std::time::Instant, std::time::Instant)> {
+        self.read_seam().observe_operations(enabled)
+    }
+
+    pub(crate) fn read_timing(&self) -> hylla_sqlite::OperationTimingSnapshot {
+        self.read_seam().operation_timing()
+    }
+
+    /// Cumulative observations at this handle's read and write retry boundaries.
+    pub(crate) fn lock_retry_snapshot(&self) -> RetrySnapshot {
+        self.retry_counters.snapshot()
+    }
+
     /// The declared policy, or `None` when undeclared.
     pub(crate) fn contention(&self) -> Option<WriteContention> {
         self.contention.get().copied()
+    }
+
+    /// Puts the file in write-ahead-log mode, under the declared policy.
+    ///
+    /// The mode lives in the file, so every connection and process that opens
+    /// it afterwards shares it. A reader then never blocks a writer, and a
+    /// writer never blocks a reader: one long read cannot stall every other
+    /// process sharing the file. It also maps the file and widens the page
+    /// cache on the writer and the reader, so large reads stop going back to
+    /// disk.
+    ///
+    /// # Errors
+    /// [`SqliteError::WriteAheadLogRefused`] naming the mode SQLite kept, for
+    /// a database that cannot take the mode (an in-memory one); contention
+    /// errors as [`with_conn`](Self::with_conn).
+    pub(crate) async fn use_write_ahead_log(&self) -> Result<(), SqliteError> {
+        let mode: String = self
+            .with_conn(
+                |conn| Ok(conn.query_row("PRAGMA journal_mode = WAL", (), |row| row.get(0))?),
+            )
+            .await?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err(SqliteError::WriteAheadLogRefused {
+                database: self.database.to_string(),
+                kept: mode,
+            });
+        }
+        // A board file runs to hundreds of MiB while SQLite's default page
+        // cache is about 2 MiB, so every whole-graph read went back to disk
+        // through pread. Mapping lets reads come from the OS page cache and a
+        // larger private cache keeps hot pages across reads. Both are per
+        // connection, so the reader takes them too. They wait for the log
+        // mode: run at open, the pragmas load the schema early, and a reader
+        // under the rollback journal then misses a rival's lock.
+        let map = |conn: &mut Connection| {
+            conn.execute_batch(&format!(
+                "PRAGMA mmap_size = {MMAP_BYTES}; PRAGMA cache_size = -{CACHE_KIB}"
+            ))?;
+            Ok(())
+        };
+        self.with_conn(map).await?;
+        if let Some(reader) = &self.reader {
+            Self::run_on(
+                reader,
+                self.contention.get(),
+                &self.database,
+                &self.retry_counters,
+                map,
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     /// Latches the DECLARED policy and sets the connection's lock wait from
@@ -716,6 +842,86 @@ mod tests {
         (dir, store, rival)
     }
 
+    #[tokio::test]
+    async fn retry_snapshots_count_whole_operations_share_clones_and_isolate_opens() {
+        let (dir, store, rival) = store_and_rival_holding_the_write_lock().await;
+        let independent = Conn::open_local(dir.path().join("shared.db"))
+            .await
+            .unwrap();
+        let clone = store.clone();
+        store
+            .declare_contention(WriteContention::from_millis(0, 3, 0, 0).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(store.lock_retry_snapshot(), RetrySnapshot::default());
+        let err = clone
+            .with_conn(|conn| insert(conn, "ours"))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            SqliteError::WriteContention { attempts: 3, .. }
+        ));
+        let writes = RetrySnapshot {
+            lock_retries: 2,
+            exhausted: 1,
+            ..RetrySnapshot::default()
+        };
+        assert_eq!(store.lock_retry_snapshot(), writes);
+        assert_eq!(clone.lock_retry_snapshot(), writes);
+        assert_eq!(independent.lock_retry_snapshot(), RetrySnapshot::default());
+
+        rival.execute_batch("ROLLBACK; BEGIN EXCLUSIVE").unwrap();
+        let err = clone.with_read(keys).await.unwrap_err();
+        assert!(matches!(
+            err,
+            SqliteError::WriteContention { attempts: 3, .. }
+        ));
+        let both = RetrySnapshot {
+            lock_retries: 4,
+            exhausted: 2,
+            ..RetrySnapshot::default()
+        };
+        assert_eq!(store.lock_retry_snapshot(), both);
+        rival.execute_batch("ROLLBACK").unwrap();
+        clone
+            .with_conn(|conn| insert(conn, "normal"))
+            .await
+            .unwrap();
+        assert_eq!(
+            clone.with_read(keys).await.unwrap(),
+            vec!["normal".to_owned()]
+        );
+        assert_eq!(store.lock_retry_snapshot(), both);
+        independent.with_read(keys).await.unwrap();
+        assert_eq!(independent.lock_retry_snapshot(), RetrySnapshot::default());
+    }
+
+    /// Both settings are per connection, so the reader that serves every
+    /// read once a wait is declared must carry them, not only the writer.
+    #[tokio::test]
+    async fn the_writer_and_the_reader_both_map_the_file_and_widen_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Conn::open_local(dir.path().join("tuned.db")).await.unwrap();
+        store.use_write_ahead_log().await.unwrap();
+        store
+            .declare_contention(WriteContention::from_millis(0, 3, 0, 0).unwrap())
+            .await
+            .unwrap();
+        fn tuning(conn: &mut Connection) -> Result<(i64, i64), SqliteError> {
+            let mapped = conn.pragma_query_value(None, "mmap_size", |row| row.get(0))?;
+            let cache = conn.pragma_query_value(None, "cache_size", |row| row.get(0))?;
+            Ok((mapped, cache))
+        }
+        let want = (MMAP_BYTES, -CACHE_KIB);
+        assert_eq!(store.with_conn(tuning).await.unwrap(), want);
+        assert!(
+            store.reads_apart.get().is_some(),
+            "reads must use the reader"
+        );
+        assert_eq!(store.with_read(tuning).await.unwrap(), want);
+    }
+
     /// An insert that counts how many times it ran.
     fn counted_insert(
         tries: &Arc<AtomicU32>,
@@ -826,6 +1032,7 @@ mod tests {
         store.with_conn(counted_insert(&tries)).await.unwrap();
         releaser.join().unwrap();
         assert_eq!(tries.load(Ordering::SeqCst), 1);
+        assert_eq!(store.lock_retry_snapshot(), RetrySnapshot::default());
     }
 
     /// The race behind both writers losing: under the shipped rollback journal

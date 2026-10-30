@@ -711,7 +711,9 @@ fn reap_root(mut cmd: Command) -> Result<PathBuf> {
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
-    let dir = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    let output =
+        std::str::from_utf8(&out.stdout).context("`reap.py root` returned non-UTF-8 output")?;
+    let dir = PathBuf::from(output.trim());
     if !dir.is_absolute() || !dir.is_dir() {
         bail!(
             "`reap.py root` answered {:?}, which is not an existing absolute directory",
@@ -1516,7 +1518,11 @@ fn run_jobs_with(root: &Path, p: &Programs, jobs: &[&Job]) -> Result<()> {
     let arch = arch_from((p.env)(ARCH_ENV).as_deref());
     println!("\nact: {}", arch_note(&arch));
     let here = checkout_key(root)?;
-    let bridge = GitBridge::create(root, &crate::prepush::scratch_parent(root))?;
+    let bridge = if linked_gitdir(root)?.is_some() {
+        GitBridge::create(root, &target_lock_dir(&p.python, root)?)?
+    } else {
+        None
+    };
     if bridge.is_some() {
         println!(
             "act: {} is a linked worktree; bridging its repository into the container so our \
@@ -2849,6 +2855,26 @@ version = "0.0.0"
             "the run needs two Linux jobs to show a per-job clean"
         );
         jobs
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_worktree_uses_the_injected_resolver_and_preserves_its_refusal() {
+        let mut h = FakeHost::new(0);
+        let tree = h.base.join("linked");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", h.root.display())).unwrap();
+        let interpreter = h.programs.python.clone();
+        std::fs::write(&interpreter, format!("#!/bin/sh\nprintf 'injected-resolver' > '{}'\nprintf 'linked scratch marker refused' >&2\nexit 7\n", h.events.display())).unwrap();
+        h.root = tree;
+        let error = run_jobs_with(&h.root, &h.programs, &two_linux_jobs()).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("linked scratch marker refused"),
+            "{error:#}"
+        );
+        assert_eq!(h.events(), ["injected-resolver"]);
+        assert!(!h.lock.exists());
+        assert!(h.act_argvs().is_empty());
     }
 
     /// The wiring, end to end through [`run_jobs`]'s own body: with the lock under the declared

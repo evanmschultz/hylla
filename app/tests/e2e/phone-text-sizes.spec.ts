@@ -1,14 +1,14 @@
-import { type ChildProcess, spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Page, TestInfo } from "@playwright/test";
+import { joinFixtureStops } from "../fixture-bound";
 import {
   answerCommands,
   BACKEND,
   SETTINGS_ROUTES,
   terminalSessions,
 } from "./a11y-ipc";
-import { phoneOrigin, stopPhoneVite } from "./phone-vite";
+import { launchPhoneVite, phoneOrigin, stopPhoneVite } from "./phone-vite";
 import { expect, test } from "./strict-page";
 import { installTauriShellBridge, KANBAN_ROUTES } from "./tauri-shell-bridge";
 import { installTauriStub } from "./tauri-stub";
@@ -37,40 +37,19 @@ test.describe.configure({ mode: "serial", timeout: 180_000 });
  * instead of this one's: how `MAIN` is measured, with this file's harness.
  */
 const REF_APP = process.env.PHONE_REF_APP;
-let refVite: ChildProcess | null = null;
-let refStarted: Promise<string> | null = null;
-
-async function refOrigin(app: string): Promise<string> {
-  const port = 1400 + Math.floor(Math.random() * 400);
-  const origin = `http://localhost:${port}`;
-  refVite = spawn(
-    path.join(app, "node_modules/.bin/vite"),
-    ["--mode", "mobile", "--port", String(port), "--strictPort"],
-    { cwd: app, detached: true, stdio: "ignore" },
-  );
-  const deadline = Date.now() + 60_000;
-  for (;;) {
-    try {
-      if ((await fetch(`${origin}/mobile.html`)).ok) return origin;
-    } catch {
-      // Not bound yet.
-    }
-    if (Date.now() > deadline) throw new Error(`${app}'s Vite never answered`);
-    await new Promise((r) => setTimeout(r, 250));
-  }
-}
+let reference: ReturnType<typeof launchPhoneVite> | undefined;
 
 function origin(): Promise<string> {
   if (REF_APP === undefined) return phoneOrigin();
-  refStarted ??= refOrigin(REF_APP);
-  return refStarted;
+  reference ??= launchPhoneVite(REF_APP);
+  return reference.origin;
 }
 
-test.afterAll(() => {
-  stopPhoneVite();
-  if (refVite?.pid !== undefined && refVite.exitCode === null) {
-    process.kill(-refVite.pid, "SIGTERM");
-  }
+test.afterAll(async () => {
+  await joinFixtureStops("phone Vite teardown failed", [
+    stopPhoneVite(),
+    reference?.stop() ?? Promise.resolve(),
+  ]);
 });
 
 type Text = { words: string; px: number; line: number; weight: number };

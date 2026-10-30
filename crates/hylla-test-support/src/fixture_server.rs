@@ -9,7 +9,8 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 /// Drains request line, headers and body off `stream`.
 ///
@@ -582,6 +583,71 @@ pub struct BagOfWordsServer {
     pub refused_sends: AtomicUsize,
 }
 
+/// A point a [`spawn_bag_of_words_embeddings_server_holding`] server stops
+/// at: the first request carrying `marker` in any text waits, unanswered,
+/// until the test releases it, so the test can change what the client is
+/// embedding while the client waits on the model.
+#[derive(Debug)]
+pub struct EmbedHold {
+    marker: &'static str,
+    state: Mutex<(bool, bool)>,
+    changed: Condvar,
+}
+
+/// How long a held request waits for its release before it is answered
+/// anyway, so a test that never releases fails on its own assertion rather
+/// than hanging.
+const HOLD_GIVE_UP: Duration = Duration::from_secs(30);
+
+impl EmbedHold {
+    /// A hold on the first request carrying `marker`.
+    #[must_use]
+    pub fn on(marker: &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            marker,
+            state: Mutex::new((false, false)),
+            changed: Condvar::new(),
+        })
+    }
+
+    /// Waits up to `limit` for a request to be held; true once one is.
+    #[must_use]
+    pub fn wait_held(&self, limit: Duration) -> bool {
+        let state = self.state.lock().expect("hold state");
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(state, limit, |(held, _)| !*held)
+            .expect("hold state");
+        state.0
+    }
+
+    /// Lets the held request, and every later one, be answered.
+    pub fn release(&self) {
+        self.state.lock().expect("hold state").1 = true;
+        self.changed.notify_all();
+    }
+
+    /// Holds this request if it is the one marked and the hold is not
+    /// released yet.
+    fn hold(&self, texts: &[String]) {
+        if !texts.iter().any(|t| t.contains(self.marker)) {
+            return;
+        }
+        let mut state = self.state.lock().expect("hold state");
+        if state.1 {
+            return;
+        }
+        state.0 = true;
+        self.changed.notify_all();
+        // A test that never releases is answered after the give-up, so it
+        // fails on what it asserts instead of hanging.
+        let _ = self
+            .changed
+            .wait_timeout_while(state, HOLD_GIVE_UP, |(_, released)| !*released)
+            .expect("hold state");
+    }
+}
+
 /// The vector the bag-of-words server answers `text` with: each word adds one
 /// to a slot chosen by its hash, so two texts sharing words point the same
 /// way. Public so a test can compute the vector a text will get.
@@ -625,6 +691,25 @@ pub fn spawn_bag_of_words_embeddings_server(
     fail_from_call: Option<usize>,
     refuse_marker: &'static str,
 ) -> Arc<BagOfWordsServer> {
+    spawn_bag_of_words(dim, fail_from_call, refuse_marker, None)
+}
+
+/// [`spawn_bag_of_words_embeddings_server`] whose first request carrying
+/// `hold`'s marker waits for [`EmbedHold::release`] before it is answered.
+pub fn spawn_bag_of_words_embeddings_server_holding(
+    dim: usize,
+    refuse_marker: &'static str,
+    hold: Arc<EmbedHold>,
+) -> Arc<BagOfWordsServer> {
+    spawn_bag_of_words(dim, None, refuse_marker, Some(hold))
+}
+
+fn spawn_bag_of_words(
+    dim: usize,
+    fail_from_call: Option<usize>,
+    refuse_marker: &'static str,
+    hold: Option<Arc<EmbedHold>>,
+) -> Arc<BagOfWordsServer> {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback port");
     let addr = listener.local_addr().expect("read bound addr");
     let server = Arc::new(BagOfWordsServer {
@@ -661,6 +746,9 @@ pub fn spawn_bag_of_words_embeddings_server(
                 ),
                 (true, Some(texts)) => {
                     let call = counters.calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    if let Some(hold) = &hold {
+                        hold.hold(&texts);
+                    }
                     if fail_from_call.is_some_and(|from| call >= from) {
                         (
                             503,

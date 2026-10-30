@@ -6,7 +6,7 @@ import globalSetup from "./global-setup";
 export default async function staleSetup(
   config: FullConfig,
 ): Promise<() => void> {
-  const teardown = globalSetup(config);
+  const teardown = await globalSetup(config);
   const http = await request.newContext();
   try {
     // Longer than the case's budget: only its own removal refreshes the list.

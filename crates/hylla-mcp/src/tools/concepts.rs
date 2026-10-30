@@ -830,7 +830,7 @@ pub struct SubmitConceptsParams {
     /// The artifact's branch.
     pub branch: String,
     /// Committed ingest-count BAND `N` the `expresses` edges are written at
-    /// (BC1: encoded `N*SCALE` via [`Snapshot::committed`], never a raw
+    /// (BC1: encoded `N*SCALE` via [`Snapshot::committed`](hylla_model::Snapshot::committed), never a raw
     /// band-0 value). Must be a non-negative band; overflow/negative =
     /// typed [`ConceptToolError::SnapshotDerive`].
     pub edge_version: i64,

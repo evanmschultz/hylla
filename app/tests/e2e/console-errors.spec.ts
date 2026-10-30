@@ -1,13 +1,14 @@
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
-import { expect, test } from "@playwright/test";
 import {
   collectBrowserErrors,
   collectConsoleErrors,
   collectPageErrors,
 } from "./console-collectors";
+import { expect, test } from "./protocol-capture";
 import { test as strict, expect as strictExpect } from "./strict-page";
 
 /**
@@ -275,7 +276,8 @@ test.describe("console + pageerror collector control", () => {
     // `location().url` empty. Under the dev server a javascript: iframe leaves
     // it empty too and is CAPTURED — `attachConsole` filters on message type
     // alone with no frame component, so a child-frame message reaches the same
-    // sink; `docs/evidence/ECR47_ATTEMPT_3.txt` is that capture. That second
+    // sink; `docs/evidence/ECR47_ATTEMPT_3.txt` at commit 54510fe6e is that
+    // capture. That second
     // origin is CONTROLLED, by the sibling below, so neither path is claimed
     // unique. Both were measured under the dev server; a built target ships a
     // CSP (`src-tauri/tauri.conf.json`) under which neither was measured.
@@ -338,8 +340,10 @@ test.describe("console + pageerror collector control", () => {
     const excused: string[] = [];
     const errors = collectBrowserErrors(page, { excused });
 
-    await page.goto("/");
-    await expect(page.locator("#root")).toBeAttached();
+    // The shell saves /ui_layout on pagehide (workbench/store.ts). Its
+    // mount timing must not choose this control's expected set, so a quiet
+    // document explicitly starts both real routes during the same teardown.
+    await page.goto("/tests/e2e/fixtures/reload-control.html");
     const before = errors.length;
 
     // A fetch to the real devserver started in `pagehide`, the old document's
@@ -347,19 +351,25 @@ test.describe("console + pageerror collector control", () => {
     // saw for the app's own polls. Holding a request in flight with
     // `page.route` and reloading was measured NOT to reach this report — the
     // aborted load is a silent `cancelled`.
-    const target = `http://${process.env.HYLLA_FE_API_ADDR}/kanban_board`;
-    await page.evaluate((url) => {
+    const targets = ["ui_layout", "kanban_board"].map(
+      (route) => `http://${process.env.HYLLA_FE_API_ADDR}/${route}`,
+    );
+    await page.evaluate((urls) => {
       window.addEventListener("pagehide", () => {
-        void fetch(url).catch(() => {});
+        for (const url of urls) void fetch(url).catch(() => {});
       });
-    }, target);
+    }, targets);
     await page.reload();
-    await expect(page.locator("#root")).toBeAttached();
 
-    const refused = `${target.slice("http:/".length)} due to access control checks.`;
-    // Seen and excused, so the exclusion cannot pass by the error never firing.
-    await expect.poll(() => excused).toEqual([refused]);
-    expect(errors.slice(before)).not.toContain(refused);
+    const refused = targets
+      .map(
+        (target) =>
+          `${target.slice("http:/".length)} due to access control checks.`,
+      )
+      .sort();
+    // Exact set and cardinality: no missing, extra or duplicate refusal passes.
+    await expect.poll(() => [...excused].sort()).toEqual(refused);
+    expect(errors.slice(before)).toEqual([]);
   });
 
   test("a cross-origin refusal outside any navigation is still counted", async ({
@@ -494,6 +504,73 @@ strict.describe("strict page control", () => {
       await strictExpect
         .poll(() => browserErrors.seen.join("\n"))
         .toContain("module diagnostic control failed");
+    },
+  );
+
+  strict(
+    "the real Vite socket is observed without retaining its token",
+    async ({ page, browserErrors }) => {
+      await page.goto("/tests/e2e/fixtures/reload-control.html");
+      await strictExpect
+        .poll(() => browserErrors.viteEvents)
+        .toContainEqual(
+          strictExpect.objectContaining({ event: { type: "connected" } }),
+        );
+      for (const event of browserErrors.viteEvents) {
+        strictExpect((event as { url: string }).url).not.toContain("?");
+      }
+    },
+  );
+
+  strict(
+    "a reload frame records its replacement document",
+    async ({ page, browserErrors }) => {
+      const server = http.createServer();
+      server.on("upgrade", (request, socket) => {
+        const accept = createHash("sha1")
+          .update(
+            `${request.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`,
+          )
+          .digest("base64");
+        socket.write(
+          `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+        );
+        const payload = Buffer.from(
+          JSON.stringify({ type: "full-reload", path: "*" }),
+        );
+        socket.write(
+          Buffer.concat([Buffer.from([0x81, payload.length]), payload]),
+        );
+        socket.end();
+      });
+      await new Promise<void>((resolve) =>
+        server.listen(0, "127.0.0.1", resolve),
+      );
+      const port = (server.address() as AddressInfo).port;
+      try {
+        await page.goto("/tests/e2e/fixtures/reload-control.html");
+        const before = browserErrors.documents.length;
+        await page.evaluate((port) => {
+          const socket = new WebSocket(`ws://127.0.0.1:${port}`);
+          socket.addEventListener("message", () => location.reload(), {
+            once: true,
+          });
+        }, port);
+        await strictExpect
+          .poll(() => browserErrors.documents.length)
+          .toBe(before + 1);
+        await strictExpect
+          .poll(() => browserErrors.viteEvents)
+          .toContainEqual(
+            strictExpect.objectContaining({
+              event: { type: "full-reload", path: "*" },
+            }),
+          );
+      } finally {
+        await new Promise<void>((resolve, reject) =>
+          server.close((error) => (error ? reject(error) : resolve())),
+        );
+      }
     },
   );
 

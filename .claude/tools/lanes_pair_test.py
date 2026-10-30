@@ -81,26 +81,41 @@ if who == "xcrun":
         sys.exit(0)
     if argv[:2] == ["simctl", "io"] and argv[3] == "screenshot":
         log()
-        open(argv[4], "wb").write(b"\x89PNG\r\n\x1a\n")
+        open(argv[-1], "wb").write(b"\x89PNG\r\n\x1a\n")
         sys.exit(0)
     log(unexpected=True)
     print("stub xcrun: unexpected " + " ".join(argv), file=sys.stderr)
     sys.exit(2)
-if argv[:2] == ["ui", "describe-all"]:
-    print(json.dumps([{{"frame": {{"x": 0, "y": 0, **conf["screen"]}}}}]))
+if argv[:1] == ["hinge"] and "hinge" in conf:
+    log()
+    print(json.dumps({{"angle": conf["hinge"]}}))
     sys.exit(0)
+if argv[:2] == ["ui", "describe-all"]:
+    print(json.dumps([{{"frame": {{"x": 0, "y": 0, **conf["screen"]}}}}] + conf.get("elements", [])))
+    sys.exit(0)
+def placed(at):
+    # A label's place: its row alone (x 50..150, on the centre column), or [row, x0, x1].
+    return (at, 50, 150) if isinstance(at, int) else tuple(at)
 if argv[:2] == ["ui", "describe-point"]:
-    y = int(argv[-1])
+    x, y = int(argv[-2]), int(argv[-1])
     for label, at in conf["labels"].items():
-        if at <= y < at + 12:
-            print(json.dumps({{"AXLabel": label,
-                               "frame": {{"x": 50, "y": at, "width": 100, "height": 12}}}}))
+        row, x0, x1 = placed(at)
+        if row <= y < row + 12 and x0 <= x < x1:
+            print(json.dumps({{"AXLabel": label, "type": "Button",
+                               "frame": {{"x": x0, "y": row, "width": x1 - x0, "height": 12}}}}))
+            sys.exit(0)
+    # A container the point falls in when no label does, as a web view answers between controls.
+    for view in conf.get("views", []):
+        f = view["frame"]
+        if f["x"] <= x < f["x"] + f["width"] and f["y"] <= y < f["y"] + f["height"]:
+            print(json.dumps(view))
             sys.exit(0)
     print(json.dumps({{"AXLabel": None}}))
     sys.exit(0)
 if argv[:2] == ["ui", "tap"]:
-    y = int(argv[-1])
-    hit = [l for l, at in conf["labels"].items() if at <= y < at + 12]
+    x, y = int(argv[-2]), int(argv[-1])
+    hit = [l for l, at in conf["labels"].items()
+           if placed(at)[0] <= y < placed(at)[0] + 12 and placed(at)[1] <= x < placed(at)[2]]
     log(label=hit[0] if hit else None)
     sys.exit(0)
 if argv[:2] == ["ui", "text"]:
@@ -175,9 +190,13 @@ class PairDesktop(dt.FakeDesktop):
 
 
 @contextlib.contextmanager
-def phone(job, root, devices=None, keeper=True, text_fails=False, labels=None):
-    """The stand-in `idb` and `xcrun` and a recorded keeper for `job` in `root`. Yields a dict
-    with the keeper, env, the event log's path and reader, and a work dir."""
+def phone(job, root, devices=None, keeper=True, text_fails=False, labels=None, hinge=None,
+          elements=None, views=None):
+    """The stand-in `idb` and `xcrun` and a recorded keeper for `job` in `root`. A device may carry
+    a fourth field, its device type; `hinge` is the angle `idb hinge` reads (unset, it is refused
+    as unexpected); `elements` are what describe-all lists after the screen; `views` are what
+    describe-point answers at a point no label holds. Yields a dict with the keeper, env, the
+    event log's path and reader, and a work dir."""
     work = tempfile.mkdtemp(dir=dt.BOX, prefix="pair-")
     log, conf = os.path.join(work, "events.jsonl"), os.path.join(work, "conf.json")
     open(log, "w").close()
@@ -191,12 +210,14 @@ def phone(job, root, devices=None, keeper=True, text_fails=False, labels=None):
     kpid = lanetest.spawn_keeper(job, 300, root) if keeper else None
     if devices is None:
         devices = [("cas-sim-%s-{keeper}" % job, LANE_UDID, "Booted")]
-    entries = [{"name": n.replace("{keeper}", str(kpid)), "udid": u, "state": s,
-                "isAvailable": True} for n, u, s in devices]
+    entries = [{"name": d[0].replace("{keeper}", str(kpid)), "udid": d[1], "state": d[2],
+                "isAvailable": True, **({"deviceTypeIdentifier": d[3]} if len(d) > 3 else {})}
+               for d in devices]
     with open(conf, "w", encoding="utf-8") as fh:
         json.dump({"devices": {RUNTIME: entries},
                    "labels": LABELS if labels is None else labels, "screen": SCREEN,
-                   "text_fails": text_fails}, fh)
+                   "text_fails": text_fails, "elements": elements or [], "views": views or [],
+                   **({} if hinge is None else {"hinge": hinge})}, fh)
     env = {**os.environ, "PATH": bindir + os.pathsep + os.environ["PATH"], LOG_VAR: log,
            CONF_VAR: conf}
 
@@ -214,7 +235,7 @@ def phone(job, root, devices=None, keeper=True, text_fails=False, labels=None):
 
 @contextlib.contextmanager
 def rig(job="x", identifier=None, devices=None, keeper=True, text_fails=False, labels=None,
-        connected=False, **lane_kw):
+        connected=False, hinge=None, **lane_kw):
     """A lane test dir, a stand-in desktop holding its settings.db, a recorded keeper, the
     stand-in phone tools.
 
@@ -223,7 +244,7 @@ def rig(job="x", identifier=None, devices=None, keeper=True, text_fails=False, l
     link once enrolled. Yields a dict with the desktop, root, keeper, env and a reader of the
     log."""
     with dt.lane(job, **lane_kw) as root, \
-            phone(job, root, devices, keeper, text_fails, labels) as p:
+            phone(job, root, devices, keeper, text_fails, labels, hinge) as p:
         # The fresh root's first lane holds slot 1 (`dt.lane`).
         d = PairDesktop("app.hylla.test.slot1" if identifier is None else identifier, p["log"],
                         connected=connected)
@@ -439,8 +460,9 @@ def shared_desktop(real):
 
     MAIN'S SHARED BUILD IS NEVER BUILT HERE: it and the seed under it are real shared state, and a
     run of this suite rebuilt both cold. When the shared build is not current for main, or the seed
-    a build would start from is stale, the tier SKIPs, naming why, under the gate's REQUIRE too:
-    `lanes.py app <job> --backend main` builds it. Yields {"bundle", "env"} or None."""
+    a build would start from is stale, the tier SKIPs, naming why; under the gate's REQUIRE it
+    FAILS instead, since a tier no gate runs is not a check. `lanes.py shared-app` builds it, and
+    the gate's tool-suites step runs that first. Yields {"bundle", "env"} or None."""
     if real is None:
         yield None
         return
@@ -454,8 +476,12 @@ def shared_desktop(real):
             try:
                 target, name = lanes.shared_app(reap.REPO, True, dt.REAL_ROOT, build=False)
             except lanes.SharedNotBuilt as e:
-                print(f"SKIP the shared tier (every real shared-build case): {e}; "
-                      "`lanes.py app <job> --backend main` builds it")
+                if os.environ.get(dt.REQUIRE_VAR):
+                    fail(f"the shared tier must run here ({dt.REQUIRE_VAR} is set), but {e}; "
+                         "`lanes.py shared-app` builds it, as the tool-suites step does first")
+                else:
+                    print(f"SKIP the shared tier (every real shared-build case): {e}; "
+                          "`lanes.py shared-app` builds it")
                 target = None
             if target is not None:
                 lanetest.record_identifier(dt.holder_job(), SHARED_BUNDLE[0], dt.REAL_ROOT)
@@ -532,41 +558,78 @@ def _toy_real_root(stale_seed):
         return at_entry
 
     saved = (dt.REAL_ROOT, reap.REPO, lanes.refresh, lanes.clone)
+    target, checkout = os.environ.get("CARGO_TARGET_DIR"), dt.CHECKOUT
+    os.environ["CARGO_TARGET_DIR"] = os.path.join(root, "toy-target")
+    dt.CHECKOUT = repo
     dt.REAL_ROOT, reap.REPO = root, repo
     lanes.refresh, lanes.clone = started("refresh"), started("clone")
     try:
         yield {"root": root, "seed": seed, "calls": calls}
     finally:
         dt.REAL_ROOT, reap.REPO, lanes.refresh, lanes.clone = saved
+        dt.CHECKOUT = checkout
+        if target is None:
+            os.environ.pop("CARGO_TARGET_DIR", None)
+        else:
+            os.environ["CARGO_TARGET_DIR"] = target
 
 
 @case
-def the_shared_tier_skips_and_builds_nothing_when_its_build_is_not_current():
+def the_shared_tier_skips_or_fails_under_require_and_builds_nothing_when_not_current():
     """The shared tier runs on the real root, so it never rebuilds main's shared app or the seed
     under it: a stale tauri seed, or a fresh one with no shared build made from it, SKIPs the
-    tier with a line naming the shared build and the seed's state, and nothing starts a build."""
-    for stale, needles in ((True, ("hylla-app-wdio is not built", "tauri seed is stale",
-                                   "built from Cargo.lock")),
-                           (False, ("hylla-app-wdio is not built", "fresh tauri seed"))):
-        label = "a stale seed" if stale else "a fresh seed, no shared build"
-        with _toy_real_root(stale) as toy:
-            before = os.listdir(toy["root"]) + os.listdir(toy["seed"])
-            out = io.StringIO()
-            failed = len(failures)
-            with contextlib.redirect_stdout(out):
-                with shared_desktop({"slot": None}) as got:
-                    pass
-            said = out.getvalue()
-            if toy["calls"]:
-                fail(f"shared tier, {label}: a build started ({toy['calls']}): {said}")
-            if got is not None or len(failures) != failed:
-                fail(f"shared tier, {label}: did not skip ({got}); {failures[failed:]}")
+    tier with a line naming the shared build and the seed's state, and nothing starts a build.
+    Under the gate's REQUIRE the same state FAILS, naming why, and still builds nothing."""
+    saved = os.environ.pop(dt.REQUIRE_VAR, None)
+    try:
+        for require in (False, True):
+            for stale, needles in ((True, ("hylla-app-wdio is not built", "tauri seed is stale",
+                                           "built from Cargo.lock")),
+                                   (False, ("hylla-app-wdio is not built", "fresh tauri seed"))):
+                label = ("a stale seed" if stale else "a fresh seed, no shared build") + (
+                    ", REQUIRE set" if require else "")
+                if require:
+                    os.environ[dt.REQUIRE_VAR] = "1"
+                else:
+                    os.environ.pop(dt.REQUIRE_VAR, None)
+                _shared_tier_on_a_toy_root(stale, require, label, needles)
+    finally:
+        if saved is None:
+            os.environ.pop(dt.REQUIRE_VAR, None)
+        else:
+            os.environ[dt.REQUIRE_VAR] = saved
+
+
+def _shared_tier_on_a_toy_root(stale, require, label, needles):
+    with _toy_real_root(stale) as toy:
+        before = os.listdir(toy["root"]) + os.listdir(toy["seed"])
+        out = io.StringIO()
+        failed = len(failures)
+        with contextlib.redirect_stdout(out):
+            with shared_desktop({"slot": None}) as got:
+                pass
+        said = out.getvalue()
+        # What the tier itself failed with, under REQUIRE: taken back off, since it is the verdict
+        # under test here, not this suite's.
+        raised = failures[failed:]
+        del failures[failed:]
+        if toy["calls"]:
+            fail(f"shared tier, {label}: a build started ({toy['calls']}): {said}")
+        if got is not None:
+            fail(f"shared tier, {label}: it ran ({got})")
+        if require:
+            if said or len(raised) != 1 or not all(n in raised[0] for n in needles) \
+                    or "must run here" not in raised[0]:
+                fail(f"shared tier, {label}: did not FAIL naming why: {raised} {said!r}")
+        else:
+            if raised:
+                fail(f"shared tier, {label}: did not skip: {raised}")
             if not said.startswith("SKIP the shared tier") or not all(n in said for n in needles):
                 fail(f"shared tier, {label}: the SKIP line does not name why: {said!r}")
-            after = [n for n in os.listdir(toy["root"]) + os.listdir(toy["seed"])
-                     if not n.endswith(".lock")]
-            if sorted(after) != sorted(n for n in before if not n.endswith(".lock")):
-                fail(f"shared tier, {label}: the root changed: {sorted(before)} -> {sorted(after)}")
+        after = [n for n in os.listdir(toy["root"]) + os.listdir(toy["seed"])
+                 if not n.endswith(".lock")]
+        if sorted(after) != sorted(n for n in before if not n.endswith(".lock")):
+            fail(f"shared tier, {label}: the root changed: {sorted(before)} -> {sorted(after)}")
 
 
 @case
@@ -853,6 +916,16 @@ def pairs_in_order_on_the_lane_simulator_and_never_prints_the_link():
             fail(f"pair did not keep the rest of the row: {row}")
         if not os.path.isfile(shot) or shot not in out:
             fail(f"pair took no screenshot at {shot}, or did not name it: {out}")
+        # Not a Duo: today's capture, no fold read.
+        shots = [e["argv"] for e in r["events"]()
+                 if e["who"] == "xcrun" and e["argv"][:2] == ["simctl", "io"]]
+        if shots != [["simctl", "io", LANE_UDID, "screenshot", shot]]:
+            fail(f"pair: a phone that is no Duo was not shot as before: {shots}")
+        if any(e["argv"][:1] == ["hinge"] for e in r["events"]() if e["who"] == "idb"):
+            fail("pair: read a hinge on a phone that is no Duo")
+        # The keyboard tutorial's "Continue" is looked for once and is usually absent: expected.
+        if f"'{PAIR_OPTIONAL}'" in err:
+            fail(f"pair: said the optional '{PAIR_OPTIONAL}' is missing: {err}")
         d = r["desktop"]
         if d.opened != d.closed or len(d.opened) != 1:
             fail(f"pair did not open and end one session: {d.opened} {d.closed}")
@@ -959,27 +1032,463 @@ def pair_hands_the_declaration_to_the_one_declare_function():
             fail(f"pair called declare {calls}")
 
 
+PAIR_OPTIONAL = "Continue"
+DUO = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"
+# idb_companion 1.7.6's own words, read on a lane iPhone Duo (card 06e2b976).
+STILL_CHANGING = ("Simulator display is still changing: layout has moved to a display that is "
+                  "not lit yet")
+NO_FRONTMOST = "The simulator's accessibility service named no frontmost application"
+NO_DISPLAY = "Simulator currently reports no active integrated display"
+NO_ELEMENT = ("No accessibility element at ({x}.0, {y}.0): the point may be off-screen or covered "
+              "by a fullscreen dialog")
+OUT_OF_BOUNDS = "Touch point ({x}.0, {y}.0) is outside the display's point bounds ({w}.0 x {h}.0)"
+# A failing describe-all blocks inside idb for about this long before it returns (measured).
+FAILING_READ_S = 5.5
+
+
+class FakeIdb:
+    """`Phone`'s subprocess, its clock and its sleep, in this process.
+
+    `alls` answers `describe-all` in turn, its last answer repeated: a (width, height) frame, or a
+    string, which fails the read with that stderr after FAILING_READ_S of the fake clock.
+    `labels` maps a label to (y, x0, x1): describe-point finds it at y in [y, y+12) and x in
+    [x0, x1). `bounds` is the display idb really has: a point outside it is refused, as idb
+    refuses it. `hinge` is the angle `idb hinge` reads."""
+
+    def __init__(self, alls, labels=None, bounds=None, hinge=None):
+        self.alls, self.labels, self.bounds, self.hinge = list(alls), labels or {}, bounds, hinge
+        self.now, self.calls, self.said = 0.0, [], []
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, s):
+        self.now += s
+
+    def __call__(self, argv, **_kw):
+        self.calls.append(list(argv))
+        # A `find` that never stops polling must fail this case, never hang the suite.
+        if len(self.calls) > 1000:
+            raise RuntimeError(f"fake idb: {len(self.calls)} calls, a runaway poll")
+
+        def done(code, out="", err=""):
+            return subprocess.CompletedProcess(argv, code, out, err)
+        if argv[:3] == ["idb", "ui", "describe-all"]:
+            got = self.alls[0] if len(self.alls) == 1 else self.alls.pop(0)
+            if isinstance(got, str):
+                self.now += FAILING_READ_S
+                return done(1, err=got)
+            return done(0, json.dumps([{"frame": {"x": 0, "y": 0, "width": got[0],
+                                                  "height": got[1]}}]))
+        if argv[:3] == ["idb", "ui", "describe-point"]:
+            x, y = int(argv[-2]), int(argv[-1])
+            if self.bounds and not (0 <= x < self.bounds[0] and 0 <= y < self.bounds[1]):
+                return done(1, err=OUT_OF_BOUNDS.format(x=x, y=y, w=self.bounds[0],
+                                                        h=self.bounds[1]))
+            for label, (at, x0, x1) in self.labels.items():
+                if at <= y < at + 12 and x0 <= x < x1:
+                    return done(0, json.dumps({"AXLabel": label, "frame": {
+                        "x": x0, "y": at, "width": x1 - x0, "height": 12}}))
+            return done(1, err=NO_ELEMENT.format(x=x, y=y))
+        if argv[:2] == ["idb", "hinge"] and self.hinge is not None:
+            return done(0, json.dumps({"angle": self.hinge}))
+        if argv[:3] == ["xcrun", "simctl", "io"]:
+            return done(0)
+        return done(2, err="fake idb: unexpected " + " ".join(argv))
+
+    def reads(self):
+        return sum(1 for c in self.calls if c[:3] == ["idb", "ui", "describe-all"])
+
+
+@contextlib.contextmanager
+def fake_phone(fake):
+    """A `lanes.Phone` on LANE_UDID run by `fake` (FakeIdb), everything it says to stderr kept in
+    `fake.said`."""
+    import lanes
+    saved = lanes.subprocess
+    shim = type("shim", (), {"run": staticmethod(fake), "TimeoutExpired":
+                             subprocess.TimeoutExpired, "CompletedProcess":
+                             subprocess.CompletedProcess})
+    lanes.subprocess = shim
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err):
+            yield lanes.Phone(LANE_UDID, sleep=fake.sleep, clock=fake.clock)
+    finally:
+        lanes.subprocess = saved
+        fake.said.append(err.getvalue())
+
+
+# The label sits right of a portrait walk's centre, where only the true landscape centre meets it.
+WIDE = {"Show more": (204, 440, 520)}
+
+
+def _find(fake, label="Show more", **kw):
+    """(result, error text) of one `find` on `fake`."""
+    import lanes
+    with fake_phone(fake) as p:
+        try:
+            return p.find(label, **kw), None
+        except lanes.LaneError as e:
+            return None, str(e)
+    return None, "unreachable"
+
+
+@case
+def find_waits_out_a_display_that_is_still_changing():
+    """(a) Two reads that say the display is still changing, then a frame: `find` finds the label
+    and says it waited. Each settle error idb gives retries alike."""
+    for why in (STILL_CHANGING, NO_FRONTMOST, NO_DISPLAY):
+        fake = FakeIdb([why, why, (200, 240)], labels={"Show more": (24, 0, 200)})
+        at, err = _find(fake)
+        if at != (100, 30) or err:
+            fail(f"find after two {why!r}: {at} {err}")
+        if fake.reads() != 3:
+            fail(f"find after two {why!r}: {fake.reads()} reads, not 3")
+        if "settled" not in fake.said[0] or why not in fake.said[0]:
+            fail(f"find after two {why!r} did not say it waited: {fake.said[0]!r}")
+
+
+@case
+def find_fails_loud_when_the_display_never_settles_and_retries_nothing_else():
+    """(b) Always still changing: a LaneError within the bound naming idb's text and the bound,
+    and no read after it. Any other failure fails at once, unretried."""
+    import lanes
+    fake = FakeIdb([STILL_CHANGING])
+    at, err = _find(fake)
+    if err is None or STILL_CHANGING not in err or f"{lanes.SETTLE_WAIT_S}s" not in err:
+        fail(f"find, never settled: did not fail loud naming the text and bound: {at} {err}")
+    # The last read may start just inside the bound, and a failing read takes FAILING_READ_S.
+    if fake.now > lanes.SETTLE_WAIT_S + FAILING_READ_S + lanes.SETTLE_POLL_S:
+        fail(f"find, never settled: polled until {fake.now}s, past the {lanes.SETTLE_WAIT_S}s bound")
+    reads = fake.reads()
+    if reads < 2:
+        fail(f"find, never settled: gave up after {reads} read(s), not retried")
+    if lanes.SETTLE_WAIT_S != 20:
+        fail(f"the settle bound is {lanes.SETTLE_WAIT_S}s, not the ruled 20s")
+    other = "idb: the companion is not running"
+    fake = FakeIdb([other, (200, 240)], labels={"Show more": (24, 0, 200)})
+    at, err = _find(fake)
+    if err is None or other not in err or fake.reads() != 1:
+        fail(f"find on {other!r}: retried or swallowed ({fake.reads()} reads): {at} {err}")
+
+
+@case
+def find_waits_out_a_zero_frame_and_fails_loud_on_one_that_stays():
+    """(c) describe-all exits 0 with a 0-width frame for about a second after a launch: `find`
+    reads again. A frame that stays 0 fails loud instead of walking nothing."""
+    import lanes
+    for zero in ((0, 0), (0, 240), (200, 0)):
+        fake = FakeIdb([zero, (200, 240)], labels={"Show more": (24, 0, 200)})
+        at, err = _find(fake)
+        if at != (100, 30) or err:
+            fail(f"find after a {zero} frame: {at} {err}")
+        fake = FakeIdb([zero])
+        at, err = _find(fake)
+        if err is None or f"{zero[0]}x{zero[1]}" not in err \
+                or f"{lanes.SETTLE_WAIT_S}s" not in err:
+            fail(f"find on a {zero} frame that stays: did not fail loud: {at} {err}")
+
+
+@case
+def find_corrects_a_frame_idb_proves_wrong():
+    """(d) describe-all says 669x951; idb's display is 951x669 and refuses a point below 669 as
+    outside its bounds. `find` takes the bounds idb names and walks the true centre. With no
+    bounds in the refusal it swaps once; refused again, it fails loud."""
+    fake = FakeIdb([(669, 951)], labels=WIDE, bounds=(951, 669))
+    at, err = _find(fake)
+    if at != (480, 210) or err:
+        fail(f"find on a portrait frame for a landscape display: {at} {err}")
+    if "669x951" not in fake.said[0] or "951x669" not in fake.said[0]:
+        fail(f"find did not say the frame was corrected: {fake.said[0]!r}")
+    # The cover's size while the inner display is lit: only the named bounds are right.
+    fake = FakeIdb([(466, 678)], labels=WIDE, bounds=(951, 669))
+    at, err = _find(fake)
+    if at != (480, 210) or err:
+        fail(f"find on the cover's frame while the inner display is lit: {at} {err}")
+    import lanes
+    real = lanes.OUT_OF_BOUNDS
+    bare = "Touch point ({x}.0, {y}.0) is outside the display's point bounds"
+    global OUT_OF_BOUNDS
+    saved, OUT_OF_BOUNDS = OUT_OF_BOUNDS, bare
+    try:
+        fake = FakeIdb([(669, 951)], labels=WIDE, bounds=(951, 669))
+        at, err = _find(fake)
+        if at != (480, 210) or err:
+            fail(f"find, refusal naming no bounds: did not swap: {at} {err}")
+        fake = FakeIdb([(669, 951)], labels={}, bounds=(600, 600))
+        at, err = _find(fake)
+        if err is None or real not in err:
+            fail(f"find, refused again after the swap: did not fail loud: {at} {err}")
+    finally:
+        OUT_OF_BOUNDS = saved
+
+
+@case
+def find_says_every_none_it_was_not_told_to_expect():
+    """(e) A label that is not on screen: `find` says so, naming the label, the udid and what it
+    walked. A caller that expects None hears nothing."""
+    fake = FakeIdb([(200, 240)], labels={})
+    at, err = _find(fake)
+    said = fake.said[0]
+    if at is not None or err:
+        fail(f"find, label absent: {at} {err}")
+    for needle in ("'Show more'", LANE_UDID, "200x240", "x=100", "20 points"):
+        if needle not in said:
+            fail(f"find, label absent: the line lacks {needle!r}: {said!r}")
+    fake = FakeIdb([(200, 240)], labels={})
+    at, err = _find(fake, expected=True)
+    if at is not None or err or fake.said[0]:
+        fail(f"find, None expected: not quiet: {at} {err} {fake.said[0]!r}")
+
+
+@case
+def a_duo_is_shot_on_the_display_that_is_lit():
+    """(f) An iPhone Duo open draws on display 3, closed on display 1, and `simctl io screenshot`
+    takes display 1 unless told: `pair --shot` reads the fold and names the lit display."""
+    for angle, display in ((180.0, 3), (90.0, 3), (0.0, 1)):
+        with rig(devices=[("cas-sim-x-{keeper}", LANE_UDID, "Booted", DUO)], hinge=angle) as r:
+            shot = os.path.join(r["work"], "terminal.png")
+            got = pair(r, "--shot", shot)
+            expect(f"Duo at {angle}", got, 0)
+            shots = [e["argv"] for e in r["events"]()
+                     if e["who"] == "xcrun" and e["argv"][:2] == ["simctl", "io"]]
+            if shots != [["simctl", "io", LANE_UDID, "screenshot", f"--display={display}", shot]]:
+                fail(f"Duo at {angle}: not shot on display {display}: {shots}")
+            if f"display {display}" not in got[1]:
+                fail(f"Duo at {angle}: did not name the display: {got[1]}")
+
+
+@case
+def unlock_wait_does_not_say_each_missing_unlock():
+    """A phone that dials before it draws Unlock: the wait for Unlock reads the screen and finds
+    none, which is expected there, so nothing is said; the phone's connection ends the wait."""
+    import lanes
+
+    class Wd:
+        def __init__(self):
+            self.asked = 0
+
+        def invoke(self, cmd):
+            self.asked += 1
+            return [{"deviceId": "new"}] if self.asked > 1 else []
+    fake = FakeIdb([(200, 240)], labels={})
+    with fake_phone(fake) as p:
+        got = lanes._unlock_at(Wd(), p, {"new"}, fake.sleep, fake.clock)
+    if got is not None or fake.reads() != 1:
+        fail(f"unlock wait: {got} after {fake.reads()} screen read(s), not None after 1")
+    if fake.said[0]:
+        fail(f"unlock wait: said a missing Unlock it expects: {fake.said[0]!r}")
+
+
+def _element(label, x, y, w=80, h=40, kind="Button"):
+    """One describe-all entry, as idb lists it."""
+    return {"AXLabel": label, "type": kind, "role": "AX" + kind,
+            "frame": {"x": x, "y": y, "width": w, "height": h}}
+
+
+# iOS's notification prompt: two buttons side by side, neither on the centre column.
+PROMPT = [_element("Don't Allow", 10, 150), _element("Allow", 110, 150)]
+# The app's web view, filling the stand-in screen. The fields that name it a web view are an
+# assumption: no real describe-all or describe-point of the app's WKWebView is recorded.
+WEB_VIEW = {"AXLabel": None, "type": "WebView", "role": "AXWebArea", "role_description": "web area",
+            "frame": {"x": 0, "y": 0, **SCREEN}}
+# What describe-all lists on the Home screen, after the screen, in idb's own documented example
+# (fbidb.io, "idb ui describe-all"): SpringBoard's page group, then each icon as a Button.
+HOME = [{"AXLabel": None, "type": "Group", "role": "AXGroup", "role_description": "group",
+         "frame": {"x": 0, "y": 0, **SCREEN}},
+        {**_element("Hylla", 112, 28, 64, 87), "role_description": "button",
+         "custom_actions": ["Edit mode", "Today"]}]
+
+
+@contextlib.contextmanager
+def tap_rig(devices=None, keeper=True, labels=None, elements=None, views=None):
+    """A minted lane test dir for job x, a recorded keeper and the stand-in phone tools."""
+    with dt.lane("x") as root, \
+            phone("x", root, devices, keeper, labels={} if labels is None else labels,
+                  elements=elements, views=views) as p:
+        yield {"root": root, **p}
+
+
+def tap(r, *argv):
+    p = subprocess.run([sys.executable, "-B", LANES, "tap", "x", *argv], capture_output=True,
+                       text=True, timeout=120, env=r["env"])
+    # What it tapped is on stdout and a refusal on stderr; `expect` reads both as one.
+    return p.returncode, "", p.stdout + p.stderr
+
+
+def taps(r):
+    return [e["argv"] for e in r["events"]() if e["who"] == "idb" and e["argv"][:2] == ["ui", "tap"]]
+
+
+@case
+def tap_refuses_a_label_that_matches_nothing():
+    with tap_rig(elements=PROMPT) as r:
+        got = tap(r, "--label", "Not There")
+        expect("tap, no match", got, 3, "tap refused", "'Not There'", LANE_UDID, "Don't Allow")
+        if taps(r):
+            fail(f"tap, no match: tapped {taps(r)}")
+
+
+@case
+def tap_refuses_a_label_that_matches_two_elements_naming_both():
+    with tap_rig(elements=PROMPT + [_element("Allow", 110, 200)]) as r:
+        got = tap(r, "--label", "Allow")
+        expect("tap, two matches", got, 3, "tap refused", "2 elements", "110,150", "110,200")
+        if taps(r):
+            fail(f"tap, two matches: tapped {taps(r)}")
+
+
+@case
+def tap_refuses_every_simulator_the_job_did_not_mint():
+    for devices in ([("cas-sim-y-{keeper}", LANE_UDID, "Booted")],
+                    [(f"cas-sim-x-{os.getpid()}", LANE_UDID, "Booted")],
+                    [("cas-sim-x-{keeper}", LANE_UDID, "Shutdown")],
+                    [(OWN_PHONES[0], PRO_UDID, "Booted")]):
+        with tap_rig(devices=devices, elements=PROMPT) as r:
+            expect(f"tap on {devices}", tap(r, "--label", "Allow"), 3, "tap refused",
+                   "lanes.py sim x")
+            if any(e["who"] == "idb" for e in r["events"]()):
+                fail(f"tap on {devices}: idb was run")
+    with tap_rig(devices=[("cas-sim-x-{keeper}", LANE_UDID, "Booted"),
+                          (OWN_PHONES[0], PRO_UDID, "Booted")], elements=PROMPT) as r:
+        expect("tap --udid on his phone", tap(r, "--label", "Allow", "--udid", PRO_UDID), 3,
+               "tap refused", f"'{OWN_PHONES[0]}'")
+        if any(PRO_UDID in json.dumps(e) for e in r["events"]() if e["who"] == "idb"):
+            fail("tap --udid on his phone: idb was pointed at it")
+
+
+@case
+def tap_taps_the_one_match_at_its_centre_and_says_what():
+    with tap_rig(elements=PROMPT) as r:
+        got = tap(r, "--label", "Don't Allow")
+        expect("tap Don't Allow", got, 0, "tapped 'Don't Allow'", "Button", "(50, 170)", LANE_UDID)
+        if taps(r) != [["ui", "tap", "--udid", LANE_UDID, "50", "170"]]:
+            fail(f"tap Don't Allow: tapped {taps(r)}")
+
+
+@case
+def tap_finds_web_content_by_the_centre_walk_once():
+    """WKWebView labels are not in describe-all; the walk meets each on several points, and the
+    walk and describe-all can both list one element: it is still one match."""
+    with tap_rig(labels={"Pair": 120}) as r:
+        got = tap(r, "--label", "Pair")
+        expect("tap Pair (walk)", got, 0, "tapped 'Pair'", "(100, 126)")
+        if taps(r) != [["ui", "tap", "--udid", LANE_UDID, "100", "126"]]:
+            fail(f"tap Pair (walk): tapped {taps(r)}")
+    with tap_rig(labels={"Pair": 120}, elements=[_element("Pair", 50, 120, 100, 12)]) as r:
+        expect("tap Pair (both)", tap(r, "--label", "Pair"), 0, "tapped 'Pair'")
+        if len(taps(r)) != 1:
+            fail(f"tap Pair (both): tapped {taps(r)}")
+
+
+@case
+def tap_finds_an_off_centre_web_control_and_says_how_many_points_it_read():
+    """A web control in the left fifth of the screen, off the centre column, as the iPad's
+    Sidebar sits in its bottom rail: describe-all cannot see it, so only a walk of the whole
+    frame meets it. The tap names how many points the walk read; a label nowhere still names
+    everything seen and taps nothing."""
+    with tap_rig(labels={"Sidebar": [204, 0, 40], "Graph": 24}) as r:
+        got = tap(r, "--label", "Sidebar")
+        expect("tap Sidebar (off centre)", got, 0, "tapped 'Sidebar'", "(20, 210)", "points")
+        if taps(r) != [["ui", "tap", "--udid", LANE_UDID, "20", "210"]]:
+            fail(f"tap Sidebar (off centre): tapped {taps(r)}")
+    with tap_rig(labels={"Sidebar": [204, 0, 40], "Graph": 24}) as r:
+        got = tap(r, "--label", "Close")
+        expect("tap Close (nowhere)", got, 3, "tap refused", "'Graph'", "'Sidebar'", "points")
+        if taps(r):
+            fail(f"tap Close (nowhere): tapped {taps(r)}")
+
+
+@case
+def tap_source_picks_the_native_or_the_web_control_when_both_share_a_label():
+    """iOS's own Hide keyboard key, which describe-all lists, and Hylla's Hide keyboard control
+    in the web view, which only the walk meets: both Buttons, so --role cannot tell them apart.
+    Without --source it refuses naming each match's source; --source picks exactly one."""
+    native = [WEB_VIEW, _element("Hide keyboard", 120, 200, 60, 30)]
+    web = {"Hide keyboard": [24, 0, 40]}
+    with tap_rig(labels=web, elements=native) as r:
+        expect("tap Hide keyboard, both", tap(r, "--label", "Hide keyboard"), 3, "tap refused",
+               "2 elements", "native", "web", "--source")
+        if taps(r):
+            fail(f"tap Hide keyboard, both: tapped {taps(r)}")
+    with tap_rig(labels=web, elements=native) as r:
+        got = tap(r, "--label", "Hide keyboard", "--source", "web")
+        expect("tap Hide keyboard --source web", got, 0, "tapped 'Hide keyboard'", "(20, 30)",
+               "web")
+        if taps(r) != [["ui", "tap", "--udid", LANE_UDID, "20", "30"]]:
+            fail(f"tap Hide keyboard --source web: tapped {taps(r)}")
+    with tap_rig(labels=web, elements=native) as r:
+        got = tap(r, "--label", "Hide keyboard", "--source", "native")
+        expect("tap Hide keyboard --source native", got, 0, "(150, 215)", "native")
+        if taps(r) != [["ui", "tap", "--udid", LANE_UDID, "150", "215"]]:
+            fail(f"tap Hide keyboard --source native: tapped {taps(r)}")
+    # A native control the walk also meets (describe-point sees iOS views too) is native only.
+    with tap_rig(labels={"Allow": [150, 110, 190]}, elements=PROMPT) as r:
+        expect("tap Allow --source web (only native)", tap(r, "--label", "Allow", "--source",
+                                                          "web"), 3, "tap refused", "native")
+        if taps(r):
+            fail(f"tap Allow --source web: tapped {taps(r)}")
+
+
+@case
+def tap_source_is_web_only_inside_a_web_view():
+    """describe-all reads the frontmost app alone, and on the Home screen it may not list the
+    icons; the walk's hit test still meets them. A Home-screen icon is native whether
+    describe-all lists it or not, so `--source native` taps it on every read. A control only the
+    walk meets inside the app's web view, which describe-all lists or the walk meets, is web."""
+    icon = {"Hylla": [28, 112, 176]}
+    for label, listed in (("icons listed", HOME), ("icons not listed", HOME[:1])):
+        with tap_rig(labels=icon, elements=listed) as r:
+            got = tap(r, "--label", "Hylla", "--source", "native")
+            expect(f"tap Hylla on Home, {label}", got, 0, "tapped 'Hylla'", "(native)")
+            if len(taps(r)) != 1:
+                fail(f"tap Hylla on Home, {label}: tapped {taps(r)}")
+        with tap_rig(labels=icon, elements=listed) as r:
+            expect(f"tap Hylla on Home --source web, {label}",
+                   tap(r, "--label", "Hylla", "--source", "web"), 3, "tap refused", "(native)")
+            if taps(r):
+                fail(f"tap Hylla on Home --source web, {label}: tapped {taps(r)}")
+    web = {"Pair": 120}
+    for label, elements, views in (("describe-all lists the web view", [WEB_VIEW], None),
+                                   ("the walk meets the web view", None, [WEB_VIEW])):
+        with tap_rig(labels=web, elements=elements, views=views) as r:
+            got = tap(r, "--label", "Pair", "--source", "web")
+            expect(f"tap Pair --source web, {label}", got, 0, "tapped 'Pair'", "(web)")
+            if taps(r) != [["ui", "tap", "--udid", LANE_UDID, "100", "126"]]:
+                fail(f"tap Pair --source web, {label}: tapped {taps(r)}")
+        with tap_rig(labels=web, elements=elements, views=views) as r:
+            expect(f"tap Pair --source native, {label}",
+                   tap(r, "--label", "Pair", "--source", "native"), 3, "tap refused", "(web)")
+            if taps(r):
+                fail(f"tap Pair --source native, {label}: tapped {taps(r)}")
+
+
+@case
+def tap_role_narrows_the_match():
+    els = [_element("Pair", 10, 20, kind="StaticText"), _element("Pair", 10, 200)]
+    with tap_rig(elements=els) as r:
+        expect("tap Pair, no role", tap(r, "--label", "Pair"), 3, "2 elements", "StaticText")
+    with tap_rig(elements=els) as r:
+        got = tap(r, "--label", "Pair", "--role", "button")
+        expect("tap Pair --role button", got, 0, "(50, 220)")
+        if taps(r) != [["ui", "tap", "--udid", LANE_UDID, "50", "220"]]:
+            fail(f"tap Pair --role button: tapped {taps(r)}")
+    with tap_rig(elements=els) as r:
+        expect("tap Pair --role link", tap(r, "--label", "Pair", "--role", "link"), 3,
+               "tap refused", "role link")
+
+
 def main():
     global REAL, SHARED_REAL
-    only = [n for n in os.environ.get(dt.CASES_VAR, "").split(",") if n]
-    unknown = sorted(set(only) - {fn.__name__ for fn in ran})
-    if unknown:
-        print(f"no case {unknown} in this suite ({dt.CASES_VAR})")
-        return 1
-    selected = [fn for fn in ran if not only or fn.__name__ in only]
+    ended = []
     with dt.real_desktops((dt.PER_JOB_BUILD, dt.PHONE_BUILD)) as REAL, \
             shared_desktop(REAL) as SHARED_REAL:
-        for fn in selected:
-            try:
-                fn()
-            except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
-                fail(f"{fn.__name__} crashed: {type(e).__name__}: {e}")
-    # What the declare suite's helpers recorded (the real tier's build and release) is this run's.
+        ended = lanetest.run_cases(ran, failures, dt.CASES_VAR)
+    # What the declare suite's helpers recorded (the real tier's build and release) is this run's,
+    # and no case's (lanetest.finish_cases).
     failures.extend(dt.failures)
-    for f in failures:
-        print(f)
-    print(f"lanes_pair: {len(selected)} case(s), {len(failures)} failure(s)")
-    return 1 if failures or not selected else 0
+    return lanetest.finish_cases("lanes_pair", dt.CASES_VAR, ended, failures)
 
 
 if __name__ == "__main__":

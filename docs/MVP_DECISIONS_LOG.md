@@ -20914,3 +20914,492 @@ builders share a lane.
 
 Broken if: a link to an attachments-folder file is refused or hidden on any surface; the picker's
 File mode leaves those files out.
+
+## DL-723 · A QUEUED RUN'S PARALLELISM BUDGET BOUNDS HONEST WORK; IT IS NOT A SECURITY BOUNDARY (orchestrator-ruled 2026-10-20, card b576ea12, comment a29ff36e; DL-337 item 10)
+
+1. **`lanes.py run` gives each run a budget**, `max(1, cores ÷ holders)`, set in the child for
+   cargo, nextest, libtest, Playwright and Stryker. It refuses the forms an honest agent meets: a
+   value or flag over the budget, an unset or `env -i` of a budget variable, and a budget name in
+   a form the runner cannot read.
+2. **The runner does not chase every shell form.** A deny list cannot close an open-ended grammar,
+   so the budget is not a boundary. Working around it is a DL-455 breach, not a budget defect.
+3. **The run history is the backstop**: each run's budget, peak load and peak process count,
+   attributed to its job.
+4. Tools with no budget yet (vitest, act) are named in `gate.md`, each with its own card.
+
+Broken if: an honest command over the budget runs silently; a round of work is spent enumerating
+further shell forms instead of closing what an honest agent hits.
+
+## DL-724 · NO TERAX NAMES REMAIN, EXCEPT THE CREDITS; THE LEGACY_* AND FORKED_* MIGRATION NAMES GO NOW (dev-ruled 2026-10-20, card 2d2a5466, comment 9680a62a, "We are supposed to have NO TERAX stuff. Just the credit for using it to start, and for the TERAX theme. Get this done! All things are hylla now!"; supersedes DL-403 item 1's "deleted in a later release")
+
+1. **Every terax-derived name in code, data keys, files, storage and hooks becomes a Hylla name.**
+   The `LEGACY_*` and `FORKED_*` constants that migrate old terax-named keychain entries, files,
+   localStorage, IndexedDB and hooks are deleted now, with their migration code and tests.
+2. **What stays:** the credit that Hylla began as a fork of terax (NOTICE, the About credits, the
+   licence texts, `app/VENDORED_FROM.md`), and the credit for the terax theme.
+3. **Decided item by item:** whether the theme's id and file names keep "terax". When the
+   credit and a name cannot be told apart, the builder lists it and the orchestrator asks him.
+
+Broken if: a terax name is left in code or data outside the credits; a credit is removed.
+
+## DL-725 · A WORKFLOW COMMAND STEP IS A DECLARED ARGV, NOT AN AGENT; AGENTS RUN DECLARED COMMANDS OVER MCP (dev-ruled 2026-10-20, card e85305a7, answer to Q1, "Yes the command Argv thing is exactly what I have been planning from the start … having workflows the agents can run for things like tests and git and so on is very much needed now"; resolves DL-331 item 5's open fork)
+
+1. **A non-agent step is a declared command**: an exact argv, no shell, typed inputs and result,
+   a declared working scope, env key names only, a deadline and cancel, bounded output, audited
+   like an agent step. It is never sent through a model.
+2. **Agents run saved command definitions over MCP**, by id with typed inputs. One runner backs
+   both the MCP call and a workflow's command step. The first definitions run the typed xtask
+   gate and the dependency checks; tests, git and lane jobs follow.
+3. **Authority is kept**: a command never widens its caller's authority. Git writes keep the
+   contributor orchestrator-only rule, and a lost reply never re-runs a git write silently.
+4. **Agent orchestration stays on Claude Code's own workflows for now.** Agent creation may use
+   the same declared-argv form (SPEC INV-204).
+5. **What Hylla workflows become ("Claude Code workflows meets hooks and mods") is a separate
+   design talk with the developer.** It does not block items 1-3, and DL-311 and DL-312 stand
+   until a ruling changes them. SPEC INV-209's five-variant count changes with the new step.
+
+Broken if: a build, test or git command runs through an agent step; a command definition lets a
+read-only caller write git; Python removal waits on the full workflow redesign.
+
+## DL-726 · WORKFLOWS ARE BUILT FROM REUSABLE COMPONENTS, STORED IN SETTINGS.DB OR A REPO FILE; THE CLAUDE CODE HOOKS BECOME ONE REPO MOD; ALL TEST FIXTURES LIVE IN THE FIXTURE REPOS (dev-ruled 2026-10-20, card e85305a7: Q2 answer "Hylla NEEDS good basic defaults, that can be customized by the project or global … they are meant to be built out of 'components' so those can be reused"; Q3 "hooks to mod. Yes! But that can be for the repo right?"; fixtures "If it is obvious they all should be in fixtures repos and tests run those. Then do it"; "Heard" on orch's reading, comment cc7ba0b8)
+
+1. **Workflows are built from reusable components.** Hylla ships editable defaults for components
+   and whole workflows. One definition format has two homes: settings.db (global to the user) and a
+   file in a repo or folder (shared with the project). A component, with what it depends on, or a
+   whole workflow can be copied from one home to the other; a copy is not a live sync.
+2. **This repo carries its own workflows** (lanes, gate, commits, pull requests) as components, so
+   contributors get them and their commits and pull requests are held to our standards. The same
+   definitions go into the developer's settings.db for valv, lagom and bage, and those repos are
+   fixed and extended so they work there.
+3. **Lane resources (worktrees, build caches, apps, simulators, landing) are repo-declared
+   components** on Hylla's generic layer (owner, start, crash cleanup), never compiled into Hylla.
+   xtask implements repo-specific mechanics behind them.
+4. **The Claude Code hooks become one prebuilt mod whose source lives in this repo**, as
+   contributor tooling. Each Python check stays until its replacement is proven to fire.
+5. **Every test fixture moves to the hylla-io fixture repos**, `fixtures/e2e-seed` included. A
+   checked-in lock names each at an exact commit; `cargo xtask fixtures` fetches them into a cache;
+   CI runs the same step; a missing fixture fails loud and names the command. No local folder
+   pointer. The e2e `make-*.py` generators are tooling and leave with the Python.
+6. Hosted CI keeps calling xtask directly and needs no Hylla install.
+
+Broken if: a lane recipe is compiled into Hylla; a component cannot be copied between a repo file
+and settings.db; a test reads a fixture from a monorepo folder or an unpinned fixture repo; a hook
+check is deleted before its replacement is proven.
+
+## DL-727 · BOARD ITEMS EMBED ON WRITE; THREAD ITEMS BECOME EDITABLE BY THEIR WRITER UNTIL A RESPONSE (dev-ruled 2026-10-20, card 45b6bf7d: "Write"; card e85305a7: "questions should be editable by the agent that created the card, but not after a response")
+
+1. **Every board write embeds its item** when board embeddings are on: create, comment, question,
+   answer, outcome and edit. A failed embed is loud and typed; the item stays written, and the next
+   search embeds what is left and reports it.
+2. **Comments, questions and outcomes become editable, and withdrawable**, with history kept. The
+   writer may edit its own question until someone responds; then it locks. An answer is edited only
+   by its writer.
+3. **Who may do what is declared per agent type**, user-editable, with defaults that match how the
+   developer works (for example, orch may edit any card).
+
+Broken if: a new board item has no embedding after its write succeeds with embeddings on; a
+question with a response is edited; a permission by agent type is compiled in with no declaration.
+
+## DL-728 · A DRAFT'S ATTACHMENT STAYS OUT OF THE PICKER; ORCH INSTALLS STABLE; DEFERRED.md IS OVERHAULED, PLANNING.md STAYS; BUILDERS: TWO OPENAI, ONE ANTHROPIC (dev-ruled 2026-10-20: card ea1647ab "A"; card 51a02ee0 Q4 "Isn't it only your job?", Q2 "Planning md is for the prototype … Deffered probably needs a COMPLETE overhaul"; card 54799b25 "Go to using both oai builders and only one a builder for awhile"; amends DL-697 for item 2 only)
+
+1. **The file picker leaves out an attachments-folder file whose every card is in Drafts**, until
+   one of those cards is sent. This hides it only in Hylla's picker; an agent with file tools can
+   still read the folder.
+2. **After each green batch merge, orch backs up stable's data, builds and installs stable** on the
+   Mac and the iPhone (checking the iPad), and uploads to TestFlight. This one job is an exception
+   to DL-697.
+3. **PLANNING.md stays**: the developer and the planner work through it as a prototype. Nothing is
+   moved out of it or deleted until he says so.
+4. **DEFERRED.md gets a complete overhaul**: every item is checked again against the code, git, the
+   decisions log and the board, with the old map as input only. Truly post-MVP items become
+   Deferred cards, owed work keeps a build card, stale items go; then the file is deleted.
+5. **Once the current lanes drain, builder-oai, builder-oai2 and one Anthropic builder build**; the
+   other Anthropic builder researches and debates with the OpenAI researcher and helps with pull
+   request merge problems. Orch manages throughout. It holds until the developer changes it.
+
+Broken if: the picker offers a draft-only attachment; a builder installs stable; a PLANNING.md item
+is moved or deleted unasked; a DEFERRED.md item is dropped on the old map's verdict alone.
+
+## DL-729 · HYLLA SHIPS NO FONTS; HYLLA SHIPS ITS OWN CLAUDE CODE MODS WITH CONSENT; CONSTITUTIONS REPLACE MOST LOADED DOCS AFTER HE APPROVES THE RULE MAP; AGENTS TALK ONLY THROUGH THE BOARD (dev-ruled 2026-10-20: card 0bc3d49a "We are not AND DEFINITELY should NOT be shipping any fonts with Hylla"; card a2a80961 "Yes"; card 9fe93292 "Make sure we don't move over anything we don't want … don't move trash!" then "But, yes. Do it with your plan!"; card 0bcc1782 "all agent communication goes through Hylla so we can track and log it … remove it again")
+
+1. **Hylla ships no font files.** UI and code text use the platform's system fonts. A user's own
+   font may be sent from their desktop to their own devices at runtime; Apple's fonts are never
+   sent.
+2. **Hylla ships its own Claude Code mods, installed only after the user's explicit consent** at
+   first run or later. Claude Code's own terminal status is tested first; a mod adds only what it
+   lacks. Hylla's settings decide what notifies the user. A setting whose mod is missing is greyed,
+   says why, and offers Install. Product mods and this repo's contributor mod are separate sets.
+3. **Constitutions** (a shared base, role and task constitutions) replace most of CLAUDE.md,
+   HYLLA.md and MACHINE.md, from one portable format a contributor imports with an accept click.
+   **The rule map comes first, checked against his discussions; nothing stale, done or one-off
+   moves, and he approves the map before any constitution is written.** Nothing loaded today is
+   removed until its rules are proven to load.
+4. **All agent communication goes through the Hylla board**, logged and auditable. Claude Code's
+   `SendMessage` and `ListAgents` stay denied for every session.
+
+Broken if: a font file ships in a Hylla build; a mod is installed without consent; a constitution is
+written before he approves its map; an agent messages another outside the board.
+
+## DL-730 · HYLLA'S OWN DAEMON IS THE ONLY SESSION PERSISTENCE; NO TERMINAL MULTIPLEXER IS SUPPORTED OR NAMED; "HYLLA DEV" IS REMOVED (dev-ruled 2026-10-20: card 6b4eeabe "NO one using Hylla is likely to use tmux … The only mention of anything should be the fact that we use a herdr style daemon that can allow sessions to survive updates!" then "yes" to the cleanup list; card 73ed9e73 "we don't even use hylla dev … we should remove that!")
+
+1. **Hylla's `hylla-sessions` daemon is the only session persistence.** It owns every terminal's
+   PTY, and on an update it hands them to the new daemon (herdr-style). Hylla carries no tmux,
+   screen, zellij or other multiplexer code, hook branch, doc or hint. The one exception is that a
+   new shell still drops an inherited `TMUX` and `TMUX_PANE`. **Supersedes DL-391 item 2** ("The
+   orchestrator runs in tmux inside a Hylla (stable) terminal tab … Hylla re-attaches to tmux"):
+   the orchestrator runs in a plain Hylla terminal tab, and the daemon keeps it alive.
+2. **There is no "Hylla Dev" build.** The builds are stable and test. A lane's desktop and iOS apps
+   both run under that lane's test identity (`Hylla Test slot<k>`).
+
+Broken if: Hylla code, docs or hooks name a multiplexer other than in the env removal; a lane app
+installs as "Hylla Dev".
+
+## DL-731 · CONSTITUTIONS FOR AUTHORITY, SKILLS FOR TASKS; SPEC BECOMES REQUIREMENT CARDS PLUS A NESTED CODE ALMANAC; NO SENDER SILENCES A RECIPIENT; BOARD READS AND WRITES BATCH WHOLE NESTED CARDS (dev-ruled 2026-10-21: card 31106d4e "1 c 2 b (but the almanac should be nested sub cards …) … 3. A is good for now"; on the MCP research "If things have a recipient, sender CANNOT silent it for the receiver … read receipts … are for senders!"; "a card and all of its nested things should be able to be done in a single call")
+
+1. **A shared constitution and an orchestrator constitution carry authority, safety and board
+   communication. Plan, build, review, test, FE and research-and-debate are skills**, loaded for the
+   task, never able to override a constitution. Session names stay until he approves a rename. This
+   shapes the packaging of DL-729 item 3; the approved rule map stands.
+2. **SPEC.md is replaced, requirement by requirement, by small requirement cards** that only the
+   orchestrator edits and agents request changes to; nothing unbuilt is lost and nothing is copied
+   wholesale. **A nested code almanac** (a parent card per domain, a child per layer: MCP, CLI, FE,
+   Tauri, DB, crates) maps where code lives and its key contracts, checked at a named HEAD and kept
+   current on each merge. It retires when Hylla's own graph proves it does the same job better.
+3. **One board column holds constitutions and skills, tagged by kind**, for now; it is tuned by use.
+   Agents are asked for ergonomics feedback on a regular poll.
+4. **A sender can never silence a message for its recipient.** A write naming a recipient is always
+   delivered, with a receipt. `notify` decides only whether the developer's phone is pushed, and
+   only when he is not a recipient. **Read receipts are shown to senders**, never to the recipient.
+5. **One board read returns many cards, chosen sub-cards and chosen entries; one board write does a
+   card and everything nested in it**; several top-level cards may share one write, every item
+   checked before any is written. The board's replies stay compact JSON.
+
+Broken if: a skill overrides a constitution; SPEC is deleted before every requirement has a home; a
+message with a recipient is not delivered; the developer sees receipts for items sent to him; a card
+and its nested items need more than one write call.
+
+## DL-732 · BROWSER TESTS RUN IN WEBKIT, THE ENGINE HYLLA SHIPS; A BATCH RUNS ONLY ITS MAPPED SPECS AND THE FULL SET RUNS NIGHTLY; BEFORE MVP AN ACCESSIBILITY FINDING IS A CARD, NOT A BLOCK; AT RELEASE BOTH GO BACK (dev-ruled 2026-10-21: card q-e2e-engine-2026-10-21 "I agree. Take the same model. We NEED this to happen fast now, and any purely accessibility issues are carded and fixed as we go"; "Oh, so we actually need chromium less then?"; "it can't be each pr right now … But, with release, it should be every pr so we KNOW things are good"; "make sure that the prerelease card has the info to change this rule and go back to the hard accessibility issues are a failure")
+
+Amends DL-683 (the full local e2e set before every batch pull request) and, until release, Rule
+Zero item 2's blocking of automated accessibility checks. It does not repeal either at release.
+
+1. **WebKit runs every browser spec** at the phone, tablet and desktop sizes. Chromium runs only the
+   specs that need a Chromium-only tool, each listed with its reason, and the nightly full run.
+2. **Copy, paste and the other tools the developer uses every day are proved by the real-app tier**,
+   in the real app; a daily tool with no real-app check gets one.
+3. **A batch pull request runs only the browser specs the gate map links to its changed paths.** A
+   change to shared code still links to every spec.
+4. **The full browser set runs every night in hosted CI**; a red night becomes a card at once.
+5. **Before MVP, an automated accessibility finding never blocks a pull request or a stable
+   update.** The check still runs, in every place it runs today, and each finding becomes a card,
+   fixed with the next work. One declared setting turns blocking back on.
+6. **At release and after it, every pull request runs the full browser set and accessibility
+   findings block again**, unless a proven method shows that unchanged code cannot break. The
+   release card (7a432ca1) carries both.
+
+Broken if: a batch waits on specs its change does not reach; a red night is not carded; an
+accessibility finding blocks a batch before release, or goes uncarded; a release or later pull
+request ships without the full set and blocking accessibility checks.
+
+## DL-733 · THREE INGEST CHOICES SPEC LEFT OPEN: A CONTAINER PUBLISHES BEFORE ITS SUMMARY; AN UNRESOLVED IMPORT IS REPORTED, NEVER A STAND-IN; A CONTAINER SITS ONE LEVEL ABOVE WHAT IT HOLDS (dev-ruled 2026-10-21: card q-spec-three-forks-2026-10-21 "Make this a fucking ruling" — the orchestrator rules them, recorded here)
+
+Settles DL-328 vs DL-348 item 6 (what a container does before its summary exists) and DL-348
+item 2's open container level. These are ingest mechanics: their home is the almanac's ingest
+area, never a requirement card.
+
+1. **A container (module, crate, package and above) with no summary yet publishes its structure
+   now**, with no vector and a loud "summary pending" status. It is summarised and embedded once
+   its children and dependencies are. It never embeds its children's raw text.
+2. **An import whose target is not ingested is reported** as an unresolved import with its place.
+   No placeholder node is made. When the target is ingested later, the real node and edge are made
+   then. Hylla never guesses a target (INV-064).
+3. **A container's level is one above the highest level of the units it holds or needs**, a cycle
+   counting as one unit; the artifact is always the highest. Levels still never schedule work.
+
+Broken if: a container waits on a separate summary pass before it publishes, or embeds child text;
+an unresolved import creates any node; a container's level sits below a unit it holds.
+
+## DL-734 · A STABLE UPDATE MOVES THE MAC AND THE PHONES TOGETHER, AND ORCH DOES ALL OF IT WITHOUT ASKING (dev-ruled 2026-10-22: card b690846b "Go, but I shouldn't have to say go, it should just be done. Update orch constitution to make it clear that any stable update that affects mobile, those builds should be done together and everything!"; amends DL-728 item 2)
+
+The Mac was updated alone, and his iPhone and iPad could not reach any terminal: the new desktop
+sent a message the older phone app did not know.
+
+1. **Orch builds the Mac app and the iOS app from the same commit, before installing either.**
+2. **Orch installs the Mac, the iPhone and the iPad together, in one go**, so no device runs a build
+   the others cannot talk to. Then it checks the iPad and uploads to TestFlight.
+3. **No go-ahead is asked** for any step of this duty. The one ask left is an app quit that only he
+   can do; the backup always comes first.
+
+Broken if: the Mac is installed while the phones still run an older build; orch asks him for a go
+on any step of the stable update.
+
+## DL-735 · DEVIATION: CLIPBOARD-WIN 5.4.3 AND BODY-PARSER 2.4.0 TAKEN UNDER 72 HOURS OLD (orch, 2026-10-24, card deps-security-pr15-2026-10-24; under HYLLA.md §2 "only a named security patch skips the wait")
+
+PR #15's dependency check failed on advisory data published after the last nightly run.
+
+1. **clipboard-win 5.4.1 was yanked** with no stated reason. Every other release inside arboard's
+   `^5.3.1` is yanked too, so no version past 72 hours fits. 5.4.3 (published 2026-10-23 05:43Z)
+   was taken at 22 hours old. It compiles only for Windows, which Hylla does not ship yet.
+   Re-check its yank state on 2026-10-26.
+2. **body-parser 2.4.0** is the only fix for GHSA-27r3-jxmh-p828 (a denial of service). It is a named
+   security patch, so the wait does not apply. pnpm's strict release-age setting would refuse it,
+   so `minimumReleaseAgeExclude` lists that one exact version. It reaches only the dev-only shadcn
+   CLI.
+
+Broken if: either version is taken before its fix is needed, or the exclusion names a range
+instead of one exact version.
+
+## DL-736 · THE CLI GRANTS TRUST ONLY IN AN INTERACTIVE TERMINAL; AN OLD PER-FILE "TRUSTED" ANSWER NO LONGER OPENS A FILE OUTSIDE EVERY TRUSTED FOLDER; VALV ELEVATION IS PLANNED WITH THE DEVELOPER (dev-ruled 2026-10-24: card q-trust-cli-and-old-file-answers-2026-10-24, question 1 "A, but talk to planner … a kind of valv sudo type thing … it needs to make sure it doesn't add that to the terminal env the way sudo does", question 2 "A"; amends DL-428 and DL-680)
+
+An agent with a shell could run `hylla trust add`, and DL-428 says an agent never grants trust.
+
+1. **The CLI grants trust only in an interactive terminal (a TTY check).** A call from an agent is
+   refused, and the refusal tells it to ask on the board. This covers `hylla trust add` and the
+   planned `--trust` flag (DL-580).
+2. **A per-file "trusted" answer from before folder trust no longer opens a file that sits in no
+   trusted folder.** Only folder trust or the developer's own attach opens it. The old answers stay
+   as history; such a file asks once, for its folder. DL-680's "a folder's don't-trust wins" stands.
+3. **A TTY check alone is not proof that an agent cannot reach the grant path.** A Valv elevation
+   ("a kind of valv sudo type thing") that never enters the terminal's environment is planned with
+   the developer in the Valv planning. His candidates: a passkey that changes every few minutes,
+   copied and pasted; a grant to one named agent, for a while or always; a workflow that trusts a
+   large batch of corpora. PLANNING.md holds them under K1 and Q3; the prerelease decisions card
+   points there. No mechanism is ruled yet.
+
+Broken if: a non-interactive `hylla trust add` grants trust; a file in no trusted folder opens on an
+old per-file answer alone; a Valv elevation mechanism is built before he rules it.
+
+## DL-737 · AFTER A FIX, A BATCH RE-RUNS ONLY WHAT BROKE AND WHAT THE FIX TOUCHED; `land.py pr` ACCEPTS THE GATE-RUN CHAIN (dev-ruled 2026-10-24 00:18Z, on STATUS: "we don't run full gate again. we just run what is broken after we fix it. we don't need the full gate anymore right? especially not for this pr!"; the mechanism forks ruled by orch on card 6804537e: A, 1a, 2a; amends how DL-676 item 4 and DL-683 are applied)
+
+Any fix moved the tree, so the old stamp no longer matched and every tier ran again.
+
+1. **A gate run on a fixed commit runs only the tiers that failed before and the tiers the fix's
+   diff maps to** (gate-plan, DL-440). It records a chain back to the earlier run: the earlier
+   commit, its passed tiers and the fix diff.
+2. **`land.py pr --gate-run <digest>` lands on that chain** only when `cargo xtask gate-run accept`
+   passes it: the chain covers the whole plan, e2e included, its run is on the exact head, and its
+   base is `origin/main`. A stamp on the exact head still decides first.
+3. **Hosted CI on the pull request still runs in full.** The PR body names the chain, never "the
+   local gate", and lists its load flakes (DL-600; card land-pr-chain-lists-load-flakes-2026-10-24).
+
+Broken if: a fix re-runs every tier; a chain missing e2e or on another head lands; a chain landing
+hides its load flakes.
+
+## DL-738 · COMMENT AND ANSWER DRAFTS ARE STORED ON THE BOARD, SEEN ONLY BY THE PERSON, AND OPEN ON EVERY DEVICE (dev-ruled 2026-10-24 19:52Z: card q-drafts-on-board-2026-10-24, "A"; the work is card draft-without-recipient-2026-10-24)
+
+A half-written comment or answer lived only on the device it was typed on, so switching devices
+lost it.
+
+1. **A comment or answer draft is saved in `work.db`, visible to the person alone.** No agent and no
+   other session reads it. Every device the person uses opens the same draft.
+2. **Each device keeps a local copy** so a draft can be written and saved while offline; it syncs
+   when the device reconnects.
+3. **When two devices save one draft at once, the older save is refused, and its text is kept** and
+   shown to the person. A draft's text is never lost to a conflict.
+4. **A card draft needs no recipient** to be started, saved or continued (part A of the work card).
+
+Broken if: a draft typed on one device is missing on another; any agent or other session can read
+it; an offline save is lost; a conflicting save overwrites text without keeping it.
+
+## DL-739 · THE BOARD IS THE ONLY HOME OF CONSTITUTIONS AND SKILLS; THE REPO KEEPS NO COPY; THE INSTALLER READS THE BOARD (dev-ruled 2026-10-24: card q-repo-cleanup-approval-2026-10-24, question 5, "I ALWAYS said they go in board … only the bullshit json that I expressly didn't want is being used"; applies DL-729 item 3 and DL-731 item 3)
+
+The installer read `constitutions/hylla.json`, so rules edited on the board never reached a session.
+
+1. **Constitution and skill cards in the board's Constitutions column are the one source.** No
+   repo file holds a copy, generated or not.
+2. **The installer builds the files Claude Code loads from the board, through Hylla.** A failed
+   read, a missing required child or an inconsistent revision stops it loudly; it never falls back
+   to an older copy.
+3. **Before the repo file goes, every difference between it and the board is listed and settled**,
+   so no rule in either is lost; a cold and a resumed session are proven to load every rule.
+4. **Board memories hold short-lived working facts** and are archived when no longer true; lasting
+   rules live in constitutions and skills.
+
+Broken if: a repo file is read as a rule source; a board edit to a rule does not reach the next
+session; the installer runs on a failed board read.
+
+## DL-740 · INGEST FOUNDATION RULINGS CARRIED OUT OF THE OLD PLAN FILE: ONE LANGUAGE-SERVER SESSION PER BRANCH, AND THE ORCHESTRATOR'S Q3-Q12 (developer 2026-09-19 for item 1; orchestrator 2026-09-18/19 under DL-337 item 10 for the rest; recorded here 2026-10-24 so `docs/reference/INGEST_FOUNDATION_PLAN_2026-09-18.md` can go, card q-repo-sweep2-approval-2026-10-24)
+
+These rulings lived only in a reference plan file the developer approved for deletion. Scope is
+unchanged (DL-348 item 11).
+
+1. **A language-server session is per BRANCH** (developer: "isn't this supposed to be by branch?
+   Worktrees/branches should have different lsp instances so they can run in parallel"). A session
+   is keyed by (artifact, branch, checkout root, language). The server runs against a checkout of
+   the declared branch, never another branch's files. Two branches ingest in parallel with separate
+   servers; a second ingest of the same branch reuses its session.
+2. **Servers and ingest read the same git objects of the declared branch** (supersedes the plan's
+   first Q3 answer). A differing live worktree is not a reason to refuse; the refusal for tracked
+   files that differ from their blobs goes once per-branch sessions land.
+3. **The server table and the per-language unit rules ship as seeded, user-editable definitions in
+   settings**, never compiled tables (HYLLA §1 first rule). A missing or unregistered server is
+   still the loud typed error with an install hint.
+4. **Python's server is basedpyright**; pyright is used only when basedpyright is absent.
+5. **A GDD leg names its `repo_path` explicitly** once ids are root-relative.
+6. **A call to a callee outside the artifact makes no edge**; it is counted in the ingest report.
+7. **A node matching on both its content and its summary vector is returned once**, at its smaller
+   distance, and the result says which matched.
+8. **A summary is embedded when it is submitted**, with the ingest's declared model and dimension.
+9. **"Enclosing function" in a pairing check means the nearest ancestor the declared unit rules
+   class as a unit**; an undeclared kind fails loud. The check is built from the loaded rules, never
+   a compiled list.
+10. **The foundation tests sit in one crate with several test targets.**
+11. **Benchmarks declare their embedding route in a per-run file naming only the key variable**
+    (the dev evidence route, HYLLA §8). That is a declaration, not a hardcode.
+
+Not carried: the plan's Q7 answer (a one-time re-key migration of old corpora) is superseded by
+DL-445 (no migration code before MVP). The plan's Q6 (servers run repo code) was never ruled there;
+DL-250 and DL-420 govern it.
+
+Broken if: two branches share one server session; ingest refuses only because the live worktree
+differs from the declared branch; a server or unit table is compiled in; a callee outside the
+artifact gains an edge; one node appears twice in a search result; a submitted summary has no vector.
+
+## DL-741 · THE FULL BROWSER SET RUNS EVERY OTHER NIGHT; COVERAGE STAYS WEEKLY (dev-ruled 2026-10-25, card q-github-actions-billing-2026-10-25: "Coverage should happen only once a week. We talked about that. Make it so. Let's have e2e happen every other night. Keep things moving!")
+
+Amends DL-716 item 3 (full matrix weekly) and DL-732 (full set nightly). The scheduled
+`e2e-full.yml` run, which is the full browser set, runs every other night.
+
+1. **`e2e-full.yml` runs at 06:00 UTC every other day of the month** (`0 6 */2 * *`). Dispatch and
+   the release's call stay. A red scheduled run is still a card at once (DL-732).
+2. **Coverage stays weekly** (DL-716 item 2, `coverage.yml`). It was already weekly; nothing moves.
+3. **The drift lint holds `e2e-full.yml` to this schedule**, not to a weekly one.
+
+Broken if: `e2e-full.yml` carries a weekly or nightly cron; coverage runs more than once a week; a
+red scheduled run has no card.
+
+## DL-742 · A BUILDER MAY RELEASE ITS OWN LANE WITHOUT ASKING (dev-ruled 2026-10-25, card q-lane-release-approval-2026-10-25: "A")
+
+1. **Any builder may run `lanes.py release <its own lane>` without a new approval each time.** It
+   ends that lane's test apps and deletes only that lane's throwaway test data folder and the test
+   simulators the lane minted.
+2. It never covers another lane, the developer's apps, data or simulators, or any other delete.
+
+Broken if: a builder's release of its own lane waits on a fresh approval; a release reaches outside
+its own lane.
+
+## DL-743 · EVERY AGENT'S WORKERS INHERIT THE AGENT'S OWN MODEL FAMILY; OPENAI VERIFIERS CHECK KIMI LANES AFTER THE LANE'S OWN CHECK (dev-ruled 2026-10-29, card q-unblock-agents-2026-10-29: "all agents should always inherit their own model families. so, for kimi agents, it is just kimi 3.1 pro I would think. for oai, it is the appropriate oai models, for an same!", "yes" on Kimi workers, and "we want v-oai models to do the verification after b-ki agents complete their own /workflows best practices verifying")
+
+1. **Every agent's workflow workers run in that agent's own model family, on its session route,
+   with no model override**: an `-an` agent's on Anthropic models (DL-392 picks Opus or Sonnet), an
+   `-oai` agent's on its OpenAI model, a `-ki` agent's on Kimi. Each worker reports the model it
+   actually ran on and never claims another. This generalises DL-690 item 1 and DL-707 items 1-2
+   to every role, planner and librarian included.
+2. **A b-ki lane runs its own verify stage inside its workflow first (Kimi family). Then an OpenAI
+   verifier (v-oai) checks it before it lands.** This amends DL-690 item 2 for b-ki lanes only.
+3. **After each b-ki round is merged, orch and the developer decide how much v-oai checking the
+   next round needs.** The v-oai check may get lighter if Kimi proves reliable; it never drops
+   without that decision.
+4. A worker on an OpenAI or Kimi route that stops on the Opus wording of HYLLA.md §4 has hit a
+   summary defect, not a rule.
+
+Broken if: a worker requests a model outside its agent's family, or claims one it did not run on; a b-ki lane lands with no v-oai
+check; the v-oai check is lightened without a recorded decision.
+
+## DL-744 · A REFUSAL THAT NAMES ITS ACCEPTED FORM MAY BE RETRIED ONCE, IN EXACTLY THAT FORM (dev-ruled 2026-10-26/27, listed on card rulings-to-record-2026-10-26; recorded here 2026-10-29)
+
+1. **When a guard's refusal names the exact form it accepts** (a flag, an env value, a path), the
+   agent may run the same action once more in exactly that form. Examples: graphify's
+   `--graph <checkout>/graphify-out/graph.json`; the cargo guard's
+   `CARGO_TARGET_DIR=/Volumes/HyllaBuild/hylla-gate-lane-<lane>`.
+2. It is one retry, of the same effect, in the named form. A second refusal stops the action, and
+   the agent reports it.
+3. It never covers a refusal that names no accepted form, a permission-layer denial, or a different
+   effect. DL-455 stands for everything else.
+
+Broken if: an agent stalls on a refusal that named its accepted form; an agent retries more than
+once, or in any form other than the one named.
+
+## DL-745 · HEAVY-RUN LOAD BLOCKING IS OFF UNTIL A REAL LOAD PROBLEM RETURNS (dev-ruled 2026-10-29, card board-synced-repo-files-2026-10-26: "Let's get rid of the load blocking and bring it back wisely only if it comes back as an issue and we confirm it isn't something like a poorly designed test")
+
+1. **The queue's declared load limit is set out of reach** (10000), and its slot count is 12.
+   `lanes.py run` still orders heavy runs, holds their leases and records them. It no longer waits
+   on machine load. This amends DL-600 item 1 and DL-704's admission threshold.
+2. **Load blocking comes back only after a real load failure is seen and shown not to be a badly
+   designed test.** The proof and the restored limit are recorded as a new ruling.
+3. The queue's slots, leases and FIFO order stay. Lanes still never share a build dir.
+
+Broken if: a heavy run waits on load with no recorded load failure behind it; a load limit returns
+with no ruling.
+
+## DL-747 · THE QUEUE'S LOAD LIMIT IS 108; 72 ONLY AFTER EVERY LOAD FIX LANDS (dev-ruled 2026-10-29 on card q-load-limit-back, amending DL-745 item 1; DL-746 is reserved for the navigation ruling)
+
+1. **Load blocking is back, at a declared limit of 108** (load5), with 12 slots. A real load
+   problem returned (load 60-97 from work the queue did not count), so DL-745 item 2's condition is
+   met. The limit is never lowered blindly.
+2. **The limit drops to 72 only when every fix on card load-fixes-2026-10-30 has landed and load
+   is still what limits work**, measured before and after.
+3. The fix is to bring unqueued load under the queue (seed refresh, constitution install, graph
+   builds, git hooks, test runners using every core), not to lower the limit.
+
+Broken if: the limit is lowered with load fixes still unlanded; a load fix lands with no before and
+after measurement.
+
+## DL-748 · HYLLA IS DOGFOODED ON ITSELF NOW, STRUCTURE AND EMBEDDINGS ONLY, WITHOUT WAITING FOR FIXTURES IN STABLE OR GRAPHIFY PARITY (dev-ruled 2026-10-30 on card q-dogfood-vs-dl494-2026-10-30: "Override!", amending DL-494 item 1)
+
+1. **Dogfooding this repo starts now**: a structural + embeddings ingest of Hylla in a fresh data
+   folder counts as dogfooding once its independent check passes (card dogfood-02-2026-10-29). It no
+   longer waits for the fixture graphs to ship in stable or for graphify parity on the fixtures.
+2. **No summaries** until structure and embeddings are proven and the developer has explored the
+   graph (his 10-29 spend order stands).
+3. **DL-494 items 2-4 stand**: structural ingest of a Hylla-sized repo targets about 2 s and never
+   exceeds 10 s; lock-file nodes are read-only; the API-call watcher is built into Hylla. Fixture
+   proof, the stable ship and graphify parity remain owed work, no longer gates.
+
+Broken if: a summary run starts on the dogfood corpus before the developer's go-ahead; the dogfood
+ingest is accepted without its independent check; structural time goes unreported.
+
+## DL-749 · OFFLINE APPLETS ARE LOCAL ACTIVITIES; SOURCE, GDD AND OPENUI CHANGES NEED THE CONNECTED HOST (dev-ruled 2026-10-30 on card q-applet-saves-offline-writers-2026-10-30: "Applets that are offline, are literally just LOCAL applets, like a crossword, or a math game, or flash cards ... Gdd, and actual root code changes don't happen when offline")
+
+1. **An offline applet is a local activity** (a crossword, a math game, flash cards). It saves its
+   own progress and may keep a graph local to that activity. The applet owns its progress payload;
+   that payload is never project corpus content and grants no source authority.
+2. **Desktop and phone may update the same applet progress offline.** On reconnect the progress
+   syncs. A conflict prompts the user, who picks; nothing is silently overwritten. Affected settings
+   are reflected on the other device, with a further confirmation where the design says one is
+   needed.
+3. **GDD and root or source-code changes never happen offline.** They need the connected desktop or
+   server that hosts the source and runs its tests.
+4. **OpenUI user-interface changes never happen offline either**; they need that same connection.
+5. The local progress store and its sync design are owed work (planner).
+
+Broken if: an offline device edits source, runs GDD or changes OpenUI; a progress conflict resolves
+without the user's choice; applet progress lands in the project corpus.
+
+## DL-750 · THE BOARD IS THE SOURCE OF CONTRIBUTOR RULES AND SKILLS, AND HYLLA SYNCS THEM TO FILES (dev-ruled 2026-10-30 on card q-poai1-approve-header-migration-2026-10-30: "board is the source of truth and it syncs to files, or hot creates files and deletes them the way that we do with settings and dirs for -p headless agents ... it is NEEDED now")
+
+1. **The board is the one editable source** of contributor constitutions and skills.
+2. **Hylla syncs them into files**, creating, updating and deleting them as the cards change, the
+   way it materialises settings and RunDirs for headless agents. Each agent gets the files its
+   settings, lagom and the user's choices say it gets.
+3. **The files are required loading artifacts, never a second editable source.**
+4. **Needed now**, independently of the later GDD integration it also serves.
+5. Acceptance proves the right recipients and scopes, drift handling, safe publication and recovery,
+   and real cold-start, resume and lifecycle loading. Existing deletion and install safeguards stay.
+
+Broken if: a rule is edited in a file and not on the board; a card change does not reach the files
+of the agents it is for; an agent loads a rule its declared scope excludes.
+
+## DL-751 · AN APPLET PROGRESS CONFLICT SHOWS EVERY CLASH FOR THE USER TO PICK, AND LOCAL PLAY CONTINUES WHILE IT WAITS (dev-ruled 2026-10-30 on card q-applet-conflict-choice-continuation-2026-10-30: "ask the fucking user what to maintain and point to each and every place and have them decide with a pick the one they are at option"; "local not being changed keeps local", extending DL-749)
+
+1. **The crossword is only a plain-words example.** Hylla hardcodes no game, item type or merge
+   rule; each applet declares its meaningful items and their constraints, and Hylla enforces the
+   declaration. Source, GDD, OpenUI and project-corpus limits stay as DL-749 rules.
+2. **Every conflicting item is shown with where it is, and the user picks what to keep.** Items are
+   offered one by one only where the result stays a valid activity; an opaque save offers whole
+   attempts and says what else the choice leaves out. "Keep the version on this device" is always
+   an option, with the device and attempt named.
+3. **While the choice waits, the user may keep playing** on this device as a labelled local
+   attempt. Local progress is kept; an arriving version never replaces it, and newer local changes
+   join the choice instead of silently winning.
+4. Before a choice applies, its exact inputs are rechecked; an older choice never discards newer
+   progress. Reopening restores the pending choice; closing is not discarding; reset, clone or
+   unlink never silently resolve a conflict or erase a candidate.
+5. Changes combine without asking only when the applet's declared constraints show they cannot
+   clash; different keys alone prove nothing. A real clash always asks; never silent
+   last-writer-wins.
+6. Keeping candidates until the clash is resolved is separate from long-term history retention;
+   DL-635 and DL-670 still govern retention, and neither sets an expiry here.
+
+Broken if: a clash resolves without the user's pick; an arriving version overwrites local
+progress; an older choice discards newer progress; any game-specific rule is compiled into Hylla.

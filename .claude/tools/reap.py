@@ -56,14 +56,26 @@ every keep with its reason:
                                            an unreadable stamp or repository keeps; an unstamped
                                            one falls to the idle arm below. <name>-gate- must be
                                            in SWEEP_PREFIXES, or `lanes.py` refuses the lane
-    hylla-lanetest-<job>                   when no registered lane worktree owns <job>, through
+    hylla-lanetest-<job>                   when no registered lane worktree owns <job> AND idle, through
                                            `lanetest.release`: recorded processes stopped by exact
                                            pid + identity, `cas-sim-<job>-*` simulators deleted;
                                            one with no marker, or a loose
                                            hylla-lanetest-<job>.log file: NEVER, listed with size
                                            and age, since a card may cite it
     hylla-seeds                            NEVER: lanes.py's warm seeds, idle by design
-    hylla-evidence-* (dir or file)         NEVER, on every deleting path: agent evidence
+    hylla-evidence-* (dir or file)         NEVER on any other deleting path: agent evidence. The
+                                           sweep deletes an evidence DIR only when its
+                                           .hylla-evidence-card names cards and every one has a
+                                           marker in hylla-cards-done/; it flags a copied data
+                                           dir (hylla.db, lsp-workspaces), report only
+    hylla-cards-done                       NEVER: the done-card markers
+    hylla-test-apps/<id>.app               idle, its <id>.lock claim free and no process in it:
+                                           `lsregister -u`, then deleted; the folder and every
+                                           .lock NEVER
+    ~/Library/Developer/Xcode/DerivedData/<dir>
+                                           when its info.plist's WorkspacePath lies in a lane
+                                           that no longer exists (sweep and land.py's reap);
+                                           anything else there is never judged
     hylla-* / cas-* / bage-gate-* dirs under the scratch root, and
     <session root>/claude-<uid>/<project>/<session-uuid>/ other than the current session
                                            when idle
@@ -113,6 +125,10 @@ lock, a dir without cargo's own CACHEDIR.TAG (or `lanes.py`'s seed stamp, which 
 symlink, NEVER_CLEAN, and the standing gate dirs unless --standing.
 
     python3 -B reap.py sweep [--dry-run] [--trim-standing] [--keep-session <id>]
+    python3 -B reap.py schedule install|remove|show
+                                          the launchd agent that runs `sweep` (never
+                                          --trim-standing) hourly from this checkout, with the declared
+                                          CASCADE_* names only; log: <root>/hylla-reap-sweep.log
     python3 -B reap.py clean-targets [--dry-run] [--standing]
     python3 -B reap.py live add|rm <unit>  mark a unit under review live / finished
     python3 -B reap.py live ls
@@ -120,9 +136,15 @@ symlink, NEVER_CLEAN, and the standing gate dirs unless --standing.
     python3 -B reap.py lane <lane>        delete a removed lane's build dirs, every suffix in
                                           LANE_BUILD_SUFFIXES; refuses a live lane
     python3 -B reap.py orphans            print `lane <x>` / `unit <y>` lines, each a valid reap argv
+    python3 -B reap.py evidence <name> --card <key> [--card <key> ...]
+                                          make <root>/hylla-evidence-<name> and record the cards
+                                          that cite it; the sweep deletes it once every one of
+                                          them is marked done
+    python3 -B reap.py evidence-done <key>
+                                          mark a card done (the orchestrator, on a move to Done or
+                                          Archive); evidence citing only done cards is swept
     python3 -B reap.py evidence-report    list every hylla-evidence-* entry with size and age,
-                                          oldest first; REPORT ONLY: whether a live card or open
-                                          lane still links it is the orchestrator's check
+                                          oldest first; REPORT ONLY
     python3 -B reap.py free               check the declared free-space minimum
     python3 -B reap.py where              print the resolved scratch paths for agent briefs
     python3 -B reap.py root               print the resolved, marker-verified scratch root
@@ -144,6 +166,8 @@ worktrees are git trash, and a sweep is where someone is already looking at tras
 or process owns, with the command that clears it. Then `devices.py`
 sweeps the two resources this module cannot see — orphaned iOS simulators and the containers and
 volumes act leaves behind — under its own ownership rule: a name this tooling minted and nothing else.
+Last, it reads fseventsd's memory (`pgrep`, `ps`; report only) and prints a WARN naming his fix when
+it is over FSEVENTSD_WARN_BYTES; the status line shows the same warning.
 
 --trim-standing also deletes the standing dirs' `*/incremental`, `llvm-cov-target` and `doc`
 subtrees when nothing holds the standing dir: cargo rebuilds them, and they are most of its growth.
@@ -182,8 +206,27 @@ LANE_BUILD_SUFFIXES = ("", TAURI, "-mobile", "-rel", "-doclint", "-docwarn")
 NEVER_CLEAN = frozenset({"hylla-gate-lane-dev-phone-tauri"})
 # Where agents are told to keep evidence: dirs and files of this prefix are kept by every deleting
 # path, however idle, because evidence must outlive the job that wrote it. It shares the sweep's
-# `hylla-` prefix, so without this the general arm deletes it. Read ONLY through `protected_refusal`.
+# `hylla-` prefix, so without this the general arm deletes it. Read ONLY through `protected_refusal`;
+# the sweep's one exception is a dir every citing card of which is done (`evidence_done_refusal`).
 EVIDENCE_PREFIX = "hylla-evidence-"
+# Inside an evidence dir: the keys of the cards that cite it, one per line (`reap.py evidence`).
+EVIDENCE_CARD_FILE = ".hylla-evidence-card"
+# One empty file per card the orchestrator moved to Done or Archive (`reap.py evidence-done`). The
+# sweep never reads the board: board data reaches agents through the MCP only, and this marker is
+# how the orchestrator, which has it, tells the sweep.
+CARDS_DONE_DIR = "hylla-cards-done"
+# `worktrees.recover`'s card drafts, one per stranded lane, for the orchestrator to post through the
+# MCP (`worktrees.py carded`). Kept by the sweep: a draft lives exactly as long as its lane is stranded.
+RECOVER_DRAFTS_DIR = "hylla-recover-drafts"
+# The Tauri suites' launch wrappers: one `<id>.app` and one `<id>.lock` claim per test
+# (`app/src-tauri/tests/background/mod.rs`). Written on every run, so the folder is never idle;
+# the sweep judges each wrapper instead, and never deletes a `.lock`.
+TEST_APPS_DIR = "hylla-test-apps"
+LSREGISTER = ("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework"
+              "/Support/lsregister")
+# Names that mean a whole data dir was copied into evidence, where row dumps and logs belong: one
+# test ingest's `lsp-workspaces` alone is 3.3 GiB.
+DATA_DIR_MARKS = ("hylla.db", "lsp-workspaces")
 # `lanes.py`'s warm seeds. Kept by the sweep: a seed is idle BY DESIGN between lane creations, and
 # an idle-timer delete would turn the next lane cold. `lanes.py seed refresh` owns its contents.
 SEEDS_DIR = "hylla-seeds"
@@ -232,7 +275,7 @@ VOLUME_METADATA = frozenset({".DS_Store", ".Spotlight-V100", ".fseventsd", ".Tra
 FORBIDDEN_ROOTS = ("/", "/Users", "/Volumes")
 REGISTRY_NAME = "cas-reap-live.json"
 WORKTREES_LOCK = "cas-worktrees.lock"
-# Printable ASCII minus `\` and `^`: exactly the paths lsof -Fn prints as themselves.
+# Printable ASCII minus `\` and `^`: exactly the paths lsof -Ffn prints as themselves.
 _LSOF_VERBATIM = re.compile(r"^[\x20-\x5b\x5d\x5f-\x7e]*$")
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
 _MUT_COPY = re.compile(r"^mut(\d+)-(.+)$")
@@ -546,7 +589,8 @@ def _matches(name):
 
 def protected_refusal(path):
     """Why no deleting path may touch `path`, or None. THE one reader of NEVER_CLEAN and
-    EVIDENCE_PREFIX.
+    EVIDENCE_PREFIX; only the sweep's `_sweep_guard` passes an evidence dir, and only while
+    `evidence_done_refusal` finds every card it names done.
 
     Asked on the name as given AND as resolved, case-folded: APFS opens `DEV-PHONE` as `dev-phone`,
     and a trailing slash would otherwise leave an empty basename.
@@ -662,7 +706,9 @@ def _lease_name_refusal(name):
     prefix = next((p for p in SWEEP_PREFIXES if name.startswith(p)), None)
     if prefix is None or len(name) == len(prefix):
         return f"{name!r} does not start with one of {SWEEP_PREFIXES} followed by a name"
-    if (name in STANDING or name == SEEDS_DIR or _matches(name) or name.startswith(LANE_PREFIX)
+    if (name in STANDING or name in (SEEDS_DIR, CARDS_DONE_DIR, RECOVER_DRAFTS_DIR)
+            or _matches(name)
+            or name.startswith(LANE_PREFIX)
             or name.startswith(MUT_PREFIX) or name.startswith(TESTDIR_PREFIX)):
         return f"{name!r} is a name another reap arm owns"
     return protected_refusal(name)
@@ -702,6 +748,106 @@ def lease(name, root=None, owner=None):
             os.unlink(tmp)
         raise
     return path
+
+
+def _check_card(card):
+    if not isinstance(card, str) or not _ID.fullmatch(card):
+        raise ReapError(f"card key {card!r} is not a single safe name component; refusing")
+
+
+def evidence(name, cards, root=None):
+    """Make `<root>/hylla-evidence-<name>` (if absent) and add `cards` to the cards that cite it;
+    returns its path. Every key is checked before anything is made."""
+    if not isinstance(name, str) or not _ID.fullmatch(name):
+        raise ReapError(f"evidence: {name!r} is not a single safe name component; refusing")
+    if not cards:
+        raise ReapError("evidence: name at least one citing card with --card; refusing")
+    for card in cards:
+        _check_card(card)
+    root = os.path.realpath(_root(root))
+    path = os.path.join(root, EVIDENCE_PREFIX + name)
+    _confine(path)
+    if os.path.islink(path) or (os.path.lexists(path) and not os.path.isdir(path)):
+        raise ReapError(f"evidence: {path} exists and is not a plain directory; refusing")
+    os.makedirs(path, exist_ok=True)
+    had = evidence_cards(path) if os.path.lexists(os.path.join(path, EVIDENCE_CARD_FILE)) else []
+    keys = list(dict.fromkeys(had + list(cards)))
+    fd, tmp = tempfile.mkstemp(dir=path, prefix=EVIDENCE_CARD_FILE + ".")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("".join(f"{k}\n" for k in keys))
+        os.replace(tmp, os.path.join(path, EVIDENCE_CARD_FILE))
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
+    return path
+
+
+def evidence_cards(path):
+    """The card keys an evidence dir names; ReapError when its card file is missing, unreadable,
+    empty or holds anything but keys."""
+    card_file = os.path.join(path, EVIDENCE_CARD_FILE)
+    if os.path.islink(card_file) or not os.path.isfile(card_file):
+        raise ReapError(f"{card_file} is not a regular file")
+    try:
+        with open(card_file, encoding="utf-8") as fh:
+            keys = [line.strip() for line in fh.read(65536).splitlines() if line.strip()]
+    except (OSError, UnicodeDecodeError) as e:
+        raise ReapError(f"{card_file} unreadable ({e})") from None
+    if not keys:
+        raise ReapError(f"{card_file} names no card")
+    for key in keys:
+        _check_card(key)
+    return keys
+
+
+def evidence_done(card, root=None):
+    """Mark `card` done, so evidence citing only done cards is swept; returns the marker's path."""
+    _check_card(card)
+    root = os.path.realpath(_root(root))
+    marks = os.path.join(root, CARDS_DONE_DIR)
+    _confine(marks)
+    if os.path.islink(marks) or (os.path.lexists(marks) and not os.path.isdir(marks)):
+        raise ReapError(f"evidence-done: {marks} is not a plain directory; refusing")
+    os.makedirs(marks, exist_ok=True)
+    path = os.path.join(marks, card)
+    with open(path, "a", encoding="utf-8"):
+        pass
+    return path
+
+
+def card_done(card, root=None):
+    marker = os.path.join(os.path.realpath(_root(root)), CARDS_DONE_DIR, card)
+    return os.path.isfile(marker) and not os.path.islink(marker)
+
+
+def evidence_done_refusal(path, root):
+    """Why the evidence at `path` must stay, or None when every card it names is done. Anything
+    undecidable keeps it: a wrong delete loses someone's proof for good."""
+    if os.path.islink(path) or not os.path.isdir(path):
+        return "not a plain directory: kept"
+    if not os.path.lexists(os.path.join(path, EVIDENCE_CARD_FILE)):
+        return "no citing card (DL-540): kept until `reap.py evidence` names one"
+    try:
+        cards = evidence_cards(path)
+    except ReapError as e:
+        return f"card file undecidable: {e}"
+    live = [c for c in cards if not card_done(c, root)]
+    if live:
+        return f"cited by card(s) not marked done: {', '.join(live)}"
+    return None
+
+
+def _data_dir_copies(path, depth=4):
+    """The DATA_DIR_MARKS names found within `depth` levels under `path`; symlinks not followed."""
+    found = set()
+    top = path.rstrip(os.sep).count(os.sep)
+    for here, dirs, files in os.walk(path):
+        found.update(n for n in dirs + files if n in DATA_DIR_MARKS)
+        if here.count(os.sep) - top >= depth:
+            dirs[:] = []
+    return sorted(found)
 
 
 def _cargo_locks(target):
@@ -1227,28 +1373,32 @@ def live_rm(unit, path=None):
 
 
 def lsof_snapshot():
-    """One `lsof -Fn` listing of every open path and cwd, or None when it cannot be taken."""
-    try:
-        r = subprocess.run(["lsof", "-n", "-P", "-w", "-Fn"], capture_output=True, text=True,
-                           timeout=600)
-    except (OSError, subprocess.TimeoutExpired):
+    """One `lsof -Ffn` listing of every open path and cwd, or None when it cannot be taken or is
+    not lsof's whole listing (`lanetest.listing_failure`): read as one, garbage or a cut listing
+    hides a holder, and a dir in use is deleted. None keeps everything."""
+    import lanetest  # lanetest imports this module; read on use
+    r, why = lanetest.lsof_run([lanetest.LSOF, "-n", "-P", "-w", "-Ffn"], timeout=600)
+    if why or lanetest.listing_failure(r, "n"):
         return None
-    return r.stdout if r.returncode == 0 else None
+    return r.stdout
 
 
 def _held_paths(text, root_real):
     """Every path under `root_real` a process holds, plus its ancestors; None when unusable.
 
-    A listing with no process record is treated as a failed snapshot: lsof always sees at least the
-    caller, so an empty one proves the listing broke, not that nothing is open.
+    Text that is not lsof's `-Ffn` listing of every open file (`lanetest.listing_text_failure`),
+    whoever passes it, is a failed snapshot: lsof always sees at least the caller, so an empty one
+    proves the listing broke, and a reader that skips lines it does not know reads garbage as
+    "nothing open there", so a dir in use is deleted.
     """
-    if not text or not any(line.startswith("p") for line in text.splitlines()):
+    import lanetest  # lanetest imports this module; read on use
+    if lanetest.listing_text_failure(text, "n"):
         return None
     prefixes = [root_real + os.sep]
     if root_real.startswith("/private/"):
         prefixes.append(root_real[len("/private"):] + os.sep)
     held = set()
-    for line in text.splitlines():
+    for line in lanetest.lsof_lines(text):
         if not line.startswith("n"):
             continue
         p = line[1:]
@@ -1286,15 +1436,20 @@ def _newest_mtime(path):
     return newest
 
 
-def _sweep_guard(path, container, allowed, marker_root=None):
+def _sweep_guard(path, container, allowed, marker_root=None, done_evidence=False):
     """Why `path` must not be deleted by a sweep, or None. Re-checked at the moment of deletion.
 
     `marker_root` is the declared scratch root whose marker must still be valid; None for the
     session root, which the harness owns and whose arm deletes only session-uuid and mut-copy names.
+    `done_evidence` lets an evidence dir through only while every card it names is done.
     """
     protected = protected_refusal(path)
     if protected:
-        return protected
+        if not (done_evidence and _is_evidence(path)):
+            return protected
+        why = evidence_done_refusal(path, allowed)
+        if why:
+            return f"{protected}; {why}"
     if marker_root is not None:
         why = _marker_refusal(marker_root)
         if why:
@@ -1310,6 +1465,18 @@ def _sweep_guard(path, container, allowed, marker_root=None):
     if not _inside(path, allowed):
         return f"resolves outside {allowed}"
     return None
+
+
+def _lsregister(argv):
+    try:
+        return subprocess.run(argv, capture_output=True, timeout=60).returncode
+    except (OSError, subprocess.TimeoutExpired):
+        return 127
+
+
+def _is_evidence(path):
+    return os.path.basename(os.path.normpath(path)).casefold().startswith(
+        EVIDENCE_PREFIX.casefold())
 
 
 def _remove(path):
@@ -1338,9 +1505,12 @@ def _session_base(sroot):
 
 def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registry=None,
           keep_session=None, dry_run=False, trim_standing=False, du=None, hold_worktrees_lock=True,
-          session_scratch=None):
+          session_scratch=None, lsregister=_lsregister):
     """Delete finished scratch; returns {"deleted": [(path, bytes, why)], "kept": [(path, why)],
-    "failed": [(path, error)], "notes": [...], "dry_run": bool}. Refuses before touching anything if
+    "failed": [(path, error)], "leftover_failed": [(label, error)], "notes": [...],
+    "dry_run": bool}. `leftover_failed` holds each dead lane's leftover pass that failed, a refused
+    claim included: the sweep goes on with everything else, and its exit says so
+    (`_print_sweep`). Refuses before touching anything if
     the idle window or the scratch root is undeclared. `hold_worktrees_lock=False` only for a caller
     already holding it. Session dirs are swept only under a declared CASCADE_SESSION_SCRATCH_ROOT."""
     env = os.environ if env is None else env
@@ -1352,7 +1522,7 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
     du_unknown = du or (lambda p: _du_bytes(p, UNKNOWN_DU_TIMEOUT_S))
     du = du or _du_bytes
     report = {"deleted": [], "kept": [], "failed": [], "notes": [], "unknown": [], "leftovers": [],
-              "dry_run": dry_run}
+              "leftover_failed": [], "dry_run": dry_run}
     units = live_units(registry or registry_path(repo))
     snap = (lsof or lsof_snapshot)()
     held = _held_paths(snap, root_real)
@@ -1374,9 +1544,9 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
     def keep(path, why):
         report["kept"].append((path, why))
 
-    def consider(path, container, why, needs_idle, base=root_real):
+    def consider(path, container, why, needs_idle, base=root_real, done_evidence=False):
         marker_root = declared if base == root_real else None
-        refusal = _sweep_guard(path, container, base, marker_root)
+        refusal = _sweep_guard(path, container, base, marker_root, done_evidence)
         if refusal:
             return keep(path, refusal)
         held = held_refusal(path, base, held_by_base[base])
@@ -1393,7 +1563,8 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
         size = du(path)
         if not dry_run:
             # The lease again, at the delete: one taken after the snapshot above still counts.
-            refusal = _sweep_guard(path, container, base, marker_root) or lease_refusal(path)
+            refusal = (_sweep_guard(path, container, base, marker_root, done_evidence)
+                       or lease_refusal(path))
             if refusal:
                 return keep(path, refusal)
             try:
@@ -1403,6 +1574,52 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
                 return None
         report["deleted"].append((path, size, why))
         return None
+
+    def test_apps(apps):
+        """Each idle `<id>.app` whose claim is free and that no process runs: unregistered, then
+        deleted while this holds its claim, so no launch of that id can start mid-delete."""
+        if os.path.islink(apps) or not os.path.isdir(apps):
+            return keep(apps, "not a plain directory")
+        keep(apps, "test-app wrappers: judged one by one; the folder and its .lock claims stay")
+        for entry in sorted(os.listdir(apps)):
+            app = os.path.join(apps, entry)
+            if not entry.endswith(".app") or os.path.islink(app) or not os.path.isdir(app):
+                continue
+            why = held_refusal(app, root_real, held)
+            if why:
+                keep(app, why)
+                continue
+            try:
+                age = now - _newest_mtime(app)
+            except OSError as e:
+                keep(app, f"mtime unreadable: {e}")
+                continue
+            if age < idle_s:
+                keep(app, f"touched {age / 3600:.1f}h ago, under {IDLE_VAR}={idle_s / 3600:g}")
+                continue
+            lock = os.path.join(apps, entry[:-len(".app")] + ".lock")
+            _confine(lock)
+            fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o644)
+            try:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    keep(app, "its claim is held: a run of this test is starting or running")
+                    continue
+                size = du(app)
+                if not dry_run:
+                    code = lsregister([LSREGISTER, "-u", app])
+                    if code:
+                        keep(app, f"lsregister -u exited {code}: kept registered and in place")
+                        continue
+                    try:
+                        _remove(app)
+                    except OSError as e:
+                        report["failed"].append((app, str(e)))
+                        continue
+                report["deleted"].append((app, size, "idle test-app wrapper, its claim free"))
+            finally:
+                os.close(fd)
 
     def unit_scratch(path, ident, container, base=root_real):
         if _owned_by(ident, units):
@@ -1422,7 +1639,8 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
         stamped = set()
         for name in names:
             if name.startswith(TESTDIR_PREFIX):
-                _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report, now)
+                _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report, now,
+                               idle_s=idle_s)
                 continue
             if _foreign_lane(name):
                 if _sweep_foreign_lane(name, root_real, keep, consider):
@@ -1446,7 +1664,24 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
         path = os.path.join(root_real, name)
         m = _MUT_COPY.fullmatch(name)
         if name.casefold().startswith(EVIDENCE_PREFIX.casefold()):
-            keep(path, protected_refusal(path))
+            if os.path.isdir(path) and not os.path.islink(path):
+                copies = _data_dir_copies(path)
+                if copies:
+                    report["notes"].append(
+                        f"evidence {path} holds a data-dir copy ({', '.join(copies)}), "
+                        f"{_gib(du_unknown(path))}: keep row dumps and logs, not whole data dirs")
+            why = evidence_done_refusal(path, root_real)
+            if why:
+                keep(path, f"{protected_refusal(path)}; {why}")
+            else:
+                consider(path, root_real, "every card citing it is done", False,
+                         done_evidence=True)
+        elif name == CARDS_DONE_DIR:
+            keep(path, "done-card markers: read by the evidence arm, never swept")
+        elif name == RECOVER_DRAFTS_DIR:
+            keep(path, "stranded-lane card drafts: `worktrees.py recover` keeps them current")
+        elif name == TEST_APPS_DIR:
+            test_apps(path)
         elif name in STANDING:
             if trim_standing:
                 _trim_standing(path, held, report, dry_run, du, declared)
@@ -1519,7 +1754,9 @@ def _sweep_foreign_lane(name, root_real, keep, consider):
     job = _foreign_lane(name)[1]
     if why:
         keep(path, why)
-    elif owner["job"] != job:
+    # A lane's `<job>-<suffix>` dirs (`-base`, `-verify`) are clones of its build dir and carry its
+    # stamp, so the stamp names the lane, and the dir lives exactly as long as that lane.
+    elif not _owned_by(job, [owner["job"]]):
         keep(path, f"{LANE_OWNER_FILE} names job {owner['job']!r}, not {job!r}: owner undecidable")
     else:
         try:
@@ -1535,11 +1772,14 @@ def _sweep_foreign_lane(name, root_real, keep, consider):
     return True
 
 
-def _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report, now=None):
+def _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report, now=None, *, idle_s):
     """A killed lane's test runtime: stop its recorded processes and simulators, delete its data.
 
     Same ownership rule as a lane build dir — a registered lane owning the job keeps it, an
-    undecidable listing keeps it — then `lanetest.release`, which refuses a dir it did not mint.
+    undecidable listing keeps it — then the idle window (`idle_s`, IDLE_VAR), then
+    `lanetest.release`, which refuses a dir it did not mint. No lane owning a job does not prove
+    its dir dead: a tool's own job, as the real tier's holder, is never a lane, and a sweep without
+    the window took such a dir in the middle of a run.
 
     An UNMARKED dir or a loose `<prefix><job>.log` file that no lane owns is REPORTED in
     `report["leftovers"]` with size and age, and never deleted: agents have kept reference data
@@ -1572,10 +1812,21 @@ def _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report, now=
             age = None
         report.setdefault("leftovers", []).append((path, du(path), age))
         return
+    try:
+        age = (time.time() if now is None else now) - _newest_mtime(path)
+    except OSError as e:
+        report["kept"].append((path, f"mtime unreadable: {e}"))
+        return
+    if age < idle_s:
+        report["kept"].append((path, f"touched {age / 3600:.1f}h ago, under {IDLE_VAR}="
+                                     f"{idle_s / 3600:g}"))
+        return
     size = du(path) if os.path.isdir(path) and not os.path.islink(path) else -1
     try:
         # The listing, not the snapshot: the processes release stops held the dir a moment ago.
-        rel = lanetest.release(job, root_real, dry_run=dry_run, lsof=lsof or lsof_snapshot)
+        # The leftover pass too: the sweep is the backstop for a job killed before its release.
+        rel = lanetest.release(job, root_real, dry_run=dry_run, lsof=lsof or lsof_snapshot,
+                               leftovers=True)
     except (ReapError, lanetest.LaneTestError, OSError) as e:
         report["failed"].append((path, str(e)))
         return
@@ -1587,6 +1838,16 @@ def _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report, now=
         report["deleted"].append((p, size, "no registered lane worktree owns it"))
     report["kept"] += rel["kept"]
     report["failed"] += rel["failed"]
+    # What the dead lane's ended runs left: never a reason to keep the dir. A failed pass is not
+    # a note: it fails the sweep's exit, so no caller reads a sweep that judged nothing as clean.
+    left = rel.get("leftovers", {})
+    for label in left.get("killed", []):
+        report["notes"].append(f"stopped {label}, left by dead lane {job}'s runs")
+    for label, why in left.get("kept", []):
+        report["notes"].append(f"left {label} of dead lane {job}: {why}")
+    report.setdefault("leftover_failed", []).extend(
+        (f"{label} (dead lane {job})", why) for label, why in left.get("failed", []))
+    report["notes"] += [f"dead lane {job}: {n}" for n in left.get("notes", [])]
 
 
 def _unknown_entry(path, root_real, held, du):
@@ -1821,6 +2082,8 @@ def _print_sweep(report):
         print(f"keep {path}: {why}")
     for path, err in report["failed"]:
         print(f"FAILED delete {path}: {err}")
+    for label, err in report.get("leftover_failed", []):
+        print(f"FAILED leftover pass {label}: {err}")
     for path, size, age in report.get("leftovers", []):
         days = "?" if age is None else f"{age / 86400:.1f}d"
         mib = "?" if size < 0 else f"{size / 2**20:.1f} MiB"
@@ -1833,9 +2096,10 @@ def _print_sweep(report):
               "no arm recognises it; reported, never deleted")
     total = sum(s for _, s, _ in report["deleted"] if s > 0)
     print(f"{verb} {len(report['deleted'])} paths, {_gib(total)}; kept {len(report['kept'])}; "
-          f"failed {len(report['failed'])}; unknown {len(unknown)} "
+          f"failed {len(report['failed'])}; leftover passes failed "
+          f"{len(report.get('leftover_failed', []))}; unknown {len(unknown)} "
           f"({_gib(sum(s for _, s, _, _ in unknown if s > 0))})")
-    return 1 if report["failed"] else 0
+    return 1 if report["failed"] or report.get("leftover_failed") else 0
 
 
 def _print_report(report):
@@ -1869,8 +2133,8 @@ def print_git_trash(repo=None):
 def evidence_report(root=None, now=None, du=None):
     """[(path, bytes, age in seconds or None)] for every `hylla-evidence-*` entry, oldest first.
 
-    REPORT ONLY: evidence lives while a live card or open lane links it (DL-540), and that link is
-    on the board, which this cannot read. A symlink is sized as itself and never followed.
+    REPORT ONLY: the sweep deletes an evidence dir once every card it names is marked done
+    (`evidence_done_refusal`). A symlink is sized as itself and never followed.
     """
     root_real = os.path.realpath(_root(root))
     now = time.time() if now is None else now
@@ -1895,8 +2159,8 @@ def _print_evidence(rows):
         mib = "?" if size < 0 else f"{size / 2**20:.1f} MiB"
         print(f"{mib:>12}  {days:>7}  {path}")
     total = sum(s for _, s, _ in rows if s > 0)
-    print(f"{len(rows)} entries, {_gib(total)}. Report only: nothing deleted; evidence goes once no "
-          "live card or open lane links it (DL-540).")
+    print(f"{len(rows)} entries, {_gib(total)}. Report only: nothing deleted; the sweep "
+          "deletes an evidence dir once every card it names is marked done (DL-540).")
     return 0
 
 
@@ -1941,7 +2205,214 @@ def sweep_devices(dry_run=False):
     return devices.sweep(dry_run=dry_run)
 
 
+DERIVED_DATA = os.path.join(os.path.expanduser("~"), "Library", "Developer", "Xcode", "DerivedData")
+
+
+def _built_workspace(path):
+    """The `WorkspacePath` Xcode recorded in `<path>/info.plist`; ReapError when it cannot say."""
+    import plistlib
+    info = os.path.join(path, "info.plist")
+    try:
+        with open(info, "rb") as fh:
+            workspace = plistlib.load(fh).get("WorkspacePath")
+    except (OSError, ValueError, plistlib.InvalidFileException, AttributeError) as e:
+        raise ReapError(f"{info} unreadable ({e})") from None
+    if not isinstance(workspace, str) or not os.path.isabs(workspace):
+        raise ReapError(f"{info} names no absolute WorkspacePath")
+    return workspace
+
+
+def reap_derived_data(lanes, dd_root=None, lsof=None, dry_run=False):
+    """Delete each DerivedData dir whose workspace lies inside a lane of `lanes` that no longer
+    exists. Returns {"deleted": [(path, why)], "kept": [(path, why)]}.
+
+    Only a workspace inside `lanes` is ever judged: main's, another tool's and Xcode's own caches
+    are never touched. A dir whose plist cannot be read, or that a process holds, is kept."""
+    dd_root = dd_root or DERIVED_DATA
+    report = {"deleted": [], "kept": []}
+    if not os.path.isdir(dd_root):
+        return report
+    lanes_real = os.path.realpath(lanes)
+    held = _held_paths((lsof or lsof_snapshot)(), os.path.realpath(dd_root))
+    for name in sorted(os.listdir(dd_root)):
+        path = os.path.join(dd_root, name)
+        if os.path.islink(path) or not os.path.isdir(path) \
+                or not os.path.lexists(os.path.join(path, "info.plist")):
+            continue
+        try:
+            workspace = _built_workspace(path)
+        except ReapError as e:
+            report["kept"].append((path, str(e)))
+            continue
+        if not _inside(workspace, lanes_real) or os.path.realpath(workspace) == lanes_real:
+            continue
+        lane = os.path.join(lanes_real, os.path.relpath(os.path.realpath(workspace),
+                                                        lanes_real).split(os.sep)[0])
+        if os.path.lexists(lane):
+            report["kept"].append((path, f"its lane {lane} still exists"))
+            continue
+        why = held_refusal(path, os.path.realpath(dd_root), held)
+        if why:
+            report["kept"].append((path, why))
+            continue
+        if not dry_run:
+            _confine(path)
+            shutil.rmtree(path)
+        report["deleted"].append((path, f"built {workspace}, whose lane {lane} is gone"))
+    return report
+
+
+def print_derived_data(dry_run=False):
+    """The DerivedData arm as sweep report lines; a failure exits non-zero, never a clean sweep."""
+    import worktrees
+    try:
+        report = reap_derived_data(worktrees.lanes_root(REPO), dry_run=dry_run)
+    except (ReapError, worktrees.WorktreeError, OSError) as e:
+        print(f"FAILED DerivedData sweep: {e}")
+        return 1
+    verb = "would remove" if dry_run else "removed"
+    for path, why in report["deleted"]:
+        print(f"{verb} DerivedData {path}: {why}")
+    for path, why in report["kept"]:
+        print(f"kept DerivedData {path}: {why}")
+    return 0
+
+
+def sweep_all(**kw):
+    """`sweep`, then the device arm with the same dry run: what an automatic sweep runs, so a lane
+    mint short of disk also deletes orphaned simulators and act containers, as the CLI does."""
+    report = sweep(**kw)
+    if sweep_devices(kw.get("dry_run", False)):
+        report["notes"].append("the devices sweep (simulators, act containers) failed; its "
+                               "lines above say which")
+    return report
+
+
+# fseventsd's memory over this is said, with its fix: it reached 15-26 GB after 16 days of uptime
+# and put the whole machine into swap; 40 minutes after a restart it held 13.6 MB.
+FSEVENTSD_WARN_BYTES = 2 * 2**30
+
+
+def fseventsd_rss_bytes(run=subprocess.run):
+    """fseventsd's resident memory in bytes, read with `pgrep` and `ps` (no privilege, nothing
+    signalled); None when it is not running. Output `ps` cannot give is a ReapError."""
+    found = run(["pgrep", "-x", "fseventsd"], capture_output=True, text=True, timeout=10)
+    pids = found.stdout.split()
+    if found.returncode or not pids:
+        return None
+    import lanetest  # lanetest imports this module; read on use
+    read = run([lanetest.PS, "-o", "rss=", "-p", pids[0]], capture_output=True, text=True,
+               timeout=10)
+    raw = read.stdout.strip()
+    if read.returncode or not raw.isdigit():
+        raise ReapError(f"fseventsd memory unreadable: `ps -o rss= -p {pids[0]}` exited "
+                        f"{read.returncode} with {raw or read.stderr.strip()!r}")
+    return int(raw) * 1024
+
+
+def fseventsd_warning(rss):
+    """The line that tells him, or None under the limit. Only he can run the fix: it needs sudo,
+    and nothing here ever signals fseventsd."""
+    if rss is None or rss <= FSEVENTSD_WARN_BYTES:
+        return None
+    return (f"fseventsd uses {rss / 2**30:.1f} GiB (over {FSEVENTSD_WARN_BYTES // 2**30}): "
+            "`sudo killall fseventsd` frees it; his call")
+
+
+def print_fseventsd(run=subprocess.run):
+    """The hourly sweep's WARN line; prints nothing under the limit."""
+    warning = fseventsd_warning(fseventsd_rss_bytes(run))
+    if warning:
+        print(f"WARN {warning}")
+
+
+SCHEDULE_LABEL = "io.hylla.reap-sweep"
+# Hourly: a lane mint sweeps only when free space is already under the floor, so space came back
+# only when someone ran `land.py` by hand.
+SCHEDULE_INTERVAL_S = 3600
+# Under the scratch root, so the log lands on the volume it reports on. Written every hour, so the
+# idle arm never takes it.
+SCHEDULE_LOG = "hylla-reap-sweep.log"
+# What the sweep needs declared: the root and the idle window are required; the rest pass through
+# when set. Nothing else from the installing shell's env is copied into the agent.
+SCHEDULE_REQUIRED = (SCRATCH_VAR, IDLE_VAR)
+SCHEDULE_OPTIONAL = (MIN_FREE_VAR, REQUIRE_MOUNT_VAR, SESSION_ROOT_VAR)
+# launchd's own PATH holds neither the device arm's tools (xcrun, docker) nor this python.
+SCHEDULE_PATH = ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin")
+
+
+def schedule_plist(env, python=None):
+    """The launchd agent that runs `reap.py sweep` from this checkout every hour. Never
+    `--trim-standing`: an hourly trim of the standing gate dirs' incremental caches would make every
+    gate rebuild the workspace crates; trimming stays a by-hand step when disk is tight."""
+    python = python or sys.executable
+    missing = [v for v in SCHEDULE_REQUIRED if not (env.get(v) or "").strip()]
+    if missing:
+        raise ReapError(f"{' and '.join(missing)} not declared: the hourly sweep would refuse "
+                        "every run; declare it in the installing shell, then install again")
+    declared = {v: env[v] for v in SCHEDULE_REQUIRED + SCHEDULE_OPTIONAL if env.get(v)}
+    declared["PATH"] = ":".join(dict.fromkeys((os.path.dirname(python),) + SCHEDULE_PATH))
+    log = os.path.join(env[SCRATCH_VAR], SCHEDULE_LOG)
+    return {"Label": SCHEDULE_LABEL,
+            "ProgramArguments": [python, "-B", os.path.join(REPO, ".claude", "tools", "reap.py"),
+                                 "sweep"],
+            "WorkingDirectory": REPO, "StartInterval": SCHEDULE_INTERVAL_S,
+            "EnvironmentVariables": declared, "StandardOutPath": log, "StandardErrorPath": log}
+
+
+def _launchctl(argv):
+    return subprocess.run(argv, capture_output=True, text=True, timeout=30).returncode
+
+
+def _agents_dir():
+    return os.path.join(os.path.expanduser("~"), "Library", "LaunchAgents")
+
+
+def schedule_install(env=None, agents_dir=None, uid=None, launchctl=_launchctl, python=None):
+    """Write the agent's plist and (re)load it; returns the plist path. Fails loud if launchd
+    refuses it."""
+    import plistlib
+    plist = schedule_plist(os.environ if env is None else env, python)
+    agents_dir = agents_dir or _agents_dir()
+    uid = os.getuid() if uid is None else uid
+    path = os.path.join(agents_dir, SCHEDULE_LABEL + ".plist")
+    os.makedirs(agents_dir, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=agents_dir, prefix=".reap-sweep-", delete=False) as fh:
+        plistlib.dump(plist, fh)
+        temporary = fh.name
+    os.replace(temporary, path)
+    # Not loaded yet is the usual case: bootout's refusal of an absent agent is not an error.
+    launchctl(["launchctl", "bootout", f"gui/{uid}/{SCHEDULE_LABEL}"])
+    code = launchctl(["launchctl", "bootstrap", f"gui/{uid}", path])
+    if code:
+        raise ReapError(f"launchctl bootstrap gui/{uid} {path} exited {code}: the hourly sweep is "
+                        "written but not loaded")
+    return path
+
+
+def schedule_remove(agents_dir=None, uid=None, launchctl=_launchctl):
+    """Unload the agent and delete its plist; an agent that was never installed is not an error."""
+    agents_dir = agents_dir or _agents_dir()
+    uid = os.getuid() if uid is None else uid
+    launchctl(["launchctl", "bootout", f"gui/{uid}/{SCHEDULE_LABEL}"])
+    path = os.path.join(agents_dir, SCHEDULE_LABEL + ".plist")
+    if os.path.exists(path):
+        os.remove(path)
+    return path
+
+
 def main(argv):
+    if argv == ["schedule", "install"]:
+        print(f"hourly sweep loaded from {schedule_install()}; log: "
+              f"{os.path.join(os.environ[SCRATCH_VAR], SCHEDULE_LOG)}")
+        return 0
+    if argv == ["schedule", "remove"]:
+        print(f"hourly sweep unloaded; removed {schedule_remove()}")
+        return 0
+    if argv == ["schedule", "show"]:
+        import plistlib
+        print(plistlib.dumps(schedule_plist(os.environ)).decode())
+        return 0
     if len(argv) == 2 and argv[0] == "unit":
         return _print_report(reap_unit(argv[1]))
     if len(argv) == 2 and argv[0] == "lane":
@@ -1966,7 +2437,14 @@ def main(argv):
         code = _print_sweep(sweep(**kw))
         code = max(code, print_git_trash())
         code = max(code, print_library_orphans())
-        return max(code, sweep_devices(kw.get("dry_run", False)))
+        code = max(code, sweep_devices(kw.get("dry_run", False)))
+        code = max(code, print_derived_data(kw.get("dry_run", False)))
+        try:
+            print_fseventsd()
+        except (ReapError, OSError, subprocess.TimeoutExpired) as e:
+            print(f"WARN {e}")
+            code = max(code, 1)
+        return code
     if argv and argv[0] == "clean-targets":
         kw = {}
         for flag in argv[1:]:
@@ -1991,6 +2469,13 @@ def main(argv):
     if argv == ["orphans"]:
         for kind, ident in list_orphans():
             print(f"{kind} {ident}")
+        return 0
+    if len(argv) >= 4 and argv[0] == "evidence" and len(argv) % 2 == 0 \
+            and all(flag == "--card" for flag in argv[2::2]):
+        print(f"evidence {evidence(argv[1], argv[3::2])} cited by {', '.join(argv[3::2])}")
+        return 0
+    if len(argv) == 2 and argv[0] == "evidence-done":
+        print(f"card {argv[1]} marked done: {evidence_done(argv[1])}")
         return 0
     if argv == ["evidence-report"]:
         return _print_evidence(evidence_report())

@@ -4,7 +4,9 @@ Every case runs in a fresh temp repo, never this project's, so no test can touch
 """
 
 import atexit
+import contextlib
 import fcntl
+import io
 import json
 import os
 import shutil
@@ -166,6 +168,20 @@ with tempfile.TemporaryDirectory() as tmp, \
     check("a refusal after a sweep with failed deletes names each failure",
           isinstance(err, wt.WorktreeError) and stuck in str(err)
           and "Permission denied" in str(err), repr(err))
+
+    def leftover_failing_sweep(**kw):
+        return {"deleted": [], "kept": [], "notes": [], "dry_run": False, "failed": [],
+                "leftover_failed": [("leftovers of gonejob", "LaneTestError: fixture")]}
+
+    said = io.StringIO()
+    with contextlib.redirect_stderr(said):
+        _, err = attempt(lambda: wt.create(repo, "leftfail", env=env, free=lambda p: 2**30,
+                                           sweep=leftover_failing_sweep, tmp_root=scratch))
+    line = "FAILED leftover pass leftovers of gonejob: LaneTestError: fixture"
+    check("a sweep's failed leftover pass is said on stderr as a FAILED line",
+          f"disk guard sweep: {line}" in said.getvalue(), said.getvalue())
+    check("a refusal after a sweep with a failed leftover pass names it",
+          isinstance(err, wt.WorktreeError) and line in str(err), repr(err))
 
     _, err = attempt(lambda: wt.create(repo, "guard", env=env, free=lambda p: 2**30,
                                        sweep=fake_sweep, tmp_root=scratch))
@@ -384,7 +400,7 @@ with tempfile.TemporaryDirectory() as tmp, \
     held_t = os.path.join(scratch, "hylla-gate-lane-heldtgt")
     mkdirs(held_t)
     saved_lsof = wt.reap.lsof_snapshot
-    wt.reap.lsof_snapshot = lambda: f"p1\nn{os.path.realpath(held_t)}/deps/libsql.rlib\n"
+    wt.reap.lsof_snapshot = lambda: f"p1\nf3\nn{os.path.realpath(held_t)}/deps/libsql.rlib\n"
     try:
         report = wt.recover(repo, remove=True)
     finally:
@@ -954,7 +970,7 @@ with tempfile.TemporaryDirectory() as tmp, \
     for job, path in built.items():
         wt.reap.write_lane_owner(path, bage, job)
     saved_lsof = wt.reap.lsof_snapshot
-    wt.reap.lsof_snapshot = lambda: "p1\nn/nowhere\n"
+    wt.reap.lsof_snapshot = lambda: "p1\nfcwd\nn/nowhere\n"
     try:
         rc = wt.main(["recover", "--remove", "--repo", bage])
     finally:

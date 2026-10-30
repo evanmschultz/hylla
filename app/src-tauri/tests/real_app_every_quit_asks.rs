@@ -560,6 +560,148 @@ async fn real_app_cmd_q_asks_and_quit_keeps_the_shells() {
     drop(reaped);
 }
 
+/// A paused debounce makes the page-exit edge independent of WebDriver speed.
+/// The real click, IPC, database and next boot are not replaced.
+const CHOOSE_BEFORE_SAVE: &str = "const done = arguments[arguments.length - 1];
+  const button = document.querySelector('[aria-label=\"Workspace panels\"] button[data-panel-id=\"terminals\"]');
+  if (!button) { done({ ok: false, error: 'no Terminals button' }); return; }
+  const timeout = window.setTimeout.bind(window);
+  window.__heldLayoutTimers = 0;
+  window.setTimeout = (callback, delay, ...args) => {
+    if (delay === 300) {
+      window.__heldLayoutTimers++;
+      return timeout(callback, 2147483647, ...args);
+    }
+    return timeout(callback, delay, ...args);
+  };
+  button.click();
+  timeout(() => done({ ok: button.getAttribute('aria-pressed') === 'true'
+    && window.__heldLayoutTimers > 0, held: window.__heldLayoutTimers }), 0);";
+
+async fn saved_layout(app: &RealApp) -> serde_json::Value {
+    let answer = app
+        .run_async(
+            "const done = arguments[arguments.length - 1];
+             window.__TAURI_INTERNALS__.invoke('hylla_ui_layout_get')
+               .then((row) => done({ ok: true, row }),
+                 (e) => done({ ok: false, error: String(e) }));",
+        )
+        .await;
+    assert_eq!(answer["ok"], true, "{answer}");
+    answer["row"].clone()
+}
+
+async fn files_baseline(app: &RealApp) {
+    armed(app).await;
+    // Files showing already, a press on it folds the sidebar, and the fold
+    // then takes the rail away: a second press on the same button, landing
+    // after that, reaches nothing. Switching to another panel and back never
+    // folds, and each press finds its button afresh once the last one drew.
+    let shown = app
+        .run_async(&press_panel("explorer", "source-control"))
+        .await;
+    assert_eq!(shown["ok"], true, "{shown}");
+    if shown["pressed"] == "source-control" {
+        app.until_ok(
+            "Source control shown before Files is chosen again",
+            Duration::from_secs(30),
+            &panel_pressed("source-control"),
+        )
+        .await;
+        let back = app.run_async(&press_panel("explorer", "explorer")).await;
+        assert_eq!(back["ok"], true, "{back}");
+    }
+    // Only the baseline waits for a save. The choice under test never does.
+    app.until_ok(
+        "Files saved before the choice under test",
+        Duration::from_secs(30),
+        "const done = arguments[arguments.length - 1];
+         window.__TAURI_INTERNALS__.invoke('hylla_ui_layout_get')
+           .then((row) => done({ ok: row?.active.primary === 'explorer', row }));",
+    )
+    .await;
+}
+
+/// Presses the Workspace rail's `view` button, or `instead` when `view` is
+/// showing already, and says which it pressed.
+fn press_panel(view: &str, instead: &str) -> String {
+    format!(
+        "const done = arguments[arguments.length - 1];
+         const rail = (id) => document.querySelector('[aria-label=\"Workspace panels\"] button[data-panel-id=\"' + id + '\"]');
+         const shown = rail('{view}')?.getAttribute('aria-pressed') === 'true';
+         const id = shown ? '{instead}' : '{view}';
+         const button = rail(id);
+         if (!button) {{ done({{ ok: false, error: 'no ' + id + ' button' }}); return; }}
+         button.click();
+         done({{ ok: true, pressed: id }});"
+    )
+}
+
+/// Answers `ok` once the Workspace rail shows `view` pressed.
+fn panel_pressed(view: &str) -> String {
+    format!(
+        "const done = arguments[arguments.length - 1];
+         done({{ ok: document.querySelector('[aria-label=\"Workspace panels\"] button[data-panel-id=\"{view}\"]')
+           ?.getAttribute('aria-pressed') === 'true' }});"
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_quit_keeps_a_sidebar_choice_before_its_debounce() {
+    let bin = real_app::wdio_bin("real_app_quit_keeps_a_sidebar_choice_before_its_debounce");
+    let data = short_dir("layout-quit");
+    let home = short_dir("layout-home");
+    let app = RealApp::launch_in_home(&bin, data.path(), home.path()).await;
+    files_baseline(&app).await;
+    let chose = app.run_async(CHOOSE_BEFORE_SAVE).await;
+    assert_eq!(chose["ok"], true, "{chose}");
+    assert_eq!(saved_layout(&app).await["active"]["primary"], "explorer");
+    let pid = app.app.pid.expect("app pid");
+    asked(
+        &app,
+        pid,
+        "quit after a sidebar choice",
+        serde_json::json!({ "kind": "quit_menu_item" }),
+        &data.path().join("quit.json"),
+    )
+    .await
+    .unwrap_or_else(|why| panic!("{why}"));
+    let pressed = app
+        .try_run_async_with(
+            "const done = arguments[arguments.length - 1];
+             const button = [...document.querySelectorAll('[role=\"alertdialog\"] button')]
+               .find((b) => b.textContent === 'Quit');
+             if (!button) { done({ ok: false }); return; }
+             button.click(); done({ ok: true });",
+            serde_json::json!([]),
+        )
+        .await;
+    if let Ok(answer) = pressed {
+        assert_eq!(answer["ok"], true, "{answer}");
+    }
+    until("the confirmed quit", Duration::from_secs(30), || {
+        (!alive(pid)).then_some(())
+    });
+    let mut before = app.end().await;
+    before.pid = None;
+    let again = RealApp::relaunch(&bin, data.path(), before).await;
+    armed(&again).await;
+    assert_eq!(
+        saved_layout(&again).await["active"]["primary"],
+        "terminals",
+        "Quit discarded the last sidebar choice"
+    );
+    again.until_ok(
+        "the relaunched sidebar shows Terminals",
+        Duration::from_secs(30),
+        "const done = arguments[arguments.length - 1];
+         done({ ok: document.querySelector('[aria-label=\"Workspace panels\"] button[data-panel-id=\"terminals\"]')
+           ?.getAttribute('aria-pressed') === 'true' });",
+    )
+    .await;
+}
+
 fn until<T>(what: &str, within: Duration, mut probe: impl FnMut() -> Option<T>) -> T {
     let deadline = Instant::now() + within;
     loop {

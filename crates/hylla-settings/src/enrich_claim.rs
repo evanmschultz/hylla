@@ -16,7 +16,9 @@ use std::num::NonZeroU64;
 use serde::{Deserialize, Serialize};
 
 use crate::db::Value;
-use crate::retry::{count_returned_with_lock_retry, query_first_row_with_lock_retry};
+use crate::retry::{
+    count_returned_with_lock_retry_observed, query_first_row_with_lock_retry_observed,
+};
 use crate::seed::{SeedRow, seed_set};
 use crate::util;
 use crate::{SealDriverError, SettingsDb, SettingsError};
@@ -155,12 +157,13 @@ impl SettingsDb {
         &self,
     ) -> Result<Option<EnrichmentClaimPolicy>, SettingsError> {
         let params = vec![Value::Text(ENRICHMENT_CLAIM_POLICY_KEY.to_owned())];
-        let row = query_first_row_with_lock_retry(
+        let row = query_first_row_with_lock_retry_observed(
             || {
                 self.conn()
                     .query("SELECT value FROM settings WHERE key = ?1", params.clone())
             },
             |_| std::future::ready(()),
+            Some(&self.enrichment_claim_retry_counters),
         )
         .await?;
         row.map(|row| {
@@ -220,9 +223,10 @@ impl SettingsDb {
             Value::Integer(expires_at_ms),
             Value::Text(serde_json::to_string(members)?),
         ];
-        let claimed = count_returned_with_lock_retry(
+        let claimed = count_returned_with_lock_retry_observed(
             || self.conn().query(CLAIM_UNIT_SQL, params.clone()),
             |_| std::future::ready(()),
+            Some(&self.enrichment_claim_retry_counters),
         )
         .await?;
         Ok((usize::try_from(claimed).ok() == Some(members.len())).then_some(expires_at_ms))
@@ -245,7 +249,7 @@ impl SettingsDb {
             Value::Text(node_id.to_owned()),
             Value::Integer(now_ms),
         ];
-        let row = query_first_row_with_lock_retry(
+        let row = query_first_row_with_lock_retry_observed(
             || {
                 self.conn().query(
                     "SELECT node_id, caller, claim_id, claimed_at_ms, expires_at_ms
@@ -256,6 +260,7 @@ impl SettingsDb {
                 )
             },
             |_| std::future::ready(()),
+            Some(&self.enrichment_claim_retry_counters),
         )
         .await?;
         match row {
@@ -289,7 +294,7 @@ impl SettingsDb {
             Value::Text(node_id.to_owned()),
             caller.map_or(Value::Null, |c| Value::Text(c.as_str().to_owned())),
         ];
-        let affected = count_returned_with_lock_retry(
+        let affected = count_returned_with_lock_retry_observed(
             || {
                 self.conn().query(
                     "DELETE FROM enrichment_claims
@@ -300,6 +305,7 @@ impl SettingsDb {
                 )
             },
             |_| std::future::ready(()),
+            Some(&self.enrichment_claim_retry_counters),
         )
         .await?;
         Ok(affected > 0)
@@ -323,6 +329,93 @@ mod tests {
 
     fn ids(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[tokio::test]
+    async fn claim_retry_snapshots_share_clones_isolate_opens_and_exclude_other_settings() {
+        use crate::RetrySnapshot;
+        use crate::retry::LOCK_RETRY_MAX_ATTEMPTS;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).unwrap();
+        let db = SettingsDb::open(&path).await.unwrap();
+        let independent = SettingsDb::open(&path).await.unwrap();
+        let clone = db.clone();
+        let me = caller("counter-control");
+        let members = ids(&["n"]);
+        db.enrichment_claim_unit(ART, BR, &me, &members, 0, lease(100))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            clone
+                .enrichment_claim_release(ART, BR, "n", Some(&me))
+                .await
+                .unwrap()
+        );
+        db.enrichment_claim_policy().await.unwrap();
+        db.enrichment_claim_holder(ART, BR, "n", 0).await.unwrap();
+        assert_eq!(db.lock_retry_snapshot(), RetrySnapshot::default());
+
+        let rival = rusqlite::Connection::open(path.as_std_path()).unwrap();
+        rival.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let err = clone
+            .enrichment_claim_unit(ART, BR, &me, &members, 0, lease(100))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SettingsError::LockRetryExhausted { .. }));
+        let one = RetrySnapshot {
+            lock_retries: u64::from(LOCK_RETRY_MAX_ATTEMPTS - 1),
+            exhausted: 1,
+            ..RetrySnapshot::default()
+        };
+        assert_eq!(db.lock_retry_snapshot(), one);
+        assert_eq!(clone.lock_retry_snapshot(), one);
+        assert_eq!(independent.lock_retry_snapshot(), RetrySnapshot::default());
+        let err = db
+            .enrichment_claim_release(ART, BR, "n", Some(&me))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SettingsError::LockRetryExhausted { .. }));
+        let writes = RetrySnapshot {
+            lock_retries: one.lock_retries * 2,
+            exhausted: 2,
+            ..RetrySnapshot::default()
+        };
+        assert_eq!(db.lock_retry_snapshot(), writes);
+        rival.execute_batch("ROLLBACK; BEGIN EXCLUSIVE").unwrap();
+        assert!(matches!(
+            db.enrichment_claim_policy().await.unwrap_err(),
+            SettingsError::LockRetryExhausted { .. }
+        ));
+        assert!(matches!(
+            db.enrichment_claim_holder(ART, BR, "n", 0)
+                .await
+                .unwrap_err(),
+            SettingsError::LockRetryExhausted { .. }
+        ));
+        let all = RetrySnapshot {
+            lock_retries: one.lock_retries * 4,
+            exhausted: 4,
+            ..RetrySnapshot::default()
+        };
+        assert_eq!(clone.lock_retry_snapshot(), all);
+        rival.execute_batch("ROLLBACK").unwrap();
+        db.setting_set("counter-control", &serde_json::json!(true))
+            .await
+            .unwrap();
+        db.enrichment_claim_unit(ART, BR, &me, &members, 0, lease(100))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            clone
+                .enrichment_claim_release(ART, BR, "n", Some(&me))
+                .await
+                .unwrap()
+        );
+        assert_eq!(db.lock_retry_snapshot(), all);
+        assert_eq!(independent.lock_retry_snapshot(), RetrySnapshot::default());
     }
 
     #[tokio::test]

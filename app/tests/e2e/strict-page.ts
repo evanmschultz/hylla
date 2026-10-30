@@ -1,5 +1,5 @@
-import { test as base, expect } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
+import { test as base, expect } from "./protocol-capture";
 
 /**
  * The Playwright `test` for specs whose page is a mount page or a stubbed
@@ -19,6 +19,8 @@ import { collectBrowserErrors } from "./console-collectors";
 export interface BrowserErrors {
   /** Every error seen so far, in order. */
   readonly seen: readonly string[];
+  readonly documents: readonly object[];
+  readonly viteEvents: readonly object[];
   /** Lets errors matching `pattern` pass: the test provokes them on purpose. */
   expect(pattern: RegExp): void;
 }
@@ -28,6 +30,35 @@ export const test = base.extend<{ browserErrors: BrowserErrors }>({
     async ({ page }, use, testInfo) => {
       const scriptFailures: object[] = [];
       const navigations: object[] = [];
+      const documents: object[] = [];
+      const viteEvents: object[] = [];
+      page.on("request", (request) => {
+        if (
+          request.isNavigationRequest() &&
+          request.frame() === page.mainFrame()
+        )
+          documents.push({ url: request.url(), at: Date.now() });
+      });
+      page.on("websocket", (socket) => {
+        socket.on("framereceived", ({ payload }) => {
+          if (typeof payload !== "string") return;
+          try {
+            const event = JSON.parse(payload);
+            if (
+              ["connected", "full-reload", "update", "error"].includes(
+                event.type,
+              )
+            )
+              viteEvents.push({
+                url: socket.url().split("?")[0],
+                event,
+                at: Date.now(),
+              });
+          } catch {
+            // Non-JSON sockets are not Vite's event stream.
+          }
+        });
+      });
       page.on("requestfailed", (request) => {
         if (request.resourceType() === "script")
           scriptFailures.push({
@@ -55,7 +86,12 @@ export const test = base.extend<{ browserErrors: BrowserErrors }>({
       });
       const seen = collectBrowserErrors(page);
       const expected: RegExp[] = [];
-      await use({ seen, expect: (pattern) => expected.push(pattern) });
+      await use({
+        seen,
+        documents,
+        viteEvents,
+        expect: (pattern) => expected.push(pattern),
+      });
       const unexpected = seen.filter((e) => !expected.some((p) => p.test(e)));
       if (
         unexpected.length > 0 ||
@@ -64,6 +100,8 @@ export const test = base.extend<{ browserErrors: BrowserErrors }>({
         const body = JSON.stringify({
           scriptFailures,
           navigations,
+          documents,
+          viteEvents,
           errors: seen,
         });
         console.log("module-load-diagnostic", body);

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { sharedBoardReader } from "@/lib/boardReader";
 import {
   answerBoardRead,
   NOT_A_BOARD_READ,
@@ -125,6 +126,22 @@ describe("going to the board clears the count, and only the count", () => {
     // Opening the card sees it, which also takes it off the count.
     act(() => markSeen(["qb"]));
     expect(result.current).toBe(0);
+  });
+
+  it("counts at once when it starts after the board was read and nothing changed since", async () => {
+    // The mark holds still: the board read before the count started is the
+    // board now, and no later write will move the mark to read it again.
+    board = boardOf(card("late", { questions: [question("q-late")] }));
+    mockIPC((cmd, args) => {
+      if (cmd === "hylla_kanban_board_mark") return { mark: "still" };
+      const read = answerBoardRead(cmd, args, board);
+      if (read !== NOT_A_BOARD_READ) return read;
+      throw `the test's desktop has no ${cmd}`;
+    });
+    await sharedBoardReader().read();
+
+    const { result } = renderHook(() => useBoardNews(true, false));
+    await waitFor(() => expect(result.current).toBe(1));
   });
 
   it("reads nothing while not enabled, as on the desktop", async () => {

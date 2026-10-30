@@ -12,7 +12,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use hylla_test_support::pdfium::pdfium_lib_dir_or_skip;
 use serde_json::{Value, json};
@@ -74,7 +74,7 @@ impl Setup {
             "doc",
             &json!({ "pdfium_lib_path": pdfium.to_str().expect("utf8") }).to_string(),
         );
-        let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        let mut child = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
             .env("HYLLA_DATA_DIR", &self.data_dir)
             .arg("serve")
             .current_dir(self.cwd.path())

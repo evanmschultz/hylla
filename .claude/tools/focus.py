@@ -149,6 +149,12 @@ class FocusError(RuntimeError):
     pass
 
 
+class WaitExpired(FocusError):
+    """A wait this module owns ran out with nothing wrong seen: an app that did not start, or a
+    window that did not come, in time. Its suites read it as a load timeout (DL-600); every other
+    FocusError is a real failure."""
+
+
 def _run(argv, runner=None, env=None):
     """(code, stdout, stderr). `runner` replaces subprocess in tests; `env`, when given, is the
     whole environment of the command, and a runner is handed it too. A program that is not
@@ -649,8 +655,11 @@ def launch(app, env=None, log=None, runner=None, sleep=time.sleep, wait_s=LAUNCH
         if len(pids) > 1:
             raise FocusError(f"{len(pids)} apps run as {ident} after one launch: {pids}")
         if clock() >= deadline:
-            raise FocusError(f"{app} did not start within {wait_s:g}s" +
-                             (f"; see {log}" if log else ""))
+            # A crash at start shows here too: no pid exists before LaunchServices registers one,
+            # and matching by path is refused (the daemon shares it). A crash that repeats fails
+            # its re-runs; one that comes and goes is named in the flake ledger.
+            raise WaitExpired(f"{app} did not start within {wait_s:g}s" +
+                              (f"; see {log}" if log else ""))
         sleep(0.25)
 
 
@@ -677,7 +686,7 @@ def open_shared(app, runner=None, sleep=time.sleep, wait_s=LAUNCH_WAIT_S, clock=
             # Someone else opened one at the same moment: none of them is provably ours.
             return pids[0], False
         if clock() >= deadline:
-            raise FocusError(f"{app} did not start within {wait_s:g}s")
+            raise WaitExpired(f"{app} did not start within {wait_s:g}s")
         sleep(0.25)
 
 
@@ -687,8 +696,10 @@ PARK_HOOK_VAR = "PARK_TEST_WINDOW_HOOK"
 HOOK_NO_WINDOW = 75
 # A hook that hangs would stop the watch; a call past this is a failure.
 HOOK_TIMEOUT_S = 10.0
-# A lane window appears once the page has painted; measured within seconds of launch.
-PARK_WAIT_S = 30.0
+# A lane window appears once the page has painted: within seconds on a quiet machine, but under
+# load one came well after 30 s, and that slow window failed its launch. A window that never comes
+# still fails loud at this bound.
+PARK_WAIT_S = 120.0
 
 
 def park_hook(environ=None):
@@ -753,13 +764,14 @@ def park(pid, bundle, sleep=time.sleep, clock=time.monotonic, wait_s=PARK_WAIT_S
         alive = same_process(pid) or (lambda: False)
     start = clock()
     deadline = start + wait_s
-    moved, found = [], False
+    moved, found, asked = [], False, 0
     while True:
         if not alive():
             when = "before its park was confirmed" if found else "before it showed a window"
             raise FocusError(f"pid {pid} ({bundle}) exited after {clock() - start:g}s, {when}: "
                              "nothing is left to park; see the app's log for why it ended")
         code, lines, why = call_hook(hook, pid, bundle)
+        asked += 1
         if why:
             raise FocusError(f"parking pid {pid} ({bundle}): {why}")
         if code == 0:
@@ -773,8 +785,11 @@ def park(pid, bundle, sleep=time.sleep, clock=time.monotonic, wait_s=PARK_WAIT_S
                 raise FocusError(f"{hook} kept moving windows of pid {pid} for {wait_s:g}s and "
                                  "never found them all parked: the park is not confirmed"
                                  + "".join(f"\n  {line}" for line in moved))
-            raise FocusError(f"{hook} found no window of pid {pid} within {wait_s:g}s while it "
-                             "ran: it was not parked")
+            # What tells a window slow to appear under load from one that never came.
+            raise WaitExpired(f"{hook} found no window of pid {pid} within {wait_s:g}s while it "
+                             f"ran: it was not parked ({clock() - start:g}s waited in all, asked "
+                             f"{asked} times; load1 "
+                             f"{os.getloadavg()[0]:.1f} at the deadline)")
         sleep(0.25)
 
 
@@ -789,6 +804,12 @@ TEST_APP_ID = lanetest.TEST_ID
 PARK_POLL_S = 0.25
 # How often the watcher asks whether what it serves still runs: three `ps` calls per process.
 ALIVE_POLL_S = 1.0
+# How many polls in a row the owner watch lets `ps` time out before it stops, loud. Each poll then
+# costs up to two `identity` bounds (60 s), so this is about ten minutes of a `ps` that never
+# answers; waiting on past it would hide the hang and still quit nothing.
+OWNER_PS_TRIES = 10
+# How many times the owner watch runs a release that a slow `ps` cut short (`job_stop`).
+RELEASE_TRIES = 3
 # `lsappinfo list` numbers each app's record: ` 12) "Name" ASN:...`.
 _APP_RECORD = re.compile(r"^\s*\d+\) ", re.M)
 
@@ -913,9 +934,13 @@ def lane_apps_alive(job, root=None):
             recs = lanetest.records(lanetest.testdir(job, reap._root(root)))
         except (lanetest.LaneTestError, reap.ReapError):
             return False
-        return any(r.get("role") == "app" and isinstance(r.get("pid"), int)
-                   and lanetest.identity(r["pid"]) == (r.get("start"), r.get("comm"))
-                   for r in recs)
+        try:
+            return any(r.get("role") == "app" and isinstance(r.get("pid"), int)
+                       and lanetest.identity(r["pid"]) == (r.get("start"), r.get("comm"))
+                       for r in recs)
+        except lanetest.PsTimeout:
+            # A slow `ps` says nothing of the app: still served, asked again next poll.
+            return True
     return alive
 
 
@@ -997,27 +1022,66 @@ def quit_with_owner(app_pid, owner_alive, runner=None, sleep=time.sleep, poll_s=
         return f"{_stamp()} pid {app_pid} ({bundle}) had already ended"
     if ready is not None:
         ready()
+    slow = 0
     while True:
-        if identity(app_pid) != ident:
-            return f"{_stamp()} pid {app_pid} ({bundle}) ended while its owner lived"
-        if not owner_alive():
-            if running_test_apps(runner).get(app_pid) != bundle or identity(app_pid) != ident:
+        try:
+            if identity(app_pid) != ident:
+                return f"{_stamp()} pid {app_pid} ({bundle}) ended while its owner lived"
+            owner_ended = not owner_alive()
+            if owner_ended and (running_test_apps(runner).get(app_pid) != bundle
+                                or identity(app_pid) != ident):
                 return f"{_stamp()} pid {app_pid} ({bundle}) ended as its owner did"
-            report = stop(app_pid, ident)
+        except lanetest.PsTimeout as e:
+            # A slow `ps` says nothing of the app or its owner; ending the watch on it would
+            # leave the app to outlive its owner. The next poll asks again, up to the bound.
+            slow += 1
+            print(f"{_stamp()} pid {app_pid} ({bundle}): {e}; poll {slow} of {OWNER_PS_TRIES} "
+                  "in a row", flush=True)
+            if slow >= OWNER_PS_TRIES:
+                raise FocusError(f"ps timed out on {slow} polls in a row, so the watch cannot "
+                                 f"tell whether pid {app_pid} ({bundle}) or its owner still "
+                                 f"runs; it stops, and the app is NOT quit: {e}") from e
+            sleep(poll_s)
+            continue
+        slow = 0
+        if owner_ended:
+            # Outside the poll's catch: a stop that a slow `ps` interrupted may have ended part
+            # of what it stops, so the next poll would misread that end as the app's own.
+            try:
+                report = stop(app_pid, ident)
+            except lanetest.PsTimeout as e:
+                raise FocusError(f"its owner ended, and quitting pid {app_pid} ({bundle}) was cut "
+                                 f"short by a slow ps: {e}") from e
             if report["failed"] or report["kept"]:
-                raise FocusError(f"its owner ended, and pid {app_pid} ({bundle}) could not be "
-                                 f"quit: {report['failed'] or report['kept']}")
+                raise FocusError(f"its owner ended, and pid {app_pid} ({bundle}) could not "
+                                 f"be quit: {report['failed'] or report['kept']}")
             return f"{_stamp()} its owner ended; quit pid {app_pid} ({bundle})"
         sleep(poll_s)
 
 
-def job_stop(job, root=None):
+def job_stop(job, root=None, leftovers=False):
     """The owner watch's stop for a lane job: its owner ended, so nothing needs any of the job, and
     the whole job is released (`lanetest.release`): app, front end, watcher, the daemons its
     binaries left, its slot. The watch runs the release and is itself a record of the job, so it is
-    spared. Returns the release's report; a refusal there is in `kept` or `failed`."""
+    spared. Returns the release's report; a refusal there is in `kept` or `failed`. `leftovers`
+    is `lanetest.release`'s: only the watch command asks for it.
+
+    WHY a release a slow `ps` cut short is run again: it may have ended the app and stopped before
+    the daemon, the simulators, the test dir and the slot. A release ends only what is still the
+    process recorded, so a second one finishes the first. Each cut is said; RELEASE_TRIES cuts are
+    a failed report, never raised."""
     def stop(app_pid, ident):
-        return lanetest.release(job, root, spare=os.getpid())
+        for attempt in range(1, RELEASE_TRIES + 1):
+            try:
+                return lanetest.release(job, root, spare=os.getpid(), leftovers=leftovers)
+            except lanetest.PsTimeout as e:
+                cut = e
+                print(f"{_stamp()} release of job {job} cut short by a slow ps (try {attempt} of "
+                      f"{RELEASE_TRIES}): {e}", flush=True)
+        return {"killed": [], "gone": [], "sims": [], "deleted": [], "kept": [],
+                "failed": [(f"job {job}", f"its release was cut short by a slow ps "
+                                          f"{RELEASE_TRIES} times: {cut}")],
+                "notes": []}
     return stop
 
 
@@ -1159,12 +1223,13 @@ def wrap_binary(exe, bundle_id, name=None, dest_dir=None):
     name = name or os.path.basename(exe)
     app = os.path.join(dest_dir or os.path.dirname(exe), f"{name}.bg.app")
     if os.path.lexists(app):
-        if os.path.islink(app) or not os.path.isfile(os.path.join(app, "Contents", ".focus-wrap")):
+        if os.path.islink(app) or not os.path.isfile(os.path.join(app, "Contents",
+                                                                  lanetest.WRAPPER_MARK)):
             raise FocusError(f"{app} exists and is not a wrapper this tool made; refusing")
         shutil.rmtree(app)
     macos = os.path.join(app, "Contents", "MacOS")
     os.makedirs(macos)
-    with open(os.path.join(app, "Contents", ".focus-wrap"), "w", encoding="utf-8") as fh:
+    with open(os.path.join(app, "Contents", lanetest.WRAPPER_MARK), "w", encoding="utf-8") as fh:
         fh.write(exe + "\n")
     os.link(exe, os.path.join(macos, name))
     with open(os.path.join(app, "Contents", "Info.plist"), "wb") as fh:
@@ -1196,11 +1261,12 @@ def lane_env(job, extra=None, root=None):
     return {**(extra or {}), **home}, [workspace]
 
 
-def quit_with_owner_cli(app_pid, owner, job=None, root=None):
+def quit_with_owner_cli(app_pid, owner, job=None, root=None, leftovers=False):
     """The detached watch. Prints its armed line, then waits. With `job`, the owner's end releases
     the whole job (`job_stop`), also when the app had already gone: quit from the Dock or crashed
-    while the owner lived, the app takes nothing else of the job with it, and its front end,
-    daemon and slot would outlive the owner, so the watch stays on the owner until it ends. With
+    while the owner lived, the app takes its sessions daemon with it (`lanetest.stop_strays`) and
+    nothing else of the job; its front end and slot would outlive the owner, so the watch stays
+    on the owner until it ends. With
     no `job` (a Tauri suite's one app) an app that ends while its owner lives ends the watch. A
     release that kept or failed anything exits 1."""
     owner_alive = same_process(owner) or (lambda: False)
@@ -1209,12 +1275,26 @@ def quit_with_owner_cli(app_pid, owner, job=None, root=None):
         print(quit_with_owner(app_pid, owner_alive, ready=ready), flush=True)
         return 0
     lanetest.check_job(job)
-    reports, release = [], job_stop(job, root)
+    reports, release = [], job_stop(job, root, leftovers=leftovers)
 
     def stop(pid, ident):
         reports.append(release(pid, ident))
         return reports[-1]
     print(quit_with_owner(app_pid, owner_alive, stop=stop, ready=ready), flush=True)
+    stray_failed = False
+    if not reports and not superseded(job, root):
+        # The app ended while its owner lives: its sessions daemon serves nobody now. A stop that
+        # fails is said and fails the watch's exit, and the job is still released at the owner's
+        # end.
+        try:
+            strays = lanetest.stop_strays(job, root, spare=os.getpid())
+        except (lanetest.LaneTestError, reap.ReapError, OSError) as e:
+            strays = {"killed": [], "gone": [], "sims": [], "deleted": [], "kept": [],
+                      "failed": [(f"the sessions daemon of job {job}", str(e))], "notes": []}
+        stray_failed = bool(strays["failed"] or strays["kept"])
+        print(f"{_stamp()} app {app_pid} ended before its owner; its daemon goes with it:\n"
+              f"{lanetest.format_release(strays) or 'nothing of it ran'}",
+              file=sys.stderr if stray_failed else sys.stdout, flush=True)
     if not reports:
         # A newer launch of the job recorded its own watch: the job is that watch's to release.
         while owner_alive() and not superseded(job, root):
@@ -1222,12 +1302,12 @@ def quit_with_owner_cli(app_pid, owner, job=None, root=None):
         if superseded(job, root):
             print(f"{_stamp()} a newer owner watch is recorded for job {job}; this one exits "
                   "releasing nothing", flush=True)
-            return 0
+            return 1 if stray_failed else 0
         print(f"{_stamp()} owner pid {owner} ended after its app", flush=True)
         stop(app_pid, None)
     for report in reports:
         print(f"{_stamp()} released job {job}:\n{lanetest.format_release(report)}", flush=True)
-    return 1 if any(r["failed"] or r["kept"] for r in reports) else 0
+    return 1 if stray_failed or any(r["failed"] or r["kept"] for r in reports) else 0
 
 
 def main(argv):
@@ -1268,7 +1348,7 @@ def main(argv):
                         "process above this one")
     args = ap.parse_args(argv)
     if args.cmd == "quit-with-owner":
-        return quit_with_owner_cli(args.app, args.owner, args.job, args.root)
+        return quit_with_owner_cli(args.app, args.owner, args.job, args.root, leftovers=True)
     if args.cmd == "keep-parked":
         # `release` stops the watcher with SIGTERM; it holds nothing that needs closing.
         def stop(signum, frame):

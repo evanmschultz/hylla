@@ -1,4 +1,5 @@
 import { Button } from "@/components/ui/button";
+import { flushWorkbench } from "@/modules/workbench/store";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { type JSX, useEffect, useRef, useState } from "react";
@@ -42,7 +43,11 @@ function afterPaint(): Promise<void> {
   );
 }
 
-type Update = { requester: string; phase: "waiting" | "updating" };
+type Update = {
+  requester: string;
+  phase: "waiting" | "updating" | "failed";
+  error?: string;
+};
 
 function unsavedLine(n: number): string {
   return n === 1
@@ -74,19 +79,23 @@ export function UpdatingNotice({
   useEffect(() => {
     let mounted = true;
     const stopUpdating = client.onUpdating((requester) => {
-      if (!mounted) return;
+      if (!mounted || live.current !== null) return;
       const unsaved = dirty.current;
+      const next: Update = {
+        requester,
+        phase: unsaved > 0 ? "waiting" : "updating",
+      };
+      live.current = next;
+      setUpdate(next);
       if (unsaved > 0) {
-        setUpdate({ requester, phase: "waiting" });
         client.hold(unsaved).catch((e) => {
           console.error("the update was not told files are unsaved:", e);
         });
-      } else {
-        setUpdate({ requester, phase: "updating" });
       }
     });
     const stopCalledOff = client.onCalledOff((why) => {
       if (!mounted || live.current === null) return;
+      live.current = null;
       setUpdate(null);
       toast.info("Hylla did not update", { description: why });
     });
@@ -110,18 +119,51 @@ export function UpdatingNotice({
 
   useEffect(() => {
     if (update?.phase !== "updating") return;
-    // The quit waits for this within its own bound; a failure here leaves
-    // the app open, which the app tells every window.
-    void afterPaint().then(() =>
-      client.shown().catch((e) => {
-        console.error("the update was not told the notice showed:", e);
-      }),
-    );
-  }, [update?.phase, client]);
+    let cancelled = false;
+    const current = update;
+    void (async () => {
+      try {
+        await afterPaint();
+        if (cancelled || live.current !== current) return;
+        await flushWorkbench({ reportError: "caller" });
+        if (cancelled || live.current !== current) return;
+        const unsaved = dirty.current;
+        if (unsaved > 0) {
+          const next: Update = { ...current, phase: "waiting" };
+          live.current = next;
+          setUpdate(next);
+          client.hold(unsaved).catch((e) => {
+            console.error("the update was not told files are unsaved:", e);
+          });
+          return;
+        }
+        await client.shown();
+      } catch (e) {
+        if (cancelled || live.current !== current) return;
+        console.error("the update could not proceed:", e);
+        setUpdate({ ...current, phase: "failed", error: String(e) });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [update, client]);
+
+  const decline = () => {
+    if (live.current === null) return;
+    live.current = null;
+    setUpdate(null);
+    client.decline().catch((e) => {
+      console.error("the update was not told not now:", e);
+      toast.error("Hylla could not call off the update", {
+        description: String(e),
+      });
+    });
+  };
 
   if (update === null) return null;
   const askedBy = `Asked by ${update.requester}.`;
-  if (update.phase === "waiting") {
+  if (update.phase !== "updating") {
     return (
       <section
         data-testid="update-waiting"
@@ -133,24 +175,43 @@ export function UpdatingNotice({
         </h2>
         <div role="status" aria-live="polite" className="mt-2 text-body">
           <p>{askedBy}</p>
-          <p>{unsavedLine(dirtyEditors)}</p>
-          <p>Save them, and the update goes on.</p>
+          {update.phase === "failed" ? (
+            <p role="alert">The update could not proceed. {update.error}</p>
+          ) : (
+            <>
+              <p>{unsavedLine(dirtyEditors)}</p>
+              <p>Save them, and the update goes on.</p>
+            </>
+          )}
           <p className="text-muted-foreground">Your terminals keep running.</p>
         </div>
-        <div className="mt-3 flex justify-end">
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => {
-              setUpdate(null);
-              client.decline().catch((e) => {
-                console.error("the update was not told not now:", e);
-                toast.error("Hylla could not call off the update", {
-                  description: String(e),
-                });
-              });
-            }}
-          >
+        <div className="mt-3 flex justify-end gap-2">
+          {update.phase === "failed" && (
+            <Button
+              type="button"
+              onClick={() => {
+                if (live.current?.phase !== "failed") return;
+                const unsaved = dirty.current;
+                const next: Update = {
+                  requester: update.requester,
+                  phase: unsaved > 0 ? "waiting" : "updating",
+                };
+                live.current = next;
+                setUpdate(next);
+                if (unsaved > 0) {
+                  client.hold(unsaved).catch((e) => {
+                    console.error(
+                      "the update was not told files are unsaved:",
+                      e,
+                    );
+                  });
+                }
+              }}
+            >
+              Retry
+            </Button>
+          )}
+          <Button type="button" variant="outline" onClick={decline}>
             Not now
           </Button>
         </div>
@@ -162,19 +223,22 @@ export function UpdatingNotice({
       data-testid="updating-notice"
       className="fixed inset-0 z-[1000] flex items-center justify-center bg-background/90"
     >
-      <div
-        role="status"
-        aria-live="assertive"
-        className="max-w-sm rounded-md border border-border bg-card px-6 py-5 text-card-foreground shadow-lg"
-      >
-        <p className="text-section font-bold">Updating Hylla…</p>
-        <p className="mt-2 text-body text-muted-foreground">{askedBy}</p>
-        <p className="text-body text-muted-foreground">
-          Your terminals keep running.
-        </p>
-        <p className="text-body text-muted-foreground">
-          Hylla opens again when the update is in.
-        </p>
+      <div className="max-w-sm rounded-md border border-border bg-card px-6 py-5 text-card-foreground shadow-lg">
+        <div role="status" aria-live="assertive">
+          <p className="text-section font-bold">Updating Hylla…</p>
+          <p className="mt-2 text-body text-muted-foreground">{askedBy}</p>
+          <p className="text-body text-muted-foreground">
+            Your terminals keep running.
+          </p>
+          <p className="text-body text-muted-foreground">
+            Hylla opens again when the update is in.
+          </p>
+        </div>
+        <div className="mt-3 flex justify-end">
+          <Button type="button" variant="outline" onClick={decline}>
+            Not now
+          </Button>
+        </div>
       </div>
     </div>
   );

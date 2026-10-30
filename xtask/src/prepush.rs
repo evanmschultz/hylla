@@ -106,30 +106,18 @@ pub fn base_for(repo: &Path, p: &Pushed) -> Result<Option<String>> {
     Ok(None)
 }
 
-/// The declared scratch root as `reap.py root` resolves it, or `None` when it refuses. `reap.py`
-/// is the one reader of the declaration and its marker, so nothing here re-derives the path.
+/// Report-only callers may omit scratch measurements when the declaration refuses.
 pub fn declared_scratch_root(root: &Path) -> Option<PathBuf> {
-    let script = root.join(".claude/tools/reap.py");
-    if script.is_file()
-        && let Ok(out) = Command::new("python3")
-            .arg("-B")
-            .arg(&script)
-            .arg("root")
-            .current_dir(root)
-            .output()
-        && out.status.success()
-    {
-        let dir = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-        if dir.is_absolute() && dir.is_dir() {
-            return Some(dir);
-        }
-    }
-    None
+    scratch_parent(root).ok()
 }
 
-/// The declared scratch root when `reap.py` resolves one, else the system temp dir.
-pub fn scratch_parent(root: &Path) -> PathBuf {
-    declared_scratch_root(root).unwrap_or_else(std::env::temp_dir)
+/// A push must not create checkout or build state outside declared scratch.
+pub fn scratch_parent(root: &Path) -> Result<PathBuf> {
+    let script = root.join(crate::act::REAP_TOOL);
+    if !script.is_file() {
+        bail!("scratch resolver is missing: {}", script.display());
+    }
+    crate::act::target_lock_dir(Path::new("python3"), root)
 }
 
 /// A detached worktree of one commit, removed on drop — on success, on error and on panic.
@@ -471,12 +459,16 @@ pub fn run(root: &Path) -> Result<()> {
     std::io::stdin()
         .read_to_string(&mut input)
         .context("reading the pre-push ref list from stdin")?;
-    let pushes = parse_refs(&input)?;
+    run_input(root, &input)
+}
+
+fn run_input(root: &Path, input: &str) -> Result<()> {
+    let pushes = parse_refs(input)?;
     if pushes.is_empty() {
         println!("pre-push: only deletions; nothing to check");
         return Ok(());
     }
-    let parent = scratch_parent(root);
+    let parent = scratch_parent(root)?;
     let reused = match ReusedCheckout::take(&parent) {
         Ok(Some(r)) => Some(r),
         Ok(None) => {
@@ -1138,8 +1130,94 @@ mod tests {
     }
 
     #[test]
-    fn scratch_parent_falls_back_to_the_temp_dir() {
+    fn scratch_parent_rejects_a_missing_resolver() {
         let d = tempfile::tempdir().unwrap();
-        assert_eq!(scratch_parent(d.path()), std::env::temp_dir());
+        let input = format!("refs/heads/x {} refs/heads/x {Z}\n", "a".repeat(40));
+        let error =
+            run_input(d.path(), &input).expect_err("undeclared scratch must not use temp storage");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "scratch resolver is missing: {}",
+                d.path().join(crate::act::REAP_TOOL).display()
+            )
+        );
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
+    }
+
+    fn resolver_fixture(root: &Path, body: &str) {
+        let tools = root.join(".claude/tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        std::fs::write(tools.join("reap.py"), body).unwrap();
+    }
+
+    #[test]
+    fn scratch_rejection_preserves_the_resolver_error_before_checkout_creation() {
+        let d = tempfile::tempdir().unwrap();
+        resolver_fixture(
+            d.path(),
+            "import sys\nsys.stderr.write('CASCADE_SCRATCH_ROOT: marker mismatch; refusing')\nsys.exit(7)\n",
+        );
+        let input = format!("refs/heads/x {} refs/heads/x {Z}\n", "b".repeat(40));
+        let error = run_input(d.path(), &input).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("CASCADE_SCRATCH_ROOT: marker mismatch; refusing"),
+            "{error:#}"
+        );
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
+        assert!(!d.path().join(REUSED_DIR).exists());
+        assert!(!d.path().join(REUSED_LOCK).exists());
+    }
+
+    #[test]
+    fn scratch_resolver_rejects_invalid_success_output() {
+        for output in ["", "relative", "/nonexistent-hylla-scratch-root", "\\xff"] {
+            let d = tempfile::tempdir().unwrap();
+            resolver_fixture(
+                d.path(),
+                &format!("import sys\nsys.stdout.buffer.write(b'{output}')\n"),
+            );
+            let input = format!("refs/heads/x {} refs/heads/x {Z}\n", "c".repeat(40));
+            let error = run_input(d.path(), &input).expect_err("invalid root must reject the push");
+            let expected = if output == "\\xff" {
+                "non-UTF-8"
+            } else {
+                "not an existing absolute directory"
+            };
+            assert!(
+                format!("{error:#}").contains(expected),
+                "{output:?}: {error:#}"
+            );
+            assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
+            assert!(!d.path().join(REUSED_LOCK).exists());
+        }
+    }
+
+    #[test]
+    fn scratch_resolver_uses_the_real_marker_validation() {
+        let fixture = tempfile::tempdir().unwrap();
+        let scratch_guard = tempfile::tempdir().unwrap();
+        let scratch = scratch_guard.path().canonicalize().unwrap();
+        let real = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join(".claude/tools/reap.py");
+        let body = format!(
+            "import os, runpy\nos.environ['CASCADE_SCRATCH_ROOT'] = {}\nos.environ['CASCADE_SCRATCH_REQUIRE_MOUNT'] = '0'\nrunpy.run_path({}, run_name='__main__')\n",
+            serde_json::to_string(scratch.to_str().unwrap()).unwrap(),
+            serde_json::to_string(real.to_str().unwrap()).unwrap()
+        );
+        resolver_fixture(fixture.path(), &body);
+        let error = scratch_parent(fixture.path()).unwrap_err();
+        assert!(
+            format!("{error:#}").contains(".hylla-scratch-root"),
+            "{error:#}"
+        );
+        std::fs::write(
+            scratch.join(".hylla-scratch-root"),
+            scratch.to_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(scratch_parent(fixture.path()).unwrap(), scratch);
     }
 }

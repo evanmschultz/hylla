@@ -3,17 +3,24 @@
 import { FORKED_APP_NAME } from "@/lib/storageNames";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { Terminal } from "@xterm/xterm";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, vi } from "vitest";
 import {
+  asEndedTest,
+  asTestSignal,
   bufferText,
   DesktopIpc,
   DesktopMirror,
+  dropOrphanedStyleSheets,
   fitMeasures,
   type IpcAnswer,
   installTerminalHost,
+  it,
+  mountSession,
   parsed,
   recordTerminals,
+  renderPane,
   resized,
+  stillItsTest,
   terminalEvents,
   terminalSent,
 } from "../terminalBoundary.test-support";
@@ -85,6 +92,7 @@ afterEach(() => {
   for (const s of session.terminalDebugStats().sessions)
     session.disposeSession(s.leafId);
   vi.unstubAllEnvs();
+  dropOrphanedStyleSheets();
 });
 
 let nextLeaf = 1000;
@@ -100,6 +108,7 @@ function container(width = 800, height = 600) {
 
 /** A leaf's session mounted as a pane would; `visible` false is a tab out of sight. */
 async function mount(remote?: RemoteTarget, visible = true) {
+  stillItsTest();
   const mod = session;
   const leafId = nextLeaf++;
   const box = container();
@@ -130,6 +139,20 @@ async function mountRemote(visible = true) {
 
 /** Whether the leaf is drawn in a slot right now. */
 const shownLeaf = (leafId: number) => pool.getSlotForLeaf(leafId) !== null;
+
+/**
+ * Resolves once the pool has done what a pane's new size asks of the leaf's
+ * grid: its debounced fit, then the shell's resize behind it. A fixed wait
+ * races the two on a loaded machine.
+ */
+const fitSettled = (leafId: number) =>
+  waitFor(() => {
+    const slot = pool.getSlotForLeaf(leafId);
+    expect([slot?.fitTimer ?? null, slot?.ptyTimer ?? null]).toEqual([
+      null,
+      null,
+    ]);
+  });
 
 /** The real xterm a leaf draws in, with what was done to its screen. */
 function termOf(leafId: number) {
@@ -171,6 +194,57 @@ const microtasks = () => new Promise<void>((r) => queueMicrotask(r));
 /** What reached a shell, write by write. */
 const typed = () =>
   ipc.argsOf("pty_write").map((b) => new TextDecoder().decode(b as Uint8Array));
+
+// Every grid a test opens reads its colours through every style sheet in the
+// document. A closed terminal's sheets left behind made each test slower than
+// the one before, until tests ran out of time on a loaded machine.
+describe("the document a test starts with", () => {
+  it("a test opens a terminal and closes it", async () => {
+    const { leafId } = await mount();
+    session.disposeSession(leafId);
+    expect(shownLeaf(leafId)).toBe(false);
+  });
+
+  it("holds no style sheet of a terminal an earlier test closed", () => {
+    const orphaned = [...document.styleSheets].filter(
+      (s) => !s.ownerNode?.isConnected,
+    );
+    expect(orphaned.map((s) => s.cssRules.length)).toEqual([]);
+  });
+});
+
+// Vitest moves on from a test that ran out of time while its code still runs.
+// That code opening a terminal or speaking for the desktop lands in a later
+// test, which then fails on a start or a call that is not its own.
+describe("code of a test that ran out of time", () => {
+  it("opens no terminal and speaks for no desktop", async () => {
+    const before = { leaf: nextLeaf, answer: ipc.answer };
+    const refusal = async (act: () => unknown) => {
+      try {
+        await act();
+        return "done";
+      } catch (e) {
+        return (e as Error).message;
+      }
+    };
+    const tried = await asEndedTest(async () => [
+      await refusal(() => mount()),
+      await refusal(() => mountSession(before.leaf)),
+      await refusal(() => renderPane({ leafId: before.leaf })),
+      await refusal(() => {
+        ipc.answer = () => "theirs";
+      }),
+      await refusal(() => ipc.emit(OWNER_EVENT, null)),
+    ]);
+    const ENDED = "this test has ended; its code stops here";
+    expect([tried, nextLeaf, ipc.answer, shownLeaf(before.leaf)]).toEqual([
+      [ENDED, ENDED, ENDED, ENDED, ENDED],
+      before.leaf,
+      before.answer,
+      false,
+    ]);
+  });
+});
 
 // WebGL draws an installed font only once it is registered as a web font; a
 // terminal bound before that sizes and draws its first screen in another font.
@@ -261,6 +335,87 @@ describe("a desktop pane whose shells could not be read", () => {
     } finally {
       off();
     }
+  });
+});
+
+/** `term`'s lines as written, a line the grid wrapped joined back to its start. */
+function writtenLines(term: Terminal): string[] {
+  const buffer = term.buffer.active;
+  const out: string[] = [];
+  for (let i = 0; i < buffer.length; i++) {
+    const line = buffer.getLine(i);
+    if (!line) continue;
+    const text = line.translateToString(!buffer.getLine(i + 1)?.isWrapped);
+    if (line.isWrapped && out.length > 0) out[out.length - 1] += text;
+    else out.push(text);
+  }
+  return out;
+}
+
+// A program busy past the input timeout once cost the pane its shell: the
+// desktop now drops only that typing, and the pane says so where it was typed.
+describe("a pane whose program did not read its typing", () => {
+  const notices = (leafId: number) =>
+    writtenLines(termOf(leafId).term).filter((l) => l.includes("[hylla]"));
+
+  it("says once that the typing was lost, and the shell takes typing again", async () => {
+    const { leafId } = await mount();
+    await waitFor(() => expect(session.ptyIdForLeaf(leafId)).toBe(41));
+    // A word for a shell no pane holds says nothing anywhere.
+    ipc.emit(session.PTY_INPUT_DROPPED_EVENT, {
+      id: 99,
+      undelivered: 3,
+      waited_ms: 10000,
+    });
+    ipc.emit(session.PTY_INPUT_DROPPED_EVENT, {
+      id: 41,
+      undelivered: 12,
+      waited_ms: 10000,
+    });
+    await waitFor(() => expect(notices(leafId)).toHaveLength(1));
+    expect(notices(leafId)).toEqual([
+      "[hylla] The program in this terminal did not read your typing for 10 s, so what you typed then was lost. Type it again when the program answers.",
+    ]);
+    expect(session.endedNotice(leafId)).toBe(null);
+
+    termOf(leafId).type("ls\r");
+    await waitFor(() => expect(typed().join("")).toContain("ls\r"));
+  });
+
+  // A phone's pane mirrors a desktop shell: the desktop's own pane says the
+  // drop, and the page hears the word once however many panes it has.
+  it("is said by the desktop's pane alone, on one subscription", async () => {
+    // `src-tauri/src/modules/pty/session.rs`'s `INPUT_DROPPED_EVENT`.
+    expect(session.PTY_INPUT_DROPPED_EVENT).toBe("hylla:pty-input-dropped");
+    const local = await mount();
+    await waitFor(() => expect(session.ptyIdForLeaf(local.leafId)).toBe(41));
+    const other = await mount();
+    await waitFor(() => expect(session.ptyIdForLeaf(other.leafId)).toBe(41));
+    const remote = await mountRemote();
+    await waitFor(() => expect(session.leafIdForPty(3)).toBe(remote.leafId));
+    expect(ipc.listening(session.PTY_INPUT_DROPPED_EVENT)).toBe(1);
+
+    ipc.emit(session.PTY_INPUT_DROPPED_EVENT, {
+      id: 3,
+      undelivered: 5,
+      waited_ms: 10000,
+    });
+    ipc.emit(session.PTY_INPUT_DROPPED_EVENT, {
+      id: 41,
+      undelivered: 5,
+      waited_ms: 10000,
+    });
+    await waitFor(() => expect(notices(local.leafId)).toHaveLength(1));
+    await termOf(remote.leafId).flush();
+    expect(notices(remote.leafId)).toEqual([]);
+  });
+
+  it("names the wait in whole seconds, never zero", () => {
+    expect(
+      [400, 1499, 1500, 10000].map(
+        (ms) => /for (\d+) s,/.exec(session.inputDroppedWords(ms))?.[1],
+      ),
+    ).toEqual(["1", "1", "2", "10"]);
   });
 });
 
@@ -692,6 +847,36 @@ describe("useTerminalSession remote leaf", () => {
     expect([term.cols, term.rows]).toEqual([100, 30]);
   });
 
+  it("malformed resize metadata cannot shift replay byte offsets", async () => {
+    const { leafId, desktop } = await mountRemote();
+    const narrow = `P> ${"abcdefghijklmnopqrstuvwxyz0"} \r\x1b[Krest-of-line\r\n`;
+    const wide = "P> echo wide\r\nwide\r\n";
+    desktop.send({ kind: "size", cols: 100, rows: 30 });
+    desktop.send({ kind: "replay-begin", truncated: false });
+    desktop.sendRaw({ replay: "sizes", sizes: [[0, 30, 24]] });
+    desktop.sendRaw({ replay: "sizes", sizes: [[0, 30, null]] });
+    desktop.sendRaw({ replay: "sizes", sizes: [[narrow.length, 100, 30]] });
+    desktop.send({ kind: "output", data: bytes(narrow + wide) });
+    desktop.send({ kind: "replay-end" });
+    const term = termOf(leafId);
+    await term.flush();
+    expect(bufferText(term.term).split("\n").slice(0, 4)).toEqual([
+      "P> abcdefghijklmnopqrstuvwxyz0",
+      "rest-of-line",
+      "P> echo wide",
+      "wide",
+    ]);
+    expect(bufferText(term.term)).toContain("Resize history entry 0");
+    desktop.send({ kind: "output", data: bytes("LIVE-AFTER-WARNING\r\n") });
+    await term.flush();
+    const text = bufferText(term.term);
+    expect(text).toContain("LIVE-AFTER-WARNING");
+    expect(text.indexOf("LIVE-AFTER-WARNING")).toBeGreaterThan(
+      text.indexOf("Resize history entry 0"),
+    );
+    expect([term.cols, term.rows]).toEqual([100, 30]);
+  });
+
   // A loaded machine makes xterm stop parsing between parts and finish later.
   // The grid's own lock to the desktop's size must not run in that gap, or the
   // narrow part is read at the wide size and its first row is erased.
@@ -894,7 +1079,7 @@ describe("useTerminalSession remote leaf", () => {
     fitMeasures({ cols: 20, rows: 5 });
     box.box.height = 200;
     resized(box.current);
-    await new Promise((r) => setTimeout(r, 400));
+    await fitSettled(leafId);
     expect([termOf(leafId).cols, termOf(leafId).rows]).toEqual([120, 40]);
     expect(statsOf(mod, leafId)).toMatchObject({ cols: 120, rows: 40 });
     expect(typed()).toEqual([]);
@@ -1210,6 +1395,7 @@ describe("useTerminalSession desktop leaf", () => {
 
   /** The pane laid out at a new size, as the pool's observer hears it. */
   async function paneResizedTo(
+    leafId: number,
     box: ReturnType<typeof container>,
     cols: number,
     rows: number,
@@ -1217,8 +1403,7 @@ describe("useTerminalSession desktop leaf", () => {
     fitMeasures({ cols, rows });
     box.box.width += 1;
     resized(box.current);
-    // The pool debounces the fit, then the PTY's resize behind it.
-    await new Promise((r) => setTimeout(r, 400));
+    await fitSettled(leafId);
   }
 
   it("still calls the existing pty commands", async () => {
@@ -1231,7 +1416,7 @@ describe("useTerminalSession desktop leaf", () => {
     );
     expect(await mod.leafHasForegroundProcess(leafId)).toBe(true);
     calls.length = 0;
-    await paneResizedTo(box, 90, 20);
+    await paneResizedTo(leafId, box, 90, 20);
     mod.disposeSession(leafId);
     await waitFor(() =>
       expect(ipc.commands()).toEqual(["pty_resize", "pty_close"]),
@@ -1259,7 +1444,7 @@ describe("useTerminalSession desktop leaf", () => {
     const followed: [number, number] = [term.cols, term.rows];
     const before = sized();
     // The window keeps fitting to its pane, which would give 120x40.
-    await paneResizedTo(box, 120, 40);
+    await paneResizedTo(leafId, box, 120, 40);
     const theirs = sized() - before;
 
     sayOwner(ownerWord(0, "this Mac", { cols: 43, rows: 28 }));
@@ -1579,6 +1764,9 @@ describe("useTerminalSession desktop leaf", () => {
     ipc.answer = (cmd, args) => {
       if (cmd === "pty_reattach")
         throw new Error("pty_reattach: no session 57");
+      // The computer's list says the shell is not there.
+      if (cmd === "pty_shells_read")
+        return { live: [], closed: [], ended: "restart" };
       return local(cmd, args);
     };
     try {
@@ -1586,7 +1774,200 @@ describe("useTerminalSession desktop leaf", () => {
       session.claimRestoredPty(leafId, 57);
       const { mod } = await mount();
       await waitFor(() => expect(mod.leafIdForPty(41)).toBe(leafId));
-      expect(ipc.commands().slice(0, 2)).toEqual(["pty_reattach", "pty_open"]);
+      expect(ipc.commands().slice(0, 3)).toEqual([
+        "pty_reattach",
+        "pty_shells_read",
+        "pty_open",
+      ]);
+      expect(warn).toHaveBeenCalledWith(
+        "[hylla] reattach failed, its shell is gone:",
+        expect.any(Error),
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  // A reattach can fail while the shell runs on: a second shell then would
+  // stand beside the first, and its restart command could start a second
+  // agent. The pane keeps the shell it named, says so, and Try again takes it.
+  it("a restored shell still running when its reattach fails starts none, and Try again takes it back", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let attaches = 0;
+    const back = {
+      cols: 80,
+      rows: 24,
+      replayed: "full",
+      replayBytes: 0,
+      exited: null,
+      lost: null,
+      sizes: [],
+    };
+    ipc.answer = (cmd, args) => {
+      if (cmd === "pty_reattach") {
+        attaches += 1;
+        // A command's error crosses IPC as its string.
+        if (attaches === 1) throw "pty_reattach: pty 57 size unreadable";
+        return back;
+      }
+      if (cmd === "pty_shells_read")
+        return { live: [57], closed: [], ended: "restart" };
+      return local(cmd, args);
+    };
+    try {
+      const leafId = nextLeaf;
+      session.claimRestoredPty(leafId, 57);
+      session.claimRestoreLaunch(leafId, "claude --continue");
+      await mount();
+      await waitFor(() =>
+        expect(session.endedNotice(leafId)).toEqual({
+          kind: "unread",
+          error: "pty_reattach: pty 57 size unreadable",
+          running: true,
+        }),
+      );
+      await microtasks();
+      expect(ipc.commands()).not.toContain("pty_open");
+      expect(typed()).toEqual([]);
+
+      // What Try again's read settles a pane whose shell runs to.
+      session.fillKeptLeaf(leafId, 57);
+      await waitFor(() => expect(session.ptyIdForLeaf(leafId)).toBe(57));
+      expect(session.endedNotice(leafId)).toBe(null);
+      termOf(leafId).type("ls\r");
+      await waitFor(() => expect(typed()).toEqual(["ls\r"]));
+      expect({
+        attaches,
+        opened: ipc.commands().includes("pty_open"),
+        closed: ipc.commands().includes("pty_close"),
+      }).toEqual({ attaches: 2, opened: false, closed: false });
+      expect(warn).toHaveBeenCalledWith(
+        "[hylla] reattach failed, the shell it names kept:",
+        "pty_reattach: pty 57 size unreadable",
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  // A shell a person closed never comes back (DL-660 item 2): its pane goes,
+  // with no new shell and no restart command run in one.
+  it("a restored shell a person closed, whose reattach fails, closes its pane and starts none", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    ipc.answer = (cmd, args) => {
+      if (cmd === "pty_reattach")
+        throw new Error("pty_reattach: no session 57");
+      if (cmd === "pty_shells_read")
+        return { live: [], closed: [57], ended: "restart" };
+      return local(cmd, args);
+    };
+    // What the desktop's App closes such a pane through (DL-660 item 2).
+    const { useCloseUnlistedTerminals } = await import(
+      "@/app/hooks/useTerminalNames"
+    );
+    const gone: number[] = [];
+    const app = renderHook(() =>
+      useCloseUnlistedTerminals(true, { current: [] }, (leaf) =>
+        gone.push(leaf),
+      ),
+    );
+    const off = () => app.unmount();
+    try {
+      const leafId = nextLeaf;
+      session.claimRestoredPty(leafId, 57);
+      session.claimRestoreLaunch(leafId, "claude --continue");
+      await mount();
+      await waitFor(() => expect(gone).toEqual([leafId]));
+      await microtasks();
+      expect(ipc.commands()).not.toContain("pty_open");
+      expect(typed()).toEqual([]);
+      expect(statsOf(session, leafId)?.shellExited).toBe(true);
+      expect(warn).toHaveBeenCalledWith(
+        "[hylla] reattach failed, its shell was closed:",
+        expect.any(Error),
+      );
+      // A new shell asked for in the pane before it goes never runs the
+      // closed shell's restart command.
+      await session.respawnSession(leafId);
+      await microtasks();
+      expect(typed()).not.toContain("claude --continue\r");
+    } finally {
+      off();
+      warn.mockRestore();
+    }
+  });
+
+  // A spawn can fail for a moment (the service busy); one more try, never two
+  // shells, and a pane closed in between asks for none.
+  it("a shell that fails to open once is tried again once", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    let opens = 0;
+    ipc.answer = (cmd, args) => {
+      if (cmd === "pty_open" && ++opens === 1) throw "pty_open: busy";
+      return local(cmd, args);
+    };
+    try {
+      const { mod, leafId } = await mount();
+      await waitFor(() => expect(mod.leafIdForPty(41)).toBe(leafId));
+      expect(opens).toBe(2);
+      expect(error).toHaveBeenCalledWith(
+        "[hylla] openPty failed, retrying once:",
+        "pty_open: busy",
+      );
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("a pane closed while its shell's open waits to be tried again asks for none", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    let opens = 0;
+    let failed: () => void = () => {};
+    const first = new Promise<void>((r) => {
+      failed = r;
+    });
+    ipc.answer = (cmd, args) => {
+      if (cmd === "pty_open" && ++opens === 1) {
+        failed();
+        throw "pty_open: busy";
+      }
+      return local(cmd, args);
+    };
+    try {
+      const leafId = nextLeaf;
+      const hook = mount();
+      await first;
+      session.disposeSession(leafId);
+      await new Promise((r) => setTimeout(r, 400));
+      expect(opens).toBe(1);
+      await hook.catch(() => {});
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  // A list that cannot say whether the shell runs is no licence for a second
+  // one: the pane keeps the shell it named, in the desktop's words.
+  it("a restored shell whose reattach fails and whose list cannot be read starts none", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    ipc.answer = (cmd, args) => {
+      if (cmd === "pty_reattach") throw "pty_reattach: no answer\x07\x1b[2J";
+      if (cmd === "pty_shells_read")
+        throw "pty_shells_read: the service did not answer";
+      return local(cmd, args);
+    };
+    try {
+      const leafId = nextLeaf;
+      session.claimRestoredPty(leafId, 57);
+      await mount();
+      await waitFor(() =>
+        expect(session.endedNotice(leafId)).toEqual({
+          kind: "unread",
+          error: "pty_reattach: no answer  [2J",
+        }),
+      );
+      await microtasks();
+      expect(ipc.commands()).not.toContain("pty_open");
     } finally {
       warn.mockRestore();
     }
@@ -1856,6 +2237,8 @@ describe("useTerminalSession desktop leaf", () => {
       ipc.answer = (cmd, args) => {
         if (cmd === "pty_reattach")
           throw new Error("pty_reattach: no session 57");
+        if (cmd === "pty_shells_read")
+          return { live: [], closed: [], ended: "restart" };
         return local(cmd, args);
       };
       try {
@@ -2107,6 +2490,41 @@ describe("useTerminalSession starting a terminal from the phone", () => {
     await term.flush();
     return term.events.join("");
   };
+
+  it("does not start leaves from suspended tests after their timeout", async () => {
+    let resume!: () => void;
+    const paused = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const expired = new AbortController();
+    const oldStarts = asTestSignal(expired.signal, () =>
+      Promise.allSettled([
+        paused.then(() => mount()),
+        paused.then(() => mount()),
+      ]),
+    );
+    expired.abort();
+    const started: number[] = [];
+    const off = session.subscribeStartedOnDesktop((leaf) => started.push(leaf));
+    try {
+      const { leafId } = await mountStarting(() => ({ id: 41, shellPid: 941 }));
+      resume();
+      const ended = await oldStarts;
+      await waitFor(() => expect(started).toContain(leafId));
+      expect({
+        old: ended.map((result) => result.status),
+        started,
+        opens: ipc.argsOf("pty_open").length,
+      }).toEqual({
+        old: ["rejected", "rejected"],
+        started: [leafId],
+        opens: 1,
+      });
+    } finally {
+      resume();
+      off();
+    }
+  });
 
   it("starts it on the computer, and hands its tab the terminal to mirror", async () => {
     const started: [number, unknown][] = [];

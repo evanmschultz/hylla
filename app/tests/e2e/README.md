@@ -139,10 +139,61 @@ pnpm exec playwright show-trace test-results/run-<timestamp>/<test-dir>/trace.zi
 ```
 
 Playwright empties `outputDir` before each run, so the per-run directory is what lets an
-intermittent failure still be read after the next run has started. The five most recent
-survive; older ones are pruned when a run starts. Tracing is not retry-gated, so nothing
+intermittent failure still be read after the next run has started. When a run starts it
+keeps the five newest runs, plus the five newest older runs that hold a failed test's
+`trace.zip` or `pw-protocol.log`, and deletes the rest. One `pnpm test:e2e` makes a run per
+config, so a count of runs alone would delete a failure within a few runs. A lane's
+`test-results` goes with its worktree when the lane is reaped: copy a failure you still
+need to a `hylla-evidence-*` folder first. Tracing is not retry-gated, so nothing
 retries to produce it and no intermittent red is turned green. Screenshots are off — the
 trace carries DOM snapshots, network and sources, which is what a timeout is read from.
+
+### The protocol capture: `E2E_PROTOCOL_CAPTURE=1`
+
+Declared, a failed test also leaves `pw-protocol.log` beside its trace: the browser protocol
+messages from just before it ended, and the input of any `JSON.parse` that failed with no
+code to catch it, such as a message the browser pipe cut short.
+
+```sh
+E2E_PROTOCOL_CAPTURE=1 pnpm test:e2e
+```
+
+- **Off unless declared.** It costs wall time on every run, passing tests included, so a
+  normal lane run and the gate's tiers leave it off. `1` is on; `0`, empty or unset is
+  off; any other value fails the run at its start.
+- **Not under `HYLLA_`**: the product reads every `HYLLA_` variable as its own
+  configuration, and the gate's tooling sets this one.
+- **Declared on** for the gate's flake re-runs (`cargo xtask gate-flakes` declares it on each
+  Playwright re-run: `E2E_PROTOCOL_CAPTURE` in `xtask/src/gate_flakes.rs`) and for the
+  nightly full set (the `Checks` step of `.github/workflows/e2e-full.yml`; `cargo xtask
+  ci-job lint` holds it there, and off in `ci.yml`'s e2e job).
+- **An armed run says so on its first line**: `[hylla-e2e] PROTOCOL CAPTURE ARMED
+  (E2E_PROTOCOL_CAPTURE=1): …`.
+- The config turns on Playwright's `DEBUG=pw:protocol` log for its workers
+  (`armDeclaredCapture`, `tests/e2e-failure-evidence.ts`). Each worker takes those lines off
+  stderr into a buffer for its current test, so a passing test prints and keeps none. Your
+  own `DEBUG` namespaces stay; with the capture declared, `pw:protocol` lines go to the
+  capture, not to stderr.
+- **A worker whose arming misses its declaration fails to load its specs**: declared with no
+  config arming it, armed with no declaration, or armed with no `pw:protocol` in `DEBUG`.
+- **What is kept**: a failed test, its fixtures, its `beforeEach`/`afterEach`, a timeout, and a
+  failed `beforeAll` or `afterAll` (a worker fixture keeps those, since a hook gets worker
+  fixtures only).
+- **Not kept: a worker that dies.** No teardown runs. A `process.exit` mid-test prints
+  `[hylla-e2e] NO PROTOCOL CAPTURE: this worker exited (code N) while "<test>" ran …`. A worker
+  killed outright (a signal, out of memory, a native crash) prints nothing; Playwright's
+  "worker process exited unexpectedly" is then the only record.
+- **Not kept: an `afterAll` that fails after a failing test.** That test's capture is
+  written when the test ends, before the hook runs, so the hook's messages are not in it.
+- Bound: the newest 4 MiB of characters, each line cut to its first and last 8 KiB, and
+  the last 8 parse failures, each shown by its length, UTF-8 bytes, first and last 1 KiB.
+- Every spec takes `test` from `./protocol-capture` (or `./strict-page`, built on it); a
+  unit test fails any spec that takes it from `@playwright/test`.
+- `protocol-capture.spec.ts` is the firing control. A nested run with the capture declared
+  fails on purpose: on an assertion, on a message cut at 128 KiB, in a `beforeAll`, in an
+  `afterAll`, and by a worker exit. Each failure but the exit must leave its capture, the exit
+  must print its line, and a passing test must leave nothing. The same run undeclared must
+  leave no capture and print no armed line.
 
 ## Reuse is declared, never inferred from a socket
 

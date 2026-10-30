@@ -13,7 +13,7 @@
 //!   (not blob-stored: it is small, human/agent-readable text destined for a
 //!   graph node's own text predicate, not opaque binary content).
 //!
-//! Hostile input dies before the native parser: [`crate::gate`] screens raw
+//! Hostile input dies before the native parser: [`crate::gate()`] screens raw
 //! bytes in pure Rust and rejected bytes are never parsed, which is what keeps
 //! pdfium — the attack surface — from ever seeing an adversarial document. The
 //! native library itself is already bound and its process-global initialised

@@ -14,6 +14,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -705,6 +706,105 @@ def baked_rewrite_touches_only_exported_files():
             fail(f"{name}, which no dependant is told about, was rewritten")
 
 
+BIN_EXE_TEST = '''#[test]
+fn runs_the_bin() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_app")).output().expect("spawn the bin");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1");
+}
+'''
+
+
+def baked_bin_paths_rebuild_in_every_clone():
+    """A test that spawns its package's binary through `env!("CARGO_BIN_EXE_app")` runs in a lane
+    cloned from the seed: kept fresh, it holds the path of the dir the seed was built in, which the
+    swap renamed away, and fails to spawn."""
+    repo, root = make_case("bin-exe")
+    write(f"{repo}/app/tests/bin.rs", BIN_EXE_TEST)
+    git("add", "app", cwd=repo)
+    git("commit", "-qm", "test(x): spawn the bin", cwd=repo)
+    saved = lanes.STEPS
+    lanes.STEPS = {"workspace": [("tests", ["cargo", "test", "--locked", "--offline", "--no-run"])]}
+    try:
+        lanes.refresh(repo, ["workspace"], root)
+        seed = lanes.seed_path(root, "workspace")
+        baked = [line for d in stale_d_files(seed) for line in d[1]]
+        # The premise, on the seed itself: without it nothing below could tell a fix from no bug.
+        if not baked or any(os.path.exists(v) for v in baked):
+            return fail(f"control: the seed's test holds no dead CARGO_BIN_EXE path: {baked}")
+        lane, targets = new(repo, "bin-exe", ["workspace"], root, pnpm=False)
+        p = subprocess.run(["cargo", "test", "-v", "--locked", "--offline", "--test", "bin"],
+                           cwd=lane, env=lanes.cargo_env(targets["workspace"]),
+                           capture_output=True, text=True)
+        if p.returncode:
+            fail(f"a lane test spawning its bin failed in a clone: {(p.stdout + p.stderr)[-1200:]}")
+        if "Fresh cfg-if" not in p.stderr:
+            fail("a unit with no stale path was rebuilt, not kept Fresh")
+    finally:
+        lanes.STEPS = saved
+
+
+def stale_d_files(target):
+    """(path, CARGO_BIN_EXE values) of each `deps/*.d` in `target` naming an absolute bin path."""
+    found = []
+    deps = os.path.join(target, "debug", "deps")
+    for name in sorted(os.listdir(deps)):
+        if name.endswith(".d"):
+            with open(os.path.join(deps, name)) as fh:
+                values = [ln.split("=", 1)[1].strip() for ln in fh
+                          if ln.startswith("# env-dep:CARGO_BIN_EXE_") and "=/" in ln]
+            if values:
+                found.append((name, values))
+    return found
+
+
+def stale_env_units_drop_only_dead_paths():
+    """In a clone, a unit whose dep-info names an env value under the seed's old build dir, or
+    under any path that is gone, loses its fingerprint; a placeholder, a value in the clone, one in
+    the lane checkout and a live registry path keep theirs; a dep-info that does not decode is
+    dropped; a dep-info with no fingerprint of its own is refused."""
+    base = tempfile.mkdtemp(dir=BOX, prefix="stale-env-")
+    target, checkout = os.path.join(base, "lane"), os.path.join(base, "checkout")
+    old = os.path.join(base, "gone", "build-workspace-1")
+    live = os.path.join(base, "registry", "cfg-if")
+    os.makedirs(live)
+    os.makedirs(checkout)
+    # The old build dir's bin still exists here, so only the learned build dir can condemn it.
+    write(f"{old}/debug/app", "")
+    deps = os.path.join(target, "debug", "deps")
+    units = {
+        "bin-1111111111111111": f"CARGO_BIN_EXE_app={old}/debug/app",
+        "out-2222222222222222": f"OUT_DIR={old}/debug/build/x-0000000000000000/out",
+        "man-3333333333333333": f"CARGO_MANIFEST_DIR={base}/gone/src-1/app",
+        "holder-4444444444444444": "CARGO_BIN_EXE_app=placeholder:app",
+        "own-5555555555555555": f"CARGO_BIN_EXE_app={target}/debug/app",
+        "lane-6666666666666666": f"CARGO_MANIFEST_DIR={checkout}/app",
+        "reg-7777777777777777": f"CARGO_MANIFEST_DIR={live}",
+        "unset-8888888888888888": "HOME_NOT_SET",
+    }
+    for stem, env in units.items():
+        write(os.path.join(deps, stem + ".d"), f"{old}/debug/deps/{stem}.d: src/lib.rs\n\n"
+              f"src/lib.rs:\n\n# env-dep:{env}\n")
+        os.makedirs(os.path.join(target, "debug", ".fingerprint", "pkg-" + stem.split("-")[1]))
+    with open(os.path.join(deps, "bad-9999999999999999.d"), "wb") as fh:
+        fh.write(b"\xff\xfe not utf-8\n# env-dep:X=\xff\n")
+    os.makedirs(os.path.join(target, "debug", ".fingerprint", "pkg-9999999999999999"))
+    got, err = attempt(lambda: lanes.drop_stale_env_units(target, checkout))
+    if err:
+        return fail(f"drop_stale_env_units raised {err!r}")
+    left = sorted(n.split("-")[1] for n in os.listdir(os.path.join(target, "debug", ".fingerprint")))
+    want = sorted(s.split("-")[1] for s in ("holder-4444444444444444", "own-5555555555555555",
+                                            "lane-6666666666666666", "reg-7777777777777777",
+                                            "unset-8888888888888888"))
+    if left != want:
+        fail(f"fingerprints kept {left}, want {want}")
+    if got != (4, 9):
+        fail(f"drop_stale_env_units returned {got!r}, want (4 dropped, 9 units)")
+    write(os.path.join(deps, "lost-aaaaaaaaaaaaaaaa.d"), f"x: y\n# env-dep:OUT_DIR={old}/out\n")
+    _, err = attempt(lambda: lanes.drop_stale_env_units(target, checkout))
+    if not isinstance(err, lanes.LaneError):
+        fail("a dep-info with no fingerprint of its own passed quietly")
+
+
 def graph_sources(checkout):
     with open(lanegraph.graph_json(checkout)) as fh:
         return {n.get("source_file") or "" for n in json.load(fh)["nodes"]}
@@ -1051,7 +1151,7 @@ def sweep_keeps_seeds():
     lanes.refresh(repo, ["workspace"], root)
     env = dict(os.environ, **{reap.IDLE_VAR: "0"})
     rep = reap.sweep(root=root, repo=repo, env=env, now=4e9,
-                     lsof=lambda: "p1\nn/nowhere\n", registry=os.path.join(root, "nope.json"),
+                     lsof=lambda: "p1\nfcwd\nn/nowhere\n", registry=os.path.join(root, "nope.json"),
                      session_scratch=None)
     if any(p.endswith(lanes.SEEDS) for p, _, _ in rep["deleted"]) \
             or not os.path.isdir(lanes.seed_path(root, "workspace")):
@@ -1150,7 +1250,7 @@ def _foreign_lane_case(bage, home, root):
     if got != "3":
         fail(f"the foreign lane ran {got!r}, not origin/main's 3")
     rep = reap.sweep(root=root, repo=home, env=dict(os.environ, **{reap.IDLE_VAR: "0"}), now=4e9,
-                     lsof=lambda: "p1\nn/nowhere\n", registry=os.path.join(root, "nope.json"),
+                     lsof=lambda: "p1\nfcwd\nn/nowhere\n", registry=os.path.join(root, "nope.json"),
                      session_scratch=None)
     if not os.path.isdir(target) or any(x == target for x, _, _ in rep["deleted"]):
         fail("a sweep at idle 0 deleted a live foreign lane's build dir")
@@ -1258,6 +1358,9 @@ class FakeXcode:
         if argv[:3] == ["xcrun", "simctl", "boot"]:
             self.devices[argv[3]]["state"] = "Booted"
             return (0, "", "")
+        if argv[:3] == ["xcrun", "simctl", "bootstatus"]:
+            booted = self.devices.get(argv[3], {}).get("state") == "Booted"
+            return (0, "", "") if booted else (1, "", "not booting")
         if argv[:3] == ["xcrun", "simctl", "shutdown"]:
             if argv[3] in self.devices:
                 self.devices[argv[3]]["state"] = "Shutdown"
@@ -1560,13 +1663,112 @@ def sim_omitted_runtime_and_type_create_the_newest_pair():
         fail(f"omitted runtime and type created {made}, not one {want}")
 
 
+def sim_failed_mint_releases_only_its_keeper_and_device():
+    import devices
+    from unittest.mock import patch
+
+    lanetest.LIBRARY = os.path.join(BOX, "Library")
+
+    class FailedXcode(FakeXcode):
+        def __init__(self, dev, stage):
+            super().__init__(dev)
+            self.stage = stage
+
+        def __call__(self, argv):
+            if argv[:3] == ["xcrun", "simctl", self.stage]:
+                self.calls.append(list(argv))
+                return (1, "", f"injected {self.stage} failure")
+            return super().__call__(argv)
+
+    for stage in ("create", "boot", "bootstatus", "install", "launch", None):
+        dev, root = fake_xcode_root("simfailure")
+        fake = FailedXcode(dev, stage)
+        job = "failedmint"
+        existing_keeper = lanetest.spawn_keeper(job, 300, root)
+        fake.devices["EXISTING"] = {
+            "name": devices.sim_name(job, existing_keeper),
+            "udid": "EXISTING", "state": "Shutdown",
+        }
+        keepers = []
+        spawn = lanes.lanetest.spawn_keeper
+
+        def keeper(*args, **kwargs):
+            pid = spawn(*args, **kwargs)
+            keepers.append(pid)
+            return pid
+
+        try:
+            with patch.object(lanes.lanetest, "spawn_keeper", keeper):
+                try:
+                    run_sim(job, root, fake, show=False)
+                    if stage is not None:
+                        fail(f"{stage}: simulator failure returned success")
+                except (lanes.LaneError, devices.DeviceError) as err:
+                    if stage is None or f"injected {stage} failure" not in str(err):
+                        fail(f"{stage}: lost original failure: {err}")
+            if len(keepers) != 1:
+                fail(f"{stage}: expected one keeper, got {keepers}")
+            elif lanes.lanetest._alive(keepers[0]) != (stage is None):
+                fail(f"{stage}: keeper lifetime does not match mint success")
+            if not lanetest._alive(existing_keeper) or "EXISTING" not in fake.devices:
+                fail(f"{stage}: failure cleanup touched an earlier keeper or device")
+            made = {key: value for key, value in fake.devices.items() if key != "EXISTING"}
+            if bool(made) != (stage is None):
+                fail(f"{stage}: device lifetime does not match mint success: {made}")
+        finally:
+            lanes.lanetest.release(job, root, sim_runner=fake, lsof=lambda: "p1\nfcwd\nn/nowhere\n")
+
+
+def sim_failed_mint_reports_cleanup_failure_and_still_stops_keeper():
+    from unittest.mock import patch
+
+    lanetest.LIBRARY = os.path.join(BOX, "Library")
+    dev, root = fake_xcode_root("simcleanup")
+
+    class FailedDelete(FakeXcode):
+        def __call__(self, argv):
+            if argv[:3] in (["xcrun", "simctl", "install"],
+                            ["xcrun", "simctl", "delete"]):
+                self.calls.append(list(argv))
+                return (1, "", f"injected {argv[2]} failure")
+            return super().__call__(argv)
+
+    fake = FailedDelete(dev)
+    job = "cleanupfailed"
+    keepers = []
+    spawn = lanetest.spawn_keeper
+
+    def keeper(*args, **kwargs):
+        pid = spawn(*args, **kwargs)
+        keepers.append(pid)
+        return pid
+
+    try:
+        with patch.object(lanetest, "spawn_keeper", keeper):
+            try:
+                run_sim(job, root, fake, show=False)
+                fail("install and delete failures returned success")
+            except lanes.LaneError as err:
+                for text in ("injected install failure", "injected delete failure",
+                             "failed mint cleanup"):
+                    if text not in str(err):
+                        fail(f"cleanup failure lost {text!r}: {err}")
+        if len(keepers) != 1 or lanetest._alive(keepers[0]):
+            fail(f"delete failure left its keeper running: {keepers}")
+        if len(fake.devices) != 1:
+            fail("control: the failing delete did not leave its device")
+    finally:
+        cleanup = FakeXcode(dev, devices=list(fake.devices.values()))
+        lanetest.release(job, root, sim_runner=cleanup, lsof=lambda: "p1\nfcwd\nn/nowhere\n")
+
+
 def sim_boot_waits_for_the_one_machine_slot():
     """Two lane simulators booting at once took the load to ~700: a boot waits, bounded and
     reported, while another job holds the machine's one boot slot, and refuses when the wait runs
     out, having created nothing."""
     import lanetest
     lanetest.LIBRARY = os.path.join(BOX, "Library")
-    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
     dev, root = fake_xcode_root("simslot")
     fake = FakeXcode(dev)
     lock = os.path.join(root, lanes.SIM_BOOT_LOCK)
@@ -1608,11 +1810,13 @@ def sim_boot_waits_for_the_load_limit():
     it and boots once it drops, and refuses after a bounded wait while it stays over."""
     import lanetest
     lanetest.LIBRARY = os.path.join(BOX, "Library")
-    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
-    limit = lanes.sim_boot_load_limit()
-    if limit != lanes.LOAD_PER_CORE * (os.cpu_count() or 1):
-        fail(f"the boot limit {limit} is not {lanes.LOAD_PER_CORE} per core")
+    unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
     dev, root = fake_xcode_root("simload")
+    with lanes.queue_state(root) as state:
+        state["settings"]["load_limit"] = 108.0
+    limit = lanes.sim_boot_load_limit(root=root)
+    if limit != 108.0:
+        fail(f"the boot limit {limit} is not the declared queue limit 108")
     fake = FakeXcode(dev)
     high = lambda: (limit + 1.0, 0.0, 0.0)  # noqa: E731
     out = io.StringIO()
@@ -1655,7 +1859,7 @@ def sim_second_boot_for_a_job_is_refused_and_release_deletes_it():
     booted, and `release` deletes it, after which the job may boot again."""
     import lanetest
     lanetest.LIBRARY = os.path.join(BOX, "Library")
-    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
     dev, root = fake_xcode_root("simonce")
     fake = FakeXcode(dev)
     udid = run_sim("once", root, fake, show=False)[0]
@@ -1696,7 +1900,7 @@ def sim_viewer_is_opt_in_reused_and_closed():
     lanetest.LIBRARY = os.path.join(BOX, "Library")
     sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
     # Nothing under BOX is held open; a real host-wide lsof takes minutes under load.
-    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
     dev, root = fake_xcode_root("simshow")
     fake = FakeXcode(dev)
     try:
@@ -1770,7 +1974,7 @@ def app_launch_parks_its_window():
     given the app's own bundle id."""
     import lanetest
     lanetest.LIBRARY = os.path.join(BOX, "Library")
-    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
     sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
     _, root = fake_xcode_root("parks")
     conf = {"identifier": "app.hylla.test.parked"}
@@ -1845,7 +2049,7 @@ def watches_fail_when_the_screen_moves():
     import io
     import lanetest
     lanetest.LIBRARY = os.path.join(BOX, "Library")
-    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
     sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
     dev, root = fake_xcode_root("screen")
     lanetest.ensure("screen", root)
@@ -1921,7 +2125,7 @@ def app_relaunch_retires_the_earlier_owner_watch():
     before B's own watch is recorded, and B's app keeps running."""
     import lanetest
     lanetest.LIBRARY = os.path.join(BOX, "Library")
-    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
     sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
     _, root = fake_xcode_root("relaunch")
     conf = {"identifier": "app.hylla.test.relaunch"}
@@ -1958,7 +2162,7 @@ def app_launch_fails_when_the_owner_watch_does():
     launch said it succeeded. The launch now fails loudly, and the app it started is quit."""
     import lanetest
     lanetest.LIBRARY = os.path.join(BOX, "Library")
-    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
     sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
     _, root = fake_xcode_root("unarmed")
     conf = {"identifier": "app.hylla.test.unarmed"}
@@ -1993,7 +2197,7 @@ def app_launch_without_a_hook_starts_no_watcher():
     The race is made certain: the stand-in spawn records a watcher that has already exited."""
     import lanetest
     lanetest.LIBRARY = os.path.join(BOX, "Library")
-    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
     sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
     _, root = fake_xcode_root("nohook")
     conf = {"identifier": "app.hylla.test.nohook"}
@@ -2043,7 +2247,7 @@ def app_launch_gets_a_lane_home():
     dirs inside its test dir, opens on a folder there, and no caller can point one elsewhere."""
     import lanetest
     lanetest.LIBRARY = os.path.join(BOX, "Library")
-    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
     sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
     _, root = fake_xcode_root("lanehome")
     conf = {"identifier": "app.hylla.test.homed"}
@@ -2128,7 +2332,7 @@ def app_env_from_reaches_the_app_outside_argv():
     only NAME, when NAME is unset, not a variable name, the lane's own, or also given by --env."""
     import lanetest
     lanetest.LIBRARY = os.path.join(BOX, "Library")
-    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
     sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
     _, root = fake_xcode_root("envfrom")
     script = os.path.join(root, "probe")
@@ -2255,7 +2459,8 @@ def build_key(argv):
 
 
 def gate_cargo_commands(manifest):
-    """Every cargo argv in the gate recipe that builds `manifest`."""
+    """Every cargo argv in the gate recipe that builds `manifest`. A `cargo xtask` line that names
+    the manifest builds xtask, in the workspace's dir, which the workspace set's xtask step seeds."""
     import shlex
     out = []
     for line in gate_recipe().splitlines():
@@ -2263,7 +2468,7 @@ def gate_cargo_commands(manifest):
         if not line or line.startswith("#") or manifest not in line:
             continue
         words = shlex.split(line, comments=True)
-        if "cargo" in words:
+        if "cargo" in words and words[words.index("cargo") + 1:][:1] != ["xtask"]:
             out.append(words[words.index("cargo"):])
     return out
 
@@ -2888,6 +3093,72 @@ def after_merge_refreshes_a_stale_seed_then_reseeds():
         fail(f"after-merge did not reseed the moved lane: {got}")
 
 
+def constitution_install_answers_its_own_yes_where_a_document_is_declared():
+    """The Rust verb does the install; lanes.py only calls it, in the checkout's own build dir,
+    answering its yes (a lane is the agents' own), and only where the checkout declares one."""
+    from unittest.mock import patch
+    box = tempfile.mkdtemp(dir=BOX, prefix="consti-")
+    calls = []
+
+    def fake(argv, cwd, env=None, log=None, stdin=None):
+        calls.append((argv, cwd, (env or {}).get("CARGO_TARGET_DIR"), stdin))
+        return 0.0
+
+    with patch.object(lanes, "_run", fake):
+        lanes.install_constitution(box, "/t")
+        if calls:
+            fail(f"a checkout declaring no constitution was installed: {calls}")
+        write(f"{box}/constitutions/hylla.json", "{}")
+        lanes.install_constitution(box, "/t")
+    want = [(["cargo", "xtask", "constitution", "install", "--root", box], box, "/t", "yes\n")]
+    if calls != want:
+        fail(f"the install call was {calls}, not {want}")
+
+
+def new_and_after_merge_install_the_constitution():
+    """A minted lane is installed before anyone launches in it, and a merge into it installs
+    again, so the hook never finds an install older than the document."""
+    from unittest.mock import patch
+    repo, root = make_case("consti-wire")
+    lanes.refresh(repo, ["workspace"], root)
+    seen = []
+    with patch.object(lanes, "install_constitution", lambda c, t: seen.append((c, t))):
+        lane, targets = new(repo, "consti-wire", ["workspace"], root, pnpm=False)
+        lanes.after_merge(repo, lane, root)
+        lanes.after_merge(repo, repo, root)
+    want = [(lane, targets["workspace"])] * 2
+    if seen != want:
+        fail(f"new then after-merge installed {seen}, not {want} (main, owning no lane dir, never)")
+
+
+def a_merge_on_main_names_the_constitution_install():
+    """A merge into a checkout with no lane dir (main) builds nothing from the hook, so it says
+    the install may be stale and names the command; with no document it says nothing."""
+    import contextlib
+    import io
+    from unittest.mock import patch
+    repo, root = make_case("consti-main")
+    calls = []
+    for declared in (False, True):
+        if declared:
+            write(f"{repo}/{lanes.CONSTITUTION}", "{}\n")
+        out = io.StringIO()
+        with patch.object(lanes, "install_constitution", lambda c, t: calls.append(c)), \
+                contextlib.redirect_stdout(out):
+            lanes.after_merge(repo, repo, root)
+        lines = [ln for ln in out.getvalue().splitlines() if "constitution" in ln]
+        want = 1 if declared else 0
+        if len(lines) != want:
+            fail(f"after a merge on main (document declared: {declared}) the constitution lines "
+                 f"were {lines}, not {want}")
+        if declared and lines and not (
+                "may be stale" in lines[0]
+                and f"cargo xtask constitution install --root {repo}" in lines[0]):
+            fail(f"the line on main does not say it may be stale and name the command: {lines[0]}")
+    if calls:
+        fail(f"a merge on main built an install from the hook: {calls}")
+
+
 def a_refused_after_merge_is_finished_by_the_next_lane_command():
     """A merge that lands while cargo builds in the lane leaves the after-merge refused. The next
     `lanes.py` command on that lane finishes the owed reseed before it does its own work, and while
@@ -3483,6 +3754,32 @@ def shared_e2e_verb_builds_once_and_prints_the_bins():
         lanes.E2E_BINS, reap.REPO = saved
 
 
+def shared_app_verb_builds_once_and_prints_its_dir():
+    """`lanes.py shared-app [--base B]`: what the gate's tool-suites step runs before the suites,
+    so lanes_pair_test's shared tier has main's wdio desktop. It builds only when B moved or a
+    product is missing, and prints the shared dir; a second ask builds nothing."""
+    repo, root = make_case("sharedappverb")
+    make_desktop(repo)
+    saved = reap.REPO
+    reap.REPO = repo
+    try:
+        with cheap_desktop_seed(), fake_pnpm(os.path.join(BOX, f"pnpm-verb-{os.getpid()}.jsonl")):
+            lanes.refresh(repo, ["tauri"], root)
+            rc, out = cli(["shared-app"])
+            target = out.strip().splitlines()[-1] if out.strip() else ""
+            exe = os.path.join(target, "debug", lanes.SHARED_VARIANTS[True][0])
+            if rc != 0 or target != lanes.shared_app_dir(root) or not os.path.isfile(exe):
+                return fail(f"`shared-app` did not build and print the shared dir: {rc!r} {out!r}")
+            first = os.stat(exe).st_ino
+            rc, out = cli(["shared-app"])
+            if rc != 0 or os.stat(exe).st_ino != first:
+                fail(f"a second `shared-app` at the same main commit rebuilt: {rc!r} {out!r}")
+            if lanes.shared_app(repo, True, root, build=False)[0] != target:
+                fail("after `shared-app`, the shared tier's own read still finds it not built")
+    finally:
+        reap.REPO = saved
+
+
 def shared_bundle_carries_its_variants_daemon():
     """A bundle of the shared build carries the daemon program of its own variant, never cargo's
     one uplifted `debug/hylla-sessions`, which holds whichever variant built last."""
@@ -3501,6 +3798,36 @@ def shared_bundle_carries_its_variants_daemon():
                                  text=True).stdout.strip() for n in (wname, "hylla-sessions")}
         if ran != {wname: "wdio", "hylla-sessions": "daemon wdio"}:
             fail(f"the wdio bundle does not carry the wdio app and its own daemon: {ran}")
+
+
+def shared_realapp_refuses_malformed_inventory():
+    good = {"ignored": True, "filter-match": {"status": "matches"}}
+    bad_cases = [
+        {"ignored": True, "filter-match": {"status": "match"}},
+        {"ignored": "true", "filter-match": {"status": "matches"}},
+        {"ignored": True, "filter-match": {"status": "mismatch"}},
+    ]
+    saved = lanes.subprocess.run
+    try:
+        inventory = {"rust-suites": {"probe": {"testcases": {"only": good}}}}
+        lanes.subprocess.run = lambda *a, **kw: subprocess.CompletedProcess(
+            a, 0, json.dumps(inventory if "!(" not in a[0][-1] else {
+                "rust-suites": {"probe": {"testcases": {}}}}), "")
+        _, err = attempt(lambda: lanes.shared_realapp_filter(
+            ["cargo", "nextest", "run"], BOX, {}, "all()",
+            json.dumps([["only", "needs embedded origin"]]), io.StringIO()))
+        if not isinstance(err, lanes.LaneError):
+            fail("all selected tests skipped was accepted as a passing run")
+        for bad in bad_cases:
+            inventory = {"rust-suites": {"probe": {"testcases": {"good": good, "bad": bad}}}}
+            lanes.subprocess.run = lambda *a, **kw: subprocess.CompletedProcess(
+                a, 0, json.dumps(inventory), "")
+            _, err = attempt(lambda: lanes.shared_realapp_filter(
+                ["cargo", "nextest", "run"], BOX, {}, "all()", "[]", io.StringIO()))
+            if not isinstance(err, lanes.LaneError):
+                fail(f"malformed inventory was accepted: {bad}")
+    finally:
+        lanes.subprocess.run = saved
 
 
 PROBE_TEST = r'''use std::io::{Read, Write};
@@ -3525,6 +3852,12 @@ fn real_app_probe() {
         String::from_utf8_lossy(&ran.stdout).trim(), held, page.contains("lane-front-end"));
     std::fs::File::create(std::env::var("PROBE_OUT").unwrap()).unwrap()
         .write_all(facts.as_bytes()).unwrap();
+}
+
+#[test]
+#[ignore]
+fn real_app_embedded_probe() {
+    panic!("HTTP cannot prove the embedded origin");
 }
 '''
 
@@ -3576,6 +3909,31 @@ def gate_tiers_run_on_mains_prebuilt_binaries():
                 fail(f"the archived test did not run on the lane's checkout with main's wdio app, "
                      f"its daemon beside it, and the lane's front end: {facts} (want {want})")
             os.remove(probe)
+            with open(log_path, "w") as log:
+                rc = lanes.gate_tier(repo, lane, "real-app", root,
+                                     filter_expr="all()", out=log)
+            text = open(log_path).read()
+            if rc == 0 or "HTTP cannot prove the embedded origin" not in text:
+                fail(f"an undeclared test was silently excluded ({rc}):\n{text}")
+            report_path = os.path.join(BOX, "shared-embedded-skips.txt")
+            with open(log_path, "w") as log:
+                rc = lanes.gate_tier(repo, lane, "real-app", root,
+                                     filter_expr="all()", out=log, skip_report=report_path,
+                                     embedded_tests=json.dumps([
+                                         ["real_app_embedded_probe", "needs embedded origin"],
+                                         ["not_selected", "unmatched control"]]))
+            report = open(report_path).read()
+            if report != "SKIPPED hylla-app::real_app_probe::real_app_embedded_probe: needs embedded origin\n":
+                fail(f"skip report did not preserve exact identity and reason: {report!r}")
+            text = open(log_path).read()
+            if "WARNING embedded declaration matches no selected test: not_selected" not in text:
+                fail("an unmatched embedded declaration gave no warning")
+            if rc != 0 or "1 passed" not in text or \
+                    "SKIPPED hylla-app::real_app_probe::real_app_embedded_probe: needs embedded origin" not in text or \
+                    "2 selected = 1 run + 1 SKIPPED" not in text:
+                fail(f"shared routing lost a test or hid the embedded skip ({rc}):\n{text}")
+            if os.path.isfile(probe):
+                os.remove(probe)
             # The plain variant built since leaves its daemon in cargo's one uplifted
             # `debug/hylla-sessions`; the wdio app still runs beside the wdio variant's own.
             lanes.shared_app(repo, False, root)
@@ -3593,6 +3951,59 @@ def gate_tiers_run_on_mains_prebuilt_binaries():
             if rc != 0 or open(probe).read().strip() != "1":
                 fail(f"the prebuilt e2e tier did not run main's binary ({rc}): "
                      f"{open(log_path).read()[-800:]}")
+            # The recipe's load-flake runner takes pnpm's place: it must get the same prebuilt dir
+            # and start in the lane's app/, so a re-run alone sees the binaries the first run saw.
+            told = ("import os; open(os.environ['PROBE_OUT'], 'w').write("
+                    "os.environ['HYLLA_E2E_PREBUILT_DIR'] + '|' + os.getcwd() + '|' + "
+                    "str(os.path.isfile(os.path.join(os.environ['HYLLA_E2E_PREBUILT_DIR'], "
+                    "'app'))))")
+            with open(log_path, "w") as log:
+                rc = lanes.gate_tier(repo, lane, "e2e", root, out=log,
+                                     command=[sys.executable, "-I", "-c", told])
+            said = open(probe).read().split("|") if os.path.isfile(probe) else []
+            if rc != 0 or len(said) != 3 or not said[0].startswith(
+                    os.path.join(root, "hylla-prebuilt-run-")) or \
+                    os.path.realpath(said[1]) != os.path.realpath(os.path.join(lane, "app")) or \
+                    said[2] != "True":
+                fail(f"the e2e tier's command did not run in the lane's app/ on main's prebuilt "
+                     f"dir ({rc}): {said}")
+            # The real-app runner gets the filter, where the archive run's JUnit report lands, and
+            # the nextest command, which it runs itself on the same binaries.
+            told = ("import os, sys; open(os.environ['PROBE_OUT'], 'w').write("
+                    "'\\n'.join(sys.argv[1:]) + '\\n' + os.environ['HYLLA_REALAPP_BIN'] + '\\n' + "
+                    "os.getcwd())")
+            with open(log_path, "w") as log:
+                rc = lanes.gate_tier(repo, lane, "real-app", root, out=log,
+                                     filter_expr="test(real_app_probe)",
+                                     command=[sys.executable, "-I", "-c", told])
+            said = open(probe).read().splitlines() if os.path.isfile(probe) else []
+            if rc != 0 or len(said) < 8 or said[:2] != ["--filter", "test(real_app_probe)"] or \
+                    said[2] != "--junit" or said[4:7] != ["--", "cargo", "nextest"] or \
+                    "-E" in said or os.path.realpath(said[3]) != os.path.join(
+                        want, "target", "nextest", "gate-flakes", "junit.xml") \
+                    or not said[-2].startswith(os.path.join(root, "hylla-prebuilt-run-")) or \
+                    os.path.realpath(said[-1]) != want:
+                fail(f"the real-app runner was not handed the filter, the JUnit path and the "
+                     f"nextest command in the crate, on main's app ({rc}): {said}")
+            if os.path.isfile(probe):
+                os.remove(probe)
+            # The runner runs that command more than once, the first run then each re-run, on the
+            # one extracted archive: every run after the first must run its test too.
+            twice = ("import os, subprocess, sys; cmd = sys.argv[sys.argv.index('--') + 1:]; "
+                     "rcs = [subprocess.run(cmd + ['-E', 'test(real_app_probe)']).returncode "
+                     "for _ in range(2)]; "
+                     "open(os.environ['PROBE_OUT'] + '.rcs', 'w').write(repr(rcs))")
+            with open(log_path, "w") as log:
+                rc = lanes.gate_tier(repo, lane, "real-app", root, out=log,
+                                     filter_expr="test(real_app_probe)",
+                                     command=[sys.executable, "-I", "-c", twice])
+            rcs = open(probe + ".rcs").read() if os.path.isfile(probe + ".rcs") else "none"
+            if rc != 0 or rcs != "[0, 0]":
+                fail(f"a re-run on the shared archive did not run ({rc}, exits {rcs}):\n"
+                     f"{open(log_path).read()[-1500:]}")
+            for p in (probe, probe + ".rcs"):
+                if os.path.isfile(p):
+                    os.remove(p)
             if {s: sorted(os.walk(t)) for s, t in targets.items()} != before:
                 fail("a prebuilt tier wrote into the lane's own build dirs")
             if [p for p in os.listdir(root) if p.startswith("hylla-prebuilt-run-")]:
@@ -3683,11 +4094,14 @@ def queue_snapshot(root):
         return json.loads(json.dumps(state))
 
 
-def queue_process(root, job, code):
-    env = {**os.environ, reap.SCRATCH_VAR: root}
+def queue_process(root, job, code, gap=None, path=None):
+    """A `lanes.py run` of `code` as `job`; `gap` replaces ADMIT_GAP_S in that process only, and
+    `path` its PATH."""
+    env = {**os.environ, reap.SCRATCH_VAR: root, **({} if path is None else {"PATH": path})}
     # Synthetic jobs isolate admission; the registered-lane CLI proof is in queueguard_test.
     launcher = ("import sys; sys.path.insert(0, sys.argv[1]); import lanes; "
                 "lanes.queue_cwd=lambda job, **_: sys.argv[2]; "
+                + ("" if gap is None else f"lanes.ADMIT_GAP_S={gap!r}; ") +
                 "sys.exit(lanes.main(['run',sys.argv[3],'--',sys.executable,'-c',sys.argv[4]]))")
     return subprocess.Popen([sys.executable, "-B", "-c", launcher, TOOLS, root, job, code],
                             env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -3748,22 +4162,25 @@ def queue_waits_for_load_and_reports_timeout():
     ticks, notes = [0], []
     def sleep(_):
         ticks[0] += 1
+    # Admission reads load5: a load1 burst far over the limit admits, load5 at it waits.
     result = lanes.queued_run("load", [sys.executable, "-c", "raise SystemExit(7)"], root=root,
-                              load=lambda: (36 if ticks[0] < 2 else 35, 0, 0),
+                              load=lambda: (900, 36 if ticks[0] < 2 else 35, 0),
                               sleep=sleep, clock=lambda: ticks[0], out=notes.append)
     assert result == 7 and ticks[0] == 2, (result, ticks, notes)
-    assert any("queue place 1" in note and "load1 36.00" in note for note in notes), notes
+    assert any("queue place 1" in note and "load1 900.00, load5 36.00" in note
+               for note in notes), notes
     ticks[0] = 0
     with lanes.queue_state(root) as state:
         state["settings"]["wait_s"] = 1
     _, error = attempt(lambda: lanes.queued_run("timeout", ["never-start"], root=root,
-                       load=lambda: (40, 0, 0), sleep=sleep, clock=lambda: ticks[0],
+                       load=lambda: (0, 40, 0), sleep=sleep, clock=lambda: ticks[0],
                        out=lambda _: None))
     assert isinstance(error, lanes.LaneError) and "holders: none" in str(error), error
+    assert "load5 40.00" in str(error), error
     assert not queue_snapshot(root)["waiters"]
     ticks[0] = 0
     _, error = attempt(lambda: lanes.queued_run("late", [sys.executable, "-c", "exit(23)"],
-                       root=root, load=lambda: (40 if ticks[0] == 0 else 0, 0, 0),
+                       root=root, load=lambda: (0, 40 if ticks[0] == 0 else 0, 0),
                        sleep=lambda _: ticks.__setitem__(0, 2), clock=lambda: ticks[0],
                        out=lambda _: None))
     assert isinstance(error, lanes.LaneError), f"expired waiter was admitted: {error}"
@@ -3793,13 +4210,15 @@ def queue_uses_two_slots_and_recovers_killed_children_and_waiters():
             marker = os.path.join(root, job)
             code = (f"import os,time,pathlib; pathlib.Path({marker!r}).write_text(str(os.getpid())); "
                     "time.sleep(30)")
-            processes.append(queue_process(root, job, code))
+            # No admission gap: this case proves the slots and the recovery; the gap has its own
+            # cases in queueguard_test.
+            processes.append(queue_process(root, job, code, gap=0))
             queue_wait(lambda: os.path.exists(marker), job + " concurrent child")
             with open(marker) as fh:
                 children.append(int(fh.read()))
         assert len(queue_snapshot(root)["holders"]) == 2
         for job in ("dead-waiter", "next"):
-            processes.append(queue_process(root, job, "exit(0)"))
+            processes.append(queue_process(root, job, "exit(0)", gap=0))
             queue_wait(lambda: len(queue_snapshot(root)["waiters"]) == len(processes) - 2,
                        job + " queued")
         processes[2].kill()
@@ -3892,14 +4311,2002 @@ def queue_names_background_descendants():
     queue_wait(lambda: not queue_snapshot(root)["holders"], "background lease released")
 
 
-QUEUE_CASES = (queue_head_ticket_blocks_a_free_slot, queue_names_background_descendants,
+def build_dir_sleeper(root, job, suffix="-tauri", name="hylla-sessions"):
+    """A real executable inside `job`'s own build dir, where a lane's test daemon lives. Compiled:
+    macOS kills a COPY of a system binary on exec."""
+    exe = os.path.join(root, f"hylla-gate-lane-{job}{suffix}", "debug", name)
+    os.makedirs(os.path.dirname(exe), exist_ok=True)
+    if not os.path.exists(exe):
+        subprocess.run(["cc", "-x", "c", "-", "-o", exe], check=True, capture_output=True,
+                       text=True,
+                       input="#include <unistd.h>\nint main(void) { sleep(300); return 0; }\n")
+    return exe
+
+
+def detached(exe, marker):
+    """Python that starts `exe` detached as a sessions daemon is (its own session), keeping the
+    run's slot lease open as every inherited fd is, and writes its pid to `marker`."""
+    return ("import subprocess,pathlib; "
+            f"p=subprocess.Popen([{exe!r}], close_fds=False, start_new_session=True, "
+            "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+            f"pathlib.Path({marker!r}).write_text(str(p.pid))")
+
+
+def queue_run_ends_its_own_build_dir_leftovers():
+    """A test daemon a run started from the job's own build dir, still holding the run's slot
+    lease once the command exits, is ended by that run, and the slot is free. A leftover running
+    from anywhere else is named and kept, never signalled."""
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 1000000.0, "wait_s": 0.5}, out=lambda _: None)
+    ours = os.path.join(root, "ours")
+    theirs = os.path.join(root, "theirs")
+    code = (detached(build_dir_sleeper(root, "leftover"), ours) + "\n"
+            + detached(build_dir_sleeper(root, "other"), theirs))
+    process = queue_process(root, "leftover", code)
+    pids = []
+    try:
+        stdout, stderr = process.communicate(timeout=30)
+        assert process.returncode == 0, (stdout, stderr)
+        for marker in (ours, theirs):
+            with open(marker) as fh:
+                pids.append(int(fh.read()))
+        mine, other = pids
+        assert lanetest.identity(mine) is None, \
+            f"the run left its own build dir's daemon {mine} running: {stdout}"
+        assert f"pid {mine}" in stdout and "hylla-sessions" in stdout, stdout
+        assert lanetest.identity(other) is not None, \
+            "the run signalled a leftover running from another job's build dir"
+        assert f"pid {other}" in stdout and "kept" in stdout, stdout
+    finally:
+        for pid in pids:
+            if lanetest.identity(pid):
+                os.kill(pid, 9)
+        if process.poll() is None:
+            process.kill()
+            process.communicate(timeout=5)
+    queue_wait(lambda: not queue_snapshot(root)["holders"], "leftover lease released")
+
+
+def leased_daemon(root, slot, exe):
+    """`exe` started detached holding run slot `slot`'s lease, as a test daemon a run started
+    holds it after the run is gone. This process lets go of its own copy."""
+    lease = lanes.queue_slot(root, slot)
+    assert lease is not None, f"control: slot {slot} is already held"
+    try:
+        p = subprocess.Popen([exe], pass_fds=(lease.fileno(),), start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+    finally:
+        lease.close()
+    assert lanes.queue_slot(root, slot) is None, "control: the daemon does not hold the lease"
+    return p.pid
+
+
+def dead_run(root, job, slot):
+    """The queue entry of a run of `job` in `slot` whose wrapper and command have both ended,
+    with the command's record beside the slot's lock as a run writes it."""
+    ended = subprocess.Popen(["/usr/bin/true"])
+    ended.wait()
+    gone = ["Thu Jan  1 00:00:00 1970", "/usr/bin/true"]
+    token = f"dead-{slot}"
+    write(lanes.slot_command_path(root, slot),
+          json.dumps({"pid": ended.pid, "identity": gone, "token": token}))
+    return {"pid": ended.pid, "identity": gone, "job": job, "token": token, "slot": slot}
+
+
+def ignores_term(root, job, slot):
+    """A leftover in `job`'s build dir that ignores SIGTERM, holding slot `slot`'s lease."""
+    exe = os.path.join(root, f"hylla-gate-lane-{job}-tauri", "debug", "stubborn")
+    os.makedirs(os.path.dirname(exe), exist_ok=True)
+    subprocess.run(["cc", "-x", "c", "-", "-o", exe], check=True, capture_output=True, text=True,
+                   input="#include <signal.h>\n#include <unistd.h>\n"
+                         "int main(void) { signal(SIGTERM, SIG_IGN); sleep(300); return 0; }\n")
+    return leased_daemon(root, slot, exe)
+
+
+def a_stale_command_record_never_marks_a_live_run_gone():
+    """A command record left by an EARLIER run in the slot says nothing of the run holding it now:
+    an older runner writes none, and a wrapper can die before it writes its own. Only a record
+    carrying the holder's own token judges the run."""
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 2, "load_limit": 1000000.0}, out=lambda _: None)
+    earlier = dead_run(root, "stale", 0)
+    daemon = leased_daemon(root, 0, build_dir_sleeper(root, "stale"))
+    with lanes.queue_state(root) as state:
+        state["holders"] = [{**earlier, "token": "the-run-holding-it-now"}]
+    try:
+        lanes.end_dead_runs_leftovers("stale", root, lambda _: None)
+        assert lanetest.identity(daemon) is not None, \
+            "an earlier run's record made the run holding the slot now look gone"
+    finally:
+        if lanetest.identity(daemon):
+            os.kill(daemon, 9)
+
+
+class _SleepClock:
+    """`time` for lanetest, adding up how long it sleeps: the wait apart from the reads."""
+
+    def __init__(self):
+        self.slept = 0.0
+
+    def sleep(self, s):
+        self.slept += s
+        time.sleep(s)
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+class _SignalLog:
+    """`os` for lanetest that logs each signal it sends as ("term", pid), and passes every other
+    use, and the signal itself, through to the real `os`."""
+
+    def __init__(self, events):
+        self.events = events
+
+    def kill(self, pid, sig):
+        if sig:
+            self.events.append(("term", pid))
+        return os.kill(pid, sig)
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+
+class _EventClock(_SleepClock):
+    """`_SleepClock` that also logs each wait in `events`."""
+
+    def __init__(self, events):
+        super().__init__()
+        self.events = events
+
+    def sleep(self, s):
+        self.events.append(("sleep", s))
+        super().sleep(s)
+
+
+def grace_windows(events):
+    """How many waits began after a signal: one per grace the leftovers were given."""
+    return sum(1 for before, after in zip(events, events[1:])
+               if before[0] == "term" and after[0] == "sleep")
+
+
+def leftovers_share_one_grace():
+    """Every leftover a release ends is signalled first and waited for together, so the queue
+    lock is held about one grace, never one per leftover. Counted, never timed: how many waits
+    begin after a signal, whatever each `ps` and `lsof` read costs under the machine's load."""
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 2, "load_limit": 1000000.0}, out=lambda _: None)
+    stubborn = [ignores_term(root, "slow", 0), ignores_term(root, "slow", 1)]
+    with lanes.queue_state(root) as state:
+        state["holders"] = [dead_run(root, "slow", 0), dead_run(root, "slow", 1)]
+    grace, events = 1.0, []
+    saved = lanetest.TERM_GRACE_S, lanetest.time, lanetest.os
+    clock = _EventClock(events)
+    lanetest.TERM_GRACE_S, lanetest.time, lanetest.os = grace, clock, _SignalLog(events)
+    try:
+        began = time.monotonic()
+        report = lanes.end_dead_runs_leftovers("slow", root, lambda _: None)
+        took = time.monotonic() - began
+        print(f"MEASURE leftovers_share_one_grace: total {took:.2f}s, waiting {clock.slept:.2f}s, "
+              f"reads {took - clock.slept:.2f}s, os.getloadavg {os.getloadavg()[0]:.1f}")
+        assert len(report["failed"]) == 2, f"both leftovers were not tried: {report}"
+        terms = [pid for kind, pid in events if kind == "term"]
+        assert sorted(terms) == sorted(stubborn), f"not each leftover signalled once: {events}"
+        assert grace_windows(events) == 1, \
+            f"{grace_windows(events)} graces opened for two leftovers, not one: {events}"
+    finally:
+        lanetest.TERM_GRACE_S, lanetest.time, lanetest.os = saved
+        for pid in stubborn:
+            if lanetest.identity(pid):
+                os.kill(pid, 9)
+
+
+def the_bound_covers_every_run_slot_and_is_said_once():
+    """The pass's one bound is checked before each run slot it judges, an older name's slot
+    (`<job>-rel`) as much as the job's own: past it no run is read for whether it ended (each such
+    read costs up to two `identity` bounds), and the bound is said once, naming what it left."""
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 3, "load_limit": 1000000.0}, out=lambda _: None)
+    leases = [lanes.queue_slot(root, n) for n in range(3)]
+    with lanes.queue_state(root) as state:
+        state["holders"] = [dead_run(root, "bnd-rel", 0), dead_run(root, "bnd-rel", 1),
+                            dead_run(root, "bnd", 2)]
+    asked = []
+    saved = lanetest.LEFTOVER_PASS_S, lanes._run_gone
+    lanetest.LEFTOVER_PASS_S = 0.0
+    lanes._run_gone = lambda root, holder: asked.append(holder["slot"]) or saved[1](root, holder)
+    try:
+        report = lanes.end_dead_runs_leftovers("bnd", root, lambda _: None, orphans=True)
+    finally:
+        lanetest.LEFTOVER_PASS_S, lanes._run_gone = saved
+        for lease in leases:
+            lease.close()
+        with lanes.queue_state(root) as state:
+            state["holders"] = []
+    assert not asked, f"run slots {asked} were judged past the bound"
+    said = [f for f in report["failed"] if f[0] == "leftovers of bnd" and "bound" in f[1]]
+    assert len(said) == 1, f"the bound is said {len(said)} times, not once: {report}"
+    assert "slot" in str(said[0]), f"the bound does not say what it left: {said}"
+
+
+def a_ps_timeout_after_a_term_keeps_what_was_signalled():
+    """A `ps` that times out after one leftover is signalled never loses it: the signalled one is
+    waited for and said, the next is not signalled on a failed read and is said too, and the
+    pass returns its report rather than raising it away."""
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 2, "load_limit": 1000000.0}, out=lambda _: None)
+    pids = [leased_daemon(root, 0, build_dir_sleeper(root, "tto")),
+            leased_daemon(root, 1, build_dir_sleeper(root, "tto", name="hylla-app"))]
+    with lanes.queue_state(root) as state:
+        state["holders"] = [dead_run(root, "tto", 0), dead_run(root, "tto", 1)]
+    events = []
+    real = lanetest.identity
+
+    def once_after_a_term(pid):
+        if any(kind == "term" for kind, _ in events) and "timed out" not in events:
+            events.append("timed out")
+            raise lanetest.PsTimeout(f"fixture: ps of {pid} timed out")
+        return real(pid)
+
+    saved = lanetest.os, lanetest.identity
+    lanetest.os, lanetest.identity = _SignalLog(events), once_after_a_term
+    try:
+        report, error = attempt(lambda: lanes.end_dead_runs_leftovers("tto", root, lambda _: None))
+    finally:
+        lanetest.os, lanetest.identity = saved
+        for pid in pids:
+            if real(pid):
+                os.kill(pid, 9)
+    assert error is None, f"the pass raised and lost its report: {error!r} {events}"
+    named = str(report["killed"]) + str(report["failed"])
+    for pid in pids:
+        assert f"pid {pid}" in named, f"pid {pid} is neither ended nor failed: {report} {events}"
+
+
+def stuck_ps(reads, stuck=(7, 8, 9)):
+    """`identity` whose `ps` times out on every pid in `stuck`, logging each in `reads`."""
+    real = lanetest.identity
+
+    def identity(pid):
+        if pid in stuck:
+            reads.append(pid)
+            raise lanetest.PsTimeout(f"fixture: ps of {pid} timed out")
+        return real(pid)
+    return identity
+
+
+def a_prune_reads_no_waiter_after_a_ps_timeout():
+    """A waiter `ps` cannot read keeps its place for a look, and one prune under the queue's lock
+    reads no waiter after a timeout: it costs one `identity` bound, not one per waiter."""
+    root = queue_root()
+    state = {"holders": [], "waiters": [
+        {"pid": n, "identity": ["s", "e"], "job": "stuck", "token": f"t{n}"} for n in (7, 8, 9)]}
+    reads, real = [], lanetest.identity
+    lanetest.identity = stuck_ps(reads)
+    try:
+        lanes.queue_prune(state, root)
+    finally:
+        lanetest.identity = real
+    assert len(state["waiters"]) == 3, f"a waiter ps could not read lost its place: {state}"
+    assert len(reads) == 1, f"one prune read {len(reads)} waiters after a ps timed out"
+
+
+def slow_ps_looks_never_end_the_wait():
+    """Slow `ps` looks at another waiter never end a waiting run, even with no deadline: each look
+    is said loud, with its count, and the run is admitted once `ps` answers. Under load, ending
+    the wait would turn slowness into failed runs."""
+    root = queue_root()
+    slow_reads = 6
+    reads, real = [], lanetest.identity
+
+    def identity(pid):
+        if pid == 7:
+            reads.append(pid)
+            if len(reads) <= slow_reads:
+                raise lanetest.PsTimeout(f"fixture: ps of {pid} timed out")
+            return ("another start", "another program")
+        return real(pid)
+
+    lanetest.identity = identity
+    try:
+        lanes.show_queue(root, {"wait_s": None, "load_limit": 1000000.0}, out=lambda _: None)
+        with lanes.queue_state(root) as queue:
+            queue["waiters"].append({"pid": 7, "identity": ["s", "e"], "job": "stuck",
+                                     "token": "priority-v1:stuck"})
+        notes, polls = [], []
+
+        def bounded(s):
+            polls.append(s)
+            if len(polls) > 200:
+                raise AssertionError(f"still waiting after {len(polls)} polls")
+
+        code, error = attempt(lambda: lanes.queued_run(
+            "behind", [sys.executable, "-c", "pass"], root=root, load=lambda: (0, 0, 0),
+            sleep=bounded, out=notes.append, environ={"PATH": os.environ["PATH"]}))
+    finally:
+        lanetest.identity = real
+        with lanes.queue_state(root) as queue:
+            queue["waiters"] = []
+    assert error is None and code == 0, \
+        f"slow ps looks ended the wait: {error!r} after {len(polls)} polls; {notes[-3:]}"
+    said = [n for n in notes if "ps timed out" in n]
+    for look in range(1, slow_reads):
+        assert any(f"slow look {look} " in n for n in said), \
+            f"slow look {look} is not said with its count: {said}"
+
+
+def waiting_run_with(root, job, identity, command=None, out=None):
+    """(exit, error, polls, notes) of a queued run of `command` while `identity` stands in for
+    `ps`; the queue is emptied after, whatever the run did."""
+    notes = [] if out is None else out
+    polls, real = [], lanetest.identity
+
+    def bounded(s):
+        polls.append(s)
+        if len(polls) > 200:
+            raise AssertionError(f"still waiting after {len(polls)} polls")
+
+    lanetest.identity = identity
+    try:
+        try:
+            code, error = attempt(lambda: lanes.queued_run(
+                job, command or [sys.executable, "-c", "pass"], root=root,
+                load=lambda: (0, 0, 0), sleep=bounded, out=notes.append,
+                environ={"PATH": os.environ["PATH"]}))
+        except BaseException as e:  # noqa: BLE001 - a raw raise past attempt is what is judged
+            code, error = None, e
+    finally:
+        lanetest.identity = real
+        with lanes.queue_state(root) as queue:
+            queue["waiters"] = []
+    return code, error, polls, notes
+
+
+def a_slow_ps_on_the_runs_own_pid_is_a_slow_look():
+    """The run is the only waiter, so its own pid is read first on every look. A `ps` that times
+    out on it is load, not a defect: each such look is said with its count, and the run keeps
+    waiting until `ps` answers, then is admitted."""
+    root = queue_root()
+    lanes.show_queue(root, {"wait_s": None, "load_limit": 1000000.0}, out=lambda _: None)
+    me, calls, real = os.getpid(), [], lanetest.identity
+
+    def identity(pid):
+        if pid == me:
+            calls.append(pid)
+            if 2 <= len(calls) <= 4:
+                raise lanetest.PsTimeout(f"fixture: ps of {pid} timed out")
+        return real(pid)
+
+    code, error, polls, notes = waiting_run_with(root, "headslow", identity)
+    assert error is None and code == 0, \
+        f"a slow ps on the run's own pid ended the run: {error!r} after {len(polls)} polls"
+    said = [n for n in notes if "ps timed out" in n]
+    for look in (1, 2, 3):
+        assert any(f"slow look {look} " in n and f"own pid {me}" in n for n in said), \
+            f"slow look {look} on the run's own pid is not said with its count: {said}"
+
+
+def a_run_whose_own_pid_reads_gone_fails_naming_it():
+    """A run is alive, so `ps` answering that its own pid is no process, or another process,
+    is a defect no later look answers: the run fails loud at once with a LaneError naming its
+    pid, never a bare StopIteration, and looks no more."""
+    me = os.getpid()
+    for how, answer in (("absent", None), ("changed", ("another start", "another program"))):
+        root = queue_root()
+        lanes.show_queue(root, {"wait_s": None, "load_limit": 1000000.0}, out=lambda _: None)
+        calls, real = [], lanetest.identity
+
+        def identity(pid, answer=answer, calls=calls, real=real):
+            if pid == me:
+                calls.append(pid)
+                if len(calls) >= 2:
+                    return answer
+            return real(pid)
+
+        code, error, polls, _ = waiting_run_with(root, "vanish", identity)
+        assert isinstance(error, lanes.LaneError) and str(me) in str(error), \
+            f"own pid read {how}: not a LaneError naming pid {me}: " \
+            f"{type(error).__name__}: {error!r} (exit {code})"
+        assert not polls, f"own pid read {how}: the run looked again {len(polls)} times"
+
+
+class EnoughLooks(Exception):
+    """Raised by a bounded sleep: the case has seen the looks it needs."""
+
+
+def a_run_that_outranks_an_unreadable_waiter_is_admitted():
+    """Under a priority policy, a waiter `ps` can never read (pid 7, priority 0) queued first
+    keeps its place, but it never holds back a run that outranks it (priority 10). Control: a run
+    it is not outranked by waits behind it, and the slow-look line names pid 7, never the run's
+    own pid, which `ps` read."""
+    me = os.getpid()
+
+    def stuck_first(priority):
+        root = queue_root()
+        lanes.show_queue(root, {"wait_s": None, "load_limit": 1000000.0}, out=lambda _: None)
+        if priority is not None:
+            lanes.queue_priority("outranks", priority, root, out=lambda _: None)
+        with lanes.queue_state(root) as queue:
+            queue["waiters"].append({"pid": 7, "identity": ["s", "e"], "job": "stuck",
+                                     "token": "priority-v1:stuck"})
+        return root
+
+    reads = []
+    code, error, polls, notes = waiting_run_with(stuck_first(10), "outranks", stuck_ps(reads))
+    assert reads, "control: ps of the stuck waiter was never asked"
+    assert error is None and code == 0, \
+        f"a run that outranks a waiter ps cannot read was not admitted: {error!r} after " \
+        f"{len(polls)} polls; {[n for n in notes if 'ps timed out' in n][-1:]}"
+    root, notes, polls, real = stuck_first(None), [], [], lanetest.identity
+
+    def three(s):
+        polls.append(s)
+        if len(polls) >= 3:
+            raise EnoughLooks()
+
+    lanetest.identity = stuck_ps([])
+    try:
+        code, error = attempt(lambda: lanes.queued_run(
+            "behind", [sys.executable, "-c", "pass"], root=root, load=lambda: (0, 0, 0),
+            sleep=three, out=notes.append, environ={"PATH": os.environ["PATH"]}))
+    finally:
+        lanetest.identity = real
+        with lanes.queue_state(root) as queue:
+            queue["waiters"] = []
+    said = [n for n in notes if "ps timed out" in n]
+    assert isinstance(error, EnoughLooks), \
+        f"control: a run the stuck waiter is ahead of did not wait behind it: {code} {error!r}"
+    assert said and all("pid 7" in n for n in said), \
+        f"the slow-look line does not name the waiter ps could not read, pid 7: {said}"
+    assert not any(f"own pid {me}" in n for n in said), \
+        f"the slow-look line says the run's own pid is unread, though ps read it: {said}"
+
+
+def a_slow_ps_at_the_command_record_keeps_the_runs_exit():
+    """Once admitted, the run reads its command's pid to record it for a later release. A `ps`
+    that times out there must not fail the run while its command runs on holding the slot: the
+    run waits for the command, returns and records its exit, and the slot is free after."""
+    root = queue_root()
+    lanes.show_queue(root, {"wait_s": None, "load_limit": 1000000.0}, out=lambda _: None)
+    me, admitted, hit, real = os.getpid(), [], [], lanetest.identity
+
+    class Notes(list):
+        def append(self, line):
+            if "admitted" in line:
+                admitted.append(line)
+            list.append(self, line)
+
+    def identity(pid):
+        if admitted and not hit and pid != me:
+            hit.append(pid)
+            raise lanetest.PsTimeout(f"fixture: ps of {pid} timed out")
+        return real(pid)
+
+    code, error, _, notes = waiting_run_with(
+        root, "record", identity, command=[sys.executable, "-c",
+                                           "import time; time.sleep(0.5); raise SystemExit(3)"],
+        out=Notes())
+    child = hit[0] if hit else None
+    running = child is not None and lanetest.identity(child) is not None
+    if child is not None:
+        # The command is this case's own child: wait for its sleep to end, never signal it.
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                if os.waitpid(child, os.WNOHANG)[0]:
+                    break
+            except ChildProcessError:
+                break
+            time.sleep(0.05)
+    assert hit, f"control: no ps read of the command's pid was made slow: {notes}"
+    assert error is None and code == 3, \
+        f"one slow ps at the command record failed the run: {type(error).__name__}: " \
+        f"{error!r}; its command {child} still running then: {running}"
+    with lanes.queue_history(root) as history:
+        rows = [r for r in history["rows"] if r["job"] == "record"]
+    assert rows and rows[-1]["exit"] == 3, f"the run's exit is not recorded: {rows}"
+    assert not queue_snapshot(root)["holders"], f"the slot is still held: {queue_snapshot(root)}"
+    assert any("record" in n and str(child) in n for n in notes), \
+        f"the unrecorded command pid is not said: {notes}"
+
+
+def slots_change_is_saved_before_anything_is_printed():
+    """A settings change is saved before the queue prints a line, so a reader that closes stdout
+    early (`| head`) can never lose it while the screen showed the new value."""
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 1000000.0}, out=lambda _: None)
+    leases = held_by(root, 1)
+    try:
+        printed = []
+
+        def closed(line):
+            if printed:
+                raise BrokenPipeError(32, "Broken pipe")
+            printed.append(line)
+
+        _, error = attempt(lambda: lanes.show_queue(root, {"slots": 3}, out=closed))
+        with open(os.path.join(root, lanes.QUEUE_STATE)) as fh:
+            saved = json.load(fh)["settings"]["slots"]
+        assert saved == 3, \
+            f"a closed stdout lost the slots change: saved {saved}, printed {printed}, {error!r}"
+        # The real command, its stdout a pipe nobody reads.
+        reader, writer = os.pipe()
+        os.close(reader)
+        try:
+            ran = subprocess.run([sys.executable, "-B", os.path.join(TOOLS, "lanes.py"), "queue",
+                                  "--slots", "4"], env={**os.environ, reap.SCRATCH_VAR: root},
+                                 stdout=writer, stderr=subprocess.PIPE, text=True, timeout=120)
+        finally:
+            os.close(writer)
+        with open(os.path.join(root, lanes.QUEUE_STATE)) as fh:
+            saved = json.load(fh)["settings"]["slots"]
+        assert saved == 4, \
+            f"`queue --slots 4` with a closed stdout saved {saved} (exit {ran.returncode}): " \
+            f"{ran.stderr[-400:]}"
+    finally:
+        for lease in leases:
+            lease.close()
+        with lanes.queue_state(root) as state:
+            state["holders"] = []
+
+
+def slots_change_is_saved_when_the_holder_lookup_fails():
+    """A settings change is saved whatever the holder lookup does: `lsof` failing while the queue
+    lists a holder is said loudly, and the saved state still holds the new value."""
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 1000000.0}, out=lambda _: None)
+    leases = held_by(root, 1)
+    real = lanetest.LSOF
+    printed = []
+    lanetest.LSOF = "/nonexistent/lsof"
+    try:
+        _, error = attempt(lambda: lanes.show_queue(root, {"slots": 4}, out=printed.append))
+    finally:
+        lanetest.LSOF = real
+        for lease in leases:
+            lease.close()
+    with open(os.path.join(root, lanes.QUEUE_STATE)) as fh:
+        saved = json.load(fh)["settings"]["slots"]
+    with lanes.queue_state(root) as state:
+        state["holders"] = []
+    assert saved == 4, f"a failed holder lookup lost the slots change: saved {saved}, {error!r}"
+    assert isinstance(error, lanes.LaneError) and \
+        "cannot identify run queue slot holders" in str(error), \
+        f"a failed holder lookup was not said loudly: {error!r}, printed {printed}"
+    assert any('"slots": 4' in line for line in printed), \
+        f"the saved settings were not printed beside the failure: {printed}"
+
+
+def every_queue_line_prints_before_a_failed_lookup_is_raised():
+    """With two holders and a waiter, a holder lookup that fails is said on its own line ("pids
+    unknown: <error>"), every later holder and waiter line is still printed, and only then is the
+    failure raised, so the reader sees the whole queue beside the error."""
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 2, "load_limit": 1000000.0}, out=lambda _: None)
+    leases = held_by(root, 2)
+    with lanes.queue_state(root) as state:
+        state["waiters"].append({"pid": os.getpid(), "identity": list(lanetest.identity(os.getpid())),
+                                 "job": "waits", "token": "priority-v1:waits"})
+    real, printed = lanetest.LSOF, []
+    lanetest.LSOF = os.path.join(BOX, "no-such-lsof-lines")
+    try:
+        _, error = attempt(lambda: lanes.show_queue(root, None, out=printed.append))
+    finally:
+        lanetest.LSOF = real
+        for lease in leases:
+            lease.close()
+        with lanes.queue_state(root) as state:
+            state["holders"], state["waiters"] = [], []
+    assert isinstance(error, lanes.LaneError) and \
+        "cannot identify run queue slot holders" in str(error), \
+        f"a failed holder lookup was not raised: {error!r}, printed {printed}"
+    for slot in (0, 1):
+        assert any(line.startswith(f"holders {slot + 1}: job held-{slot} slot {slot} pids unknown: "
+                                   "cannot identify run queue slot holders") for line in printed), \
+            f"holder {slot}'s failed lookup is not said on its line: {printed}"
+    assert printed and printed[-1] == "waiters 1: job waits pid " + str(os.getpid()), \
+        f"the lines after the failed lookup were not all printed before the raise: {printed}"
+
+
+LSOF_FAKES = {
+    # (script, what the holder line must say)
+    "garbage": ("printf 'abc\\n-5\\n\\001\\n12x\\n \\n'\nexit 0\n", "not a pid list"),
+    "zero": ("echo 0\nexit 0\n", "not a pid list"),
+    "negative": ("echo -5\nexit 0\n", "not a pid list"),
+    "pid-plus-garbage": ("echo 4242\necho junk\nexit 0\n", "not a pid list"),
+    "exit1-stderr": ("echo 'lsof: WARNING odd' >&2\nexit 1\n", "exit 1: lsof: WARNING odd"),
+    "empty-exit0": ("exit 0\n", "exited 0 but listed nothing"),
+    "empty-exit0-stderr": ("echo 'lsof: odd' >&2\nexit 0\n", "exited 0 but listed nothing"),
+    "empty-with-error": ("echo 'lsof: cannot stat' >&2\nexit 2\n", "exit 2: lsof: cannot stat"),
+    "not-utf8": ("printf '4242\\377\\n'\nexit 0\n", "not UTF-8"),
+    # `-t` prints one pid a line, each ending in "\n", and nothing else: a pid list is split at
+    # "\n" alone (`lanetest.lsof_lines`), never at U+2028, a space or a tab.
+    "u2028-between": ("printf '4242\\342\\200\\25017\\n'\nexit 0\n", "not a pid list"),
+    "two-on-a-line": ("echo '4242 17'\nexit 0\n", "not a pid list"),
+    "no-final-newline": ("printf 4242\nexit 0\n", "not a pid list"),
+    # `-t` ends each line with "\n" alone, so a raw CR is never lsof's: read as a line end,
+    # "4242<CR>17" would be two holders and "4242<CR><LF>" a pid list.
+    "cr-between": ("printf '4242\\r17\\n'\nexit 0\n", "not a pid list"),
+    "crlf": ("printf '4242\\r\\n'\nexit 0\n", "not a pid list"),
+}
+
+
+def a_garbled_lsof_answer_says_the_read_failed():
+    """`lsof` that prints garbage, exits 1 with a message, or exits 0 listing nothing has not
+    said who holds a slot: the holder line says the read failed, naming lsof, never "lease
+    ended", and the failure is raised. The orphan pass's reader of the same lock
+    (`lanetest.lease_holders`) raises on each one too, never "no holder", so the two readers
+    agree. Controls: lsof's own "nothing listed" (exit 1, no stderr) is "lease ended" and no
+    holder; the real lsof names the holder's pid to both."""
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 1000000.0}, out=lambda _: None)
+    real = lanetest.LSOF
+    lock = os.path.join(root, ".hylla-run-slot-0.lock")
+
+    def leased(lsof):
+        leases = held_by(root, 1)
+        lanetest.LSOF = lsof
+        try:
+            return attempt(lambda: lanetest.lease_holders(lock))
+        finally:
+            lanetest.LSOF = real
+            for lease in leases:
+                lease.close()
+            with lanes.queue_state(root) as state:
+                state["holders"] = []
+
+    def shown(lsof):
+        leases = held_by(root, 1)
+        printed = []
+        lanetest.LSOF = lsof
+        try:
+            _, error = attempt(lambda: lanes.show_queue(root, None, out=printed.append))
+        finally:
+            lanetest.LSOF = real
+            for lease in leases:
+                lease.close()
+            with lanes.queue_state(root) as state:
+                state["holders"] = []
+        return [line for line in printed if line.startswith("holders ")], error
+
+    def fake(name, body):
+        path = os.path.join(BOX, f"fake-lsof-{name}")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\n" + body)
+        os.chmod(path, 0o755)
+        return path
+
+    for name, (body, says) in LSOF_FAKES.items():
+        path = fake(name, body)
+        lines, error = shown(path)
+        assert len(lines) == 1 and "pids unknown" in lines[0] and path in lines[0] \
+            and says in lines[0], f"lsof {name}: the holder line does not say the read failed: {lines}"
+        assert "lease ended" not in lines[0], f"lsof {name}: a live holder's lease said ended: {lines}"
+        assert isinstance(error, lanes.LaneError) and path in str(error), \
+            f"lsof {name}: the failed read was not raised naming lsof: {error!r}"
+        pids, error = leased(path)
+        assert isinstance(error, lanetest.LaneTestError) and path in str(error) \
+            and says in str(error), \
+            f"lsof {name}: lease_holders did not raise naming lsof and {says!r}: {pids} {error!r}"
+    nothing = fake("nothing", "exit 1\n")
+    lines, error = shown(nothing)
+    assert error is None and lines and lines[0].endswith("pids none (lease ended during inspection)"), \
+        f"control: lsof's own 'nothing listed' is not 'lease ended': {lines} {error!r}"
+    pids, error = leased(nothing)
+    assert error is None and pids == [], \
+        f"control: lsof's own 'nothing listed' is not 'no holder' to lease_holders: {pids} {error!r}"
+    lines, error = shown(real)
+    assert error is None and lines and lines[0].endswith(f"pids {os.getpid()}"), \
+        f"control: the real lsof does not name the holder's pid {os.getpid()}: {lines} {error!r}"
+    pids, error = leased(real)
+    assert error is None and pids == [os.getpid()], \
+        f"control: the real lsof does not name holder {os.getpid()} to lease_holders: {pids} {error!r}"
+
+
+def a_failed_holder_lookup_never_ends_a_wait():
+    """A run waiting behind a held slot while `lsof` answers garbage keeps waiting, and its wait
+    line says the read failed ("pids unknown", naming lsof), never "lease ended": a waiting run
+    only reports its holders."""
+    root = queue_root()
+    lanes.show_queue(root, {"wait_s": None, "slots": 1, "load_limit": 1000000.0},
+                     out=lambda _: None)
+    lsof = os.path.join(BOX, "fake-lsof-wait-garbage")
+    with open(lsof, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\nprintf 'abc\\n'\nexit 0\n")
+    os.chmod(lsof, 0o755)
+
+    class Waited(Exception):
+        pass
+
+    polls, notes = [], []
+
+    def sleep(_):
+        polls.append(1)
+        if len(polls) >= 3:
+            raise Waited()
+
+    leases = held_by(root, 1)
+    real = lanetest.LSOF
+    lanetest.LSOF = lsof
+    try:
+        code, error = attempt(lambda: lanes.queued_run(
+            "waitsgarbage", [sys.executable, "-c", "pass"], root=root, load=lambda: (0, 0, 0),
+            sleep=sleep, out=notes.append, environ={"PATH": os.environ["PATH"]}))
+    finally:
+        lanetest.LSOF = real
+        for lease in leases:
+            lease.close()
+        with lanes.queue_state(root) as state:
+            state["holders"], state["waiters"] = [], []
+    assert isinstance(error, Waited) and len(polls) >= 3, \
+        f"a failed holder lookup ended the wait: {code} {error!r} after {len(polls)} poll(s)"
+    lines = [n for n in notes if "holders:" in n]
+    assert lines and all("pids unknown" in n and lsof in n and "not a pid list" in n
+                         for n in lines), f"the wait line does not say the read failed: {lines}"
+    assert not any("lease ended" in n for n in lines), f"a live holder said ended: {lines}"
+
+
+def lsof_stand_in(name, body):
+    path = os.path.join(BOX, f"fake-lsof-{name}")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\n" + body)
+    os.chmod(path, 0o755)
+    return path
+
+
+def with_lsof(lsof, fn):
+    real = lanetest.LSOF
+    lanetest.LSOF = lsof
+    try:
+        return attempt(fn)
+    finally:
+        lanetest.LSOF = real
+
+
+def the_port_listener_takes_only_lsofs_pid_list():
+    """`port_listener` reads lsof's `-t` answer by the shared rule (`lanetest.lsof_pids`): each
+    garbled or failed answer is refused naming lsof and why, never taken for a pid or for "no
+    listener". Controls: lsof's own "nothing listed" is "no process listens"; the real lsof names
+    this process listening on a port it opened."""
+    import socket  # noqa: PLC0415 - only this case listens
+    for name, (body, says) in LSOF_FAKES.items():
+        lsof = lsof_stand_in(f"port-{name}", body)
+        pid, error = with_lsof(lsof, lambda: lanes.port_listener(1))
+        assert isinstance(error, lanes.DeclareRefused) and lsof in str(error) \
+            and says in str(error), \
+            f"port listener {name}: read {pid}, want a refusal naming lsof and {says!r}: {error!r}"
+    nothing = lsof_stand_in("port-nothing", "exit 1\n")
+    pid, error = with_lsof(nothing, lambda: lanes.port_listener(1))
+    assert isinstance(error, lanes.DeclareRefused) and "no process listens" in str(error), \
+        f"control: lsof's own 'nothing listed' is not 'no process listens': {pid} {error!r}"
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        port = sock.getsockname()[1]
+        pid, error = with_lsof(lanetest.LSOF, lambda: lanes.port_listener(port))
+    assert error is None and pid == os.getpid(), \
+        f"control: the real lsof does not name this process on port {port}: {pid} {error!r}"
+
+
+# `held_settings(4242)` on each `lsof -a -p 4242 -Ffn` answer: (script, what the refusal must say).
+SETTINGS_FAKES = {
+    "garbage": ("printf 'abc\\n'\nexit 0\n", "not an -Ffn record of pid 4242"),
+    "t-style-pid": ("echo 4242\nexit 0\n", "not an -Ffn record of pid 4242"),
+    "other-pid-record": ("printf 'p17\\nf3\\nn/x/settings.db\\n'\nexit 0\n",
+                         "not an -Ffn record of pid 4242"),
+    "garbage-inside": ("printf 'p4242\\nf3\\njunk\\nn/x/settings.db\\n'\nexit 0\n",
+                       "not an -Ffn record of pid 4242"),
+    "exit1-stderr": ("echo 'lsof: odd' >&2\nexit 1\n", "exit 1: lsof: odd"),
+    "exit1-stderr-listed": ("printf 'p4242\\nf3\\nn/x/settings.db\\n'\necho 'lsof: odd' >&2\n"
+                            "exit 1\n", "exit 1: lsof: odd"),
+    "empty-exit0": ("exit 0\n", "exited 0 but listed nothing"),
+    "empty-with-error": ("echo 'lsof: cannot stat' >&2\nexit 2\n", "exit 2: lsof: cannot stat"),
+    "not-utf8": ("printf 'p4242\\nf3\\nn/x/settings.db\\377\\n'\nexit 0\n", "not UTF-8"),
+    "no-final-newline": ("printf 'p4242\\nf3\\nn/x/settings.db'\nexit 0\n",
+                         "not an -Ffn record of pid 4242"),
+    "crlf": ("printf 'p4242\\r\\nf3\\r\\nn/x/settings.db\\r\\n'\nexit 0\n",
+             "not an -Ffn record of pid 4242"),
+}
+
+
+def held_settings_takes_only_lsofs_record_of_the_pid():
+    """`held_settings` reads lsof's answer by the shared rule (`lanetest.lsof_failure`, then
+    `lanetest.fn_record_failure`): a failed exit, garbage, or another pid's record is refused
+    naming lsof, never read as "holds no settings.db" or as a path. Controls: lsof's own "nothing
+    listed" holds none; a well-formed record names its settings.db; the real lsof names a
+    settings.db this process holds open."""
+    for name, (body, says) in SETTINGS_FAKES.items():
+        lsof = lsof_stand_in(f"settings-{name}", body)
+        held, error = with_lsof(lsof, lambda: lanes.held_settings(4242))
+        assert isinstance(error, lanes.DeclareRefused) and lsof in str(error) \
+            and says in str(error), \
+            f"held settings {name}: read {held}, want a refusal naming lsof and {says!r}: {error!r}"
+    nothing = lsof_stand_in("settings-nothing", "exit 1\n")
+    held, error = with_lsof(nothing, lambda: lanes.held_settings(4242))
+    assert error is None and held == [], \
+        f"control: lsof's own 'nothing listed' is not 'holds none': {held} {error!r}"
+    good = lsof_stand_in("settings-good", "printf 'p4242\\nfcwd\\nn/\\nf3\\nn/x/settings.db\\n"
+                                          "f4\\nn/x/other.db\\n'\nexit 0\n")
+    held, error = with_lsof(good, lambda: lanes.held_settings(4242))
+    assert error is None and held == ["/x/settings.db"], \
+        f"control: a well-formed record is not read as /x/settings.db: {held} {error!r}"
+    box = tempfile.mkdtemp(dir=BOX, prefix="held-settings-")
+    db = os.path.join(box, "settings.db")
+    with open(db, "w"):
+        held, error = with_lsof(lanetest.LSOF, lambda: lanes.held_settings(os.getpid()))
+    assert error is None and [os.path.realpath(p) for p in held] == [os.path.realpath(db)], \
+        f"control: the real lsof does not name {db} held open by this process: {held} {error!r}"
+
+
+def held_settings_reads_a_line_break_name_as_one_line():
+    """Real lsof prints U+2028 and U+2029 raw in a file name. `held_settings` splits its answer
+    at "\\n" alone (`lanetest.lsof_lines`), so a name ending in "p1" is no second process and the
+    record still names the settings.db this process holds. Real lsof escapes a CR, so a CR name
+    reads the same way, never refused as a raw CR."""
+    box = tempfile.mkdtemp(dir=BOX, prefix="held-settings-break-")
+    db = os.path.join(box, "settings.db")
+    for char in (chr(0x2028), chr(0x2029), "\r"):
+        # The second name's tail, read as a line of its own, would be a settings.db held open.
+        with open(os.path.join(box, f"evil{char}p1"), "w"), \
+                open(os.path.join(box, f"evil{char}nsettings.db"), "w"), open(db, "w"):
+            held, error = with_lsof(lanetest.LSOF, lambda: lanes.held_settings(os.getpid()))
+        assert error is None and [os.path.realpath(p) for p in held] == [os.path.realpath(db)], \
+            f"real lsof with a {char!r} name: {db} not read: {held} {error!r}"
+
+
+def a_failed_orphan_listing_is_a_named_failure():
+    """A `build_dir_orphans` that raises ends the pass with the failure named for the job's build
+    dirs and printed, never a silent pass; the dead run's slot leftover is still ended."""
+    root = queue_root()
+    leftover = leased_daemon(root, 0, build_dir_sleeper(root, "orphanraise"))
+    with lanes.queue_state(root) as state:
+        state["holders"] = [dead_run(root, "orphanraise", 0)]
+    real = lanetest.build_dir_orphans
+
+    def broken(*_args, **_kw):
+        raise RuntimeError("fixture: the orphan listing broke")
+
+    printed = []
+    lanetest.build_dir_orphans = broken
+    try:
+        report, error = attempt(lambda: lanes.end_dead_runs_leftovers(
+            "orphanraise", root, printed.append, orphans=True))
+    finally:
+        lanetest.build_dir_orphans = real
+        ended = lanetest.identity(leftover) is None
+        if not ended:
+            os.kill(leftover, 9)
+        with lanes.queue_state(root) as state:
+            state["holders"] = []
+    assert error is None, f"a raising orphan listing stopped the whole pass: {error!r}"
+    want = ("orphans of orphanraise's build dirs", "RuntimeError: fixture: the orphan listing broke")
+    assert want in report["failed"], f"the failed orphan listing is not named: {report}"
+    assert any(line == f"run orphanraise: could not end {want[0]}: {want[1]}" for line in printed), \
+        f"the failed orphan listing is not printed: {printed}"
+    assert ended and any(f"pid {leftover}" in k for k in report["killed"]), \
+        f"the dead run's slot leftover was not ended beside the failure: {report}"
+
+
+def a_slow_ps_at_the_start_is_asked_again():
+    """A run reads its own identity before it queues: a `ps` that times out once is load, asked
+    again; one that times out every try refuses the run, loud."""
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 1000000.0}, out=lambda _: None)
+    real = lanetest.identity
+
+    def slow_first(times):
+        calls = []
+
+        def identity(pid):
+            calls.append(pid)
+            if len(calls) <= times:
+                raise lanetest.PsTimeout(f"fixture: ps of {pid} timed out")
+            return real(pid)
+        return identity
+
+    def run():
+        return lanes.queued_run("slowstart", [sys.executable, "-c", "pass"], root=root,
+                                load=lambda: (0, 0, 0), out=lambda _: None,
+                                environ={"PATH": os.environ["PATH"]})
+
+    try:
+        lanetest.identity = slow_first(1)
+        code, error = attempt(run)
+        assert error is None and code == 0, f"a ps slow once refused the run: {code} {error!r}"
+        lanetest.identity = slow_first(lanes.RUN_IDENTITY_TRIES)
+        code, error = attempt(run)
+        assert isinstance(error, lanetest.PsTimeout), \
+            f"a ps that timed out every try did not refuse the run: {code} {error!r}"
+    finally:
+        lanetest.identity = real
+
+
+def a_stored_entry_from_an_older_name_rule_still_loads():
+    """A queue entry or priority stored under a name the older rule allowed (one ending in a
+    build-dir suffix) never stops the queue: only new names meet the stricter rule."""
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 1000000.0}, out=lambda _: None)
+    with lanes.queue_state(root) as state:
+        state["holders"] = [dead_run(root, "old-rel", 0)]
+    code = lanes.queued_run("fresh", [sys.executable, "-c", "pass"], root=root,
+                            load=lambda: (0, 0, 0), out=lambda _: None,
+                            environ={"PATH": os.environ["PATH"]})
+    assert code == 0, code
+    _, error = attempt(lambda: lanes.queued_run("new-rel", [sys.executable, "-c", "pass"],
+                       root=root, load=lambda: (0, 0, 0), out=lambda _: None,
+                       environ={"PATH": os.environ["PATH"]}))
+    assert error is not None and "-rel" in str(error), f"a new -rel job was let run: {error}"
+
+
+def release_ends_the_leftovers_of_a_jobs_dead_runs():
+    """`release <job>` ends what still holds a run slot of the job once that run's wrapper is gone,
+    when it runs from the job's own build dirs. A live run's lease, and another job's, are never
+    touched."""
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 3, "load_limit": 1000000.0}, out=lambda _: None)
+    live = {"pid": os.getpid(), "identity": list(lanetest.identity(os.getpid()))}
+    pids = [leased_daemon(root, 0, build_dir_sleeper(root, "orphan")),
+            leased_daemon(root, 1, build_dir_sleeper(root, "orphan", suffix="")),
+            leased_daemon(root, 2, build_dir_sleeper(root, "bystander"))]
+    with lanes.queue_state(root) as state:
+        state["holders"] = [dead_run(root, "orphan", 0),
+                            {**live, "job": "orphan", "token": "t1", "slot": 1},
+                            dead_run(root, "bystander", 2)]
+    try:
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            code = lanes.main(["release", "orphan"])
+        orphan, running, bystander = pids
+        assert lanetest.identity(orphan) is None, \
+            f"release left a dead run's daemon holding its slot: {said.getvalue()}"
+        assert f"pid {orphan}" in said.getvalue(), said.getvalue()
+        assert lanetest.identity(running) is not None, "release ended a LIVE run's process"
+        assert lanetest.identity(bystander) is not None, "release ended ANOTHER job's leftover"
+        assert code == 0, (code, said.getvalue())
+        assert [h["slot"] for h in queue_snapshot(root)["holders"]] == [1, 2], \
+            queue_snapshot(root)
+    finally:
+        for pid in pids:
+            if lanetest.identity(pid):
+                os.kill(pid, 9)
+        with lanes.queue_state(root) as state:
+            state["holders"] = []
+
+
+def release_spares_a_killed_wrappers_live_command():
+    """A run whose wrapper was killed while its command lives keeps its slot on purpose; release
+    takes it for a live run and touches nothing it holds, the job's own test daemon included."""
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 1000000.0}, out=lambda _: None)
+    daemon_marker = os.path.join(root, "daemon")
+    command_marker = os.path.join(root, "command")
+    code = (detached(build_dir_sleeper(root, "busy"), daemon_marker) + "\n"
+            f"import os,time; pathlib.Path({command_marker!r}).write_text(str(os.getpid())); "
+            "time.sleep(60)")
+    wrapper = queue_process(root, "busy", code)
+    pids = []
+    try:
+        queue_wait(lambda: os.path.exists(command_marker) and os.path.exists(daemon_marker),
+                   "the command and its daemon")
+        for marker in (daemon_marker, command_marker):
+            with open(marker) as fh:
+                pids.append(int(fh.read()))
+        # Wait, never communicate: the live command still holds the wrapper's pipes open.
+        wrapper.kill()
+        wrapper.wait(timeout=5)
+        daemon, command = pids
+        assert lanetest.identity(command) is not None, "control: the command died with its wrapper"
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            lanes.main(["release", "busy"])
+        assert lanetest.identity(command) is not None, f"release ended a live command: {said}"
+        assert lanetest.identity(daemon) is not None, \
+            f"release ended the daemon of a run whose command still runs: {said.getvalue()}"
+    finally:
+        for pid in pids:
+            if lanetest.identity(pid):
+                os.kill(pid, 9)
+        if wrapper.poll() is None:
+            wrapper.kill()
+            wrapper.wait(timeout=5)
+    queue_wait(lambda: not queue_snapshot(root)["holders"], "busy lease released")
+
+
+def renamed(exe, argv0):
+    """`exe` started detached with `argv0` as the name it shows `ps`."""
+    p = subprocess.Popen([argv0], executable=exe, start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, close_fds=False)
+    return p.pid
+
+
+def leftovers_are_judged_by_the_binary_never_its_name():
+    """What decides is the file a process runs, never the name it gives itself: a binary from
+    elsewhere naming itself after the job's daemon is kept, and the job's daemon under another
+    name is ended."""
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 2, "load_limit": 1000000.0}, out=lambda _: None)
+    ours = build_dir_sleeper(root, "named")
+    outside = build_dir_sleeper(os.path.join(root, "elsewhere"), "named")
+    lease = lanes.queue_slot(root, 0)
+    try:
+        os.set_inheritable(lease.fileno(), True)
+        impostor = renamed(outside, ours)
+        disguised = renamed(ours, "/bin/sleep")
+    finally:
+        lease.close()
+    try:
+        assert lanetest.identity(impostor)[1] == ours, \
+            f"control: ps does not show the impostor under the job's name: {lanetest.identity(impostor)}"
+        notes = []
+        lanes.end_leftovers("named", os.path.join(root, ".hylla-run-slot-0.lock"), root,
+                            notes.append)
+        assert lanetest.identity(impostor) is not None, \
+            f"a binary from outside the job's build dirs was ended for its name: {notes}"
+        assert lanetest.identity(disguised) is None, \
+            f"the job's own binary under another name was kept: {notes}"
+    finally:
+        for pid in (impostor, disguised):
+            if lanetest.identity(pid):
+                os.kill(pid, 9)
+
+
+def a_leftover_that_cannot_be_ended_never_hides_the_runs_exit():
+    """A failure while ending leftovers is said, and the run still records and returns its
+    command's own exit."""
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 1000000.0}, out=lambda _: None)
+    saved = lanetest.stop_lease_leftovers
+
+    def broken(*_, **__):
+        raise OSError("fixture: ps unreadable")
+
+    lanetest.stop_lease_leftovers = broken
+    notes = []
+    try:
+        code = lanes.queued_run("exits", [sys.executable, "-c", "raise SystemExit(5)"], root=root,
+                                load=lambda: (0, 0, 0), out=notes.append,
+                                environ={"PATH": os.environ["PATH"]})
+    finally:
+        lanetest.stop_lease_leftovers = saved
+    assert code == 5, (code, notes)
+    assert any("could not end" in n and "ps unreadable" in n for n in notes), notes
+    with lanes.queue_history(root) as history:
+        rows = [r for r in history["rows"] if r["job"] == "exits"]
+    assert rows and rows[-1]["exit"] == 5, rows
+
+
+def ending_leftovers_holds_the_queue_so_no_run_takes_the_slot():
+    """While release ends a dead run's leftovers no run can be admitted: one admitted then could
+    take the slot just freed and lose its own processes to the same pass."""
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 2, "load_limit": 1000000.0}, out=lambda _: None)
+    leftover = leased_daemon(root, 0, build_dir_sleeper(root, "held"))
+    with lanes.queue_state(root) as state:
+        state["holders"] = [dead_run(root, "held", 0)]
+    seen = []
+    saved = lanetest._term_all
+
+    def watched(targets, report, *rest):
+        with open(os.path.join(root, lanes.QUEUE_LOCK), "a+") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                seen.append("free")
+                fcntl.flock(lock, fcntl.LOCK_UN)
+            except BlockingIOError:
+                seen.append("held")
+        return saved(targets, report, *rest)
+
+    lanetest._term_all = watched
+    try:
+        lanes.end_dead_runs_leftovers("held", root, lambda _: None)
+    finally:
+        lanetest._term_all = saved
+        if lanetest.identity(leftover):
+            os.kill(leftover, 9)
+    assert seen == ["held"], f"the queue lock was {seen} while a leftover was ended"
+
+
+def a_job_never_names_another_jobs_build_dir():
+    """Each job's build dirs are its own: no job name ends in a build-dir suffix, so job `foo`'s
+    `-rel` dir is never job `foo-rel`'s main one."""
+    for suffix in reap.LANE_BUILD_SUFFIXES:
+        if suffix:
+            assert not lanetest.valid_job("foo" + suffix), suffix
+    assert lanetest.valid_job("foo-real") and lanetest.valid_job("relay"), "control"
+
+
+def lanetest_release_ends_a_dead_runs_leftovers():
+    """The leftover pass holds the run queue's lock and ends processes, so it is opt-in: a
+    library `lanetest.release` (a test's, on any root) leaves a dead run's leftover alone, and a
+    release that asks for it, as every release command does, ends it."""
+    root = queue_root()
+    leftover = leased_daemon(root, 0, build_dir_sleeper(root, "hooked"))
+    with lanes.queue_state(root) as state:
+        state["holders"] = [dead_run(root, "hooked", 0)]
+    try:
+        report = lanetest.release("hooked", root)
+        assert lanetest.identity(leftover) is not None, \
+            f"a library release ran the leftover pass and ended it: {report}"
+        report = lanetest.release("hooked", root, leftovers=True)
+        assert lanetest.identity(leftover) is None, f"lanetest.release left it running: {report}"
+        assert any(f"pid {leftover}" in k for k in report["leftovers"]["killed"]), report
+    finally:
+        if lanetest.identity(leftover):
+            os.kill(leftover, 9)
+
+
+def queue_reads_the_system_without_the_callers_path():
+    """A caller whose PATH lacks the system admin dirs (a trimmed shell's, a hook's) still waits
+    behind a holder and has it named: the queue finds its system tools by their own paths."""
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 1000000.0, "wait_s": 0.5}, out=lambda _: None)
+    marker = os.path.join(root, "holder")
+    code = ("import subprocess,sys,pathlib; "
+            "p=subprocess.Popen([sys.executable,'-c','import time; time.sleep(30)'], "
+            "close_fds=False, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, "
+            "stderr=subprocess.DEVNULL); "
+            f"pathlib.Path({marker!r}).write_text(str(p.pid))")
+    process = queue_process(root, "holder", code)
+    child = None
+    trimmed = os.pathsep.join(d for d in os.environ.get("PATH", "").split(os.pathsep)
+                              if os.path.realpath(d) not in ("/usr/sbin", "/sbin"))
+    try:
+        stdout, stderr = process.communicate(timeout=15)
+        assert process.returncode == 0, (stdout, stderr)
+        with open(marker) as fh:
+            child = int(fh.read())
+        assert shutil.which("lsof", path=trimmed) is None, f"control: lsof is on {trimmed}"
+        blocked = queue_process(root, "nopath", "exit(0)", path=trimmed)
+        stdout, stderr = blocked.communicate(timeout=15)
+        assert blocked.returncode != 0 and f"job holder slot 0 pids {child}" in stderr, \
+            (stdout, stderr)
+        assert "admitted" not in stdout, (stdout, stderr)
+    finally:
+        if child and lanetest.identity(child):
+            os.kill(child, 9)
+        if process.poll() is None:
+            process.kill()
+        process.communicate(timeout=5)
+    queue_wait(lambda: not queue_snapshot(root)["holders"], "holder lease released")
+
+
+def system_tools_are_declared_by_absolute_path():
+    """Each system tool the queue runs is an absolute path, and one missing there fails loud
+    naming that path, never a lookup on the caller's PATH."""
+    for name, path in (("lsof", lanetest.LSOF), ("ps", lanetest.PS)):
+        assert os.path.isabs(path) and os.path.basename(path) == name, (name, path)
+        assert os.access(path, os.X_OK), f"{path} is not on this host"
+    root = queue_root()
+    saved = lanetest.LSOF
+    lanetest.LSOF = os.path.join(BOX, "no-such-lsof")
+    try:
+        _, error = attempt(lambda: lanes.queue_holder(root, {"job": "x", "slot": 0}))
+    finally:
+        lanetest.LSOF = saved
+    assert isinstance(error, lanes.LaneError) and os.path.join(BOX, "no-such-lsof") in str(error), \
+        error
+
+
+def a_named_case_runs_alone():
+    """`--case` runs exactly the cases named and no other, and refuses a name that is no case."""
+    here = os.path.abspath(__file__)
+    ran = subprocess.run([sys.executable, "-B", here, "--case",
+                          "system_tools_are_declared_by_absolute_path"],
+                         capture_output=True, text=True, timeout=300)
+    passed = [line for line in ran.stdout.splitlines() if line.startswith("PASS ")]
+    assert ran.returncode == 0 and passed == ["PASS system_tools_are_declared_by_absolute_path"], \
+        f"--case ran {passed} (exit {ran.returncode}): {ran.stderr[-400:]}"
+    bad = subprocess.run([sys.executable, "-B", here, "--case", "no_such_case"],
+                         capture_output=True, text=True, timeout=300)
+    assert bad.returncode == 2 and "no_such_case" in bad.stderr and "PASS" not in bad.stdout, \
+        f"an unknown case gave exit {bad.returncode}: {bad.stdout[-200:]} {bad.stderr[-200:]}"
+
+
+QUEUE_CASES = (queue_run_ends_its_own_build_dir_leftovers,
+               release_ends_the_leftovers_of_a_jobs_dead_runs,
+               release_spares_a_killed_wrappers_live_command,
+               leftovers_are_judged_by_the_binary_never_its_name,
+               a_leftover_that_cannot_be_ended_never_hides_the_runs_exit,
+               ending_leftovers_holds_the_queue_so_no_run_takes_the_slot,
+               a_job_never_names_another_jobs_build_dir,
+               lanetest_release_ends_a_dead_runs_leftovers,
+               a_stale_command_record_never_marks_a_live_run_gone,
+               leftovers_share_one_grace,
+               the_bound_covers_every_run_slot_and_is_said_once,
+               a_ps_timeout_after_a_term_keeps_what_was_signalled,
+               a_prune_reads_no_waiter_after_a_ps_timeout,
+               slow_ps_looks_never_end_the_wait,
+               a_slow_ps_on_the_runs_own_pid_is_a_slow_look,
+               a_run_whose_own_pid_reads_gone_fails_naming_it,
+               a_run_that_outranks_an_unreadable_waiter_is_admitted,
+               a_slow_ps_at_the_command_record_keeps_the_runs_exit,
+               slots_change_is_saved_before_anything_is_printed,
+               slots_change_is_saved_when_the_holder_lookup_fails,
+               every_queue_line_prints_before_a_failed_lookup_is_raised,
+               a_garbled_lsof_answer_says_the_read_failed,
+               a_failed_holder_lookup_never_ends_a_wait,
+               the_port_listener_takes_only_lsofs_pid_list,
+               held_settings_takes_only_lsofs_record_of_the_pid,
+               held_settings_reads_a_line_break_name_as_one_line,
+               a_failed_orphan_listing_is_a_named_failure,
+               a_slow_ps_at_the_start_is_asked_again,
+               a_stored_entry_from_an_older_name_rule_still_loads,
+               queue_reads_the_system_without_the_callers_path,
+               system_tools_are_declared_by_absolute_path,
+               queue_head_ticket_blocks_a_free_slot, queue_names_background_descendants,
                queue_uses_two_slots_and_recovers_killed_children_and_waiters,
                queue_rejects_bad_state_and_cleans_spawn_failure,
                queue_serializes_fifo_and_keeps_a_killed_wrappers_child,
-               queue_waits_for_load_and_reports_timeout, queue_cli_settings_and_real_load)
+               queue_waits_for_load_and_reports_timeout, queue_cli_settings_and_real_load,
+               a_named_case_runs_alone)
+
+
+REAL_QUEUE_CWD = lanes.queue_cwd
+
+
+@contextlib.contextmanager
+def no_target_env():
+    """The suite's own CARGO_TARGET_DIR (the lane's, outside a case's root) never reaches a run:
+    a run refuses a target dir outside its root."""
+    names = lanes._hook("cargo_target_guard").TARGET_VARS + lanes.BUDGET_VARS
+    saved = {k: os.environ.pop(k) for k in names if k in os.environ}
+    try:
+        yield
+    finally:
+        os.environ.update(saved)
+
+
+def env_probe(root, name="child-env.json"):
+    """(argv that writes its env as JSON, the file it writes)."""
+    dump = os.path.join(root, name)
+    return [sys.executable, "-c",
+            f"import json,os; json.dump(dict(os.environ), open({dump!r}, 'w'))"], dump
+
+
+def held_by(root, count):
+    """`count` live holders on slots 0.. with their leases held, as other runs would be."""
+    leases = [lanes.queue_slot(root, n) for n in range(count)]
+    identity = list(lanetest.identity(os.getpid()))
+    with lanes.queue_state(root) as state:
+        state["holders"] = [{"pid": os.getpid(), "identity": identity, "job": f"held-{n}",
+                             "token": f"held-{n}", "slot": n} for n in range(count)]
+    return leases
+
+
+def budget_is_a_share_of_the_cores_by_holders():
+    for holders, cores, want in ((1, 12, 12), (2, 12, 6), (6, 12, 2), (13, 12, 1), (3, 1, 1)):
+        got = lanes.run_budget(holders, cores)
+        assert got == want, f"run_budget({holders}, {cores}) = {got}, not {want}"
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    for before, want in ((0, 12), (1, 6), (5, 2)):
+        leases = held_by(root, before)
+        try:
+            command, dump = env_probe(root)
+            notes = []
+            code = lanes.queued_run("budget", command, root=root, load=lambda: (0, 0, 0),
+                                    out=notes.append, cores=12, environ={"PATH": os.environ["PATH"]})
+            assert code == 0, notes
+            with open(dump) as fh:
+                env = json.load(fh)
+            got = {k: env.get(k) for k in lanes.BUDGET_VARS}
+            # The budget only lowers a tool: Playwright's own default is half the cores
+            # (TestConfig.workers) and Stryker's is app/stryker.config.mjs's 4.
+            assert got == {**{k: str(want) for k in lanes.BUDGET_VARS},
+                           "PLAYWRIGHT_WORKERS": str(min(want, 6)),
+                           "STRYKER_CONCURRENCY": str(min(want, 4))}, (before, got, notes)
+            assert any(f"holder {before + 1} of 6; budget {want}" in n for n in notes), notes
+        finally:
+            for lease in leases:
+                lease.close()
+            with lanes.queue_state(root) as state:
+                state["holders"] = []
+    # The ruling keeps the slot count: a run never changes it.
+    assert queue_snapshot(root)["settings"]["slots"] == 6
+    assert lanes.QUEUE_DEFAULTS["slots"] == 2, lanes.QUEUE_DEFAULTS
+
+
+def budget_caps_a_higher_caller_value_loudly():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    command, dump = env_probe(root)
+    notes = []
+    environ = {"PATH": os.environ["PATH"], "CARGO_BUILD_JOBS": "64",
+               "NEXTEST_TEST_THREADS": "num-cpus", "PLAYWRIGHT_WORKERS": "1",
+               "STRYKER_CONCURRENCY": "99"}
+    assert lanes.queued_run("caps", command, root=root, load=lambda: (0, 0, 0), out=notes.append,
+                            cores=4, environ=environ) == 0, notes
+    with open(dump) as fh:
+        env = json.load(fh)
+    got = {k: env[k] for k in lanes.BUDGET_VARS}
+    assert got == {"CARGO_BUILD_JOBS": "4", "NEXTEST_TEST_THREADS": "4",
+                   "PLAYWRIGHT_WORKERS": "1", "STRYKER_CONCURRENCY": "4",
+                   "RUST_TEST_THREADS": "4"}, got
+    for line in ("run caps: CARGO_BUILD_JOBS=64 asked, capped to this run's budget 4",
+                 "run caps: STRYKER_CONCURRENCY=99 asked, capped to this run's budget 4",
+                 "run caps: PLAYWRIGHT_WORKERS=1 kept, the caller's own (budget 4)"):
+        assert line in notes, (line, notes)
+    marker = os.path.join(root, "must-not-run")
+    touch = [sys.executable, "-c", f"import pathlib; pathlib.Path({marker!r}).touch()"]
+    _, error = attempt(lambda: lanes.queued_run(
+        "caps", touch, root=root, load=lambda: (0, 0, 0), out=lambda _: None, cores=4,
+        environ={**environ, "CARGO_BUILD_JOBS": "lots"}))
+    assert isinstance(error, lanes.LaneError) and "CARGO_BUILD_JOBS='lots'" in str(error), error
+    # A job flag outranks CARGO_BUILD_JOBS, so it cannot be capped through the env: refused.
+    _, error = attempt(lambda: lanes.queued_run(
+        "caps", ["bash", "-c", f"cargo build -j 64 && {shlex.join(touch)}"], root=root,
+        load=lambda: (0, 0, 0), out=lambda _: None, cores=4,
+        environ={"PATH": os.environ["PATH"],
+                 "CARGO_TARGET_DIR": os.path.join(root, "hylla-gate-lane-caps")}))
+    # Over this host's cores too, so the cargo hook's own job rule refuses it first.
+    assert isinstance(error, lanes.LaneError) and "job count '64'" in str(error) \
+        and "cargo_target_guard's rule" in str(error), error
+    assert not os.path.exists(marker), "a refused run started its command"
+
+
+def history_records_every_field_and_the_peaks():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    loads = iter([(5.0, 4.0, 3.0)] + [(v, v / 2, 1.0) for v in (7.0, 30.0, 9.0)]
+                 + [(9.0, 4.5, 1.0)] * 100)
+    counts = iter([1, 4, 2] + [2] * 100)
+    stamps = iter(range(1000, 2000, 7))
+    code = lanes.queued_run("hist", [sys.executable, "-c", "import time; time.sleep(0.6)"],
+                            root=root, load=lambda: next(loads), out=lambda _: None,
+                            procs=lambda pid: next(counts), wall=lambda: next(stamps),
+                            sample_s=0.1, environ={"PATH": os.environ["PATH"]})
+    assert code == 0
+    with lanes.queue_history(root) as history:
+        rows = list(history["rows"])
+    assert len(rows) == 1, rows
+    row = rows[0]
+    assert set(row) == set(lanes.HISTORY_FIELDS), sorted(row)
+    assert row["job"] == "hist" and row["program"] == os.path.basename(sys.executable), row
+    assert row["load_at_admission"] == [5.0, 4.0, 3.0], row
+    assert row["peak_load1"] == 30.0 and row["peak_load5"] == 15.0, row
+    assert row["peak_procs"] == 4 and row["samples"] >= 3, row
+    assert row["admitted_at"] == "1970-01-01T00:16:40Z" and row["ended_at"], row
+    assert row["exit"] == 0 and row["budget"] >= 1 and row["holders"] == 1, row
+    code = lanes.queued_run("hist", [sys.executable, "-c", "raise SystemExit(5)"], root=root,
+                            load=lambda: (0, 0, 0), out=lambda _: None,
+                            environ={"PATH": os.environ["PATH"]})
+    with lanes.queue_history(root) as history:
+        assert history["rows"][-1]["exit"] == 5 == code, history["rows"][-1]
+    # The real process count: a command and the two sleeps it starts.
+    starter = subprocess.Popen([sys.executable, "-c",
+                                "import subprocess,sys,time; "
+                                "[subprocess.Popen(['/bin/sleep','5']) for _ in range(2)]; "
+                                "time.sleep(5)"])
+    try:
+        deadline = time.monotonic() + 10
+        count = 0
+        while count < 3 and time.monotonic() < deadline:
+            count = lanes.run_procs(starter.pid)
+            time.sleep(0.05)
+        assert count == 3, f"run_procs counted {count}, not the command and its two children"
+    finally:
+        subprocess.run(["pkill", "-P", str(starter.pid)])
+        starter.kill()
+        starter.wait()
+    # Bounded, and the drop is counted and said.
+    saved = lanes.HISTORY_BOUND
+    lanes.HISTORY_BOUND = 3
+    try:
+        for n in range(4):
+            lanes.history_write(root, {**row, "token": f"extra-{n}"})
+        notes = []
+        lanes.show_history(root, count=0, out=notes.append)
+    finally:
+        lanes.HISTORY_BOUND = saved
+    assert notes[0].startswith("history: 3 rows kept (bound 3, oldest dropped first); "
+                               "3 older rows dropped"), notes
+    assert len(notes) == 4 and "job hist" in notes[1] and "peak load1 30.0" in notes[1], notes
+
+
+def run_applies_the_lane_env_and_its_target_rules():
+    root = queue_root()
+    job = "envjob"
+    lane = lanes._lane_path(reap.REPO, job)
+    notes = []
+    env = lanes.run_env(job, BOX, root, environ={"PATH": "/usr/bin",
+                                                 "CARGO_INCREMENTAL": "1"}, out=notes.append)
+    want = lanes.lane_vars(job, "workspace", root, jobs=False)
+    assert {k: env.get(k) for k in want} == want, env
+    assert env["PATH"].split(os.pathsep)[0] == lanes.CARGO_BIN, env["PATH"]
+    assert f"run {job}: CARGO_INCREMENTAL=1 replaced by the lane's 0" in notes, notes
+    for sub, set_name in (("app/src-tauri/src", "tauri"), ("mobile/src-tauri", "mobile"),
+                          ("app/src", "workspace"), ("crates/x", "workspace")):
+        got = lanes.run_env(job, os.path.join(lane, sub), root, environ={}, out=lambda _: None)
+        assert got["CARGO_TARGET_DIR"] == lanes.lane_target(root, job, set_name), (sub, got)
+        assert (lanes.PDFIUM_DIR_VAR in got) == (set_name == "workspace"), (sub, got)
+    # The env line `lanes.py env` prints is the same derivation.
+    lines = lanes.env_lines(job, root)
+    assert f"CARGO_TARGET_DIR={lanes.lane_target(root, job, 'tauri')} " in lines[1], lines
+    own = os.path.join(root, "hylla-gate-lane-other")
+    notes = []
+    got = lanes.run_env(job, BOX, root, environ={"CARGO_TARGET_DIR": own}, out=notes.append)
+    assert got["CARGO_TARGET_DIR"] == own, got
+    assert any(f"CARGO_TARGET_DIR={own} kept" in n for n in notes), notes
+    for name in lanes._hook("cargo_target_guard").TARGET_VARS:
+        _, error = attempt(lambda n=name: lanes.run_env(job, BOX, root,
+                                                        environ={n: "/private/tmp/elsewhere"},
+                                                        out=lambda _: None))
+        assert isinstance(error, lanes.LaneError) and name in str(error), (name, error)
+    # The scratch root reaches the child, so a local run never takes a suite's temp-dir fallback
+    # (the Tauri suites' test-app wrappers): unset by the caller, or set elsewhere.
+    for given in ({}, {reap.SCRATCH_VAR: "/private/tmp/elsewhere"}):
+        got = lanes.run_env(job, BOX, root, environ=dict(given), out=lambda _: None)
+        assert got[reap.SCRATCH_VAR] == root, (given, got)
+    assert f"{reap.SCRATCH_VAR}={root}" in lines[0], lines
+    notes = []
+    got = lanes.run_env(job, BOX, root, main=True, environ={"PATH": "/usr/bin"}, out=notes.append)
+    assert got == {"PATH": "/usr/bin", reap.SCRATCH_VAR: root} \
+        and "no lane env applied" in notes[0], (got, notes)
+
+
+def run_refuses_cargo_outside_the_root_before_it_starts():
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 1000000.0}, out=lambda _: None)
+    marker = os.path.join(root, "must-not-run")
+    touch = shlex.join([sys.executable, "-c", f"import pathlib; pathlib.Path({marker!r}).touch()"])
+    for command in (["bash", "-c", f"CARGO_TARGET_DIR=/private/tmp/x cargo build; {touch}"],
+                    ["bash", "-c", f"cargo build --target-dir /private/tmp/x; {touch}"],
+                    ["cargo", "build", "--target-dir", "/private/tmp/x"]):
+        _, error = attempt(lambda c=command: lanes.queued_run(
+            "refuse", c, root=root, load=lambda: (0, 0, 0), out=lambda _: None,
+            environ={"PATH": os.environ["PATH"]}))
+        assert isinstance(error, lanes.LaneError) and "cargo_target_guard" in str(error) \
+            and "/private/tmp/x" in str(error), (command, error)
+        assert not os.path.exists(marker), command
+        assert not queue_snapshot(root)["waiters"], command
+    # Control: read-only cargo runs.
+    assert lanes.queued_run("refuse", ["bash", "-c", f"cargo --version >/dev/null; {touch}"],
+                            root=root, load=lambda: (0, 0, 0), out=lambda _: None,
+                            environ={"PATH": os.environ["PATH"]}) == 0
+    assert os.path.exists(marker)
+
+
+def run_builds_into_the_lanes_dir_never_its_checkout():
+    repo, root = make_case("runtarget")
+    lane = lanes._lane_path(repo, "runtarget")
+    git("worktree", "add", "-q", "--detach", lane, "HEAD", cwd=repo)
+    lanes.show_queue(root, {"load_limit": 1000000.0}, out=lambda _: None)
+    from unittest.mock import patch
+    with patch.object(lanes, "queue_cwd", REAL_QUEUE_CWD), patch.object(reap, "REPO", repo):
+        code = lanes.queued_run("runtarget", ["cargo", "build", "--offline", "-q"], root=root,
+                                load=lambda: (0, 0, 0), out=lambda _: None)
+    assert code == 0
+    assert not os.path.exists(os.path.join(lane, "target")), "the run built into the lane"
+    built = os.path.join(lanes.lane_target(root, "runtarget", "workspace"), "debug", "app")
+    assert os.path.isfile(built), f"no binary at {built}"
+
+
+def simulator_boots_take_the_one_boot_slot():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    fake = os.path.join(root, "bin")
+    marker = os.path.join(root, "booted")
+    write(os.path.join(fake, "xcrun"), f"#!/bin/sh\necho \"$@\" >> {marker}\n")
+    os.chmod(os.path.join(fake, "xcrun"), 0o755)
+    xcrun = os.path.join(fake, "xcrun")
+    assert lanes.boots_simulator([xcrun, "simctl", "boot", "X"])
+    assert lanes.boots_simulator(["bash", "-c", f"{xcrun} simctl bootstatus X -b"])
+    assert not lanes.boots_simulator([xcrun, "simctl", "list"])
+    from unittest.mock import patch
+    lock = open(os.path.join(root, lanes.SIM_BOOT_LOCK), "a+")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        with patch.object(lanes, "SIM_BOOT_WAIT_S", 0.3), patch.object(lanes, "SIM_BOOT_POLL_S",
+                                                                         0.05):
+            _, error = attempt(lambda: lanes.queued_run(
+                "boot", [xcrun, "simctl", "boot", "X"], root=root, load=lambda: (0, 0, 0),
+                out=lambda _: None, environ={"PATH": os.environ["PATH"]}))
+            assert isinstance(error, lanes.LaneError) and "boot slot" in str(error), error
+            assert not os.path.exists(marker), "a second boot ran while one held the slot"
+            # A command that boots nothing is not held by the boot slot.
+            assert lanes.queued_run("noboot", [xcrun, "simctl", "list"], root=root,
+                                    load=lambda: (0, 0, 0), out=lambda _: None,
+                                    environ={"PATH": os.environ["PATH"]}) == 0
+            import devices
+            created = []
+            with patch.object(devices, "sim_create",
+                              lambda job, **kw: created.append(job) or "UDID"):
+                _, error = attempt(lambda: devices.main(["sim", "create", "devboot",
+                                                         "--device-type", "t", "--runtime", "r",
+                                                         "--boot"]))
+                assert isinstance(error, devices.DeviceError) and "boot slot" in str(error), error
+                assert not created, "devices.py booted while the slot was held"
+    finally:
+        lock.close()
+    assert lanes.queued_run("boot", [xcrun, "simctl", "boot", "X"], root=root,
+                            load=lambda: (0, 0, 0), out=lambda _: None,
+                            environ={"PATH": os.environ["PATH"]}) == 0
+    with open(marker) as fh:
+        assert fh.read().splitlines() == ["simctl list", "simctl boot X"]
+    import devices
+    created = []
+    # The machine's own load is not this case's subject.
+    with patch.object(devices, "sim_create", lambda job, **kw: created.append(job) or "UDID"), \
+            patch.object(lanes, "sim_boot_load_limit", lambda cores=None, root=None: float("inf")):
+        assert devices.main(["sim", "create", "devboot", "--device-type", "t", "--runtime", "r",
+                             "--boot"]) == 0
+    assert created == ["devboot"]
+
+
+def sim_boot_accepts_load94_under_declared108():
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 108.0}, out=lambda _: None)
+    with lanes.sim_boot_slot("load94", root, load=lambda: (94.0, 200.0, 200.0), wait_s=0):
+        pass
+
+
+def sim_boot_waits_at_load110_over_declared108():
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 108.0}, out=lambda _: None)
+    notes = io.StringIO()
+    with contextlib.redirect_stdout(notes):
+        _, error = attempt(lambda: _sim_boot_once(root, 110.0))
+    assert isinstance(error, lanes.LaneError), error
+    assert "limit 108" in str(error), error
+    # Refusal must release the same boot lock.
+    _sim_boot_once(root, 0.0)
+
+
+def _sim_boot_once(root, current):
+    with lanes.sim_boot_slot("declared", root, load=lambda: (current, 0.0, 0.0), wait_s=0):
+        pass
+
+
+def sim_boot_honors_changed_declared_limit():
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 90.0}, out=lambda _: None)
+    ticks, sleeps = [0.0], []
+
+    def change_limit(seconds):
+        sleeps.append(seconds)
+        lanes.show_queue(root, {"load_limit": 108.0}, out=lambda _: None)
+        ticks[0] += seconds
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        with lanes.sim_boot_slot("changed", root, load=lambda: (94.0, 0.0, 0.0),
+                                 wait_s=1, poll_s=0.1, sleep=change_limit,
+                                 clock=lambda: ticks[0]):
+            assert sleeps == [0.1], sleeps
+    lanes.show_queue(root, {"load_limit": 90.0}, out=lambda _: None)
+    _, error = attempt(lambda: _sim_boot_once(root, 94.0))
+    assert isinstance(error, lanes.LaneError) and "limit 90" in str(error), error
+
+
+def budget_run(root, job, command, cores=4, out=None, environ=None):
+    """(exit, error, notes) of a queued run with a stubbed idle load."""
+    notes = []
+    code, error = attempt(lambda: lanes.queued_run(
+        job, command, root=root, load=lambda: (0, 0, 0), out=out or notes.append, cores=cores,
+        environ={"PATH": os.environ["PATH"], **(environ or {})}))
+    return code, error, notes
+
+
+def budget_refuses_a_value_the_command_raises_itself():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    marker = os.path.join(root, "must-not-run")
+    touch = shlex.join([sys.executable, "-c", f"import pathlib; pathlib.Path({marker!r}).touch()"])
+    # Alone on 4 cores the budget is 4: a value of 5 can never be given, so it refuses before the
+    # wait, and 4 stands, said.
+    for over, at in (
+            (["env", "CARGO_BUILD_JOBS=5", "bash", "-c", touch],
+             ["env", "CARGO_BUILD_JOBS=4", "bash", "-c", touch]),
+            (["bash", "-c", f"CARGO_BUILD_JOBS=4 NEXTEST_TEST_THREADS=5 {touch}"],
+             ["bash", "-c", f"CARGO_BUILD_JOBS=4 NEXTEST_TEST_THREADS=4 {touch}"]),
+            (["bash", "-c", f"export STRYKER_CONCURRENCY=5; {touch}"],
+             ["bash", "-c", f"export STRYKER_CONCURRENCY=4; {touch}"]),
+            (["bash", "-c", f"PLAYWRIGHT_WORKERS=lots {touch}"], None)):
+        _, error, _ = budget_run(root, "own", over)
+        assert isinstance(error, lanes.LaneError) and "before the wait" in str(error) \
+            and "cannot be capped from outside" in str(error), (over, error)
+        assert not os.path.exists(marker), f"a refused run started: {over}"
+        assert not queue_snapshot(root)["waiters"], over
+        if at is None:
+            continue
+        code, error, notes = budget_run(root, "own", at)
+        assert code == 0 and error is None, (at, error, notes)
+        name = next(w for w in lanes.BUDGET_VARS if f"{w}=4" in shlex.join(at))
+        assert any(f"{name} set in the command to 4 stands, the command's own (budget 4)" in n
+                   for n in notes), (at, notes)
+        os.remove(marker)
+    # The budget at admission: one other holder makes it 2, so 3 is refused before the command
+    # starts and 2 stands.
+    leases = held_by(root, 1)
+    try:
+        _, error, _ = budget_run(root, "own", ["env", "CARGO_BUILD_JOBS=3", "bash", "-c", touch])
+        assert isinstance(error, lanes.LaneError) and "before it starts" in str(error) \
+            and "'3'" in str(error) and "budget 2" in str(error), error
+        assert not os.path.exists(marker)
+        code, error, _ = budget_run(root, "own", ["env", "CARGO_BUILD_JOBS=2", "bash", "-c", touch])
+        assert code == 0 and os.path.exists(marker), error
+    finally:
+        for lease in leases:
+            lease.close()
+        with lanes.queue_state(root) as state:
+            state["holders"] = []
+
+
+def budget_refuses_tool_flags_over_the_budget():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    marker = os.path.join(root, "ran")
+    touch = shlex.join([sys.executable, "-c", f"import pathlib; pathlib.Path({marker!r}).touch()"])
+    target = {"CARGO_TARGET_DIR": os.path.join(root, "hylla-gate-lane-flags")}
+    # `false &&` keeps the tool from running; the run still reads the command it names.
+    for spell in ("cargo build -j {}", "cargo build --jobs={}", "cargo nextest run -j {}",
+                  "cargo nextest run --jobs {}", "cargo nextest run --test-threads={}",
+                  "cargo-nextest nextest run -j{}",
+                  "pnpm exec playwright test --workers {}", "npx playwright test -j {}",
+                  "npx playwright test --workers={}", "npx stryker run --concurrency {}",
+                  "pnpm exec stryker run -c {}"):
+        over = ["bash", "-c", f"false && {spell.format(5)}; {touch}"]
+        _, error, _ = budget_run(root, "flags", over, environ=target)
+        assert isinstance(error, lanes.LaneError) and "before the wait" in str(error) \
+            and "'5'" in str(error), (spell, error)
+        assert not os.path.exists(marker), spell
+        code, error, notes = budget_run(root, "flags",
+                                        ["bash", "-c", f"false && {spell.format(4)}; {touch}"],
+                                        environ=target)
+        assert code == 0 and os.path.exists(marker), (spell, error, notes)
+        os.remove(marker)
+    # A count of every core, or a share of them, is read as the count it stands for.
+    for spell in ("npx playwright test --workers=200%", "npx stryker run --concurrency 150%",
+                  "npx playwright test --workers lots"):
+        _, error, _ = budget_run(root, "flags", ["bash", "-c", f"false && {spell}; {touch}"],
+                                 environ=target)
+        assert isinstance(error, lanes.LaneError), (spell, error)
+    for spell in ("cargo nextest run -j num-cpus", "cargo nextest run -j -1",
+                  "npx playwright test --workers=100%"):
+        code, error, _ = budget_run(root, "flags", ["bash", "-c", f"false && {spell}; {touch}"],
+                                    environ=target)
+        assert code == 0, (spell, error)
+
+
+def budget_never_raises_a_tool_above_its_own_default():
+    """A run alone on 12 cores has budget 12, but Playwright alone runs half the cores and Stryker
+    the 4 its config falls back to: an unset tool gets the lower of the two, and says why. A
+    caller's own value within the budget still stands."""
+    env, notes = {}, []
+    lanes.apply_budget(env, 12, "solo", notes.append, cores=12)
+    assert env["PLAYWRIGHT_WORKERS"] == "6" and env["STRYKER_CONCURRENCY"] == "4", env
+    assert env["CARGO_BUILD_JOBS"] == "12" and env["NEXTEST_TEST_THREADS"] == "12", env
+    assert any("PLAYWRIGHT_WORKERS=6" in n and "own default" in n for n in notes), notes
+    for cores, budget, want in ((13, 13, "6"), (1, 1, "1"), (12, 2, "2")):
+        env = {}
+        lanes.apply_budget(env, budget, "odd", lambda _: None, cores=cores)
+        assert env["PLAYWRIGHT_WORKERS"] == want, (cores, budget, env)
+    env, notes = {"PLAYWRIGHT_WORKERS": "10"}, []
+    lanes.apply_budget(env, 12, "asked", notes.append, cores=12)
+    assert env["PLAYWRIGHT_WORKERS"] == "10", env
+    with open(os.path.join(TOOLS, "..", "..", "app", "stryker.config.mjs"), encoding="utf-8") as fh:
+        stryker = fh.read()
+    assert 'if (raw === undefined || raw === "") return 4;' in stryker, \
+        "stryker.config.mjs's own default moved: update lanes.TOOL_DEFAULTS with it"
+
+
+def budget_cap_fires_at_exactly_the_edge():
+    for asked, capped in (("4", False), ("5", True)):
+        env, notes = {"CARGO_BUILD_JOBS": asked}, []
+        lanes.apply_budget(env, 4, "edge", notes.append, cores=12)
+        assert env["CARGO_BUILD_JOBS"] == "4", env
+        assert any(("capped to this run's budget 4" in n) == capped for n in notes), (asked, notes)
+        assert any(("kept" in n) == (not capped) for n in notes), (asked, notes)
+
+
+BUDGET_NAMES = ("CARGO_BUILD_JOBS", "NEXTEST_TEST_THREADS", "PLAYWRIGHT_WORKERS",
+                "STRYKER_CONCURRENCY", "RUST_TEST_THREADS")
+
+
+def budget_marker(root):
+    """(a command text that writes a marker, the marker's path)."""
+    marker = os.path.join(root, "ran")
+    return shlex.join([sys.executable, "-c",
+                       f"import pathlib; pathlib.Path({marker!r}).touch()"]), marker
+
+
+def refused_before_the_wait(root, job, command, *said, environ=None):
+    _, error, _ = budget_run(root, job, command, environ=environ)
+    assert isinstance(error, lanes.LaneError) and "before the wait" in str(error) \
+        and all(s in str(error) for s in said), (command, said, error)
+    assert not os.path.exists(os.path.join(root, "ran")), f"a refused run started: {command}"
+    assert not queue_snapshot(root)["waiters"], command
+
+
+def runs_and_clears(root, job, command, environ=None):
+    code, error, notes = budget_run(root, job, command, environ=environ)
+    assert error is None and code == 0, (command, error, notes)
+    marker = os.path.join(root, "ran")
+    assert os.path.exists(marker), command
+    os.remove(marker)
+    return notes
+
+
+def budget_refuses_an_unset_or_a_cleared_env():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    touch, _ = budget_marker(root)
+    for name in BUDGET_NAMES:
+        for command in (["bash", "-c", f"unset {name}; {touch}"],
+                        ["env", "-u", name, "bash", "-c", touch],
+                        ["bash", "-c", f"export -n {name}; {touch}"]):
+            refused_before_the_wait(root, "unset", command, f"unsets {name}")
+    for command in (["env", "-i", f"PATH={os.environ['PATH']}", "bash", "-c", touch],
+                    ["bash", "-c", f"env -i {touch}"]):
+        refused_before_the_wait(root, "unset", command, "`env -i`")
+    # With cargo in the line, the cargo hook's own job rule says it first, as the hook would.
+    target = {"CARGO_TARGET_DIR": os.path.join(root, "hylla-gate-lane-unset")}
+    _, error, _ = budget_run(root, "unset",
+                             ["bash", "-c", f"unset CARGO_BUILD_JOBS; false && cargo build; {touch}"],
+                             environ=target)
+    assert isinstance(error, lanes.LaneError) and "cargo_target_guard's rule" in str(error) \
+        and "unsets CARGO_BUILD_JOBS" in str(error), error
+    # Control: the same line with no unset runs.
+    runs_and_clears(root, "unset", ["bash", "-c", f"false && cargo build; {touch}"], environ=target)
+    runs_and_clears(root, "unset", ["env", "-u", "OTHER_VAR", "bash", "-c", touch])
+
+
+def budget_covers_libtest_test_threads():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    assert "RUST_TEST_THREADS" in lanes.BUDGET_VARS, lanes.BUDGET_VARS
+    command, dump = env_probe(root)
+    notes = []
+    assert lanes.queued_run("libtest", command, root=root, load=lambda: (0, 0, 0),
+                            out=notes.append, cores=4,
+                            environ={"PATH": os.environ["PATH"], "RUST_TEST_THREADS": "64"}) == 0
+    with open(dump) as fh:
+        assert json.load(fh).get("RUST_TEST_THREADS") == "4", notes
+    assert "run libtest: RUST_TEST_THREADS=64 asked, capped to this run's budget 4" in notes, notes
+    touch, _ = budget_marker(root)
+    target = {"CARGO_TARGET_DIR": os.path.join(root, "hylla-gate-lane-libtest")}
+    for spell in ("cargo test -- --test-threads={}", "cargo test -p x -- --exact --test-threads {}",
+                  "cargo bench -- --test-threads={}"):
+        refused_before_the_wait(root, "libtest", ["bash", "-c", f"false && {spell.format(5)}; {touch}"],
+                                "'5'", "--test-threads", environ=target)
+        runs_and_clears(root, "libtest", ["bash", "-c", f"false && {spell.format(4)}; {touch}"],
+                        environ=target)
+    refused_before_the_wait(root, "libtest", ["bash", "-c", f"RUST_TEST_THREADS=5 {touch}"],
+                            "RUST_TEST_THREADS", "'5'")
+    runs_and_clears(root, "libtest", ["bash", "-c", f"RUST_TEST_THREADS=4 {touch}"])
+
+
+def budget_reads_tool_flags_on_any_word():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    touch, _ = budget_marker(root)
+    # `false &&` keeps the tool from running; the run still reads the command it names.
+    for spell in ("/abs/fake/bin/playwright test --workers {}",
+                  "node_modules/.bin/stryker run -c {}",
+                  "node node_modules/@playwright/test/cli.js test --workers {}",
+                  "node node_modules/playwright/cli.js test -j {}",
+                  "npx @playwright/test test --workers={}",
+                  "node node_modules/@stryker-mutator/core/bin/stryker.js run --concurrency {}",
+                  "pnpm run test:e2e --workers={}", "pnpm run test:e2e -- --workers {}",
+                  "pnpm --dir app test:e2e --workers {}", "npm run mutate -- --concurrency {}",
+                  "yarn e2e --workers={}"):
+        refused_before_the_wait(root, "anyword", ["bash", "-c", f"false && {spell.format(5)}; {touch}"],
+                                "'5'")
+        runs_and_clears(root, "anyword", ["bash", "-c", f"false && {spell.format(4)}; {touch}"])
+    # Not over-broad: a path that only passes through a folder of that name is no tool, and a
+    # program that is not a package runner passes no script flags.
+    for line in ("printf %s app/e2e/playwright/a.spec.ts --workers 64",
+                 "printf %s playwright.config.ts -j 64", "printf %s --concurrency 64"):
+        runs_and_clears(root, "anyword", ["bash", "-c", f"{line} >/dev/null; {touch}"])
+
+
+def budget_refuses_a_budget_name_it_cannot_read():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    touch, _ = budget_marker(root)
+    for line, name in (("CARGO_BUILD_JOBS+=4", "CARGO_BUILD_JOBS"),
+                       ("export NEXTEST_TEST_THREADS+=4", "NEXTEST_TEST_THREADS"),
+                       ("printf -v CARGO_BUILD_JOBS 64", "CARGO_BUILD_JOBS"),
+                       ("read PLAYWRIGHT_WORKERS <<< 64", "PLAYWRIGHT_WORKERS"),
+                       ("n=STRYKER_CONCURRENCY; export $n=64", "STRYKER_CONCURRENCY"),
+                       ("eval 'export CARGO_BUILD''_JOBS=64'", "CARGO_BUILD_JOBS"),
+                       ("alias j='export CARGO_BUILD_''JOBS=64'", "CARGO_BUILD_JOBS")):
+        refused_before_the_wait(root, "unread", ["bash", "-c", f"{line}; {touch}"], name)
+    # A read of the value, and a plain assignment, are read. The caller sets none of them: the
+    # run sets every one in the child, so each read is of a known value.
+    for name in lanes.BUDGET_VARS:
+        for read in (f"${name}", f"${{{name}}}", f'"x=${name}"'):
+            runs_and_clears(root, "unread", ["bash", "-c", f"echo {read} >/dev/null; {touch}"],
+                            environ={"PATH": os.environ["PATH"]})
+    runs_and_clears(root, "unread", ["bash", "-c", f"CARGO_BUILD_JOBS=4 {touch}"])
+    # The narrower forms that cannot be read at all: refused, and said.
+    _, error, _ = budget_run(root, "unread", ["bash", "-c", f"printf -v CARGO_BUILD_JOBS 4; {touch}"])
+    assert "cannot read" in str(error) and "CARGO_BUILD_JOBS" in str(error), error
+
+
+def budget_refuses_an_unreadable_command_naming_a_tool():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    touch, _ = budget_marker(root)
+    # An unterminated quote: the shell reader cannot read it, so the flags after the tool are unseen.
+    refused_before_the_wait(root, "unreadable",
+                            ["bash", "-c", f"{touch}; npx playwright test --workers 64 'oops"],
+                            "names a tool whose parallelism flags it cannot read")
+    # Control: the same unreadable text naming no tool is not refused for it.
+    _, error, _ = budget_run(root, "unreadable", ["bash", "-c", f"{touch}; echo 'oops"])
+    assert error is None, error
+
+
+def budget_refuses_a_bad_caller_value_before_the_wait():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    touch, marker = budget_marker(root)
+
+    def waited():
+        raise AssertionError("the run read the load, so it waited before refusing")
+    for name in ("CARGO_BUILD_JOBS", "PLAYWRIGHT_WORKERS"):
+        _, error = attempt(lambda n=name: lanes.queued_run(
+            "early", ["bash", "-c", touch], root=root, load=waited, out=lambda _: None, cores=4,
+            environ={"PATH": os.environ["PATH"], n: "lots"}))
+        assert isinstance(error, lanes.LaneError) and f"{name}='lots'" in str(error), error
+        assert not os.path.exists(marker) and not queue_snapshot(root)["waiters"]
+
+
+def history_row_is_rewritten_while_the_run_holds_its_slot():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    seen, calls = [], [0]
+
+    def procs(pid):
+        calls[0] += 1
+        if calls[0] == 3:
+            # The run is still held: its row on disk must already hold the risen peak.
+            with lanes.queue_history(root) as history:
+                seen.append((history["rows"][-1]["peak_procs"],
+                             history["rows"][-1]["ended_at"], lanetest.identity(pid) is not None))
+        return 7 if calls[0] >= 2 else 2
+    code = lanes.queued_run("rise", [sys.executable, "-c", "import time; time.sleep(1)"],
+                            root=root, load=lambda: (0, 0, 0), out=lambda _: None, procs=procs,
+                            sample_s=0.1, environ={"PATH": os.environ["PATH"]})
+    assert code == 0 and seen == [(7, None, True)], seen
+
+
+def process_count_includes_grandchildren():
+    # Its own process group, so the whole tree is ended together.
+    starter = subprocess.Popen(["/bin/bash", "-c", "/bin/bash -c '/bin/sleep 30; :'; :"],
+                               start_new_session=True)
+    try:
+        deadline, count = time.monotonic() + 5, 0
+        while count < 3 and time.monotonic() < deadline:
+            count = lanes.run_procs(starter.pid)
+            time.sleep(0.05)
+        assert count == 3, f"run_procs counted {count}, not bash, its bash and that one's sleep"
+    finally:
+        try:
+            os.killpg(starter.pid, 9)
+        except (ProcessLookupError, PermissionError):
+            pass  # the tree already ended; macOS answers EPERM for a group of zombies
+        starter.wait()
+
+
+def unreadable_simctl_command_counts_as_a_boot():
+    # Over-refusal by choice: a command whose program cannot be read and that names simctl takes
+    # the one boot slot, since it may boot.
+    assert lanes.boots_simulator(["bash", "-c", "$(echo xcrun) simctl boot X"])
+    assert not lanes.boots_simulator(["bash", "-c", "$(echo ls) -l"])
+    assert not lanes.boots_simulator(["xcrun", "simctl", "list"])
+
+
+def exception_after_admission_records_not_completed():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+
+    def broken(pid):
+        raise RuntimeError("sampler broke")
+    from unittest.mock import patch
+    with patch.object(lanes, "INTERRUPT_GRACE_S", 5.0):
+        _, error = attempt(lambda: lanes.queued_run(
+            "broke", [sys.executable, "-c", "pass"], root=root, load=lambda: (0, 0, 0),
+            out=lambda _: None, procs=broken, environ={"PATH": os.environ["PATH"]}))
+    assert isinstance(error, RuntimeError), error
+    with lanes.queue_history(root) as history:
+        row = history["rows"][-1]
+    assert row["exit"] == "not completed: RuntimeError" and row["ended_at"], row
+    lock = open(os.path.join(root, lanes.SIM_BOOT_LOCK), "a+")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        with patch.object(lanes, "SIM_BOOT_WAIT_S", 0.2), patch.object(lanes, "SIM_BOOT_POLL_S",
+                                                                         0.05):
+            _, error = attempt(lambda: lanes.queued_run(
+                "boot", ["xcrun", "simctl", "boot", "X"], root=root, load=lambda: (0, 0, 0),
+                out=lambda _: None, environ={"PATH": os.environ["PATH"]}))
+    finally:
+        lock.close()
+    assert isinstance(error, lanes.LaneError), error
+    with lanes.queue_history(root) as history:
+        row = history["rows"][-1]
+    assert row["job"] == "boot" and row["exit"] == "not completed: LaneError" \
+        and row["ended_at"], row
+
+
+def interrupted_wrapper_with_a_live_child_is_not_ended():
+    root = queue_root()
+    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    child = []
+
+    def interrupt(pid):
+        child.append(pid)
+        raise KeyboardInterrupt
+    from unittest.mock import patch
+    error = None
+    try:
+        with patch.object(lanes, "INTERRUPT_GRACE_S", 0.2):
+            lanes.queued_run("intr", [sys.executable, "-c", "import time; time.sleep(30)"],
+                             root=root, load=lambda: (0, 0, 0), out=lambda _: None,
+                             procs=interrupt, environ={"PATH": os.environ["PATH"]})
+    except KeyboardInterrupt as e:
+        error = e
+    try:
+        assert error is not None and child, "the interrupt did not reach the wrapper"
+        with lanes.queue_history(root) as history:
+            row = history["rows"][-1]
+        assert row["ended_at"] is None, row
+        assert row["exit"] == f"wrapper interrupted; child {child[0]} still running", row
+    finally:
+        if child and lanetest.identity(child[0]):
+            os.kill(child[0], 9)
+
+
+BUDGET_CASES = (budget_is_a_share_of_the_cores_by_holders, budget_caps_a_higher_caller_value_loudly,
+                budget_refuses_a_value_the_command_raises_itself,
+                budget_refuses_tool_flags_over_the_budget, budget_cap_fires_at_exactly_the_edge,
+                budget_never_raises_a_tool_above_its_own_default,
+                budget_refuses_an_unset_or_a_cleared_env, budget_covers_libtest_test_threads,
+                budget_reads_tool_flags_on_any_word, budget_refuses_a_budget_name_it_cannot_read,
+                budget_refuses_an_unreadable_command_naming_a_tool,
+                budget_refuses_a_bad_caller_value_before_the_wait,
+                history_row_is_rewritten_while_the_run_holds_its_slot,
+                process_count_includes_grandchildren,
+                unreadable_simctl_command_counts_as_a_boot,
+                exception_after_admission_records_not_completed,
+                interrupted_wrapper_with_a_live_child_is_not_ended,
+                history_records_every_field_and_the_peaks,
+                run_applies_the_lane_env_and_its_target_rules,
+                run_refuses_cargo_outside_the_root_before_it_starts,
+                run_builds_into_the_lanes_dir_never_its_checkout,
+                simulator_boots_take_the_one_boot_slot,
+                sim_boot_accepts_load94_under_declared108,
+                sim_boot_waits_at_load110_over_declared108,
+                sim_boot_honors_changed_declared_limit)
+
+
+def run_named(names):
+    """`--case NAME ...`: only the named queue and budget cases, each as the full run runs it, so
+    a suspected load flake is re-run alone. A name no such case has refuses, naming the ones there
+    are."""
+    known = {c.__name__: c for c in QUEUE_CASES + BUDGET_CASES}
+    unknown = [n for n in names if n not in known]
+    if not names or unknown:
+        print(f"lanes_test: --case names no queue or budget case: {unknown or 'none given'}; "
+              f"cases: {', '.join(sorted(known))}", file=sys.stderr)
+        return 2
+    from unittest.mock import patch
+    for name in names:
+        try:
+            with patch.object(lanes, "queue_cwd", return_value=BOX), no_target_env():
+                known[name]()
+            print(f"PASS {name}")
+        except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
+            fail(f"{name} crashed: {type(e).__name__}: {e}")
+    for failure in failures:
+        print(failure)
+    return 1 if failures else 0
 
 
 def main():
+    if sys.argv[1:2] == ["--case"]:
+        return run_named(sys.argv[2:])
     for case in LIGHT_REUSE_CASES:
         try:
             case()
@@ -3916,6 +6323,7 @@ def main():
                      reused_manifest_dir_reads_lane_bytes,
                      retained_nextest_archive_reads_relocated_fixture, warm_lane_runs_its_own_code,
                      baked_paths_are_rebuilt_in_every_clone,
+                     baked_bin_paths_rebuild_in_every_clone,
                      retained_generated_consumer_executes_lane_paths):
             try:
                 case()
@@ -3924,10 +6332,10 @@ def main():
         for failure in failures:
             print(failure)
         return 1 if failures else 0
-    for case in QUEUE_CASES:
+    for case in QUEUE_CASES + BUDGET_CASES:
         try:
             from unittest.mock import patch
-            with patch.object(lanes, "queue_cwd", return_value=BOX):
+            with patch.object(lanes, "queue_cwd", return_value=BOX), no_target_env():
                 case()
             print(f"PASS {case.__name__}")
         except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
@@ -3953,11 +6361,16 @@ def main():
                  sim_runtime_omitted_is_the_newest_available_ios,
                  sim_pick_verb_prints_the_pair_or_refuses,
                  sim_omitted_runtime_and_type_create_the_newest_pair,
+                 sim_failed_mint_releases_only_its_keeper_and_device,
+                 sim_failed_mint_reports_cleanup_failure_and_still_stops_keeper,
                  sim_boot_waits_for_the_one_machine_slot, sim_boot_waits_for_the_load_limit,
                  sim_second_boot_for_a_job_is_refused_and_release_deletes_it,
                  warm_lane_runs_its_own_code, stale_seed_refreshes_itself,
                  merge_into_a_lane_reseeds_it_by_itself,
                  after_merge_refreshes_a_stale_seed_then_reseeds,
+                 constitution_install_answers_its_own_yes_where_a_document_is_declared,
+                 new_and_after_merge_install_the_constitution,
+                 a_merge_on_main_names_the_constitution_install,
                  a_refused_after_merge_is_finished_by_the_next_lane_command,
                  hooks_keep_what_others_wrote, new_refuses_over_unaccounted_work,
                  hooks_lease_and_rebuild_on_commit, gate_backend_is_the_gate_maps_answer,
@@ -3967,7 +6380,9 @@ def main():
                  shared_builds_asked_not_to_build_build_nothing,
                  shared_e2e_verb_builds_once_and_prints_the_bins,
                  shared_bundle_carries_its_variants_daemon, fe_lane_app_never_builds_rust,
+                 shared_app_verb_builds_once_and_prints_its_dir,
                  gate_tiers_run_on_mains_prebuilt_binaries,
+                 shared_realapp_refuses_malformed_inventory,
                  e2e_bins_match_the_playwright_declaration,
                  refresh_builds_from_empty,
                  failed_refresh_keeps_seed, seed_keeps_local_units,
@@ -3982,6 +6397,7 @@ def main():
                  lane_dirs_carry_cargos_tag, lane_has_its_own_graph,
                  baked_paths_are_rebuilt_in_every_clone,
                  baked_rewrite_touches_only_exported_files,
+                 baked_bin_paths_rebuild_in_every_clone, stale_env_units_drop_only_dead_paths,
                  foreign_lane_builds_cold_on_its_own_base,
                  new_inside_another_repository_names_it,
                  steps_cover_what_lanes_build, workspace_steps_seed_xtask,

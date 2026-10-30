@@ -144,12 +144,14 @@ function useSendHeld(
 export function PhoneMarkupSheet({
   client,
   cardId,
+  cardTitle,
   choices,
   defaultTo,
   onSent,
 }: {
   client: HyllaClient;
   cardId: string;
+  cardTitle: string;
   choices: readonly string[];
   defaultTo: readonly string[];
   onSent: (nodeId: string) => void;
@@ -187,6 +189,7 @@ export function PhoneMarkupSheet({
       key={markup.id}
       client={client}
       cardId={cardId}
+      cardTitle={cardTitle}
       originalName={markup.file_name}
       copies={copies}
       choices={choices}

@@ -19,8 +19,8 @@
 //!
 //! Read-only by construction: this module NEVER promotes/gc's — it holds an
 //! [`hylla_audit::AuditDb`] handle only to query it. The handle is optional on
-//! [`HyllaServer`]; a server with none configured fails LOUD
-//! ([`AuditQueryToolError::AuditNotConfigured`]) rather than fabricating an
+//! [`HyllaServer`](crate::HyllaServer); a server with none configured fails LOUD
+//! ([`AuditQueryToolError::AuditNotConfigured`](crate::tools::audit::AuditQueryToolError::AuditNotConfigured)) rather than fabricating an
 //! empty stream (that would be indistinguishable from "no runs yet").
 
 use hylla_audit::{RunMeta, ToolCallRecord};

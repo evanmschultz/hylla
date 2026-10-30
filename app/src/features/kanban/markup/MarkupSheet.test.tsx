@@ -52,6 +52,7 @@ describe("the marked copy in the sheet", () => {
       <MarkupSheet
         client={d.client}
         cardId="hylla.work@main/card/c"
+        cardTitle="Card c"
         originalName="paper.pdf"
         copies={[
           {
