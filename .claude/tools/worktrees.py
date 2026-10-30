@@ -356,11 +356,17 @@ def _remove_locked_lane(repo, path, job, tmp_root=None):
     try:
         _git(repo, "worktree", "unlock", str(path), check=False)
         _git(repo, "worktree", "remove", "--force", str(path))
-    except BaseException:
+    except BaseException as primary:
         # Git can deregister before a partial deletion; the verified copy remains protected.
-        if any(lane["worktree"] == str(path) for lane in list_lanes(repo)):
-            _git(repo, "worktree", "lock", "--reason", reason or "browser evidence removal failed",
-                 str(path))
+        try:
+            entry = next((lane for lane in list_lanes(repo)
+                          if lane["worktree"] == str(path)), None)
+            if entry is not None and entry.get("locked") != reason:
+                _git(repo, "worktree", "lock", "--reason", reason, str(path))
+        except BaseException as error:
+            message = f"FAILED to restore lock on {path}: {error}"
+            primary.add_note(message)
+            print(message, file=sys.stderr)
         raise
 
 

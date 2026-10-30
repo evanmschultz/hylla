@@ -167,6 +167,34 @@ class EvidenceLifecycle(unittest.TestCase):
         else:
             self.assert_lane_locked()
 
+    def test_preunlock_failure_preserves_primary_without_redundant_relock(self):
+        self.run_dir(None)
+        reason = self.registered_lock_reason()
+        self.assertTrue(reason, "fixture must start with its original lock reason")
+        primary = OSError("fixture unlock failed before git ran")
+        git = wt._git
+        commands = []
+
+        def fail_before_unlock(repo, *args, **kwargs):
+            commands.append(args)
+            if args[:2] == ("worktree", "unlock"):
+                raise primary
+            return git(repo, *args, **kwargs)
+
+        with patch.object(wt, "_git", side_effect=fail_before_unlock):
+            with self.assertRaises((OSError, wt.WorktreeError)) as caught:
+                self.retire()
+        self.assertEqual(sum(args[:2] == ("worktree", "unlock")
+                             for args in commands), 1, "must reach the pre-unlock failure")
+        self.assertIs(caught.exception, primary, "relocking must not mask the primary failure")
+        self.assertEqual(str(caught.exception), "fixture unlock failed before git ran")
+        self.assertEqual([args for args in commands if args[:2] == ("worktree", "lock")],
+                         [], "an identical registered lock needs no lock command")
+        self.assertEqual([args for args in commands if args[:2] == ("worktree", "remove")], [])
+        self.assertEqual(self.registered_lock_reason(), reason)
+        self.assertTrue(self.lane.is_dir())
+        self.verified_copy()
+
     def test_unlock_then_oserror_relocks_registered_lane(self):
         self.assert_git_boundary_failure("unlock", OSError("fixture unlock response lost"))
 
