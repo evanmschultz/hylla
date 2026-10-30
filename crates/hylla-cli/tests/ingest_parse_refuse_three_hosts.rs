@@ -348,7 +348,13 @@ async fn cli_plain_text_requires_opt_in_before_any_corpus_write() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cli_plain_text_opt_in_publishes_real_chunks_and_reports_every_path() {
-    let paths: Vec<String> = (0..70).map(|i| format!("notes/note-{i:03}.txt")).collect();
+    let mut paths: Vec<String> = (0..70).map(|i| format!("notes/note-{i:03}.txt")).collect();
+    paths.extend([
+        "notes/new\n  forged-entry.txt".into(),
+        "notes/escape-\u{1b}[2J-control-\r\t\u{7}\u{7f}.txt".into(),
+        "notes/literal-\\n-\"quoted\".txt".into(),
+    ]);
+    paths.sort();
     let files: Vec<(&str, &str)> = paths
         .iter()
         .map(|path| (path.as_str(), "A complete plain text note.\n"))
@@ -383,12 +389,16 @@ async fn cli_plain_text_opt_in_publishes_real_chunks_and_reports_every_path() {
             );
         } else {
             assert!(stdout.contains("WEAKER RESULT"), "{stdout}");
-            for path in &paths {
-                assert!(
-                    stdout.contains(path),
-                    "human report omitted {path}: {stdout}"
-                );
-            }
+            let named: Vec<&str> = stdout
+                .lines()
+                .filter_map(|line| line.strip_prefix("  "))
+                .collect();
+            let escaped: Vec<String> = paths.iter().map(|path| format!("{path:?}")).collect();
+            assert_eq!(named, escaped, "one quoted, escaped entry per file");
+            assert!(
+                stdout.chars().all(|ch| ch == '\n' || !ch.is_control()),
+                "filename controls must not reach the terminal: {stdout:?}"
+            );
         }
         let conn = rusqlite::Connection::open(w.corpus.as_std_path()).expect("corpus");
         let chunks: Vec<(String, String)> = conn
@@ -421,6 +431,89 @@ async fn cli_plain_text_opt_in_publishes_real_chunks_and_reports_every_path() {
             "default"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cli_plain_text_opt_in_refuses_code_without_its_declared_server() {
+    let w = world(&[("notes.txt", "A plain text control.\n")]).await;
+    hylla_test_support::fixtures::write_rust_crate(
+        w.repo.as_std_path(),
+        "pub fn f() -> u32 {\n    1\n}\n",
+    );
+    settings(&w.data_dir)
+        .await
+        .lsp_set(&LspServer {
+            language: "rust".to_owned(),
+            command: ABSENT_SERVER.to_owned(),
+            args: vec![],
+            root_markers: None,
+            install_hint: Some(INSTALL_HINT.to_owned()),
+        })
+        .await
+        .expect("declare an absent rust server");
+    let artifact = "github.com/hylla-io/plain-code-missing-server";
+    let (ok, stdout, stderr) = cli_with_options(&w, &Call::code(artifact), true, &["--plain-text"]);
+    assert!(!ok, "plain text bypassed the code server: {stdout}");
+    let refusal: Value = serde_json::from_str(&stdout).expect("typed server refusal");
+    assert_eq!(
+        refusal["error"]["type"], "language_server_missing",
+        "{refusal}"
+    );
+    for part in [ABSENT_SERVER, INSTALL_HINT, "again"] {
+        assert!(stderr.contains(part), "{part:?} missing: {stderr}");
+    }
+    assert_nothing_written(&w, artifact, "cli plain code server").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cli_plain_text_opt_in_keeps_real_server_code_as_code() {
+    let w = world(&[("notes.txt", "A plain text control.\n")]).await;
+    hylla_test_support::fixtures::write_rust_crate(
+        w.repo.as_std_path(),
+        "pub fn f() -> u32 {\n    1\n}\n",
+    );
+    let artifact = "github.com/hylla-io/plain-code-real-server";
+    let (ok, stdout, stderr) = cli_with_options(&w, &Call::code(artifact), true, &["--plain-text"]);
+    assert!(ok, "real-server code refused: {stdout} {stderr}");
+    let report: Value = serde_json::from_str(&stdout).expect("JSON report");
+    assert_eq!(
+        report["plain_text"]["files"],
+        json!(["notes.txt"]),
+        "{report}"
+    );
+    let conn = rusqlite::Connection::open(w.corpus.as_std_path()).expect("corpus");
+    let kinds: Vec<String> = conn
+        .prepare(
+            "SELECT kind FROM nodes WHERE artifact_id = ?1 \
+             AND version_end IS NULL AND file_path = 'lib.rs'",
+        )
+        .expect("prepare code rows")
+        .query_map([artifact], |row| row.get(0))
+        .expect("read code rows")
+        .collect::<Result<_, _>>()
+        .expect("code kinds");
+    assert!(
+        kinds.iter().any(|kind| kind == "code.function_item"),
+        "{kinds:?}"
+    );
+    assert!(
+        kinds.iter().all(|kind| matches!(
+            kind.as_str(),
+            "file.Source" | "code.function_item" | "code.interstitial"
+        )),
+        "lib.rs must keep its declared Rust kinds, never plain-text routing: {kinds:?}"
+    );
+    assert_eq!(
+        count(
+            &w,
+            "nodes",
+            "SELECT count(node_id) FROM nodes WHERE artifact_id = ?1 \
+             AND version_end IS NULL AND kind = 'plain-text.Chunk' AND file_path = 'notes.txt'",
+            artifact,
+        ),
+        1,
+        "the non-code control still takes the declared plain-text route"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

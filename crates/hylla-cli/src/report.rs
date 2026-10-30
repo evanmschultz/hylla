@@ -299,7 +299,7 @@ impl Report {
                         plain.warning, plain.label, plain.splitter_version, plain.size_chars
                     ));
                     for path in &plain.files {
-                        line.push_str(&format!("\n  {path}"));
+                        line.push_str(&format!("\n  {path:?}"));
                     }
                 }
                 // Last, on its own line: the one thing a reader must not miss
@@ -1145,9 +1145,14 @@ mod tests {
 
     #[test]
     fn plain_text_report_warns_and_names_every_path_on_both_surfaces() {
-        let paths: Vec<camino::Utf8PathBuf> = (0..70)
+        let mut paths: Vec<camino::Utf8PathBuf> = (0..70)
             .map(|i| format!("notes/note-{i:03}.txt").into())
             .collect();
+        paths.extend([
+            "notes/new\n  forged-entry.txt".into(),
+            "notes/escape-\u{1b}[2J-control-\r\t\u{7}\u{7f}.txt".into(),
+            "notes/literal-\\n-\"quoted\".txt".into(),
+        ]);
         let plain = hylla_ingest::PlainTextReport::new(paths.clone(), 731);
         let expected = serde_json::to_value(&plain).expect("plain-text report");
         let report = ingest_report(IngestRunReport {
@@ -1174,9 +1179,21 @@ mod tests {
             .lines()
             .filter_map(|line| line.strip_prefix("  "))
             .collect();
-        assert_eq!(named, paths.iter().map(|p| p.as_str()).collect::<Vec<_>>());
-        let json = serde_json::to_value(&report).expect("CLI report");
+        let escaped: Vec<String> = paths.iter().map(|p| format!("{:?}", p.as_str())).collect();
+        assert_eq!(named, escaped, "one quoted, escaped entry per file");
+        assert!(
+            human.chars().all(|ch| ch == '\n' || !ch.is_control()),
+            "filename controls must not reach the terminal: {human:?}"
+        );
+        let encoded = serde_json::to_string(&report).expect("CLI report");
+        let json: serde_json::Value = serde_json::from_str(&encoded).expect("JSON round-trip");
         assert_eq!(json["plain_text"], expected);
+        let decoded: Vec<String> =
+            serde_json::from_value(json["plain_text"]["files"].clone()).expect("exact paths");
+        assert_eq!(
+            decoded,
+            paths.iter().map(|p| p.as_str()).collect::<Vec<_>>()
+        );
     }
 
     #[test]
