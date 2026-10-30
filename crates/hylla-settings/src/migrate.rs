@@ -119,7 +119,40 @@ use crate::db::{Connection, Query, Transaction, TransactionBehavior, Value};
 use crate::{SealDriverError, SettingsError, retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = TERMINAL_LIVENESS_STEP;
+pub const SCHEMA_VERSION: i64 = COMMAND_CONTINUATION_STEP;
+
+pub(crate) const COMMAND_CONTINUATION_STEP: i64 = TERMINAL_LIVENESS_STEP + 1;
+
+pub(crate) fn command_uuid_sql() -> String {
+    UUID_V4_SQL.replace("abs(random()) % 4", "random() & 3")
+}
+
+fn command_continuation_ddl() -> String {
+    let uuid = command_uuid_sql();
+    format!(
+        "CREATE TABLE command_continuations (
+        request_id TEXT PRIMARY KEY NOT NULL CHECK(length(trim(request_id)) > 0),
+        body TEXT NOT NULL CHECK(json_valid(body)),
+        uuid TEXT NOT NULL UNIQUE DEFAULT {uuid}
+    );
+    CREATE TABLE command_outbox (
+        request_id TEXT NOT NULL REFERENCES command_continuations(request_id),
+        cause TEXT NOT NULL CHECK(length(trim(cause)) > 0),
+        body TEXT NOT NULL CHECK(json_valid(body)),
+        uuid TEXT NOT NULL UNIQUE DEFAULT {uuid}
+    );
+    CREATE INDEX command_outbox_request ON command_outbox(request_id);
+    CREATE TABLE command_reattach_operations (
+        request_id TEXT NOT NULL REFERENCES command_continuations(request_id),
+        operation_id TEXT NOT NULL CHECK(length(trim(operation_id)) > 0),
+        controller_id TEXT NOT NULL,
+        epoch INTEGER NOT NULL,
+        body TEXT NOT NULL CHECK(json_valid(body)),
+        uuid TEXT NOT NULL UNIQUE DEFAULT {uuid},
+        PRIMARY KEY(request_id, operation_id)
+    );"
+    )
+}
 
 /// The version the step writing the shipped `liveness_check_ms` into a
 /// `terminal.sessions` row that predates it stamps. ONE constant, so its place
@@ -2877,6 +2910,9 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
                 )
                 .seal()?;
             }
+        }
+        from if from == COMMAND_CONTINUATION_STEP - 1 => {
+            tx.execute_batch(&command_continuation_ddl()).seal()?;
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
@@ -6881,7 +6917,7 @@ mod tests {
     /// A newer build's schema must not be opened with incomplete readers.
     #[tokio::test]
     async fn the_last_step_and_a_later_version_are_refused() {
-        assert_eq!(SCHEMA_VERSION, TERMINAL_LIVENESS_STEP);
+        assert_eq!(SCHEMA_VERSION, COMMAND_CONTINUATION_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
         let past_last = run_step(&conn, SCHEMA_VERSION)
             .await

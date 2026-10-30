@@ -41,6 +41,7 @@ mod board_search;
 mod board_sessions;
 mod board_sync;
 mod change_set;
+mod command;
 mod composite;
 mod concept_analogy;
 mod db;
@@ -118,6 +119,12 @@ pub use board_sync::{BOARD_SYNC_KEY, BoardSync, shipped_board_sync};
 pub use change_set::{
     DecidedRequest, RowChange, ScratchCopy, SettingsChangeSet, SettingsDecision, ShownChange,
     SqlRow, SqlValue,
+};
+pub use command::{
+    CommandAction, CommandAttemptId, CommandBinding, CommandContinuation, CommandControllerId,
+    CommandError, CommandEventId, CommandFingerprint, CommandOutboxEntry, CommandPrincipal,
+    CommandRequestId, CommandRunId, CommandState, CommandStepId, CommandTerminalEvidence,
+    CommandTerminalOutcome,
 };
 pub use composite::{COMPOSITE_SEED_SET, CompositeRow, CompositeSeedReport};
 pub use enrich_claim::{
