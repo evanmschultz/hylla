@@ -684,12 +684,118 @@ impl Storage for StorageAdapter {
         self.0.work_card_facts(scope, at).await
     }
 
+    fn work_addressed_ids(
+        &self,
+        scope: Scope,
+        at: hylla_model::Snapshot,
+        recipients: Vec<String>,
+    ) -> BoxStream<'_, Result<NodeId, StorageError>> {
+        self.0.work_addressed_ids(scope, at, recipients)
+    }
+
     fn work_pending_request_ids(
         &self,
         scope: Scope,
         at: hylla_model::Snapshot,
     ) -> BoxStream<'_, Result<NodeId, StorageError>> {
         self.0.work_pending_request_ids(scope, at)
+    }
+
+    fn nodes_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: hylla_model::Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.0.nodes_by_ids_at(scope, ids, at)
+    }
+
+    fn work_validation_nodes_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: hylla_model::Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.0.work_validation_nodes_at(scope, ids, at)
+    }
+
+    fn edges_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        incoming: bool,
+        kinds: &[String],
+        at: hylla_model::Snapshot,
+    ) -> BoxStream<'_, Result<Edge, StorageError>> {
+        self.0.edges_by_ids_at(scope, ids, incoming, kinds, at)
+    }
+
+    async fn ensure_work_receipt_schema(&self) -> Result<(), StorageError> {
+        self.0.ensure_work_receipt_schema().await
+    }
+
+    async fn work_receipt_projection_state(
+        &self,
+        scope: &Scope,
+    ) -> Result<hylla_storage::WorkReceiptProjectionState, StorageError> {
+        self.0.work_receipt_projection_state(scope).await
+    }
+
+    async fn work_addressed_projection_state(
+        &self,
+        scope: &Scope,
+    ) -> Result<hylla_storage::WorkReceiptProjectionState, StorageError> {
+        self.0.work_addressed_projection_state(scope).await
+    }
+    async fn publish_work_addressed_routes(
+        &self,
+        scope: &Scope,
+        generation: i64,
+        routes: &[hylla_storage::WorkAddressedRoute],
+    ) -> Result<bool, StorageError> {
+        self.0
+            .publish_work_addressed_routes(scope, generation, routes)
+            .await
+    }
+    async fn apply_work_addressed_forward(
+        &self,
+        cs: ChangeSet,
+        expect: hylla_storage::CasExpectation,
+        routes: &[hylla_storage::WorkAddressedRoute],
+    ) -> Result<hylla_model::ApplyReport, StorageError> {
+        self.0
+            .apply_work_addressed_forward(cs, expect, routes)
+            .await
+    }
+
+    async fn publish_work_receipt_routes(
+        &self,
+        scope: &Scope,
+        generation: i64,
+        routes: &[hylla_storage::WorkReceiptRoute],
+    ) -> Result<bool, StorageError> {
+        self.0
+            .publish_work_receipt_routes(scope, generation, routes)
+            .await
+    }
+
+    async fn apply_work_receipts_forward(
+        &self,
+        cs: ChangeSet,
+        expect: hylla_storage::CasExpectation,
+        routes: &[hylla_storage::WorkReceiptRoute],
+    ) -> Result<hylla_model::ApplyReport, StorageError> {
+        self.0.apply_work_receipts_forward(cs, expect, routes).await
+    }
+
+    fn work_receipt_edges_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        recipients: &[String],
+        at: hylla_model::Snapshot,
+    ) -> BoxStream<'_, Result<Edge, StorageError>> {
+        self.0.work_receipt_edges_at(scope, ids, recipients, at)
     }
 
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {

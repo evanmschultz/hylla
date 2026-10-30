@@ -1811,10 +1811,12 @@ def sim_boot_waits_for_the_load_limit():
     import lanetest
     lanetest.LIBRARY = os.path.join(BOX, "Library")
     unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
-    limit = lanes.sim_boot_load_limit()
-    if limit != lanes.LOAD_PER_CORE * (os.cpu_count() or 1):
-        fail(f"the boot limit {limit} is not {lanes.LOAD_PER_CORE} per core")
     dev, root = fake_xcode_root("simload")
+    with lanes.queue_state(root) as state:
+        state["settings"]["load_limit"] = 108.0
+    limit = lanes.sim_boot_load_limit(root=root)
+    if limit != 108.0:
+        fail(f"the boot limit {limit} is not the declared queue limit 108")
     fake = FakeXcode(dev)
     high = lambda: (limit + 1.0, 0.0, 0.0)  # noqa: E731
     out = io.StringIO()
@@ -5827,10 +5829,54 @@ def simulator_boots_take_the_one_boot_slot():
     created = []
     # The machine's own load is not this case's subject.
     with patch.object(devices, "sim_create", lambda job, **kw: created.append(job) or "UDID"), \
-            patch.object(lanes, "sim_boot_load_limit", lambda cores=None: float("inf")):
+            patch.object(lanes, "sim_boot_load_limit", lambda cores=None, root=None: float("inf")):
         assert devices.main(["sim", "create", "devboot", "--device-type", "t", "--runtime", "r",
                              "--boot"]) == 0
     assert created == ["devboot"]
+
+
+def sim_boot_accepts_load94_under_declared108():
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 108.0}, out=lambda _: None)
+    with lanes.sim_boot_slot("load94", root, load=lambda: (94.0, 200.0, 200.0), wait_s=0):
+        pass
+
+
+def sim_boot_waits_at_load110_over_declared108():
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 108.0}, out=lambda _: None)
+    notes = io.StringIO()
+    with contextlib.redirect_stdout(notes):
+        _, error = attempt(lambda: _sim_boot_once(root, 110.0))
+    assert isinstance(error, lanes.LaneError), error
+    assert "limit 108" in str(error), error
+    # Refusal must release the same boot lock.
+    _sim_boot_once(root, 0.0)
+
+
+def _sim_boot_once(root, current):
+    with lanes.sim_boot_slot("declared", root, load=lambda: (current, 0.0, 0.0), wait_s=0):
+        pass
+
+
+def sim_boot_honors_changed_declared_limit():
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 90.0}, out=lambda _: None)
+    ticks, sleeps = [0.0], []
+
+    def change_limit(seconds):
+        sleeps.append(seconds)
+        lanes.show_queue(root, {"load_limit": 108.0}, out=lambda _: None)
+        ticks[0] += seconds
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        with lanes.sim_boot_slot("changed", root, load=lambda: (94.0, 0.0, 0.0),
+                                 wait_s=1, poll_s=0.1, sleep=change_limit,
+                                 clock=lambda: ticks[0]):
+            assert sleeps == [0.1], sleeps
+    lanes.show_queue(root, {"load_limit": 90.0}, out=lambda _: None)
+    _, error = attempt(lambda: _sim_boot_once(root, 94.0))
+    assert isinstance(error, lanes.LaneError) and "limit 90" in str(error), error
 
 
 def budget_run(root, job, command, cores=4, out=None, environ=None):
@@ -6229,7 +6275,10 @@ BUDGET_CASES = (budget_is_a_share_of_the_cores_by_holders, budget_caps_a_higher_
                 run_applies_the_lane_env_and_its_target_rules,
                 run_refuses_cargo_outside_the_root_before_it_starts,
                 run_builds_into_the_lanes_dir_never_its_checkout,
-                simulator_boots_take_the_one_boot_slot)
+                simulator_boots_take_the_one_boot_slot,
+                sim_boot_accepts_load94_under_declared108,
+                sim_boot_waits_at_load110_over_declared108,
+                sim_boot_honors_changed_declared_limit)
 
 
 def run_named(names):

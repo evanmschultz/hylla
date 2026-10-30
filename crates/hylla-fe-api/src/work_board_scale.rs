@@ -275,6 +275,42 @@ impl Storage for CallCount {
         self.call();
         self.inner.work_pending_request_ids(scope, at)
     }
+    fn nodes_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.call();
+        self.streams.fetch_add(1, Ordering::SeqCst);
+        self.inner.nodes_by_ids_at(scope, ids, at)
+    }
+    fn edges_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        incoming: bool,
+        kinds: &[String],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Edge, StorageError>> {
+        use futures::StreamExt;
+        self.call();
+        self.streams.fetch_add(1, Ordering::SeqCst);
+        let scope = scope.clone();
+        let ids = ids.to_vec();
+        let kinds = kinds.to_vec();
+        match self.before_edges.lock().expect("hook").take() {
+            Some(write) => futures::stream::once(write)
+                .flat_map(move |()| {
+                    self.inner
+                        .edges_by_ids_at(&scope, &ids, incoming, &kinds, at)
+                })
+                .boxed(),
+            None => self
+                .inner
+                .edges_by_ids_at(&scope, &ids, incoming, &kinds, at),
+        }
+    }
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
         self.call();
         self.streams.fetch_add(1, Ordering::SeqCst);

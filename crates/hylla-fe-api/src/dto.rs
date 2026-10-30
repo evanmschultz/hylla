@@ -571,6 +571,7 @@ impl SearchRequest {
             scope: self.scope,
             snapshot: self.snapshot,
             after: self.after,
+            page_rows: None,
         }
     }
 }
