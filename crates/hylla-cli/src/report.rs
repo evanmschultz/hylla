@@ -293,6 +293,15 @@ impl Report {
                         servers.join(", ")
                     ));
                 }
+                if let Some(plain) = &r.ingest.plain_text {
+                    line.push_str(&format!(
+                        "\nWARNING: {}\nPlain-text label: {}; splitter version: {}; size: {} chars.",
+                        plain.warning, plain.label, plain.splitter_version, plain.size_chars
+                    ));
+                    for path in &plain.files {
+                        line.push_str(&format!("\n  {path}"));
+                    }
+                }
                 // Last, on its own line: the one thing a reader must not miss
                 // before searching this graph (DL-320 item 4).
                 if let Some(structural) = &r.ingest.structural_only {
@@ -1132,6 +1141,54 @@ mod tests {
         })
         .human();
         assert!(!embedded.contains("WARNING"), "{embedded}");
+    }
+
+    #[test]
+    fn plain_text_report_warns_and_names_every_path_on_both_surfaces() {
+        let paths: Vec<camino::Utf8PathBuf> = (0..70)
+            .map(|i| format!("notes/note-{i:03}.txt").into())
+            .collect();
+        let plain = hylla_ingest::PlainTextReport::new(paths.clone(), 731);
+        let expected = serde_json::to_value(&plain).expect("plain-text report");
+        let report = ingest_report(IngestRunReport {
+            ingest: hylla_ingest::IngestReport {
+                plain_text: Some(plain.clone()),
+                ..Default::default()
+            },
+            doi_bind_error: None,
+        });
+        let human = report.human();
+        assert!(
+            human.contains(&format!("WARNING: {}", plain.warning)),
+            "{human}"
+        );
+        assert!(human.contains("WEAKER RESULT"), "{human}");
+        assert!(
+            human.contains(&format!(
+                "Plain-text label: {}; splitter version: {}; size: 731 chars.",
+                plain.label, plain.splitter_version
+            )),
+            "{human}"
+        );
+        let named: Vec<&str> = human
+            .lines()
+            .filter_map(|line| line.strip_prefix("  "))
+            .collect();
+        assert_eq!(named, paths.iter().map(|p| p.as_str()).collect::<Vec<_>>());
+        let json = serde_json::to_value(&report).expect("CLI report");
+        assert_eq!(json["plain_text"], expected);
+    }
+
+    #[test]
+    fn ingest_without_plain_text_omits_its_warning_and_metadata() {
+        let report = ingest_report(IngestRunReport {
+            ingest: hylla_ingest::IngestReport::default(),
+            doi_bind_error: None,
+        });
+        let human = report.human();
+        assert!(!human.contains("WEAKER RESULT"), "{human}");
+        assert!(!human.contains("splitter version"), "{human}");
+        assert!(serde_json::to_value(&report).expect("CLI report")["plain_text"].is_null());
     }
 
     /// F3: a destructive working-band sweep is surfaced on the human line —
