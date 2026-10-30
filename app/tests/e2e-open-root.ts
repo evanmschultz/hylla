@@ -72,18 +72,15 @@ function holdsFailure(run: string): boolean {
 export function sweepRuns(
   root: string,
   retain?: number,
-  retainFailed?: number | boolean,
+  retainFailed?: number,
 ): string[] {
   if (retain !== undefined && (!Number.isSafeInteger(retain) || retain < 0))
     throw new Error("retain must be a non-negative safe integer");
   if (
     retainFailed !== undefined &&
-    typeof retainFailed !== "boolean" &&
     (!Number.isSafeInteger(retainFailed) || retainFailed < 0)
   )
-    throw new Error(
-      "retainFailed must be a non-negative safe integer or boolean",
-    );
+    throw new Error("retainFailed must be a non-negative safe integer");
   // Compatibility arguments cannot authorize deletion of failure evidence.
   if (retain === undefined) return [];
   const stale = readdirSync(root, { withFileTypes: true })

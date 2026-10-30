@@ -541,19 +541,43 @@ def remove_worktree(lane: Path, ref: str | None = None) -> int:
     if owned := owner_refusal(lane):
         print(f"FAILED at {step}: {owned}", file=sys.stderr)
         return 1
+    if os.path.lexists(lane):
+        try:
+            worktrees.preserve_browser_evidence(str(REPO), str(lane),
+                                                lane.name[len(PREFIX):])
+        except worktrees.WorktreeError as error:
+            print(f"FAILED at {step}: {error}", file=sys.stderr)
+            return 1
     # `lanes.py new` locks every lane so `recover` can read its owner, and a single --force does
     # not remove a locked worktree. An unlock that fails (lane not locked, already deregistered)
     # changes nothing; the remove below is what decides.
+    reason = next((entry.get("locked", "") for entry in worktrees.list_lanes(str(REPO))
+                   if entry["worktree"] == str(lane)), "")
+
+    def relock():
+        if any(entry["worktree"] == str(lane)
+               for entry in worktrees.list_lanes(str(REPO))):
+            worktrees._git(str(REPO), "worktree", "lock", "--reason",
+                           reason or "browser evidence removal failed", str(lane))
+
     run(["git", "worktree", "unlock", str(lane)], REPO)
     cmd = ["git", "worktree", "remove", "--force", str(lane)]
-    done = run(cmd, REPO)
+    try:
+        done = run(cmd, REPO)
+    except BaseException:
+        relock()
+        raise
     if done.returncode == 0:
         print(f"ok {step}")
         return 0
     err = done.stderr.strip() or done.stdout.strip()
     if "not empty" in err:
         shutil.rmtree(lane / GENERATED, ignore_errors=True)
-        done = run(cmd, REPO)
+        try:
+            done = run(cmd, REPO)
+        except BaseException:
+            relock()
+            raise
         if done.returncode == 0:
             print(f"ok {step} (after regenerated output)")
             return 0
@@ -567,6 +591,7 @@ def remove_worktree(lane: Path, ref: str | None = None) -> int:
             return 1
         print(f"ok {step} (already deregistered)")
         return 0
+    relock()
     print(f"FAILED at {step}: {err}", file=sys.stderr)
     return 1
 

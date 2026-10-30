@@ -7,7 +7,7 @@ import { sweepRuns } from "./e2e-open-root";
 export function fixtureOutputDir(config: string): string {
   const root = path.resolve(import.meta.dirname, "../test-results");
   mkdirSync(root, { recursive: true });
-  sweepRuns(root, 5, true);
+  sweepRuns(root, 5);
   return path.join(
     root,
     `run-${new Date().toISOString().replace(/[:.]/g, "-")}-${config}-${randomUUID()}`,
