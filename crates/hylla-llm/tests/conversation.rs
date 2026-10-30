@@ -40,6 +40,56 @@ fn initial() -> Vec<ConversationMessage> {
     ]
 }
 
+#[test]
+fn tool_call_arguments_preserve_exact_json_bytes() {
+    let arguments =
+        " \n{ \"n\":9007199254740993, \"z\" : 1.2300, \"items\": [true, null, \"λ\"] }\t";
+    let call = ToolCall::new("call-1", "lookup", arguments).expect("valid object");
+    assert_eq!(call.id, "call-1");
+    assert_eq!(call.name, "lookup");
+    assert_eq!(call.arguments().as_bytes(), arguments.as_bytes());
+    assert!(call.arguments_json().expect("parsed object").is_object());
+    assert_eq!(call.arguments().as_bytes(), arguments.as_bytes());
+
+    let wire = serde_json::to_string(&call).expect("serialize call");
+    let replay: ToolCall = serde_json::from_str(&wire).expect("deserialize call");
+    assert_eq!(replay.arguments().as_bytes(), arguments.as_bytes());
+}
+
+#[test]
+fn tool_call_constructor_requires_nonempty_id_and_name() {
+    ToolCall::new("call-1", "lookup", "{}").expect("empty object is valid");
+    for (id, name) in [("", "lookup"), ("call-1", ""), ("", "")] {
+        let err = ToolCall::new(id, name, "{}").expect_err("empty identity");
+        assert!(
+            matches!(err, LlmError::InvalidConversation { .. }),
+            "{err:?}"
+        );
+    }
+}
+
+#[test]
+fn tool_call_constructor_rejects_malformed_and_nonobject_arguments() {
+    for arguments in [
+        "",
+        "{",
+        "{\"x\":}",
+        "{} trailing",
+        "[]",
+        "null",
+        "true",
+        "42",
+        "\"text\"",
+    ] {
+        let err = ToolCall::new("call-1", "lookup", arguments)
+            .expect_err("arguments must be a valid JSON object");
+        assert!(
+            matches!(err, LlmError::InvalidToolArguments { ref id, .. } if id == "call-1"),
+            "{arguments:?}: {err:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn multiple_tool_calls_and_their_results_round_trip_in_order() {
     let (base_url, seen) = spawn_scripted_chat_server(vec![
